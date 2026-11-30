@@ -94,6 +94,7 @@ in GC, as its CG files do.
 | A CG with any annex pointer has no dictionary | user | each pointer is distinct, and key order needs the values |
 | An annex file is immutable once its file set key is put | user | as every file of a file set (§4.1 of COLSTORE.md) |
 | The name is annex, not TOAST | user | row TOAST is another thing, with its own pointer |
+| An RG is also full at 4 GB, its annex included | user | it bounds the delta store's row TOAST before a seal, one RG's annex, and one seal's work (§6.1) |
 | RG compaction copies each live value into the next version's annex | follows | a file set owns its files alone |
 | A delta row never holds an annex pointer | follows | an RG version's files go in GC, and a delta row can outlive it |
 
@@ -197,6 +198,37 @@ writes into the delta store resolve annex pointers.
 value (`sm3/src/ddl/ddl.cc`). An RG with no CG of the column
 gives the missing value to every row, in place in the tuple
 (§11, the missing value).
+
+### 6.1 A full RG
+
+Today an RG is full at 10k rows, or at 128 MB of values in
+place ([`COLSTORE.md`](COLSTORE.md) §7). The annex adds a third
+limit:
+
+| Limit | Counts | Bounds |
+| --- | --- | --- |
+| 10k rows (`rg_max_rows`) | rows | a scan's unit, and the bitmaps of an RG |
+| 128 MB in place (`rg_max_bytes`) | the bytes the CGs hold before encoding: an annexed value counts as its pointer, 30 bytes | the memory of the seal and of a bulk load, which build the RG in memory |
+| 4 GB in all (`rg_max_total_bytes`) | the bytes in place, and each annexed value's length | the delta store's row TOAST before a seal; one RG's annex, 4 files; how long one seal holds its row locks |
+
+- **An RG is full at the first limit it reaches.** The seal, a
+  bulk load and `rewrite_table` close an RG there
+  (`rg_build_full`).
+- **`row_bytes` gives both byte counts, of what the RG will
+  hold.** A value of more than 2,048 bytes counts 30 bytes in
+  place, its annex pointer, and its length in all, wherever it
+  is in the delta store, in the row or in row TOAST. A value of
+  2,048 bytes or less counts its length in both, also from row
+  TOAST: the seal reads it back into its CG.
+- **The commit's counts hold both** (`col_delta_t`), and queue
+  the seal at either limit. The seal's first step checks both.
+- **The scan's trigger counts tuples alone**, as today: it
+  reads no value. So a delta store of long values waits for the
+  counts of new rows after a restart.
+- **A test sets each limit lower** (`cat_set_rg_bytes`, and
+  `cat_set_rg_total_bytes` with `sm_set_rg_total_bytes`).
+- **A value is at most 1 GB**, so an RG full in all holds at
+  least 4 rows.
 
 ---
 
@@ -318,9 +350,11 @@ Each step is one commit on a `wip-` branch, with its tests.
    2,048 bytes and reads annex pointers it is given; the fsid
    is drawn at the first row; `rg_build_to_delta` reads back and
    unlinks; the RG key holds the annex bytes; `col_bytes` counts
-   them.
+   them. An RG is full at 4 GB in all too (§6.1).
    → verify: sm3 unit tests of the seal, a bulk load, RG
-   compaction, elimination and `rewrite_table` with long values.
+   compaction, elimination and `rewrite_table` with long values;
+   an RG full in all before it is full in place, with the limit
+   set lower.
 6. **sm3: delta writes resolve annex pointers.** The update of
    a row of an RG, and elimination's moved-in rows, read each
    annex pointer. `need_values_fit` goes. ANALYZE counts
@@ -387,5 +421,6 @@ The user took each of these as recommended:
 - §5.4: replaced by the annex.
 - §6.1, §6.3: the zonemap and the filter of a CG with annex
   pointers.
+- §7, §10.1, §10.4: an RG is full at 4 GB in all too.
 - §10.1, §11: the seal and RG compaction write annexes.
 - §15: the tests of §10.1 here.

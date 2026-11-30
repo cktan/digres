@@ -4072,3 +4072,190 @@ TEST_CASE("a write by _id of a row an elimination moves back meanwhile") {
   sm3::session_close(ss2);
   sm3::session_close(ss3);
 }
+
+namespace {
+
+/*
+ * The bytes a row (i, b of width bytes) takes in a row group: its
+ * _id's 8, a's 4, and b's varlena, with its 4-byte header.
+ */
+uint64_t wide_bytes(size_t width) { return 8 + 4 + 4 + width; }
+
+/* Insert rows a = from .. to - 1, b of width bytes, one at a time. */
+void insert_wide(col_db_t &db, uint64_t c, int from, int to, size_t width) {
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  for (int i = from; i < to; i++) {
+    row_t r(i, std::string(width, 'a' + i % 26));
+    uint64_t id = 0;
+    REQUIRE_MESSAGE(sm3::tbl_insert(t, r.d, r.null, id) == 0, sm1::errmsg());
+  }
+  sm3::tbl_close(t);
+  db.commit();
+}
+
+/* Attach a sealer to db's catalog. */
+void attach_sealer(col_db_t &db) {
+  sm1::env_t *env = db.env();
+  REQUIRE(sm3::sealer_attach(db.cat, [env]() -> sm1::session_t * {
+            sm1::session_t *s = nullptr;
+            return sm1::opendb(env, "db", s) == 0 ? s : nullptr;
+          }) == 0);
+}
+
+} // namespace
+
+// Verify the bytes of a full row group are set for tests in range
+// only (../COLSTORE.md §7).
+// 1. 0 bytes and 128 MB + 1 fail with SM_ERR_INVALID.
+// 2. 1 byte and 128 MB are taken.
+TEST_CASE("the bytes of a full row group are set in range") {
+  col_db_t db;
+  // 1. Out of range.
+  CHECK(sm3::cat_set_rg_bytes(db.cat, 0) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+  CHECK(sm3::cat_set_rg_bytes(db.cat, sm3::rg_max_bytes + 1) == -1);
+  // 2. In range.
+  CHECK(sm3::cat_set_rg_bytes(db.cat, 1) == 0);
+  CHECK(sm3::cat_set_rg_bytes(db.cat, sm3::rg_max_bytes) == 0);
+}
+
+// Verify the seal makes a row group full at its bytes, before its
+// rows, and no partial one (../COLSTORE.md §7, §10.1).
+// 1. Row groups full at 100 rows' bytes; insert 99 rows of 1,000
+//    bytes: the seal finds too few bytes, and seals nothing.
+// 2. Insert 51 more: the seal makes one row group of 100 rows; 50
+//    stay in the delta store.
+// 3. Seal again: 50 rows are too few; every row is read once.
+TEST_CASE("the seal makes a row group full at its bytes") {
+  col_db_t db;
+  REQUIRE(sm3::cat_set_rg_bytes(db.cat, 100 * wide_bytes(1000)) == 0);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. Too few bytes.
+  insert_wide(db, c, 0, 99, 1000);
+  CHECK_FALSE(seal(db.ss, c));
+  CHECK(row_groups(db, c) == 0);
+  // 2. A full row group by its bytes.
+  insert_wide(db, c, 99, 150, 1000);
+  CHECK(seal(db.ss, c));
+  CHECK(row_groups(db, c) == 1);
+  CHECK(rg_rows(db, c) == 100);
+  CHECK(where(db, c, 99).first.fsid != 0);
+  CHECK(where(db, c, 100).first.fsid == 0);
+  // 3. Too few again; every row once.
+  CHECK_FALSE(seal(db.ss, c));
+  auto rows = scan_rows(db, c);
+  REQUIRE(rows.size() == 150);
+  CHECK(rows[149] == std::string(1000, 'a' + 149 % 26));
+}
+
+// Verify the seal counts a value out of line in TOAST at its own
+// length, not its pointer's (../COLSTORE.md §7).
+// 1. With TOAST on, row groups full at 100 rows' bytes; insert 100
+//    rows of 2,000 bytes, each moved out of line.
+// 2. The seal makes one row group of 100 rows, each b whole.
+TEST_CASE("the seal counts a value in TOAST at its length") {
+  col_db_t db(0, true);
+  REQUIRE(sm3::cat_set_rg_bytes(db.cat, 100 * wide_bytes(2000)) == 0);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. The rows, out of line.
+  insert_wide(db, c, 0, 100, 2000);
+  db.begin();
+  CHECK(toast_chunks(db.ss, db.s, c) >= 100);
+  db.commit();
+  // 2. One row group.
+  CHECK(seal(db.ss, c));
+  CHECK(rg_rows(db, c) == 100);
+  db.begin(sm1::xctlevel_t::repeatable_read);
+  auto rows = whole_rows(db.ss, c);
+  db.commit();
+  REQUIRE(rows.size() == 100);
+  CHECK(rows[42] == std::string(2000, 'a' + 42 % 26));
+}
+
+// Verify a commit queues the seal at a row group's bytes, and a bulk
+// load writes row groups full at their bytes (../COLSTORE.md §10.4).
+// 1. Row groups full at 100 rows' bytes; attach a sealer; commit 99
+//    rows of 1,000 bytes: no row group.
+// 2. Commit one more: the table is queued and sealed, 100 rows.
+// 3. Bulk load 250 rows of 1,000 bytes into d: two row groups of 100
+//    rows, and 50 rows in the delta store.
+TEST_CASE("a commit seals at a row group's bytes; a load writes them") {
+  col_db_t db;
+  REQUIRE(sm3::cat_set_rg_bytes(db.cat, 100 * wide_bytes(1000)) == 0);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  uint64_t d = make(db, "d", true);
+  db.commit();
+  // 1. Not yet.
+  attach_sealer(db);
+  insert_wide(db, c, 0, 99, 1000);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, c) == 0);
+  // 2. Now.
+  insert_wide(db, c, 99, 100, 1000);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, c) == 1);
+  CHECK(rg_rows(db, c) == 100);
+  sm3::sealer_detach(db.cat);
+  // 3. The load.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, d, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::loader_t *l = nullptr;
+  REQUIRE_MESSAGE(sm3::tbl_load_open(t, l) == 0, sm1::errmsg());
+  for (int i = 0; i < 250; i++) {
+    row_t r(i, std::string(1000, 'x'));
+    uint64_t id = 0;
+    REQUIRE_MESSAGE(sm3::tbl_load_add(l, r.d, r.null, id) == 0, sm1::errmsg());
+  }
+  REQUIRE_MESSAGE(sm3::tbl_load_close(l) == 0, sm1::errmsg());
+  sm3::tbl_close(t);
+  db.commit();
+  CHECK(row_groups(db, d) == 2);
+  CHECK(rg_rows(db, d) == 200);
+  CHECK(scan_rows(db, d).size() == 250);
+}
+
+// Verify a row group full at its bytes is compacted, not eliminated,
+// while half of its own rows live, and eliminated under half
+// (../COLSTORE.md §11.3).
+// 1. Row groups full at 100 rows' bytes; seal 100 rows of 1,000
+//    bytes; attach a sealer.
+// 2. Delete 25 rows, then scan: the sealer compacts the row group
+//    into version 1, of 75 rows.
+// 3. Delete 30 more, then scan: 45 live, under half of 100: the
+//    sealer eliminates it, and its rows are in the delta store.
+TEST_CASE("a row group full at its bytes is eliminated under half its rows") {
+  col_db_t db;
+  REQUIRE(sm3::cat_set_rg_bytes(db.cat, 100 * wide_bytes(1000)) == 0);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. The row group; the sealer.
+  insert_wide(db, c, 0, 100, 1000);
+  REQUIRE(seal(db.ss, c));
+  std::vector<uint64_t> first = rg_ids(db, c);
+  REQUIRE(first.size() == 1);
+  attach_sealer(db);
+  // 2. Compacted.
+  delete_in(db, c, first[0], 25);
+  scan_rows(db, c);
+  sm3::sealer_wait_idle(db.cat);
+  std::vector<uint64_t> next = rg_ids(db, c);
+  REQUIRE(next.size() == 1);
+  CHECK(sm3::fsid_version(next[0]) == 1);
+  CHECK(rg_rows(db, c) == 75);
+  // 3. Eliminated.
+  delete_in(db, c, next[0], 30);
+  scan_rows(db, c);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, c) == 0);
+  CHECK(scan_rows(db, c).size() == 45);
+  sm3::sealer_detach(db.cat);
+}

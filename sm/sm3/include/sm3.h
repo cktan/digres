@@ -1190,6 +1190,15 @@ int cat_set_toast(catalog_t* cat, bool on);
 int cat_set_rg_rows(catalog_t* cat, uint32_t rows);
 
 /*
+ * Give the column store tables of the catalog row groups full at
+ * bytes bytes of values, fewer than the 128 MB they have
+ * (../COLSTORE.md §7), so that a seal of wide rows comes sooner: for
+ * tests. Before the tables have rows. 0, or -1 with SM_ERR_INVALID
+ * for bytes 0 or past 128 MB.
+ */
+int cat_set_rg_bytes(catalog_t* cat, uint64_t bytes);
+
+/*
  * Drop the index oid of the table: its name, its place in the
  * table's definition, and its entries.
  */
@@ -1709,8 +1718,9 @@ int tbl_delete_at(table_t* table, place_t place, uint64_t id);
  * (../COLSTORE.md §10.1), in the caller's transaction, which runs at
  * READ COMMITTED: its first rows, each locked if it is free now and
  * passed over if not, erased with a sealed tombstone, and written as
- * a new row group of rg_max_rows rows. With fewer rows to take, none
- * is sealed: sealed is false, and nothing is left written.
+ * a new row group, full at rg_max_rows rows or rg_max_bytes bytes
+ * (../COLSTORE.md §7). With too few rows to take, none is sealed:
+ * sealed is false, and nothing is left written.
  */
 int tbl_seal(table_t* table, bool& sealed);
 

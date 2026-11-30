@@ -45,6 +45,15 @@ struct tblname_hash_t {
   }
 };
 
+/*
+ * Rows put into a column store table's delta store, and their bytes
+ * as row_bytes counts them, toward its seal (../COLSTORE.md §10.4).
+ */
+struct col_delta_t {
+  uint64_t rows = 0;
+  uint64_t bytes = 0;
+};
+
 } // namespace sm3
 
 /*
@@ -150,6 +159,8 @@ struct sm3::catalog_t {
   /* The rows of a row group; 0 is rg_max_rows (cat_set_rg_rows).
      Atomic: the sealer's thread reads it while a test sets it. */
   std::atomic<uint32_t> rg_rows{0};
+  /* The bytes of a full row group; 0 is rg_max_bytes (cat_set_rg_bytes). */
+  std::atomic<uint64_t> rg_bytes{0};
 
   /*
    * The delta rows and delete markers of each prepared transaction,
@@ -158,7 +169,7 @@ struct sm3::catalog_t {
    * loses them, and a scan catches what they miss.
    */
   struct prepared_counts_t {
-    std::unordered_map<uint64_t, uint64_t> inserts;
+    std::unordered_map<uint64_t, col_delta_t> inserts;
     std::map<std::pair<uint64_t, uint64_t>, uint64_t> marks;
   };
   std::mutex prepared_mu;
@@ -260,10 +271,10 @@ struct sm3::session_t {
   std::vector<uint64_t> drop_nsps;
   /*
    * The rows the transaction put into each column store table's delta
-   * store, by table oid, for the seal's counts at its commit
-   * (../COLSTORE.md §10.4).
+   * store, and their bytes, by table oid, for the seal's counts at its
+   * commit (../COLSTORE.md §10.4).
    */
-  std::unordered_map<uint64_t, uint64_t> col_inserts;
+  std::unordered_map<uint64_t, col_delta_t> col_inserts;
   /*
    * The delete markers the transaction put on each row group, by
    * (table oid, rg_id), for RG compaction's counts at its commit

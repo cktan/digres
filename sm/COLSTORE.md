@@ -63,7 +63,7 @@ SELECT sum(amount) FROM ev WHERE kind = 'view';
 
 | Term | Meaning |
 | --- | --- |
-| row group (RG) | a set of at most 10k rows of one table, sealed together; the unit of pruning and of a scan's batch |
+| row group (RG) | a set of at most 10k rows, or 128 MB of values, of one table, sealed together; the unit of pruning and of a scan's batch |
 | column group (CG) | the values of one column in one RG, as an array; one immutable file |
 | delta store | the table's keyless row store in RocksDB; new rows and new versions of rows go there first |
 | seal | the transaction that moves rows from the delta store into a new RG |
@@ -114,16 +114,17 @@ SELECT sum(amount) FROM ev WHERE kind = 'view';
 | dictionary | for each CG, sorted in key order | §5.2 |
 | encodings | plain, dictionary, delta for sorted integers; zstd on each CG | §5 |
 | the longest value | 2,048 bytes; a longer one is refused at its write, and goes into a row store table that a query joins | §5.4 |
-| RG size | 10k rows | §7 |
+| RG size | 10k rows, or 128 MB of values, whichever comes first | §7 |
 | the seal | pessimistic; its tombstones are transparent to first-committer-wins | §10 |
 | RG compaction | at 20% dead rows, the next version of the same RG, at most 3; then elimination, whose moved-in versions are transparent in the same way | §11 |
 
-The constants (10k rows, 2,048 bytes, 32 bytes, 4 KB, 20%, 50%)
-may change. An RG key records the real sizes of its CGs,
-so a change of a constant does not make an existing file wrong.
-A test can give a catalog smaller RGs (`sm3::cat_set_rg_rows`),
-so that a seal, an RG compaction and an elimination come after a
-few hundred rows. The 20% and 50% are of the RG size set.
+The constants (10k rows, 128 MB, 2,048 bytes, 32 bytes, 4 KB,
+20%, 50%) may change. An RG key records the real sizes of its
+CGs, so a change of a constant does not make an existing file
+wrong. A test can give a catalog smaller RGs
+(`sm3::cat_set_rg_rows`, `sm3::cat_set_rg_bytes`), so that a
+seal, an RG compaction and an elimination come after a few
+hundred rows. The 20% and 50% are of the RG size set.
 
 **Which level owns each part:**
 
@@ -475,20 +476,28 @@ none, for a CG of nulls alone, which no equality matches.
 
 ## 7. The size of an RG
 
-**An RG holds 10k rows.** The seal and a bulk load make only
-RGs of 10k rows:
+**An RG is full at 10k rows, or at 128 MB of values, whichever
+comes first** (`rg_max_rows`, `rg_max_bytes` in
+`sm3/src/colstore/colstore.h`). The seal and a bulk load make
+only full RGs:
 
-- The seal takes 10k rows, or undoes itself (§10.1).
+- The seal takes a full RG, or undoes itself (§10.1).
 - A bulk load writes full RGs, and sends the rows past the last
   one to the delta store (§9.2).
 
 Only RG compaction makes a version of fewer rows: the live rows
 of the version that it rewrites (§11.2).
 
-- **The size of a CG needs no limit.** A value of a CG is at
-  most 2,048 bytes (§5.4). So a CG holds at most about 20 MB
-  before encoding. If the row limit or the value's limit is
-  raised, a limit on a CG's size comes back with it.
+- **The bytes of a row are what its CGs hold before encoding**
+  (`row_bytes`): 8 for its `_id`, and each non-null value's
+  bytes, a varlena with its header. A value in TOAST counts as
+  the value, not as its pointer.
+- **The bytes bound the memory of the seal and of a bulk load**,
+  which build the whole RG in memory. Without them, an RG of
+  wide rows, 10k rows of up to 64 KB, would take 640 MB.
+- **An RG of wide rows holds fewer rows.** Rows of 6.4 KB or more
+  in place make RGs of fewer than 10k rows. One row is at most
+  about 3.2 MB in place, so an RG has at least about 40 rows.
 - **An RG is a scan's unit**, as a page is to PostgreSQL's
   `heapgetpage()`: a scan reads an RG and applies its markers.
   It is also the unit of `ANALYZE`'s sample.
@@ -756,10 +765,11 @@ statement. They do not pass through the delta store.
 1. Draw each row's `_id` from the table's sequence, one at a
    time, as sm1 has no draw of a batch. `rewrite_table`
    (`copy_rows`) keeps each row's old `_id` instead.
-2. Add 10k rows to the RG being built, in memory.
+2. Add rows to the RG being built, in memory, until it is full
+   (§7).
 3. Write the CG files, and put the file set key and the filter
    keys of a new RG (§4.5).
-4. Repeat until fewer than 10k rows are left.
+4. Repeat until the rows left do not make a full RG.
 5. Insert the rows that are left into the delta store, as
    `INSERT` does. A later seal takes them.
 
@@ -773,8 +783,8 @@ statement. They do not pass through the delta store.
 - **An abort or a rollback to a savepoint** unlinks the files,
   from the transaction's list, and the undo list removes the
   keys (§13).
-- **The memory is one RG**: 10k rows, of values of 2,048 bytes
-  at most, until the RG is written.
+- **The memory is one RG**: 10k rows or 128 MB of values, until
+  the RG is written.
 
 ---
 
@@ -785,10 +795,11 @@ statement. They do not pass through the delta store.
 The seal moves rows from the delta store into a new RG. It is a
 transaction of its own.
 
-1. Read the delta store's `_id`s in order. With fewer than 10k,
+1. Read the delta store's `_id`s in order, and the bytes of its
+   rows (§7). With fewer than 10k rows and fewer than 128 MB,
    stop: there is nothing to seal.
 2. Set a savepoint.
-3. For each row, until 10k are taken (§7):
+3. For each row, until the RG is full (§7):
    1. Try the row's exclusive lock. If another transaction holds
       a lock on the row, a reader's `FOR SHARE` included, skip
       the row. It stays in the delta store, and a later seal
@@ -798,8 +809,8 @@ transaction of its own.
       since step 1 is skipped.
    3. Add the row to the RG being built. A value out of line in
       TOAST is read back whole.
-4. With fewer than 10k rows taken, roll back to the savepoint:
-   no partial RG.
+4. With too few rows taken for a full RG, roll back to the
+   savepoint: no partial RG.
 5. Draw a new `rg_id`. Write each CG's file of its version 0,
    `fsid` `rg_id << 2`, and fsync the files and the directory.
 6. Put the RG key, and a filter key for each CG. The new version
@@ -879,19 +890,23 @@ no rw-edge.
   pool: a seal writes and fsyncs an RG's files, which would delay
   the passes of the btree and row reapers.
 - **The insert path counts, for each table, in memory,** the
-  rows of its delta store, an update's new version of a row of
-  an RG among them: each transaction counts its own, and
-  hands them to the sealer at its commit, so a seal never starts
-  before the rows it is to take are committed. At 10k rows the
-  table is queued (§7). A prepared transaction's counts wait,
+  rows of its delta store and their bytes (§7), an update's new
+  version of a row of an RG among them: each transaction counts
+  its own, and hands them to the sealer at its commit, so a seal
+  never starts before the rows it is to take are committed. At
+  10k rows or 128 MB the table is queued, and both counts start
+  again at 0. A prepared transaction's counts wait,
   by its gid, for its `COMMIT PREPARED` (`sm3::commit_prepared`);
   `ROLLBACK PREPARED` drops them. A restart loses them, and a
   scan catches the rows (below).
-- **A scan that reads 10k rows or more of a delta store also
-  queues a seal job.** The counts start at 0 when the database
-  opens, so this catches a delta store that grew before a
-  restart. Until then, a delta store can hold up to twice the
-  limit.
+- **A scan that reads 10k rows or more of a delta store, or
+  128 MB of its tuples, also queues a seal job.** The counts
+  start at 0 when the database opens, so this catches a delta
+  store that grew before a restart. Until then, a delta store
+  can hold up to twice the limit. The scan counts a value in
+  TOAST as its pointer, as reading the value would cost the
+  scan: so a delta store of rows in TOAST waits for the counts
+  of new rows.
 - **The seal takes no partial RG.** An idle table keeps fewer
   than 10k rows in its delta store. A scan reads them as rows
   of a row store table.
@@ -918,7 +933,7 @@ meets it.
 | --- | --- | --- |
 | the fold | markers of 1% of a version's rows | the markers into the version's validmap |
 | RG compaction | 20% of a version's rows dead, versions 0 to 2 | the next version, with the live rows alone |
-| elimination | 20% of version 3's rows dead, or an RG under half of 10k rows live | the live rows into the delta store |
+| elimination | 20% of version 3's rows dead, or an RG under half of its version 0's rows live | the live rows into the delta store |
 | the cleanup | no snapshot sees an old version | its markers and validmap erased |
 
 ### 11.1 The fold
@@ -1068,8 +1083,9 @@ can add a shadow marker. The cleanup (`col_cleanup`):
   memory start at 0 when the database opens, and a scan catches
   what they miss.
 - **The job decides** (`rg_plan()` in
-  `sm3/src/colstore/sealer.cc`): an RG under half of 10k rows
-  live is eliminated; else one 20% dead is compacted, or
+  `sm3/src/colstore/sealer.cc`): an RG under half of its
+  version 0's rows live is eliminated, as version 0 was a full
+  RG (§7); else one 20% dead is compacted, or
   eliminated at version 3; else nothing is done.
 - **The cleanups are tried each second**, while any is left, as
   the reapers' passes are.
@@ -1405,6 +1421,13 @@ random CGs and random bounds, against a test of every value.
     each round. `SM3_SEED` picks another workload, `SM3_SEALER`
     runs the sealer's own jobs too, and `SM3_TOAST` writes values
     out of line.
+25. **An RG full at its bytes** (§7): the bytes of a full RG are
+    set in range only; the seal makes an RG of fewer than 10k
+    rows at its bytes, and no partial one; a value in TOAST
+    counts at its length; a commit queues the seal at an RG's
+    bytes, and a bulk load writes RGs full at their bytes; such
+    an RG is compacted while half of its own rows live, and
+    eliminated under half.
 
 A test can give its catalog smaller RGs (§3), so that a seal or
 an RG compaction comes after a few hundred rows.
@@ -1434,6 +1457,10 @@ update by name (`update-at`) and the cleanup that waits for it; a
 `FOR SHARE` holder, which stops elimination and not RG compaction;
 `SM_ERR_CONFLICT` and `SM_ERR_UPDATED` for a row changed since; a
 prepared delete across a restart; a delete older than the seal.
+`rel/test/test_colstore_bytes.rel` gives RGs full at 100 wide
+rows' bytes (`set-rg-bytes`): too few bytes seal nothing; a
+commit that makes them enough queues the seal; the rows past a
+full RG stay in the delta store.
 `rel/test/test_toast.rel`, with TOAST on: 10k rows of values of
 2,000 bytes inserted one at a time, sealed by the seal's job,
 read back whole; a value of 2,049 bytes refused; a REPEATABLE

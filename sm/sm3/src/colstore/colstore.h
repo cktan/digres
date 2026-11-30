@@ -49,6 +49,19 @@ inline uint32_t rg_rows(const catalog_t *cat) {
   return rows ? rows : rg_max_rows;
 }
 
+/*
+ * The bytes of a row group's values before encoding, in its CGs
+ * (../COLSTORE.md §7): a row group is full at rg_rows rows or at
+ * this many bytes, whichever comes first.
+ */
+constexpr uint64_t rg_max_bytes = uint64_t{128} << 20;
+
+/* The bytes of a full row group of cat's tables: fewer if a test set them. */
+inline uint64_t rg_bytes(const catalog_t *cat) {
+  const uint64_t bytes = cat->rg_bytes.load(std::memory_order_relaxed);
+  return bytes ? bytes : rg_max_bytes;
+}
+
 /* The name of the _id CG's file, among the columns' attnums. */
 constexpr const char *rg_id_name = "id";
 
@@ -111,6 +124,7 @@ struct rg_build_t {
   std::vector<uint64_t> ids;
   std::vector<std::vector<std::string>> vals; /* by column */
   std::vector<std::vector<bool>> nulls;       /* by column */
+  uint64_t bytes = 0; /* of the rows added, as row_bytes counts them */
 };
 
 /* Begin building row groups for table. */
@@ -120,6 +134,21 @@ void rg_build_begin(rg_build_t &b, table_t *table);
 int rg_build_add(rg_build_t &b, uint64_t id,
                  std::span<const sm2::datum_t> values,
                  std::span<const bool> isnull);
+
+/*
+ * Whether the rows added make a full row group: rg_rows of them, or
+ * rg_bytes (../COLSTORE.md §7).
+ */
+bool rg_build_full(const rg_build_t &b);
+
+/*
+ * The bytes a row of def takes in a row group's CGs before encoding
+ * (../COLSTORE.md §7), into bytes: its _id's 8, and each non-null
+ * value's, a varlena with its header. A TOAST pointer counts as the
+ * value it names would. Returns 0, or -1 for a datum sm2 cannot read.
+ */
+int row_bytes(const table_def_t &def, std::span<const sm2::datum_t> values,
+              std::span<const bool> isnull, uint64_t &bytes);
 
 /*
  * Write the rows added since the last flush as one row group: draw
@@ -362,10 +391,11 @@ int col_eliminate(table_t *table, uint64_t fsid, const movein_fn &movein,
                   bool &done);
 
 /*
- * Count rows put into table oid's delta store; at rg_max_rows the
+ * Count rows put into table oid's delta store, and their bytes as
+ * row_bytes counts them; at a full row group's rows or bytes the
  * table is queued for its seal (sealer.cc). A no-op with no sealer.
  */
-void sealer_count(const catalog_t *cat, uint64_t oid, uint64_t rows);
+void sealer_count(const catalog_t *cat, uint64_t oid, const col_delta_t &d);
 
 /*
  * Count delete markers committed on the row group of file set fsid of

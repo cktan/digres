@@ -1,0 +1,83 @@
+# test_colstore_bytes.rel -- a row group of a column store table is
+# full at 10,000 rows or at its bytes, whichever comes first
+# (../../COLSTORE.md §7, §10.4), through sm.h. Row groups here are
+# full at 101,600 bytes: 100 rows of (int4, 1,000 bytes of text),
+# each 8 + 4 + 1,004 bytes.
+#
+# 1. The bytes of a full row group are taken in range only.
+# 2. 99 wide rows committed: too few bytes, so no seal is queued,
+#    and a seal by hand seals nothing.
+# 3. One more row committed: the commit queues the seal, which
+#    seals the 100 rows into one row group.
+# 4. 150 more rows: the seal takes 100 more, and 50 stay in the
+#    delta store, too few to seal; a scan gives every row once.
+
+(def test-dir (string (or (os/getenv "REL_TMP") "/tmp")
+                      "/sm_rel_test_colstore_bytes"))
+(rm-rf test-dir)
+(env-init test-dir)
+(env-attach test-dir)
+(db-create "cbdb")
+(db-open "cbdb")
+
+# The message of the error expr raises, or "no error".
+(defmacro err-of [expr]
+  ~(try (do ,expr "no error") ([e] (string e))))
+
+# Insert rows a = from .. to - 1 into the table named t, b 1,000
+# bytes, in one transaction; the _id of the last.
+(defn insert-wide [t from to]
+  (var last 0)
+  (begin :rc)
+  (for i from to
+    (set last (_insert t [i (string/repeat "x" 1000)])))
+  (commit)
+  last)
+
+# 1. In range only.
+(assert-eq (nil? (string/find "out of range" (err-of (set-rg-bytes 0))))
+           false "0 bytes is out of range")
+(assert-eq (nil? (string/find "out of range"
+                              (err-of (set-rg-bytes 134217729))))
+           false "128 MB and a byte is out of range")
+(set-rg-bytes 101600)
+
+(begin :rc)
+    (table-create cb
+      (columns (a :int4) (b :text))
+      :column-store)
+(commit)
+
+# 2. Too few bytes.
+(def first (insert-wide "cb" 0 99))
+(seal-wait)
+(begin :rc)
+    (assert-eq (seal cb) false "99 rows are too few bytes to seal")
+(commit)
+(begin :rr)
+    (assert-eq (rg-of cb first) 0 "the first row is in the delta store")
+(commit)
+
+# 3. A full row group by its bytes, sealed by the commit's count.
+(def hundredth (insert-wide "cb" 99 100))
+(seal-wait)
+(begin :rr)
+    (assert-eq (> (rg-of cb first) 0) true "the first row is sealed")
+    (assert-eq (> (rg-of cb hundredth) 0) true "the 100th row is sealed")
+(commit)
+
+# 4. 100 more sealed; 50 left.
+(def last (insert-wide "cb" 100 250))
+(seal-wait)
+(begin :rc)
+    (assert-eq (seal cb) false "50 rows are too few bytes to seal")
+(commit)
+(begin :rr)
+    (assert-eq (rg-of cb last) 0 "the last row is in the delta store")
+    (assert-eq (scan-count cb) 250 "every row once, sealed or not")
+(commit)
+
+(db-close)
+(env-detach :force true)
+(rm-rf test-dir)
+(print "test_colstore_bytes.rel: PASSED")

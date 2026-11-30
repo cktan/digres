@@ -102,6 +102,8 @@ struct sm3::scan_t {
   col_scan_t *col = nullptr;
   /* A column store table's delta rows read, for its seal's queue. */
   uint64_t delta_rows = 0;
+  /* Their tuples' bytes: a value in TOAST counts as its pointer. */
+  uint64_t delta_bytes = 0;
   /* That table's oid, for its seal's queue; 0 for any other table. */
   uint64_t col_oid = 0;
   /* The key of the last row, if a row group's: the delta cursor has none. */

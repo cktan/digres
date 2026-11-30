@@ -211,6 +211,22 @@ int need_values_fit(const sm3::table_t *t, std::span<const sm2::datum_t> values,
   return 0;
 }
 
+/*
+ * Count a row of t put into its delta store toward its seal, with
+ * its bytes, at the commit (../COLSTORE.md §10.4).
+ */
+int count_delta(sm3::table_t *t, std::span<const sm2::datum_t> values,
+                std::span<const bool> isnull) {
+  uint64_t n = 0;
+  if (sm3::row_bytes(*t->def, values, isnull, n) != 0) {
+    return -1;
+  }
+  sm3::col_delta_t &d = t->session->col_inserts[t->def->oid];
+  d.rows++;
+  d.bytes += n;
+  return 0;
+}
+
 /* A non-null datum's native bytes: a varlena's without its header. */
 int native(const sm2::type_t *type, int32_t typmod, const sm2::datum_t &d,
            std::string_view &out) {
@@ -821,7 +837,7 @@ int tbl_insert(table_t *table, std::span<const sm2::datum_t> values,
   // A column store table's delta grows toward its seal (§10.4),
   // counted at the commit.
   if (table->def->column_store) {
-    table->session->col_inserts[table->def->oid]++;
+    return count_delta(table, values, isnull);
   }
   return 0;
 }
@@ -1444,8 +1460,7 @@ int tbl_load_add(loader_t *l, std::span<const sm2::datum_t> values,
         rg_build_add(*l->rg, r, values, isnull) != 0) {
       return -1;
     }
-    if (l->rg->ids.size() >= rg_rows(table->session->cat) &&
-        rg_build_flush(*l->rg) != 0) {
+    if (rg_build_full(*l->rg) && rg_build_flush(*l->rg) != 0) {
       return -1;
     }
     id = r;
@@ -1511,7 +1526,9 @@ int tbl_load_close(loader_t *l) {
   // The rows past the last row group go into the delta store, under
   // their _ids, for a later seal (../COLSTORE.md §9.2).
   if (l->rg) {
-    l->table->session->col_inserts[l->table->def->oid] += l->rg->ids.size();
+    col_delta_t &d = l->table->session->col_inserts[l->table->def->oid];
+    d.rows += l->rg->ids.size();
+    d.bytes += l->rg->bytes;
     return rg_build_to_delta(*l->rg,
                              [&](uint64_t id, std::span<const sm2::datum_t> v,
                                  std::span<const bool> n) {
@@ -2214,8 +2231,7 @@ int tbl_update_at(table_t *table, place_t place, uint64_t id,
     return row_failed(table);
   }
   // It grows the delta toward its seal, as an insert does (§10.4).
-  table->session->col_inserts[table->def->oid]++;
-  return 0;
+  return count_delta(table, values, isnull);
 }
 
 /* Seal a row group of a column store table's delta; see sm3.h. */
@@ -2230,9 +2246,16 @@ int tbl_seal(table_t *table, bool &sealed) {
   }
   const table_def_t &def = *table->def;
   sm1::session_t *s = table->session->sm1;
-  // 1. The delta store's rows, in _id order.
+  const size_t ncols = def.columns.size();
+  std::vector<sm2::datum_t> d(ncols);
+  std::unique_ptr<bool[]> n(new bool[ncols]);
+  // 1. The delta store's rows, in _id order, and their bytes: too few
+  //    of both, and there is no full row group to seal (§7).
   std::vector<uint64_t> ids;
   {
+    const uint32_t max_rows = rg_rows(table->session->cat);
+    const uint64_t max_bytes = rg_bytes(table->session->cat);
+    uint64_t bytes = 0;
     sm2::rel_scan_t *sc = nullptr;
     if (sm2::rel_scan(table->rel, 0, UINT64_MAX, sc) != 0) {
       return -1;
@@ -2242,15 +2265,25 @@ int tbl_seal(table_t *table, bool &sealed) {
     int rc;
     while ((rc = sm2::rel_scannxt(sc, id, tuple)) == 0) {
       ids.push_back(id);
+      // The bytes count only while the rows are too few.
+      if (ids.size() < max_rows && bytes < max_bytes) {
+        uint64_t b = 0;
+        if (sm2::tup_deform(def.desc, tuple, d,
+                            std::span<bool>(n.get(), ncols)) != 0 ||
+            row_bytes(def, d, std::span<const bool>(n.get(), ncols), b) != 0) {
+          sm2::rel_scanend(sc);
+          return -1;
+        }
+        bytes += b;
+      }
     }
     sm2::rel_scanend(sc);
     if (rc < 0) {
       return -1;
     }
-  }
-  const uint32_t max_rows = rg_rows(table->session->cat);
-  if (ids.size() < max_rows) {
-    return 0;
+    if (ids.size() < max_rows && bytes < max_bytes) {
+      return 0;
+    }
   }
   // 2. A savepoint, so a seal of too few rows leaves nothing.
   int depth = sm1::savepoint(s);
@@ -2265,13 +2298,10 @@ int tbl_seal(table_t *table, bool &sealed) {
   rg_build_begin(b, table);
   sm1::rawpin_t *pin = sm1::rawpin_new();
   defer { sm1::rawpin_free(pin); };
-  const size_t ncols = def.columns.size();
-  std::vector<sm2::datum_t> d(ncols);
-  std::unique_ptr<bool[]> n(new bool[ncols]);
   // 3. Each row: locked if free now, else passed over; erased with a
-  //    sealed tombstone; added to the row group.
+  //    sealed tombstone; added to the row group, until it is full.
   for (uint64_t id : ids) {
-    if (b.ids.size() >= max_rows) {
+    if (rg_build_full(b)) {
       break;
     }
     std::string key = sm2::id_key(id);
@@ -2302,7 +2332,7 @@ int tbl_seal(table_t *table, bool &sealed) {
     }
   }
   // 4. Too few: no partial row group (../COLSTORE.md §10.4).
-  if (b.ids.size() < max_rows) {
+  if (!rg_build_full(b)) {
     return undo();
   }
   // 5. The row group, then the rows' chunks out of line.
@@ -2320,19 +2350,26 @@ int tbl_seal(table_t *table, bool &sealed) {
  * at the commit (../COLSTORE.md §11.3).
  */
 static int eliminate(table_t *table, uint64_t fsid, bool &done) {
-  uint64_t n = 0;
+  col_delta_t n;
   int rc = col_eliminate(
       table, fsid,
       [&](uint64_t id, std::span<const sm2::datum_t> values,
           std::span<const bool> isnull) {
-        n++;
+        uint64_t bytes = 0;
+        if (row_bytes(*table->def, values, isnull, bytes) != 0) {
+          return -1;
+        }
+        n.rows++;
+        n.bytes += bytes;
         return sm2::rel_movein_at(table->rel, id, values, isnull) != 0
                    ? row_failed(table)
                    : 0;
       },
       done);
   if (rc == 0 && done) {
-    table->session->col_inserts[table->def->oid] += n;
+    col_delta_t &d = table->session->col_inserts[table->def->oid];
+    d.rows += n.rows;
+    d.bytes += n.bytes;
   }
   return rc;
 }
@@ -3232,6 +3269,7 @@ int tbl_scannxt(scan_t *scan, uint64_t &id, pin_ref_t &ref,
                        : sm2::rel_scannxt(scan->rel, id, tuple);
     if (rc == 0 && scan->col_oid != 0) {
       scan->delta_rows++;
+      scan->delta_bytes += tuple.size();
     }
   }
   // A row group's row: its key, as the delta store would name it.
@@ -3349,10 +3387,12 @@ void tbl_scanend(scan_t *scan) {
     return;
   }
   col_scan_close(scan->col);
-  // A delta store a scan found that long is queued for its seal: a
-  // restart loses the inserts' counts (../COLSTORE.md §10.4).
+  // A delta store a scan found that long, or that large, is queued
+  // for its seal: a restart loses the inserts' counts
+  // (../COLSTORE.md §10.4).
   if (scan->col_oid != 0 && scan->session &&
-      scan->delta_rows >= rg_rows(scan->session->cat)) {
+      (scan->delta_rows >= rg_rows(scan->session->cat) ||
+       scan->delta_bytes >= rg_bytes(scan->session->cat))) {
     sealer_enqueue(scan->session->cat, scan->col_oid);
   }
   sm2::rel_scanend(scan->rel);
@@ -3821,8 +3861,7 @@ static int copy_rows(table_t *from, table_t *to, const column_conv_t *conv) {
     }
     if (rg) {
       if (rg_build_add(*rg, id, row.d, {row.null.get(), row.n}) != 0 ||
-          (rg->ids.size() >= rg_rows(to->session->cat) &&
-           rg_build_flush(*rg) != 0)) {
+          (rg_build_full(*rg) && rg_build_flush(*rg) != 0)) {
         return -1;
       }
       continue;
@@ -3855,7 +3894,9 @@ static int copy_rows(table_t *from, table_t *to, const column_conv_t *conv) {
   }
   // The rows past the last row group, for a later seal.
   if (rg) {
-    to->session->col_inserts[to->def->oid] += rg->ids.size();
+    col_delta_t &d = to->session->col_inserts[to->def->oid];
+    d.rows += rg->ids.size();
+    d.bytes += rg->bytes;
     return rg_build_to_delta(*rg,
                              [&](uint64_t id, std::span<const sm2::datum_t> v,
                                  std::span<const bool> n) {

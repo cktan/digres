@@ -655,7 +655,7 @@ int commit(session_t *s) {
   // Taken first: a failed commit, and the sweep's own, clear it.
   std::vector<uint64_t> nsps = std::move(s->drop_nsps);
   s->drop_nsps.clear();
-  std::unordered_map<uint64_t, uint64_t> inserts = std::move(s->col_inserts);
+  std::unordered_map<uint64_t, col_delta_t> inserts = std::move(s->col_inserts);
   s->col_inserts.clear();
   std::map<std::pair<uint64_t, uint64_t>, uint64_t> marks =
       std::move(s->col_marks);
@@ -671,8 +671,8 @@ int commit(session_t *s) {
     sm0::log_msg(sm1::loglevel_t::warn, "drop after commit: {}", sm1::errmsg());
   }
   // The rows are committed: they count toward each table's seal.
-  for (const auto &[oid, n] : inserts) {
-    sealer_count(s->cat, oid, n);
+  for (const auto &[oid, d] : inserts) {
+    sealer_count(s->cat, oid, d);
   }
   for (const auto &[key, n] : marks) {
     sealer_count_marks(s->cat, key.first, key.second, n);
@@ -728,8 +728,8 @@ int commit_prepared(session_t *s, std::string_view gid) {
     c = std::move(it->second);
     s->cat->prepared_counts.erase(it);
   }
-  for (const auto &[oid, n] : c.inserts) {
-    sealer_count(s->cat, oid, n);
+  for (const auto &[oid, d] : c.inserts) {
+    sealer_count(s->cat, oid, d);
   }
   for (const auto &[key, n] : c.marks) {
     sealer_count_marks(s->cat, key.first, key.second, n);

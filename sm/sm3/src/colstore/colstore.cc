@@ -269,11 +269,45 @@ int rg_build_add(rg_build_t &b, uint64_t id,
         return -1;
       }
       b.vals[i].push_back(sm2::make_varlena(full));
+      b.bytes += b.vals[i].back().size();
       continue;
     }
     b.vals[i].emplace_back(bytes);
+    b.bytes += bytes.size();
   }
   b.ids.push_back(id);
+  b.bytes += sizeof(uint64_t);
+  return 0;
+}
+
+/* Whether a row group is full; see colstore.h. */
+bool rg_build_full(const rg_build_t &b) {
+  const catalog_t *cat = tbl_session(b.table)->cat;
+  return b.ids.size() >= rg_rows(cat) || b.bytes >= rg_bytes(cat);
+}
+
+/* The bytes a row takes in a row group; see colstore.h. */
+int row_bytes(const table_def_t &def, std::span<const sm2::datum_t> values,
+              std::span<const bool> isnull, uint64_t &bytes) {
+  bytes = sizeof(uint64_t);
+  for (size_t i = 0; i < def.columns.size() && i < values.size(); i++) {
+    const column_def_t &c = def.columns[i];
+    if (c.dropped || (i < isnull.size() && isnull[i])) {
+      continue;
+    }
+    std::string_view v;
+    if (sm2::datum_bytes(c.type, c.typmod, values[i], v) != 0) {
+      return -1;
+    }
+    // A pointer counts as the varlena rg_build_add reads back: the
+    // shortest header, then the value.
+    sm2::toast_ptr_t p;
+    if (c.type->len < 0 && sm2::parse_toast_ptr(v, p)) {
+      bytes += p.len + (p.len <= 126 ? 1 : 4);
+      continue;
+    }
+    bytes += v.size();
+  }
   return 0;
 }
 
@@ -363,6 +397,7 @@ int rg_build_flush(rg_build_t &b) {
   b.rows0 = 0;
   b.dropped.clear();
   b.ids.clear();
+  b.bytes = 0;
   for (size_t i = 0; i < b.vals.size(); i++) {
     b.vals[i].clear();
     b.nulls[i].clear();

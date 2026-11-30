@@ -2861,6 +2861,17 @@ static Janet cfun_set_rg_rows(int32_t argc, Janet *argv) {
   return janet_wrap_nil();
 }
 
+/* (set-rg-bytes n): the bytes of a full row group, for tests. */
+static Janet cfun_set_rg_bytes(int32_t argc, Janet *argv) {
+  janet_fixarity(argc, 1);
+  session_ctx_t *s = require_session();
+  uint64_t bytes = static_cast<uint64_t>(janet_getinteger64(argv, 0));
+  if (sm_set_rg_bytes(s->session, bytes) != 0) {
+    panic_sm_error("set-rg-bytes sm_set_rg_bytes");
+  }
+  return janet_wrap_nil();
+}
+
 /* (seal table): seal a row group of a column store table. */
 static Janet cfun_seal(int32_t argc, Janet *argv) {
   janet_fixarity(argc, 1);
@@ -3954,6 +3965,8 @@ static const JanetReg s_rel_cfuns[] = {
     {"_markers-of", cfun_markers_of, "internal"},
     {"set-rg-rows", cfun_set_rg_rows,
      "(set-rg-rows n) -- the rows of a full row group, for tests"},
+    {"set-rg-bytes", cfun_set_rg_bytes,
+     "(set-rg-bytes n) -- the bytes of a full row group, for tests"},
     {"_scan", cfun_scan, "internal"},
     {"_scan-count", cfun_scan_count, "internal"},
     {"_scan-columns", cfun_scan_columns, "internal"},

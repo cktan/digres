@@ -502,6 +502,15 @@ int cat_set_rg_rows(catalog_t *cat, uint32_t rows) {
   return 0;
 }
 
+/* Set the bytes of a full row group, for tests; see sm3.h. */
+int cat_set_rg_bytes(catalog_t *cat, uint64_t bytes) {
+  if (!cat || bytes == 0 || bytes > rg_max_bytes) {
+    return sm1::seterr(sm1::SM_ERR_INVALID, "rg bytes: out of range");
+  }
+  cat->rg_bytes = bytes;
+  return 0;
+}
+
 /* Close a catalog; nullptr is a no-op. */
 void cat_close(catalog_t *cat) { delete cat; }
 

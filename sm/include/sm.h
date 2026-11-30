@@ -1693,6 +1693,13 @@ int sm_tbl_rg_markers(sm_tbl_t* tbl, uint64_t fsid, size_t* n);
 int sm_set_rg_rows(sm_session_t* session, uint32_t rows);
 
 /*
+ * Give the column store tables of the session's catalog row groups
+ * full at bytes bytes of values, 1 to 128 MB (../COLSTORE.md §7),
+ * before they have rows. For tests.
+ */
+int sm_set_rg_bytes(sm_session_t* session, uint64_t bytes);
+
+/*
  * Wait until the seal's job of the session's database has nothing
  * to do: the tables a commit queued are sealed (../COLSTORE.md
  * §10.4). For tests.

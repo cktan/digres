@@ -8,13 +8,13 @@
  * thread for each catalog, which seals the tables queued to it, a
  * row group at a time, each in a READ COMMITTED transaction of its
  * own. The insert path counts the rows put into a column store
- * table's delta store, and queues the table at rg_max_rows; a scan
- * that reads that many of them queues it too, for counts a restart
- * lost. The same worker folds a row group's delete markers into its
- * validmap, compacts a row group that delete markers committed on it
- * have made a fifth dead into its next version, eliminates one at its
- * last version or under half live, and cleans up the versions no
- * snapshot sees (../../COLSTORE.md §11.1 to §10.4).
+ * table's delta store, and their bytes, and queues the table at a
+ * full row group's rows or bytes; a scan that reads that many of
+ * them queues it too, for counts a restart lost. The same worker folds a row
+ * group's delete markers into its validmap, compacts a row group that delete
+ * markers committed on it have made a fifth dead into its next version,
+ * eliminates one at its last version or under half live, and cleans up the
+ * versions no snapshot sees (../../COLSTORE.md §11.1 to §10.4).
  */
 
 #include "colstore.h"
@@ -61,7 +61,7 @@ struct sealer_t {
   /* Old versions to clean up, by (table, fsid), once no snapshot
      sees them (../../COLSTORE.md §11.4): tried each second. */
   std::set<std::pair<uint64_t, uint64_t>> cleanups;
-  std::unordered_map<uint64_t, uint64_t> counts; /* delta rows put */
+  std::unordered_map<uint64_t, col_delta_t> counts; /* delta rows put */
   bool stop = false;
   bool busy = false; /* a table is being sealed */
   std::thread thread;
@@ -129,11 +129,12 @@ void seal_table(sealer_t *z, session_t *ss, uint64_t oid) {
 
 /*
  * The live rows of the row group whose RG key value is value, of file
- * set fsid, into live, and its rows into rows: its rows less those
- * its validmap and its delete markers name.
+ * set fsid, into live, its rows into rows, and its version 0's rows
+ * into rows0: its rows less those its validmap and its delete
+ * markers name.
  */
 int live_rows(table_t *t, uint64_t fsid, std::string_view value, uint64_t &live,
-              uint64_t &rows) {
+              uint64_t &rows, uint64_t &rows0) {
   rg_meta_t meta;
   std::vector<bool> dead;
   uint32_t ndead = 0, markers = 0;
@@ -142,6 +143,7 @@ int live_rows(table_t *t, uint64_t fsid, std::string_view value, uint64_t &live,
     return -1;
   }
   rows = meta.rows;
+  rows0 = meta.rows0 != 0 ? meta.rows0 : meta.rows;
   live = rows - std::min<uint64_t>(ndead, rows);
   return 0;
 }
@@ -153,8 +155,9 @@ enum rg_plan_t : int { plan_none = 0, plan_compact = 1, plan_eliminate = 2 };
  * What to do with file set fsid of table t, a row group's version,
  * into plan (../../COLSTORE.md §11.2, §11.3):
  * 1. Gone, as a job before took it: nothing.
- * 2. Under half a row group's rows live: eliminate it, so its rows
- *    are sealed again with others.
+ * 2. Under half its version 0's rows live: eliminate it, so its rows
+ *    are sealed again with others. Version 0 was a full row group, of
+ *    rg_rows rows or of rg_bytes bytes (../../COLSTORE.md §7).
  * 3. A fifth dead: compact it, or eliminate it at version 3.
  * 4. Else nothing.
  */
@@ -170,12 +173,12 @@ int rg_plan(table_t *t, uint64_t fsid, int &plan) {
   if (at == rgs.end()) {
     return 0;
   }
-  uint64_t live = 0, rows = 0;
-  if (live_rows(t, fsid, at->second, live, rows) != 0) {
+  uint64_t live = 0, rows = 0, rows0 = 0;
+  if (live_rows(t, fsid, at->second, live, rows, rows0) != 0) {
     return -1;
   }
   // 2. Small; 3. a fifth dead.
-  if (live < rg_rows(tbl_session(t)->cat) / 2) {
+  if (live < rows0 / 2) {
     plan = plan_eliminate;
   } else if ((rows - live) * 5 >= rows) {
     plan = fsid_version(fsid) < rg_last_version ? plan_compact : plan_eliminate;
@@ -464,17 +467,19 @@ void sealer_detach(catalog_t *cat) {
 }
 
 /* Count rows put into a delta store; see colstore.h. */
-void sealer_count(const catalog_t *cat, uint64_t oid, uint64_t rows) {
+void sealer_count(const catalog_t *cat, uint64_t oid, const col_delta_t &d) {
   std::lock_guard<std::mutex> g(g_mu);
   sealer_t *z = sealer_of(cat);
   if (!z) {
     return;
   }
   std::lock_guard<std::mutex> h(z->mu);
-  uint64_t &n = z->counts[oid];
-  n += rows;
-  if (n >= rg_rows(cat)) {
-    n = 0;
+  col_delta_t &n = z->counts[oid];
+  n.rows += d.rows;
+  n.bytes += d.bytes;
+  // A full row group's rows, or its bytes (../../COLSTORE.md §7).
+  if (n.rows >= rg_rows(cat) || n.bytes >= rg_bytes(cat)) {
+    n = col_delta_t();
     enqueue_locked(z, oid);
   }
 }
