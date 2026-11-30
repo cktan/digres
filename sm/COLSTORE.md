@@ -492,6 +492,11 @@ of the version that it rewrites (§11.2).
   (`row_bytes`): 8 for its `_id`, and each non-null value's
   bytes, a varlena with its header. A value in TOAST counts as
   the value, not as its pointer.
+- **The in-place count does not count a string longer than 2,048
+  bytes.** A column store table refuses one today (§5.4). With
+  the annex, it counts as its 30-byte annex pointer, and only a
+  limit of 4 GB in all counts its length
+  ([`COLANNEX_PLAN.md`](COLANNEX_PLAN.md) §6.1).
 - **The bytes bound the memory of the seal and of a bulk load**,
   which build the whole RG in memory. Without them, an RG of
   wide rows, 10k rows of up to 64 KB, would take 640 MB.

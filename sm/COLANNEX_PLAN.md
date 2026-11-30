@@ -208,7 +208,7 @@ limit:
 | Limit | Counts | Bounds |
 | --- | --- | --- |
 | 10k rows (`rg_max_rows`) | rows | a scan's unit, and the bitmaps of an RG |
-| 128 MB in place (`rg_max_bytes`) | the bytes the CGs hold before encoding: an annexed value counts as its pointer, 30 bytes | the memory of the seal and of a bulk load, which build the RG in memory |
+| 128 MB in place (`rg_max_bytes`) | the bytes the CGs hold before encoding; a string longer than 2,048 bytes is not counted, only its 30-byte annex pointer | the memory of the seal and of a bulk load, which build the RG in memory |
 | 4 GB in all (`rg_max_total_bytes`) | the bytes in place, and each annexed value's length | the delta store's row TOAST before a seal; one RG's annex, 4 files; how long one seal holds its row locks |
 
 - **An RG is full at the first limit it reaches.** The seal, a
