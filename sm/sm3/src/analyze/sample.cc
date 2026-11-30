@@ -366,7 +366,7 @@ int sample_columnar(sm3::table_t *table, uint64_t want, std::mt19937_64 &rng,
     return -1;
   }
   // 1. The row groups, and their live rows.
-  std::vector<std::pair<uint64_t, std::string>> rgs;
+  std::vector<sm1::fileset_t> rgs;
   if (sm1::fileset_list(sm3::tbl_session(table)->sm1, def.storeid, rgs) != 0) {
     return -1;
   }
@@ -376,9 +376,9 @@ int sample_columnar(sm3::table_t *table, uint64_t want, std::mt19937_64 &rng,
   for (size_t i = 0; i < rgs.size(); i++) {
     std::vector<bool> dead;
     uint32_t ndead = 0, markers = 0;
-    if (sm3::rg_meta_decode(rgs[i].second, metas[i]) != 0 ||
-        sm3::col_dead(table, rgs[i].first, metas[i].rows, dead, ndead,
-                      markers) != 0) {
+    if (sm3::rg_meta_decode(rgs[i].payload, metas[i]) != 0 ||
+        sm3::col_dead(table, rgs[i].rg_id, rgs[i].ver, metas[i].rows, dead,
+                      ndead, markers) != 0) {
       return -1;
     }
     live[i] = metas[i].rows - std::min<uint64_t>(ndead, metas[i].rows);
@@ -427,8 +427,8 @@ int sample_columnar(sm3::table_t *table, uint64_t want, std::mt19937_64 &rng,
     reservoir_t res{one, (want_rg * live[i] + pick_live - 1) / pick_live, rng};
     sm3::rg_read_t r;
     defer { sm3::rg_read_close(r); };
-    if (sm3::rg_read_open(table, rgs[i].first, std::move(metas[i]), {}, r) !=
-        0) {
+    if (sm3::rg_read_open(table, rgs[i].rg_id, rgs[i].ver, std::move(metas[i]),
+                          {}, r) != 0) {
       return -1;
     }
     while ((rc = sm3::rg_read_next(table, r, id, values,

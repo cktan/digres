@@ -11,9 +11,10 @@
  * deletes them in GC once no snapshot can see them, and sweeps
  * them when the database opens.
  *
- * A file set's files are under the store's RocksDB directory:
+ * A file set is named by a row group's id and its version,
+ * (rg_id, ver). Its files are under the store's RocksDB directory:
  *
- *   colstore/<storeid>/<fsid / 1024>/<fsid>.<name>
+ *   colstore/<storeid>/<rg_id / 256>/<rg_id>.<ver>.<name>
  */
 
 #include "error.h"
@@ -33,14 +34,48 @@ namespace fs = std::filesystem;
 
 namespace {
 
-/* File sets to a directory (../COLSTORE.md §4.1). */
-constexpr uint64_t per_dir = 1024;
+/* Row groups to a directory, each of up to 4 file sets (../COLSTORE.md §4.1).
+ */
+constexpr uint64_t per_dir = 256;
 
-/* The userkey of a file set: its fsid, big-endian. */
-std::string fs_userkey(uint64_t fsid) {
+/* The length of a file set's userkey: be64(rg_id), then ver's byte. */
+constexpr size_t userkey_len = 9;
+
+/* The userkey of file set (rg_id, ver). */
+std::string fs_userkey(uint64_t rg_id, uint32_t ver) {
   std::string k;
-  sm0::put_be64(k, fsid);
+  sm0::put_be64(k, rg_id);
+  k.push_back(static_cast<char>(ver));
   return k;
+}
+
+/* Fail with SM_ERR_INVALID if ver is past a row group's last version. */
+int check_ver(uint32_t ver) {
+  return ver <= sm1::fileset_last_ver
+             ? 0
+             : set_error(sm1::SM_ERR_INVALID, "file set version {} past {}",
+                         ver, sm1::fileset_last_ver);
+}
+
+/* The prefix of every file name of file set (rg_id, ver). */
+std::string file_prefix(uint64_t rg_id, uint32_t ver) {
+  return std::to_string(rg_id) + "." + std::to_string(ver) + ".";
+}
+
+/*
+ * The file set a file name names, into rg_id and ver: its digits up
+ * to the first '.', then the version's up to the second; false for a
+ * name that is not one.
+ */
+bool parse_file_name(const std::string &n, uint64_t &rg_id, uint32_t &ver) {
+  char *end = nullptr;
+  rg_id = strtoull(n.c_str(), &end, 10);
+  if (end == n.c_str() || *end != '.') {
+    return false;
+  }
+  const char *v = end + 1;
+  ver = static_cast<uint32_t>(strtoul(v, &end, 10));
+  return end != v && *end == '.';
 }
 
 /* The directory of store storeid's file sets, in the instance rdb. */
@@ -48,9 +83,9 @@ fs::path store_dir(const rocksdb::DB *rdb, uint64_t storeid) {
   return fs::path(rdb->GetName()) / "colstore" / std::to_string(storeid);
 }
 
-/* The directory of file set fsid. */
-fs::path set_dir(const rocksdb::DB *rdb, uint64_t storeid, uint64_t fsid) {
-  return store_dir(rdb, storeid) / std::to_string(fsid / per_dir);
+/* The directory of row group rg_id's file sets. */
+fs::path set_dir(const rocksdb::DB *rdb, uint64_t storeid, uint64_t rg_id) {
+  return store_dir(rdb, storeid) / std::to_string(rg_id / per_dir);
 }
 
 /* A name of a file set's file: letters, digits, '.' and '_'. */
@@ -99,17 +134,29 @@ int sync_dir(const fs::path &dir) {
 
 namespace sm1_internal {
 
-/* Unlink every file of file set fsid; see session.h. */
-void fileset_unlink(const rocksdb::DB *rdb, uint64_t storeid, uint64_t fsid) {
+/* Unlink every file of file set (rg_id, ver); see session.h. */
+void fileset_unlink(const rocksdb::DB *rdb, uint64_t storeid, uint64_t rg_id,
+                    uint32_t ver) {
   std::error_code ec;
-  fs::path dir = set_dir(rdb, storeid, fsid);
-  std::string prefix = std::to_string(fsid) + ".";
+  fs::path dir = set_dir(rdb, storeid, rg_id);
+  std::string prefix = file_prefix(rg_id, ver);
   for (const fs::directory_entry &e : fs::directory_iterator(dir, ec)) {
     std::string n = e.path().filename().string();
     if (n.compare(0, prefix.size(), prefix) == 0) {
       fs::remove(e.path(), ec);
     }
   }
+}
+
+/* The file set a userkey names; see session.h. */
+bool fileset_userkey_decode(std::string_view uk, uint64_t &rg_id,
+                            uint32_t &ver) {
+  if (uk.size() != userkey_len) {
+    return false;
+  }
+  rg_id = sm0::get_be64(uk.data());
+  ver = static_cast<uint8_t>(uk[8]);
+  return true;
 }
 
 /* Remove the directory of a store's file sets; see session.h. */
@@ -129,8 +176,8 @@ void fileset_discard(sm1::session_t *s, size_t n) {
 
 /*
  * Sweep the file sets of every store of db (../COLSTORE.md §13):
- * delete the files of an fsid none of whose versions is committed
- * and live, or prepared, and the directories of stores that are
+ * delete the files of a file set none of whose key's versions is
+ * committed and live, or prepared, and the directories of stores that are
  * gone. Run at open, after recovery, before any session.
  */
 void fileset_sweep(db_t *db) {
@@ -147,20 +194,22 @@ void fileset_sweep(db_t *db) {
       fs::remove_all(sd.path(), ec);
       continue;
     }
-    // The fsids whose files stay.
-    std::unordered_set<uint64_t> live;
+    // The file sets whose files stay, by their userkeys.
+    std::unordered_set<std::string> live;
     rocksdb::ReadOptions ro;
     ro.total_order_seek = true;
     std::string lo(1, key_class_fileset), hi(1, key_class_fileset + 1);
     rocksdb::Slice upper(hi);
     ro.iterate_upper_bound = &upper;
     std::unique_ptr<rocksdb::Iterator> it(st.rdb->NewIterator(ro, st.cf));
-    // The newest committed or prepared version of each fsid decides.
+    // The newest committed or prepared version of each file set
+    // decides.
     std::string decided;
     for (it->Seek(lo); it->Valid(); it->Next()) {
       version_t v;
       version_decode_key(it->key(), &v);
-      if (v.userkey.size() != 8 || !version_decode_value(it->value(), &v)) {
+      if (v.userkey.size() != userkey_len ||
+          !version_decode_value(it->value(), &v)) {
         continue;
       }
       std::string uk(v.userkey.data(), v.userkey.size());
@@ -173,22 +222,25 @@ void fileset_sweep(db_t *db) {
                               : xct_status(db, v.xid, &ts);
       // A prepared transaction's: kept, its fate still to come.
       if (state == XCT_IN_FLIGHT || state == XCT_ERROR) {
-        live.insert(sm0::get_be64(uk.data()));
+        live.insert(uk);
         decided = uk;
       } else if (state == XCT_COMMITTED) {
         if (!(v.flags & version_tombstone)) {
-          live.insert(sm0::get_be64(uk.data()));
+          live.insert(uk);
         }
         decided = uk;
       }
     }
-    // Every file of an fsid not live goes.
+    // Every file of a file set not live goes, and a file that names
+    // none.
     for (const fs::directory_entry &dd :
          fs::directory_iterator(sd.path(), ec)) {
       for (const fs::directory_entry &f :
            fs::directory_iterator(dd.path(), ec)) {
-        uint64_t fsid = strtoull(f.path().filename().c_str(), nullptr, 10);
-        if (!live.count(fsid)) {
+        uint64_t rg_id;
+        uint32_t ver;
+        if (!parse_file_name(f.path().filename().string(), rg_id, ver) ||
+            !live.count(fs_userkey(rg_id, ver))) {
           fs::remove(f.path(), ec);
         }
       }
@@ -199,23 +251,25 @@ void fileset_sweep(db_t *db) {
 } // namespace sm1_internal
 
 /* Write one file of a file set, durably; see sm1.h. */
-int sm1::fileset_write(sm1::session_t *s, uint64_t storeid, uint64_t fsid,
-                       std::string_view name, std::string_view bytes) {
-  if (xct_check_active(s) != 0 || check_name(name) != 0) {
+int sm1::fileset_write(sm1::session_t *s, uint64_t storeid, uint64_t rg_id,
+                       uint32_t ver, std::string_view name,
+                       std::string_view bytes) {
+  if (xct_check_active(s) != 0 || check_ver(ver) != 0 ||
+      check_name(name) != 0) {
     return -1;
   }
   const store_t &st = session_store(s, storeid);
   if (!st.cf) {
     return set_error(sm1::SM_ERR_NOTFOUND, "store {} does not exist", storeid);
   }
-  fs::path dir = set_dir(st.rdb, storeid, fsid);
+  fs::path dir = set_dir(st.rdb, storeid, rg_id);
   std::error_code ec;
   // Make the directories, and keep them: a new one is synced below.
   bool made = fs::create_directories(dir, ec);
   if (ec) {
     return set_errno_error(ec.value(), "make a file set directory");
   }
-  fs::path path = dir / (std::to_string(fsid) + "." + std::string(name));
+  fs::path path = dir / (file_prefix(rg_id, ver) + std::string(name));
   // A file is written once: an existing one is never replaced.
   int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
   if (fd < 0) {
@@ -238,19 +292,20 @@ int sm1::fileset_write(sm1::session_t *s, uint64_t storeid, uint64_t fsid,
 }
 
 /* Read a range of one file of a file set; see sm1.h. */
-int sm1::fileset_read(sm1::session_t *s, uint64_t storeid, uint64_t fsid,
-                      std::string_view name, uint64_t offset, uint64_t length,
-                      std::string &out) {
+int sm1::fileset_read(sm1::session_t *s, uint64_t storeid, uint64_t rg_id,
+                      uint32_t ver, std::string_view name, uint64_t offset,
+                      uint64_t length, std::string &out) {
   out.clear();
-  if (xct_check_active(s) != 0 || check_name(name) != 0) {
+  if (xct_check_active(s) != 0 || check_ver(ver) != 0 ||
+      check_name(name) != 0) {
     return -1;
   }
   const store_t &st = session_store(s, storeid);
   if (!st.cf) {
     return set_error(sm1::SM_ERR_NOTFOUND, "store {} does not exist", storeid);
   }
-  fs::path path = set_dir(st.rdb, storeid, fsid) /
-                  (std::to_string(fsid) + "." + std::string(name));
+  fs::path path = set_dir(st.rdb, storeid, rg_id) /
+                  (file_prefix(rg_id, ver) + std::string(name));
   int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
   if (fd < 0) {
     // A file a visible key names is missing: corruption.
@@ -293,15 +348,16 @@ int sm1::fileset_read(sm1::session_t *s, uint64_t storeid, uint64_t fsid,
 namespace {
 
 /*
- * Put a version of file set fsid: its payload, or a tombstone with
- * erase (../COLSTORE.md §4.5). A put is of an fsid never used, so
+ * Put a version of file set (rg_id, ver)'s key: its payload, or a
+ * tombstone with erase (../COLSTORE.md §4.5). A put is of a file set
+ * never used, so
  * it reads nothing. An erase waits for a writer in flight, and
  * judges first-committer-wins as any write does above read
  * committed. Returns 0 or -1.
  */
-int fs_write(sm1::session_t *s, uint64_t storeid, uint64_t fsid,
+int fs_write(sm1::session_t *s, uint64_t storeid, uint64_t rg_id, uint32_t ver,
              std::string_view payload, bool erase) {
-  if (xct_check_active(s) != 0) {
+  if (xct_check_active(s) != 0 || check_ver(ver) != 0) {
     return -1;
   }
   const store_t &st = session_store(s, storeid);
@@ -311,7 +367,7 @@ int fs_write(sm1::session_t *s, uint64_t storeid, uint64_t fsid,
   if (!st.owner && xct_check_readonly(s) != 0) {
     return -1;
   }
-  std::string uk = fs_userkey(fsid);
+  std::string uk = fs_userkey(rg_id, ver);
   // The latch names the key with its class: a row's userkey may
   // have the same bytes.
   std::string latch_key = std::string(1, key_class_fileset) + uk;
@@ -381,8 +437,8 @@ int fs_write(sm1::session_t *s, uint64_t storeid, uint64_t fsid,
                                   "that committed after this one began");
       }
       if (!live) {
-        return set_error(sm1::SM_ERR_NOTFOUND, "file set {} does not exist",
-                         fsid);
+        return set_error(sm1::SM_ERR_NOTFOUND,
+                         "file set ({}, {}) does not exist", rg_id, ver);
       }
       break;
     }
@@ -425,23 +481,24 @@ int fs_write(sm1::session_t *s, uint64_t storeid, uint64_t fsid,
 } // namespace
 
 /* Put a file set's key, naming its files; see sm1.h. */
-int sm1::fileset_put(sm1::session_t *s, uint64_t storeid, uint64_t fsid,
-                     std::string_view payload) {
+int sm1::fileset_put(sm1::session_t *s, uint64_t storeid, uint64_t rg_id,
+                     uint32_t ver, std::string_view payload) {
   if (payload.size() > sm1::max_datalen) {
     return set_error(sm1::SM_ERR_INVALID, "value of {} bytes exceeds {}",
                      payload.size(), sm1::max_datalen);
   }
-  return fs_write(s, storeid, fsid, payload, false);
+  return fs_write(s, storeid, rg_id, ver, payload, false);
 }
 
 /* Erase a file set's key; see sm1.h. */
-int sm1::fileset_erase(sm1::session_t *s, uint64_t storeid, uint64_t fsid) {
-  return fs_write(s, storeid, fsid, {}, true);
+int sm1::fileset_erase(sm1::session_t *s, uint64_t storeid, uint64_t rg_id,
+                       uint32_t ver) {
+  return fs_write(s, storeid, rg_id, ver, {}, true);
 }
 
 /* The file sets of a store the transaction sees; see sm1.h. */
 int sm1::fileset_list(sm1::session_t *s, uint64_t storeid,
-                      std::vector<std::pair<uint64_t, std::string>> &out) {
+                      std::vector<sm1::fileset_t> &out) {
   out.clear();
   if (xct_check_active(s) != 0) {
     return -1;
@@ -459,12 +516,14 @@ int sm1::fileset_list(sm1::session_t *s, uint64_t storeid,
   rocksdb::Slice upper(hi);
   ro.iterate_upper_bound = &upper;
   std::unique_ptr<rocksdb::Iterator> it(st.rdb->NewIterator(ro, st.cf));
-  // The first visible version of each fsid decides it.
+  // The first visible version of each file set's key decides it.
   std::string decided;
   for (it->Seek(lo); it->Valid(); it->Next()) {
     version_t v;
     version_decode_key(it->key(), &v);
-    if (v.userkey.size() != 8) {
+    sm1::fileset_t f;
+    if (!fileset_userkey_decode({v.userkey.data(), v.userkey.size()}, f.rg_id,
+                                f.ver)) {
       continue;
     }
     std::string uk(v.userkey.data(), v.userkey.size());
@@ -481,8 +540,8 @@ int sm1::fileset_list(sm1::session_t *s, uint64_t storeid,
     if (r == 1) {
       decided = uk;
       if (!(v.flags & version_tombstone)) {
-        out.emplace_back(sm0::get_be64(uk.data()),
-                         std::string(v.payload.data(), v.payload.size()));
+        f.payload.assign(v.payload.data(), v.payload.size());
+        out.push_back(std::move(f));
       }
     }
   }

@@ -1679,28 +1679,24 @@ int tbl_delete(table_t* table, uint64_t id, pin_ref_t& ref,
                std::string_view& old);
 
 /*
- * A row's place in a column store table (../COLSTORE.md §2): the
- * file set of the row group's version it was read from, and its
- * position there. fsid 0 is a row of the delta store.
+ * A row's place in a column store table (../COLSTORE.md §2): the row
+ * group and its version it was read from, and its position there.
+ * rg_id 0 is a row of the delta store.
  */
 struct place_t {
-    uint64_t fsid = 0; /* rg_id << 2 | version; 0: the delta store */
-    uint32_t rno  = 0;
+    uint64_t rg_id = 0; /* 0: the delta store */
+    uint32_t ver   = 0; /* the row group's version, 0 to 3 */
+    uint32_t rno   = 0;
 
     bool operator==(const place_t&) const = default;
 };
 
-/* The fsid of version version of row group rg_id (../COLSTORE.md §4.5). */
-inline uint64_t fsid_of(uint64_t rg_id, uint32_t version) {
-    return rg_id << 2 | version;
-}
-
 /*
  * The row of a column store table named (place, id) (../COLSTORE.md
- * §8): place is where it was read from, fsid 0 for the delta store;
+ * §8): place is where it was read from, rg_id 0 for the delta store;
  * tbl_scan_place gives it for a scan's last row.
  *
- * tbl_delete_at with fsid 0 is tbl_delete. With a row group's, it
+ * tbl_delete_at with rg_id 0 is tbl_delete. With a row group's, it
  * takes the row's exclusive lock, on its _id, then puts the row's
  * delete marker, at its place. tbl_update_at deletes so, then inserts values
  * into the delta store under the same _id. Above read committed, a
@@ -1725,8 +1721,8 @@ int tbl_delete_at(table_t* table, place_t place, uint64_t id);
 int tbl_seal(table_t* table, bool& sealed);
 
 /*
- * Compact file set fsid of a column store table, a row group's newest
- * version (../COLSTORE.md §11.2, §11.3), in the caller's transaction,
+ * Compact version ver of row group rg_id of a column store table, its
+ * newest (../COLSTORE.md §11.2, §11.3), in the caller's transaction,
  * at READ COMMITTED: below version 3, into its next version, with its
  * live rows alone; at version 3, by elimination (tbl_eliminate_rg).
  * A writer of the row group makes it give up: done is false, and
@@ -1734,18 +1730,19 @@ int tbl_seal(table_t* table, bool& sealed);
  * lock is on the row's _id. A writer of a row of an older version
  * writes the row's newest place.
  */
-int tbl_compact_rg(table_t* table, uint64_t fsid, bool& done);
+int tbl_compact_rg(table_t* table, uint64_t rg_id, uint32_t ver, bool& done);
 
 /*
- * Eliminate file set fsid of a column store table, a row group's
- * newest version (../COLSTORE.md §11.3), in the caller's transaction,
+ * Eliminate version ver of row group rg_id of a column store table,
+ * its newest (../COLSTORE.md §11.3), in the caller's transaction,
  * at READ COMMITTED: its live rows put into the delta store, under
  * their _ids, as moved-in versions, and the row group gone. A writer
  * of the row group, or a holder of a live row's lock, makes it give
  * up: done is false, and nothing is left written. A writer of a row
  * of the row group writes it in the delta store.
  */
-int tbl_eliminate_rg(table_t* table, uint64_t fsid, bool& done);
+int tbl_eliminate_rg(table_t* table, uint64_t rg_id, uint32_t ver,
+                     bool& done);
 int tbl_update_at(table_t* table, place_t place, uint64_t id,
                   std::span<const sm2::datum_t> values,
                   std::span<const bool> isnull);
@@ -1992,18 +1989,19 @@ int tbl_scan_columns(table_t* table, std::vector<bool> cols,
                      uint64_t last, scan_t*& out);
 
 /*
- * Fold the delete markers of file set fsid of a column store table
- * into its validmap (../COLSTORE.md §11.1), in the caller's
+ * Fold the delete markers of version ver of row group rg_id of a
+ * column store table into its validmap (../COLSTORE.md §11.1), in the caller's
  * transaction, at READ COMMITTED: X on the row group if no writer
  * holds IX, a new validmap, and the markers erased. A writer in
  * flight or prepared gives up: done is false, and nothing is
  * written.
  */
-int tbl_fold(table_t* table, uint64_t fsid, bool& done);
+int tbl_fold(table_t* table, uint64_t rg_id, uint32_t ver, bool& done);
 
 /* A version of a row group, as a transaction sees it: for tests. */
 struct rg_info_t {
-  uint64_t fsid = 0;    /* rg_id << 2 | version */
+  uint64_t rg_id = 0;
+  uint32_t ver = 0;     /* the row group's version, 0 to 3 */
   uint32_t rows = 0;    /* its rows */
   uint32_t dead = 0;    /* the rows its validmap and markers name */
   uint32_t markers = 0; /* its delete markers */
@@ -2011,28 +2009,28 @@ struct rg_info_t {
 
 /*
  * The versions of row groups of a column store table that the
- * transaction sees, in fsid order, into out (../COLSTORE.md §4.4):
+ * transaction sees, in (rg_id, ver) order, into out (../COLSTORE.md §4.4):
  * for tests.
  */
 int tbl_row_groups(table_t* table, std::vector<rg_info_t>& out);
 
 /*
- * The delete markers of file set fsid of a column store table that
- * the transaction sees, of a version gone from it too, into n
+ * The delete markers of version ver of row group rg_id of a column
+ * store table that the transaction sees, of a version gone from it too, into n
  * (../COLSTORE.md §11.4): for tests.
  */
-int tbl_rg_markers(table_t* table, uint64_t fsid, size_t& n);
+int tbl_rg_markers(table_t* table, uint64_t rg_id, uint32_t ver, size_t& n);
 
 /*
- * Erase the delete markers and validmap of file set fsid of a column
- * store table, an old version that RG compaction replaced in place
+ * Erase the delete markers and validmap of version ver of row group
+ * rg_id of a column store table, an old version that RG compaction replaced in place
  * (../COLSTORE.md §11.4), in the caller's transaction, once no
  * snapshot sees the version: done false, with nothing written, until
  * then.
  */
-int tbl_cleanup(table_t* table, uint64_t fsid, bool& done);
+int tbl_cleanup(table_t* table, uint64_t rg_id, uint32_t ver, bool& done);
 
-/* The place of the row a scan handed out last; fsid 0 for the delta's. */
+/* The place of the row a scan handed out last; rg_id 0 for the delta's. */
 place_t tbl_scan_place(const scan_t* scan);
 
 /*

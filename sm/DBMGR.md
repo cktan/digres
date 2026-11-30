@@ -407,7 +407,7 @@ out. No caller sees it.
 | `0x01` | `key_class_current` | a chained key's newest version | bytewise |
 | `0x02` | `key_class_old` | `be64(id)`: a chained key's older version | bytewise |
 | `0x04` | `key_class_page` | a page, unversioned | bytewise |
-| `0x05` | `key_class_fileset` | `be64(fsid)`, `~wts` (8B), `~seq` (4B): a file set's key | as class `0x00` |
+| `0x05` | `key_class_fileset` | `be64(rg_id)`, `ver` (1B), `~wts` (8B), `~seq` (4B): a file set's key | as class `0x00` |
 
 ROWSTORE.md gives the version layouts of classes `0x00` to
 `0x02`, and BTREEINDEX.md the layout of a page. A page is no

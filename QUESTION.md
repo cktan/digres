@@ -88,7 +88,7 @@ compaction stay for now. Are they to go next, in this order?
 
 ```sql
 -- ev: rg 7, version 0, 10,000 rows; 2,000 deleted.
--- The sealer compacts rg 7: version 1, fsid(7, 1), 8,000 rows,
+-- The sealer compacts rg 7: version 1, (7, 1), 8,000 rows,
 -- renumbered; no moved marker. A FOR SHARE holder of one of its
 -- rows makes the compaction give up, as before.
 ```
@@ -142,7 +142,7 @@ lock on delta key `_id` does not move when RG compaction
 renumbers a row group, so versioned compaction keeps every row
 lock as it is. The steps built on this branch are, in order: the
 place in the scan and the writes (§6.11) with markers keyed by
-`(fsid, rno)`; then the RG lock, the validmap and the fold.
+`(rg_id, ver, rno)`; then the RG lock, the validmap and the fold.
 
 ## 4. TABLESAMPLE on a column store table (2026-11-20)
 

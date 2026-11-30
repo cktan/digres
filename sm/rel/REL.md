@@ -901,19 +901,19 @@ to do (`sm_seal_wait`): a commit that put a row group's rows into
 a column store table's delta store has had them sealed.
 
 ### `(rg-of table id)`
-The file set of the row group a scan of the column store table
+The `rg_id` of the row group a scan of the column store table
 finds the row with `_id` `id` in, 0 for its delta store; `nil` if
 no row has it.
 
 ### `(place-of table id)`
 The place where a scan of the column store table finds the row
-with `_id` `id`, as `[fsid rno]`: the file set of its row group's
-version and its position there, `fsid` 0 for its delta store;
-`nil` if no row has it.
+with `_id` `id`, as `[rg-id ver rno]`: its row group, the row
+group's version and its position there, `rg-id` 0 for its delta
+store; `nil` if no row has it.
 
 ### `(places table)`
 The place of every row a scan of the column store table finds, as
-a table of `_id` to `[fsid rno]`, in one scan.
+a table of `_id` to `[rg-id ver rno]`, in one scan.
 
 ### `(delete-at table place id)`
 Deletes a column store table's row by its name, its place from
@@ -925,26 +925,33 @@ names it, to the values of `row` (`sm_tbl_update_at`).
 
 ### `(row-groups table)`
 The versions of row groups of the column store table that the
-transaction sees, in `fsid` order (`sm_tbl_row_groups`): an array
-of tables of `:fsid`, `:rows`, `:dead`, the rows its validmap and
-markers name, and `:markers`.
+transaction sees, in `(rg-id, ver)` order (`sm_tbl_row_groups`):
+an array of tables of `:rg-id`, `:ver`, `:rows`, `:dead`, the
+rows its validmap and markers name, and `:markers`.
 
-### `(fold-rg table fsid)`, `(compact-rg table fsid)`, `(eliminate-rg table fsid)`, `(cleanup-rg table fsid)`
-Run a job of the sealer by hand on file set `fsid`, in the
+### `(fold-rg table rg-id ver)`, `(compact-rg table rg-id ver)`, `(eliminate-rg table rg-id ver)`, `(cleanup-rg table rg-id ver)`
+Run a job of the sealer by hand on version `ver` of row group
+`rg-id`, in the
 transaction, which runs at READ COMMITTED (`sm_tbl_rg_job`): the
 fold, RG compaction, elimination or the cleanup
 ([`../COLSTORE.md`](../COLSTORE.md) §11). `true` if it did;
 `false` if it gave up on a writer or a lock holder, or must wait
 for the watermark.
 
-### `(markers-of table fsid)`
-The count of delete markers of file set `fsid` that the
+### `(markers-of table rg-id ver)`
+The count of delete markers of version `ver` of row group `rg-id`
+that the
 transaction sees, of an old version too (`sm_tbl_rg_markers`).
 
 ### `(set-rg-rows n)`
 Gives the column store tables of the session's catalog row groups
 of `n` rows, 1 to 10,000 (`sm_set_rg_rows`), before they have
 rows: for tests.
+
+### `(set-rg-bytes n)`
+Gives the column store tables of the session's catalog row groups
+full at `n` bytes of values in place, 1 to 128 MB
+(`sm_set_rg_bytes`), before they have rows: for tests.
 
 ### `(scan table [:from first] [:to last])`
 Scans the table, keyless, in `_id` order over the `_id`s

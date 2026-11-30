@@ -1301,7 +1301,7 @@ sm_row_place_t sm_row_scan_place(const sm_row_scan_t *scan) {
   if (scan) {
     p = sm3::tbl_scan_place(rel_scan_of(const_cast<sm_row_scan_t *>(scan)));
   }
-  return {p.fsid, p.rno};
+  return {p.rg_id, p.ver, p.rno};
 }
 
 int sm_row_scannxt(sm_row_scan_t *scan, uint64_t *id, sm_pin_ref_t *ref) {
@@ -2179,7 +2179,8 @@ int sm_tbl_delete_at(sm_tbl_t *tbl, sm_row_place_t place, uint64_t id) {
     if (!tbl) {
       return null_arg("sm_tbl_delete_at", "tbl");
     }
-    return sm3::tbl_delete_at(tbl->table, {place.fsid, place.rno}, id);
+    return sm3::tbl_delete_at(tbl->table, {place.rg_id, place.ver, place.rno},
+                              id);
   });
 }
 
@@ -2190,8 +2191,8 @@ int sm_tbl_update_at(sm_tbl_t *tbl, sm_row_place_t place, uint64_t id,
     if (check_row("sm_tbl_update_at", tbl, values, isnull, n) != 0) {
       return -1;
     }
-    return sm3::tbl_update_at(tbl->table, {place.fsid, place.rno}, id,
-                              {values, n}, {isnull, n});
+    return sm3::tbl_update_at(tbl->table, {place.rg_id, place.ver, place.rno},
+                              id, {values, n}, {isnull, n});
   });
 }
 
@@ -2218,39 +2219,41 @@ int sm_tbl_row_groups(sm_tbl_t *tbl, sm_rg_info_t *out, size_t cap, size_t *n) {
     }
     *n = rgs.size();
     for (size_t i = 0; i < rgs.size() && i < cap; i++) {
-      out[i] = {rgs[i].fsid, rgs[i].rows, rgs[i].dead, rgs[i].markers};
+      out[i] = {rgs[i].rg_id, rgs[i].ver, rgs[i].rows, rgs[i].dead,
+                rgs[i].markers};
     }
     return 0;
   });
 }
 
 /* Run a job of the sealer by hand; see sm.h. */
-int sm_tbl_rg_job(sm_tbl_t *tbl, sm_rg_job_t job, uint64_t fsid, bool *done) {
+int sm_tbl_rg_job(sm_tbl_t *tbl, sm_rg_job_t job, uint64_t rg_id, uint32_t ver,
+                  bool *done) {
   return guard(tbl ? tbl->session : nullptr, [&] {
     if (!tbl || !done) {
       return null_arg("sm_tbl_rg_job", "tbl or done");
     }
     switch (job) {
     case SM_RG_FOLD:
-      return sm3::tbl_fold(tbl->table, fsid, *done);
+      return sm3::tbl_fold(tbl->table, rg_id, ver, *done);
     case SM_RG_COMPACT:
-      return sm3::tbl_compact_rg(tbl->table, fsid, *done);
+      return sm3::tbl_compact_rg(tbl->table, rg_id, ver, *done);
     case SM_RG_ELIMINATE:
-      return sm3::tbl_eliminate_rg(tbl->table, fsid, *done);
+      return sm3::tbl_eliminate_rg(tbl->table, rg_id, ver, *done);
     case SM_RG_CLEANUP:
-      return sm3::tbl_cleanup(tbl->table, fsid, *done);
+      return sm3::tbl_cleanup(tbl->table, rg_id, ver, *done);
     }
     return sm1::seterr(sm1::SM_ERR_INVALID, "sm_tbl_rg_job: no such job");
   });
 }
 
 /* The delete markers of a file set; see sm.h. */
-int sm_tbl_rg_markers(sm_tbl_t *tbl, uint64_t fsid, size_t *n) {
+int sm_tbl_rg_markers(sm_tbl_t *tbl, uint64_t rg_id, uint32_t ver, size_t *n) {
   return guard(tbl ? tbl->session : nullptr, [&] {
     if (!tbl || !n) {
       return null_arg("sm_tbl_rg_markers", "tbl or n");
     }
-    return sm3::tbl_rg_markers(tbl->table, fsid, *n);
+    return sm3::tbl_rg_markers(tbl->table, rg_id, ver, *n);
   });
 }
 

@@ -657,8 +657,7 @@ int commit(session_t *s) {
   s->drop_nsps.clear();
   std::unordered_map<uint64_t, col_delta_t> inserts = std::move(s->col_inserts);
   s->col_inserts.clear();
-  std::map<std::pair<uint64_t, uint64_t>, uint64_t> marks =
-      std::move(s->col_marks);
+  std::map<col_ver_t, uint64_t> marks = std::move(s->col_marks);
   s->col_marks.clear();
   if (commit_txn(s) != 0) {
     return -1;
@@ -675,7 +674,8 @@ int commit(session_t *s) {
     sealer_count(s->cat, oid, d);
   }
   for (const auto &[key, n] : marks) {
-    sealer_count_marks(s->cat, key.first, key.second, n);
+    const auto &[oid, rg_id, ver] = key;
+    sealer_count_marks(s->cat, oid, rg_id, ver, n);
   }
   // The drop is durable; a sequence it missed is dropped now.
   if (!nsps.empty()) {
@@ -732,7 +732,8 @@ int commit_prepared(session_t *s, std::string_view gid) {
     sealer_count(s->cat, oid, d);
   }
   for (const auto &[key, n] : c.marks) {
-    sealer_count_marks(s->cat, key.first, key.second, n);
+    const auto &[oid, rg_id, ver] = key;
+    sealer_count_marks(s->cat, oid, rg_id, ver, n);
   }
   return 0;
 }

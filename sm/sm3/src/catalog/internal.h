@@ -22,6 +22,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -53,6 +54,9 @@ struct col_delta_t {
   uint64_t rows = 0;
   uint64_t bytes = 0;
 };
+
+/* A version of a row group of a table: (table oid, rg_id, ver). */
+using col_ver_t = std::tuple<uint64_t, uint64_t, uint32_t>;
 
 } // namespace sm3
 
@@ -170,7 +174,7 @@ struct sm3::catalog_t {
    */
   struct prepared_counts_t {
     std::unordered_map<uint64_t, col_delta_t> inserts;
-    std::map<std::pair<uint64_t, uint64_t>, uint64_t> marks;
+    std::map<col_ver_t, uint64_t> marks;
   };
   std::mutex prepared_mu;
   std::unordered_map<std::string, prepared_counts_t> prepared_counts;
@@ -276,11 +280,11 @@ struct sm3::session_t {
    */
   std::unordered_map<uint64_t, col_delta_t> col_inserts;
   /*
-   * The delete markers the transaction put on each row group, by
-   * (table oid, rg_id), for RG compaction's counts at its commit
-   * (../COLSTORE.md §11.1).
+   * The delete markers the transaction put on each row group's
+   * version, by (table oid, rg_id, ver), for RG compaction's counts at
+   * its commit (../COLSTORE.md §11.1).
    */
-  std::map<std::pair<uint64_t, uint64_t>, uint64_t> col_marks;
+  std::map<col_ver_t, uint64_t> col_marks;
   bool in_txn = false;      /* between begin and commit or abort */
   uint64_t snap_seq = 0;    /* cat->seq, noted before the snapshot */
   bool stmt_pinned = false; /* stmt_begin was called: statement snapshots */

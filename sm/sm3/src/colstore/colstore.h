@@ -86,14 +86,11 @@ struct rg_meta_t {
   std::string dropped;        /* a bit for each of rows0: not held here */
 };
 
-/* The version of file set fsid, and its row group (../COLSTORE.md §4.5). */
-inline uint32_t fsid_version(uint64_t fsid) {
-  return static_cast<uint32_t>(fsid & 3);
-}
-inline uint64_t fsid_rg(uint64_t fsid) { return fsid >> 2; }
-
 /* The last version of a row group (../COLSTORE.md §11). */
-constexpr uint32_t rg_last_version = 3;
+constexpr uint32_t rg_last_version = sm1::fileset_last_ver;
+
+/* A version of a row group, (rg_id, ver): a set's key, a job's name. */
+using rg_ver_t = std::pair<uint64_t, uint32_t>;
 
 /*
  * The rno in version to of the row at rno in version from, of one row
@@ -116,9 +113,11 @@ std::string rg_file_name(int32_t attnum);
  */
 struct rg_build_t {
   table_t *table = nullptr;
-  /* Set: the next flush writes this version of a row group, with
-     these rows0 and dropped (../COLSTORE.md §11.2); 0: a new one. */
-  uint64_t fsid = 0;
+  /* Set: the next flush writes version ver of row group rg_id, with
+     these rows0 and dropped (../COLSTORE.md §11.2); rg_id 0: a new
+     row group, at version 0. */
+  uint64_t rg_id = 0;
+  uint32_t ver = 0;
   uint32_t rows0 = 0;
   std::string dropped;
   std::vector<uint64_t> ids;
@@ -152,7 +151,7 @@ int row_bytes(const table_def_t &def, std::span<const sm2::datum_t> values,
 
 /*
  * Write the rows added since the last flush as one row group: draw
- * its rg_id, or take b.fsid, write its CG files, put its filter keys
+ * its rg_id, or take b.rg_id and b.ver, write its CG files, put its filter keys
  * and its RG key. Nothing to write is no error. Returns 0 or -1.
  */
 int rg_build_flush(rg_build_t &b);
@@ -163,7 +162,8 @@ int rg_build_flush(rg_build_t &b);
  * is at.
  */
 struct rg_read_t {
-  uint64_t fsid = 0;
+  uint64_t rg_id = 0;
+  uint32_t ver = 0;
   rg_meta_t meta;
   std::vector<sm2::cg_t *> cgs; /* by column; nullptr: not read */
   /* By column: added since, no CG here, read as its missing value. */
@@ -180,12 +180,12 @@ struct rg_read_t {
 void rg_read_close(rg_read_t &r);
 
 /*
- * Read the row group of file set fsid, with metadata meta, for a
+ * Read version ver of row group rg_id, with metadata meta, for a
  * scan of table: the CGs of the columns in cols, every column if
  * cols is empty, and its delete markers at the transaction's view.
  * Returns 0 or -1.
  */
-int rg_read_open(table_t *table, uint64_t fsid, rg_meta_t meta,
+int rg_read_open(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
                  const std::vector<bool> &cols, rg_read_t &r);
 
 /*
@@ -214,7 +214,7 @@ int rg_build_to_delta(
  */
 struct col_scan_t {
   table_t *table = nullptr;
-  std::vector<std::pair<uint64_t, std::string>> rgs; /* (fsid, key value) */
+  std::vector<sm1::fileset_t> rgs; /* the versions, with their RG keys */
   size_t next = 0;
   bool open = false;
   rg_read_t rg;
@@ -247,14 +247,16 @@ void col_scan_close(col_scan_t *c);
 
 /* The place of c's last row. */
 inline place_t col_scan_place(const col_scan_t *c) {
-  return {c->rg.fsid, c->rg.last};
+  return {c->rg.rg_id, c->rg.ver, c->rg.last};
 }
 
 /*
- * The rnos of the delete markers of file set fsid that the
- * transaction sees, into rnos: its rows deleted (../COLSTORE.md §4.3).
+ * The rnos of the delete markers of version ver of row group rg_id
+ * that the transaction sees, into rnos: its rows deleted
+ * (../COLSTORE.md §4.3).
  */
-int col_markers(table_t *table, uint64_t fsid, std::vector<uint32_t> &rnos);
+int col_markers(table_t *table, uint64_t rg_id, uint32_t ver,
+                std::vector<uint32_t> &rnos);
 
 /*
  * The bytes of the CGs of the row groups the transaction sees, their
@@ -271,8 +273,8 @@ int tbl_scan_delta(table_t *table, scan_t *&out);
 /* The key of the delete marker of the row at place (../COLSTORE.md §4.3). */
 std::string marker_key(place_t place);
 
-/* The key of file set fsid's validmap (../COLSTORE.md §4.3). */
-std::string validmap_key(uint64_t fsid);
+/* The key of the validmap of version ver of row group rg_id (§4.3). */
+std::string validmap_key(uint64_t rg_id, uint32_t ver);
 
 /* The lock-table name of row group rg_id (../COLSTORE.md §4.3, §9.1). */
 std::string rg_lock_key(uint64_t rg_id);
@@ -287,57 +289,59 @@ inline bool validmap_test(std::string_view bits, uint32_t rno) {
 }
 
 /*
- * The rows of file set fsid that are deleted, as the transaction
+ * The rows of version ver of row group rg_id that are deleted, as the
+ * transaction
  * sees them: the bits of its validmap, and its markers. Into dead,
  * a bit for each of its rows rows; ndead the bits set, and markers
  * those its markers name. Returns 0 or -1.
  */
-int col_dead(table_t *table, uint64_t fsid, uint32_t rows,
+int col_dead(table_t *table, uint64_t rg_id, uint32_t ver, uint32_t rows,
              std::vector<bool> &dead, uint32_t &ndead, uint32_t &markers);
 
 /*
- * The live file set of row group rg_id at the newest committed state,
- * into fsid and meta: 0, 1 if it has none, or -1. One read when it is
- * the version of fsid on entry.
+ * The live version of row group rg_id at the newest committed state,
+ * into ver and meta: 0, 1 if it has none, or -1. One read when it is
+ * version ver on entry.
  */
-int col_newest_version(table_t *table, uint64_t rg_id, uint64_t &fsid,
+int col_newest_version(table_t *table, uint64_t rg_id, uint32_t &ver,
                        rg_meta_t &meta);
 
 /*
- * The metadata of file set fsid as the transaction sees it: 0, 1 if
- * it sees none, or -1.
+ * The metadata of version ver of row group rg_id as the transaction
+ * sees it: 0, 1 if it sees none, or -1.
  */
-int col_meta_seen(table_t *table, uint64_t fsid, rg_meta_t &meta);
+int col_meta_seen(table_t *table, uint64_t rg_id, uint32_t ver,
+                  rg_meta_t &meta);
 
 /*
  * Erase the delete markers, shadow markers among them, and the
- * validmap of file set fsid of table, an old version that RG
+ * validmap of version ver of row group rg_id of table, an old one RG
  * compaction replaced in place (../COLSTORE.md §11.4), in the
  * caller's transaction: once no snapshot sees the version, as its
  * _id CG's filter key, erased in the compaction's commit, says. done
  * false, with nothing written, while one may. Returns 0 or -1.
  */
-int col_cleanup(table_t *table, uint64_t fsid, bool &done);
+int col_cleanup(table_t *table, uint64_t rg_id, uint32_t ver, bool &done);
 
 /*
- * The file sets of table that have delete markers or a validmap and no
- * RG key, at the newest committed state, into fsids: old versions a
- * cleanup has not erased yet, whose hints a restart lost
- * (../COLSTORE.md §11.4). Returns 0 or -1.
+ * The versions of row groups of table that have delete markers or a
+ * validmap and no RG key, at the newest committed state, into vers:
+ * old versions a cleanup has not erased yet, whose hints a restart
+ * lost (../COLSTORE.md §11.4). Returns 0 or -1.
  */
-int col_orphans(table_t *table, std::set<uint64_t> &fsids);
+int col_orphans(table_t *table, std::set<rg_ver_t> &vers);
 
 /*
- * Fold the delete markers of file set fsid of table into its
- * validmap (../COLSTORE.md §11.1), in the caller's transaction, at
+ * Fold the delete markers of version ver of row group rg_id of table
+ * into its validmap (../COLSTORE.md §11.1), in the caller's transaction, at
  * the newest committed state: X on the row group, if it can be had
  * now; then a new validmap, with a bit for each marker, and the
  * markers erased. A writer of the row group in flight or prepared
- * makes it give up, done false, with nothing written. A file set
+ * makes it give up, done false, with nothing written. A version
  * gone, or with no marker, is done with nothing written. Returns 0
  * or -1.
  */
-int col_fold(table_t *table, uint64_t fsid, bool &done);
+int col_fold(table_t *table, uint64_t rg_id, uint32_t ver, bool &done);
 
 /*
  * The place of row id's live copy in a row group, at the newest
@@ -363,22 +367,21 @@ int col_find_seen(table_t *table, uint64_t id, place_t &place);
 extern std::function<void()> col_write_hook;
 
 /*
- * Compact file set fsid of table, a row group's version below the
- * last, into its next version (../COLSTORE.md §11.2), in the caller's
- * transaction, at the newest committed state: its live rows alone, in
- * their order; then the version's RG key and filter keys erased. A
- * writer of the row group makes it give up, done false, with nothing
- * left written; a holder of a row's lock, on its _id, does not.
- * Returns 0 or -1.
+ * Compact version ver of row group rg_id of table, below the last, into its
+ * next version (../COLSTORE.md §11.2), in the caller's transaction, at the
+ * newest committed state: its live rows alone, in their order; then the
+ * version's RG key and filter keys erased. A writer of the row group makes it
+ * give up, done false, with nothing left written; a holder of a row's lock, on
+ * its _id, does not. Returns 0 or -1.
  */
-int col_compact(table_t *table, uint64_t fsid, bool &done);
+int col_compact(table_t *table, uint64_t rg_id, uint32_t ver, bool &done);
 
 /* Put a live row of an eliminated row group into the delta store. */
 using movein_fn = std::function<int(uint64_t id, std::span<const sm2::datum_t>,
                                     std::span<const bool>)>;
 
 /*
- * Eliminate file set fsid of table, a row group's newest version
+ * Eliminate version ver of row group rg_id of table, its newest
  * (../COLSTORE.md §11.3), in the caller's transaction, at the newest
  * committed state: each live row given to movein, which puts it into
  * the delta store under its _id as a moved-in version; then the RG
@@ -387,8 +390,8 @@ using movein_fn = std::function<int(uint64_t id, std::span<const sm2::datum_t>,
  * live row's lock, makes it give up, done false, with nothing left
  * written. Returns 0 or -1.
  */
-int col_eliminate(table_t *table, uint64_t fsid, const movein_fn &movein,
-                  bool &done);
+int col_eliminate(table_t *table, uint64_t rg_id, uint32_t ver,
+                  const movein_fn &movein, bool &done);
 
 /*
  * Count rows put into table oid's delta store, and their bytes as
@@ -398,18 +401,20 @@ int col_eliminate(table_t *table, uint64_t fsid, const movein_fn &movein,
 void sealer_count(const catalog_t *cat, uint64_t oid, const col_delta_t &d);
 
 /*
- * Count delete markers committed on the row group of file set fsid of
- * table oid; at a fifth of a row group's rows, the row group is
+ * Count delete markers committed on version ver of row group rg_id
+ * of table oid; at a fifth of a row group's rows, the row group is
  * queued for its compaction (sealer.cc). A no-op with no sealer.
  */
-void sealer_count_marks(const catalog_t *cat, uint64_t oid, uint64_t fsid,
-                        uint64_t marks);
+void sealer_count_marks(const catalog_t *cat, uint64_t oid, uint64_t rg_id,
+                        uint32_t ver, uint64_t marks);
 
-/* Queue the row group of file set fsid of table oid for its compaction. */
-void sealer_enqueue_rg(const catalog_t *cat, uint64_t oid, uint64_t fsid);
+/* Queue version ver of row group rg_id of table oid for its compaction. */
+void sealer_enqueue_rg(const catalog_t *cat, uint64_t oid, uint64_t rg_id,
+                       uint32_t ver);
 
-/* Queue file set fsid of table oid for its fold (../COLSTORE.md §11.1). */
-void sealer_enqueue_fold(const catalog_t *cat, uint64_t oid, uint64_t fsid);
+/* Queue version ver of row group rg_id of table oid for its fold (§11.1). */
+void sealer_enqueue_fold(const catalog_t *cat, uint64_t oid, uint64_t rg_id,
+                         uint32_t ver);
 
 /* Queue table oid for its seal; a no-op with no sealer. */
 void sealer_enqueue(const catalog_t *cat, uint64_t oid);

@@ -736,18 +736,19 @@ int sm_row_scannxt(sm_row_scan_t* scan, uint64_t* id, const void** tuple,
 int sm_row_scannxt(sm_row_scan_t* scan, uint64_t* id, sm_pin_ref_t* ref);
 
 /*
- * A column store table's row's place (../COLSTORE.md §8): the
- * file set of the version of the row group it was read from, and
- * its position there. fsid 0 is a row of the delta store.
+ * A column store table's row's place (../COLSTORE.md §8): the row
+ * group and its version it was read from, and its position there.
+ * rg_id 0 is a row of the delta store.
  */
 typedef struct sm_row_place_t {
-    uint64_t fsid; /* rg_id << 2 | version; 0: the delta store */
+    uint64_t rg_id; /* 0: the delta store */
+    uint32_t ver;   /* the row group's version, 0 to 3 */
     uint32_t rno;
 } sm_row_place_t;
 
 /*
  * The place of a column store table's row that sm_row_scannxt
- * handed out last; fsid 0 for a row of its delta store, and of any
+ * handed out last; rg_id 0 for a row of its delta store, and of any
  * other table.
  */
 sm_row_place_t sm_row_scan_place(const sm_row_scan_t* scan);
@@ -1626,10 +1627,10 @@ int sm_tbl_delete(sm_tbl_t* tbl, uint64_t id, sm_pin_ref_t* ref = nullptr,
 
 /*
  * A column store table's row by its name (place, id), place the one
- * sm_row_scan_place gave, fsid 0 for the delta store
+ * sm_row_scan_place gave, rg_id 0 for the delta store
  * (../COLSTORE.md §8, §9): sm3's tbl_delete_at and tbl_update_at.
  * At read committed, a row updated since fails with SM_ERR_UPDATED;
- * the caller reads it again by (fsid 0, id).
+ * the caller reads it again by (rg_id 0, id).
  */
 int sm_tbl_delete_at(sm_tbl_t* tbl, sm_row_place_t place, uint64_t id);
 int sm_tbl_update_at(sm_tbl_t* tbl, sm_row_place_t place, uint64_t id,
@@ -1647,7 +1648,8 @@ int sm_tbl_seal(sm_tbl_t* tbl, bool* sealed);
  * transaction sees it (../COLSTORE.md §4.4): for tests.
  */
 typedef struct sm_rg_info_t {
-    uint64_t fsid;    /* rg_id << 2 | version */
+    uint64_t rg_id;
+    uint32_t ver;     /* the row group's version, 0 to 3 */
     uint32_t rows;    /* its rows */
     uint32_t dead;    /* the rows its validmap and markers name */
     uint32_t markers; /* its delete markers */
@@ -1655,7 +1657,7 @@ typedef struct sm_rg_info_t {
 
 /*
  * The versions of row groups of a column store table that the
- * transaction sees, in fsid order: the first cap into out, and the
+ * transaction sees, in (rg_id, ver) order: the first cap into out, and the
  * count of all into *n. For tests.
  */
 int sm_tbl_row_groups(sm_tbl_t* tbl, sm_rg_info_t* out, size_t cap,
@@ -1670,20 +1672,21 @@ typedef enum sm_rg_job_t {
 } sm_rg_job_t;
 
 /*
- * Run job on file set fsid of a column store table, in the session's
- * transaction, at read committed: *done says whether it did, false
+ * Run job on version ver of row group rg_id of a column store table,
+ * in the session's transaction, at read committed: *done says whether it did, false
  * when it gave up on a writer or a lock holder, or must wait for the
  * watermark. For tests.
  */
-int sm_tbl_rg_job(sm_tbl_t* tbl, sm_rg_job_t job, uint64_t fsid,
-                  bool* done);
+int sm_tbl_rg_job(sm_tbl_t* tbl, sm_rg_job_t job, uint64_t rg_id,
+                  uint32_t ver, bool* done);
 
 /*
- * The delete markers of file set fsid of a column store table that
- * the transaction sees, of a version gone from it too, into *n. For
+ * The delete markers of version ver of row group rg_id of a column
+ * store table that the transaction sees, of a version gone from it too, into *n. For
  * tests.
  */
-int sm_tbl_rg_markers(sm_tbl_t* tbl, uint64_t fsid, size_t* n);
+int sm_tbl_rg_markers(sm_tbl_t* tbl, uint64_t rg_id, uint32_t ver,
+                      size_t* n);
 
 /*
  * Give the column store tables of the session's catalog row groups

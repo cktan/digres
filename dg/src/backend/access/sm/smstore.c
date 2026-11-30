@@ -10097,14 +10097,14 @@ static TM_Result write_result(Relation rel, const std::string &key, int rc,
  * The place of tbl's row at key, if tbl is a column store table and the
  * scan in *scan is on that row, read from a row group: a write names the
  * row by it, and sm looks for none (../../../../../sm/COLSTORE.md §8).
- * fsid 0 otherwise, and sm finds the row by its _id.  fsid 0 too after a
- * write found the row changed, as its newest version is elsewhere.
+ * rg_id 0 otherwise, and sm finds the row by its _id.  rg_id 0 too after
+ * a write found the row changed, as its newest version is elsewhere.
  */
 static sm_row_place_t scan_place(sm_tbl_t *tbl, Relation rel,
                                  const std::string &key,
                                  smstore_scan_t **scan) {
   Oid oid = RelationGetRelid(rel);
-  sm_row_place_t none = {0, 0};
+  sm_row_place_t none = {0, 0, 0};
 
   *scan = NULL;
   if (!sm_tbl_def(tbl)->column_store || (kept_oid == oid && kept_key == key))
@@ -10169,7 +10169,7 @@ TM_Result smstore_update(Relation rel, const RowKey *key, TupleTableSlot *slot,
   smstore_scan_t *scan;
   sm_row_place_t place = scan_place(tbl, rel, bytes, &scan);
   int rc = waiting([&] {
-    return 0 != place.fsid
+    return 0 != place.rg_id
                ? sm_tbl_update_at(tbl, place, key_rowno(rel, key), row,
                                   slot->tts_isnull, slot->tts_nvalid)
                : sm_tbl_update(tbl, sk, row, slot->tts_isnull,
@@ -10199,7 +10199,7 @@ TM_Result smstore_delete(Relation rel, const RowKey *key,
    * A row group's row, the scan on it: deleted by its name, and kept as the
    * scan read it, copied, as the scan's pin lasts until its cursor moves.
    */
-  if (0 != place.fsid && scan_tuple(scan, &old, &len)) {
+  if (0 != place.rg_id && scan_tuple(scan, &old, &len)) {
     std::string was((const char *)old, len);
     int rc = waiting(
         [&] { return sm_tbl_delete_at(tbl, place, key_rowno(rel, key)); });

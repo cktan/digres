@@ -29,28 +29,29 @@ INSERT INTO ev VALUES (now(), 'click', 3);
 -- The seal, a transaction of its own:
     -- 1. Erase delta rows 1 .. 10000 with sealed tombstones.
     -- 2. Write three CG files, one for each column, and the
-    --    _id CG: version 0 of RG 1, fsid 4 (1 << 2 | 0).
-    --    Fsync them.
-    -- 3. Put the RG key of fsid 4: the files, and each CG's
+    --    _id CG: RG 1, version 0. Fsync them.
+    -- 3. Put the RG key of (RG 1, version 0): the files, and
+    --    each CG's
     --    min, max, null count and more. Put a filter key for
     --    each CG: a bloom filter or an exact set.
     -- 4. Commit.
 
 UPDATE ev SET amount = 4 WHERE _id = 900;
-    -- Row 900 is at rno 899 of fsid 4, its place. Two writes:
-    --   a delete marker at (fsid 4, rno 899)
+    -- Row 900 is at place (RG 1, version 0, rno 899). Two
+    -- writes:
+    --   a delete marker at (RG 1, version 0, rno 899)
     --   a new version at delta key _id 900
     -- The row keeps _id 900.
 
 DELETE FROM ev WHERE _id <= 2000;
     -- 1,999 more markers, and the delta row 900 deleted: a
     -- fifth of the RG is dead. The sealer compacts RG 1 into
-    -- version 1, fsid 5: its 8,000 live rows, renumbered from
-    -- rno 0. A snapshot older than
-    -- the compaction still reads fsid 4 and its markers.
+    -- version 1: its 8,000 live rows, renumbered from rno 0. A
+    -- snapshot older than the compaction still reads version 0
+    -- and its markers.
 
 SELECT sum(amount) FROM ev WHERE kind = 'view';
-    -- 1. Read the RG keys at the snapshot: fsid 5.
+    -- 1. Read the RG keys at the snapshot: (RG 1, version 1).
     -- 2. 'view' is between kind's min and max. Read kind's
     --    filter key: 'view' is not in the exact set. Skip the
     --    RG. No file is read.
@@ -68,13 +69,14 @@ SELECT sum(amount) FROM ev WHERE kind = 'view';
 | delta store | the table's keyless row store in RocksDB; new rows and new versions of rows go there first |
 | seal | the transaction that moves rows from the delta store into a new RG |
 | sealed tombstone | the delta tombstone that the seal writes; a writer sees through it (§10.2) |
-| file set | sm1's group of immutable files, named by one versioned key (§4.5) |
+| file set | sm1's group of immutable files, named by one versioned key, of `(rg_id, ver)` (§4.5) |
 | version | one of the four file sets of an RG: 0 from the seal or a bulk load, 1 to 3 from RG compaction; a snapshot sees one of them |
-| `fsid` | the file set id of a version: `rg_id << 2 \| version` |
+| `rg_id` | an RG's id, from a sequence of the table, never used again; 0 names no RG |
+| `ver` | an RG's version, 0 to 3: 0 from the seal or a bulk load, 1 to 3 from RG compaction |
 | `rno` | a row's position in a version; a new version renumbers its rows |
-| place | `(fsid, rno)`: a row's name in a version of an RG; `fsid` 0 for the delta store |
+| place | `(rg_id, ver, rno)`: a row's name in a version of an RG; `rg_id` 0 for the delta store |
 | dropped set (D) | the `rno`s of version 0 that a version does not hold, as a bitmap, in the version's RG key |
-| delete marker | a versioned key `(fsid, rno)` that says the version's row `rno` is deleted |
+| delete marker | a versioned key `(rg_id, ver, rno)` that says the version's row `rno` is deleted |
 | shadow marker | a delete marker at an older place of a row, which its writer's own snapshot reads |
 | validmap | a versioned key of a version; bit `rno` set means the row is deleted |
 | fold | the job that moves a version's markers into its validmap |
@@ -151,22 +153,23 @@ hundred rows. The 20% and 50% are of the RG size set.
 
 - **One file for each CG.** A file is written once and never
   changed, renamed, appended to or overwritten.
-- **A file's path is `colstore/<storeid>/<fsid /
-  1024>/<fsid>.<name>`**, under the RocksDB directory of the
-  database, or of the temporary instance for a temporary table.
+- **A file's path is
+  `colstore/<storeid>/<rg_id / 256>/<rg_id>.<ver>.<name>`**,
+  under the RocksDB directory of the database, or of the
+  temporary instance for a temporary table.
   `<name>` is the column's attnum in the Catalog of sm3, which a
   column keeps for good, and which a dropped column does not
   give back ([`CATALOG.md`](CATALOG.md)). The `_id` CG's name is
   `id`.
   `rg_id`s come from a sequence of the table and are never used
-  again, and each version of an RG has an `fsid` of its own. So a
-  path is unique for the life of the database. S3's keys will
+  again, and each version of an RG has its own `ver`. So a path
+  is unique for the life of the database. S3's keys will
   take the same path.
-- **A CG is never replaced under its `fsid`.** RG compaction
-  writes every CG of the next version, under the next `fsid`
-  (§11.2). So an RG key is put once and erased once.
-- **A directory holds the files of 1024 file sets**, which is
-  256 RGs, as an RG has four versions: about 7,700 files for 30
+- **A CG is never replaced under its `(rg_id, ver)`.** RG
+  compaction writes every CG of the next version, under the next
+  `ver` (§11.2). So an RG key is put once and erased once.
+- **A directory holds the files of 256 RGs**, which is 1024 file
+  sets, as an RG has four versions: about 7,700 files for 30
   columns at version 0. A table of 1B rows has about 3M files.
   `DROP TABLE` removes the store's directory tree.
 - **A file is durable before anything refers to it.** The writer
@@ -196,17 +199,18 @@ Files will move to S3. Local disk then holds a cache of them.
 A column store table has one sm1 store, as every table has
 ([`CATALOG.md`](CATALOG.md) §2). It has no indexes, so it uses
 the relids of indexes for its own keys. Its RG keys are file
-set keys of sm1 (§4.5), in a key class of their own:
+set keys of sm1 (§4.5), in a key class of their own. `ver` is
+one byte:
 
 | Class or relid | What | Key in RocksDB | Kind |
 | --- | --- | --- | --- |
 | relid `0x0001` | delta rows | `0x01 ‖ 0x0001 ‖ be64(_id)` | chained: the keyless row store as it is |
-| relid `0x0002` | delete markers | `0x00 ‖ 0x0002 ‖ be64(fsid) ‖ be32(rno) ‖ ~wts ‖ ~seq` | versioned |
-| relid `0x0003` | validmaps | `0x00 ‖ 0x0003 ‖ be64(fsid) ‖ ~wts ‖ ~seq` | versioned |
-| relid `0x0004` | filter keys | `0x00 ‖ 0x0004 ‖ be64(fsid) ‖ be16(attnum + 1) ‖ ~wts ‖ ~seq`; the `_id` CG's is 0 | versioned |
+| relid `0x0002` | delete markers | `0x00 ‖ 0x0002 ‖ be64(rg_id) ‖ ver ‖ be32(rno) ‖ ~wts ‖ ~seq` | versioned |
+| relid `0x0003` | validmaps | `0x00 ‖ 0x0003 ‖ be64(rg_id) ‖ ver ‖ ~wts ‖ ~seq` | versioned |
+| relid `0x0004` | filter keys | `0x00 ‖ 0x0004 ‖ be64(rg_id) ‖ ver ‖ be16(attnum + 1) ‖ ~wts ‖ ~seq`; the `_id` CG's is 0 | versioned |
 | relid `0x0005` | RG lock names | `0x00 ‖ 0x0005 ‖ be64(rg_id)`; never written | a lock-table name only |
 | relid `0xFFFF` | TOAST of delta rows | as in a row store table | versioned |
-| class `0x05` | RG keys: sm1's file set keys | `0x05 ‖ be64(fsid) ‖ ~wts ‖ ~seq` | versioned, of sm1's file set class |
+| class `0x05` | RG keys: sm1's file set keys | `0x05 ‖ be64(rg_id) ‖ ver ‖ ~wts ‖ ~seq` | versioned, of sm1's file set class |
 
 - **RG keys and filter keys are apart**, so a scan of RG keys
   reads no filter key.
@@ -225,7 +229,7 @@ set keys of sm1 (§4.5), in a key class of their own:
   store goes, with its directory of files (§14).
 - **A marker names its version.** A version renumbers its rows:
   `rno` 899 of version 1 is not `rno` 899 of version 0. A scan of
-  a version reads the markers of its own `fsid` alone.
+  a version reads the markers of its own `(rg_id, ver)` alone.
 - **The value of a marker is empty.** The value of a validmap is
   a plain bitmap of the version's row count; a version with no
   validmap key has no bit set. It is mostly zeros, which
@@ -235,7 +239,7 @@ set keys of sm1 (§4.5), in a key class of their own:
   version of the RG. No key of data has this name, so a lock on
   it waits for no writer of a key.
 - **The newest version of an RG** is the one RG key of its
-  `fsid`s that is live at the newest state. No key means the RG
+  versions that is live at the newest state. No key means the RG
   is eliminated.
 
 ### 4.4 The value of an RG key
@@ -261,11 +265,12 @@ columns has RG keys of about 1.5 KB.
 ### 4.5 File sets
 
 A file set is sm1's: a group of immutable files, and the
-versioned key that names them. sm1 knows no RG. A version of an
-RG of sm3 is one file set, with `fsid` `rg_id << 2 | version`, as
-`sm1::fileset_put` takes an `fsid` once. An RG has at most four
-versions: 0 from the seal or a bulk load, 1 to 3 from RG
-compaction (§11.2). The RG key's value
+versioned key that names them. sm1 names a file set by
+`(rg_id, ver)`, `ver` 0 to 3 (`sm1::fileset_last_ver`), and
+knows nothing else of an RG. A version of an RG of sm3 is one
+file set, and `sm1::fileset_put` takes a `(rg_id, ver)` once. An
+RG has at most four versions: 0 from the seal or a bulk load, 1
+to 3 from RG compaction (§11.2). The RG key's value
 (§4.4) is the file set's payload, which sm1 does not read.
 
 sm1 does the whole life of a file:
@@ -280,11 +285,11 @@ sm1 does the whole life of a file:
 5. Delete the files in GC, when no version of the key is
    committed and visible to a snapshot, or prepared (§13).
 6. At open, scan class `0x05` of each store, and delete the
-   files of each `fsid` whose newest committed or prepared
-   version is not a put (§13).
+   files of each `(rg_id, ver)` whose newest committed or
+   prepared version is not a put (§13).
 
 - **sm3 never uses a file path.** It reads a CG through sm1, by
-  `fsid` and the file's name (`id`, `3`).
+  `(rg_id, ver)` and the file's name (`id`, `3`).
 - **S3 and the local file cache are sm1's too.** The levels
   above see no change when files move to S3.
 - **The key class is sm1's, so the compaction filter and the GC
@@ -502,7 +507,7 @@ of the version that it rewrites (§11.2).
   the value, not as its pointer.
 - **The in-place count does not count a string longer than 2,048
   bytes.** A column store table refuses one today (§5.4). With
-  the annex, it counts as its 30-byte annex pointer, and only a
+  the annex, it counts as its 31-byte annex pointer, and only a
   limit of 4 GB in all counts its length
   ([`COLANNEX_PLAN.md`](COLANNEX_PLAN.md) §6.1).
 - **The bytes bound the memory of the seal and of a bulk load**,
@@ -549,7 +554,7 @@ of the version that it rewrites (§11.2).
   dead copy in an old RG, and a later seal puts its new version
   into a new RG. The validmaps and markers decide which copy is
   live.
-- **A row's place is its position in a version**, `(fsid,
+- **A row's place is its position in a version**, `(rg_id, ver,
   rno)`. It is not stable: RG compaction renumbers a version's
   rows, and elimination moves them into the delta store. The
   `_id` is stable, and names the row for its life.
@@ -593,7 +598,7 @@ table. A write takes the row's place from the scan instead:
    at it.
 3. A follow after `SM_ERR_SEALED` is a lookup too.
 
-- **The place's `fsid` is 0 for a row in the delta store.**
+- **The place's `rg_id` is 0 for a row in the delta store.**
 - **The place is the one the scan's snapshot sees.** The write
   maps it to the newest version (§8.1, §9).
 - **A read by `_id` is the same**: the delta store, then the
@@ -825,7 +830,7 @@ transaction of its own.
 4. With too few rows taken for a full RG, roll back to the
    savepoint: no partial RG.
 5. Draw a new `rg_id`. Write each CG's file of its version 0,
-   `fsid` `rg_id << 2`, and fsync the files and the directory.
+   `(rg_id, 0)`, and fsync the files and the directory.
 6. Put the RG key, and a filter key for each CG. The new version
    has no validmap.
 7. Erase the TOAST chunks of the rows taken, at once. A
@@ -983,11 +988,11 @@ of 0 to 2:
    mapped to version 0.
 3. Write every CG of version `v+1`, with the live rows alone, in
    their order. Fsync the files and the directory.
-4. Put the RG key of `fsid(rg, v+1)`, with its zonemap and
+4. Put the RG key of `(rg_id, v+1)`, with its zonemap and
    `D_{v+1}`, and its filter keys. The new version has no
    validmap.
-5. Erase the RG key of `fsid(rg, v)` and its filter keys.
-6. Commit; then give the sealer a cleanup of `fsid(rg, v)`
+5. Erase the RG key of `(rg_id, v)` and its filter keys.
+6. Commit; then give the sealer a cleanup of `(rg_id, v)`
    (§11.4).
 
 - **A snapshot older than the commit reads version `v`**, and
@@ -1068,7 +1073,7 @@ can add a shadow marker. The cleanup (`col_cleanup`):
    committed erase at or below the GC watermark. RG compaction
    and elimination erase it in the commit that erases the RG key,
    so no snapshot then sees the version. If not, keep the hint.
-2. Erase each marker of the `fsid`, shadow markers included, and
+2. Erase each marker of the version, shadow markers included, and
    its validmap, at the newest state. Commit.
 
 - **The erases are versions**, as any erase. The compaction
@@ -1170,7 +1175,7 @@ A scan at a snapshot:
 4. Reads the CGs that the query needs, from the local cache or
    from S3.
 5. Reads the version's validmap, and its delete markers under
-   `0x0002 ‖ be64(fsid)`, into a bitmap of dead rows
+   `0x0002 ‖ be64(rg_id) ‖ ver`, into a bitmap of dead rows
    (`col_dead`), and skips each row whose `rno` is set. The
    bitmap is a selection vector for a later columnar executor.
 6. Queues a fold of the version at markers of 1% of its rows, or
@@ -1221,7 +1226,7 @@ A listing of a directory or of S3 never decides it.
 - **A crash is an abort, except for a prepared transaction.**
   When the database opens, a sweep (`fileset_sweep`) goes
   through each store's directory. The newest committed or
-  prepared version of an `fsid`'s RG key decides:
+  prepared version of a version's RG key decides:
   - a prepared version, or a committed put, keeps the files;
   - a committed erase, or no such version, deletes them. A
     version in flight at the crash is dead.
@@ -1229,15 +1234,15 @@ A listing of a directory or of S3 never decides it.
   No snapshot is older than the open, so a committed erase
   leaves no reader. The sweep also removes the directory of a
   store that is gone.
-- **GC deletes the files of an `fsid` when no RG key version of
+- **GC deletes the files of a version when no RG key version of
   it is committed and visible to a snapshot, or prepared.** Two
   cases reach this rule:
   - the erase of the RG key, by RG compaction or elimination, is
     at or below the watermark ([`GC.md`](GC.md));
   - the put of the RG key is dead. The compaction filter, as it
-    drops the dead version, queues the `fsid`, and the GC worker
-    deletes the files. This covers every `ROLLBACK PREPARED`: a
-    prepare ends the transaction's list of files.
+    drops the dead version, queues its `(rg_id, ver)`, and the GC
+    worker deletes the files. This covers every `ROLLBACK
+    PREPARED`: a prepare ends the transaction's list of files.
 - **An unlink that fails leaves the file** until the sweep of
   the next open. There is no other sweep while the database
   runs.

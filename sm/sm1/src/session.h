@@ -782,8 +782,16 @@ int xct_alloc_xid(sm1::session_t *session);
 void load_discard(sm1::session_t *session);
 
 /* File sets (fileset.cc, ../COLSTORE.md §4.5, §13). */
-/* Unlink every file of file set fsid of store storeid in rdb. */
-void fileset_unlink(const rocksdb::DB *rdb, uint64_t storeid, uint64_t fsid);
+/* Unlink every file of file set (rg_id, ver) of store storeid in rdb. */
+void fileset_unlink(const rocksdb::DB *rdb, uint64_t storeid, uint64_t rg_id,
+                    uint32_t ver);
+
+/*
+ * The file set a userkey of class 0x05 names, into rg_id and ver:
+ * false for a userkey that is not one.
+ */
+bool fileset_userkey_decode(std::string_view uk, uint64_t &rg_id,
+                            uint32_t &ver);
 /* Remove the directory of every file set of store storeid in rdb. */
 void fileset_drop_store(const rocksdb::DB *rdb, uint64_t storeid);
 /* Unlink the files the transaction wrote after its first n. */

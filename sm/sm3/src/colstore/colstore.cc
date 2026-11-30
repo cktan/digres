@@ -22,6 +22,12 @@ namespace {
 /* The version of an RG key's value. */
 constexpr uint32_t rg_meta_version = 2;
 
+/* "row group rg_id version ver", for a message. */
+std::string rg_ver_name(uint64_t rg_id, uint32_t ver) {
+  return "row group " + std::to_string(rg_id) + " version " +
+         std::to_string(ver);
+}
+
 /* Fail with SM_ERR_CORRUPT: what is wrong with a row group. */
 int corrupt(const std::string &what) {
   return sm1::seterr(sm1::SM_ERR_CORRUPT, "column store: " + what);
@@ -33,26 +39,32 @@ void put_be16(std::string &k, uint16_t v) {
   k.push_back(static_cast<char>(v & 0xFF));
 }
 
-/* The key of a filter: relid, fsid, and the column, _id's 0. */
-std::string filter_key(uint64_t fsid, int32_t attnum) {
+/* Append a row group's version: its rg_id, big-endian, then ver's byte. */
+void put_rg_ver(std::string &k, uint64_t rg_id, uint32_t ver) {
+  sm0::put_be64(k, rg_id);
+  k.push_back(static_cast<char>(ver));
+}
+
+/* The key of a filter: relid, rg_id, ver, and the column, _id's 0. */
+std::string filter_key(uint64_t rg_id, uint32_t ver, int32_t attnum) {
   std::string k;
   put_be16(k, sm3::filter_relid);
-  sm0::put_be64(k, fsid);
+  put_rg_ver(k, rg_id, ver);
   put_be16(k, static_cast<uint16_t>(attnum + 1));
   return k;
 }
 
-/* The bounds of the keys of file set fsid's delete markers. */
-std::string marker_bound(uint64_t fsid, unsigned char fill) {
+/* The bounds of the keys of version ver of row group rg_id's markers. */
+std::string marker_bound(uint64_t rg_id, uint32_t ver, unsigned char fill) {
   std::string k;
   put_be16(k, sm3::marker_relid);
-  sm0::put_be64(k, fsid);
+  put_rg_ver(k, rg_id, ver);
   k.append(4, static_cast<char>(fill));
   return k;
 }
 
-/* The length of a delete marker's key: relid, fsid and rno. */
-constexpr size_t marker_key_len = 2 + 8 + 4;
+/* The length of a delete marker's key: relid, rg_id, ver and rno. */
+constexpr size_t marker_key_len = 2 + 8 + 1 + 4;
 
 } // namespace
 
@@ -60,16 +72,16 @@ constexpr size_t marker_key_len = 2 + 8 + 4;
 std::string sm3::marker_key(place_t place) {
   std::string k;
   put_be16(k, sm3::marker_relid);
-  sm0::put_be64(k, place.fsid);
+  put_rg_ver(k, place.rg_id, place.ver);
   sm0::put_be32(k, place.rno);
   return k;
 }
 
-/* The key of a file set's validmap; see colstore.h. */
-std::string sm3::validmap_key(uint64_t fsid) {
+/* The key of a version's validmap; see colstore.h. */
+std::string sm3::validmap_key(uint64_t rg_id, uint32_t ver) {
   std::string k;
   put_be16(k, sm3::validmap_relid);
-  sm0::put_be64(k, fsid);
+  put_rg_ver(k, rg_id, ver);
   return k;
 }
 
@@ -323,13 +335,10 @@ int rg_build_flush(rg_build_t &b) {
   // 1. Draw the row group's id: never used again (../COLSTORE.md §4.1).
   //    Its first version is 0 (../COLSTORE.md §4.5). A compaction
   //    names the next version of its row group instead.
-  uint64_t fsid = b.fsid;
-  if (0 == fsid) {
-    uint64_t rg_id = 0;
-    if (sm1::nextseq(s, rg_seq_name(def.oid), rg_id) != 0) {
-      return -1;
-    }
-    fsid = fsid_of(rg_id, 0);
+  uint64_t rg_id = b.rg_id;
+  const uint32_t ver = b.ver;
+  if (0 == rg_id && sm1::nextseq(s, rg_seq_name(def.oid), rg_id) != 0) {
+    return -1;
   }
   rg_meta_t meta;
   meta.rows = static_cast<uint32_t>(n);
@@ -344,7 +353,7 @@ int rg_build_flush(rg_build_t &b) {
       return -1;
     }
     std::string name = rg_file_name(attnum);
-    if (sm1::fileset_write(s, def.storeid, fsid, name, built.file) != 0) {
+    if (sm1::fileset_write(s, def.storeid, rg_id, ver, name, built.file) != 0) {
       return -1;
     }
     rg_col_t c;
@@ -352,7 +361,7 @@ int rg_build_flush(rg_build_t &b) {
     c.size = built.file.size();
     c.crc = sm0::crc32c(built.file);
     c.stats = std::move(built.stats);
-    if (sm1::insert_new(s, def.storeid, filter_key(fsid, attnum),
+    if (sm1::insert_new(s, def.storeid, filter_key(rg_id, ver, attnum),
                         built.filter) != 0) {
       return -1;
     }
@@ -389,11 +398,12 @@ int rg_build_flush(rg_build_t &b) {
   // 3. The RG key, once its files are durable (../COLSTORE.md §13).
   std::string payload;
   rg_meta_encode(meta, payload);
-  if (sm1::fileset_put(s, def.storeid, fsid, payload) != 0) {
+  if (sm1::fileset_put(s, def.storeid, rg_id, ver, payload) != 0) {
     return -1;
   }
   // 4. The next row group starts empty, and new.
-  b.fsid = 0;
+  b.rg_id = 0;
+  b.ver = 0;
   b.rows0 = 0;
   b.dropped.clear();
   b.ids.clear();
@@ -415,12 +425,13 @@ void rg_read_close(rg_read_t &r) {
 }
 
 /* Read a row group for a scan; see colstore.h. */
-int rg_read_open(table_t *table, uint64_t fsid, rg_meta_t meta,
+int rg_read_open(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
                  const std::vector<bool> &cols, rg_read_t &r) {
   rg_read_close(r);
   const table_def_t &def = tbl_def(table);
   sm1::session_t *s = tbl_session(table)->sm1;
-  r.fsid = fsid;
+  r.rg_id = rg_id;
+  r.ver = ver;
   r.meta = std::move(meta);
   r.cgs.assign(def.columns.size(), nullptr);
   std::vector<bool> in_rg(def.columns.size(), false);
@@ -436,12 +447,12 @@ int rg_read_open(table_t *table, uint64_t fsid, rg_meta_t meta,
       continue;
     }
     std::string file;
-    if (sm1::fileset_read(s, def.storeid, fsid, rg_file_name(c.attnum), 0,
+    if (sm1::fileset_read(s, def.storeid, rg_id, ver, rg_file_name(c.attnum), 0,
                           UINT64_MAX, file) != 0) {
       return -1;
     }
     if (file.size() != c.size || sm0::crc32c(file) != c.crc) {
-      return corrupt("file set " + std::to_string(fsid) + "'s CG " +
+      return corrupt(rg_ver_name(rg_id, ver) + "'s CG " +
                      rg_file_name(c.attnum) + " is not what its key names");
     }
     sm2::cg_t *cg = nullptr;
@@ -467,16 +478,16 @@ int rg_read_open(table_t *table, uint64_t fsid, rg_meta_t meta,
                  (cols.empty() || (a < cols.size() && cols[a]));
   }
   if (!r.ids) {
-    return corrupt("file set " + std::to_string(fsid) + " has no _id CG");
+    return corrupt(rg_ver_name(rg_id, ver) + " has no _id CG");
   }
   // 3. Its rows deleted, at the transaction's view, as a bitmap by
   //    rno: its validmap's, and its markers' (../COLSTORE.md §12).
-  return col_dead(table, fsid, sm2::cg_rows(r.ids), r.deleted, r.ndeleted,
+  return col_dead(table, rg_id, ver, sm2::cg_rows(r.ids), r.deleted, r.ndeleted,
                   r.nmarkers);
 }
 
-/* A file set's rows deleted; see colstore.h. */
-int col_dead(table_t *table, uint64_t fsid, uint32_t rows,
+/* A version's rows deleted; see colstore.h. */
+int col_dead(table_t *table, uint64_t rg_id, uint32_t ver, uint32_t rows,
              std::vector<bool> &dead, uint32_t &ndead, uint32_t &markers) {
   dead.assign(rows, false);
   ndead = 0;
@@ -484,7 +495,7 @@ int col_dead(table_t *table, uint64_t fsid, uint32_t rows,
   // 1. The validmap, if a fold wrote one.
   std::string_view bits;
   int r = sm1::read(tbl_session(table)->sm1, tbl_def(table).storeid,
-                    validmap_key(fsid), bits);
+                    validmap_key(rg_id, ver), bits);
   if (r < 0) {
     return -1;
   }
@@ -498,7 +509,7 @@ int col_dead(table_t *table, uint64_t fsid, uint32_t rows,
   }
   // 2. The markers not folded yet.
   std::vector<uint32_t> rnos;
-  if (col_markers(table, fsid, rnos) != 0) {
+  if (col_markers(table, rg_id, ver, rnos) != 0) {
     return -1;
   }
   for (uint32_t rno : rnos) {
@@ -511,9 +522,11 @@ int col_dead(table_t *table, uint64_t fsid, uint32_t rows,
   return 0;
 }
 
-/* A file set's delete markers; see colstore.h. */
-int col_markers(table_t *table, uint64_t fsid, std::vector<uint32_t> &rnos) {
-  std::string lo = marker_bound(fsid, 0x00), hi = marker_bound(fsid, 0xFF);
+/* A version's delete markers; see colstore.h. */
+int col_markers(table_t *table, uint64_t rg_id, uint32_t ver,
+                std::vector<uint32_t> &rnos) {
+  std::string lo = marker_bound(rg_id, ver, 0x00),
+              hi = marker_bound(rg_id, ver, 0xFF);
   sm1::scan_t *c = nullptr;
   if (sm1::scan(tbl_session(table)->sm1, tbl_def(table).storeid, lo.data(),
                 lo.size(), 1, hi.data(), hi.size(), 1, c) != 0) {
@@ -523,7 +536,7 @@ int col_markers(table_t *table, uint64_t fsid, std::vector<uint32_t> &rnos) {
   int rc;
   while ((rc = sm1::scannxt(c, k, d)) == 0) {
     if (k.size() == marker_key_len) {
-      rnos.push_back(sm0::get_be32(k.data() + 10));
+      rnos.push_back(sm0::get_be32(k.data() + marker_key_len - 4));
     }
   }
   sm1::scanend(c);
@@ -533,14 +546,14 @@ int col_markers(table_t *table, uint64_t fsid, std::vector<uint32_t> &rnos) {
 /* The bytes of the row groups' CGs; see colstore.h. */
 int col_bytes(table_t *table, uint64_t &bytes) {
   bytes = 0;
-  std::vector<std::pair<uint64_t, std::string>> rgs;
+  std::vector<sm1::fileset_t> rgs;
   if (sm1::fileset_list(tbl_session(table)->sm1, tbl_def(table).storeid, rgs) !=
       0) {
     return -1;
   }
-  for (const auto &[fsid, value] : rgs) {
+  for (const sm1::fileset_t &f : rgs) {
     rg_meta_t meta;
-    if (rg_meta_decode(value, meta) != 0) {
+    if (rg_meta_decode(f.payload, meta) != 0) {
       return -1;
     }
     for (const rg_col_t &c : meta.cols) {
@@ -643,12 +656,13 @@ int col_scan_open(table_t *table, std::vector<bool> cols,
 namespace {
 
 /*
- * Whether the row group of file set fsid, with metadata meta, may
+ * Whether version ver of row group rg_id, with metadata meta, may
  * hold a row of scan c: its _id range, then each bound against its
  * CG's zonemap, and its filter for an equality or IN
  * (../COLSTORE.md §6.2). 1, 0, or -1.
  */
-int may_hold(col_scan_t *c, uint64_t fsid, const rg_meta_t &meta) {
+int may_hold(col_scan_t *c, uint64_t rg_id, uint32_t ver,
+             const rg_meta_t &meta) {
   if (meta.id_max < c->id_lo || meta.id_min > c->id_hi) {
     return 0;
   }
@@ -676,7 +690,7 @@ int may_hold(col_scan_t *c, uint64_t fsid, const rg_meta_t &meta) {
               (b.bound.has_lo && b.bound.has_hi && b.bound.lo == b.bound.hi);
     if (eq) {
       std::string_view d;
-      int r = sm1::read(s, def.storeid, filter_key(fsid, b.attnum), d);
+      int r = sm1::read(s, def.storeid, filter_key(rg_id, ver, b.attnum), d);
       if (r < 0) {
         return -1;
       }
@@ -704,19 +718,20 @@ int col_scan_next(col_scan_t *c, uint64_t &id, std::string_view &tuple) {
       if (c->next >= c->rgs.size()) {
         return 1;
       }
-      auto &[fsid, value] = c->rgs[c->next++];
+      const sm1::fileset_t &f = c->rgs[c->next++];
       rg_meta_t meta;
-      if (rg_meta_decode(value, meta) != 0) {
+      if (rg_meta_decode(f.payload, meta) != 0) {
         return -1;
       }
-      int m = may_hold(c, fsid, meta);
+      int m = may_hold(c, f.rg_id, f.ver, meta);
       if (m < 0) {
         return -1;
       }
       if (m == 0) {
         continue;
       }
-      if (rg_read_open(c->table, fsid, std::move(meta), c->cols, c->rg) != 0) {
+      if (rg_read_open(c->table, f.rg_id, f.ver, std::move(meta), c->cols,
+                       c->rg) != 0) {
         return -1;
       }
       c->open = true;
@@ -726,11 +741,11 @@ int col_scan_next(col_scan_t *c, uint64_t &id, std::string_view &tuple) {
       // ../COLSTORE.md §10.4).
       const catalog_t *cat = tbl_session(c->table)->cat;
       if (static_cast<uint64_t>(c->rg.ndeleted) * 5 >= c->rg.meta.rows) {
-        sealer_enqueue_rg(cat, tbl_def(c->table).oid, fsid);
+        sealer_enqueue_rg(cat, tbl_def(c->table).oid, f.rg_id, f.ver);
       } else if (c->rg.nmarkers > 0 &&
                  static_cast<uint64_t>(c->rg.nmarkers) * 100 >=
                      c->rg.meta.rows) {
-        sealer_enqueue_fold(cat, tbl_def(c->table).oid, fsid);
+        sealer_enqueue_fold(cat, tbl_def(c->table).oid, f.rg_id, f.ver);
       }
     }
     int r = rg_read_next(c->table, c->rg, id, c->values,
@@ -803,7 +818,7 @@ int col_find_seen(table_t *table, uint64_t id, place_t &place) {
 }
 
 /* The newest version of a row group; see colstore.h. */
-int col_newest_version(table_t *table, uint64_t rg_id, uint64_t &fsid,
+int col_newest_version(table_t *table, uint64_t rg_id, uint32_t &ver,
                        rg_meta_t &meta) {
   const table_def_t &def = tbl_def(table);
   sm1::session_t *s = tbl_session(table)->sm1;
@@ -814,40 +829,41 @@ int col_newest_version(table_t *table, uint64_t rg_id, uint64_t &fsid,
   defer { sm1::view_latest(s, was); };
   // 1. The version named on entry, by its _id CG's filter key, which
   //    lives as long as its RG key: one read.
-  if (0 != fsid && fsid_rg(fsid) == rg_id) {
+  {
     std::string_view d;
-    int r = sm1::read(s, def.storeid, filter_key(fsid, -1), d);
+    int r = sm1::read(s, def.storeid, filter_key(rg_id, ver, -1), d);
     if (r < 0) {
       return -1;
     }
     if (r == 0) {
-      return col_meta_seen(table, fsid, meta);
+      return col_meta_seen(table, rg_id, ver, meta);
     }
   }
-  // 2. Else each file set, for the row group's.
-  std::vector<std::pair<uint64_t, std::string>> sets;
+  // 2. Else each version, for the row group's.
+  std::vector<sm1::fileset_t> sets;
   if (sm1::fileset_list(s, def.storeid, sets) != 0) {
     return -1;
   }
-  for (const auto &[id, v] : sets) {
-    if (fsid_rg(id) == rg_id) {
-      fsid = id;
-      return rg_meta_decode(v, meta);
+  for (const sm1::fileset_t &f : sets) {
+    if (f.rg_id == rg_id) {
+      ver = f.ver;
+      return rg_meta_decode(f.payload, meta);
     }
   }
   return 1;
 }
 
-/* A file set's metadata as the transaction sees it; see colstore.h. */
-int col_meta_seen(table_t *table, uint64_t fsid, rg_meta_t &meta) {
-  std::vector<std::pair<uint64_t, std::string>> sets;
+/* A version's metadata as the transaction sees it; see colstore.h. */
+int col_meta_seen(table_t *table, uint64_t rg_id, uint32_t ver,
+                  rg_meta_t &meta) {
+  std::vector<sm1::fileset_t> sets;
   if (sm1::fileset_list(tbl_session(table)->sm1, tbl_def(table).storeid,
                         sets) != 0) {
     return -1;
   }
-  for (const auto &[id, v] : sets) {
-    if (id == fsid) {
-      return rg_meta_decode(v, meta);
+  for (const sm1::fileset_t &f : sets) {
+    if (f.rg_id == rg_id && f.ver == ver) {
+      return rg_meta_decode(f.payload, meta);
     }
   }
   return 1;
@@ -879,13 +895,13 @@ struct rg_job_t {
   }
 
   /*
-   * Begin on file set fsid:
+   * Begin on version ver of row group rg_id:
    * 1. Set a savepoint, and read the newest committed state.
    * 2. Take X on the row group, if no writer holds IX.
    * 3. Read the version's RG key: gone is SM_ERR_NOTFOUND.
    * Returns 0 to go on; 1, given up; or -1, given up.
    */
-  int begin(uint64_t fsid) {
+  int begin(uint64_t rg_id, uint32_t ver) {
     const table_def_t &def = tbl_def(table);
     // 1. A savepoint; the newest committed state.
     depth = sm1::savepoint(s);
@@ -896,34 +912,35 @@ struct rg_job_t {
       return -1;
     }
     // 2. X on the row group, NOWAIT: the sealer waits for no writer.
-    int got = sm1::trylock_row(s, def.storeid, rg_lock_key(fsid_rg(fsid)),
+    int got = sm1::trylock_row(s, def.storeid, rg_lock_key(rg_id),
                                sm1::SM_LOCKMODE_EX, false, rglock_relid);
     if (got != 0) {
       return got < 0 ? give_up(-1) : give_up(0) == 0 ? 1 : -1;
     }
     // 3. The version.
-    int f = col_meta_seen(table, fsid, meta);
+    int f = col_meta_seen(table, rg_id, ver, meta);
     if (f != 0) {
-      return give_up(f < 0 ? -1
-                           : sm1::seterr(sm1::SM_ERR_NOTFOUND,
-                                         "column store: no file set " +
-                                             std::to_string(fsid)));
+      return give_up(
+          f < 0 ? -1
+                : sm1::seterr(sm1::SM_ERR_NOTFOUND,
+                              "column store: no " + rg_ver_name(rg_id, ver)));
     }
     return 0;
   }
 
   /*
-   * End on file set fsid: erase its RG key and filter keys; its
+   * End on version ver of row group rg_id: erase its RG key and
+   * filter keys; its
    * markers and validmap stay for the snapshots that see it. The
    * savepoint goes. Returns 0 or -1.
    */
-  int end(uint64_t fsid) {
+  int end(uint64_t rg_id, uint32_t ver) {
     const table_def_t &def = tbl_def(table);
-    if (sm1::fileset_erase(s, def.storeid, fsid) != 0) {
+    if (sm1::fileset_erase(s, def.storeid, rg_id, ver) != 0) {
       return give_up(-1);
     }
     for (const rg_col_t &c : meta.cols) {
-      if (sm1::erase(s, def.storeid, filter_key(fsid, c.attnum)) != 0) {
+      if (sm1::erase(s, def.storeid, filter_key(rg_id, ver, c.attnum)) != 0) {
         return give_up(-1);
       }
     }
@@ -943,16 +960,16 @@ struct rg_job_t {
  * 4. Write the next version with the live rows alone, in their order.
  * 5. End the job: this version's RG key and filter keys erased.
  */
-int col_compact(table_t *table, uint64_t fsid, bool &done) {
+int col_compact(table_t *table, uint64_t rg_id, uint32_t ver, bool &done) {
   done = false;
-  if (fsid_version(fsid) >= rg_last_version) {
+  if (ver >= rg_last_version) {
     return sm1::seterr(sm1::SM_ERR_INVALID,
-                       "column store: file set " + std::to_string(fsid) +
+                       "column store: " + rg_ver_name(rg_id, ver) +
                            " is a row group's last version");
   }
   // 1. X on the row group.
   rg_job_t j(table);
-  int rc = j.begin(fsid);
+  int rc = j.begin(rg_id, ver);
   if (rc != 0) {
     return rc < 0 ? -1 : 0;
   }
@@ -960,7 +977,7 @@ int col_compact(table_t *table, uint64_t fsid, bool &done) {
   // 2. The live rows.
   rg_read_t r;
   defer { rg_read_close(r); };
-  if (rg_read_open(table, fsid, meta, {}, r) != 0) {
+  if (rg_read_open(table, rg_id, ver, meta, {}, r) != 0) {
     return j.give_up(-1);
   }
   rg_build_t b;
@@ -994,14 +1011,15 @@ int col_compact(table_t *table, uint64_t fsid, bool &done) {
     k++;
   }
   // 4. The next version; none if no row is left.
-  b.fsid = fsid + 1;
+  b.rg_id = rg_id;
+  b.ver = ver + 1;
   b.rows0 = rows0;
   b.dropped = std::move(dropped);
   if (rg_build_flush(b) != 0) {
     return j.give_up(-1);
   }
   // 5. This version's keys.
-  if (j.end(fsid) != 0) {
+  if (j.end(rg_id, ver) != 0) {
     return -1;
   }
   done = true;
@@ -1016,19 +1034,19 @@ int col_compact(table_t *table, uint64_t fsid, bool &done) {
  * 3. Give each to movein, a moved-in version in the delta store.
  * 4. End the job: the version's RG key and filter keys erased.
  */
-int col_eliminate(table_t *table, uint64_t fsid, const movein_fn &movein,
-                  bool &done) {
+int col_eliminate(table_t *table, uint64_t rg_id, uint32_t ver,
+                  const movein_fn &movein, bool &done) {
   done = false;
   // 1. X on the row group.
   rg_job_t j(table);
-  int rc = j.begin(fsid);
+  int rc = j.begin(rg_id, ver);
   if (rc != 0) {
     return rc < 0 ? -1 : 0;
   }
   // 2. The live rows, each one's lock tried; 3. each moved in.
   rg_read_t r;
   defer { rg_read_close(r); };
-  if (rg_read_open(table, fsid, j.meta, {}, r) != 0) {
+  if (rg_read_open(table, rg_id, ver, j.meta, {}, r) != 0) {
     return j.give_up(-1);
   }
   const size_t ncols = tbl_def(table).columns.size();
@@ -1049,7 +1067,7 @@ int col_eliminate(table_t *table, uint64_t fsid, const movein_fn &movein,
     return j.give_up(-1);
   }
   // 4. The version's keys.
-  if (j.end(fsid) != 0) {
+  if (j.end(rg_id, ver) != 0) {
     return -1;
   }
   done = true;
@@ -1059,11 +1077,12 @@ int col_eliminate(table_t *table, uint64_t fsid, const movein_fn &movein,
 /*
  * The old versions with markers or a validmap left; see colstore.h:
  * 1. Read the newest committed state.
- * 2. Scan the keys of delete markers and of validmaps, for their fsids.
- * 3. Take away each fsid that has an RG key.
+ * 2. Scan the keys of delete markers and of validmaps, for their
+ *    versions.
+ * 3. Take away each version that has an RG key.
  */
-int col_orphans(table_t *table, std::set<uint64_t> &fsids) {
-  fsids.clear();
+int col_orphans(table_t *table, std::set<rg_ver_t> &vers) {
+  vers.clear();
   const table_def_t &def = tbl_def(table);
   sm1::session_t *s = tbl_session(table)->sm1;
   // 1. The newest committed state.
@@ -1072,12 +1091,13 @@ int col_orphans(table_t *table, std::set<uint64_t> &fsids) {
     return -1;
   }
   defer { sm1::view_latest(s, was); };
-  // 2. The fsids of markers and validmaps: be16(relid) || be64(fsid).
+  // 2. The versions of markers and validmaps: be16(relid) ||
+  //    be64(rg_id) || ver, then a marker's be32(rno).
   for (uint16_t relid : {marker_relid, validmap_relid}) {
     std::string lo, hi;
     put_be16(lo, relid);
     put_be16(hi, relid);
-    hi.append(12, static_cast<char>(0xFF));
+    hi.append(marker_key_len - 2, static_cast<char>(0xFF));
     sm1::scan_t *c = nullptr;
     if (sm1::scan(s, def.storeid, lo.data(), lo.size(), 1, hi.data(), hi.size(),
                   1, c) != 0) {
@@ -1086,8 +1106,8 @@ int col_orphans(table_t *table, std::set<uint64_t> &fsids) {
     std::string_view k, d;
     int rc;
     while ((rc = sm1::scannxt(c, k, d)) == 0) {
-      if (k.size() >= 10) {
-        fsids.insert(sm0::get_be64(k.data() + 2));
+      if (k.size() >= 11) {
+        vers.emplace(sm0::get_be64(k.data() + 2), static_cast<uint8_t>(k[10]));
       }
     }
     sm1::scanend(c);
@@ -1096,18 +1116,18 @@ int col_orphans(table_t *table, std::set<uint64_t> &fsids) {
     }
   }
   // 3. Less the live versions.
-  std::vector<std::pair<uint64_t, std::string>> sets;
+  std::vector<sm1::fileset_t> sets;
   if (sm1::fileset_list(s, def.storeid, sets) != 0) {
     return -1;
   }
-  for (const auto &[id, v] : sets) {
-    fsids.erase(id);
+  for (const sm1::fileset_t &f : sets) {
+    vers.erase({f.rg_id, f.ver});
   }
   return 0;
 }
 
 /* Erase an old version's markers and validmap; see colstore.h. */
-int col_cleanup(table_t *table, uint64_t fsid, bool &done) {
+int col_cleanup(table_t *table, uint64_t rg_id, uint32_t ver, bool &done) {
   done = false;
   const table_def_t &def = tbl_def(table);
   sm1::session_t *s = tbl_session(table)->sm1;
@@ -1116,8 +1136,8 @@ int col_cleanup(table_t *table, uint64_t fsid, bool &done) {
   sm1::rawpin_t *pin = sm1::rawpin_new();
   defer { sm1::rawpin_free(pin); };
   std::string_view d;
-  int r =
-      sm1::read_settled_versioned(s, def.storeid, filter_key(fsid, -1), pin, d);
+  int r = sm1::read_settled_versioned(s, def.storeid,
+                                      filter_key(rg_id, ver, -1), pin, d);
   if (r != 1) {
     return r < 0 ? -1 : 0;
   }
@@ -1128,31 +1148,31 @@ int col_cleanup(table_t *table, uint64_t fsid, bool &done) {
   }
   defer { sm1::view_latest(s, was); };
   std::vector<uint32_t> rnos;
-  if (col_markers(table, fsid, rnos) != 0) {
+  if (col_markers(table, rg_id, ver, rnos) != 0) {
     return -1;
   }
   for (uint32_t rno : rnos) {
-    if (sm1::erase(s, def.storeid, marker_key({fsid, rno})) != 0) {
+    if (sm1::erase(s, def.storeid, marker_key({rg_id, ver, rno})) != 0) {
       return -1;
     }
   }
-  r = sm1::read(s, def.storeid, validmap_key(fsid), d);
+  r = sm1::read(s, def.storeid, validmap_key(rg_id, ver), d);
   if (r < 0 ||
-      (r == 0 && sm1::erase(s, def.storeid, validmap_key(fsid)) != 0)) {
+      (r == 0 && sm1::erase(s, def.storeid, validmap_key(rg_id, ver)) != 0)) {
     return -1;
   }
   done = true;
   return 0;
 }
 
-/* Fold a file set's markers into its validmap; see colstore.h. */
-int col_fold(table_t *table, uint64_t fsid, bool &done) {
+/* Fold a version's markers into its validmap; see colstore.h. */
+int col_fold(table_t *table, uint64_t rg_id, uint32_t ver, bool &done) {
   done = false;
   const table_def_t &def = tbl_def(table);
   sm1::session_t *s = tbl_session(table)->sm1;
   // 1. X on the row group, if no writer holds IX: no marker is then
   //    in flight, and each one read below is committed.
-  int got = sm1::trylock_row(s, def.storeid, rg_lock_key(fsid >> 2),
+  int got = sm1::trylock_row(s, def.storeid, rg_lock_key(rg_id),
                              sm1::SM_LOCKMODE_EX, false, rglock_relid);
   if (got != 0) {
     return got < 0 ? -1 : 0;
@@ -1163,14 +1183,14 @@ int col_fold(table_t *table, uint64_t fsid, bool &done) {
     return -1;
   }
   defer { sm1::view_latest(s, was); };
-  std::vector<std::pair<uint64_t, std::string>> sets;
+  std::vector<sm1::fileset_t> sets;
   if (sm1::fileset_list(s, def.storeid, sets) != 0) {
     return -1;
   }
   const std::string *value = nullptr;
-  for (const auto &[id, v] : sets) {
-    if (id == fsid) {
-      value = &v;
+  for (const sm1::fileset_t &f : sets) {
+    if (f.rg_id == rg_id && f.ver == ver) {
+      value = &f.payload;
     }
   }
   if (!value) {
@@ -1185,7 +1205,7 @@ int col_fold(table_t *table, uint64_t fsid, bool &done) {
   std::string bits;
   {
     std::string_view d;
-    int r = sm1::read(s, def.storeid, validmap_key(fsid), d);
+    int r = sm1::read(s, def.storeid, validmap_key(rg_id, ver), d);
     if (r < 0) {
       return -1;
     }
@@ -1195,7 +1215,7 @@ int col_fold(table_t *table, uint64_t fsid, bool &done) {
   }
   const bool had = !bits.empty();
   std::vector<uint32_t> rnos;
-  if (col_markers(table, fsid, rnos) != 0) {
+  if (col_markers(table, rg_id, ver, rnos) != 0) {
     return -1;
   }
   if (rnos.empty()) {
@@ -1210,13 +1230,14 @@ int col_fold(table_t *table, uint64_t fsid, bool &done) {
           static_cast<unsigned char>(bits[rno / 8]) | (1u << (rno % 8)));
     }
   }
-  if ((had ? sm1::update(s, def.storeid, validmap_key(fsid), bits)
-           : sm1::insert(s, def.storeid, validmap_key(fsid), bits)) != 0) {
+  if ((had ? sm1::update(s, def.storeid, validmap_key(rg_id, ver), bits)
+           : sm1::insert(s, def.storeid, validmap_key(rg_id, ver), bits)) !=
+      0) {
     return -1;
   }
   // 5. The markers it holds now, erased.
   for (uint32_t rno : rnos) {
-    if (sm1::erase(s, def.storeid, marker_key({fsid, rno})) != 0) {
+    if (sm1::erase(s, def.storeid, marker_key({rg_id, ver, rno})) != 0) {
       return -1;
     }
   }

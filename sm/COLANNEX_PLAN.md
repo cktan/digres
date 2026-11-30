@@ -21,8 +21,8 @@ after the design.
 ## 1. A worked example
 
 Table `page (url text, body text)` is a column store table. RG 7
-gets its version 0 from the seal, so its `fsid` is
-`7 << 2 | 0 = 28`. Three of its rows:
+gets its version 0 from the seal: file set `(7, 0)`. Three of its
+rows:
 
 | row | `body` | Where it is |
 | --- | --- | --- |
@@ -33,16 +33,17 @@ gets its version 0 from the seal, so its `fsid` is
 - **Each value in the annex is a record**: 4 bytes of CRC32C,
   then the value's bytes. So row 1's record is 5,000,004 bytes,
   and row 2's starts after it.
-- **The files are `28.annex.0`, `28.annex.1`, ...** in the
-  directory of file set 28, `colstore/<storeid>/0/`.
-- **Row 1's annex pointer** is 30 bytes. Its size is 5,000,000,
+- **The files are `7.0.annex.0`, `7.0.annex.1`, ...** in the
+  directory of RG 7, `colstore/<storeid>/0/`.
+- **Row 1's annex pointer** is 31 bytes. Its size is 5,000,000,
   `0x4C4B40`:
 
 ```
 01 41                      mark, vartag
 40 4b 4c 00                size, le32
 <8 bytes>                  storeid, le64
-1c 00 00 00 00 00 00 00    fsid 28, le64
+07 00 00 00 00 00 00 00    rg_id 7, le64
+00                         ver 0
 00 00 00 00 00 00 00 00    address 0, le64
 ```
 
@@ -58,13 +59,13 @@ bytes comes:
 3. File 0 takes 741,824 bytes, which fill it to exactly 2^30.
 4. File 1 takes the other 1,258,180 bytes, from its offset 0.
 
-A read of it is two reads: 741,824 bytes of `28.annex.0` at
-1,073,000,000, and 1,258,180 bytes of `28.annex.1` at 0.
+A read of it is two reads: 741,824 bytes of `7.0.annex.0` at
+1,073,000,000, and 1,258,180 bytes of `7.0.annex.1` at 0.
 
-**RG compaction copies.** Version 1 of RG 7 is file set 29. It
-copies each live row's value into `29.annex.0` and so on, and
-writes new pointers. File set 28's annex goes with file set 28,
-in GC, as its CG files do.
+**RG compaction copies.** Version 1 of RG 7 is file set `(7, 1)`.
+It copies each live row's value into `7.1.annex.0` and so on, and
+writes new pointers. File set `(7, 0)`'s annex goes with it, in
+GC, as its CG files do.
 
 ---
 
@@ -72,14 +73,14 @@ in GC, as its CG files do.
 
 | Term | Meaning |
 | --- | --- |
-| annex | the long values of one RG version, in the files `<fsid>.annex.<n>` of its file set |
+| annex | the long values of one RG version, in the files `<rg_id>.<ver>.annex.<n>` of its file set |
 | annex file | one file of an annex, of 2^30 bytes at most; all but the last are exactly 2^30 |
 | annex address | a 64-bit offset into an annex, as if its files were one: file n starts at n × 2^30 |
 | record | what the annex holds for a value: CRC32C, 4 bytes little-endian, then the value's bytes |
-| annex pointer | a varlena of 30 bytes that names a record: vartag `0x41` (§4) |
+| annex pointer | a varlena of 31 bytes that names a record: vartag `0x41` (§4) |
 | row TOAST | the TOAST of a row store table, and of the delta store, vartag `0x40` ([`TOAST.md`](TOAST.md)) |
 | annex threshold | 2,048 bytes, `col_max_value`: a value longer than this, its header not counted, goes to the annex |
-| in place | as in COLSTORE.md §2, but an annexed value counts as its pointer, 30 bytes: the count of the limit `rg_max_bytes` |
+| in place | as in COLSTORE.md §2, but an annexed value counts as its pointer, 31 bytes: the count of the limit `rg_max_bytes` |
 | in all | the bytes in place, and each annexed value's length: the count of the limit `rg_max_total_bytes`, 4 GB |
 
 ---
@@ -104,7 +105,7 @@ in GC, as its CG files do.
 
 ## 4. The annex pointer
 
-**30 bytes, little-endian**, as sm2's row TOAST pointer is
+**31 bytes, little-endian**, as sm2's row TOAST pointer is
 ([`sm2/VARLENA.md`](sm2/VARLENA.md) §2):
 
 | Bytes | Field | Value |
@@ -113,13 +114,14 @@ in GC, as its CG files do.
 | 1 | vartag | `0x41`; row TOAST's is `0x40` |
 | 2–5 | size | the value's length, its varlena header not counted |
 | 6–13 | storeid | the sm1 store of the table |
-| 14–21 | fsid | the file set of the RG version |
-| 22–29 | address | the annex address of the value's record |
+| 14–21 | rg_id | the RG |
+| 22 | ver | the RG's version |
+| 23–30 | address | the annex address of the value's record |
 
 - **The size is where row TOAST's length is**, bytes 2 to 5.
   So digres reads the length of either pointer the same way
   (`smstore_toast_size` in `dg/src/backend/access/sm/smstore.c`).
-- **The storeid and the fsid are in the pointer.** digres can
+- **The storeid, rg_id and ver are in the pointer.** digres can
   fetch a value after the scan, after a sort for example. By
   then it has the pointer alone.
 - **A pointer is valid in the statement that read it**, as a
@@ -131,7 +133,8 @@ in GC, as its CG files do.
 ## 5. The annex files
 
 - **The path is a CG file's, with the name `annex.<n>`**:
-  `colstore/<storeid>/<fsid / 1024>/<fsid>.annex.<n>`. n is
+  `colstore/<storeid>/<rg_id / 256>/<rg_id>.<ver>.annex.<n>`. n
+  is
   `address >> 30`. The offset in the file is
   `address & (2^30 − 1)`.
 - **The writer appends records end to end**, from address 0. It
@@ -145,7 +148,7 @@ in GC, as its CG files do.
 - **A file set with no long value has no annex file.**
 - **sm1's rules hold as they are.** `fileset_unlink`,
   `fileset_sweep` and GC take every file whose name starts with
-  `<fsid>.`. An annex file is one of them.
+  `<rg_id>.<ver>.`. An annex file is one of them.
 - **An annex file can go to S3** as a CG file can: it never
   changes. A read is a ranged GET.
 
@@ -168,7 +171,7 @@ bulk load, RG compaction and `rewrite_table`.
 4. Keep the value's key bytes, cut to 32 bytes, and the hash of
    its whole key, for the CG's statistics and filter (§7).
 
-- **The fsid is drawn at the first row**, not at the flush, as
+- **The rg_id is drawn at the first row**, not at the flush, as
   a pointer names it. A compaction sets it at the start.
 - **One long value is in memory at a time.** The builder holds
   pointers, not values.
@@ -210,14 +213,14 @@ limit:
 | Limit | Counts | Bounds |
 | --- | --- | --- |
 | 10k rows (`rg_max_rows`) | rows | a scan's unit, and the bitmaps of an RG |
-| 128 MB in place (`rg_max_bytes`) | the bytes the CGs hold before encoding; a string longer than 2,048 bytes is not counted, only its 30-byte annex pointer | the memory of the seal and of a bulk load, which build the RG in memory |
+| 128 MB in place (`rg_max_bytes`) | the bytes the CGs hold before encoding; a string longer than 2,048 bytes is not counted, only its 31-byte annex pointer | the memory of the seal and of a bulk load, which build the RG in memory |
 | 4 GB in all (`rg_max_total_bytes`) | the bytes in place, and each annexed value's length | the delta store's row TOAST before a seal; one RG's annex, 4 files; how long one seal holds its row locks |
 
 - **An RG is full at the first limit it reaches.** The seal, a
   bulk load and `rewrite_table` close an RG there
   (`rg_build_full`).
 - **`row_bytes` gives both byte counts, of what the RG will
-  hold.** A value of more than 2,048 bytes counts 30 bytes in
+  hold.** A value of more than 2,048 bytes counts 31 bytes in
   place, its annex pointer, and its length in all, wherever it
   is in the delta store, in the row or in row TOAST. A value of
   2,048 bytes or less counts its length in both, also from row
@@ -253,7 +256,7 @@ limit:
 - **The distinct count counts hashes.**
 - **`sorted` is false** for a CG with an annex pointer. Equal
   cut keys do not prove order.
-- **`cg_open` checks each annex pointer**: its length, 30, and
+- **`cg_open` checks each annex pointer**: its length, 31, and
   its vartag. It reads no annex.
 - **`cg.cc` reads and writes no annex.** It links no sm1
   ([`../fx/FX_PLAN.md`](../fx/FX_PLAN.md#7-the-cg-reader-split)
@@ -267,7 +270,7 @@ limit:
 ## 8. Reads
 
 - **A scan hands out the annex pointer** in the tuple, not the
-  value. sm2's tuple codec accepts vartag `0x41`, of 30 bytes
+  value. sm2's tuple codec accepts vartag `0x41`, of 31 bytes
   (`sm2/src/tuple/tuple.cc`).
 - **`sm_toast_fetch` reads either pointer**, by its vartag
   (`sm/src/sm.cc`). For an annex pointer it reads the record,
@@ -298,7 +301,7 @@ limit:
 | delete, then insert again | a delete marker, then a new delta row; nothing of the annex |
 | abort, savepoint rollback | annex files are on the transaction's file list from their creation; `fileset_discard` unlinks them |
 | bulk load, then rollback | the same; the annex files of every RG of the load go |
-| crash | the sweep at open deletes `<fsid>.annex.*` of each fsid with no live key, as for CG files |
+| crash | the sweep at open deletes `<rg_id>.<ver>.annex.*` of each file set with no live key, as for CG files |
 | 2PC across a restart | a prepared RG key keeps its annex files; `ROLLBACK PREPARED` drops them through the compaction filter |
 | old RR snapshot, open cursor | the snapshot sees the old version, so GC keeps its annex |
 | RC, read again | each statement fetches its own pointers, with its own snapshot |
@@ -320,14 +323,14 @@ Each step is one commit on a `wip-` branch, with its tests.
 
 1. **sm2: the annex pointer.** `annex_ptr_t`, `make_annex_ptr`
    and `parse_annex_ptr` in `sm2.h`, beside `toast_ptr_t`. The
-   tuple codec accepts vartag `0x41`, of 30 bytes.
+   tuple codec accepts vartag `0x41`, of 31 bytes.
    → verify: sm2 unit tests of the pointer and of a tuple that
    holds one.
 2. **sm1: append to a file set.** `fileset_append(session,
-   storeid, fsid, name, bytes)` creates the file at the first
-   call, lists it on the transaction's file list, and appends.
-   `fileset_put` of that fsid syncs each appended file and its
-   directory, and closes it. An append after the put, or to a
+   storeid, rg_id, ver, name, bytes)` creates the file at the
+   first call, lists it on the transaction's file list, and
+   appends. `fileset_put` of that file set syncs each appended
+   file and its directory, and closes it. An append after the put, or to a
    file that `fileset_write` made, is `SM_ERR_INVALID`. An abort
    closes and unlinks.
    → verify: sm1 unit tests: append then put; append then
@@ -349,7 +352,7 @@ Each step is one commit on a `wip-` branch, with its tests.
    → verify: sm2 unit tests: a CG of mixed values; its zonemap
    and filter prune right; a CG with no pointer is as before.
 5. **sm3: write annexes.** `rg_build_add` annexes values past
-   2,048 bytes and reads annex pointers it is given; the fsid
+   2,048 bytes and reads annex pointers it is given; the rg_id
    is drawn at the first row; `rg_build_to_delta` reads back and
    unlinks; the RG key holds the annex bytes; `col_bytes` counts
    them. An RG is full at 4 GB in all too (§6.1).
@@ -364,7 +367,7 @@ Each step is one commit on a `wip-` branch, with its tests.
    → verify: sm3 unit tests; the rel tests of §10.1.
 7. **sm: `sm_toast_fetch` reads annex pointers.**
    → verify: rel tests that fetch through `sm.h`.
-8. **dg: the vartag.** `VARTAG_SM_ANNEX = 0x41` of 28 bytes in
+8. **dg: the vartag.** `VARTAG_SM_ANNEX = 0x41` of 29 bytes in
    `varatt.h`, in `VARTAG_SIZE` and `VARATT_IS_EXTERNAL_SM`. A
    WORKNOTE step ([`../dg/CODE.md`](../dg/CODE.md) §10).
    → verify: dg tests of §10.1.
@@ -403,7 +406,7 @@ The user took each of these as recommended:
 
 | Detail | Decision | Why |
 | --- | --- | --- |
-| The CRC32C in each record | 4 bytes before the value | a CG has one; the pointer stays 30 bytes |
+| The CRC32C in each record | 4 bytes before the value | a CG has one; the pointer stays 31 bytes |
 | The key of an annexed value | computed whole at write | the zonemap and the bloom filter need it; the cost is one `key_encode` of the value, which is in memory anyway |
 | The missing value of `ADD COLUMN` past 2,048 bytes | refused, as today | it is put in place in every row of an RG without its CG, so the tuple's 64 KB limit binds |
 | Compression of a record | none | sm2 does not build the compressed varlena form; a plan of its own |

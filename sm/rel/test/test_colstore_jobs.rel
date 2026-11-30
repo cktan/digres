@@ -61,12 +61,22 @@
     (_delete-at t (get p (get ids i)) (get ids i)))
   (commit))
 
-# Run job on file set fsid of t, in a transaction of its own.
-(defn job [f t fsid]
+# Run job on version v, [rg-id ver], of t, in a transaction of its
+# own.
+(defn job [f t v]
   (begin :rc)
-  (def done (f t fsid))
+  (def done (f t (get v 0) (get v 1)))
   (commit)
   done)
+
+# The version [rg-id ver] of an entry of row-groups.
+(defn rgv-of [rg] [(get rg :rg-id) (get rg :ver)])
+
+# The version [rg-id ver] of a place [rg-id ver rno].
+(defn rgv-at [pl] [(get pl 0) (get pl 1)])
+
+# The version n past version v of the same row group.
+(defn next-ver [v n] [(get v 0) (+ (get v 1) n)])
 
 # The rows of t with a = a, in the transaction.
 (defn rows-with [t a]
@@ -78,7 +88,7 @@
 (begin :rc)
     (def ids (load cj (map (fn [i] [i "j"]) (range 1000))))
 (commit)
-(def f0 (get (get (rgs-of "cj") 0) :fsid))
+(def f0 (rgv-of (get (rgs-of "cj") 0)))
 (assert-eq (length (rgs-of "cj")) 1 "one row group of 1,000 rows")
 (assert-eq (get (get (rgs-of "cj") 0) :rows) 1000)
 (def p0 (places-of "cj"))
@@ -131,10 +141,10 @@
     (assert-eq (scan-count cj) 993 "s3's snapshot, of version 0")
 (session-use default)
 (assert-eq (job _compact-rg "cj" f0) true "version 1")
-(assert-eq (get (get (rgs-of "cj") 0) :fsid) (+ f0 1))
+(assert-eq (rgv-of (get (rgs-of "cj") 0)) (next-ver f0 1))
 (assert-eq (get (get (rgs-of "cj") 0) :rows) 993 "its live rows alone")
 (del-rows "cj" ids (places-of "cj") 7 10)
-(assert-eq (job _compact-rg "cj" (+ f0 1)) true "version 2")
+(assert-eq (job _compact-rg "cj" (next-ver f0 1)) true "version 2")
 (assert-eq (get (get (rgs-of "cj") 0) :rows) 990)
 (session-use s3)
     (delete-at cj (get p0 id500) id500)
@@ -148,15 +158,15 @@
 
 # 5. Version 3, and its elimination.
 (del-rows "cj" ids (places-of "cj") 10 13)
-(assert-eq (job _compact-rg "cj" (+ f0 2)) true "version 3")
+(assert-eq (job _compact-rg "cj" (next-ver f0 2)) true "version 3")
 (assert-eq (get (get (rgs-of "cj") 0) :rows) 986)
 (def id600 (get ids 600))
 (session-use s4)
 (begin :rr)
     (def p3 (_places "cj"))
-    (assert-eq (get (get p3 id600) 0) (+ f0 3) "s4 sees version 3")
+    (assert-eq (rgv-at (get p3 id600)) (next-ver f0 3) "s4 sees version 3")
 (session-use default)
-(assert-eq (job _compact-rg "cj" (+ f0 3)) true "version 3 is eliminated")
+(assert-eq (job _compact-rg "cj" (next-ver f0 3)) true "version 3 is eliminated")
 (assert-eq (length (rgs-of "cj")) 0 "no row group")
 (begin :rc)
     (assert-eq (rg-of cj id600) 0 "the rows are in the delta store")
@@ -169,14 +179,14 @@
     (assert-eq (length (rows-with "cj" 600)) 1)
     (assert-eq (get (get (get (rows-with "cj" 600) 0) 1) 1) "s4")
 (session-use default)
-(assert-eq (job _cleanup-rg "cj" (+ f0 3)) false
+(assert-eq (job _cleanup-rg "cj" (next-ver f0 3)) false
            "the cleanup of version 3 waits for s4")
 (session-use s4)
 (commit)
 (session-use default)
-(assert-eq (> (job _markers-of "cj" (+ f0 3)) 0) true "s4's shadow marker")
-(assert-eq (job _cleanup-rg "cj" (+ f0 3)) true "the cleanup of version 3")
-(assert-eq (job _markers-of "cj" (+ f0 3)) 0)
+(assert-eq (> (job _markers-of "cj" (next-ver f0 3)) 0) true "s4's shadow marker")
+(assert-eq (job _cleanup-rg "cj" (next-ver f0 3)) true "the cleanup of version 3")
+(assert-eq (job _markers-of "cj" (next-ver f0 3)) 0)
 (begin :rr)
     (assert-eq (scan-count cj) 986)
     (assert-eq (get (get (get (rows-with "cj" 600) 0) 1) 1) "s4")
@@ -184,11 +194,11 @@
 
 # 6. The cleanup of versions 0 and 2.
 (assert-eq (> (job _markers-of "cj" f0) 0) true "s3's shadow marker")
-(assert-eq (job _markers-of "cj" (+ f0 2)) 4 "version 2's markers")
+(assert-eq (job _markers-of "cj" (next-ver f0 2)) 4 "version 2's markers")
 (assert-eq (job _cleanup-rg "cj" f0) true)
-(assert-eq (job _cleanup-rg "cj" (+ f0 2)) true)
+(assert-eq (job _cleanup-rg "cj" (next-ver f0 2)) true)
 (assert-eq (job _markers-of "cj" f0) 0)
-(assert-eq (job _markers-of "cj" (+ f0 2)) 0)
+(assert-eq (job _markers-of "cj" (next-ver f0 2)) 0)
 
 # 7. FOR SHARE.
 (begin :rc)
@@ -197,7 +207,7 @@
 (begin :rc)
     (def kids (load ck (map (fn [i] [i "k"]) (range 1000))))
 (commit)
-(def k0 (get (get (rgs-of "ck") 0) :fsid))
+(def k0 (rgv-of (get (rgs-of "ck") 0)))
 (session-use s2)
 (begin :rc)
     (lock-row ck (get kids 5) :shared)
@@ -235,7 +245,7 @@
 
 # 9. A prepared delete across a restart.
 (def kp3 (places-of "ck"))
-(def k1 (get (get (rgs-of "ck") 0) :fsid))
+(def k1 (rgv-of (get (rgs-of "ck") 0)))
 (session-use s2)
 (begin :rc)
     (delete-at ck (get kp3 (get kids 30)) (get kids 30))
@@ -300,7 +310,7 @@
 (begin :rc)
     (update-at cs (get cp s7) s7 [7 "w2"])
 (commit)
-(assert-eq (job _fold-rg "cs" (get (get cp s7) 0)) true "the fold")
+(assert-eq (job _fold-rg "cs" (rgv-at (get cp s7))) true "the fold")
 (session-use s2)
     (assert-err :err-updated (update-at cs (get cp s7) s7 [7 "w1"]))
     (assert-eq (get (read-latest cs s7) 1) "w2")

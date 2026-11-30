@@ -1966,69 +1966,83 @@ int ssi_write_key(session_t* session, uint64_t storeid, std::string_view key);
 
 /*
  * File sets (../COLSTORE.md §4.5): groups of immutable files, named
- * by a versioned key of a store, fsid. A file set's files are
+ * by a versioned key of a store: a row group's id, rg_id, and its
+ * version, ver, 0 to fileset_last_ver. A file set's files are
  * written with sm1::fileset_write before its key is put with
  * sm1::fileset_put, in one transaction; the key's versions decide
  * which snapshots see the files. sm1 unlinks the files of an abort
  * or a rollback to a savepoint, deletes them in GC once no snapshot
- * sees the key, and sweeps them at open. An fsid is used once: the
- * caller draws it from a sequence.
+ * sees the key, and sweeps them at open. A (rg_id, ver) is used
+ * once: the caller draws rg_id from a sequence.
  */
 
+/* The last version of a row group's file sets. */
+constexpr uint32_t fileset_last_ver = 3;
+
+/* A file set a transaction sees: its name, and its key's payload. */
+struct fileset_t {
+    uint64_t    rg_id = 0;
+    uint32_t    ver   = 0;
+    std::string payload;
+};
+
 /*
- * Write one file, name, of file set fsid in storeid, and make it
- * durable: the file and its directory fsynced. A file is written
- * once: an existing one is SM_ERR_IO. name is letters, digits, '.'
- * and '_'.
+ * Write one file, name, of file set (rg_id, ver) in storeid, and
+ * make it durable: the file and its directory fsynced. A file is
+ * written once: an existing one is SM_ERR_IO. name is letters,
+ * digits, '.' and '_'.
  *
- * Errors: SM_ERR_NOTFOUND (store), SM_ERR_INVALID (name),
+ * Errors: SM_ERR_NOTFOUND (store), SM_ERR_INVALID (name, ver),
  * SM_ERR_IO, SM_ERR_DISKFULL, SM_ERR_NOTRANS, SM_ERR_PREPARED.
  */
-int fileset_write(session_t* session, uint64_t storeid, uint64_t fsid,
-                  std::string_view name, std::string_view bytes);
+int fileset_write(session_t* session, uint64_t storeid, uint64_t rg_id,
+                  uint32_t ver, std::string_view name,
+                  std::string_view bytes);
 
 /*
- * Read length bytes from offset of file name of file set fsid, into
- * out; UINT64_MAX reads to the end. A file a visible key names that
- * is missing or short is SM_ERR_CORRUPT.
+ * Read length bytes from offset of file name of file set
+ * (rg_id, ver), into out; UINT64_MAX reads to the end. A file a
+ * visible key names that is missing or short is SM_ERR_CORRUPT.
  *
  * Errors: SM_ERR_NOTFOUND (store), SM_ERR_CORRUPT, SM_ERR_IO,
  * SM_ERR_INVALID, SM_ERR_NOTRANS, SM_ERR_PREPARED.
  */
-int fileset_read(session_t* session, uint64_t storeid, uint64_t fsid,
-                 std::string_view name, uint64_t offset, uint64_t length,
-                 std::string& out);
+int fileset_read(session_t* session, uint64_t storeid, uint64_t rg_id,
+                 uint32_t ver, std::string_view name, uint64_t offset,
+                 uint64_t length, std::string& out);
 
 /*
- * Put the key of file set fsid, with payload, once its files are
- * written. fsid is new: nothing is read.
+ * Put the key of file set (rg_id, ver), with payload, once its
+ * files are written. It is new: nothing is read.
  *
  * Errors: SM_ERR_NOTFOUND (store), SM_ERR_INVALID, SM_ERR_NOTRANS,
  * SM_ERR_PREPARED, SM_ERR_READONLY.
  */
-int fileset_put(session_t* session, uint64_t storeid, uint64_t fsid,
-                std::string_view payload);
+int fileset_put(session_t* session, uint64_t storeid, uint64_t rg_id,
+                uint32_t ver, std::string_view payload);
 
 /*
- * Erase the key of file set fsid. A writer of it in flight is
- * waited for; above read committed, a commit of it after the
+ * Erase the key of file set (rg_id, ver). A writer of it in flight
+ * is waited for; above read committed, a commit of it after the
  * snapshot is SM_ERR_CONFLICT. The files go once no snapshot sees
  * the key.
  *
- * Errors: SM_ERR_NOTFOUND (store or file set), SM_ERR_CONFLICT,
- * SM_ERR_DEADLOCK, SM_ERR_NOTRANS, SM_ERR_PREPARED, SM_ERR_READONLY.
+ * Errors: SM_ERR_NOTFOUND (store or file set), SM_ERR_INVALID (ver),
+ * SM_ERR_CONFLICT, SM_ERR_DEADLOCK, SM_ERR_NOTRANS, SM_ERR_PREPARED,
+ * SM_ERR_READONLY.
  */
-int fileset_erase(session_t* session, uint64_t storeid, uint64_t fsid);
+int fileset_erase(session_t* session, uint64_t storeid, uint64_t rg_id,
+                  uint32_t ver);
 
 /*
- * Every file set of storeid the transaction sees, in fsid order, as
- * (fsid, payload), into out.
+ * Every file set of storeid the transaction sees, in (rg_id, ver)
+ * order, into out.
  *
  * Errors: SM_ERR_NOTFOUND (store), SM_ERR_CORRUPT, SM_ERR_NOTRANS,
  * SM_ERR_PREPARED.
  */
 int fileset_list(session_t* session, uint64_t storeid,
-                 std::vector<std::pair<uint64_t, std::string>>& out);
+                 std::vector<fileset_t>& out);
 
 /*
  * Pages (../BTREEINDEX.md §2): keys of a store the level above lays out

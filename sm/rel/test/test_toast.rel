@@ -140,7 +140,8 @@
     (assert-eq (scan-count cs) 10001 "s2's snapshot, of the row group")
 (session-use s1)
 (begin :rc)
-    (assert-eq (eliminate-rg cs (get (get cp 6) 0)) true "the elimination")
+    (assert-eq (eliminate-rg cs (get (get cp 6) 0) (get (get cp 6) 1)) true
+               "the elimination")
 (commit)
 (session-use s2)
     (delete-at cs (get cp 6) 6)

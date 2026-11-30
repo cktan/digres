@@ -39,9 +39,9 @@ constexpr char key_class_current = 0x01;   /* a chained key's newest */
 constexpr char key_class_old = 0x02;       /* be64(id): an older one */
 constexpr char key_class_page = 0x04;      /* a page, unversioned */
 /*
- * A file set's key, versioned as class 0x00's: be64(fsid) | ~wts |
- * ~seq (../COLSTORE.md §4.5). Past the pages, as every key below
- * 0x04 is taken for a row version.
+ * A file set's key, versioned as class 0x00's: be64(rg_id) | ver |
+ * ~wts | ~seq, ver one byte (../COLSTORE.md §4.5). Past the pages, as every key
+ * below 0x04 is taken for a row version.
  */
 constexpr char key_class_fileset = 0x05;
 

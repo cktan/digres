@@ -2399,12 +2399,15 @@ SIREAD covers it. Below serializable, nothing.
 ## File set API
 
 A file set is a group of immutable files, named by a versioned
-key of a store, its fsid
-([`../COLSTORE.md`](../COLSTORE.md#45-file-sets) §4.5). Its files are under the store's RocksDB directory, at
-`colstore/<storeid>/<fsid / 1024>/<fsid>.<name>`. The caller
-writes the files, then puts the key, in one transaction; the
-key's versions decide which snapshots see the files. An fsid is used
-once: the caller draws it from a sequence of its own.
+key of a store: a row group's id, `rg_id`, and its version,
+`ver`, 0 to `fileset_last_ver` (3)
+([`../COLSTORE.md`](../COLSTORE.md#45-file-sets) §4.5). Its
+files are under the store's RocksDB directory, at
+`colstore/<storeid>/<rg_id / 256>/<rg_id>.<ver>.<name>`. The
+caller writes the files, then puts the key, in one transaction;
+the key's versions decide which snapshots see the files. A
+`(rg_id, ver)` is used once: the caller draws `rg_id` from a
+sequence of its own. A `ver` past 3 is `SM_ERR_INVALID`.
 
 - An abort, or a rollback to a savepoint set before a file was
   written, unlinks the file.
@@ -2415,9 +2418,10 @@ once: the caller draws it from a sequence of its own.
   prepared version of their key names.
 - A drop of the store removes its directory.
 
-### int sm1::fileset_write(sm1::session_t* session, uint64_t storeid, uint64_t fsid, std::string_view name, std::string_view bytes)
+### int sm1::fileset_write(sm1::session_t* session, uint64_t storeid, uint64_t rg_id, uint32_t ver, std::string_view name, std::string_view bytes)
 
-Write one file, `name`, of file set `fsid`, and make it durable:
+Write one file, `name`, of file set `(rg_id, ver)`, and make it
+durable:
 the file and its directory are fsynced, and a directory made for
 it too. A file is written once: an existing one fails with
 `SM_ERR_IO`. `name` is letters, digits, `.` and `_`, at most 64
@@ -2425,35 +2429,37 @@ bytes. Errors: `SM_ERR_NOTFOUND` (store), `SM_ERR_INVALID`,
 `SM_ERR_IO`, `SM_ERR_DISKFULL`, `SM_ERR_NOTRANS`,
 `SM_ERR_PREPARED`.
 
-### int sm1::fileset_read(sm1::session_t* session, uint64_t storeid, uint64_t fsid, std::string_view name, uint64_t offset, uint64_t length, std::string& out)
+### int sm1::fileset_read(sm1::session_t* session, uint64_t storeid, uint64_t rg_id, uint32_t ver, std::string_view name, uint64_t offset, uint64_t length, std::string& out)
 
-Read `length` bytes from `offset` of a file of file set `fsid`
+Read `length` bytes from `offset` of a file of file set
+`(rg_id, ver)`
 into `out`; `UINT64_MAX` reads to the end. A missing or short
 file is `SM_ERR_CORRUPT`: a visible key names it. Errors:
 `SM_ERR_NOTFOUND` (store), `SM_ERR_CORRUPT`, `SM_ERR_IO`,
 `SM_ERR_INVALID`, `SM_ERR_NOTRANS`, `SM_ERR_PREPARED`.
 
-### int sm1::fileset_put(sm1::session_t* session, uint64_t storeid, uint64_t fsid, std::string_view payload)
+### int sm1::fileset_put(sm1::session_t* session, uint64_t storeid, uint64_t rg_id, uint32_t ver, std::string_view payload)
 
-Put the key of file set `fsid`, with `payload`, once its files are
-written. `fsid` is new, so nothing is read. A rollback to a
+Put the key of file set `(rg_id, ver)`, with `payload`, once its
+files are written. It is new, so nothing is read. A rollback to a
 savepoint set before it erases it. Errors: `SM_ERR_NOTFOUND`
 (store), `SM_ERR_INVALID`, `SM_ERR_NOTRANS`, `SM_ERR_PREPARED`,
 `SM_ERR_READONLY`.
 
-### int sm1::fileset_erase(sm1::session_t* session, uint64_t storeid, uint64_t fsid)
+### int sm1::fileset_erase(sm1::session_t* session, uint64_t storeid, uint64_t rg_id, uint32_t ver)
 
-Erase the key of file set `fsid`. A writer of it in flight is
-waited for. Above READ COMMITTED, a commit of it after the
+Erase the key of file set `(rg_id, ver)`. A writer of it in
+flight is waited for. Above READ COMMITTED, a commit of it after the
 snapshot fails with `SM_ERR_CONFLICT`, retryable. Errors:
 `SM_ERR_NOTFOUND` (store, or no live file set), `SM_ERR_CONFLICT`,
 `SM_ERR_DEADLOCK`, `SM_ERR_NOTRANS`, `SM_ERR_PREPARED`,
 `SM_ERR_READONLY`.
 
-### int sm1::fileset_list(sm1::session_t* session, uint64_t storeid, std::vector<std::pair<uint64_t, std::string>>& out)
+### int sm1::fileset_list(sm1::session_t* session, uint64_t storeid, std::vector<sm1::fileset_t>& out)
 
-Every file set of `storeid` the transaction sees, in fsid order,
-as `(fsid, payload)`. Errors: `SM_ERR_NOTFOUND` (store),
+Every file set of `storeid` the transaction sees, in
+`(rg_id, ver)` order, as `fileset_t`: its `rg_id`, `ver` and
+`payload`. Errors: `SM_ERR_NOTFOUND` (store),
 `SM_ERR_CORRUPT`, `SM_ERR_NOTRANS`, `SM_ERR_PREPARED`.
 
 ---

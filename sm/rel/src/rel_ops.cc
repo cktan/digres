@@ -2770,8 +2770,8 @@ static Janet cfun_seal_wait(int32_t argc, Janet *argv) {
 
 /*
  * (row-groups table): the versions of row groups of a column store
- * table that the transaction sees, an array of tables of :fsid
- * :rows :dead :markers, in fsid order.
+ * table that the transaction sees, an array of tables of :rg-id :ver
+ * :rows :dead :markers, in (rg-id, ver) order.
  */
 static Janet cfun_row_groups(int32_t argc, Janet *argv) {
   janet_fixarity(argc, 1);
@@ -2788,9 +2788,10 @@ static Janet cfun_row_groups(int32_t argc, Janet *argv) {
   }
   JanetArray *out = janet_array(static_cast<int32_t>(rgs.size()));
   for (const sm_rg_info_t &r : rgs) {
-    JanetTable *t = janet_table(4);
-    janet_table_put(t, janet_ckeywordv("fsid"),
-                    janet_wrap_number(static_cast<double>(r.fsid)));
+    JanetTable *t = janet_table(5);
+    janet_table_put(t, janet_ckeywordv("rg-id"),
+                    janet_wrap_number(static_cast<double>(r.rg_id)));
+    janet_table_put(t, janet_ckeywordv("ver"), janet_wrap_number(r.ver));
     janet_table_put(t, janet_ckeywordv("rows"), janet_wrap_number(r.rows));
     janet_table_put(t, janet_ckeywordv("dead"), janet_wrap_number(r.dead));
     janet_table_put(t, janet_ckeywordv("markers"),
@@ -2800,51 +2801,56 @@ static Janet cfun_row_groups(int32_t argc, Janet *argv) {
   return janet_wrap_array(out);
 }
 
-/* Run a job of the sealer by hand on table argv[0], fsid argv[1]. */
+/*
+ * Run a job of the sealer by hand on table argv[0], version argv[2]
+ * of row group argv[1].
+ */
 static Janet rg_job(int32_t argc, Janet *argv, sm_rg_job_t job,
                     const char *op) {
-  janet_fixarity(argc, 2);
+  janet_fixarity(argc, 3);
   session_ctx_t *s = require_session();
   table_def_t *p_tdef =
       need_table(s, identifier_of(argv[0]), SM_LOCKMODE_IX, op);
-  uint64_t fsid = static_cast<uint64_t>(janet_getinteger64(argv, 1));
+  uint64_t rg_id = static_cast<uint64_t>(janet_getinteger64(argv, 1));
+  uint32_t ver = static_cast<uint32_t>(janet_getinteger64(argv, 2));
   bool done = false;
-  if (sm_tbl_rg_job(p_tdef->tbl, job, fsid, &done) != 0) {
+  if (sm_tbl_rg_job(p_tdef->tbl, job, rg_id, ver, &done) != 0) {
     abort_failed_write(s);
     panic_sm_error(op);
   }
   return janet_wrap_boolean(done);
 }
 
-/* (fold-rg table fsid): fold the version's markers; whether it did. */
+/* (fold-rg table rg-id ver): fold the version's markers; whether it did. */
 static Janet cfun_fold_rg(int32_t argc, Janet *argv) {
   return rg_job(argc, argv, SM_RG_FOLD, "fold-rg");
 }
 
-/* (compact-rg table fsid): compact the version; whether it did. */
+/* (compact-rg table rg-id ver): compact the version; whether it did. */
 static Janet cfun_compact_rg(int32_t argc, Janet *argv) {
   return rg_job(argc, argv, SM_RG_COMPACT, "compact-rg");
 }
 
-/* (eliminate-rg table fsid): eliminate the version; whether it did. */
+/* (eliminate-rg table rg-id ver): eliminate the version; whether it did. */
 static Janet cfun_eliminate_rg(int32_t argc, Janet *argv) {
   return rg_job(argc, argv, SM_RG_ELIMINATE, "eliminate-rg");
 }
 
-/* (cleanup-rg table fsid): clean up an old version; whether it did. */
+/* (cleanup-rg table rg-id ver): clean up an old version; whether it did. */
 static Janet cfun_cleanup_rg(int32_t argc, Janet *argv) {
   return rg_job(argc, argv, SM_RG_CLEANUP, "cleanup-rg");
 }
 
-/* (markers-of table fsid): the delete markers of the file set. */
+/* (markers-of table rg-id ver): the delete markers of the version. */
 static Janet cfun_markers_of(int32_t argc, Janet *argv) {
-  janet_fixarity(argc, 2);
+  janet_fixarity(argc, 3);
   session_ctx_t *s = require_session();
   table_def_t *p_tdef =
       need_table(s, identifier_of(argv[0]), SM_LOCKMODE_IS, "markers-of");
-  uint64_t fsid = static_cast<uint64_t>(janet_getinteger64(argv, 1));
+  uint64_t rg_id = static_cast<uint64_t>(janet_getinteger64(argv, 1));
+  uint32_t ver = static_cast<uint32_t>(janet_getinteger64(argv, 2));
   size_t n = 0;
-  if (sm_tbl_rg_markers(p_tdef->tbl, fsid, &n) != 0) {
+  if (sm_tbl_rg_markers(p_tdef->tbl, rg_id, ver, &n) != 0) {
     panic_sm_error("markers-of sm_tbl_rg_markers");
   }
   return janet_wrap_number(static_cast<double>(n));
@@ -2919,37 +2925,56 @@ static bool place_of(int32_t argc, Janet *argv, const char *who,
   return found;
 }
 
+/* A place as rel gives it: [rg-id ver rno]. */
+static Janet place_tuple(const sm_row_place_t &p) {
+  Janet *t = janet_tuple_begin(3);
+  t[0] = janet_wrap_number(static_cast<double>(p.rg_id));
+  t[1] = janet_wrap_number(static_cast<double>(p.ver));
+  t[2] = janet_wrap_number(static_cast<double>(p.rno));
+  return janet_wrap_tuple(janet_tuple_end(t));
+}
+
+/* The place argv[n] names, [rg-id ver rno]; op's panic if it is not one. */
+static sm_row_place_t place_arg(Janet *argv, int32_t n, const char *op) {
+  JanetView pv = janet_getindexed(argv, n);
+  if (pv.len != 3) {
+    janet_panicf("%s: a place is [rg-id ver rno]", op);
+  }
+  sm_row_place_t place;
+  place.rg_id = static_cast<uint64_t>(janet_getinteger64(pv.items, 0));
+  place.ver = static_cast<uint32_t>(janet_getinteger64(pv.items, 1));
+  place.rno = static_cast<uint32_t>(janet_getinteger64(pv.items, 2));
+  return place;
+}
+
 /*
- * (rg-of table id): the file set of the row group a scan finds the
- * row with _id id in, 0 for the delta store; nil if no row has it.
+ * (rg-of table id): the rg_id of the row group a scan finds the row
+ * with _id id in, 0 for the delta store; nil if no row has it.
  */
 static Janet cfun_rg_of(int32_t argc, Janet *argv) {
   sm_row_place_t p;
   if (!place_of(argc, argv, "rg-of", p)) {
     return janet_wrap_nil();
   }
-  return janet_wrap_number(static_cast<double>(p.fsid));
+  return janet_wrap_number(static_cast<double>(p.rg_id));
 }
 
 /*
  * (place-of table id): the place a scan finds the row with _id id
- * at, as [fsid rno], fsid 0 for the delta store; nil if no row has
- * it.
+ * at, as [rg-id ver rno], rg-id 0 for the delta store; nil if no row
+ * has it.
  */
 static Janet cfun_place_of(int32_t argc, Janet *argv) {
   sm_row_place_t p;
   if (!place_of(argc, argv, "place-of", p)) {
     return janet_wrap_nil();
   }
-  Janet *t = janet_tuple_begin(2);
-  t[0] = janet_wrap_number(static_cast<double>(p.fsid));
-  t[1] = janet_wrap_number(static_cast<double>(p.rno));
-  return janet_wrap_tuple(janet_tuple_end(t));
+  return place_tuple(p);
 }
 
 /*
  * (places table): the place of each row a scan of the column store
- * table finds, as a table of _id to [fsid rno], in one scan.
+ * table finds, as a table of _id to [rg-id ver rno], in one scan.
  */
 static Janet cfun_places(int32_t argc, Janet *argv) {
   janet_fixarity(argc, 1);
@@ -2963,11 +2988,8 @@ static Janet cfun_places(int32_t argc, Janet *argv) {
   int rc;
   while ((rc = sm_row_scannxt(rscan, &rowno, &ref)) == 0) {
     sm_row_place_t p = sm_row_scan_place(rscan);
-    Janet *t = janet_tuple_begin(2);
-    t[0] = janet_wrap_number(static_cast<double>(p.fsid));
-    t[1] = janet_wrap_number(static_cast<double>(p.rno));
     janet_table_put(out, janet_wrap_number(static_cast<double>(rowno)),
-                    janet_wrap_tuple(janet_tuple_end(t)));
+                    place_tuple(p));
   }
   if (rc < 0) {
     if (!engine_aborted()) {
@@ -2981,26 +3003,20 @@ static Janet cfun_places(int32_t argc, Janet *argv) {
 
 /*
  * (delete-at table place id): delete a column store table's row by
- * name, place the [fsid rno] place-of gives.
+ * name, place the [rg-id ver rno] place-of gives.
  */
 static Janet cfun_delete_at(int32_t argc, Janet *argv);
 
 /*
  * (update-at table place id row): update a column store table's row
- * by name, place the [fsid rno] place-of gives.
+ * by name, place the [rg-id ver rno] place-of gives.
  */
 static Janet cfun_update_at(int32_t argc, Janet *argv) {
   janet_fixarity(argc, 4);
   session_ctx_t *s = require_session();
   table_def_t *p_tdef =
       need_table(s, identifier_of(argv[0]), SM_LOCKMODE_IX, "update-at");
-  JanetView pv = janet_getindexed(argv, 1);
-  if (pv.len != 2) {
-    janet_panic("update-at: a place is [fsid rno]");
-  }
-  sm_row_place_t place;
-  place.fsid = static_cast<uint64_t>(janet_getinteger64(pv.items, 0));
-  place.rno = static_cast<uint32_t>(janet_getinteger64(pv.items, 1));
+  sm_row_place_t place = place_arg(argv, 1, "update-at");
   uint64_t id = static_cast<uint64_t>(janet_getinteger64(argv, 2));
   JanetView rv = janet_getindexed(argv, 3);
   if (static_cast<size_t>(rv.len) != p_tdef->columns.size()) {
@@ -3028,13 +3044,7 @@ static Janet cfun_delete_at(int32_t argc, Janet *argv) {
   session_ctx_t *s = require_session();
   table_def_t *p_tdef =
       need_table(s, identifier_of(argv[0]), SM_LOCKMODE_IX, "delete-at");
-  JanetView pv = janet_getindexed(argv, 1);
-  if (pv.len != 2) {
-    janet_panic("delete-at: a place is [fsid rno]");
-  }
-  sm_row_place_t place;
-  place.fsid = static_cast<uint64_t>(janet_getinteger64(pv.items, 0));
-  place.rno = static_cast<uint32_t>(janet_getinteger64(pv.items, 1));
+  sm_row_place_t place = place_arg(argv, 1, "delete-at");
   uint64_t id = static_cast<uint64_t>(janet_getinteger64(argv, 2));
   if (sm_tbl_delete_at(p_tdef->tbl, place, id) != 0) {
     abort_failed_write(s);
@@ -4153,16 +4163,16 @@ static const char *s_prelude = R"janet(
   ~(_update-at (string ',tbl) ,place ,id ,row))
 (defmacro row-groups [tbl]
   ~(_row-groups (string ',tbl)))
-(defmacro fold-rg [tbl fsid]
-  ~(_fold-rg (string ',tbl) ,fsid))
-(defmacro compact-rg [tbl fsid]
-  ~(_compact-rg (string ',tbl) ,fsid))
-(defmacro eliminate-rg [tbl fsid]
-  ~(_eliminate-rg (string ',tbl) ,fsid))
-(defmacro cleanup-rg [tbl fsid]
-  ~(_cleanup-rg (string ',tbl) ,fsid))
-(defmacro markers-of [tbl fsid]
-  ~(_markers-of (string ',tbl) ,fsid))
+(defmacro fold-rg [tbl rg-id ver]
+  ~(_fold-rg (string ',tbl) ,rg-id ,ver))
+(defmacro compact-rg [tbl rg-id ver]
+  ~(_compact-rg (string ',tbl) ,rg-id ,ver))
+(defmacro eliminate-rg [tbl rg-id ver]
+  ~(_eliminate-rg (string ',tbl) ,rg-id ,ver))
+(defmacro cleanup-rg [tbl rg-id ver]
+  ~(_cleanup-rg (string ',tbl) ,rg-id ,ver))
+(defmacro markers-of [tbl rg-id ver]
+  ~(_markers-of (string ',tbl) ,rg-id ,ver))
 
 (defmacro idx-scan [idx & rest]
   ~(_idx-scan (string ',idx) ,;rest))

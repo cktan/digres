@@ -121,11 +121,13 @@ private:
       case XCT_DEAD:
         // A file set's dead put: its files are no one's
         // (../COLSTORE.md §13).
+        uint64_t rg_id;
+        uint32_t ver;
         if (key[0] == key_class_fileset && !(v.flags & version_tombstone) &&
-            v.userkey.size() == 8) {
+            fileset_userkey_decode({v.userkey.data(), v.userkey.size()}, rg_id,
+                                   ver)) {
           std::lock_guard<std::mutex> g(m_db->fs_dead_mu);
-          m_db->fs_dead.emplace_back(m_storeid,
-                                     sm0::get_be64(v.userkey.data()));
+          m_db->fs_dead.emplace_back(m_storeid, rg_id, ver);
         }
         return true; // aborted or crashed
       case XCT_IN_FLIGHT:
@@ -412,8 +414,11 @@ void purge_one(db_t *db, uint64_t storeid, rocksdb::Slice tombstone) {
     count_write(st, std::string_view(userkey.data(), userkey.size()), bytes);
     // An erased file set's files go with its versions: no snapshot
     // sees them (../COLSTORE.md §13).
-    if (tombstone[0] == key_class_fileset && userkey.size() == 8) {
-      fileset_unlink(st.rdb, storeid, sm0::get_be64(userkey.data()));
+    uint64_t rg_id;
+    uint32_t ver;
+    if (tombstone[0] == key_class_fileset &&
+        fileset_userkey_decode({userkey.data(), userkey.size()}, rg_id, ver)) {
+      fileset_unlink(st.rdb, storeid, rg_id, ver);
     }
     return;
   }
@@ -811,15 +816,15 @@ void gc_run_once(db_t *db) {
   }
 
   // Unlink the files of the file sets whose put died.
-  std::vector<std::pair<uint64_t, uint64_t>> fs_dead;
+  std::vector<std::tuple<uint64_t, uint64_t, uint32_t>> fs_dead;
   {
     std::lock_guard<std::mutex> g(db->fs_dead_mu);
     fs_dead.swap(db->fs_dead);
   }
-  for (const auto &[storeid, fsid] : fs_dead) {
+  for (const auto &[storeid, rg_id, ver] : fs_dead) {
     store_t st = db_store(db, storeid);
     if (st.cf) {
-      fileset_unlink(st.rdb, storeid, fsid);
+      fileset_unlink(st.rdb, storeid, rg_id, ver);
     }
   }
 

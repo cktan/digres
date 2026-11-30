@@ -1993,7 +1993,7 @@ static int lock_row(table_t *table, uint64_t id, sm1::lockmode_t mode,
  */
 static int need_not_folded(table_t *table, place_t place, uint64_t id) {
   sm1::session_t *s = table->session->sm1;
-  const std::string key = validmap_key(place.fsid);
+  const std::string key = validmap_key(place.rg_id, place.ver);
   // 1. The newest validmap: a fold holds X on the row group, so none
   //    runs while this writer holds IX.
   bool was = false;
@@ -2040,9 +2040,9 @@ static int need_not_folded(table_t *table, place_t place, uint64_t id) {
 static int newest_place(table_t *table, uint64_t id, place_t &place,
                         place_t &shadow) {
   shadow = place_t();
-  uint64_t fsid = place.fsid;
+  uint32_t ver = place.ver;
   rg_meta_t newest;
-  int r = col_newest_version(table, fsid_rg(place.fsid), fsid, newest);
+  int r = col_newest_version(table, place.rg_id, ver, newest);
   if (r < 0) {
     return -1;
   }
@@ -2050,11 +2050,11 @@ static int newest_place(table_t *table, uint64_t id, place_t &place,
   if (r == 1) {
     return 2;
   }
-  if (fsid == place.fsid) {
+  if (ver == place.ver) {
     return 0;
   }
   rg_meta_t seen;
-  r = col_meta_seen(table, place.fsid, seen);
+  r = col_meta_seen(table, place.rg_id, place.ver, seen);
   if (r < 0) {
     return -1;
   }
@@ -2069,7 +2069,7 @@ static int newest_place(table_t *table, uint64_t id, place_t &place,
     return 1;
   }
   shadow = place;
-  place = {fsid, rno};
+  place = {place.rg_id, ver, rno};
   return 0;
 }
 
@@ -2126,7 +2126,7 @@ static int mark_deleted(table_t *table, place_t place, uint64_t id) {
   //    and elimination wait for no writer, and give up while one
   //    holds it.
   sm1::session_t *s = table->session->sm1;
-  if (sm1::lock_row(s, table->def->storeid, rg_lock_key(fsid_rg(place.fsid)),
+  if (sm1::lock_row(s, table->def->storeid, rg_lock_key(place.rg_id),
                     sm1::SM_LOCKMODE_IX, false, rglock_relid) != 0) {
     return -1;
   }
@@ -2147,12 +2147,12 @@ static int mark_deleted(table_t *table, place_t place, uint64_t id) {
   if (sm1::insert(s, table->def->storeid, marker_key(place), "") == 0) {
     // A shadow marker at the place the snapshot sees, for the
     // transaction's own reads of that version (../COLSTORE.md §9).
-    if (0 != shadow.fsid &&
+    if (0 != shadow.rg_id &&
         sm1::insert(s, table->def->storeid, marker_key(shadow), "") != 0) {
       return -1;
     }
     // Counted at the commit, for RG compaction (§11.1).
-    table->session->col_marks[{table->def->oid, place.fsid}]++;
+    table->session->col_marks[{table->def->oid, place.rg_id, place.ver}]++;
     return 0;
   }
   if (sm1::errnum() != sm1::SM_ERR_DUPKEY) {
@@ -2195,7 +2195,7 @@ static int eliminated_write(table_t *table, uint64_t id, F write) {
 /* Delete a column store table's row (place, id); see sm3.h. */
 int tbl_delete_at(table_t *table, place_t place, uint64_t id) {
   // The delta store's row, or the row group's that holds it.
-  if (0 == place.fsid) {
+  if (0 == place.rg_id) {
     return tbl_delete(table, id);
   }
   int rc = mark_deleted(table, place, id);
@@ -2210,7 +2210,7 @@ int tbl_update_at(table_t *table, place_t place, uint64_t id,
                   std::span<const sm2::datum_t> values,
                   std::span<const bool> isnull) {
   // The delta store's row, or the row group's that holds it.
-  if (0 == place.fsid) {
+  if (0 == place.rg_id) {
     return tbl_update(table, id, values, isnull);
   }
   if (need_not_null(table, isnull) != 0 ||
@@ -2345,14 +2345,15 @@ int tbl_seal(table_t *table, bool &sealed) {
 }
 
 /*
- * Eliminate file set fsid of a column store table, each live row put
+ * Eliminate version ver of row group rg_id of a column store table,
+ * each live row put
  * into its delta store as a moved-in version, counted toward its seal
  * at the commit (../COLSTORE.md §11.3).
  */
-static int eliminate(table_t *table, uint64_t fsid, bool &done) {
+static int eliminate(table_t *table, uint64_t rg_id, uint32_t ver, bool &done) {
   col_delta_t n;
   int rc = col_eliminate(
-      table, fsid,
+      table, rg_id, ver,
       [&](uint64_t id, std::span<const sm2::datum_t> values,
           std::span<const bool> isnull) {
         uint64_t bytes = 0;
@@ -2375,7 +2376,7 @@ static int eliminate(table_t *table, uint64_t fsid, bool &done) {
 }
 
 /* Compact a column store table's row group version; see sm3.h. */
-int tbl_compact_rg(table_t *table, uint64_t fsid, bool &done) {
+int tbl_compact_rg(table_t *table, uint64_t rg_id, uint32_t ver, bool &done) {
   done = false;
   if (!table->def->column_store) {
     return sm1::seterr(sm1::SM_ERR_INVALID, "table: " + table->def->name +
@@ -2384,12 +2385,12 @@ int tbl_compact_rg(table_t *table, uint64_t fsid, bool &done) {
   if (need_writable(table) != 0) {
     return -1;
   }
-  return fsid_version(fsid) < rg_last_version ? col_compact(table, fsid, done)
-                                              : eliminate(table, fsid, done);
+  return ver < rg_last_version ? col_compact(table, rg_id, ver, done)
+                               : eliminate(table, rg_id, ver, done);
 }
 
 /* Eliminate a column store table's row group version; see sm3.h. */
-int tbl_eliminate_rg(table_t *table, uint64_t fsid, bool &done) {
+int tbl_eliminate_rg(table_t *table, uint64_t rg_id, uint32_t ver, bool &done) {
   done = false;
   if (!table->def->column_store) {
     return sm1::seterr(sm1::SM_ERR_INVALID, "table: " + table->def->name +
@@ -2398,11 +2399,11 @@ int tbl_eliminate_rg(table_t *table, uint64_t fsid, bool &done) {
   if (need_writable(table) != 0) {
     return -1;
   }
-  return eliminate(table, fsid, done);
+  return eliminate(table, rg_id, ver, done);
 }
 
-/* Fold a column store table's file set fsid; see sm3.h. */
-int tbl_fold(table_t *table, uint64_t fsid, bool &done) {
+/* Fold a column store table's row group version; see sm3.h. */
+int tbl_fold(table_t *table, uint64_t rg_id, uint32_t ver, bool &done) {
   done = false;
   if (!table->def->column_store) {
     return sm1::seterr(sm1::SM_ERR_INVALID, "table: " + table->def->name +
@@ -2411,7 +2412,7 @@ int tbl_fold(table_t *table, uint64_t fsid, bool &done) {
   if (need_writable(table) != 0) {
     return -1;
   }
-  return col_fold(table, fsid, done);
+  return col_fold(table, rg_id, ver, done);
 }
 
 /* The row groups' versions a transaction sees; see sm3.h. */
@@ -2421,35 +2422,33 @@ int tbl_row_groups(table_t *table, std::vector<rg_info_t> &out) {
     return sm1::seterr(sm1::SM_ERR_INVALID, "table: " + table->def->name +
                                                 " is no column store table");
   }
-  std::vector<std::pair<uint64_t, std::string>> sets;
+  std::vector<sm1::fileset_t> sets;
   if (sm1::fileset_list(table->session->sm1, table->def->storeid, sets) != 0) {
     return -1;
   }
-  for (const auto &[fsid, value] : sets) {
+  // In (rg_id, ver) order, as fileset_list gives them.
+  for (const sm1::fileset_t &f : sets) {
     rg_meta_t meta;
     std::vector<bool> dead;
     uint32_t ndead = 0, markers = 0;
-    if (rg_meta_decode(value, meta) != 0 ||
-        col_dead(table, fsid, meta.rows, dead, ndead, markers) != 0) {
+    if (rg_meta_decode(f.payload, meta) != 0 ||
+        col_dead(table, f.rg_id, f.ver, meta.rows, dead, ndead, markers) != 0) {
       return -1;
     }
-    out.push_back({fsid, meta.rows, ndead, markers});
+    out.push_back({f.rg_id, f.ver, meta.rows, ndead, markers});
   }
-  std::sort(out.begin(), out.end(), [](const rg_info_t &a, const rg_info_t &b) {
-    return a.fsid < b.fsid;
-  });
   return 0;
 }
 
-/* The delete markers of a file set; see sm3.h. */
-int tbl_rg_markers(table_t *table, uint64_t fsid, size_t &n) {
+/* The delete markers of a row group's version; see sm3.h. */
+int tbl_rg_markers(table_t *table, uint64_t rg_id, uint32_t ver, size_t &n) {
   n = 0;
   if (!table->def->column_store) {
     return sm1::seterr(sm1::SM_ERR_INVALID, "table: " + table->def->name +
                                                 " is no column store table");
   }
   std::vector<uint32_t> rnos;
-  if (col_markers(table, fsid, rnos) != 0) {
+  if (col_markers(table, rg_id, ver, rnos) != 0) {
     return -1;
   }
   n = rnos.size();
@@ -2457,7 +2456,7 @@ int tbl_rg_markers(table_t *table, uint64_t fsid, size_t &n) {
 }
 
 /* Clean up an old version of a column store table; see sm3.h. */
-int tbl_cleanup(table_t *table, uint64_t fsid, bool &done) {
+int tbl_cleanup(table_t *table, uint64_t rg_id, uint32_t ver, bool &done) {
   done = false;
   if (!table->def->column_store) {
     return sm1::seterr(sm1::SM_ERR_INVALID, "table: " + table->def->name +
@@ -2466,7 +2465,7 @@ int tbl_cleanup(table_t *table, uint64_t fsid, bool &done) {
   if (need_writable(table) != 0) {
     return -1;
   }
-  return col_cleanup(table, fsid, done);
+  return col_cleanup(table, rg_id, ver, done);
 }
 
 /* The place of a scan's last row; see sm3.h. */
