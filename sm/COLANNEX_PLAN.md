@@ -79,6 +79,8 @@ in GC, as its CG files do.
 | annex pointer | a varlena of 30 bytes that names a record: vartag `0x41` (§4) |
 | row TOAST | the TOAST of a row store table, and of the delta store, vartag `0x40` ([`TOAST.md`](TOAST.md)) |
 | annex threshold | 2,048 bytes, `col_max_value`: a value longer than this, its header not counted, goes to the annex |
+| in place | as in COLSTORE.md §2, but an annexed value counts as its pointer, 30 bytes: the count of the limit `rg_max_bytes` |
+| in all | the bytes in place, and each annexed value's length: the count of the limit `rg_max_total_bytes`, 4 GB |
 
 ---
 

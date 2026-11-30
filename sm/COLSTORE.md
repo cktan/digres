@@ -68,6 +68,7 @@ SELECT sum(amount) FROM ev WHERE kind = 'view';
 | delta store | the table's keyless row store in RocksDB; new rows and new versions of rows go there first |
 | seal | the transaction that moves rows from the delta store into a new RG |
 | sealed tombstone | the delta tombstone that the seal writes; a writer sees through it (§10.2) |
+| file set | sm1's group of immutable files, named by one versioned key (§4.5) |
 | version | one of the four file sets of an RG: 0 from the seal or a bulk load, 1 to 3 from RG compaction; a snapshot sees one of them |
 | `fsid` | the file set id of a version: `rg_id << 2 \| version` |
 | `rno` | a row's position in a version; a new version renumbers its rows |
@@ -87,6 +88,13 @@ SELECT sum(amount) FROM ev WHERE kind = 'view';
 | RG compaction | the rewrite of an RG with many dead rows into its next version |
 | elimination | the move of an RG's live rows into the delta store, as moved-in versions |
 | the longest value | `col_max_value`, 2,048 bytes: the most a varlena value of a column store table may hold, its header not counted |
+| full RG | an RG at 10k rows (`rg_max_rows`) or at 128 MB in place (`rg_max_bytes`), whichever comes first (§7) |
+| in place | the bytes a row takes in its RG's CGs before encoding (`row_bytes`): 8 for its `_id`, and each non-null value's bytes; a value in TOAST counts at its length |
+| sealer | sm3's worker thread of a catalog, which runs the seal, the fold, RG compaction, elimination and the cleanup (§10.4) |
+
+[`COLANNEX_PLAN.md`](COLANNEX_PLAN.md) §2 has the terms of long
+values, which are planned: the annex, its files, records and
+pointers.
 
 ---
 
