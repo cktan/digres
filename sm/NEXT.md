@@ -380,6 +380,10 @@ Owed, and blocking nothing above:
 - **The Column Store's parts not built**
   ([`COLSTORE.md`](COLSTORE.md)). Each is owed; none blocks the
   table's use:
+  - **A varlena value holds at most 2,048 bytes** (§5.4). Next:
+    build [`COLANNEX_PLAN.md`](COLANNEX_PLAN.md), which moves a
+    longer value, up to 1 GB, to its RG version's annex. Its
+    first step is "sm2: the annex pointer".
   - **A scan hands out sm2 tuples**, so a row of more than
     64 KB, more than 31 values near the 2,048-byte limit, fails
     in a scan. Datums handed out with no tuple remove the limit
