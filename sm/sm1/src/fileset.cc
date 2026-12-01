@@ -14,7 +14,11 @@
  * A file set is named by a row group's id and its version,
  * (rg_id, ver). Its files are under the store's RocksDB directory:
  *
- *   colstore/<storeid>/<rg_id / 256>/<rg_id>.<ver>.<name>
+ *   colstore/<storeid>/<rg_id % 64>/<rg_id / 16384>/<rg_id>.<ver>.<name>
+ *
+ * The first level spreads consecutive row groups over 64
+ * directories; the second grows with the table, so no directory
+ * passes 16384 / 64 row groups. A file never moves.
  */
 
 #include "error.h"
@@ -34,9 +38,12 @@ namespace fs = std::filesystem;
 
 namespace {
 
-/* Row groups to a directory, each of up to 4 file sets (../COLSTORE.md §4.1).
+/*
+ * The directories of a store's file sets (../COLSTORE.md §4.1): a
+ * row group's are in rg_id % spread_dirs, then rg_id / range_rgs.
  */
-constexpr uint64_t per_dir = 256;
+constexpr uint64_t spread_dirs = 64;
+constexpr uint64_t range_rgs = 16384;
 
 /* The length of a file set's userkey: be64(rg_id), then ver's byte. */
 constexpr size_t userkey_len = 9;
@@ -85,7 +92,8 @@ fs::path store_dir(const rocksdb::DB *rdb, uint64_t storeid) {
 
 /* The directory of row group rg_id's file sets. */
 fs::path set_dir(const rocksdb::DB *rdb, uint64_t storeid, uint64_t rg_id) {
-  return store_dir(rdb, storeid) / std::to_string(rg_id / per_dir);
+  return store_dir(rdb, storeid) / std::to_string(rg_id % spread_dirs) /
+         std::to_string(rg_id / range_rgs);
 }
 
 /* A name of a file set's file: letters, digits, '.' and '_'. */
@@ -233,15 +241,18 @@ void fileset_sweep(db_t *db) {
     }
     // Every file of a file set not live goes, and a file that names
     // none.
-    for (const fs::directory_entry &dd :
+    for (const fs::directory_entry &top :
          fs::directory_iterator(sd.path(), ec)) {
-      for (const fs::directory_entry &f :
-           fs::directory_iterator(dd.path(), ec)) {
-        uint64_t rg_id;
-        uint32_t ver;
-        if (!parse_file_name(f.path().filename().string(), rg_id, ver) ||
-            !live.count(fs_userkey(rg_id, ver))) {
-          fs::remove(f.path(), ec);
+      for (const fs::directory_entry &dd :
+           fs::directory_iterator(top.path(), ec)) {
+        for (const fs::directory_entry &f :
+             fs::directory_iterator(dd.path(), ec)) {
+          uint64_t rg_id;
+          uint32_t ver;
+          if (!parse_file_name(f.path().filename().string(), rg_id, ver) ||
+              !live.count(fs_userkey(rg_id, ver))) {
+            fs::remove(f.path(), ec);
+          }
         }
       }
     }
@@ -283,10 +294,20 @@ int sm1::fileset_write(sm1::session_t *s, uint64_t storeid, uint64_t rg_id,
   if (!ok) {
     return set_errno_error(e, "write a file set file");
   }
-  // The file's name, and a new directory's, must survive a crash.
-  if (sync_dir(dir) != 0 || (made && sync_dir(dir.parent_path()) != 0) ||
-      (made && sync_dir(dir.parent_path().parent_path()) != 0)) {
+  // The file's name, and a new directory's, must survive a crash:
+  // each directory made, from the set's up to colstore/, is synced in
+  // its parent, up to the database's directory.
+  if (sync_dir(dir) != 0) {
     return -1;
+  }
+  if (made) {
+    fs::path p = dir;
+    for (int up = 0; up < 4; up++) {
+      p = p.parent_path();
+      if (sync_dir(p) != 0) {
+        return -1;
+      }
+    }
   }
   return 0;
 }

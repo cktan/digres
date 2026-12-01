@@ -52,7 +52,8 @@ public:
   /* The path of file name of file set (rg_id, ver). */
   fs::path path(uint64_t rg_id, uint32_t ver, const std::string &name) const {
     return fs::path(m_s->db->rdb->GetName()) / "colstore" /
-           std::to_string(m_store) / std::to_string(rg_id / 256) /
+           std::to_string(m_store) / std::to_string(rg_id % 64) /
+           std::to_string(rg_id / 16384) /
            (std::to_string(rg_id) + "." + std::to_string(ver) + "." + name);
   }
 
@@ -357,4 +358,46 @@ TEST_CASE("a dropped store's file sets go with it") {
   REQUIRE(sm1::commit(s) == 0);
   gc_run_once(s->db);
   CHECK_FALSE(fs::exists(dir));
+}
+
+// Verify file sets of one top directory, in two ranges of rg_id, are
+// kept apart by the sweep and by GC (../COLSTORE.md §4.1).
+// 1. Commit (5, 0) and (16389, 0): both in top directory 5, in its
+//    subdirectories 0 and 1.
+// 2. Write (16389, 1) and end it as a crash does; reopen: its files
+//    are gone, the two committed sets' stay.
+// 3. Erase (16389, 0); compaction and GC delete its files, and not
+//    (5, 0)'s.
+TEST_CASE("file sets in two ranges of one directory are kept apart") {
+  fs_fixture_t f;
+  sm1::session_t *s = f.s();
+  // 1. Two committed sets, one top directory.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  make_set(s, f.store(), 5, 0, "a");
+  make_set(s, f.store(), 16389, 0, "b");
+  REQUIRE(sm1::commit(s) == 0);
+  CHECK(f.path(5, 0, "1").parent_path().parent_path() ==
+        f.path(16389, 0, "1").parent_path().parent_path());
+  CHECK(f.path(5, 0, "1").parent_path() != f.path(16389, 0, "1").parent_path());
+  CHECK(fs::exists(f.path(16389, 0, "1")));
+  // 2. One in flight at a crash.
+  sm1::session_t *w = f.open();
+  REQUIRE(sm1::begin(w, sm1::xctlevel_t::read_committed) == 0);
+  make_set(w, f.store(), 16389, 1, "c");
+  w->fs_files.clear();
+  REQUIRE(sm1::closedb(w) == 0);
+  f.reopen();
+  s = f.s();
+  CHECK_FALSE(fs::exists(f.path(16389, 1, "1")));
+  CHECK(fs::exists(f.path(16389, 0, "1")));
+  CHECK(fs::exists(f.path(5, 0, "1")));
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  CHECK(listed(s, f.store()).size() == 2);
+  // 3. The erase of one.
+  REQUIRE(sm1::fileset_erase(s, f.store(), 16389, 0) == 0);
+  REQUIRE(sm1::commit(s) == 0);
+  f.compact();
+  gc_run_once(s->db);
+  CHECK_FALSE(fs::exists(f.path(16389, 0, "1")));
+  CHECK(fs::exists(f.path(5, 0, "1")));
 }

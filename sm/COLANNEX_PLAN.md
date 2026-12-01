@@ -34,7 +34,7 @@ rows:
   then the value's bytes. So row 1's record is 5,000,004 bytes,
   and row 2's starts after it.
 - **The files are `7.0.annex.0`, `7.0.annex.1`, ...** in the
-  directory of RG 7, `colstore/<storeid>/0/`.
+  directory of RG 7, `colstore/<storeid>/7/0/`.
 - **Row 1's annex pointer** is 31 bytes. Its size is 5,000,000,
   `0x4C4B40`:
 
@@ -133,9 +133,8 @@ GC, as its CG files do.
 ## 5. The annex files
 
 - **The path is a CG file's, with the name `annex.<n>`**:
-  `colstore/<storeid>/<rg_id / 256>/<rg_id>.<ver>.annex.<n>`. n
-  is
-  `address >> 30`. The offset in the file is
+  `colstore/<storeid>/<rg_id % 64>/<rg_id / 16384>/<rg_id>.<ver>.annex.<n>`.
+  n is `address >> 30`. The offset in the file is
   `address & (2^30 − 1)`.
 - **The writer appends records end to end**, from address 0. It
   has no gap and no padding.
@@ -330,9 +329,9 @@ Each step is one commit on a `wip-` branch, with its tests.
    storeid, rg_id, ver, name, bytes)` creates the file at the
    first call, lists it on the transaction's file list, and
    appends. `fileset_put` of that file set syncs each appended
-   file and its directory, and closes it. An append after the put, or to a
-   file that `fileset_write` made, is `SM_ERR_INVALID`. An abort
-   closes and unlinks.
+   file and its directory, and closes it. An append after the
+   put, or to a file that `fileset_write` made, is
+   `SM_ERR_INVALID`. An abort closes and unlinks.
    → verify: sm1 unit tests: append then put; append then
    abort; append then savepoint rollback; append after put;
    sweep after a crash before the put.

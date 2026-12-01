@@ -154,7 +154,7 @@ hundred rows. The 20% and 50% are of the RG size set.
 - **One file for each CG.** A file is written once and never
   changed, renamed, appended to or overwritten.
 - **A file's path is
-  `colstore/<storeid>/<rg_id / 256>/<rg_id>.<ver>.<name>`**,
+  `colstore/<storeid>/<rg_id % 64>/<rg_id / 16384>/<rg_id>.<ver>.<name>`**,
   under the RocksDB directory of the database, or of the
   temporary instance for a temporary table.
   `<name>` is the column's attnum in the Catalog of sm3, which a
@@ -168,9 +168,15 @@ hundred rows. The 20% and 50% are of the RG size set.
 - **A CG is never replaced under its `(rg_id, ver)`.** RG
   compaction writes every CG of the next version, under the next
   `ver` (§11.2). So an RG key is put once and erased once.
-- **A directory holds the files of 256 RGs**, which is 1024 file
-  sets, as an RG has four versions: about 7,700 files for 30
-  columns at version 0. A table of 1B rows has about 3M files.
+- **Directories grow with the table, and no file moves.** The
+  first level, `rg_id % 64`, spreads consecutive RGs over 64
+  directories, so a seal or a scan spreads its load, as S3's
+  limits of requests are by key prefix. The second level,
+  `rg_id / 16384`, is a range of `rg_id`: a new one starts every
+  16,384 RGs. So a directory holds at most 256 RGs, with their
+  versions: at most about 31k files for 30 columns, about 7,700
+  at version 0. A path stays a function of `(rg_id, ver)`, as a
+  move of files would need a rename, which S3 does not have.
   `DROP TABLE` removes the store's directory tree.
 - **A file is durable before anything refers to it.** The writer
   syncs the file (`fdatasync`) and its directories, then puts

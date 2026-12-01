@@ -2403,11 +2403,12 @@ key of a store: a row group's id, `rg_id`, and its version,
 `ver`, 0 to `fileset_last_ver` (3)
 ([`../COLSTORE.md`](../COLSTORE.md#45-file-sets) §4.5). Its
 files are under the store's RocksDB directory, at
-`colstore/<storeid>/<rg_id / 256>/<rg_id>.<ver>.<name>`. The
-caller writes the files, then puts the key, in one transaction;
-the key's versions decide which snapshots see the files. A
-`(rg_id, ver)` is used once: the caller draws `rg_id` from a
-sequence of its own. A `ver` past 3 is `SM_ERR_INVALID`.
+`colstore/<storeid>/<rg_id % 64>/<rg_id / 16384>/<rg_id>.<ver>.<name>`:
+64 directories, each with one subdirectory for each 16,384 row
+groups. The caller writes the files, then puts the key, in one
+transaction; the key's versions decide which snapshots see the
+files. A `(rg_id, ver)` is used once: the caller draws `rg_id`
+from a sequence of its own. A `ver` past 3 is `SM_ERR_INVALID`.
 
 - An abort, or a rollback to a savepoint set before a file was
   written, unlinks the file.
