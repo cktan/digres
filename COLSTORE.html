@@ -1,0 +1,495 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Column Store Guide</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sofia+Sans+Condensed:wght@700;800&family=Instrument+Sans:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an engineer's onboarding reference
+   IDEA a row's life cycle, drawn as the engine's own machine: delta store, seal, versions, elimination
+   PICTURE the life-cycle diagram, full width under the title
+   COLOUR white, black ink, vermilion for the moving parts; night on #120d0b
+   TYPE Sofia Sans Condensed 800 + Instrument Sans
+   LAYOUT title and one-line model across the top, diagram beneath, then ruled reference sections; phone stacks the diagram */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#120d0b);--ink:light-dark(#111,#f3ece8);--mute:light-dark(#5c5c5c,#b3a7a1);--rule:light-dark(#e3e3e3,#33292499);--soft:light-dark(#f6f4f2,#1d1613);--red:light-dark(#e63d12,#ff6a3d);--redsoft:light-dark(#ffe9e2,#3a1a10);--code:light-dark(#f3f1ef,#1f1814)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.6 "Instrument Sans",system-ui,sans-serif;overflow-x:clip;margin:0}
+.band{padding-block:clamp(24px,3.5vw,52px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1180px;margin:0 auto}
+h1,h2{font-family:"Sofia Sans Condensed","Arial Narrow",sans-serif;font-weight:800;line-height:1.05;letter-spacing:-.02em;margin:0}
+h1{font-size:clamp(40px,6vw,64px)}
+h2{font-size:clamp(28px,3.2vw,38px);margin-bottom:14px}
+h3{font-size:17px;margin:22px 0 6px}
+p{margin:0 0 12px;max-width:70ch}
+.lede{font-size:clamp(17px,1.6vw,20px);max-width:62ch;margin-top:14px}
+.state{color:var(--mute);font-size:14px;margin-top:10px}
+.head{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:24px;align-items:end;border-bottom:3px solid var(--ink);padding-bottom:18px}
+.figs{display:grid;grid-template-columns:repeat(3,max-content);gap:8px 28px;text-align:right}
+.figs b{display:block;font:800 34px/1 "Sofia Sans Condensed",sans-serif;color:var(--red)}
+.figs span{font-size:13px;color:var(--mute)}
+.fig{position:relative;height:400px;margin-top:22px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+svg text{font:14px "Instrument Sans",sans-serif;fill:var(--ink);paint-order:stroke;stroke:var(--bg);stroke-width:4px}
+nav{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:15px;margin-top:18px}
+nav a{color:var(--ink);text-decoration:none;border-bottom:2px solid var(--red)}
+section{border-top:1px solid var(--rule)}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px 40px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th{text-align:left;font-weight:600;border-bottom:2px solid var(--ink);padding:8px 10px 6px 0;vertical-align:bottom}
+td{border-bottom:1px solid var(--rule);padding:8px 10px 8px 0;vertical-align:top}
+td:first-child{font-weight:600}
+code{font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--code);padding:1px 4px;border-radius:3px;overflow-wrap:anywhere}
+pre{background:var(--code);padding:16px 18px;border-radius:6px;overflow-x:auto;font:14px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;margin:0}
+pre .c{color:var(--mute)}pre .k{color:var(--red);font-weight:600}
+ul{margin:0 0 12px;padding-left:20px}li{margin-bottom:6px;max-width:70ch}
+.key{border-left:4px solid var(--red);padding:2px 0 2px 14px;margin:14px 0}
+.num{white-space:nowrap;font-variant-numeric:tabular-nums}
+.foot{color:var(--mute);font-size:14px}
+@media(max-width:860px){.head{grid-template-columns:1fr}.figs{text-align:left}.two{grid-template-columns:1fr}.fig{height:520px}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 6px 6px 0}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:2px 0}.stack td::before{content:attr(data-l);color:var(--mute);font-weight:400}.figs{grid-template-columns:repeat(3,minmax(0,1fr))}.figs b{font-size:28px}}
+</style>
+</head>
+<body>
+
+<div class="band"><div class="wrap">
+  <div class="head">
+    <div>
+      <h1>The Column Store</h1>
+      <p class="lede">A table kept column by column in immutable files. Writes land in a small row store; a background sealer packs them into row groups; every read is a scan that skips the row groups its predicate cannot match.</p>
+      <p class="state">Source: <code>sm/COLSTORE.md</code>, as it stands on <code>main</code> (128 MB row group limit, places named <code>(rg_id, ver, rno)</code>). Long values over 2,048 bytes are planned in <code>sm/COLANNEX_PLAN.md</code>.</p>
+    </div>
+    <div class="figs">
+      <div><b class="num">10k</b><span>rows a row group</span></div>
+      <div><b class="num">128 MB</b><span>or values in place</span></div>
+      <div><b class="num">2 KB</b><span>longest value today</span></div>
+    </div>
+  </div>
+  <div class="fig" id="life" role="img" aria-label="The life of a row: inserts go to the delta store; the seal moves 10k rows or 128 MB into version 0 of a row group; RG compaction rewrites it into versions 1 to 3; elimination moves the live rows back into the delta store."></div>
+  <nav>
+    <a href="#model">The model</a><a href="#example">Worked example</a><a href="#terms">Terms</a><a href="#bytes">Where bytes live</a><a href="#writes">Writes and locks</a><a href="#mvcc">Snapshots and transactions</a><a href="#seal">Delta to RG, atomically</a><a href="#jobs">The sealer's jobs</a><a href="#scans">Scans and pruning</a><a href="#rules">Rules that keep it correct</a><a href="#code">Code map</a><a href="#next">Not built yet</a>
+  </nav>
+</div></div>
+
+<section class="band" id="model"><div class="wrap two">
+  <div>
+    <h2>The model in five rules</h2>
+    <p><b>Files never change.</b> Each column of a row group (RG) is one file, a column group (CG). It is written once, fsynced, then named by a key. A change makes a new version of the RG, with new files.</p>
+    <p><b>RocksDB decides what is visible.</b> Every version of an RG has one versioned key, the RG key. A snapshot sees the files whose RG key it sees. No directory listing ever decides anything.</p>
+    <p><b>Small writes go to the delta store.</b> It is the table's keyless row store. The sealer moves full RGs out of it; a scan reads it as a row store.</p>
+  </div>
+  <div>
+    <p style="margin-top:52px"><b>A row's identity is its <code>_id</code>.</b> It is drawn at insert and kept for life, as a hidden CG. Its position, the place <code>(rg_id, ver, rno)</code>, changes when the row moves. Row locks name the <code>_id</code>, so a move never loses a lock.</p>
+    <p><b>Deletes are markers.</b> A delete or update of a row in an RG writes a delete marker at its place; an update also puts the new version in the delta store. Markers fold into a bitmap, the validmap; enough dead rows trigger a rewrite.</p>
+    <div class="key">Every access is a scan. There is no primary key and no secondary index; a lookup by <code>_id</code> is a scan for <code>_id = n</code>, pruned by each RG's <code>_id</code> range.</div>
+  </div>
+</div></section>
+
+<section class="band" id="example"><div class="wrap two">
+  <div>
+    <h2>A table's first 10,000 rows</h2>
+    <p><code>CREATE TABLE ev (ts timestamptz, kind text, amount int4) WITH (storage = columnar);</code></p>
+    <p>Follow one row, <code>_id 900</code>, from insert to a pruned scan. Each comment is what sm does underneath.</p>
+    <p>A snapshot always sees each row exactly once: before the seal's commit it sees delta rows and no RG key; after it, sealed tombstones and the RG key. One commit flips both.</p>
+  </div>
+  <pre><span class="k">INSERT INTO</span> ev <span class="k">VALUES</span> (now(), 'click', 3);
+<span class="c">-- _id 1 drawn; delta key _id 1 in RocksDB</span>
+<span class="c">-- ... _id 2 .. 10000: the delta store is full</span>
+
+<span class="c">-- The seal, its own transaction:</span>
+<span class="c">--  1. sealed tombstones over delta rows 1..10000</span>
+<span class="c">--  2. pending key (1, 0), its own commit; CG files of RG 1, version 0; fsync</span>
+<span class="c">--  3. RG key (1, 0): zonemaps; a filter key per CG</span>
+<span class="c">--  4. commit</span>
+
+<span class="k">UPDATE</span> ev <span class="k">SET</span> amount = 4 <span class="k">WHERE</span> _id = 900;
+<span class="c">-- place (1, 0, 899): a delete marker there,</span>
+<span class="c">-- and a new version at delta key _id 900</span>
+
+<span class="k">DELETE FROM</span> ev <span class="k">WHERE</span> _id &lt;= 2000;
+<span class="c">-- a fifth dead: the sealer writes version 1,</span>
+<span class="c">-- 8,000 live rows renumbered from rno 0;</span>
+<span class="c">-- older snapshots still read version 0</span>
+
+<span class="k">SELECT</span> sum(amount) <span class="k">FROM</span> ev <span class="k">WHERE</span> kind = 'view';
+<span class="c">-- RG key (1, 1): 'view' in kind's min..max,</span>
+<span class="c">-- but not in its exact set: skip, no file read;</span>
+<span class="c">-- then scan the delta store</span></pre>
+</div></section>
+
+<section class="band" id="terms"><div class="wrap">
+  <h2>Terms you will meet</h2>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Term</th><th>Meaning</th></tr></thead>
+    <tbody id="terms-body"></tbody>
+  </table></div>
+</div></section>
+
+<section class="band" id="bytes"><div class="wrap">
+  <h2>Where bytes live</h2>
+  <div class="two">
+    <div>
+      <h3>Files, one per CG</h3>
+      <p><code>colstore/&lt;storeid&gt;/&lt;rg_id % 64&gt;/&lt;rg_id / 16384&gt;/&lt;rg_id&gt;.&lt;ver&gt;.&lt;name&gt;</code> under the database's RocksDB directory. <code>&lt;name&gt;</code> is the column's attnum, or <code>id</code> for the <code>_id</code> CG.</p>
+      <p>The first level spreads consecutive RGs over 64 directories (S3 limits requests per prefix); the second is a range of <code>rg_id</code> that grows with the table, so a directory holds at most 256 RGs and no file ever moves.</p>
+      <ul>
+        <li>A CG file: zstd body (encoding, flags, values; plain, dictionary, or delta for sorted ints), zonemap, filter, and a 38-byte tail with sizes and a CRC32C.</li>
+        <li>The RG key also holds each file's size and CRC32C; every read checks them.</li>
+        <li>sm1 owns the files as a file set: record as pending, write and fsync, put the key, unlink on abort, delete in GC, recover pending sets at open. sm3 never sees a path.</li>
+        <li>Files will move to S3; immutable files make the local cache need no invalidation.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Keys, in the table's one store</h3>
+      <div class="scroll"><table>
+        <thead><tr><th>Key</th><th>Layout after its relid</th></tr></thead>
+        <tbody>
+          <tr><td>delta rows</td><td><code>0x0001 ‖ be64(_id)</code>, chained</td></tr>
+          <tr><td>delete markers</td><td><code>be64(rg_id) ‖ ver ‖ be32(rno)</code></td></tr>
+          <tr><td>validmaps</td><td><code>be64(rg_id) ‖ ver</code></td></tr>
+          <tr><td>filter keys</td><td><code>be64(rg_id) ‖ ver ‖ be16(attnum+1)</code></td></tr>
+          <tr><td>RG lock names</td><td><code>be64(rg_id)</code>, never written</td></tr>
+          <tr><td>RG keys</td><td>class <code>0x05 ‖ be64(rg_id) ‖ ver</code></td></tr>
+          <tr><td>pending file sets</td><td><code>be64(rg_id) ‖ ver</code>, committed before the files are written</td></tr>
+        </tbody>
+      </table></div>
+      <p class="foot" style="margin-top:8px">All versioned (<code>~wts ‖ ~seq</code> tail). <code>ver</code> is one byte, 0 to 3.</p>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" id="writes"><div class="wrap two">
+  <div>
+    <h2>Writes and locks</h2>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Statement</th><th>Row in the delta store</th><th>Row in an RG</th></tr></thead>
+      <tbody>
+        <tr><td data-l="">INSERT</td><td data-l="Delta">new <code>_id</code>, insert at its delta key</td><td data-l="RG">—</td></tr>
+        <tr><td data-l="">DELETE</td><td data-l="Delta">tombstone at its delta key</td><td data-l="RG">delete marker at its newest place</td></tr>
+        <tr><td data-l="">UPDATE</td><td data-l="Delta">new version at its delta key</td><td data-l="RG">marker, plus new version at delta key <code>_id</code></td></tr>
+      </tbody>
+    </table></div>
+    <h3>Writing a row of an RG</h3>
+    <ul>
+      <li>X on the row's delta key <code>_id</code>, then IX on the RG.</li>
+      <li>Find the RG's newest version; map the <code>rno</code> if the snapshot saw an older one (each version keeps the set D of version 0's rows it dropped).</li>
+      <li>Check the validmap bit, then insert the marker. First-committer-wins meets at the marker key; a shadow marker hides the row from the writer's own older view.</li>
+    </ul>
+  </div>
+  <div>
+    <h3 style="margin-top:6px">Lock table</h3>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Action</th><th>Table</th><th>RG</th><th>Row (delta key)</th></tr></thead>
+      <tbody id="locks-body"></tbody>
+    </table></div>
+    <p class="foot" style="margin-top:10px">The sealer's jobs take X NOWAIT and give up on a conflict, so they never deadlock. SERIALIZABLE transactions are refused on a column store table (SQLSTATE <code>0A000</code>), which keeps the store out of SSI.</p>
+  </div>
+</div></section>
+
+<section class="band" id="mvcc"><div class="wrap">
+  <h2>Snapshots and transactions</h2>
+  <p>The Column Store adds no MVCC of its own. Files never change, so every visibility decision is a read of a versioned key in RocksDB, at the reader's snapshot, by sm1's ordinary rules. A transaction that changes a column store table writes keys and files; its commit makes them visible together, and its abort takes them away together.</p>
+  <div class="two">
+    <div>
+      <h3>What a snapshot reads</h3>
+      <div class="scroll"><table class="stack">
+        <thead><tr><th>Piece</th><th>Read at the snapshot as</th></tr></thead>
+        <tbody>
+          <tr><td data-l="">delta rows</td><td data-l="As">a keyless row store: the version of delta key <code>_id</code> the snapshot sees; a sealed tombstone reads as a tombstone</td></tr>
+          <tr><td data-l="">RG keys</td><td data-l="As">of each RG, the one version <code>(rg_id, ver)</code> the snapshot sees, or none: not yet sealed, or eliminated</td></tr>
+          <tr><td data-l="">validmap, delete markers</td><td data-l="As">of that version only; together they give the dead <code>rno</code>s</td></tr>
+          <tr><td data-l="">filter keys</td><td data-l="As">of that version, for pruning</td></tr>
+          <tr><td data-l="">CG files</td><td data-l="As">no check: a file is read only because a visible RG key names it, and GC keeps it until no snapshot can</td></tr>
+        </tbody>
+      </table></div>
+      <h3>Isolation levels</h3>
+      <ul>
+        <li><b>READ COMMITTED</b>: a new snapshot for each statement.</li>
+        <li><b>REPEATABLE READ</b>: one snapshot for the transaction. It keeps reading the RG versions it saw, even after the sealer replaces them.</li>
+        <li><b>SERIALIZABLE</b>: refused, with SQLSTATE <code>0A000</code>. A scan takes no SIREAD lock, and a move of a row never meets one.</li>
+        <li><b>The sealer's jobs</b>: each is its own READ COMMITTED transaction, at the newest committed state. They make no rw-edge.</li>
+      </ul>
+      <h3>When a write meets a change since its snapshot</h3>
+      <div class="scroll"><table class="stack">
+        <thead><tr><th>What changed the row</th><th>READ COMMITTED</th><th>REPEATABLE READ</th></tr></thead>
+        <tbody>
+          <tr><td data-l="">another transaction, committed</td><td data-l="RC">re-read the newest version (<code>SM_ERR_UPDATED</code>) or skip it (<code>SM_ERR_NOTFOUND</code>), as PostgreSQL's EvalPlanQual</td><td data-l="RR"><code>SM_ERR_CONFLICT</code>: serialization failure, <code>40001</code></td></tr>
+          <tr><td data-l="">another transaction, in progress</td><td data-l="RC" colspan="2">wait on its X on delta key <code>_id</code>, then as above</td></tr>
+          <tr><td data-l="">the seal, fold, compaction or elimination</td><td data-l="RC" colspan="2">never a failure: first-committer-wins sees through sealed tombstones and moved-in versions to the row's own last commit</td></tr>
+          <tr><td data-l="">the same statement</td><td data-l="RC" colspan="2"><code>SM_ERR_SELFMODIFIED</code>, skipped, as for a row store table</td></tr>
+        </tbody>
+      </table></div>
+    </div>
+    <div>
+      <h3>A REPEATABLE READ writer and the sealer</h3>
+      <pre><span class="c">-- RG 1, version 0 holds _id 1..10000.</span>
+<span class="k">BEGIN ISOLATION LEVEL REPEATABLE READ</span>;  <span class="c">-- snapshot 200</span>
+<span class="k">SELECT</span> count(*) <span class="k">FROM</span> ev;
+<span class="c">-- reads RG key (1, 0)</span>
+
+<span class="c">-- Others delete _id 1..2000 and commit.</span>
+<span class="c">-- RG compaction commits (1, 1) at 210:</span>
+<span class="c">-- 8,000 rows; D_1 = rno 0..1999 of v0.</span>
+
+<span class="k">SELECT</span> count(*) <span class="k">FROM</span> ev;
+<span class="c">-- still (1, 0) and its markers: same count.</span>
+<span class="c">-- GC keeps v0's files for this snapshot.</span>
+
+<span class="k">DELETE FROM</span> ev <span class="k">WHERE</span> _id = 5000;
+<span class="c">-- scan place (1, 0, 4999)</span>
+<span class="c">-- X on delta key 5000; IX on RG 1</span>
+<span class="c">-- newest is (1, 1): rno 4999 - 2000 = 2999</span>
+<span class="c">-- marker at (1, 1, 2999): first-committer-</span>
+<span class="c">--   wins is judged there, for every writer</span>
+<span class="c">-- shadow marker at (1, 0, 4999): hides the</span>
+<span class="c">--   row from this snapshot's own reads</span>
+<span class="k">COMMIT</span>;</pre>
+      <h3>Abort, savepoints and 2PC</h3>
+      <ul>
+        <li><b>Abort or rollback to a savepoint</b>: the undo list removes markers and delta writes; files a bulk load wrote are unlinked from the transaction's list.</li>
+        <li><b>A crash</b> is an abort: recovery at open unlinks the files of each pending key whose transaction did not commit.</li>
+        <li><b>The seal is pessimistic</b>: its sealed tombstones lock the rows to its commit, so a writer of one waits, then follows <code>SM_ERR_SEALED</code> into the RG.</li>
+        <li><b>A prepared transaction</b> keeps its IX on each RG it wrote, so the sealer's jobs give up on that RG. It holds the GC watermark back, across a restart too. Its seal counts wait for <code>COMMIT PREPARED</code>.</li>
+      </ul>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" id="seal"><div class="wrap">
+  <h2>From delta store to RG, in one commit</h2>
+  <p>The seal is one transaction. It erases rows from the delta store and puts the RG that holds them, and one commit makes both visible. No snapshot ever sees a row twice, or not at all. A crash at any step leaves either the old state or the new one.</p>
+  <div class="two">
+    <div>
+      <h3>The seal's steps</h3>
+      <ol>
+        <li>Read the delta store's <code>_id</code>s and bytes. Below 10k rows and 128 MB, stop.</li>
+        <li>For each row until the RG is full: try X on its delta key (a held lock skips the row), erase it with a sealed tombstone, and add the exact row the erase gave back to the RG in memory.</li>
+        <li>Too few rows for a full RG: abort the transaction. There is no partial RG.</li>
+        <li>Draw an <code>rg_id</code>. In its own short transaction, put and commit a pending key for <code>(rg_id, 0)</code>.</li>
+        <li>Write the CG files of <code>(rg_id, 0)</code>, then fsync the files and the directories.</li>
+        <li>Put the RG key and a filter key for each CG.</li>
+        <li>Erase the TOAST chunks of the rows taken.</li>
+        <li><b>Commit.</b> Tombstones, RG key, filter keys and TOAST erases become visible together, and the pending key is erased.</li>
+      </ol>
+      <div class="key">The files are durable before any key names them, and only the commit of the key makes them part of the table. A file on disk proves nothing; RocksDB decides. A pending key says which files may exist, so recovery never lists a directory.</div>
+    </div>
+    <div>
+      <h3>What each snapshot sees</h3>
+      <div class="scroll"><table class="stack">
+        <thead><tr><th>Snapshot</th><th>Delta key <code>_id</code></th><th>RG key</th><th>Sees the row in</th></tr></thead>
+        <tbody>
+          <tr><td data-l="">older than the commit</td><td data-l="Delta">the live row; the tombstone is not committed for it</td><td data-l="RG key">not visible</td><td data-l="Row in">the delta store</td></tr>
+          <tr><td data-l="">newer than the commit</td><td data-l="Delta">a sealed tombstone</td><td data-l="RG key">visible</td><td data-l="Row in">the RG</td></tr>
+        </tbody>
+      </table></div>
+      <h3>A crash or an abort at each step</h3>
+      <div class="scroll"><table class="stack">
+        <thead><tr><th>Ends at</th><th>Left behind</th><th>Cleaned up by</th></tr></thead>
+        <tbody>
+          <tr><td data-l="">steps 1 to 3</td><td data-l="Left">uncommitted tombstones only</td><td data-l="By">nothing: an uncommitted version is dead</td></tr>
+          <tr><td data-l="">steps 4 to 7</td><td data-l="Left">a pending key, and CG files that no committed key names</td><td data-l="By">an abort unlinks the files and erases the pending key; after a crash, recovery at open reads the pending keys, unlinks their files and erases them</td></tr>
+          <tr><td data-l="">after step 8</td><td data-l="Left">the new RG, durable: files fsynced, key committed</td><td data-l="By">nothing to do</td></tr>
+        </tbody>
+      </table></div>
+      <h3>Writers meanwhile</h3>
+      <ul>
+        <li><b>The seal is pessimistic.</b> Its tombstones lock the rows until its commit. A writer of one waits.</li>
+        <li><b>After the commit</b>, the writer meets the sealed tombstone. First-committer-wins sees through it to the row's own commit, so the write does not fail. The writer gets <code>SM_ERR_SEALED</code> and follows <code>_id</code> into the RG.</li>
+        <li><b>After an abort</b>, the writer finds its row in the delta store, as before.</li>
+        <li><b>A row whose lock is held</b> is skipped, and a later seal takes it.</li>
+      </ul>
+    </div>
+  </div>
+  <h3>The same rule elsewhere</h3>
+  <ul>
+    <li><b>A bulk load</b> writes RGs in the statement's own transaction: a pending key first, committed on its own, then files, then keys. Its commit erases the pending key; its abort unlinks the files and erases it, and the undo list removes the keys.</li>
+    <li><b>RG compaction</b> puts <code>(rg_id, v+1)</code> and erases <code>(rg_id, v)</code> in one commit. It records a pending key for <code>(rg_id, v+1)</code> before it writes the files, and the commit erases it.</li>
+    <li><b>Elimination</b>, the seal in reverse, puts the live rows into the delta store as moved-in versions and erases the RG key in one commit.</li>
+    <li><b>One RG per transaction.</b> A seal job with more rows seals them one RG at a time, so its row locks last for one RG only.</li>
+  </ul>
+</div></section>
+
+<section class="band" id="jobs"><div class="wrap">
+  <h2>The sealer's jobs</h2>
+  <p>One worker thread per catalog runs all of them, each in its own READ COMMITTED transaction. Counts that trigger them live in memory only; a scan re-queues what a restart forgot.</p>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Job</th><th>When</th><th>What it does</th></tr></thead>
+    <tbody id="jobs-body"></tbody>
+  </table></div>
+</div></section>
+
+<section class="band" id="scans"><div class="wrap two">
+  <div>
+    <h2>Scans and pruning</h2>
+    <p>digres hands a scan its snapshot, the columns the plan needs, and bounds derived from simple quals (<code>col op const</code>, <code>= ANY</code>, <code>IS [NOT] NULL</code>). The scan:</p>
+    <ol id="scan-steps"></ol>
+    <p><b>Pruning is not filtering.</b> The scan skips RGs that cannot match and returns every live row of the rest; the executor applies the whole qual.</p>
+  </div>
+  <div>
+    <h3 style="margin-top:6px">What prunes</h3>
+    <div class="scroll"><table>
+      <thead><tr><th>Statistic</th><th>Prunes</th></tr></thead>
+      <tbody>
+        <tr><td>min, max (key bytes, cut to 32)</td><td>=, &lt;, &lt;=, &gt;, &gt;=, BETWEEN, IN</td></tr>
+        <tr><td>null count</td><td>IS NULL, IS NOT NULL, any strict test on an all-null CG</td></tr>
+        <tr><td>has NaN, ±infinity</td><td>keeps range pruning right for floats, dates, timestamps</td></tr>
+        <tr><td>exact set (≤ 4 KB of keys)</td><td>= and IN, no false positive</td></tr>
+        <tr><td>bloom filter</td><td>= and IN, about 1% false positives</td></tr>
+        <tr><td>collation version</td><td>a mismatch turns value pruning off</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+</div></section>
+
+<section class="band" id="rules"><div class="wrap two">
+  <div>
+    <h2>Rules that keep it correct</h2>
+    <ul>
+      <li><b>A file is durable before anything names it.</b> Record the files as pending, write and fsync them and the directories, then put the RG key, in the writer's transaction.</li>
+      <li><b>A snapshot sees each row once.</b> The seal's tombstones and RG key commit together; so do a compaction's new and erased RG keys.</li>
+      <li><b>The sealer never fails a user transaction.</b> Sealed tombstones and moved-in versions are transparent to first-committer-wins, as VACUUM is in PostgreSQL. A writer that meets a sealed row gets <code>SM_ERR_SEALED</code> internally and follows it into the RG.</li>
+    </ul>
+  </div>
+  <div>
+    <ul style="margin-top:52px">
+      <li><b>Old snapshots keep old versions.</b> RG compaction waits for no reader; GC deletes a version's files once its erase is at or below the watermark.</li>
+      <li><b>A crash is an abort.</b> At open, recovery reads the pending keys and deletes the files of each one whose transaction neither committed nor is prepared; a prepared transaction keeps its files. No directory is listed.</li>
+      <li><b>No partial RG.</b> The seal and a bulk load write only full RGs; only RG compaction makes a smaller version. An idle table keeps its last rows in the delta store.</li>
+    </ul>
+  </div>
+</div></section>
+
+<section class="band" id="code"><div class="wrap">
+  <h2>Code map</h2>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Part</th><th>Level</th><th>Where</th></tr></thead>
+    <tbody>
+      <tr><td data-l="">File sets: CG file I/O, the 0x05 key class, GC and recovery of pending file sets</td><td data-l="Level">sm1</td><td data-l="Where"><code>sm1/src/fileset.cc</code>, <code>gc.cc</code></td></tr>
+      <tr><td data-l="">CG format, encodings, zonemap, filter, pruning test</td><td data-l="Level">sm2</td><td data-l="Where"><code>sm2/src/col/cg.cc</code></td></tr>
+      <tr><td data-l="">RG keys, the seal, compaction, elimination, fold, cleanup, scans, row writes</td><td data-l="Level">sm3</td><td data-l="Where"><code>sm3/src/colstore/colstore.cc</code>, <code>sealer.cc</code>, <code>table/table.cc</code></td></tr>
+      <tr><td data-l="">Bounds from quals, place-carrying writes</td><td data-l="Level">dg</td><td data-l="Where"><code>dg/src/backend/access/sm/smstore.c</code></td></tr>
+      <tr><td data-l="">Tests</td><td data-l="Level">all</td><td data-l="Where"><code>sm3/test/test_colstore.cc</code>, <code>rel/test/test_colstore*.rel</code>, <code>dg/test/columnar.sql</code></td></tr>
+    </tbody>
+  </table></div>
+</div></section>
+
+<section class="band" id="next"><div class="wrap two">
+  <div>
+    <h2>Not built yet</h2>
+    <ul>
+      <li><b>Long values.</b> Values over 2,048 bytes are refused; the annex plan stores them up to 1 GB beside their RG version, with a third limit of 4 GB per RG.</li>
+      <li><b>Rows over 64 KB in a scan.</b> A scan hands out sm2 tuples, so a row of many near-2 KB values fails.</li>
+      <li><b>A columnar executor.</b> Today digres runs a row at a time; predicates on dictionary codes and a batch interface wait for it (<code>fx/FX_PLAN.md</code>).</li>
+    </ul>
+  </div>
+  <div>
+    <ul style="margin-top:52px">
+      <li><b>Faster <code>_id</code> lookup.</b> It reads every RG key; using the <code>_id</code> filter and a binary search is planned.</li>
+      <li><b>S3.</b> Files are local; the cache, eviction and read-through come with the S3 work.</li>
+      <li><b>Small-RG triggers.</b> The commit's compaction trigger counts 2,000 markers whatever the RG's size; a scan catches small RGs.</li>
+    </ul>
+    <p class="foot">Full list: <code>sm/NEXT.md</code>, and the open questions in <code>sm/COLSTORE.md</code> §16.</p>
+  </div>
+</div></section>
+
+<script>
+{
+const terms=[
+["row group (RG)","Up to 10k rows, or 128 MB of values, of one table, sealed together. The unit of pruning and of a scan."],
+["column group (CG)","One column's values in one RG: one immutable file."],
+["delta store","The table's keyless row store in RocksDB. New rows and new row versions land here first."],
+["rg_id, ver","An RG's id from a table sequence, never reused (0 means the delta store), and its version, 0 to 3."],
+["version","One of an RG's up to four file sets. 0 comes from the seal or a bulk load, 1 to 3 from RG compaction; a snapshot sees one."],
+["place","(rg_id, ver, rno): a row's position in one version. Not stable; the _id is."],
+["RG key","The versioned key of a version: row count, _id range, each CG's size, CRC32C and zonemap."],
+["filter key","One CG's exact set or bloom filter, kept apart so a scan of RG keys reads none."],
+["delete marker","A versioned key (rg_id, ver, rno): that row is deleted. A shadow marker sits at an older place, for the writer's own view."],
+["validmap","A version's bitmap of deleted rows; the fold moves markers into it."],
+["dropped set (D)","The rows of version 0 a later version does not hold; maps an rno from one version to another."],
+["sealed tombstone","What the seal leaves at a delta key; writers see through it."],
+["moved-in version","A delta row that elimination writes back from an RG; writers see through it."],
+["in place","A row's bytes in its RG's CGs before encoding: 8 for _id plus each non-null value. Counts toward the 128 MB limit."],
+["sealer","sm3's worker thread per catalog that runs the seal, fold, RG compaction, elimination and cleanup."]
+];
+document.getElementById('terms-body').innerHTML=terms.map(([t,m])=>`<tr><td data-l="">${t}</td><td data-l="">${m}</td></tr>`).join('');
+const locks=[
+["INSERT","IX","none","none: the _id is new"],
+["DELETE / UPDATE, row in an RG","IX","IX","X"],
+["DELETE / UPDATE, delta row","IX","none","X"],
+["FOR UPDATE / FOR SHARE","IX / IS","none","X / S"],
+["plain SELECT","IS","none","none"],
+["the seal","IX","none","tries X; passes over a held row"],
+["fold, RG compaction","IX","X NOWAIT","none"],
+["elimination","IX","X NOWAIT","tries X; gives up if held"]
+];
+document.getElementById('locks-body').innerHTML=locks.map(r=>`<tr><td data-l="">${r[0]}</td><td data-l="Table">${r[1]}</td><td data-l="RG">${r[2]}</td><td data-l="Row">${r[3]}</td></tr>`).join('');
+const jobs=[
+["seal","A commit brings a table's delta to 10k rows or 128 MB in place; or a scan reads that much of it","Takes up to a full RG of unlocked delta rows, writes version 0, leaves sealed tombstones. No partial RG: too few rows roll back."],
+["fold","Markers on a version reach 1% of its rows","Writes a new validmap with a bit per marker, erases the markers."],
+["RG compaction","20% of a version's rows dead, versions 0 to 2","Writes the next version with the live rows alone, renumbered; erases the old RG key."],
+["elimination","20% of version 3 dead, or any version under half of version 0's rows live","Moves the live rows into the delta store as moved-in versions; the next seal packs them with others."],
+["cleanup","An old version no snapshot sees (tried each second)","Erases its markers and validmap. GC deletes its files separately."]
+];
+document.getElementById('jobs-body').innerHTML=jobs.map(r=>`<tr><td data-l="">${r[0]}</td><td data-l="When">${r[1]}</td><td data-l="What">${r[2]}</td></tr>`).join('');
+const steps=["Reads the RG keys at its snapshot: one version per RG.","For each bounded column, tests the zonemap and, for = or IN, the filter key; skips the RG if no row can match.","Reads only the projected CGs and the _id CG, checking size and CRC32C.","Builds the dead-row bitmap from the validmap and markers, and skips those rows.","Queues a fold or a compaction if it saw enough dead rows.","Scans the delta store as a keyless row store."];
+document.getElementById('scan-steps').innerHTML=steps.map(s=>`<li>${s}</li>`).join('');
+
+const fig=document.getElementById('life');
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+const T=(x,y,s,a='start',w=400,c='')=>`<text x="${x}" y="${y}" text-anchor="${a}" font-weight="${w}" ${c}>${esc(s)}</text>`;
+const arrow=(d,red)=>`<path d="${d}" fill="none" stroke="${red?'var(--red)':'var(--ink)'}" stroke-width="${red?3:1.6}" marker-end="url(#${red?'ar':'ak'})"/>`;
+function draw(){
+  const W=fig.clientWidth,H=fig.clientHeight,narrow=W<760;
+  let s=`<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--red)"/></marker><marker id="ak" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--ink)"/></marker></defs>`;
+  let dx,dy,dw,dh,vx0,vy,vw,vh,gap;
+  if(!narrow){dx=0;dw=Math.min(250,W*.24);dy=110;dh=170;gap=Math.max(16,W*.02);vx0=dw+Math.max(90,W*.11);vw=(W-vx0-3*gap)/4;vy=dy;vh=dh;}
+  else{dx=0;dw=W;dy=58;dh=118;gap=10;vx0=0;vw=(W-3*gap)/4;vy=dy+dh+110;vh=130;}
+  // delta store
+  s+=`<rect x="${dx+1}" y="${dy}" width="${dw-2}" height="${dh}" rx="8" fill="var(--soft)" stroke="var(--ink)" stroke-width="1.6"/>`;
+  s+=T(dx+16,dy+30,'Delta store','start',600);
+  s+=T(dx+16,dy+54,'keyless row store','start',400,'fill="var(--mute)"');
+  s+=T(dx+16,dy+74,'in RocksDB, by _id','start',400,'fill="var(--mute)"');
+  const rows=Math.max(3,Math.floor((dw-32)/14));
+  for(let i=0;i<rows;i++)s+=`<rect x="${dx+16+i*14}" y="${dy+dh-38}" width="10" height="22" rx="2" fill="${i%4==1?'var(--red)':'var(--ink)'}" opacity="${i%4==1?.9:.18}"/>`;
+  // inserts
+  s+=arrow(`M${dx+dw/2} ${dy-46} L${dx+dw/2} ${dy-4}`,false);
+  s+=T(dx+dw/2+10,dy-30,narrow?'INSERT, UPDATE':'INSERT, an UPDATE’s new row','start',600);
+  // versions
+  for(let k=0;k<4;k++){
+    const x=vx0+k*(vw+gap);
+    s+=`<rect x="${x}" y="${vy}" width="${vw}" height="${vh}" rx="8" fill="${k==0?'var(--redsoft)':'var(--bg)'}" stroke="${k==0?'var(--red)':'var(--ink)'}" stroke-width="${k==0?2.4:1.6}"/>`;
+    s+=T(x+12,vy+28,narrow?`v${k}`:`version ${k}`,'start',600);
+    const cols=narrow?3:4,cw=Math.max(6,(vw-24-(cols-1)*6)/cols),ch=vh-78,h=ch*(1-k*.16);
+    for(let c=0;c<cols;c++)s+=`<rect x="${x+12+c*(cw+6)}" y="${vy+vh-16-h}" width="${cw}" height="${h}" rx="2" fill="var(--ink)" opacity="${c==0?.55:.22}"/>`;
+    if(k<3){const ax=x+vw+2,bx=x+vw+gap-2,ay=vy+vh*.38;s+=arrow(`M${ax} ${ay} L${bx} ${ay}`,true);}
+  }
+  if(!narrow){
+    s+=T(vx0,vy-58,'Row group 7: one version visible to each snapshot','start',600);
+    s+=T(vx0,vy-36,'columns as CG files, the first one _id; bars shrink as compaction drops dead rows','start',400,'fill="var(--mute)"');
+    s+=T(vx0+vw+gap/2,vy+vh+26,'RG compaction at 20% dead','start',600,'fill="var(--red)"');
+    const sy=dy+dh*.38; s+=arrow(`M${dw+2} ${sy} L${vx0-4} ${sy}`,true);
+    s+=T((dw+vx0)/2,sy-30,'seal','middle',800,'fill="var(--red)" font-size="18"');
+    s+=T((dw+vx0)/2,sy-12,'10k rows','middle');s+=T((dw+vx0)/2,sy+22,'or 128 MB','middle');
+    const lx=vx0+3*(vw+gap)+vw/2,by=vy+vh,ey=by+80;
+    s+=arrow(`M${lx} ${by+4} C${lx} ${ey}, ${lx-60} ${ey}, ${W*.5} ${ey} L${dw/2+40} ${ey} C${dw/2} ${ey}, ${dw/2} ${ey}, ${dw/2} ${dy+dh+6}`,false);
+    s+=T(W*.42,ey+24,'elimination: version 3 at 20% dead, or any version under half of version 0’s rows live, moves its live rows back','middle',400);
+  }else{
+    s+=T(0,vy-60,'Row group 7, versions 0 to 3','start',600);
+    const sx=W*.3; s+=arrow(`M${sx} ${dy+dh+4} L${sx} ${vy-6}`,true);
+    s+=T(sx+12,dy+dh+38,'seal: 10k rows or 128 MB','start',600,'fill="var(--red)"');
+    s+=T(0,vy+vh+26,'→ RG compaction at 20% dead','start',600,'fill="var(--red)"');
+    const rx=W-14; s+=arrow(`M${vx0+3*(vw+gap)+vw*.7} ${vy+vh+4} L${vx0+3*(vw+gap)+vw*.7} ${vy+vh+46} L${rx} ${vy+vh+46}`,false);
+    s+=T(0,vy+vh+74,'elimination moves live rows back to the delta store','start',400);
+    s+=T(0,vy+vh+94,'(v3 at 20% dead, or under half of v0’s rows)','start',400,'fill="var(--mute)"');
+  }
+  fig.innerHTML=`<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${s}</svg>`;
+}
+const ro=new ResizeObserver(draw);ro.observe(fig);
+}
+</script>
+
+</body>
+</html>
