@@ -28,6 +28,10 @@ of the transaction's own version. No other transaction sees the
 empty version. An update needed nothing: its new version at the
 delta key hides the old one.
 
+**Answer (2026-12-12): A, confirmed.** The Column Store keeps
+REPEATABLE READ writes, with `sm2::rel_hide_sealed` and the
+shadow markers as built.
+
 ## 7. COLSTORE2: elimination takes the small RGs too (2026-11-21)
 
 **Branch:** `wip-colstore2-1`.
