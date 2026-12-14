@@ -5,10 +5,11 @@
 
 /*
  * test_annex.cc -- the annex of a column store table's RG version
- * (src/col/annex.cc, ../../COLANNEX_PLAN.md): the annex pointer, and
- * the tuple codec's handling of it.
+ * (src/col/annex.cc, ../../COLANNEX_PLAN.md): the annex pointer, the
+ * tuple codec's handling of it, and the annex's records.
  */
 
+#include "db.h"
 #include "doctest.h"
 
 #include "sm1.h"
@@ -124,4 +125,216 @@ TEST_CASE("the tuple codec stores an annex pointer as it is") {
   other[1] = 0x42;
   CHECK(encode(4, other, tuple) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+}
+
+namespace {
+
+/*
+ * An annex in memory, of files of file_bytes: a writer that appends to
+ * its files, and a reader of them.
+ */
+struct mem_annex_t {
+  std::vector<std::string> files;
+  uint64_t file_bytes;
+
+  /* A writer of (storeid 9, rg_id 7, ver 1) over the files. */
+  sm2::annex_writer_t writer() {
+    sm2::annex_writer_t w;
+    w.storeid = 9;
+    w.rg_id = 7;
+    w.ver = 1;
+    w.file_bytes = file_bytes;
+    w.append = [this](uint32_t n, std::string_view bytes) {
+      // A file is made at its first byte, and each but the last is full.
+      if (files.size() <= n) {
+        files.resize(n + 1);
+      }
+      files[n] += bytes;
+      REQUIRE(files[n].size() <= file_bytes);
+      return 0;
+    };
+    return w;
+  }
+
+  /* Read p's value back, into out: 0 or -1. */
+  int read(const std::string &ptr, std::string &out) {
+    sm2::annex_ptr_t p{};
+    REQUIRE(sm2::parse_annex_ptr(ptr, p));
+    return sm2::annex_read(
+        p,
+        [this](uint32_t n, uint64_t offset, uint64_t length,
+               std::string &bytes) {
+          if (n >= files.size() || offset + length > files[n].size()) {
+            return sm1::seterr(sm1::SM_ERR_CORRUPT, "short file");
+          }
+          bytes = files[n].substr(offset, length);
+          return 0;
+        },
+        out, file_bytes);
+  }
+};
+
+/* A value of n bytes that no other n gives. */
+std::string value_of(size_t n) {
+  std::string v(n, 'x');
+  for (size_t i = 0; i < n; i += 97) {
+    v[i] = static_cast<char>('a' + (i / 97) % 26);
+  }
+  return v;
+}
+
+} // namespace
+
+// Verify records go end to end, cross into the next file where one is
+// full, and read back, with files of 2^20 bytes.
+// 1. A value of 1,000 bytes: its record is at address 0, 1,004 bytes
+//    of file 0; its pointer names it.
+// 2. A value of 2^20 bytes: its record, at 1,004, fills file 0 and
+//    goes on into file 1.
+// 3. A value of 2 * 2^20 bytes crosses two boundaries, into file 3.
+// 4. Each value reads back whole.
+TEST_CASE("annex records go end to end, across files, and read back") {
+  const uint64_t fb = uint64_t{1} << 20;
+  mem_annex_t m{{}, fb};
+  sm2::annex_writer_t w = m.writer();
+  std::string a = value_of(1000), b = value_of(fb), c = value_of(2 * fb);
+  std::string pa, pb, pc;
+  // 1. In one file.
+  REQUIRE(sm2::annex_add(w, a, pa) == 0);
+  sm2::annex_ptr_t p{};
+  REQUIRE(sm2::parse_annex_ptr(pa, p));
+  CHECK(p.size == 1000);
+  CHECK(p.storeid == 9);
+  CHECK(p.rg_id == 7);
+  CHECK(p.ver == 1);
+  CHECK(p.address == 0);
+  REQUIRE(m.files.size() == 1);
+  CHECK(m.files[0].size() == 1004);
+  // 2. Across one boundary.
+  REQUIRE(sm2::annex_add(w, b, pb) == 0);
+  REQUIRE(sm2::parse_annex_ptr(pb, p));
+  CHECK(p.address == 1004);
+  REQUIRE(m.files.size() == 2);
+  CHECK(m.files[0].size() == fb);
+  CHECK(m.files[1].size() == 1004 + fb + 4 - fb);
+  // 3. Across two.
+  REQUIRE(sm2::annex_add(w, c, pc) == 0);
+  CHECK(m.files.size() == 4);
+  CHECK(w.size == 1004 + (fb + 4) + (2 * fb + 4));
+  // 4. Back.
+  std::string out;
+  REQUIRE_MESSAGE(m.read(pa, out) == 0, sm1::errmsg());
+  CHECK(out == a);
+  REQUIRE_MESSAGE(m.read(pb, out) == 0, sm1::errmsg());
+  CHECK(out == b);
+  REQUIRE_MESSAGE(m.read(pc, out) == 0, sm1::errmsg());
+  CHECK(out == c);
+}
+
+// Verify a record that ends exactly at a file's end leaves the next
+// record at the start of the next file, and an empty value is a record
+// too.
+// 1. A value of 2^20 - 4 bytes: its record fills file 0, and no file 1
+//    is made.
+// 2. A value of 10 bytes: its record is at address 2^20, file 1's
+//    offset 0.
+// 3. An empty value: a record of its CRC32C alone; each reads back.
+TEST_CASE("an annex record that ends at a file's end") {
+  const uint64_t fb = uint64_t{1} << 20;
+  mem_annex_t m{{}, fb};
+  sm2::annex_writer_t w = m.writer();
+  std::string a = value_of(fb - 4), b = value_of(10);
+  std::string pa, pb, pe;
+  // 1. A full file.
+  REQUIRE(sm2::annex_add(w, a, pa) == 0);
+  REQUIRE(m.files.size() == 1);
+  CHECK(m.files[0].size() == fb);
+  // 2. The next file.
+  REQUIRE(sm2::annex_add(w, b, pb) == 0);
+  sm2::annex_ptr_t p{};
+  REQUIRE(sm2::parse_annex_ptr(pb, p));
+  CHECK(p.address == fb);
+  REQUIRE(m.files.size() == 2);
+  CHECK(m.files[1].size() == 14);
+  // 3. Empty, and each back.
+  REQUIRE(sm2::annex_add(w, "", pe) == 0);
+  std::string out;
+  REQUIRE(m.read(pa, out) == 0);
+  CHECK(out == a);
+  REQUIRE(m.read(pb, out) == 0);
+  CHECK(out == b);
+  REQUIRE(m.read(pe, out) == 0);
+  CHECK(out.empty());
+}
+
+// Verify a record whose bytes changed, or that its file is too short
+// for, is corruption, and a value past 1 GB is refused.
+// 1. Change one byte of a value in its file: the read fails with
+//    SM_ERR_CORRUPT.
+// 2. Cut the file short of a record: SM_ERR_CORRUPT.
+// 3. A pointer whose size is wrong reads bytes that fail the CRC32C.
+// 4. A value of 1 GB + 1 bytes is refused with SM_ERR_INVALID; this
+//    test passes a view, and allocates none of it.
+TEST_CASE("an annex record changed or cut short is corruption") {
+  const uint64_t fb = uint64_t{1} << 20;
+  mem_annex_t m{{}, fb};
+  sm2::annex_writer_t w = m.writer();
+  std::string a = value_of(3000), b = value_of(500);
+  std::string pa, pb, out;
+  REQUIRE(sm2::annex_add(w, a, pa) == 0);
+  REQUIRE(sm2::annex_add(w, b, pb) == 0);
+  // 1. A changed byte.
+  m.files[0][100] ^= 0x01;
+  CHECK(m.read(pa, out) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_CORRUPT);
+  m.files[0][100] ^= 0x01;
+  REQUIRE(m.read(pa, out) == 0);
+  // 2. Cut short.
+  m.files[0].resize(3004 + 200);
+  CHECK(m.read(pb, out) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_CORRUPT);
+  // 3. A wrong size.
+  sm2::annex_ptr_t p{};
+  REQUIRE(sm2::parse_annex_ptr(pa, p));
+  p.size = 2999;
+  CHECK(m.read(sm2::make_annex_ptr(p), out) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_CORRUPT);
+  // 4. Too long.
+  std::string_view huge(a.data(), sm2::annex_max_value + 1);
+  std::string ph;
+  CHECK(sm2::annex_add(w, huge, ph) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+}
+
+// Verify an annex written through sm1's file set reads back through it,
+// in the writing transaction and after its commit.
+// 1. Write two values to the annex of (1, 0) through annex_writer.
+// 2. Read each back in the transaction, before the put.
+// 3. Put the set's key; commit; a new transaction reads each back.
+TEST_CASE("an annex is written and read through sm1's file set") {
+  db_t db;
+  sm1::session_t *s = db.open();
+  std::string a = value_of(5000), b = value_of(70000);
+  std::string pa, pb, out;
+  // 1. Written.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  sm2::annex_writer_t w = sm2::annex_writer(s, db.store(), 1, 0);
+  REQUIRE_MESSAGE(sm2::annex_add(w, a, pa) == 0, sm1::errmsg());
+  REQUIRE_MESSAGE(sm2::annex_add(w, b, pb) == 0, sm1::errmsg());
+  // 2. Read in the transaction.
+  sm2::annex_ptr_t p{};
+  REQUIRE(sm2::parse_annex_ptr(pb, p));
+  REQUIRE_MESSAGE(sm2::annex_fetch(s, p, out) == 0, sm1::errmsg());
+  CHECK(out == b);
+  // 3. Committed.
+  REQUIRE(sm1::fileset_put(s, db.store(), 1, 0, "rg") == 0);
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm2::parse_annex_ptr(pa, p));
+  REQUIRE_MESSAGE(sm2::annex_fetch(s, p, out) == 0, sm1::errmsg());
+  CHECK(out == a);
+  REQUIRE(sm2::parse_annex_ptr(pb, p));
+  REQUIRE(sm2::annex_fetch(s, p, out) == 0);
+  CHECK(out == b);
+  REQUIRE(sm1::commit(s) == 0);
 }

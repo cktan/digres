@@ -1,7 +1,8 @@
 # COLANNEX_PLAN: long values of a column store table
 
-Status: being built. Steps "sm2: the annex pointer" and "sm1:
-append to a file set" of §10 are done. An amendment to
+Status: being built. Steps "sm2: the annex pointer", "sm1:
+append to a file set" and "sm2: the annex module" of §10 are
+done. An amendment to
 [`COLSTORE.md`](COLSTORE.md): §12 lists the sections it changes
 once built.
 

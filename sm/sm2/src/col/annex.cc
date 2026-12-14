@@ -17,12 +17,45 @@
  *   14..21  rg_id
  *   22      ver
  *   23..30  address: the annex address of the value's record
+ *
+ * The annex: records end to end from address 0, each a CRC32C of the
+ * value, 4 bytes little-endian, then the value's bytes. File
+ * "annex.<n>" of the file set holds the addresses from n * file_bytes,
+ * file_bytes of them while a later file exists; a record that does
+ * not fit goes on in the next file. A writer and a reader take a
+ * function for the file I/O, so a reader can use another cache of the
+ * files; the wrappers go through sm1's file sets.
  */
 
 #include "native.h"
+#include "sm0_crc.h"
 #include "sm2.h"
 
+#include <algorithm>
 #include <string>
+
+namespace {
+
+/*
+ * Append bytes to the annex w at its end, w.size, each part to the
+ * file its addresses are in: 0, or -1 with the error set.
+ */
+int append_at_end(sm2::annex_writer_t &w, std::string_view bytes) {
+  while (!bytes.empty()) {
+    uint32_t n = static_cast<uint32_t>(w.size / w.file_bytes);
+    uint64_t room = w.file_bytes - w.size % w.file_bytes;
+    std::string_view part =
+        bytes.substr(0, std::min<uint64_t>(room, bytes.size()));
+    if (w.append(n, part) != 0) {
+      return -1;
+    }
+    w.size += part.size();
+    bytes.remove_prefix(part.size());
+  }
+  return 0;
+}
+
+} // namespace
 
 namespace sm2 {
 
@@ -55,6 +88,105 @@ bool parse_annex_ptr(std::string_view v, annex_ptr_t &out) {
   out.ver = static_cast<uint8_t>(v[22]);
   out.address = load_le<uint64_t>(v.substr(23, 8));
   return true;
+}
+
+/* The name of annex file n; see sm2.h. */
+std::string annex_file_name(uint32_t n) { return "annex." + std::to_string(n); }
+
+/*
+ * Append value's record to the annex w; see sm2.h.
+ * 1. Refuse a value past annex_max_value.
+ * 2. Its pointer names the record at w.size, the annex's end.
+ * 3. Append the CRC32C, then the value, crossing into the next file
+ *    where one is full.
+ */
+int annex_add(annex_writer_t &w, std::string_view value, std::string &ptr) {
+  // 1. Too long.
+  if (value.size() > annex_max_value) {
+    return sm1::seterr(sm1::SM_ERR_INVALID, "annex: a value of " +
+                                                std::to_string(value.size()) +
+                                                " bytes, past 1 GB");
+  }
+  // 2. The pointer.
+  annex_ptr_t p{static_cast<uint32_t>(value.size()), w.storeid, w.rg_id, w.ver,
+                w.size};
+  // 3. The record.
+  std::string crc;
+  store_le(sm0::crc32c(value), crc);
+  if (append_at_end(w, crc) != 0 || append_at_end(w, value) != 0) {
+    return -1;
+  }
+  ptr = make_annex_ptr(p);
+  return 0;
+}
+
+/*
+ * Read the value an annex pointer names; see sm2.h.
+ * 1. Read the record, 4 + p.size bytes at p.address, each part from
+ *    the file its addresses are in.
+ * 2. Check its CRC32C against the value's bytes, and keep the value.
+ */
+int annex_read(const annex_ptr_t &p, const annex_read_fn &read,
+               std::string &out, uint64_t file_bytes) {
+  out.clear();
+  // 1. The record.
+  std::string record, part;
+  uint64_t address = p.address;
+  uint64_t left = uint64_t{4} + p.size;
+  record.reserve(left);
+  while (left > 0) {
+    uint32_t n = static_cast<uint32_t>(address / file_bytes);
+    uint64_t offset = address % file_bytes;
+    uint64_t take = std::min(left, file_bytes - offset);
+    if (read(n, offset, take, part) != 0) {
+      return -1;
+    }
+    if (part.size() != take) {
+      return sm1::seterr(sm1::SM_ERR_CORRUPT, "annex: a record cut short");
+    }
+    record += part;
+    address += take;
+    left -= take;
+  }
+  // 2. Its CRC32C.
+  std::string_view value = std::string_view(record).substr(4);
+  if (load_le<uint32_t>(std::string_view(record).substr(0, 4)) !=
+      sm0::crc32c(value)) {
+    return sm1::seterr(sm1::SM_ERR_CORRUPT,
+                       "annex: the record of RG " + std::to_string(p.rg_id) +
+                           " version " + std::to_string(p.ver) + " at " +
+                           std::to_string(p.address) +
+                           " does not match its CRC32C");
+  }
+  record.erase(0, 4);
+  out = std::move(record);
+  return 0;
+}
+
+/* A writer through sm1::fileset_append; see sm2.h. */
+annex_writer_t annex_writer(sm1::session_t *session, uint64_t storeid,
+                            uint64_t rg_id, uint32_t ver) {
+  annex_writer_t w;
+  w.storeid = storeid;
+  w.rg_id = rg_id;
+  w.ver = ver;
+  w.append = [=](uint32_t n, std::string_view bytes) {
+    return sm1::fileset_append(session, storeid, rg_id, ver, annex_file_name(n),
+                               bytes);
+  };
+  return w;
+}
+
+/* The value an annex pointer names, through sm1; see sm2.h. */
+int annex_fetch(sm1::session_t *session, const annex_ptr_t &p,
+                std::string &out) {
+  return annex_read(
+      p,
+      [&](uint32_t n, uint64_t offset, uint64_t length, std::string &bytes) {
+        return sm1::fileset_read(session, p.storeid, p.rg_id, p.ver,
+                                 annex_file_name(n), offset, length, bytes);
+      },
+      out);
 }
 
 } // namespace sm2

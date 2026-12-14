@@ -433,6 +433,72 @@ std::string make_annex_ptr(const annex_ptr_t& p);
 bool parse_annex_ptr(std::string_view v, annex_ptr_t& out);
 
 /*
+ * The annex of an RG version (../../COLANNEX_PLAN.md §5): its records
+ * end to end, from annex address 0, each the CRC32C of a value, 4
+ * bytes little-endian, then the value's bytes. Annex file n holds
+ * addresses n * file_bytes to (n + 1) * file_bytes - 1, so all files
+ * but the last are full; a record that does not fit goes on in the
+ * next file. file_bytes is annex_file_bytes, but in a unit test.
+ */
+constexpr uint64_t annex_file_bytes = uint64_t{1} << 30;
+
+/* The longest value an annex holds: PostgreSQL's, 1 GB. */
+constexpr uint64_t annex_max_value = uint64_t{1} << 30;
+
+/* Append bytes at the end of annex file n: 0, or -1 with the error set. */
+using annex_append_fn = std::function<int(uint32_t n, std::string_view bytes)>;
+
+/*
+ * Read length bytes at offset of annex file n into out: 0, or -1 with
+ * the error set, SM_ERR_CORRUPT for a file too short.
+ */
+using annex_read_fn = std::function<int(uint32_t n, uint64_t offset,
+                                        uint64_t length, std::string& out)>;
+
+/* The annex of the RG version (storeid, rg_id, ver) being written. */
+struct annex_writer_t {
+    uint64_t        storeid    = 0;
+    uint64_t        rg_id      = 0;
+    uint32_t        ver        = 0;
+    uint64_t        file_bytes = annex_file_bytes;
+    uint64_t        size       = 0; /* bytes appended: the next address */
+    annex_append_fn append;
+};
+
+/* The name of annex file n in its file set: "annex.<n>". */
+std::string annex_file_name(uint32_t n);
+
+/*
+ * Append value's record to the annex w, and give its annex pointer, a
+ * varlena, in ptr. A value past annex_max_value is SM_ERR_INVALID.
+ * Returns 0 or -1; after a failure, w takes no more.
+ */
+int annex_add(annex_writer_t& w, std::string_view value, std::string& ptr);
+
+/*
+ * The value the annex pointer p names, read by read from an annex of
+ * file_bytes files, into out: its bytes, with no varlena header. A
+ * record whose CRC32C does not match, or that a file is too short
+ * for, is SM_ERR_CORRUPT. Returns 0 or -1.
+ */
+int annex_read(const annex_ptr_t& p, const annex_read_fn& read,
+               std::string& out, uint64_t file_bytes = annex_file_bytes);
+
+/*
+ * A writer of the annex of file set (rg_id, ver) of store storeid,
+ * appending through sm1::fileset_append in the session's transaction.
+ */
+annex_writer_t annex_writer(sm1::session_t* session, uint64_t storeid,
+                            uint64_t rg_id, uint32_t ver);
+
+/*
+ * The value the annex pointer p names, read through sm1::fileset_read
+ * in the session's transaction, into out, as annex_read gives it.
+ */
+int annex_fetch(sm1::session_t* session, const annex_ptr_t& p,
+                std::string& out);
+
+/*
  * When a row is moved out of line, and how (../TOAST.md §2). A
  * tuple longer than toast_threshold has its longest datums moved
  * out, longest first, until it is not, but none shorter than
