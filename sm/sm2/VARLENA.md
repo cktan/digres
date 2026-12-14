@@ -35,7 +35,8 @@ Told apart by the first byte, least significant bits first:
 | First byte | Header | Form | Length field | Data |
 | --- | --- | --- | --- | --- |
 | `xxxxxxx1` | 1 byte | short, uncompressed | `byte >> 1` | up to 126 bytes |
-| `00000001` | 1 byte, then a vartag byte | TOAST pointer | — | 20 bytes: the pointer |
+| `00000001` | 1 byte, then the vartag `0x40` | TOAST pointer | — | 20 bytes: the pointer |
+| `00000001` | 1 byte, then the vartag `0x41` | annex pointer | — | 29 bytes: the pointer |
 | `xxxxxx00` | 4 bytes, little-endian | long, uncompressed | `word >> 2` | up to 1 GB |
 | `xxxxxx10` | 4 bytes, little-endian | long, compressed | `word >> 2` | not built |
 
@@ -54,7 +55,15 @@ Told apart by the first byte, least significant bits first:
   bytes, the store's id as 8 and the datum's id as 8, all
   little-endian ([`../TOAST.md`](../TOAST.md#2-design) §2). It is
   stored as it is.
-  A pointer with any other vartag is refused.
+- **Annex pointer.** `0x01`, the vartag `0x41`, then 29 bytes:
+  the value's length as 4 bytes, the store's id as 8, the RG's
+  id as 8, the RG's version as 1, and the annex address of the
+  value's record as 8, all little-endian, 31 bytes in all
+  ([`../COLANNEX_PLAN.md`](../COLANNEX_PLAN.md#4-the-annex-pointer)
+  §4). A CG of a column store table holds it in place of a value
+  past 2,048 bytes. The value's length is in the bytes where a
+  TOAST pointer holds its length. It is stored as it is.
+- A pointer with any other vartag is refused.
 
 ## 3. Writing: the shortest form
 

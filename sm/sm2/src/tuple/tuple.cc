@@ -55,8 +55,9 @@ constexpr size_t short_max = 126;
  * The length of the varlena whose header starts v, in len,
  * trusting it past v; or why the header is not one this codec can
  * store or read: none, one cut short, a compressed one or a
- * TOAST pointer that is not sm2's. sm2's own pointer is as long as
- * every one is, toast_ptr_len.
+ * TOAST pointer that is not sm2's. sm2's own pointers are each as
+ * long as every one of its vartag is: a TOAST pointer toast_ptr_len,
+ * an annex pointer annex_ptr_len.
  */
 const char *varlena_header(std::string_view v, size_t &len) {
   if (v.empty()) {
@@ -64,10 +65,14 @@ const char *varlena_header(std::string_view v, size_t &len) {
   }
   uint8_t first = static_cast<uint8_t>(v[0]);
   if (first == static_cast<uint8_t>(sm2::varlena_toast)) {
-    if (v.size() < 2 || static_cast<uint8_t>(v[1]) != sm2::toast_tag) {
+    uint8_t tag = v.size() < 2 ? 0 : static_cast<uint8_t>(v[1]);
+    if (tag == sm2::toast_tag) {
+      len = sm2::toast_ptr_len;
+    } else if (tag == sm2::annex_tag) {
+      len = sm2::annex_ptr_len;
+    } else {
       return "a TOAST pointer that is not sm2's";
     }
-    len = sm2::toast_ptr_len;
     return nullptr;
   }
   if (first & 0x01) {

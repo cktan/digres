@@ -273,7 +273,7 @@ inline const void* datum_to_ptr(datum_t d) {
  * type refuses, a null pointer, or a varlena this codec cannot
  * read: a compressed one, a TOAST pointer that is not sm2's, or a
  * malformed header. One of sm2's TOAST pointers is given as it is,
- * toast_ptr_len bytes.
+ * toast_ptr_len bytes, and an annex pointer, annex_ptr_len bytes.
  */
 int datum_bytes(const type_t* type, int32_t typmod, const datum_t& d,
                 std::string_view& out);
@@ -346,7 +346,7 @@ struct attribute_t {
  *   xxxxxx00  4-byte little-endian header, up to 1 GB
  *   xxxxxx10  4-byte header, compressed -- not built yet
  *   00000001  a TOAST pointer: a vartag byte, then the pointer
- *             (toast_ptr_t below)
+ *             (toast_ptr_t, or annex_ptr_t, below)
  *
  * A type's own functions take the data after the header,
  * varlena_payload's.
@@ -403,6 +403,34 @@ std::string make_toast_ptr(const toast_ptr_t& p);
 
 /* The pointer the varlena v is, in out: false if it is not one of sm2's. */
 bool parse_toast_ptr(std::string_view v, toast_ptr_t& out);
+
+/*
+ * An annex pointer (../../COLANNEX_PLAN.md §4): what a CG of a column
+ * store table holds in place of a value past col_max_value bytes,
+ * which the annex of its RG version holds. It is a varlena of
+ * annex_ptr_len bytes: varlena_toast, the vartag annex_tag, then
+ * size, storeid, rg_id, ver and address, little-endian, ver one
+ * byte. size is the value's length, its varlena header left out, in
+ * the bytes where a TOAST pointer holds its len; storeid, rg_id and
+ * ver name the file set of the annex; address is the annex address
+ * of the value's record.
+ */
+constexpr uint8_t annex_tag     = 0x41;
+constexpr size_t  annex_ptr_len = 31;
+
+struct annex_ptr_t {
+    uint32_t size;
+    uint64_t storeid;
+    uint64_t rg_id;
+    uint32_t ver;
+    uint64_t address;
+};
+
+/* The pointer p as a varlena, annex_ptr_len bytes; p.ver fits a byte. */
+std::string make_annex_ptr(const annex_ptr_t& p);
+
+/* The annex pointer the varlena v is, in out: false if it is not one. */
+bool parse_annex_ptr(std::string_view v, annex_ptr_t& out);
 
 /*
  * When a row is moved out of line, and how (../TOAST.md §2). A
