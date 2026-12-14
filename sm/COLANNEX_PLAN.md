@@ -145,8 +145,8 @@ GC, as its CG files do.
 - **Each read checks the record's CRC32C**, which covers the
   value's bytes. A mismatch is `SM_ERR_CORRUPT`, as a CG's is.
 - **A file set with no long value has no annex file.**
-- **sm1's rules hold as they are.** `fileset_unlink`,
-  `fileset_sweep` and GC take every file whose name starts with
+- **sm1's rules hold as they are.** `fileset_unlink`, the open's
+  `fileset_recover` and GC take every file whose name starts with
   `<rg_id>.<ver>.`. An annex file is one of them.
 - **An annex file can go to S3** as a CG file can: it never
   changes. A read is a ranged GET.
@@ -300,8 +300,8 @@ limit:
 | delete, then insert again | a delete marker, then a new delta row; nothing of the annex |
 | abort, savepoint rollback | annex files are on the transaction's file list from their creation; `fileset_discard` unlinks them |
 | bulk load, then rollback | the same; the annex files of every RG of the load go |
-| crash | the sweep at open deletes `<rg_id>.<ver>.annex.*` of each file set with no live key, as for CG files |
-| 2PC across a restart | a prepared RG key keeps its annex files; `ROLLBACK PREPARED` drops them through the compaction filter |
+| crash | the open unlinks `<rg_id>.<ver>.annex.*` of each pending file set with no committed or prepared put, as for CG files |
+| 2PC across a restart | a prepared RG key keeps its annex files; `ROLLBACK PREPARED` unlinks them by the pending key of their file set |
 | old RR snapshot, open cursor | the snapshot sees the old version, so GC keeps its annex |
 | RC, read again | each statement fetches its own pointers, with its own snapshot |
 | SSI | no change: SIREAD is on the RG key, not on files |

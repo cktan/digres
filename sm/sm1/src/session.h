@@ -228,6 +228,19 @@ struct sm1::session_t {
    * them, and the file set's key decides from then on.
    */
   std::vector<std::string> fs_files;
+  /*
+   * The file sets of a permanent store the transaction wrote files
+   * of, each with its pending key (../COLSTORE.md §13), in write
+   * order. The key goes when the transaction ends: after a commit, or
+   * after an abort or a rollback unlinked the files. A prepare hands
+   * the list to the prepared transaction.
+   */
+  struct fs_pending_t {
+    uint64_t storeid = 0;
+    uint64_t rg_id = 0;
+    uint32_t ver = 0;
+  };
+  std::vector<fs_pending_t> fs_pending;
   size_t undo_bytes = 0; /* what undo holds, keys included */
 
   /*
@@ -247,6 +260,7 @@ struct sm1::session_t {
     size_t on_commit = 0;            /* on_commit.size() at the mark */
     size_t loaded_stores = 0;        /* loaded_stores.size() at the mark */
     size_t fs_files = 0;             /* fs_files.size() at the mark */
+    size_t fs_pending = 0;           /* fs_pending.size() at the mark */
   };
   std::vector<mark_t> savepoints;
   /*
@@ -782,8 +796,11 @@ int xct_alloc_xid(sm1::session_t *session);
 void load_discard(sm1::session_t *session);
 
 /* File sets (fileset.cc, ../COLSTORE.md §4.5, §13). */
-/* Unlink every file of file set (rg_id, ver) of store storeid in rdb. */
-void fileset_unlink(const rocksdb::DB *rdb, uint64_t storeid, uint64_t rg_id,
+/*
+ * Unlink every file of file set (rg_id, ver) of store storeid in rdb:
+ * false if one could not be.
+ */
+bool fileset_unlink(const rocksdb::DB *rdb, uint64_t storeid, uint64_t rg_id,
                     uint32_t ver);
 
 /*
@@ -794,10 +811,20 @@ bool fileset_userkey_decode(std::string_view uk, uint64_t &rg_id,
                             uint32_t &ver);
 /* Remove the directory of every file set of store storeid in rdb. */
 void fileset_drop_store(const rocksdb::DB *rdb, uint64_t storeid);
-/* Unlink the files the transaction wrote after its first n. */
-void fileset_discard(sm1::session_t *session, size_t n);
-/* At open: delete the files no committed or prepared key keeps. */
-void fileset_sweep(db_t *db);
+/*
+ * Unlink the files the transaction wrote after its first files, and
+ * erase the pending keys after its first pending, as it aborts or rolls
+ * back. A prepared transaction, which has no list of files, unlinks
+ * the file sets of those pending keys.
+ */
+void fileset_discard(sm1::session_t *session, size_t files, size_t pending);
+/* Erase the committed transaction's pending keys. */
+void fileset_committed(sm1::session_t *session) noexcept;
+/*
+ * At open, after recovery: settle each pending key, and remove the
+ * directories of stores that are gone.
+ */
+void fileset_recover(db_t *db);
 
 /* Whether the session has a bulk load open into storeid. */
 bool load_open_on(const sm1::session_t *session, uint64_t storeid);

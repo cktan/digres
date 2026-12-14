@@ -401,38 +401,14 @@ Owed, and blocking nothing above:
   - **The commit's trigger of RG compaction is 2,000 markers**,
     a fifth of a full RG, whatever the RG's rows; a scan
     catches a small RG (§11.1).
-  - **The seal's savepoint and the sweep at open are to go**
-    (brief: `../COLSTORE pending file set change.md`). A
-    pending file-set key names the files that may exist. A short
-    transaction of its own puts and commits it before the files
-    are written. The commit that puts the RG key erases it. At
-    open, recovery reads the pending keys and unlinks the files
-    of each key whose writer is not prepared. It lists no
-    directory. The seal, a bulk load and RG compaction each put
-    one. The seal with too few rows aborts, with no savepoint.
-    The code disagrees with the brief here:
-    - `tbl_seal` (sm3, `table/table.cc`) runs in the caller's
-      transaction. Only the sealer thread (`colstore/sealer.cc`)
-      gives it one of its own. `sm_tbl_seal`, rel's `seal` and
-      `test_colstore.cc` call it inside their own work, which an
-      abort for too few rows would end.
-    - A file-set key has no relid: a store is its CF, and the
-      key is `0x05 | be64(rg_id) | ver`. `0x05` is the RG key.
-      `0x06` is free for the pending key.
-    - The sweep also removes a dropped store's directory after a
-      crash (`fileset_drop_store` runs after the drop), and a
-      file whose unlink failed. Without the sweep, both stay. A
-      listing of `colstore/` alone, one entry for each store, is
-      cheap.
-    - GC (`sm1/src/gc.cc`) unlinks a file set after it deletes
-      the erase's versions. The compaction filter keeps a dead
-      put's unlink in memory (`fs_dead`). A crash in either gap
-      leaves files that no key names, and only the sweep removes
-      them now. GC is to unlink first, or keep a pending key.
-    - `ROLLBACK PREPARED` unlinks through `fs_dead`. With pending
-      keys, it can unlink the files and erase its own key.
   - **Tests not written yet:**
-    - rel: the sweep after a crash, which rel cannot make;
+    - rel: the open's settling of pending file sets after a
+      crash, which rel cannot make;
+    - sm3: a crash between the steps of a seal, a bulk load or an
+      RG compaction, which sm3 cannot make. sm1's
+      `test_fileset.cc` makes each at the file set's level
+      ([`COLSTORE.md`](COLSTORE.md#13-durability-and-gc-of-files)
+      §13);
     - digres: an RR update while a seal runs (`server.sh`); an
       `ANALYZE`, as `run.sh`'s tables are temporary, and sm
       does not analyze those.

@@ -95,26 +95,14 @@ void enqueue_locked(sealer_t *z, uint64_t oid, uint64_t rg_id = 0,
 
 /*
  * Seal table oid until its delta store has too few rows, each row
- * group in a transaction of its own:
- * 1. Begin at READ COMMITTED: the seal takes no part in SSI.
- * 2. Open the table to write, and seal one row group.
- * 3. Commit; a retryable failure tries the row group again, once.
- * A table dropped since ends the job.
+ * group in a transaction of its own (tbl_seal); a retryable failure
+ * tries the row group again, once. A table dropped since ends the job.
  */
 void seal_table(sealer_t *z, session_t *ss, uint64_t oid) {
   int retries = 1;
   for (;;) {
-    if (begin(ss, sm1::xctlevel_t::read_committed) != 0) {
-      return;
-    }
-    table_t *t = nullptr;
     bool sealed = false;
-    int rc = tbl_open(ss, oid, sm1::SM_LOCKMODE_IX, t);
-    if (rc == 0) {
-      rc = tbl_seal(t, sealed);
-      tbl_close(t);
-    }
-    if (rc == 0 && commit(ss) == 0) {
+    if (tbl_seal(ss, oid, sealed) == 0) {
       if (!sealed) {
         return;
       }
@@ -126,7 +114,6 @@ void seal_table(sealer_t *z, session_t *ss, uint64_t oid) {
                    "column store: the seal of table {} failed: {}", oid,
                    sm1::errmsg());
     }
-    abort(ss);
     if (!again) {
       return;
     }

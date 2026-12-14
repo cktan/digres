@@ -44,6 +44,11 @@ constexpr char key_class_page = 0x04;      /* a page, unversioned */
  * below 0x04 is taken for a row version.
  */
 constexpr char key_class_fileset = 0x05;
+/*
+ * A pending file set, unversioned: be64(rg_id) | ver, whose value is
+ * be64(xid) of the transaction writing its files (../COLSTORE.md §13).
+ */
+constexpr char key_class_pending = 0x06;
 
 /* Whether keys of class c end in a version tail: ~wts | ~seq. */
 inline bool has_version_tail(char c) {

@@ -541,13 +541,8 @@ void insert_rows(col_db_t &db, uint64_t c, int from, int to) {
 
 /* Seal c once, in a transaction of its own; whether it sealed. */
 bool seal(sm3::session_t *ss, uint64_t c) {
-  REQUIRE(sm3::begin(ss, sm1::xctlevel_t::read_committed) == 0);
-  sm3::table_t *t = nullptr;
-  REQUIRE(sm3::tbl_open(ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
   bool sealed = false;
-  REQUIRE_MESSAGE(sm3::tbl_seal(t, sealed) == 0, sm1::errmsg());
-  sm3::tbl_close(t);
-  REQUIRE(sm3::commit(ss) == 0);
+  REQUIRE_MESSAGE(sm3::tbl_seal(ss, c, sealed) == 0, sm1::errmsg());
   return sealed;
 }
 
@@ -638,6 +633,136 @@ TEST_CASE("the seal passes over a locked row; a writer follows a sealed row") {
   CHECK(rows[15000] == "r");
   sm3::session_close(ss2);
   sm3::session_close(ss3);
+}
+
+namespace {
+
+/* The regular files under the colstore directories of db's home. */
+size_t colstore_files(col_db_t &db) {
+  size_t n = 0;
+  for (const auto &e :
+       std::filesystem::recursive_directory_iterator(db.path())) {
+    n += e.is_regular_file() &&
+         e.path().string().find("/colstore/") != std::string::npos;
+  }
+  return n;
+}
+
+} // namespace
+
+// Verify a seal that a locked row leaves short of a full row group
+// aborts in its own transaction, and leaves nothing: no row group, no
+// file, and every row in the delta store.
+// 1. Insert 10,000 rows, a full row group; S2 locks a = 3 FOR UPDATE.
+// 2. The seal passes a = 3 over and takes too few: it seals nothing,
+//    and no row group or file is left; a = 4 is in the delta store.
+// 3. The seal refuses a session with a transaction open.
+// 4. S2 commits: the seal takes all 10,000 rows into a row group.
+TEST_CASE("a seal short of a full row group aborts and leaves nothing") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. The rows, and a lock on one.
+  insert_rows(db, c, 0, 10000);
+  auto [rg3, id3] = where(db, c, 3);
+  sm1::session_t *s2 = db.open();
+  sm3::session_t *ss2 = nullptr;
+  REQUIRE(sm3::session_open(db.cat, s2, ss2) == 0);
+  REQUIRE(sm3::begin(ss2, sm1::xctlevel_t::read_committed) == 0);
+  sm3::table_t *t2 = nullptr;
+  REQUIRE(sm3::tbl_open(ss2, c, sm1::SM_LOCKMODE_IX, t2) == 0);
+  REQUIRE(sm3::tbl_lock(t2, id3, sm1::SM_LOCKMODE_EX) == 0);
+  // 2. Too few: nothing left.
+  CHECK_FALSE(seal(db.ss, c));
+  CHECK(row_groups(db, c) == 0);
+  CHECK(colstore_files(db) == 0);
+  CHECK(where(db, c, 4).first.rg_id == 0);
+  CHECK(scan_rows(db, c).size() == 10000);
+  // 3. Not inside a transaction.
+  db.begin();
+  bool sealed = true;
+  CHECK(sm3::tbl_seal(db.ss, c, sealed) == -1);
+  CHECK_FALSE(sealed);
+  db.commit();
+  // 4. The lock goes: a full row group.
+  sm3::tbl_close(t2);
+  REQUIRE(sm3::commit(ss2) == 0);
+  CHECK(seal(db.ss, c));
+  CHECK(row_groups(db, c) == 1);
+  CHECK(colstore_files(db) > 0);
+  CHECK(where(db, c, 3).first.rg_id != 0);
+  sm3::session_close(ss2);
+}
+
+namespace {
+
+/* The files of table c of db on disk, under colstore/<storeid>/. */
+size_t files_of(col_db_t &db, uint64_t c) {
+  std::shared_ptr<const sm3::table_def_t> def = sm3::cat_get_table(db.cat, c);
+  std::string dir = "/colstore/" + std::to_string(def->storeid) + "/";
+  size_t n = 0;
+  for (const auto &e :
+       std::filesystem::recursive_directory_iterator(db.path())) {
+    n +=
+        e.is_regular_file() && e.path().string().find(dir) != std::string::npos;
+  }
+  return n;
+}
+
+} // namespace
+
+// Verify a prepared bulk load's row groups survive a restart, and the
+// prepared transaction's fate then settles their files.
+// 1. Load 10,000 rows into c and prepare it as "ga"; load 10,000 rows
+//    into d and prepare it as "gb"; restart.
+// 2. Both tables' files are there, and no row is seen yet.
+// 3. COMMIT PREPARED "ga": c has one row group and every row.
+// 4. ROLLBACK PREPARED "gb": d's files are gone at once, and d has no
+//    row.
+TEST_CASE("a prepared bulk load's row groups survive a restart") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  uint64_t d = make(db, "d", true);
+  db.commit();
+  // 1. Two prepared loads, each in a session of its own, and the
+  //    restart.
+  auto load_prepared = [&](uint64_t oid, const char *gid) {
+    sm3::session_t *ss2 = nullptr;
+    REQUIRE(sm3::session_open(db.cat, db.open(), ss2) == 0);
+    REQUIRE(sm3::begin(ss2, sm1::xctlevel_t::read_committed) == 0);
+    sm3::table_t *t = nullptr;
+    REQUIRE(sm3::tbl_open(ss2, oid, sm1::SM_LOCKMODE_IX, t) == 0);
+    sm3::loader_t *l = nullptr;
+    REQUIRE_MESSAGE(sm3::tbl_load_open(t, l) == 0, sm1::errmsg());
+    for (int i = 0; i < 10000; i++) {
+      row_t r(i, "n");
+      uint64_t id = 0;
+      REQUIRE_MESSAGE(sm3::tbl_load_add(l, r.d, r.null, id) == 0,
+                      sm1::errmsg());
+    }
+    REQUIRE_MESSAGE(sm3::tbl_load_close(l) == 0, sm1::errmsg());
+    sm3::tbl_close(t);
+    REQUIRE_MESSAGE(sm3::prepare(ss2, gid) == 0, sm1::errmsg());
+    sm3::session_close(ss2);
+  };
+  load_prepared(c, "ga");
+  load_prepared(d, "gb");
+  db.reload();
+  // 2. Kept, and not seen.
+  CHECK(files_of(db, c) > 0);
+  CHECK(files_of(db, d) > 0);
+  CHECK(scan_rows(db, c).empty());
+  // 3. ga commits.
+  REQUIRE_MESSAGE(sm3::commit_prepared(db.ss, "ga") == 0, sm1::errmsg());
+  CHECK(row_groups(db, c) == 1);
+  CHECK(scan_rows(db, c).size() == 10000);
+  // 4. gb rolls back.
+  REQUIRE_MESSAGE(sm3::abort_prepared(db.ss, "gb") == 0, sm1::errmsg());
+  CHECK(files_of(db, d) == 0);
+  CHECK(row_groups(db, d) == 0);
+  CHECK(scan_rows(db, d).empty());
 }
 
 // Verify the seal's job seals a delta store once a transaction's
@@ -1401,21 +1526,6 @@ TEST_CASE("a changed byte in a CG file fails the scan") {
   flip_byte(db, rg + ".0", 10);
   CHECK(scan_error(db, c, {true, false}) == sm1::SM_ERR_CORRUPT);
 }
-
-namespace {
-
-/* The regular files under the colstore directories of db's home. */
-size_t colstore_files(col_db_t &db) {
-  size_t n = 0;
-  for (const auto &e :
-       std::filesystem::recursive_directory_iterator(db.path())) {
-    n += e.is_regular_file() &&
-         e.path().string().find("/colstore/") != std::string::npos;
-  }
-  return n;
-}
-
-} // namespace
 
 // Verify that a reader's FOR SHARE lock keeps a row from elimination,
 // and not from RG compaction, which keeps the lock; and that a
@@ -3171,12 +3281,22 @@ TEST_CASE("an old writer agrees across the sealer's jobs") {
   // elimination; with the sealer, a version gone, or a row it holds,
   // is no failure.
   auto run_job = [&](sm3::session_t *ss, unsigned job, rgv_t rv) {
+    // The seal runs in a transaction of its own.
+    if (job == 0) {
+      bool done = false;
+      if (sm3::tbl_seal(ss, c, done) != 0) {
+        sm1::errnum_t e = sm1::errnum();
+        REQUIRE_MESSAGE(sealer, "job 0: " << sm1::errmsg());
+        REQUIRE_MESSAGE((e == sm1::SM_ERR_NOTFOUND || e == sm1::SM_ERR_SEALED),
+                        "job 0: " << sm1::errmsg());
+      }
+      return;
+    }
     REQUIRE(sm3::begin(ss, sm1::xctlevel_t::read_committed) == 0);
     sm3::table_t *t = nullptr;
     REQUIRE(sm3::tbl_open(ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
     bool done = false;
-    int rc = job == 0   ? sm3::tbl_seal(t, done)
-             : job == 1 ? sm3::tbl_fold(t, rv.rg_id, rv.ver, done)
+    int rc = job == 1   ? sm3::tbl_fold(t, rv.rg_id, rv.ver, done)
              : job == 2 ? sm3::tbl_compact_rg(t, rv.rg_id, rv.ver, done)
                         : sm3::tbl_eliminate_rg(t, rv.rg_id, rv.ver, done);
     sm1::errnum_t e = rc == 0 ? sm1::SM_OK : sm1::errnum();
@@ -3394,12 +3514,22 @@ TEST_CASE("READ COMMITTED writers agree across the sealer's jobs") {
       job = 0;
     }
     rgv_t rv = rgs.empty() ? rgv_t{} : rgs[rng() % rgs.size()];
+    // The seal runs in a transaction of its own.
+    if (job == 0) {
+      bool done = false;
+      if (sm3::tbl_seal(ss3, c, done) != 0) {
+        sm1::errnum_t e = sm1::errnum();
+        REQUIRE_MESSAGE(
+            (sealer && (e == sm1::SM_ERR_NOTFOUND || e == sm1::SM_ERR_SEALED)),
+            "job 0: " << sm1::errmsg());
+      }
+      return;
+    }
     REQUIRE(sm3::begin(ss3, sm1::xctlevel_t::read_committed) == 0);
     sm3::table_t *t = nullptr;
     REQUIRE(sm3::tbl_open(ss3, c, sm1::SM_LOCKMODE_IX, t) == 0);
     bool done = false;
-    int rc = job == 0   ? sm3::tbl_seal(t, done)
-             : job == 1 ? sm3::tbl_fold(t, rv.rg_id, rv.ver, done)
+    int rc = job == 1   ? sm3::tbl_fold(t, rv.rg_id, rv.ver, done)
              : job == 2 ? sm3::tbl_compact_rg(t, rv.rg_id, rv.ver, done)
                         : sm3::tbl_eliminate_rg(t, rv.rg_id, rv.ver, done);
     sm1::errnum_t e = rc == 0 ? sm1::SM_OK : sm1::errnum();
@@ -3648,12 +3778,18 @@ TEST_CASE("first-committer-wins agrees across the sealer's jobs") {
       job = 0;
     }
     rgv_t rv = rgs.empty() ? rgv_t{} : rgs[rng() % rgs.size()];
+    // The seal runs in a transaction of its own.
+    if (job == 0) {
+      bool done = false;
+      REQUIRE_MESSAGE(sm3::tbl_seal(ss3, c, done) == 0,
+                      "job 0: " << sm1::errmsg());
+      return;
+    }
     REQUIRE(sm3::begin(ss3, sm1::xctlevel_t::read_committed) == 0);
     sm3::table_t *t = nullptr;
     REQUIRE(sm3::tbl_open(ss3, c, sm1::SM_LOCKMODE_IX, t) == 0);
     bool done = false;
-    int rc = job == 0   ? sm3::tbl_seal(t, done)
-             : job == 1 ? sm3::tbl_fold(t, rv.rg_id, rv.ver, done)
+    int rc = job == 1   ? sm3::tbl_fold(t, rv.rg_id, rv.ver, done)
              : job == 2 ? sm3::tbl_compact_rg(t, rv.rg_id, rv.ver, done)
                         : sm3::tbl_eliminate_rg(t, rv.rg_id, rv.ver, done);
     REQUIRE_MESSAGE(rc == 0, "job " << job << ": " << sm1::errmsg());

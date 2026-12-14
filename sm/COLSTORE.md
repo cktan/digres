@@ -141,7 +141,7 @@ hundred rows. The 20% and 50% are of the RG size set.
 | Part | Level | Why |
 | --- | --- | --- |
 | the sealed tombstone, and the moved-in version's rule in first-committer-wins | sm1 | rules of the write path; sm1 knows no table |
-| file sets: the file I/O of CGs, their key class, their GC and the sweep at open; later S3 and the local file cache | sm1, beside the Buffer Manager | sm1 owns the I/O of every byte, the order of fsync and RG key, and GC (§4.5) |
+| file sets: the file I/O of CGs, their key class, their GC and their pending keys; later S3 and the local file cache | sm1, beside the Buffer Manager | sm1 owns the I/O of every byte, the order of fsync and RG key, and GC (§4.5) |
 | the CG file format, the encodings, the dictionary, the zonemap and the filter, and the pruning test on key bytes | sm2 | they need types and their key encodings; the pruning test compares key bytes and knows no type |
 | the RG keys, the seal, the fold, RG compaction, elimination, the cleanup, the scan, the lookup by `_id`, and the locks of §9.1 | sm3 | they need the table, its columns and predicates, as the `tbl_*` calls of a row store table do |
 
@@ -179,9 +179,9 @@ hundred rows. The 20% and 50% are of the RG size set.
   move of files would need a rename, which S3 does not have.
   `DROP TABLE` removes the store's directory tree.
 - **A file is durable before anything refers to it.** The writer
-  syncs the file (`fdatasync`) and its directories, then puts
-  the RG key that
-  names it.
+  first records the file set as pending (§13). It then syncs the
+  file (`fdatasync`) and its directories, and then puts the RG
+  key that names it.
 - **A file holds no transaction state.** It has no xid and no
   version. Its RG key decides which snapshots see it.
 
@@ -217,6 +217,7 @@ one byte:
 | relid `0x0005` | RG lock names | `0x00 ‖ 0x0005 ‖ be64(rg_id)`; never written | a lock-table name only |
 | relid `0xFFFF` | TOAST of delta rows | as in a row store table | versioned |
 | class `0x05` | RG keys: sm1's file set keys | `0x05 ‖ be64(rg_id) ‖ ver ‖ ~wts ‖ ~seq` | versioned, of sm1's file set class |
+| class `0x06` | pending file sets: sm1's | `0x06 ‖ be64(rg_id) ‖ ver`; the value is `be64(xid)` of the writer | unversioned (§13) |
 
 - **RG keys and filter keys are apart**, so a scan of RG keys
   reads no filter key.
@@ -281,18 +282,21 @@ to 3 from RG compaction (§11.2). The RG key's value
 
 sm1 does the whole life of a file:
 
-1. Write the files of a file set, and fsync them and their
+1. Record the file set as pending: put its key of class `0x06`,
+   synced, before its first file is made (§13).
+2. Write the files of a file set, and fsync them and their
    directory.
-2. Put the file set key in the caller's transaction, with the
+3. Put the file set key in the caller's transaction, with the
    payload.
-3. Unlink the files at an abort or a rollback to a savepoint,
-   from the transaction's list (§13).
-4. Erase the file set key in the caller's transaction.
-5. Delete the files in GC, when no version of the key is
+4. Erase the pending key when the transaction ends: after its
+   commit, or after an abort or a rollback to a savepoint has
+   unlinked the files, from the transaction's list (§13).
+5. Erase the file set key in the caller's transaction.
+6. Delete the files in GC, when no version of the key is
    committed and visible to a snapshot, or prepared (§13).
-6. At open, scan class `0x05` of each store, and delete the
-   files of each `(rg_id, ver)` whose newest committed or
-   prepared version is not a put (§13).
+7. At open, read the pending keys of each store, and unlink the
+   files of each whose file set has no committed or prepared
+   put (§13).
 
 - **sm3 never uses a file path.** It reads a CG through sm1, by
   `(rg_id, ver)` and the file's name (`id`, `3`).
@@ -806,7 +810,8 @@ statement. They do not pass through the delta store.
   old RGs and then the delta store.
 - **An abort or a rollback to a savepoint** unlinks the files,
   from the transaction's list, and the undo list removes the
-  keys (§13).
+  keys. sm1 then erases the pending keys. After a crash, the open
+  unlinks the files (§13).
 - **The memory is one RG**: 10k rows or 128 MB of values, until
   the RG is written.
 
@@ -817,13 +822,13 @@ statement. They do not pass through the delta store.
 ### 10.1 The steps
 
 The seal moves rows from the delta store into a new RG. It is a
-transaction of its own.
+READ COMMITTED transaction of its own, which `sm3::tbl_seal`
+begins and ends.
 
 1. Read the delta store's `_id`s in order, and the bytes of its
    rows (§7). With fewer than 10k rows and fewer than 128 MB,
    stop: there is nothing to seal.
-2. Set a savepoint.
-3. For each row, until the RG is full (§7):
+2. For each row, until the RG is full (§7):
    1. Try the row's exclusive lock. If another transaction holds
       a lock on the row, a reader's `FOR SHARE` included, skip
       the row. It stays in the delta store, and a later seal
@@ -833,15 +838,24 @@ transaction of its own.
       since step 1 is skipped.
    3. Add the row to the RG being built. A value out of line in
       TOAST is read back whole.
-4. With too few rows taken for a full RG, roll back to the
-   savepoint: no partial RG.
-5. Draw a new `rg_id`. Write each CG's file of its version 0,
-   `(rg_id, 0)`, and fsync the files and the directory.
-6. Put the RG key, and a filter key for each CG. The new version
+3. With too few rows taken for a full RG, abort: no partial RG.
+   Only the uncommitted sealed tombstones exist, and the abort
+   leaves nothing.
+4. Draw a new `rg_id`. Write each CG's file of its version 0,
+   `(rg_id, 0)`, and fsync the files and the directory. Before
+   the first file, sm1 records `(rg_id, 0)` as pending (§13).
+5. Put the RG key, and a filter key for each CG. The new version
    has no validmap.
-7. Erase the TOAST chunks of the rows taken, at once. A
+6. Erase the TOAST chunks of the rows taken, at once. A
    snapshot older than the seal's commit still sees them.
-8. Commit.
+7. Commit. sm1 then erases the pending key.
+
+| A crash after | What is left | What settles it |
+| --- | --- | --- |
+| steps 1 to 3 | uncommitted sealed tombstones | nothing: they are dead |
+| steps 4 to 6 | a pending key, and CG files that no committed key names | the open: it unlinks the files, and erases the key |
+| step 7 | the new RG, durable, and maybe its pending key | the open erases a pending key left, and keeps the files |
+
 
 - **The seal is pessimistic.** Its tombstones lock the rows
   from their erase until the commit. A writer of one of those
@@ -850,8 +864,8 @@ transaction of its own.
   seal's commit sees the delta rows and no RG key. A newer one
   sees the sealed tombstones and the RG key. One commit changes
   both.
-- **An abort of the seal leaves files that no RG key names.**
-  They are orphans (§13).
+- **An abort of the seal unlinks its files** and erases its
+  pending key (§13). The next seal draws a new `rg_id`.
 
 ### 10.2 The sealed tombstone
 
@@ -993,7 +1007,10 @@ of 0 to 2:
    state: its dead rows. `D_{v+1}` is `D_v` with the dead rows
    mapped to version 0.
 3. Write every CG of version `v+1`, with the live rows alone, in
-   their order. Fsync the files and the directory.
+   their order. Fsync the files and the directory. Before the
+   first file, sm1 records `(rg_id, v+1)` as pending (§13). After
+   a crash before the commit, the open unlinks the files of
+   `(rg_id, v+1)`, and `(rg_id, v)` stays as it is.
 4. Put the RG key of `(rg_id, v+1)`, with its zonemap and
    `D_{v+1}`, and its filter keys. The new version has no
    validmap.
@@ -1224,34 +1241,58 @@ A listing of a directory or of S3 never decides it.
   ([`XCTMGR.md`](XCTMGR.md)). A file is durable before the RG
   key that names it is put, so a committed RG key never names a
   missing file.
+- **A pending key names a file set whose files may exist**
+  before its key commits. It is sm1's, of class `0x06`:
+  `0x06 ‖ be64(rg_id) ‖ ver`, unversioned, and its value is the
+  `xid` of the writer.
+  - `sm1::fileset_write` puts it, synced, before the first file
+    of the set is made, once for each set. So a file that a
+    crash leaves always has a pending key. Its directories are
+    synced before it.
+  - A temporary store has none: a crash takes its instance.
+  - It is erased, unsynced, when the transaction ends: after the
+    commit point, or after an abort or a rollback to a savepoint
+    has unlinked the files. A prepare hands it to the prepared
+    transaction, whose `COMMIT PREPARED` erases it, and whose
+    `ROLLBACK PREPARED` unlinks the files of its file sets, then
+    erases it.
+  - A crash between the commit and the erase leaves a pending
+    key beside a committed key. That is no error: the open keeps
+    the files.
 - **A transaction keeps a list of the files it wrote.** An
   abort or a rollback to a savepoint unlinks them, as an abort
   of a bulk load unlinks its files
-  ([`BULKLOAD.md`](BULKLOAD.md) §5.6). An abort still writes
-  nothing to RocksDB.
+  ([`BULKLOAD.md`](BULKLOAD.md) §5.6), and then erases their
+  pending keys.
 - **A crash is an abort, except for a prepared transaction.**
-  When the database opens, a sweep (`fileset_sweep`) goes
-  through each store's directory. The newest committed or
-  prepared version of a version's RG key decides:
-  - a prepared version, or a committed put, keeps the files;
-  - a committed erase, or no such version, deletes them. A
-    version in flight at the crash is dead.
+  When the database opens, after recovery, `fileset_recover`
+  does these steps:
+  1. List `colstore/`: one directory for each store with file
+     sets.
+  2. Remove the directory of a store that is gone: its drop did
+     not finish before the crash.
+  3. Read the pending keys of each store. Hand a key whose
+     writer is prepared to the prepared transaction.
+  4. Else, judge the file set's key by its newest committed or
+     prepared version. A committed or prepared put keeps the
+     files. A committed erase, or no such version, unlinks
+     them. A version in flight at the crash is dead.
+  5. Erase the pending key.
 
   No snapshot is older than the open, so a committed erase
-  leaves no reader. The sweep also removes the directory of a
-  store that is gone.
+  leaves no reader. The open lists no file set's directory, so
+  its time grows with the pending keys, not with the files. A
+  file that no pending key names stays, but no writer makes one.
 - **GC deletes the files of a version when no RG key version of
-  it is committed and visible to a snapshot, or prepared.** Two
-  cases reach this rule:
-  - the erase of the RG key, by RG compaction or elimination, is
-    at or below the watermark ([`GC.md`](GC.md));
-  - the put of the RG key is dead. The compaction filter, as it
-    drops the dead version, queues its `(rg_id, ver)`, and the GC
-    worker deletes the files. This covers every `ROLLBACK
-    PREPARED`: a prepare ends the transaction's list of files.
-- **An unlink that fails leaves the file** until the sweep of
-  the next open. There is no other sweep while the database
-  runs.
+  it is committed and visible to a snapshot, or prepared.** The
+  erase of the RG key, by RG compaction or elimination, is at or
+  below the watermark ([`GC.md`](GC.md)). GC unlinks the files
+  first, and then deletes the key's versions, so a crash between
+  leaves no file that no key names. A dead put needs no GC of
+  files: its abort unlinked them, or the open does.
+- **An unlink that fails keeps what names the file**: an abort's
+  pending key, until the next open; GC's erased key, until a
+  later compaction queues its purge again.
 - **Online backup is out of scope**, as for a row store table
   ([`DBMGR.md`](DBMGR.md) §1). An offline copy of the database
   home holds `colstore/` with the rest.
@@ -1336,7 +1377,11 @@ pruning, cannot be expressed here. §15.3 and §15.4 test them.
 
 `sm1/test/test_fileset.cc`, file sets (§4.5, §13): a committed
 file set read back; an abort and a rollback to a savepoint
-unlink its files; the sweep at open; a prepared file set across
+unlink its files, and erase their pending keys; the open unlinks
+a crashed transaction's files; it settles a pending key with no
+files, and one beside a committed key; it removes a dropped
+store's directory; it lists no file set's directory; a file that
+cannot be unlinked keeps its key; a prepared file set across
 a restart; an erased file set's files kept for an old snapshot,
 then deleted by GC; an erase judged by newer commits; a missing
 file is corruption; a dropped store's directory goes.
@@ -1360,13 +1405,17 @@ random CGs and random bounds, against a test of every value.
 1. The kind across a restart; an index refused; a SERIALIZABLE
    transaction refused; a dropped table's sequence.
 2. A bulk load: whole RGs, the rest in the delta store; an
-   abort.
+   abort; a prepared load's RGs across a restart, kept by
+   `COMMIT PREPARED`, and their files gone at once by
+   `ROLLBACK PREPARED`.
 3. A scan: every row, its columns, and the bounds that skip RGs.
 4. An update and a delete of a row in an RG, by `(place, _id)`
    and by `_id` alone; concurrent writers at each level.
-5. The seal: no partial RG; a locked row passed over; a writer
-   that follows a sealed row; the job at an RG's worth of rows;
-   an update's new version counted.
+5. The seal: no partial RG; a locked row passed over; a seal that
+   a locked row leaves short of a full RG aborts, with no RG and
+   no file; a seal refused inside a transaction; a writer that
+   follows a sealed row; the job at an RG's worth of rows; an
+   update's new version counted.
 6. RG compaction: the live rows rewritten into the next version;
    the give-up on a writer; a writer older than one compaction,
    and than two; the trigger at 20%; the fold; the cleanup; the

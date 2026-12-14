@@ -1972,7 +1972,8 @@ int ssi_write_key(session_t* session, uint64_t storeid, std::string_view key);
  * sm1::fileset_put, in one transaction; the key's versions decide
  * which snapshots see the files. sm1 unlinks the files of an abort
  * or a rollback to a savepoint, deletes them in GC once no snapshot
- * sees the key, and sweeps them at open. A (rg_id, ver) is used
+ * sees the key, and after a crash unlinks them at open, by the
+ * pending key fileset_write records first. A (rg_id, ver) is used
  * once: the caller draws rg_id from a sequence.
  */
 
@@ -1988,12 +1989,15 @@ struct fileset_t {
 
 /*
  * Write one file, name, of file set (rg_id, ver) in storeid, and
- * make it durable: the file and its directory fsynced. A file is
- * written once: an existing one is SM_ERR_IO. name is letters,
- * digits, '.' and '_'.
+ * make it durable: the file and its directory fsynced. Before the
+ * set's first file, it records the set as pending, synced, unless
+ * the store is temporary (../COLSTORE.md §13). A file is written
+ * once: an existing one is SM_ERR_IO. name is letters, digits, '.'
+ * and '_'.
  *
  * Errors: SM_ERR_NOTFOUND (store), SM_ERR_INVALID (name, ver),
- * SM_ERR_IO, SM_ERR_DISKFULL, SM_ERR_NOTRANS, SM_ERR_PREPARED.
+ * SM_ERR_IO, SM_ERR_DISKFULL, SM_ERR_NOTRANS, SM_ERR_PREPARED,
+ * SM_ERR_READONLY.
  */
 int fileset_write(session_t* session, uint64_t storeid, uint64_t rg_id,
                   uint32_t ver, std::string_view name,

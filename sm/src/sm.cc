@@ -2278,12 +2278,12 @@ int sm_set_rg_bytes(sm_session_t *session, uint64_t bytes) {
 }
 
 /* Seal a row group of a column store table; see sm.h. */
-int sm_tbl_seal(sm_tbl_t *tbl, bool *sealed) {
-  return guard(tbl ? tbl->session : nullptr, [&] {
-    if (!tbl || !sealed) {
-      return null_arg("sm_tbl_seal", "tbl or sealed");
+int sm_tbl_seal(sm_session_t *session, uint64_t oid, bool *sealed) {
+  return guard(session, [&] {
+    if (!session || !sealed) {
+      return null_arg("sm_tbl_seal", "session or sealed");
     }
-    return sm3::tbl_seal(tbl->table, *sealed);
+    return sm3::tbl_seal(session->sm3, oid, *sealed);
   });
 }
 

@@ -253,7 +253,9 @@ void reset(sm1::session_t *s) {
   s->undo.clear();
   s->undo_bytes = 0;
   // A commit or a prepare keeps the files; an abort unlinked them.
+  // Their pending keys were erased, or went with a prepare.
   s->fs_files.clear();
+  s->fs_pending.clear();
   // Its on_commit functions go with it, run or not.
   s->on_commit.clear();
   // The savepoints end with the transaction.
@@ -345,7 +347,7 @@ void discard(sm1::session_t *s) {
   // A load still open ends here, and its files with it.
   load_discard(s);
   // So do the file set files it wrote: no committed key names them.
-  fileset_discard(s, 0);
+  fileset_discard(s, 0, 0);
   // Close the transaction's cursors, and let go of its lent row.
   xct_end_scans(s);
   sm1::unpin(&s->readpin);
@@ -443,6 +445,7 @@ int savepoint(sm1::session_t *s) {
   m.on_commit = s->on_commit.size();
   m.loaded_stores = s->loaded_stores.size();
   m.fs_files = s->fs_files.size();
+  m.fs_pending = s->fs_pending.size();
   // Mark the lock list: only this session's thread changes it.
   m.locks = s->locks.mark();
   s->savepoints.push_back(m);
@@ -661,7 +664,7 @@ int rollback(sm1::session_t *s, int depth) {
   s->loaded_stores.resize(m.loaded_stores);
   // Unlink the file set files written since the mark: their keys
   // are gone with the undo list above.
-  fileset_discard(s, m.fs_files);
+  fileset_discard(s, m.fs_files, m.fs_pending);
 
   // Stop counting the entries undone.
   for (size_t i = m.undo; i < s->undo.size(); i++) {
@@ -1072,6 +1075,8 @@ void publish_commit(sm1::session_t *s, uint64_t commit_ts) noexcept {
   for (uint64_t seqid : s->dropped_seqs) {
     db_forget_seq(db, seqid);
   }
+  // Its file sets are its file set keys' from now on.
+  fileset_committed(s);
   ssi_end(s); // the committed node stays while others overlap it
   // Forget the transaction.
   reset(s);
@@ -1170,6 +1175,8 @@ std::unique_ptr<sm1::session_t> make_prepared(sm1::session_t *s,
   g->dropped = s->dropped;
   g->dropped_locked = s->dropped_locked;
   g->dropped_seqs = s->dropped_seqs;
+  // Its pending file sets: its fate settles them.
+  g->fs_pending = s->fs_pending;
   g->begin_seq = s->begin_seq;
   // Name it by gid.
   g->prepared_gid = gid;

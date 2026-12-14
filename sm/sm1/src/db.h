@@ -30,7 +30,6 @@
 #include <shared_mutex>
 #include <string>
 #include <thread>
-#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -591,15 +590,6 @@ struct db_t {
    * once the watermark reaches it.
    */
   std::atomic<uint64_t> drops_next{UINT64_MAX};
-  /*
-   * File sets whose put the compaction filter dropped dead, as
-   * (storeid, rg_id, ver), for the worker to unlink their files
-   * (../COLSTORE.md §13). Under fs_dead_mu, which no other lock is
-   * taken under. Not a hint: a version the filter drops is never
-   * met again.
-   */
-  std::mutex fs_dead_mu;
-  std::vector<std::tuple<uint64_t, uint64_t, uint32_t>> fs_dead;
   std::thread gc_thread;
   std::mutex gc_run_mu; /* one gc_run_once at a time */
   /*

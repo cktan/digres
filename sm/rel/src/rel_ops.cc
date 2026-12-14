@@ -2878,15 +2878,24 @@ static Janet cfun_set_rg_bytes(int32_t argc, Janet *argv) {
   return janet_wrap_nil();
 }
 
-/* (seal table): seal a row group of a column store table. */
+/*
+ * (seal table): seal a row group of a column store table, in a
+ * transaction of its own, outside any (begin).
+ */
 static Janet cfun_seal(int32_t argc, Janet *argv) {
   janet_fixarity(argc, 1);
   session_ctx_t *s = require_session();
-  table_def_t *p_tdef =
-      need_table(s, identifier_of(argv[0]), SM_LOCKMODE_IX, "seal");
+  std::string name = identifier_of(argv[0]);
+  uint64_t oid = 0;
+  sm_reseterr();
+  if (rel_table_oid(s, name, &oid) != 0) {
+    if (sm_errnum() != SM_OK) {
+      panic_sm_error("seal");
+    }
+    janet_panicf("seal: table '%s' not found", name.c_str());
+  }
   bool sealed = false;
-  if (sm_tbl_seal(p_tdef->tbl, &sealed) != 0) {
-    abort_failed_write(s);
+  if (sm_tbl_seal(s->session, oid, &sealed) != 0) {
     panic_sm_error("seal sm_tbl_seal");
   }
   return janet_wrap_boolean(sealed);

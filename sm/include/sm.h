@@ -1637,11 +1637,12 @@ int sm_tbl_update_at(sm_tbl_t* tbl, sm_row_place_t place, uint64_t id,
                      const sm_datum_t* values, const bool* isnull, size_t n);
 
 /*
- * Seal a row group of a column store table's delta store, in the
- * session's transaction, at read committed (../COLSTORE.md §10):
- * *sealed says whether one was.
+ * Seal a row group of the delta store of column store table oid, in
+ * a transaction of its own at read committed, which it begins and
+ * ends: the session has none (../COLSTORE.md §10). *sealed says
+ * whether one was; with too few rows, the transaction aborts.
  */
-int sm_tbl_seal(sm_tbl_t* tbl, bool* sealed);
+int sm_tbl_seal(sm_session_t* session, uint64_t oid, bool* sealed);
 
 /*
  * A version of a row group of a column store table, as the

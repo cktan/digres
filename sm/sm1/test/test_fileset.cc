@@ -6,16 +6,22 @@
 /*
  * test_fileset.cc -- file sets (src/fileset.cc, ../COLSTORE.md §4.5,
  * §13): files written durably, named by a versioned key, unlinked
- * by an abort, deleted by GC, and swept at open.
+ * by an abort, deleted by GC, and settled at open by their pending
+ * keys.
  */
 
 #include "doctest.h"
 
 #include "db.h"
 #include "session.h"
+#include "sm0_codec.h"
 #include "util.h"
+#include "version.h"
+
+#include <unistd.h>
 
 #include <filesystem>
+#include <fstream>
 
 using namespace sm1_internal;
 
@@ -68,6 +74,27 @@ public:
             .ok());
   }
 
+  /* The pending file sets of the store, as (rg_id, ver). */
+  std::vector<std::pair<uint64_t, uint32_t>> pending() const {
+    std::vector<std::pair<uint64_t, uint32_t>> out;
+    store_t st = db_store(m_s->db, m_store);
+    rocksdb::ReadOptions ro;
+    ro.total_order_seek = true;
+    std::string lo(1, key_class_pending), hi(1, key_class_pending + 1);
+    rocksdb::Slice upper(hi);
+    ro.iterate_upper_bound = &upper;
+    std::unique_ptr<rocksdb::Iterator> it(st.rdb->NewIterator(ro, st.cf));
+    for (it->Seek(lo); it->Valid(); it->Next()) {
+      uint64_t rg_id;
+      uint32_t ver;
+      REQUIRE(fileset_userkey_decode(
+          {it->key().data() + 1, it->key().size() - 1}, rg_id, ver));
+      out.emplace_back(rg_id, ver);
+    }
+    REQUIRE(it->status().ok());
+    return out;
+  }
+
   /* Close the session, reattach as a new process, and reopen "db". */
   void reopen() {
     REQUIRE(sm1::closedb(m_s) == 0);
@@ -88,6 +115,25 @@ void make_set(sm1::session_t *s, uint64_t store, uint64_t rg_id, uint32_t ver,
   REQUIRE(sm1::fileset_write(s, store, rg_id, ver, "1", "one") == 0);
   REQUIRE(sm1::fileset_write(s, store, rg_id, ver, "2", "two") == 0);
   REQUIRE(sm1::fileset_put(s, store, rg_id, ver, payload) == 0);
+}
+
+/* The userkey of file set (rg_id, ver): be64(rg_id), then ver's byte. */
+std::string fs_userkey_of(uint64_t rg_id, uint32_t ver) {
+  std::string k;
+  sm0::put_be64(k, rg_id);
+  k.push_back(static_cast<char>(ver));
+  return k;
+}
+
+/*
+ * End w's transaction as a crash would, and close w: empty its lists
+ * of files and of pending keys, so the abort of its close unlinks no
+ * file and erases no key.
+ */
+void crash(sm1::session_t *w) {
+  w->fs_files.clear();
+  w->fs_pending.clear();
+  REQUIRE(sm1::closedb(w) == 0);
 }
 
 /* The file sets the session's transaction sees. */
@@ -139,12 +185,13 @@ TEST_CASE("a committed file set is listed and its files read") {
   REQUIRE(sm1::commit(s) == 0);
 }
 
-// Verify an abort and a rollback to a savepoint unlink the files.
-// 1. Write file set (1, 0) and put its key; abort: its files are gone,
-//    and no transaction lists it.
+// Verify an abort and a rollback to a savepoint unlink the files and
+// erase their pending keys, and a commit erases its pending keys.
+// 1. Write file set (1, 0) and put its key: it is pending; abort: its
+//    files and its pending key are gone, and no transaction lists it.
 // 2. Write file set (2, 0), set a savepoint, write (2, 1); roll
-//    back: (2, 1)'s files are gone, (2, 0)'s stay; commit: only
-//    (2, 0) is listed.
+//    back: (2, 1)'s files and pending key are gone, (2, 0)'s stay;
+//    commit: only (2, 0) is listed, and nothing is pending.
 TEST_CASE("an abort and a rollback to a savepoint unlink a file set") {
   fs_fixture_t f;
   sm1::session_t *s = f.s();
@@ -152,19 +199,25 @@ TEST_CASE("an abort and a rollback to a savepoint unlink a file set") {
   REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
   make_set(s, f.store(), 1, 0, "a");
   CHECK(fs::exists(f.path(1, 0, "1")));
+  CHECK(f.pending().size() == 1);
   REQUIRE(sm1::abort(s) == 0);
   CHECK_FALSE(fs::exists(f.path(1, 0, "1")));
   CHECK_FALSE(fs::exists(f.path(1, 0, "2")));
+  CHECK(f.pending().empty());
   // 2. Roll back past a savepoint.
   REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
   make_set(s, f.store(), 2, 0, "b");
   int depth = sm1::savepoint(s);
   REQUIRE(depth == 1);
   make_set(s, f.store(), 2, 1, "c");
+  CHECK(f.pending().size() == 2);
   REQUIRE(sm1::rollback(s, depth) == 0);
   CHECK_FALSE(fs::exists(f.path(2, 1, "1")));
   CHECK(fs::exists(f.path(2, 0, "1")));
+  REQUIRE(f.pending().size() == 1);
+  CHECK(f.pending()[0] == std::make_pair<uint64_t, uint32_t>(2, 0));
   REQUIRE(sm1::commit(s) == 0);
+  CHECK(f.pending().empty());
   REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
   auto sets = listed(s, f.store());
   REQUIRE(sets.size() == 1);
@@ -173,13 +226,15 @@ TEST_CASE("an abort and a rollback to a savepoint unlink a file set") {
   REQUIRE(sm1::commit(s) == 0);
 }
 
-// Verify the sweep at open deletes the files a crash left unnamed,
-// and only those: another version of the same row group stays.
+// Verify the open unlinks the files of a crashed transaction's pending
+// file sets, and only those: another version of the same row group
+// stays.
 // 1. Commit file set (1, 0).
-// 2. Write file set (1, 1) and put its key, and end the transaction
-//    with its file list emptied, as a crash leaves the files.
-// 3. After the open, (1, 1)'s files are gone and (1, 0)'s stay.
-TEST_CASE("the sweep at open deletes a crashed transaction's files") {
+// 2. Write file set (1, 1) and put its key, and end the transaction as
+//    a crash does: the files and the pending key stay.
+// 3. After the open, (1, 1)'s files and pending key are gone, and
+//    (1, 0)'s files stay.
+TEST_CASE("the open unlinks a crashed transaction's files") {
   fs_fixture_t f;
   sm1::session_t *s = f.s();
   // 1. A committed file set.
@@ -190,24 +245,24 @@ TEST_CASE("the sweep at open deletes a crashed transaction's files") {
   sm1::session_t *w = f.open();
   REQUIRE(sm1::begin(w, sm1::xctlevel_t::read_committed) == 0);
   make_set(w, f.store(), 1, 1, "b");
-  // A crash runs no abort: empty w's list of files, so the abort of
-  // its close unlinks none, as a crash would not.
-  w->fs_files.clear();
-  REQUIRE(sm1::closedb(w) == 0);
+  crash(w);
+  CHECK(f.pending().size() == 1);
   f.reopen();
-  // 3. The sweep has run.
+  // 3. The open has settled it.
+  CHECK(f.pending().empty());
   CHECK(fs::exists(f.path(1, 0, "1")));
   CHECK(fs::exists(f.path(1, 0, "2")));
   CHECK_FALSE(fs::exists(f.path(1, 1, "1")));
   CHECK_FALSE(fs::exists(f.path(1, 1, "2")));
 }
 
-// Verify a prepared file set's files survive a restart, and its fate
-// then decides them.
+// Verify a prepared file set's files and pending key survive a
+// restart, and its fate then settles them.
 // 1. Prepare file set (1, 0) as "g1" and (2, 0) as "g2"; reopen.
-// 2. Both sets' files are there.
-// 3. Commit g1 and abort g2: (1, 0) is listed; compaction and GC
-//    delete (2, 0)'s files.
+// 2. Both sets' files and pending keys are there.
+// 3. Commit g1: (1, 0) is listed, its files stay, its pending key is
+//    gone.
+// 4. Abort g2: (2, 0)'s files and pending key are gone at once.
 TEST_CASE("a prepared file set survives a restart until its fate") {
   fs_fixture_t f;
   sm1::session_t *a = f.open();
@@ -223,22 +278,26 @@ TEST_CASE("a prepared file set survives a restart until its fate") {
   REQUIRE(sm1::closedb(a) == 0);
   REQUIRE(sm1::closedb(b) == 0);
   f.reopen();
-  // 2. Kept by the sweep.
+  // 2. Kept by the open.
   CHECK(fs::exists(f.path(1, 0, "1")));
   CHECK(fs::exists(f.path(2, 0, "1")));
-  // 3. Their fates.
+  CHECK(f.pending().size() == 2);
+  // 3. g1 commits.
   sm1::session_t *s = f.s();
   REQUIRE(sm1::commit_prepared(s, "g1") == 0);
-  REQUIRE(sm1::abort_prepared(s, "g2") == 0);
+  REQUIRE(f.pending().size() == 1);
+  CHECK(f.pending()[0] == std::make_pair<uint64_t, uint32_t>(2, 0));
   REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
   auto sets = listed(s, f.store());
   REQUIRE(sets.size() == 1);
   CHECK(sets[0].rg_id == 1);
   REQUIRE(sm1::commit(s) == 0);
-  f.compact();
-  gc_run_once(s->db);
   CHECK(fs::exists(f.path(1, 0, "1")));
+  // 4. g2 aborts.
+  REQUIRE(sm1::abort_prepared(s, "g2") == 0);
   CHECK_FALSE(fs::exists(f.path(2, 0, "1")));
+  CHECK_FALSE(fs::exists(f.path(2, 0, "2")));
+  CHECK(f.pending().empty());
 }
 
 // Verify an erased file set stays readable to an older snapshot, and
@@ -361,7 +420,7 @@ TEST_CASE("a dropped store's file sets go with it") {
 }
 
 // Verify file sets of one top directory, in two ranges of rg_id, are
-// kept apart by the sweep and by GC (../COLSTORE.md §4.1).
+// kept apart by the open and by GC (../COLSTORE.md §4.1).
 // 1. Commit (5, 0) and (16389, 0): both in top directory 5, in its
 //    subdirectories 0 and 1.
 // 2. Write (16389, 1) and end it as a crash does; reopen: its files
@@ -384,8 +443,7 @@ TEST_CASE("file sets in two ranges of one directory are kept apart") {
   sm1::session_t *w = f.open();
   REQUIRE(sm1::begin(w, sm1::xctlevel_t::read_committed) == 0);
   make_set(w, f.store(), 16389, 1, "c");
-  w->fs_files.clear();
-  REQUIRE(sm1::closedb(w) == 0);
+  crash(w);
   f.reopen();
   s = f.s();
   CHECK_FALSE(fs::exists(f.path(16389, 1, "1")));
@@ -400,4 +458,171 @@ TEST_CASE("file sets in two ranges of one directory are kept apart") {
   gc_run_once(s->db);
   CHECK_FALSE(fs::exists(f.path(16389, 0, "1")));
   CHECK(fs::exists(f.path(5, 0, "1")));
+}
+
+// Verify the open settles a pending key whose files were never made,
+// and one a crash left beside its committed key.
+// 1. W writes file "1" of file set (3, 0); the file is removed, as a
+//    crash before it was made would leave none; W crashes.
+// 2. Commit file set (4, 0), then put its pending key again, as a crash
+//    after the commit and before the key's erase leaves it.
+// 3. Reopen: no key is pending, (4, 0) is listed and its files stay,
+//    and (3, 0) has no file.
+TEST_CASE("the open settles pending keys with no files or a committed key") {
+  fs_fixture_t f;
+  sm1::session_t *s = f.s();
+  // 1. A pending key with no file.
+  sm1::session_t *w = f.open();
+  REQUIRE(sm1::begin(w, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::fileset_write(w, f.store(), 3, 0, "1", "one") == 0);
+  REQUIRE(fs::remove(f.path(3, 0, "1")));
+  crash(w);
+  // 2. A pending key beside a committed key.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  make_set(s, f.store(), 4, 0, "d");
+  uint64_t xid = s->xid;
+  REQUIRE(sm1::commit(s) == 0);
+  {
+    store_t st = db_store(s->db, f.store());
+    std::string k = std::string(1, key_class_pending) + fs_userkey_of(4, 0);
+    std::string v;
+    sm0::put_be64(v, xid);
+    REQUIRE(st.rdb->Put(rocksdb::WriteOptions(), st.cf, k, v).ok());
+  }
+  CHECK(f.pending().size() == 2);
+  // 3. Settled.
+  f.reopen();
+  s = f.s();
+  CHECK(f.pending().empty());
+  CHECK(fs::exists(f.path(4, 0, "1")));
+  CHECK(fs::exists(f.path(4, 0, "2")));
+  CHECK_FALSE(fs::exists(f.path(3, 0, "1")));
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  auto sets = listed(s, f.store());
+  REQUIRE(sets.size() == 1);
+  CHECK(sets[0].rg_id == 4);
+  REQUIRE(sm1::commit(s) == 0);
+}
+
+// Verify the open removes the directory of a store whose drop a crash
+// cut short, between the drop of its column family and the removal of
+// its directory.
+// 1. Commit file set (1, 0) in a second store; drop the store; GC
+//    drops its column family and its directory.
+// 2. Make the directory again, with a file, as the crash left it.
+// 3. Reopen: the directory is gone.
+TEST_CASE("the open removes a dropped store's directory") {
+  fs_fixture_t f;
+  sm1::session_t *s = f.s();
+  // 1. A dropped store.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  uint64_t other = mkstore(s);
+  REQUIRE(sm1::fileset_write(s, other, 1, 0, "1", "x") == 0);
+  REQUIRE(sm1::fileset_put(s, other, 1, 0, "a") == 0);
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::rmstore(s, other) == 0);
+  REQUIRE(sm1::commit(s) == 0);
+  gc_run_once(s->db);
+  fs::path dir =
+      fs::path(s->db->rdb->GetName()) / "colstore" / std::to_string(other);
+  REQUIRE_FALSE(fs::exists(dir));
+  // 2. Left by a crash.
+  fs::create_directories(dir / "1" / "0");
+  { std::ofstream(dir / "1" / "0" / "1.0.1") << "x"; }
+  REQUIRE(fs::exists(dir / "1" / "0" / "1.0.1"));
+  // 3. Removed.
+  f.reopen();
+  CHECK_FALSE(fs::exists(dir));
+}
+
+// Verify the open reads the pending keys alone, and lists no file
+// set's directory: its time grows with the keys, not the files.
+// 1. Commit file set (1, 0), and put a file no key names beside it.
+// 2. Reopen: that file is still there, as no pending key names it.
+TEST_CASE("the open lists no file set directory") {
+  fs_fixture_t f;
+  sm1::session_t *s = f.s();
+  // 1. A committed set, and a file no key names.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  make_set(s, f.store(), 1, 0, "a");
+  REQUIRE(sm1::commit(s) == 0);
+  fs::path stray = f.path(1, 1, "1");
+  { std::ofstream(stray) << "x"; }
+  // 2. Not listed, so not unlinked.
+  f.reopen();
+  CHECK(fs::exists(stray));
+  CHECK(fs::exists(f.path(1, 0, "1")));
+}
+
+// Verify a file that cannot be unlinked keeps what names it: GC keeps
+// the erased key, and an abort keeps the pending key, for a later try.
+// 1. Commit file sets (1, 0) and (2, 0); erase (1, 0) and commit.
+// 2. Make (1, 0)'s directory read-only; compaction and GC leave its
+//    files and its key's versions.
+// 3. W writes file set (1, 1) into that directory and puts its key;
+//    the directory is made read-only; W aborts: its files and its
+//    pending key stay.
+// 4. Make the directory writable; compaction and GC delete (1, 0)'s
+//    files and key, and a reopen unlinks (1, 1)'s and erases its key.
+TEST_CASE("a file that cannot be unlinked keeps its key") {
+  // Root may unlink from a read-only directory.
+  if (0 == geteuid()) {
+    return;
+  }
+  fs_fixture_t f;
+  sm1::session_t *s = f.s();
+  fs::path dir = f.path(1, 0, "1").parent_path();
+  auto keys = [&] {
+    store_t st = db_store(s->db, f.store());
+    rocksdb::ReadOptions ro;
+    ro.total_order_seek = true;
+    std::string lo(1, key_class_fileset), hi(1, key_class_fileset + 1);
+    rocksdb::Slice upper(hi);
+    ro.iterate_upper_bound = &upper;
+    std::unique_ptr<rocksdb::Iterator> it(st.rdb->NewIterator(ro, st.cf));
+    size_t n = 0;
+    for (it->Seek(lo); it->Valid(); it->Next()) {
+      version_t v;
+      version_decode_key(it->key(), &v);
+      n += v.userkey == fs_userkey_of(1, 0);
+    }
+    return n;
+  };
+  // 1. An erased set.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  make_set(s, f.store(), 1, 0, "a");
+  make_set(s, f.store(), 2, 0, "b");
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::fileset_erase(s, f.store(), 1, 0) == 0);
+  REQUIRE(sm1::commit(s) == 0);
+  // 2. GC cannot unlink.
+  fs::permissions(dir, fs::perms::owner_write, fs::perm_options::remove);
+  f.compact();
+  gc_run_once(s->db);
+  CHECK(fs::exists(f.path(1, 0, "1")));
+  CHECK(keys() > 0);
+  // 3. Nor can an abort.
+  fs::permissions(dir, fs::perms::owner_write, fs::perm_options::add);
+  sm1::session_t *w = f.open();
+  REQUIRE(sm1::begin(w, sm1::xctlevel_t::read_committed) == 0);
+  make_set(w, f.store(), 1, 1, "c");
+  fs::permissions(dir, fs::perms::owner_write, fs::perm_options::remove);
+  REQUIRE(sm1::abort(w) == 0);
+  CHECK(fs::exists(f.path(1, 1, "1")));
+  CHECK(f.pending().size() == 1);
+  REQUIRE(sm1::closedb(w) == 0);
+  // 4. Writable again.
+  fs::permissions(dir, fs::perms::owner_write, fs::perm_options::add);
+  f.compact();
+  gc_run_once(s->db);
+  CHECK_FALSE(fs::exists(f.path(1, 0, "1")));
+  CHECK_FALSE(fs::exists(f.path(1, 0, "2")));
+  CHECK(keys() == 0);
+  f.reopen();
+  CHECK_FALSE(fs::exists(f.path(1, 1, "1")));
+  CHECK_FALSE(fs::exists(f.path(1, 1, "2")));
+  CHECK(f.pending().empty());
+  CHECK(fs::exists(f.path(2, 0, "1")));
 }

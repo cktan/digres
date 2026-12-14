@@ -51,9 +51,7 @@
 # 2. Too few bytes.
 (def first (insert-wide "cb" 0 99))
 (seal-wait)
-(begin :rc)
-    (assert-eq (seal cb) false "99 rows are too few bytes to seal")
-(commit)
+(assert-eq (seal cb) false "99 rows are too few bytes to seal")
 (begin :rr)
     (assert-eq (rg-of cb first) 0 "the first row is in the delta store")
 (commit)
@@ -69,9 +67,7 @@
 # 4. 100 more sealed; 50 left.
 (def last (insert-wide "cb" 100 250))
 (seal-wait)
-(begin :rc)
-    (assert-eq (seal cb) false "50 rows are too few bytes to seal")
-(commit)
+(assert-eq (seal cb) false "50 rows are too few bytes to seal")
 (begin :rr)
     (assert-eq (rg-of cb last) 0 "the last row is in the delta store")
     (assert-eq (scan-count cb) 250 "every row once, sealed or not")

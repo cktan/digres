@@ -2234,8 +2234,13 @@ int tbl_update_at(table_t *table, place_t place, uint64_t id,
   return count_delta(table, values, isnull);
 }
 
-/* Seal a row group of a column store table's delta; see sm3.h. */
-int tbl_seal(table_t *table, bool &sealed) {
+/*
+ * Take a full row group's rows out of the delta store of a column store
+ * table, into a new row group, in the caller's transaction
+ * (../COLSTORE.md §10.1): sealed is false with too few rows, and the
+ * writes made are left for the caller's abort.
+ */
+static int seal_rows(table_t *table, bool &sealed) {
   sealed = false;
   if (!table->def->column_store) {
     return sm1::seterr(sm1::SM_ERR_INVALID, "table: " + table->def->name +
@@ -2245,7 +2250,6 @@ int tbl_seal(table_t *table, bool &sealed) {
     return -1;
   }
   const table_def_t &def = *table->def;
-  sm1::session_t *s = table->session->sm1;
   const size_t ncols = def.columns.size();
   std::vector<sm2::datum_t> d(ncols);
   std::unique_ptr<bool[]> n(new bool[ncols]);
@@ -2285,20 +2289,14 @@ int tbl_seal(table_t *table, bool &sealed) {
       return 0;
     }
   }
-  // 2. A savepoint, so a seal of too few rows leaves nothing.
-  int depth = sm1::savepoint(s);
-  if (depth < 0) {
-    return -1;
-  }
-  auto undo = [&]() {
-    sm2::rel_forget(table->rel);
-    return sm1::rollback(s, depth);
-  };
+  // The caller aborts the rows' erases: their out-of-line datums live
+  // again.
+  auto undo = [&]() { sm2::rel_forget(table->rel); };
   rg_build_t b;
   rg_build_begin(b, table);
   sm1::rawpin_t *pin = sm1::rawpin_new();
   defer { sm1::rawpin_free(pin); };
-  // 3. Each row: locked if free now, else passed over; erased with a
+  // 2. Each row: locked if free now, else passed over; erased with a
   //    sealed tombstone; added to the row group, until it is full.
   for (uint64_t id : ids) {
     if (rg_build_full(b)) {
@@ -2331,17 +2329,56 @@ int tbl_seal(table_t *table, bool &sealed) {
       return -1;
     }
   }
-  // 4. Too few: no partial row group (../COLSTORE.md §10.4).
+  // 3. Too few: no partial row group (../COLSTORE.md §10.4).
   if (!rg_build_full(b)) {
-    return undo();
+    undo();
+    return 0;
   }
-  // 5. The row group, then the rows' chunks out of line.
+  // 4. The row group, then the rows' chunks out of line.
   if (rg_build_flush(b) != 0 || sm2::rel_release(table->rel) != 0) {
     undo();
     return -1;
   }
   sealed = true;
-  return sm1::forget(s, depth);
+  return 0;
+}
+
+/*
+ * Seal a row group of a column store table's delta; see sm3.h.
+ * 1. Begin at READ COMMITTED: the seal takes no part in SSI
+ *    (../COLSTORE.md §10.3).
+ * 2. Open the table to write, and take a full row group's rows.
+ * 3. Commit a row group sealed. Abort too few rows, or a failure,
+ *    keeping the failure's error.
+ */
+int tbl_seal(session_t *session, uint64_t oid, bool &sealed) {
+  sealed = false;
+  // 1. A transaction of its own.
+  if (sm3::begin(session, sm1::xctlevel_t::read_committed) != 0) {
+    return -1;
+  }
+  // 2. The rows.
+  table_t *t = nullptr;
+  int rc = tbl_open(session, oid, sm1::SM_LOCKMODE_IX, t);
+  if (rc == 0) {
+    rc = seal_rows(t, sealed);
+    tbl_close(t);
+  }
+  // 3. Commit, or abort.
+  if (rc == 0 && sealed && sm3::commit(session) == 0) {
+    return 0;
+  }
+  sm1::errnum_t e = rc == 0 && !sealed ? sm1::SM_OK : sm1::errnum();
+  std::string msg = e == sm1::SM_OK ? std::string() : sm1::errmsg();
+  // A failed commit may have aborted already: abort's own error is
+  // not the one to report.
+  sm3::abort(session);
+  sealed = false;
+  if (e == sm1::SM_OK) {
+    sm1::reseterr();
+    return 0;
+  }
+  return sm1::seterr(e, msg);
 }
 
 /*

@@ -96,6 +96,11 @@ private:
     if (!key.empty() && key[0] == key_class_page) {
       return false;
     }
+    // A pending file set's key is no version either: its writer or
+    // the open erases it (../COLSTORE.md §13).
+    if (!key.empty() && key[0] == key_class_pending) {
+      return false;
+    }
     // A chained key's versions have rules of their own (../ROWSTORE.md
     // ../GC.md §4.2).
     if (!key.empty() && !has_version_tail(key[0])) {
@@ -119,16 +124,9 @@ private:
       // Branch on the writer's fate.
       switch (xct_status(m_db, v.xid, &commit_ts)) {
       case XCT_DEAD:
-        // A file set's dead put: its files are no one's
+        // A file set's dead put leaves no files: its abort unlinked
+        // them, or its pending key does at the next open
         // (../COLSTORE.md §13).
-        uint64_t rg_id;
-        uint32_t ver;
-        if (key[0] == key_class_fileset && !(v.flags & version_tombstone) &&
-            fileset_userkey_decode({v.userkey.data(), v.userkey.size()}, rg_id,
-                                   ver)) {
-          std::lock_guard<std::mutex> g(m_db->fs_dead_mu);
-          m_db->fs_dead.emplace_back(m_storeid, rg_id, ver);
-        }
         return true; // aborted or crashed
       case XCT_IN_FLIGHT:
         return false; // no commit_ts to stamp
@@ -372,10 +370,14 @@ private:
  * written once, and every deletion of one is a SingleDelete, so the
  * pair goes at the first compaction that meets both.
  * 1. Skip a store already dropped.
- * 2. Read the versions in [tombstone, userkey | FF x 12), with no
+ * 2. For a file set's tombstone, unlink its files first, so a crash
+ *    after the deletes leaves no file that no key names
+ *    (../COLSTORE.md §13). If one cannot be unlinked, stop: the
+ *    tombstone stays, and the next compaction queues it again.
+ * 3. Read the versions in [tombstone, userkey | FF x 12), with no
  *    snapshot: newer versions of the key sort before the tombstone and
  *    survive; one already erased is not read.
- * 3. Write a SingleDelete of each in one batch, at low priority, so
+ * 4. Write a SingleDelete of each in one batch, at low priority, so
  *    RocksDB slows it, not the sessions' writes, when compaction is
  *    behind.
  * A version a compaction erases meanwhile gets a second SingleDelete,
@@ -387,6 +389,20 @@ void purge_one(db_t *db, uint64_t storeid, rocksdb::Slice tombstone) {
   // Skip a store already dropped.
   if (!st.cf) {
     return; // the store's CF is already gone
+  }
+  rocksdb::Slice userkey = version_userkey(tombstone);
+  // An erased file set's files go first: no snapshot sees them.
+  uint64_t rg_id;
+  uint32_t ver;
+  if (tombstone[0] == key_class_fileset &&
+      fileset_userkey_decode({userkey.data(), userkey.size()}, rg_id, ver) &&
+      !fileset_unlink(st.rdb, storeid, rg_id, ver)) {
+    // Nobody waits on this, so log it.
+    log_msg(sm1::loglevel_t::error,
+            "database {}: unlinking file set ({}, {}) of store {} failed; "
+            "its key stays until a later purge",
+            db->name.c_str(), rg_id, ver, storeid);
+    return;
   }
   // End the range just past the key's oldest version, in its class.
   std::string end =
@@ -410,16 +426,7 @@ void purge_one(db_t *db, uint64_t storeid, rocksdb::Slice tombstone) {
     s = st.rdb->Write(wo, &batch);
   }
   if (s.ok()) {
-    rocksdb::Slice userkey = version_userkey(tombstone);
     count_write(st, std::string_view(userkey.data(), userkey.size()), bytes);
-    // An erased file set's files go with its versions: no snapshot
-    // sees them (../COLSTORE.md §13).
-    uint64_t rg_id;
-    uint32_t ver;
-    if (tombstone[0] == key_class_fileset &&
-        fileset_userkey_decode({userkey.data(), userkey.size()}, rg_id, ver)) {
-      fileset_unlink(st.rdb, storeid, rg_id, ver);
-    }
     return;
   }
   // On failure the tombstone stays; the next compaction that
@@ -813,19 +820,6 @@ void gc_run_once(db_t *db) {
   }
   if (db->test_gc_after_drops) {
     db->test_gc_after_drops();
-  }
-
-  // Unlink the files of the file sets whose put died.
-  std::vector<std::tuple<uint64_t, uint64_t, uint32_t>> fs_dead;
-  {
-    std::lock_guard<std::mutex> g(db->fs_dead_mu);
-    fs_dead.swap(db->fs_dead);
-  }
-  for (const auto &[storeid, rg_id, ver] : fs_dead) {
-    store_t st = db_store(db, storeid);
-    if (st.cf) {
-      fileset_unlink(st.rdb, storeid, rg_id, ver);
-    }
   }
 
   // Take every queued repair and purge, outside gc_mu: a queue has its

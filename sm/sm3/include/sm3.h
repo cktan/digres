@@ -1710,15 +1710,16 @@ struct place_t {
 int tbl_delete_at(table_t* table, place_t place, uint64_t id);
 
 /*
- * Seal a row group of a column store table's delta store
- * (../COLSTORE.md §10.1), in the caller's transaction, which runs at
- * READ COMMITTED: its first rows, each locked if it is free now and
- * passed over if not, erased with a sealed tombstone, and written as
- * a new row group, full at rg_max_rows rows or rg_max_bytes bytes
- * (../COLSTORE.md §7). With too few rows to take, none is sealed:
- * sealed is false, and nothing is left written.
+ * Seal a row group of the delta store of column store table oid
+ * (../COLSTORE.md §10.1), in a READ COMMITTED transaction of its own,
+ * which it begins and ends: the session has none. Its first rows,
+ * each locked if it is free now and passed over if not, are erased
+ * with a sealed tombstone, and written as a new row group, full at
+ * rg_max_rows rows or rg_max_bytes bytes (../COLSTORE.md §7), and the
+ * transaction commits. With too few rows to take, it aborts: sealed
+ * is false, and nothing is left written. A failure aborts it too.
  */
-int tbl_seal(table_t* table, bool& sealed);
+int tbl_seal(session_t* session, uint64_t oid, bool& sealed);
 
 /*
  * Compact version ver of row group rg_id of a column store table, its

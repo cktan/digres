@@ -8,8 +8,9 @@
  * immutable files, named by a versioned key of class 0x05 in a
  * store. sm1 writes the files and makes them durable, puts and
  * erases the key in a transaction, unlinks the files of an abort,
- * deletes them in GC once no snapshot can see them, and sweeps
- * them when the database opens.
+ * deletes them in GC once no snapshot can see them, and settles at
+ * open the pending keys a crash left: a pending key, of class 0x06,
+ * names a file set whose files may exist before its key commits.
  *
  * A file set is named by a row group's id and its version,
  * (rg_id, ver). Its files are under the store's RocksDB directory:
@@ -22,6 +23,7 @@
  */
 
 #include "error.h"
+#include "log.h"
 #include "session.h"
 #include "sm0_codec.h"
 #include "sm0_defer.h"
@@ -67,22 +69,6 @@ int check_ver(uint32_t ver) {
 /* The prefix of every file name of file set (rg_id, ver). */
 std::string file_prefix(uint64_t rg_id, uint32_t ver) {
   return std::to_string(rg_id) + "." + std::to_string(ver) + ".";
-}
-
-/*
- * The file set a file name names, into rg_id and ver: its digits up
- * to the first '.', then the version's up to the second; false for a
- * name that is not one.
- */
-bool parse_file_name(const std::string &n, uint64_t &rg_id, uint32_t &ver) {
-  char *end = nullptr;
-  rg_id = strtoull(n.c_str(), &end, 10);
-  if (end == n.c_str() || *end != '.') {
-    return false;
-  }
-  const char *v = end + 1;
-  ver = static_cast<uint32_t>(strtoul(v, &end, 10));
-  return end != v && *end == '.';
 }
 
 /* The directory of store storeid's file sets, in the instance rdb. */
@@ -138,22 +124,133 @@ int sync_dir(const fs::path &dir) {
   return r == 0 ? 0 : set_errno_error(e, "fsync a file set directory");
 }
 
+/* The key of pending file set (rg_id, ver): its class, then its userkey. */
+std::string pending_key(uint64_t rg_id, uint32_t ver) {
+  return std::string(1, key_class_pending) + fs_userkey(rg_id, ver);
+}
+
+/*
+ * Put the pending key of file set (rg_id, ver) of store st, before its
+ * first file is made (../COLSTORE.md §13), and list it in the
+ * transaction. A temporary store needs none, as a crash takes its
+ * instance. Files of a set are written one after another, so the last
+ * entry tells a set already listed; one listed twice is harmless.
+ * Returns 0 or -1.
+ */
+int pending_put(sm1::session_t *s, const store_t &st, uint64_t storeid,
+                uint64_t rg_id, uint32_t ver) {
+  if (st.owner) {
+    return 0;
+  }
+  if (!s->fs_pending.empty()) {
+    const sm1::session_t::fs_pending_t &b = s->fs_pending.back();
+    if (b.storeid == storeid && b.rg_id == rg_id && b.ver == ver) {
+      return 0;
+    }
+  }
+  // The key names its writer.
+  if (s->xid == 0 && xct_alloc_xid(s) != 0) {
+    return -1;
+  }
+  std::string val;
+  sm0::put_be64(val, s->xid);
+  rocksdb::WriteOptions wo;
+  // Synced: the key must outlive any crash the files outlive.
+  wo.sync = true;
+  rocksdb::Status status = st.rdb->Put(wo, st.cf, pending_key(rg_id, ver), val);
+  if (!status.ok()) {
+    return set_status_error(status, "write a pending file set key");
+  }
+  s->fs_pending.push_back({storeid, rg_id, ver});
+  return 0;
+}
+
+/*
+ * Erase the pending keys of list, from its from'th on. Unsynced: a key
+ * a crash brings back is settled at the next open. A failure is
+ * logged, for the same reason.
+ */
+void pending_erase(db_t *db,
+                   const std::vector<sm1::session_t::fs_pending_t> &list,
+                   size_t from) noexcept {
+  for (size_t i = from; i < list.size(); i++) {
+    const sm1::session_t::fs_pending_t &p = list[i];
+    store_t st = db_store(db, p.storeid);
+    if (!st.cf) {
+      continue; // its store's CF is gone, and the key with it
+    }
+    rocksdb::Status status = st.rdb->Delete(store_write_options(st), st.cf,
+                                            pending_key(p.rg_id, p.ver));
+    if (!status.ok()) {
+      log_msg(sm1::loglevel_t::warn,
+              "database {}: erasing the pending key of file set ({}, {}) "
+              "of store {} failed: {}; the next open erases it",
+              db->name.c_str(), p.rg_id, p.ver, p.storeid,
+              status.ToString().c_str());
+    }
+  }
+}
+
+/*
+ * Whether the files of file set (rg_id, ver) of store st stay at open:
+ * the newest version of its key whose writer committed or is prepared
+ * is a put. A version that cannot be judged keeps them.
+ */
+bool set_kept(db_t *db, const store_t &st, uint64_t rg_id, uint32_t ver) {
+  std::string uk = fs_userkey(rg_id, ver);
+  rocksdb::ReadOptions ro;
+  ro.prefix_same_as_start = true;
+  std::unique_ptr<rocksdb::Iterator> it(st.rdb->NewIterator(ro, st.cf));
+  for (it->Seek(version_bound(uk, '\x00', key_class_fileset)); it->Valid();
+       it->Next()) {
+    version_t v;
+    version_decode_key(it->key(), &v);
+    if (it->key()[0] != key_class_fileset || v.userkey != uk) {
+      break;
+    }
+    if (!version_decode_value(it->value(), &v)) {
+      return true;
+    }
+    uint64_t ts;
+    xct_state_t state = (v.flags & version_stamped)
+                            ? XCT_COMMITTED
+                            : xct_status(db, v.xid, &ts);
+    if (state == XCT_DEAD) {
+      continue;
+    }
+    if (state == XCT_COMMITTED) {
+      return !(v.flags & version_tombstone);
+    }
+    return true; // prepared, or not judged
+  }
+  return !it->status().ok();
+}
+
 } // namespace
 
 namespace sm1_internal {
 
 /* Unlink every file of file set (rg_id, ver); see session.h. */
-void fileset_unlink(const rocksdb::DB *rdb, uint64_t storeid, uint64_t rg_id,
+bool fileset_unlink(const rocksdb::DB *rdb, uint64_t storeid, uint64_t rg_id,
                     uint32_t ver) {
   std::error_code ec;
   fs::path dir = set_dir(rdb, storeid, rg_id);
   std::string prefix = file_prefix(rg_id, ver);
-  for (const fs::directory_entry &e : fs::directory_iterator(dir, ec)) {
+  fs::directory_iterator it(dir, ec);
+  // No directory: no file of the set was made.
+  if (ec) {
+    return ec == std::errc::no_such_file_or_directory;
+  }
+  bool ok = true;
+  for (const fs::directory_entry &e : it) {
     std::string n = e.path().filename().string();
     if (n.compare(0, prefix.size(), prefix) == 0) {
-      fs::remove(e.path(), ec);
+      std::error_code rc;
+      fs::remove(e.path(), rc);
+      ok = ok && !rc;
     }
   }
+  return ok;
 }
 
 /* The file set a userkey names; see session.h. */
@@ -173,88 +270,125 @@ void fileset_drop_store(const rocksdb::DB *rdb, uint64_t storeid) {
   fs::remove_all(store_dir(rdb, storeid), ec);
 }
 
-/* Unlink the files the transaction wrote after the first n; see session.h. */
-void fileset_discard(sm1::session_t *s, size_t n) {
-  for (size_t i = n; i < s->fs_files.size(); i++) {
+/* Unlink a transaction's files, and erase its pending keys; see session.h. */
+void fileset_discard(sm1::session_t *s, size_t files, size_t pending) {
+  bool ok = true;
+  for (size_t i = files; i < s->fs_files.size(); i++) {
     std::error_code ec;
     fs::remove(s->fs_files[i], ec);
+    ok = ok && !ec;
   }
-  s->fs_files.resize(std::min(n, s->fs_files.size()));
+  s->fs_files.resize(std::min(files, s->fs_files.size()));
+  // A prepared transaction has no list of files: its file sets go
+  // whole.
+  if (s->prepared) {
+    for (size_t i = pending; i < s->fs_pending.size(); i++) {
+      const sm1::session_t::fs_pending_t &p = s->fs_pending[i];
+      store_t st = db_store(s->db, p.storeid);
+      if (st.cf && !fileset_unlink(st.rdb, p.storeid, p.rg_id, p.ver)) {
+        ok = false;
+      }
+    }
+  }
+  // A file left behind keeps the keys, so the next open unlinks it.
+  if (ok) {
+    pending_erase(s->db, s->fs_pending, pending);
+  } else {
+    log_msg(sm1::loglevel_t::warn,
+            "database {}: a file set file could not be unlinked; the next "
+            "open unlinks it",
+            s->db->name.c_str());
+  }
+  s->fs_pending.resize(std::min(pending, s->fs_pending.size()));
+}
+
+/* Erase the committed transaction's pending keys; see session.h. */
+void fileset_committed(sm1::session_t *s) noexcept {
+  pending_erase(s->db, s->fs_pending, 0);
+  s->fs_pending.clear();
 }
 
 /*
- * Sweep the file sets of every store of db (../COLSTORE.md §13):
- * delete the files of a file set none of whose key's versions is
- * committed and live, or prepared, and the directories of stores that are
- * gone. Run at open, after recovery, before any session.
+ * Settle the file sets a crash may have left (../COLSTORE.md §13), at
+ * open, after recovery restored the prepared transactions. It lists
+ * colstore/, one directory for each store, and no file set's
+ * directory.
+ * 1. For each store directory: if the store is gone, remove the
+ *    directory, as its drop did not finish.
+ * 2. For each pending key of the store: if its writer is prepared,
+ *    hand it to the prepared transaction, whose fate settles it.
+ * 3. Else, if no committed put of its file set's key keeps the files,
+ *    unlink them.
+ * 4. Erase the pending key, unless a file could not be unlinked.
  */
-void fileset_sweep(db_t *db) {
+void fileset_recover(db_t *db) {
   std::error_code ec;
   fs::path root = fs::path(db->rdb->GetName()) / "colstore";
   if (!fs::exists(root, ec)) {
     return;
   }
+  // The prepared transactions, by xid.
+  std::unordered_map<uint64_t, sm1::session_t *> prepared;
+  {
+    // Hold prepared_mu while reading the registry.
+    std::lock_guard<std::mutex> guard(db->prepared_mu);
+    for (const auto &[gid, g] : db->prepared) {
+      if (g) {
+        prepared[g->xid] = g;
+      }
+    }
+  }
   for (const fs::directory_entry &sd : fs::directory_iterator(root, ec)) {
     uint64_t storeid = strtoull(sd.path().filename().c_str(), nullptr, 10);
     store_t st = db_store(db, storeid);
-    // A store that is gone: its directory goes with it.
+    // 1. A store that is gone: its directory goes with it.
     if (!st.cf) {
       fs::remove_all(sd.path(), ec);
       continue;
     }
-    // The file sets whose files stay, by their userkeys.
-    std::unordered_set<std::string> live;
     rocksdb::ReadOptions ro;
     ro.total_order_seek = true;
-    std::string lo(1, key_class_fileset), hi(1, key_class_fileset + 1);
+    std::string lo(1, key_class_pending), hi(1, key_class_pending + 1);
     rocksdb::Slice upper(hi);
     ro.iterate_upper_bound = &upper;
     std::unique_ptr<rocksdb::Iterator> it(st.rdb->NewIterator(ro, st.cf));
-    // The newest committed or prepared version of each file set
-    // decides.
-    std::string decided;
+    rocksdb::WriteBatch erase;
     for (it->Seek(lo); it->Valid(); it->Next()) {
-      version_t v;
-      version_decode_key(it->key(), &v);
-      if (v.userkey.size() != userkey_len ||
-          !version_decode_value(it->value(), &v)) {
+      rocksdb::Slice k = it->key();
+      rocksdb::Slice v = it->value();
+      uint64_t rg_id;
+      uint32_t ver;
+      if (!fileset_userkey_decode({k.data() + 1, k.size() - 1}, rg_id, ver) ||
+          v.size() != 8) {
+        continue; // not one: left alone
+      }
+      // 2. A prepared writer's.
+      auto g = prepared.find(sm0::get_be64(v.data()));
+      if (g != prepared.end()) {
+        g->second->fs_pending.push_back({storeid, rg_id, ver});
         continue;
       }
-      std::string uk(v.userkey.data(), v.userkey.size());
-      if (uk == decided) {
+      // 3. Its files, unless a committed put keeps them.
+      if (!set_kept(db, st, rg_id, ver) &&
+          !fileset_unlink(st.rdb, storeid, rg_id, ver)) {
+        log_msg(sm1::loglevel_t::warn,
+                "database {}: unlinking file set ({}, {}) of store {} "
+                "failed; the next open tries again",
+                db->name.c_str(), rg_id, ver, storeid);
         continue;
       }
-      uint64_t ts;
-      xct_state_t state = (v.flags & version_stamped)
-                              ? XCT_COMMITTED
-                              : xct_status(db, v.xid, &ts);
-      // A prepared transaction's: kept, its fate still to come.
-      if (state == XCT_IN_FLIGHT || state == XCT_ERROR) {
-        live.insert(uk);
-        decided = uk;
-      } else if (state == XCT_COMMITTED) {
-        if (!(v.flags & version_tombstone)) {
-          live.insert(uk);
-        }
-        decided = uk;
-      }
+      // 4. Settled.
+      erase.Delete(st.cf, k);
     }
-    // Every file of a file set not live goes, and a file that names
-    // none.
-    for (const fs::directory_entry &top :
-         fs::directory_iterator(sd.path(), ec)) {
-      for (const fs::directory_entry &dd :
-           fs::directory_iterator(top.path(), ec)) {
-        for (const fs::directory_entry &f :
-             fs::directory_iterator(dd.path(), ec)) {
-          uint64_t rg_id;
-          uint32_t ver;
-          if (!parse_file_name(f.path().filename().string(), rg_id, ver) ||
-              !live.count(fs_userkey(rg_id, ver))) {
-            fs::remove(f.path(), ec);
-          }
-        }
-      }
+    rocksdb::Status status = it->status();
+    if (status.ok() && erase.Count() > 0) {
+      status = st.rdb->Write(store_write_options(st), &erase);
+    }
+    if (!status.ok()) {
+      log_msg(sm1::loglevel_t::warn,
+              "database {}: settling the pending file sets of store {} "
+              "failed: {}; the next open tries again",
+              db->name.c_str(), storeid, status.ToString().c_str());
     }
   }
 }
@@ -273,12 +407,32 @@ int sm1::fileset_write(sm1::session_t *s, uint64_t storeid, uint64_t rg_id,
   if (!st.cf) {
     return set_error(sm1::SM_ERR_NOTFOUND, "store {} does not exist", storeid);
   }
+  if (!st.owner && xct_check_readonly(s) != 0) {
+    return -1;
+  }
   fs::path dir = set_dir(st.rdb, storeid, rg_id);
   std::error_code ec;
-  // Make the directories, and keep them: a new one is synced below.
+  // Make the directories, and keep them.
   bool made = fs::create_directories(dir, ec);
   if (ec) {
     return set_errno_error(ec.value(), "make a file set directory");
+  }
+  // A new directory's name, and its parents' up to colstore/, must
+  // survive a crash, so the open finds the store's directory for its
+  // pending keys: each is synced in its parent, up to the database's
+  // directory.
+  if (made) {
+    fs::path p = dir;
+    for (int up = 0; up < 4; up++) {
+      p = p.parent_path();
+      if (sync_dir(p) != 0) {
+        return -1;
+      }
+    }
+  }
+  // Record the set as pending before its first file exists.
+  if (pending_put(s, st, storeid, rg_id, ver) != 0) {
+    return -1;
   }
   fs::path path = dir / (file_prefix(rg_id, ver) + std::string(name));
   // A file is written once: an existing one is never replaced.
@@ -294,20 +448,9 @@ int sm1::fileset_write(sm1::session_t *s, uint64_t storeid, uint64_t rg_id,
   if (!ok) {
     return set_errno_error(e, "write a file set file");
   }
-  // The file's name, and a new directory's, must survive a crash:
-  // each directory made, from the set's up to colstore/, is synced in
-  // its parent, up to the database's directory.
+  // The file's name must survive a crash.
   if (sync_dir(dir) != 0) {
     return -1;
-  }
-  if (made) {
-    fs::path p = dir;
-    for (int up = 0; up < 4; up++) {
-      p = p.parent_path();
-      if (sync_dir(p) != 0) {
-        return -1;
-      }
-    }
   }
   return 0;
 }

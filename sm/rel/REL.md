@@ -892,8 +892,9 @@ Returns the previous tuple values `[old1 old2 ...]`.
 
 ### `(seal table)`
 Seals a row group of a column store table's delta store
-(`sm_tbl_seal`): `true` if it did, `false` if the delta store had
-too few rows.
+(`sm_tbl_seal`), in a transaction of its own, outside any
+`(begin)`: `true` if it did, `false` if the delta store had too
+few rows.
 
 ### `(seal-wait)`
 Waits until the seal's job of the session's database has nothing

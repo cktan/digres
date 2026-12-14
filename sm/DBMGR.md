@@ -408,6 +408,7 @@ out. No caller sees it.
 | `0x02` | `key_class_old` | `be64(id)`: a chained key's older version | bytewise |
 | `0x04` | `key_class_page` | a page, unversioned | bytewise |
 | `0x05` | `key_class_fileset` | `be64(rg_id)`, `ver` (1B), `~wts` (8B), `~seq` (4B): a file set's key | as class `0x00` |
+| `0x06` | `key_class_pending` | `be64(rg_id)`, `ver` (1B): a pending file set, unversioned | bytewise |
 
 ROWSTORE.md gives the version layouts of classes `0x00` to
 `0x02`, and BTREEINDEX.md the layout of a page. A page is no
@@ -421,7 +422,9 @@ reads at open. A file set's key (class `0x05`,
 [`COLSTORE.md`](COLSTORE.md#45-file-sets) §4.5) sorts after the
 pages, so it stays out of every range sm1 takes for row versions.
 It is versioned as a class `0x00` key is, and `src/fileset.cc`
-writes and reads it.
+writes and reads it. A pending file set's key (class `0x06`)
+names a file set whose files may exist before its key commits. It
+is no version, and the compaction filter keeps it as it is.
 
 ### 6.3 The comparator
 
