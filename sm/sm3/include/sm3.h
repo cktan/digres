@@ -1199,6 +1199,15 @@ int cat_set_rg_rows(catalog_t* cat, uint32_t rows);
 int cat_set_rg_bytes(catalog_t* cat, uint64_t bytes);
 
 /*
+ * Give the column store tables of the catalog row groups full at
+ * bytes bytes in all, their annexed values' lengths included, fewer
+ * than the 4 GB they have (../COLANNEX_PLAN.md §6.1): for tests.
+ * Before the tables have rows. 0, or -1 with SM_ERR_INVALID for bytes
+ * 0 or past 4 GB.
+ */
+int cat_set_rg_total_bytes(catalog_t* cat, uint64_t bytes);
+
+/*
  * Drop the index oid of the table: its name, its place in the
  * table's definition, and its entries.
  */

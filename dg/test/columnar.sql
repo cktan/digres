@@ -24,8 +24,8 @@
 -- 10. A row store table's foreign key that references a column store
 --     table fails, as the referenced column has no unique key.
 -- 12. TABLESAMPLE is refused: a feature not supported.
--- 14. A value of 2,048 bytes is taken; of 2,049, refused: a program
---     limit exceeded, SQLSTATE 54000.
+-- 14. Values of 2,048 and 2,049 bytes are taken: one past 2,048 bytes
+--     goes to its row group's annex at the seal (COLANNEX_PLAN.md).
 -- 13. A DELETE ... USING whose join matches a row of a row group twice,
 --     the scan on the row each time, deletes it once, at REPEATABLE
 --     READ too, as PostgreSQL does.

@@ -139,10 +139,14 @@ bool is_pointer(const sm3::table_def_t &def, const vals_t &r, int32_t att) {
              sm2::varlena_toast;
 }
 
-/* The TOAST pointer column att of r is, as its varlena. */
+/*
+ * The pointer column att of r is, as its varlena: a TOAST pointer, or
+ * an annex pointer, by its vartag.
+ */
 std::string_view pointer_of(const vals_t &r, int32_t att) {
-  return {static_cast<const char *>(sm2::datum_to_ptr(r.d[att])),
-          sm2::toast_ptr_len};
+  const char *p = static_cast<const char *>(sm2::datum_to_ptr(r.d[att]));
+  return {p, static_cast<uint8_t>(p[1]) == sm2::annex_tag ? sm2::annex_ptr_len
+                                                          : sm2::toast_ptr_len};
 }
 
 /* Whether mode lets its holder write the table's rows. */
@@ -175,14 +179,22 @@ int need_not_null(const sm3::table_t *t, std::span<const bool> isnull) {
   return 0;
 }
 
+/* The values resolve_annex gives in place of a row's. */
+struct resolved_t {
+  std::vector<sm2::datum_t> d;
+  std::vector<std::string> own;
+};
+
 /*
- * Fail with SM_ERR_VALUETOOLONG if the row of t, a column store
- * table, has a varlena value of more than col_max_value octets
- * (../COLSTORE.md §5.4), so every value fits in its CG. A TOAST
- * pointer names a value of the table's own, checked when written.
+ * The values of a row that a column store table's delta store takes:
+ * an annex pointer, as an update gives back for a column it leaves
+ * alone, is read, and its value takes its place, as a delta row never
+ * holds one (../COLANNEX_PLAN.md §6). values then views out's datums;
+ * with no annex pointer, the common case, it stays as it is.
+ * Returns 0 or -1.
  */
-int need_values_fit(const sm3::table_t *t, std::span<const sm2::datum_t> values,
-                    std::span<const bool> isnull) {
+int resolve_annex(sm3::table_t *t, std::span<const sm2::datum_t> &values,
+                  std::span<const bool> isnull, resolved_t &out) {
   if (!t->def->column_store) {
     return 0;
   }
@@ -196,17 +208,24 @@ int need_values_fit(const sm3::table_t *t, std::span<const sm2::datum_t> values,
     if (sm2::datum_bytes(c.type, c.typmod, values[i], bytes) != 0) {
       return -1;
     }
-    if (sm2::varlena_is_toast(bytes)) {
+    sm2::annex_ptr_t p;
+    if (!sm2::parse_annex_ptr(bytes, p)) {
       continue;
     }
-    size_t n = sm2::varlena_payload(bytes).size();
-    if (n > sm3::col_max_value) {
-      return sm1::seterr(
-          sm1::SM_ERR_VALUETOOLONG,
-          "value of " + std::to_string(n) + " bytes in column " + c.name +
-              " of " + t->def->name + ", a column store table, which takes " +
-              std::to_string(sm3::col_max_value) + " bytes at most");
+    // Room for every column, so no value moves as another is added.
+    if (out.d.empty()) {
+      out.d.assign(values.begin(), values.end());
+      out.own.reserve(cols.size());
     }
+    std::string full;
+    if (sm3::tbl_fetch(t, bytes, full) != 0) {
+      return -1;
+    }
+    out.own.push_back(sm2::make_varlena(full));
+    out.d[i] = sm2::datum_from_ptr(out.own.back().data());
+  }
+  if (!out.d.empty()) {
+    values = out.d;
   }
   return 0;
 }
@@ -217,13 +236,14 @@ int need_values_fit(const sm3::table_t *t, std::span<const sm2::datum_t> values,
  */
 int count_delta(sm3::table_t *t, std::span<const sm2::datum_t> values,
                 std::span<const bool> isnull) {
-  uint64_t n = 0;
-  if (sm3::row_bytes(*t->def, values, isnull, n) != 0) {
+  uint64_t n = 0, total = 0;
+  if (sm3::row_bytes(*t->def, values, isnull, n, total) != 0) {
     return -1;
   }
   sm3::col_delta_t &d = t->session->col_inserts[t->def->oid];
   d.rows++;
   d.bytes += n;
+  d.total += total;
   return 0;
 }
 
@@ -518,8 +538,8 @@ int remove_entry(sm3::table_t *t, size_t i, const entry_t &e,
 
 /*
  * Fetch the columns atts of row that are out of line, in place: a
- * TOAST pointer among them becomes its value. An expression's
- * place, below 0, is no column.
+ * TOAST pointer or an annex pointer among them becomes its value. An
+ * expression's place, below 0, is no column.
  */
 int fetch_cols(sm3::table_t *t, image_t &row,
                const std::vector<int32_t> &atts) {
@@ -529,8 +549,11 @@ int fetch_cols(sm3::table_t *t, image_t &row,
     }
     std::string value;
     std::string_view ptr = pointer_of(row.row(), att);
-    if ((t->settled ? sm2::toast_fetch_settled(t->rel, ptr, value)
-                    : sm2::toast_fetch(t->rel, ptr, value)) != 0) {
+    sm2::annex_ptr_t ap;
+    if (sm2::parse_annex_ptr(ptr, ap)
+            ? sm2::annex_fetch(t->session->sm1, ap, value) != 0
+            : (t->settled ? sm2::toast_fetch_settled(t->rel, ptr, value)
+                          : sm2::toast_fetch(t->rel, ptr, value)) != 0) {
       return -1;
     }
     row.own.push_back(sm2::make_varlena(value));
@@ -829,8 +852,9 @@ int id_key(table_t *t, uint64_t id, std::string &key) {
 /* Insert the row, then its entry in every index; see sm3.h. */
 int tbl_insert(table_t *table, std::span<const sm2::datum_t> values,
                std::span<const bool> isnull, uint64_t &id) {
+  resolved_t resolved;
   if (need_writable(table) != 0 || need_not_null(table, isnull) != 0 ||
-      need_values_fit(table, values, isnull) != 0 ||
+      resolve_annex(table, values, isnull, resolved) != 0 ||
       insert_row(table, values, isnull, 0, id) != 0) {
     return -1;
   }
@@ -891,8 +915,9 @@ int tbl_insert_arbiter(table_t *table, std::span<const sm2::datum_t> values,
                        std::span<const bool> isnull,
                        std::span<const uint64_t> arbiters, uint64_t &id,
                        std::string *tuple) {
+  resolved_t resolved;
   if (need_writable(table) != 0 || need_not_null(table, isnull) != 0 ||
-      need_values_fit(table, values, isnull) != 0) {
+      resolve_annex(table, values, isnull, resolved) != 0) {
     return -1;
   }
   const table_def_t &def = *table->def;
@@ -1103,8 +1128,9 @@ static int update_row(table_t *table, uint64_t id, std::string_view key,
   if (old) {
     *old = {};
   }
+  resolved_t resolved;
   if (need_writable(table) != 0 || need_not_null(table, isnull) != 0 ||
-      need_values_fit(table, values, isnull) != 0) {
+      resolve_annex(table, values, isnull, resolved) != 0) {
     return -1;
   }
   // The old row is pinned, in a pin of this call's, so the index
@@ -1449,8 +1475,7 @@ int tbl_load_add(loader_t *l, std::span<const sm2::datum_t> values,
     if (sm_should_stop()) {
       return sm1::seterr(sm1::SM_ERR_INTERRUPTED, "load: interrupted");
     }
-    if (need_not_null(table, isnull) != 0 ||
-        need_values_fit(table, values, isnull) != 0) {
+    if (need_not_null(table, isnull) != 0) {
       return -1;
     }
     // The row's _id now, from the table's sequence; it keeps it in
@@ -1475,8 +1500,7 @@ int tbl_load_add(loader_t *l, std::span<const sm2::datum_t> values,
   if (sm_should_stop()) {
     return sm1::seterr(sm1::SM_ERR_INTERRUPTED, "load: interrupted");
   }
-  if (need_not_null(table, isnull) != 0 ||
-      need_values_fit(table, values, isnull) != 0) {
+  if (need_not_null(table, isnull) != 0) {
     return -1;
   }
   uint64_t r = 0;
@@ -1529,6 +1553,7 @@ int tbl_load_close(loader_t *l) {
     col_delta_t &d = l->table->session->col_inserts[l->table->def->oid];
     d.rows += l->rg->ids.size();
     d.bytes += l->rg->bytes;
+    d.total += l->rg->bytes + l->rg->annexed;
     return rg_build_to_delta(*l->rg,
                              [&](uint64_t id, std::span<const sm2::datum_t> v,
                                  std::span<const bool> n) {
@@ -1544,6 +1569,10 @@ void tbl_load_free(loader_t *l) { delete l; }
 
 /* Read a datum out of line; see sm3.h. */
 int tbl_fetch(table_t *table, std::string_view ptr, std::string &out) {
+  sm2::annex_ptr_t p;
+  if (sm2::parse_annex_ptr(ptr, p)) {
+    return sm2::annex_fetch(table->session->sm1, p, out);
+  }
   return sm2::toast_fetch(table->rel, ptr, out);
 }
 
@@ -2213,8 +2242,9 @@ int tbl_update_at(table_t *table, place_t place, uint64_t id,
   if (0 == place.rg_id) {
     return tbl_update(table, id, values, isnull);
   }
+  resolved_t resolved;
   if (need_not_null(table, isnull) != 0 ||
-      need_values_fit(table, values, isnull) != 0) {
+      resolve_annex(table, values, isnull, resolved) != 0) {
     return -1;
   }
   int rc = mark_deleted(table, place, id);
@@ -2259,7 +2289,11 @@ static int seal_rows(table_t *table, bool &sealed) {
   {
     const uint32_t max_rows = rg_rows(table->session->cat);
     const uint64_t max_bytes = rg_bytes(table->session->cat);
-    uint64_t bytes = 0;
+    const uint64_t max_total = rg_total_bytes(table->session->cat);
+    uint64_t bytes = 0, total = 0;
+    auto few = [&] {
+      return ids.size() < max_rows && bytes < max_bytes && total < max_total;
+    };
     sm2::rel_scan_t *sc = nullptr;
     if (sm2::rel_scan(table->rel, 0, UINT64_MAX, sc) != 0) {
       return -1;
@@ -2270,22 +2304,24 @@ static int seal_rows(table_t *table, bool &sealed) {
     while ((rc = sm2::rel_scannxt(sc, id, tuple)) == 0) {
       ids.push_back(id);
       // The bytes count only while the rows are too few.
-      if (ids.size() < max_rows && bytes < max_bytes) {
-        uint64_t b = 0;
+      if (few()) {
+        uint64_t b = 0, t = 0;
         if (sm2::tup_deform(def.desc, tuple, d,
                             std::span<bool>(n.get(), ncols)) != 0 ||
-            row_bytes(def, d, std::span<const bool>(n.get(), ncols), b) != 0) {
+            row_bytes(def, d, std::span<const bool>(n.get(), ncols), b, t) !=
+                0) {
           sm2::rel_scanend(sc);
           return -1;
         }
         bytes += b;
+        total += t;
       }
     }
     sm2::rel_scanend(sc);
     if (rc < 0) {
       return -1;
     }
-    if (ids.size() < max_rows && bytes < max_bytes) {
+    if (few()) {
       return 0;
     }
   }
@@ -2393,12 +2429,17 @@ static int eliminate(table_t *table, uint64_t rg_id, uint32_t ver, bool &done) {
       table, rg_id, ver,
       [&](uint64_t id, std::span<const sm2::datum_t> values,
           std::span<const bool> isnull) {
-        uint64_t bytes = 0;
-        if (row_bytes(*table->def, values, isnull, bytes) != 0) {
+        // The row's annexed values move in as values: the annex goes
+        // with its version.
+        resolved_t resolved;
+        uint64_t bytes = 0, total = 0;
+        if (resolve_annex(table, values, isnull, resolved) != 0 ||
+            row_bytes(*table->def, values, isnull, bytes, total) != 0) {
           return -1;
         }
         n.rows++;
         n.bytes += bytes;
+        n.total += total;
         return sm2::rel_movein_at(table->rel, id, values, isnull) != 0
                    ? row_failed(table)
                    : 0;
@@ -2408,6 +2449,7 @@ static int eliminate(table_t *table, uint64_t rg_id, uint32_t ver, bool &done) {
     col_delta_t &d = table->session->col_inserts[table->def->oid];
     d.rows += n.rows;
     d.bytes += n.bytes;
+    d.total += n.total;
   }
   return rc;
 }
@@ -3890,11 +3932,6 @@ static int copy_rows(table_t *from, table_t *to, const column_conv_t *conv) {
     if (conv && convert_value(to, *conv, row, converted) != 0) {
       return -1;
     }
-    // A rewrite's value, as an ALTER COLUMN TYPE makes it, is held to a
-    // column store table's limit too.
-    if (need_values_fit(to, row.d, {row.null.get(), row.n}) != 0) {
-      return -1;
-    }
     if (rg) {
       if (rg_build_add(*rg, id, row.d, {row.null.get(), row.n}) != 0 ||
           (rg_build_full(*rg) && rg_build_flush(*rg) != 0)) {
@@ -3933,6 +3970,7 @@ static int copy_rows(table_t *from, table_t *to, const column_conv_t *conv) {
     col_delta_t &d = to->session->col_inserts[to->def->oid];
     d.rows += rg->ids.size();
     d.bytes += rg->bytes;
+    d.total += rg->bytes + rg->annexed;
     return rg_build_to_delta(*rg,
                              [&](uint64_t id, std::span<const sm2::datum_t> v,
                                  std::span<const bool> n) {

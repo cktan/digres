@@ -1704,6 +1704,14 @@ int sm_set_rg_rows(sm_session_t* session, uint32_t rows);
 int sm_set_rg_bytes(sm_session_t* session, uint64_t bytes);
 
 /*
+ * Give the column store tables of the session's catalog row groups
+ * full at bytes bytes in all, their annexed values' lengths included,
+ * 1 to 4 GB (../COLANNEX_PLAN.md §6.1), before they have rows. For
+ * tests.
+ */
+int sm_set_rg_total_bytes(sm_session_t* session, uint64_t bytes);
+
+/*
  * Wait until the seal's job of the session's database has nothing
  * to do: the tables a commit queued are sealed (../COLSTORE.md
  * §10.4). For tests.

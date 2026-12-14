@@ -20,6 +20,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <random>
 #include <set>
@@ -2162,75 +2163,324 @@ TEST_CASE("a prepared transaction's rows count at COMMIT PREPARED") {
   sm3::session_close(ss2);
 }
 
-// Verify a column store table takes a varlena value of 2,048 bytes at
-// most (../COLSTORE.md §5.4), on every write, and a row store table
-// takes a longer one, with row groups of 100 rows.
-// 1. An insert, a bulk load's row and an update in the delta store of
-//    2,048 bytes are taken; of 2,049, refused with SM_ERR_VALUETOOLONG.
-// 2. An update of a row of a row group by its name, of 2,049 bytes,
-//    is refused; a null is taken.
-// 3. ADD COLUMN with a missing value of 2,049 bytes is refused.
-// 4. A row store table takes 2,049 bytes.
-TEST_CASE("a column store table takes a value of 2,048 bytes at most") {
-  col_db_t db(100);
+namespace {
+
+/* The text of row a: of n bytes, n past 2,048 annexed, unlike others. */
+std::string long_value(int32_t a, size_t n) {
+  std::string v = "v" + std::to_string(a) + ":";
+  v.resize(n, static_cast<char>('a' + a % 26));
+  return v;
+}
+
+/* The RG keys of c's row groups its transaction sees, decoded. */
+std::vector<sm3::rg_meta_t> rg_metas(col_db_t &db, uint64_t c) {
+  std::vector<sm3::rg_meta_t> out;
   db.begin();
-  uint64_t c = make(db, "c", true);
-  uint64_t r = make(db, "r", false);
+  std::shared_ptr<const sm3::table_def_t> def = sm3::cat_get_table(db.cat, c);
+  std::vector<sm1::fileset_t> sets;
+  REQUIRE(sm1::fileset_list(db.s, def->storeid, sets) == 0);
+  for (const sm1::fileset_t &f : sets) {
+    sm3::rg_meta_t m;
+    REQUIRE(sm3::rg_meta_decode(f.payload, m) == 0);
+    out.push_back(std::move(m));
+  }
   db.commit();
-  row_t fits(1, std::string(2048, 'f')), over(2, std::string(2049, 'o'));
-  // 1. The delta store's writes, and a load's.
+  return out;
+}
+
+/* The annex files of every column store table of db's home, on disk. */
+size_t annex_files(col_db_t &db) {
+  size_t n = 0;
+  for (const auto &e :
+       std::filesystem::recursive_directory_iterator(db.path())) {
+    n += e.is_regular_file() &&
+         e.path().filename().string().find(".annex.") != std::string::npos;
+  }
+  return n;
+}
+
+/*
+ * The rows of c's delta store alone, by a: true where b is an annex
+ * pointer, which no delta row may hold.
+ */
+std::map<int32_t, bool> delta_annexed(col_db_t &db, uint64_t c) {
+  std::map<int32_t, bool> out;
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+  sm3::scan_t *scan = nullptr;
+  REQUIRE(sm3::tbl_scan_delta(t, scan) == 0);
+  uint64_t id;
+  std::string_view tuple;
+  while (sm3::tbl_scannxt(scan, id, tuple) == 0) {
+    sm2::datum_t d[2];
+    bool null[2];
+    REQUIRE(sm2::tup_deform(sm3::tbl_def(t).desc, tuple, d, null) == 0);
+    sm2::annex_ptr_t p;
+    std::string_view bytes;
+    REQUIRE(sm2::datum_bytes(&sm2::type_text, -1, d[1], bytes) == 0);
+    out[sm2::datum_to_int32(d[0])] = sm2::parse_annex_ptr(bytes, p);
+  }
+  sm3::tbl_scanend(scan);
+  sm3::tbl_close(t);
+  db.commit();
+  return out;
+}
+
+/* Load rows from .. to - 1 of c with values, a bulk load, committed. */
+void load_values(col_db_t &db, uint64_t c, int from, int to,
+                 const std::function<std::string(int32_t)> &value) {
   db.begin();
   sm3::table_t *t = nullptr;
   REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
-  uint64_t id = 0, id2 = 0;
-  REQUIRE(sm3::tbl_insert(t, fits.d, fits.null, id) == 0);
-  CHECK(sm3::tbl_insert(t, over.d, over.null, id2) == -1);
-  CHECK(sm1::errnum() == sm1::SM_ERR_VALUETOOLONG);
-  CHECK(sm3::tbl_update(t, id, over.d, over.null) == -1);
-  CHECK(sm1::errnum() == sm1::SM_ERR_VALUETOOLONG);
-  REQUIRE(sm3::tbl_update(t, id, fits.d, fits.null) == 0);
-  sm3::tbl_close(t);
-  db.commit();
-  db.begin();
-  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
   sm3::loader_t *l = nullptr;
-  REQUIRE(sm3::tbl_load_open(t, l) == 0);
-  for (int i = 0; i < 100; i++) {
-    row_t v(10 + i, std::string(2048, 'l'));
-    REQUIRE(sm3::tbl_load_add(l, v.d, v.null, id2) == 0);
+  REQUIRE_MESSAGE(sm3::tbl_load_open(t, l) == 0, sm1::errmsg());
+  for (int32_t a = from; a < to; a++) {
+    row_t r(a, value(a));
+    uint64_t id = 0;
+    REQUIRE_MESSAGE(sm3::tbl_load_add(l, r.d, r.null, id) == 0, sm1::errmsg());
   }
-  CHECK(sm3::tbl_load_add(l, over.d, over.null, id2) == -1);
-  CHECK(sm1::errnum() == sm1::SM_ERR_VALUETOOLONG);
-  sm3::tbl_load_free(l);
-  sm3::tbl_close(t);
-  REQUIRE(sm3::abort(db.ss) == 0);
-  // 2. A row of a row group.
-  load_rows(db, c, 100);
-  auto [rg, rid] = where(db, c, 50);
-  REQUIRE(rg.rg_id != 0);
-  db.begin();
-  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
-  CHECK(sm3::tbl_update_at(t, rg, rid, over.d, over.null) == -1);
-  CHECK(sm1::errnum() == sm1::SM_ERR_VALUETOOLONG);
-  row_t none(50, "");
-  none.null[1] = true;
-  REQUIRE(sm3::tbl_update_at(t, rg, rid, none.d, none.null) == 0);
+  REQUIRE_MESSAGE(sm3::tbl_load_close(l) == 0, sm1::errmsg());
   sm3::tbl_close(t);
   db.commit();
-  // 3. ADD COLUMN.
+}
+
+/* The rows c holds, a to its whole b, read in a transaction of db's. */
+std::map<int32_t, std::string> whole(col_db_t &db, uint64_t c);
+
+} // namespace
+
+// Verify a column store table takes a value past 2,048 bytes on every
+// write, and ADD COLUMN keeps its limit of 2,048 bytes for its missing
+// value (../COLANNEX_PLAN.md §6), with row groups of 100 rows.
+// 1. An insert and an update in the delta store of 2,049 bytes are
+//    taken, and read back.
+// 2. ADD COLUMN with a missing value of 2,049 bytes is refused with
+//    SM_ERR_VALUETOOLONG.
+TEST_CASE("a column store table takes a value past 2,048 bytes") {
+  col_db_t db(100);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  row_t over(2, std::string(2049, 'o')), more(2, std::string(5000, 'm'));
+  // 1. Taken.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  uint64_t id = 0;
+  REQUIRE_MESSAGE(sm3::tbl_insert(t, over.d, over.null, id) == 0,
+                  sm1::errmsg());
+  sm3::tbl_close(t);
+  db.commit();
+  CHECK(whole(db, c).at(2) == std::string(2049, 'o'));
+  db.begin();
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  REQUIRE_MESSAGE(sm3::tbl_update(t, id, more.d, more.null) == 0,
+                  sm1::errmsg());
+  sm3::tbl_close(t);
+  db.commit();
+  CHECK(whole(db, c).at(2) == std::string(5000, 'm'));
+  // 2. ADD COLUMN.
   db.begin();
   std::string missing = sm2::make_varlena(std::string(2049, 'm'));
   sm3::column_spec_t z{"z", sm2::type_text.code, -1, false};
   CHECK(sm3::add_column(db.ss, c, z, missing) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_VALUETOOLONG);
   REQUIRE(sm3::abort(db.ss) == 0);
-  // 4. A row store table.
+}
+
+// Verify a bulk load and the seal annex each value past 2,048 bytes,
+// hold 2,048 bytes in place, and every value reads back whole
+// (../COLANNEX_PLAN.md §6), with row groups of 100 rows.
+// 1. Load 250 rows: every third of 3,000 + a bytes, a = 5 of 2,048,
+//    a = 7 of 2,049, the rest short. Two row groups; 50 rows to the
+//    delta store.
+// 2. Each row group's RG key counts its annex's bytes: each annexed
+//    value's length and 4. Two annex files are on disk: the delta's
+//    rows' annex went at the commit, as its key was never put.
+// 3. No delta row holds an annex pointer; every value reads back.
+// 4. Insert 60 more rows, every other of 4,000 bytes, out of line in
+//    the delta store; the seal makes a third row group of 100, and
+//    every value reads back, after a restart too.
+TEST_CASE("a bulk load and the seal annex long values") {
+  col_db_t db(100, true);
   db.begin();
-  REQUIRE(sm3::tbl_open(db.ss, r, sm1::SM_LOCKMODE_IX, t) == 0);
-  CHECK(sm3::tbl_insert(t, over.d, over.null, id2) == 0);
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  std::map<int32_t, std::string> want;
+  auto value = [](int32_t a) {
+    return a == 5       ? long_value(a, 2048)
+           : a == 7     ? long_value(a, 2049)
+           : a % 3 == 0 ? long_value(a, 3000 + a)
+                        : "s" + std::to_string(a);
+  };
+  // 1. The load.
+  load_values(db, c, 0, 250, value);
+  for (int32_t a = 0; a < 250; a++) {
+    want[a] = value(a);
+  }
+  auto metas = rg_metas(db, c);
+  REQUIRE(metas.size() == 2);
+  // 2. The annexes.
+  for (size_t g = 0; g < 2; g++) {
+    uint64_t expect = 0;
+    for (int32_t a = 100 * g; a < 100 * (g + 1); a++) {
+      if (value(a).size() > 2048) {
+        expect += value(a).size() + 4;
+      }
+    }
+    CHECK(metas[g].annex_bytes == expect);
+  }
+  CHECK(annex_files(db) == 2);
+  // 3. Back.
+  for (const auto &[a, annexed] : delta_annexed(db, c)) {
+    CHECK_FALSE(annexed);
+  }
+  CHECK(whole(db, c) == want);
+  // 4. Out of line in the delta store, then sealed.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  for (int32_t a = 250; a < 310; a++) {
+    want[a] = a % 2 ? long_value(a, 4000) : "s" + std::to_string(a);
+    row_t r(a, want[a]);
+    uint64_t id = 0;
+    REQUIRE_MESSAGE(sm3::tbl_insert(t, r.d, r.null, id) == 0, sm1::errmsg());
+  }
   sm3::tbl_close(t);
   db.commit();
+  CHECK(seal(db.ss, c));
+  CHECK(rg_metas(db, c).size() == 3);
+  CHECK(whole(db, c) == want);
+  db.reload();
+  CHECK(whole(db, c) == want);
 }
+
+// Verify RG compaction copies each live annexed value into the next
+// version's annex, an update of a row of a row group resolves the
+// annex pointer it gives back, and elimination moves values, not
+// pointers, into the delta store (../COLANNEX_PLAN.md §6).
+// 1. Load 100 rows, every even one of 3,000 + a bytes: one row group.
+// 2. Delete a = 0 .. 29, and compact: version 1 has its own annex, of
+//    the 35 long values left; every value reads back.
+// 3. Update a = 40 by its name, giving back b as the annex pointer the
+//    scan read: the new delta row holds the value.
+// 4. Eliminate version 1: no delta row holds an annex pointer, and
+//    every value reads back.
+TEST_CASE("RG compaction, an update and elimination of annexed values") {
+  col_db_t db(100, true);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  auto value = [](int32_t a) {
+    return a % 2 == 0 ? long_value(a, 3000 + a) : "s" + std::to_string(a);
+  };
+  // 1. One row group.
+  load_values(db, c, 0, 100, value);
+  std::map<int32_t, std::string> want;
+  for (int32_t a = 30; a < 100; a++) {
+    want[a] = value(a);
+  }
+  // 2. Compacted.
+  delete_rows(db, c, 0, 30);
+  auto [p0, id0] = where(db, c, 50);
+  REQUIRE(compact(db.ss, c, rgv(p0)));
+  auto metas = rg_metas(db, c);
+  REQUIRE(metas.size() == 1);
+  uint64_t expect = 0;
+  for (const auto &[a, v] : want) {
+    expect += v.size() > 2048 ? v.size() + 4 : 0;
+  }
+  CHECK(metas[0].annex_bytes == expect);
+  CHECK(whole(db, c) == want);
+  // 3. An update that gives the pointer back.
+  auto [p1, id40] = where(db, c, 40);
+  REQUIRE(p1.rg_id != 0);
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  std::string tuple;
+  {
+    sm3::scan_t *scan = nullptr;
+    REQUIRE(sm3::tbl_scan_rows(t, scan) == 0);
+    uint64_t id;
+    std::string_view tv;
+    while (sm3::tbl_scannxt(scan, id, tv) == 0) {
+      if (id == id40) {
+        tuple = std::string(tv);
+      }
+    }
+    sm3::tbl_scanend(scan);
+  }
+  sm2::datum_t d[2];
+  bool null[2];
+  REQUIRE(sm2::tup_deform(sm3::tbl_def(t).desc, tuple, d, null) == 0);
+  std::string_view bytes;
+  REQUIRE(sm2::datum_bytes(&sm2::type_text, -1, d[1], bytes) == 0);
+  sm2::annex_ptr_t ap;
+  REQUIRE(sm2::parse_annex_ptr(bytes, ap));
+  REQUIRE_MESSAGE(sm3::tbl_update_at(t, p1, id40, d, null) == 0, sm1::errmsg());
+  sm3::tbl_close(t);
+  db.commit();
+  CHECK_FALSE(delta_annexed(db, c).at(40));
+  CHECK(whole(db, c) == want);
+  // 4. Eliminated.
+  REQUIRE(eliminate(db.ss, c, rgv(where(db, c, 50).first)));
+  CHECK(rg_metas(db, c).empty());
+  for (const auto &[a, annexed] : delta_annexed(db, c)) {
+    CHECK_FALSE(annexed);
+  }
+  CHECK(whole(db, c) == want);
+}
+
+// Verify a row group is full at its bytes in all, its annexed values'
+// lengths included, before it is full in place (../COLANNEX_PLAN.md
+// §6.1), and the commit's count queues the seal at it.
+// 1. Set the bytes in all to 50,000; load 12 rows of 10,000 bytes:
+//    row groups of 5 rows, then 2 rows to the delta store.
+// 2. Insert 3 rows of 10,000 bytes: the delta holds 5, which the seal
+//    takes whole, at its bytes in all.
+TEST_CASE("a row group is full at its bytes in all") {
+  col_db_t db(100);
+  REQUIRE(sm3::cat_set_rg_total_bytes(db.cat, 50000) == 0);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. Full in all.
+  load_values(db, c, 0, 12, [](int32_t a) { return long_value(a, 10000); });
+  auto metas = rg_metas(db, c);
+  REQUIRE(metas.size() == 2);
+  CHECK(metas[0].rows == 5);
+  CHECK(metas[1].rows == 5);
+  CHECK(delta_annexed(db, c).size() == 2);
+  // 2. The seal.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  for (int32_t a = 12; a < 15; a++) {
+    row_t r(a, long_value(a, 10000));
+    uint64_t id = 0;
+    REQUIRE_MESSAGE(sm3::tbl_insert(t, r.d, r.null, id) == 0, sm1::errmsg());
+  }
+  sm3::tbl_close(t);
+  db.commit();
+  CHECK(seal(db.ss, c));
+  CHECK(rg_metas(db, c).size() == 3);
+  CHECK(delta_annexed(db, c).empty());
+  CHECK(whole(db, c).size() == 15);
+}
+
+namespace {
+
+/* The rows c holds; see above. */
+std::map<int32_t, std::string> whole(col_db_t &db, uint64_t c) {
+  db.begin();
+  auto out = whole_rows(db.ss, c);
+  db.commit();
+  return out;
+}
+
+} // namespace
 
 namespace {
 

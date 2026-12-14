@@ -472,8 +472,11 @@ void sealer_count(const catalog_t *cat, uint64_t oid, const col_delta_t &d) {
   col_delta_t &n = z->counts[oid];
   n.rows += d.rows;
   n.bytes += d.bytes;
-  // A full row group's rows, or its bytes (../../COLSTORE.md §7).
-  if (n.rows >= rg_rows(cat) || n.bytes >= rg_bytes(cat)) {
+  n.total += d.total;
+  // A full row group's rows, its bytes in place, or its bytes in all
+  // (../../COLSTORE.md §7, ../../COLANNEX_PLAN.md §6.1).
+  if (n.rows >= rg_rows(cat) || n.bytes >= rg_bytes(cat) ||
+      n.total >= rg_total_bytes(cat)) {
     n = col_delta_t();
     enqueue_locked(z, oid);
   }

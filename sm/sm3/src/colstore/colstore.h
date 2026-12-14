@@ -37,9 +37,10 @@ constexpr uint16_t rglock_relid = 5;
 constexpr uint32_t rg_max_rows = 10000;
 
 /*
- * The longest varlena value a column store table takes, in octets,
- * its varlena header not counted (../COLSTORE.md §5.4): every value
- * is in its CG.
+ * The longest varlena value a CG holds in place, in octets, its
+ * varlena header not counted: a longer one goes to the annex of its
+ * row group's version, and the CG holds its annex pointer
+ * (../COLANNEX_PLAN.md §6).
  */
 constexpr size_t col_max_value = 2048;
 
@@ -60,6 +61,18 @@ constexpr uint64_t rg_max_bytes = uint64_t{128} << 20;
 inline uint64_t rg_bytes(const catalog_t *cat) {
   const uint64_t bytes = cat->rg_bytes.load(std::memory_order_relaxed);
   return bytes ? bytes : rg_max_bytes;
+}
+
+/*
+ * The bytes in all of a full row group: those in place, and each
+ * annexed value's length (../COLANNEX_PLAN.md §6.1).
+ */
+constexpr uint64_t rg_max_total_bytes = uint64_t{4} << 30;
+
+/* The bytes in all of a full row group of cat's tables; fewer in a test. */
+inline uint64_t rg_total_bytes(const catalog_t *cat) {
+  const uint64_t bytes = cat->rg_total_bytes.load(std::memory_order_relaxed);
+  return bytes ? bytes : rg_max_total_bytes;
 }
 
 /* The name of the _id CG's file, among the columns' attnums. */
@@ -84,6 +97,7 @@ struct rg_meta_t {
   std::vector<rg_col_t> cols; /* the _id CG first */
   uint32_t rows0 = 0;         /* version 0's rows; 0 in version 0 */
   std::string dropped;        /* a bit for each of rows0: not held here */
+  uint64_t annex_bytes = 0;   /* the bytes of its annex's files */
 };
 
 /* The last version of a row group (../COLSTORE.md §11). */
@@ -109,13 +123,16 @@ std::string rg_file_name(int32_t attnum);
 /*
  * A row group being built from rows: each added row's _id and
  * values, held until rg_build_flush writes them (../COLSTORE.md
- * §9.2). The memory is one row group's.
+ * §9.2). A value past col_max_value goes to the annex as it is added,
+ * and the row group holds its annex pointer, with its key and hash
+ * for the CG (../COLANNEX_PLAN.md §6). The memory is one row group's,
+ * and one long value.
  */
 struct rg_build_t {
   table_t *table = nullptr;
   /* Set: the next flush writes version ver of row group rg_id, with
      these rows0 and dropped (../COLSTORE.md §11.2); rg_id 0: a new
-     row group, at version 0. */
+     row group, at version 0, whose rg_id the first row draws. */
   uint64_t rg_id = 0;
   uint32_t ver = 0;
   uint32_t rows0 = 0;
@@ -123,31 +140,44 @@ struct rg_build_t {
   std::vector<uint64_t> ids;
   std::vector<std::vector<std::string>> vals; /* by column */
   std::vector<std::vector<bool>> nulls;       /* by column */
-  uint64_t bytes = 0; /* of the rows added, as row_bytes counts them */
+  /* By column: an annexed value's key, cut, and hash; else empty, 0. */
+  std::vector<std::vector<std::string>> keys;
+  std::vector<std::vector<uint64_t>> hashes;
+  sm2::annex_writer_t annex; /* this row group's; no append: none yet */
+  uint64_t bytes = 0;        /* in place, of the rows added, as row_bytes */
+  uint64_t annexed = 0;      /* the lengths of the values annexed */
 };
 
 /* Begin building row groups for table. */
 void rg_build_begin(rg_build_t &b, table_t *table);
 
-/* Add a row; a value out of line is read back first. Returns 0 or -1. */
+/*
+ * Add a row: a value out of line, in TOAST or an annex, is read back
+ * first; one past col_max_value goes to this row group's annex. The
+ * first row of a new row group draws its rg_id. Returns 0 or -1.
+ */
 int rg_build_add(rg_build_t &b, uint64_t id,
                  std::span<const sm2::datum_t> values,
                  std::span<const bool> isnull);
 
 /*
- * Whether the rows added make a full row group: rg_rows of them, or
- * rg_bytes (../COLSTORE.md §7).
+ * Whether the rows added make a full row group: rg_rows of them,
+ * rg_bytes in place, or rg_total_bytes in all (../COLSTORE.md §7,
+ * ../COLANNEX_PLAN.md §6.1).
  */
 bool rg_build_full(const rg_build_t &b);
 
 /*
- * The bytes a row of def takes in a row group's CGs before encoding
- * (../COLSTORE.md §7), into bytes: its _id's 8, and each non-null
- * value's, a varlena with its header. A TOAST pointer counts as the
- * value it names would. Returns 0, or -1 for a datum sm2 cannot read.
+ * The bytes a row of def takes in a row group before encoding
+ * (../COLSTORE.md §7, ../COLANNEX_PLAN.md §6.1): in place, into
+ * bytes, its _id's 8 and each non-null value's, a varlena with its
+ * header; in all, into total, those and each annexed value's length.
+ * A value past col_max_value counts in place as its annex pointer.
+ * A pointer counts as the value it names would. Returns 0, or -1 for
+ * a datum sm2 cannot read.
  */
 int row_bytes(const table_def_t &def, std::span<const sm2::datum_t> values,
-              std::span<const bool> isnull, uint64_t &bytes);
+              std::span<const bool> isnull, uint64_t &bytes, uint64_t &total);
 
 /*
  * Write the rows added since the last flush as one row group: draw
@@ -200,7 +230,9 @@ int rg_read_next(table_t *table, rg_read_t &r, uint64_t &id,
 /*
  * Put the rows b holds into the delta store, under their _ids,
  * through insert: a bulk load's rows past its last row group
- * (../COLSTORE.md §9.2). Returns 0 or -1.
+ * (../COLSTORE.md §9.2). Their annexed values are read back first:
+ * a delta row holds no annex pointer. The annex, whose key is never
+ * put, goes at the commit (sm1::fileset_append). Returns 0 or -1.
  */
 int rg_build_to_delta(
     rg_build_t &b,

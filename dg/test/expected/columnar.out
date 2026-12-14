@@ -24,8 +24,8 @@
 -- 10. A row store table's foreign key that references a column store
 --     table fails, as the referenced column has no unique key.
 -- 12. TABLESAMPLE is refused: a feature not supported.
--- 14. A value of 2,048 bytes is taken; of 2,049, refused: a program
---     limit exceeded, SQLSTATE 54000.
+-- 14. Values of 2,048 and 2,049 bytes are taken: one past 2,048 bytes
+--     goes to its row group's annex at the seal (COLANNEX_PLAN.md).
 -- 13. A DELETE ... USING whose join matches a row of a row group twice,
 --     the scan on the row each time, deletes it once, at REPEATABLE
 --     READ too, as PostgreSQL does.
@@ -407,14 +407,14 @@ drop table columnar_dup;
 create temp table columnar_len (s text) with (storage = columnar);
 insert into columnar_len values (repeat('x', 2048));
 insert into columnar_len values (repeat('x', 2049));
-psql:test/columnar.sql:172: ERROR:  could not insert a row: value of 2049 bytes in column s of columnar_len, a column store table, which takes 2048 bytes at most
 \echo :SQLSTATE
-54000
+00000
 select octet_length(s) from columnar_len;
  octet_length 
 --------------
          2048
-(1 row)
+         2049
+(2 rows)
 
 drop table columnar_len;
 create temp table columnar_s (s text) with (storage = columnar);

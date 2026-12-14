@@ -52,7 +52,8 @@ struct tblname_hash_t {
  */
 struct col_delta_t {
   uint64_t rows = 0;
-  uint64_t bytes = 0;
+  uint64_t bytes = 0; /* in place */
+  uint64_t total = 0; /* in all (../../COLANNEX_PLAN.md §6.1) */
 };
 
 /* A version of a row group of a table: (table oid, rg_id, ver). */
@@ -165,6 +166,9 @@ struct sm3::catalog_t {
   std::atomic<uint32_t> rg_rows{0};
   /* The bytes of a full row group; 0 is rg_max_bytes (cat_set_rg_bytes). */
   std::atomic<uint64_t> rg_bytes{0};
+  /* The bytes in all of a full row group; 0 is rg_max_total_bytes
+     (cat_set_rg_total_bytes). */
+  std::atomic<uint64_t> rg_total_bytes{0};
 
   /*
    * The delta rows and delete markers of each prepared transaction,

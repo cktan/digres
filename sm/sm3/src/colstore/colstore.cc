@@ -20,7 +20,7 @@
 namespace {
 
 /* The version of an RG key's value. */
-constexpr uint32_t rg_meta_version = 2;
+constexpr uint32_t rg_meta_version = 3;
 
 /* "row group rg_id version ver", for a message. */
 std::string rg_ver_name(uint64_t rg_id, uint32_t ver) {
@@ -162,6 +162,7 @@ void rg_meta_encode(const rg_meta_t &meta, std::string &out) {
   }
   sm0::put_be32(out, meta.rows0);
   put_str(out, meta.dropped);
+  sm0::put_be64(out, meta.annex_bytes);
 }
 
 /* Decode an RG key's value; see colstore.h. */
@@ -205,6 +206,11 @@ int rg_meta_decode(std::string_view in, rg_meta_t &meta) {
     return corrupt("an RG key's dropped rows are cut short");
   }
   meta.dropped.assign(in.data(), dl);
+  in.remove_prefix(dl);
+  if (in.size() != 8) {
+    return corrupt("an RG key's annex bytes are cut short");
+  }
+  meta.annex_bytes = sm0::get_be64(in.data());
   return 0;
 }
 
@@ -253,17 +259,36 @@ void rg_build_begin(rg_build_t &b, table_t *table) {
   size_t n = tbl_def(table).columns.size();
   b.vals.resize(n);
   b.nulls.resize(n);
+  b.keys.resize(n);
+  b.hashes.resize(n);
 }
 
-/* Add a row; see colstore.h. */
+/*
+ * Add a row; see colstore.h.
+ * 1. The first row of a new row group draws its rg_id: an annex
+ *    pointer names it.
+ * 2. Each value: a pointer, to TOAST or to an annex, is read back
+ *    whole.
+ * 3. One past col_max_value goes to the annex, and the row group
+ *    holds its annex pointer, with its key and hash for the CG.
+ * 4. Else the row group holds the value.
+ */
 int rg_build_add(rg_build_t &b, uint64_t id,
                  std::span<const sm2::datum_t> values,
                  std::span<const bool> isnull) {
   const table_def_t &def = tbl_def(b.table);
+  sm1::session_t *s = tbl_session(b.table)->sm1;
+  // 1. The rg_id.
+  if (b.ids.empty() && 0 == b.rg_id &&
+      sm1::nextseq(s, rg_seq_name(def.oid), b.rg_id) != 0) {
+    return -1;
+  }
   for (size_t i = 0; i < def.columns.size(); i++) {
     const column_def_t &c = def.columns[i];
     bool null = c.dropped || i >= isnull.size() || isnull[i];
     b.nulls[i].push_back(null);
+    b.keys[i].emplace_back();
+    b.hashes[i].push_back(0);
     if (null) {
       b.vals[i].emplace_back();
       continue;
@@ -272,20 +297,41 @@ int rg_build_add(rg_build_t &b, uint64_t id,
     if (sm2::datum_bytes(c.type, c.typmod, values[i], bytes) != 0) {
       return -1;
     }
-    // A value out of line is read back, and made a varlena again, as
-    // tbl_fetch gives its bytes with no header: a CG holds no TOAST
-    // pointer (../COLSTORE.md §5).
-    if (c.type->len < 0 && sm2::varlena_is_toast(bytes)) {
-      std::string full;
+    if (c.type->len >= 0) {
+      b.vals[i].emplace_back(bytes);
+      b.bytes += bytes.size();
+      continue;
+    }
+    // 2. Whole: tbl_fetch gives a pointer's value with no header.
+    std::string full;
+    std::string_view value = sm2::varlena_payload(bytes);
+    const bool pointer = sm2::varlena_is_toast(bytes);
+    if (pointer) {
       if (tbl_fetch(b.table, bytes, full) != 0) {
         return -1;
       }
-      b.vals[i].push_back(sm2::make_varlena(full));
-      b.bytes += b.vals[i].back().size();
+      value = full;
+    }
+    // 3. Annexed.
+    if (value.size() > col_max_value) {
+      if (!b.annex.append) {
+        b.annex = sm2::annex_writer(s, def.storeid, b.rg_id, b.ver);
+      }
+      std::string ptr;
+      if (sm2::annex_add(b.annex, value, ptr) != 0 ||
+          sm2::cg_annex_key({c.type, c.typmod, c.collation}, value,
+                            b.keys[i].back(), b.hashes[i].back()) != 0) {
+        return -1;
+      }
+      b.vals[i].push_back(std::move(ptr));
+      b.bytes += sm2::annex_ptr_len;
+      b.annexed += value.size();
       continue;
     }
-    b.vals[i].emplace_back(bytes);
-    b.bytes += bytes.size();
+    // 4. In place.
+    b.vals[i].push_back(pointer ? sm2::make_varlena(value)
+                                : std::string(bytes));
+    b.bytes += b.vals[i].back().size();
   }
   b.ids.push_back(id);
   b.bytes += sizeof(uint64_t);
@@ -295,13 +341,15 @@ int rg_build_add(rg_build_t &b, uint64_t id,
 /* Whether a row group is full; see colstore.h. */
 bool rg_build_full(const rg_build_t &b) {
   const catalog_t *cat = tbl_session(b.table)->cat;
-  return b.ids.size() >= rg_rows(cat) || b.bytes >= rg_bytes(cat);
+  return b.ids.size() >= rg_rows(cat) || b.bytes >= rg_bytes(cat) ||
+         b.bytes + b.annexed >= rg_total_bytes(cat);
 }
 
 /* The bytes a row takes in a row group; see colstore.h. */
 int row_bytes(const table_def_t &def, std::span<const sm2::datum_t> values,
-              std::span<const bool> isnull, uint64_t &bytes) {
+              std::span<const bool> isnull, uint64_t &bytes, uint64_t &total) {
   bytes = sizeof(uint64_t);
+  total = 0;
   for (size_t i = 0; i < def.columns.size() && i < values.size(); i++) {
     const column_def_t &c = def.columns[i];
     if (c.dropped || (i < isnull.size() && isnull[i])) {
@@ -311,15 +359,27 @@ int row_bytes(const table_def_t &def, std::span<const sm2::datum_t> values,
     if (sm2::datum_bytes(c.type, c.typmod, values[i], v) != 0) {
       return -1;
     }
-    // A pointer counts as the varlena rg_build_add reads back: the
-    // shortest header, then the value.
-    sm2::toast_ptr_t p;
-    if (c.type->len < 0 && sm2::parse_toast_ptr(v, p)) {
-      bytes += p.len + (p.len <= 126 ? 1 : 4);
+    if (c.type->len >= 0) {
+      bytes += v.size();
       continue;
     }
-    bytes += v.size();
+    // A value's length, a pointer's as the value it names.
+    sm2::toast_ptr_t tp;
+    sm2::annex_ptr_t ap;
+    uint64_t len = sm2::parse_toast_ptr(v, tp) ? tp.len
+                   : sm2::parse_annex_ptr(v, ap)
+                       ? ap.size
+                       : sm2::varlena_payload(v).size();
+    // An annexed value is its pointer in place; the rest, the varlena
+    // rg_build_add keeps: the shortest header, then the value.
+    if (len > col_max_value) {
+      bytes += sm2::annex_ptr_len;
+      total += len;
+    } else {
+      bytes += len + (len <= 126 ? 1 : 4);
+    }
   }
+  total += bytes;
   return 0;
 }
 
@@ -332,15 +392,14 @@ int rg_build_flush(rg_build_t &b) {
   table_t *t = b.table;
   const table_def_t &def = tbl_def(t);
   sm1::session_t *s = tbl_session(t)->sm1;
-  // 1. Draw the row group's id: never used again (../COLSTORE.md §4.1).
-  //    Its first version is 0 (../COLSTORE.md §4.5). A compaction
-  //    names the next version of its row group instead.
-  uint64_t rg_id = b.rg_id;
+  // 1. The row group's id, which its first row drew: never used
+  //    again (../COLSTORE.md §4.1). Its first version is 0
+  //    (../COLSTORE.md §4.5). A compaction names the next version of
+  //    its row group instead.
+  const uint64_t rg_id = b.rg_id;
   const uint32_t ver = b.ver;
-  if (0 == rg_id && sm1::nextseq(s, rg_seq_name(def.oid), rg_id) != 0) {
-    return -1;
-  }
   rg_meta_t meta;
+  meta.annex_bytes = b.annex.size;
   meta.rows = static_cast<uint32_t>(n);
   meta.rows0 = b.rows0;
   meta.dropped = b.dropped;
@@ -388,14 +447,16 @@ int rg_build_flush(rg_build_t &b) {
     }
     std::vector<sm2::cg_value_t> v(n);
     for (size_t r = 0; r < n; r++) {
-      v[r] = {b.vals[i][r], static_cast<bool>(b.nulls[i][r])};
+      v[r] = {b.vals[i][r], static_cast<bool>(b.nulls[i][r]), b.keys[i][r],
+              b.hashes[i][r]};
     }
     if (write_cg(static_cast<int32_t>(i), {c.type, c.typmod, c.collation}, v) !=
         0) {
       return -1;
     }
   }
-  // 3. The RG key, once its files are durable (../COLSTORE.md §13).
+  // 3. The RG key, once its files are durable (../COLSTORE.md §13):
+  //    sm1::fileset_put syncs the annex's files first.
   std::string payload;
   rg_meta_encode(meta, payload);
   if (sm1::fileset_put(s, def.storeid, rg_id, ver, payload) != 0) {
@@ -408,9 +469,13 @@ int rg_build_flush(rg_build_t &b) {
   b.dropped.clear();
   b.ids.clear();
   b.bytes = 0;
+  b.annexed = 0;
+  b.annex = sm2::annex_writer_t();
   for (size_t i = 0; i < b.vals.size(); i++) {
     b.vals[i].clear();
     b.nulls[i].clear();
+    b.keys[i].clear();
+    b.hashes[i].clear();
   }
   return 0;
 }
@@ -559,6 +624,7 @@ int col_bytes(table_t *table, uint64_t &bytes) {
     for (const rg_col_t &c : meta.cols) {
       bytes += c.size;
     }
+    bytes += meta.annex_bytes;
   }
   return 0;
 }
@@ -616,6 +682,14 @@ int rg_build_to_delta(
   for (size_t r = 0; r < b.ids.size(); r++) {
     for (size_t c = 0; c < ncols; c++) {
       isnull[c] = b.nulls[c][r];
+      // An annexed value is read back: the delta row holds it.
+      if (!isnull[c] && !b.keys[c][r].empty()) {
+        std::string full;
+        if (tbl_fetch(b.table, b.vals[c][r], full) != 0) {
+          return -1;
+        }
+        b.vals[c][r] = sm2::make_varlena(full);
+      }
       values[c] = isnull[c] ? 0 : to_datum(def.columns[c].type, b.vals[c][r]);
     }
     if (insert(b.ids[r], values, std::span<const bool>(isnull.get(), ncols)) !=
@@ -624,9 +698,15 @@ int rg_build_to_delta(
     }
   }
   b.ids.clear();
+  b.rg_id = 0;
+  b.bytes = 0;
+  b.annexed = 0;
+  b.annex = sm2::annex_writer_t();
   for (size_t c = 0; c < ncols; c++) {
     b.vals[c].clear();
     b.nulls[c].clear();
+    b.keys[c].clear();
+    b.hashes[c].clear();
   }
   return 0;
 }
@@ -980,8 +1060,11 @@ int col_compact(table_t *table, uint64_t rg_id, uint32_t ver, bool &done) {
   if (rg_read_open(table, rg_id, ver, meta, {}, r) != 0) {
     return j.give_up(-1);
   }
+  // The next version is named at the start: its annex pointers name it.
   rg_build_t b;
   rg_build_begin(b, table);
+  b.rg_id = rg_id;
+  b.ver = ver + 1;
   const size_t ncols = tbl_def(table).columns.size();
   std::vector<sm2::datum_t> values(ncols);
   std::unique_ptr<bool[]> isnull(new bool[ncols]);
@@ -1011,8 +1094,6 @@ int col_compact(table_t *table, uint64_t rg_id, uint32_t ver, bool &done) {
     k++;
   }
   // 4. The next version; none if no row is left.
-  b.rg_id = rg_id;
-  b.ver = ver + 1;
   b.rows0 = rows0;
   b.dropped = std::move(dropped);
   if (rg_build_flush(b) != 0) {

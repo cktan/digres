@@ -2277,6 +2277,16 @@ int sm_set_rg_bytes(sm_session_t *session, uint64_t bytes) {
   });
 }
 
+/* Set the bytes in all of the catalog's full row group; see sm.h. */
+int sm_set_rg_total_bytes(sm_session_t *session, uint64_t bytes) {
+  return guard(session, [&] {
+    if (!session) {
+      return null_arg("sm_set_rg_total_bytes", "session");
+    }
+    return sm3::cat_set_rg_total_bytes(sm3::session_cat(session->sm3), bytes);
+  });
+}
+
 /* Seal a row group of a column store table; see sm.h. */
 int sm_tbl_seal(sm_session_t *session, uint64_t oid, bool *sealed) {
   return guard(session, [&] {
