@@ -9926,8 +9926,8 @@ static uint64 key_rowno(Relation rel, const RowKey *key) {
 }
 
 /*
- * The value sm's TOAST pointer attr names, as a palloc'd varlena with a
- * 4-byte header, read from the store the pointer names.  It is read as the
+ * The value sm's TOAST pointer or annex pointer attr names, as a palloc'd
+ * varlena with a 4-byte header, read from the store the pointer names.  It is read as the
  * statement sees the store: a pointer is to be fetched in the statement
  * that read it.
  */
@@ -9944,9 +9944,9 @@ struct varlena *smstore_fetch_toast(struct varlena *attr) {
 }
 
 /*
- * The length of the value sm's TOAST pointer attr names, its varlena header
- * left out: the pointer's 4 bytes after its two, little-endian, as the
- * machine is (../sm/sm2/VARLENA.md section 2).
+ * The length of the value sm's TOAST pointer or annex pointer attr names,
+ * its varlena header left out: the pointer's 4 bytes after its two,
+ * little-endian, as the machine is (../sm/sm2/VARLENA.md section 2).
  */
 Size smstore_toast_size(struct varlena *attr) {
   uint32 len;

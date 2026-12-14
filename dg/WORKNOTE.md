@@ -13958,3 +13958,20 @@ measures of the moves into ty, steps 458 to 464.
   as ty multiplied by 1 each time. It takes none.
 - **Test**: `select_numeric.sql`, whose new rows print as
   PostgreSQL 18.6 prints them; `select_typerest_ops.sql`.
+
+## Step 474: sm's annex pointer is a vartag of digres's
+
+- **What it is**: `VARTAG_SM_ANNEX`, `0x41`, of 29 bytes after
+  its two, in `varatt.h`: the pointer a column store table's row
+  group holds for a value past 2,048 bytes, in the annex of its
+  version (`../sm/COLANNEX_PLAN.md`). `VARATT_IS_EXTERNAL_SM` is
+  true of it and of `VARTAG_SM`, so `detoast.c` reads either
+  through `smstore_fetch_toast`, and `smstore_toast_size` reads
+  either's length from the same bytes.
+- **Before it**: a column store table refused a value past 2,048
+  bytes with SQLSTATE 54000.
+- **Left on purpose**: `own_pointer` in `smstore.c`. An update
+  gives sm a row's own annex pointer back, as it does a TOAST
+  pointer, and sm reads it and writes the value.
+- **Test**: `columnar_annex.sql`; `columnar.sql`'s value of
+  2,049 bytes is taken.
