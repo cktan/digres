@@ -2004,6 +2004,22 @@ int fileset_write(session_t* session, uint64_t storeid, uint64_t rg_id,
                   std::string_view bytes);
 
 /*
+ * Append bytes to file name of file set (rg_id, ver) in storeid. The
+ * first append makes the file, as fileset_write does, and keeps it
+ * open; later ones go on at its end. The bytes are not durable until
+ * fileset_put of the set, which syncs each file appended to, and its
+ * directory, and closes it. An append after that put, or to a file
+ * that exists and this call did not make, is SM_ERR_INVALID. An
+ * abort, or a rollback to a savepoint before the first append,
+ * closes and unlinks it (../COLANNEX_PLAN.md §5).
+ *
+ * Errors: as fileset_write.
+ */
+int fileset_append(session_t* session, uint64_t storeid, uint64_t rg_id,
+                   uint32_t ver, std::string_view name,
+                   std::string_view bytes);
+
+/*
  * Read length bytes from offset of file name of file set
  * (rg_id, ver), into out; UINT64_MAX reads to the end. A file a
  * visible key names that is missing or short is SM_ERR_CORRUPT.
@@ -2017,10 +2033,12 @@ int fileset_read(session_t* session, uint64_t storeid, uint64_t rg_id,
 
 /*
  * Put the key of file set (rg_id, ver), with payload, once its
- * files are written. It is new: nothing is read.
+ * files are written. It is new: nothing is read. First it syncs and
+ * closes each file of the set that fileset_append made, and their
+ * directory.
  *
  * Errors: SM_ERR_NOTFOUND (store), SM_ERR_INVALID, SM_ERR_NOTRANS,
- * SM_ERR_PREPARED, SM_ERR_READONLY.
+ * SM_ERR_PREPARED, SM_ERR_READONLY, SM_ERR_IO, SM_ERR_DISKFULL.
  */
 int fileset_put(session_t* session, uint64_t storeid, uint64_t rg_id,
                 uint32_t ver, std::string_view payload);

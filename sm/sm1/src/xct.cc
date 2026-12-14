@@ -257,6 +257,8 @@ void reset(sm1::session_t *s) {
   s->fs_files.clear();
   s->fs_pending.clear();
   s->fs_puts.clear();
+  // Its files still open to append to are closed.
+  fileset_close_appends(s, 0);
   // Its on_commit functions go with it, run or not.
   s->on_commit.clear();
   // The savepoints end with the transaction.
@@ -448,6 +450,7 @@ int savepoint(sm1::session_t *s) {
   m.fs_files = s->fs_files.size();
   m.fs_pending = s->fs_pending.size();
   m.fs_puts = s->fs_puts.size();
+  m.fs_appends = s->fs_appends.size();
   // Mark the lock list: only this session's thread changes it.
   m.locks = s->locks.mark();
   s->savepoints.push_back(m);
@@ -666,6 +669,7 @@ int rollback(sm1::session_t *s, int depth) {
   s->loaded_stores.resize(m.loaded_stores);
   // Unlink the file set files written since the mark: their keys
   // are gone with the undo list above.
+  fileset_close_appends(s, m.fs_appends);
   fileset_discard(s, m.fs_files, m.fs_pending);
   s->fs_puts.resize(m.fs_puts); // their keys are gone with the undo
 

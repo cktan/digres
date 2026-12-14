@@ -1,7 +1,7 @@
 # COLANNEX_PLAN: long values of a column store table
 
-Status: being built. Step "sm2: the annex pointer" of §10 is
-done. An amendment to
+Status: being built. Steps "sm2: the annex pointer" and "sm1:
+append to a file set" of §10 are done. An amendment to
 [`COLSTORE.md`](COLSTORE.md): §12 lists the sections it changes
 once built.
 
@@ -335,7 +335,7 @@ Each step is one commit on a `wip-` branch, with its tests.
    `SM_ERR_INVALID`. An abort closes and unlinks.
    → verify: sm1 unit tests: append then put; append then
    abort; append then savepoint rollback; append after put;
-   sweep after a crash before the put.
+   the open after a crash before the put.
 3. **sm2: the annex module.** `col/annex.cc`: a writer that
    appends records and gives pointers, and crosses into the
    next file; a read of a record by a range-read function, with

@@ -247,6 +247,20 @@ struct sm1::session_t {
    * here: no key names them.
    */
   std::vector<fs_pending_t> fs_puts;
+  /*
+   * The files the transaction appended to (sm1::fileset_append), in
+   * the order made, each open while fd >= 0. Its set's put syncs and
+   * closes it; an abort, or a rollback past it, closes it, and the
+   * list of files unlinks it.
+   */
+  struct fs_append_t {
+    uint64_t storeid = 0;
+    uint64_t rg_id = 0;
+    uint32_t ver = 0;
+    std::string name;
+    int fd = -1;
+  };
+  std::vector<fs_append_t> fs_appends;
   size_t undo_bytes = 0; /* what undo holds, keys included */
 
   /*
@@ -268,6 +282,7 @@ struct sm1::session_t {
     size_t fs_files = 0;             /* fs_files.size() at the mark */
     size_t fs_pending = 0;           /* fs_pending.size() at the mark */
     size_t fs_puts = 0;              /* fs_puts.size() at the mark */
+    size_t fs_appends = 0;           /* fs_appends.size() at the mark */
   };
   std::vector<mark_t> savepoints;
   /*
@@ -830,6 +845,8 @@ void fileset_discard(sm1::session_t *session, size_t files, size_t pending);
  * files of each pending set whose key it did not put.
  */
 void fileset_committed(sm1::session_t *session) noexcept;
+/* Close the files appended to after the transaction's first n. */
+void fileset_close_appends(sm1::session_t *session, size_t n) noexcept;
 /*
  * At open, after recovery: settle each pending key, and remove the
  * directories of stores that are gone.

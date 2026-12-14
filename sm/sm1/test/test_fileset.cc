@@ -691,3 +691,95 @@ TEST_CASE("the open unlinks a prepared transaction's set it did not put") {
   CHECK(sets[0].rg_id == 1);
   REQUIRE(sm1::commit(s) == 0);
 }
+
+// Verify appends to a file set's files are read back once put, and
+// across a restart.
+// 1. Append "ab" then "cd" to "annex.0", and "ef" to "annex.1", of
+//    (1, 0); before the put, the transaction reads "abcd" back.
+// 2. Put the set's key and commit.
+// 3. A new transaction reads "abcd" and "ef"; after a restart, too.
+TEST_CASE("appends to a file set are read back once put") {
+  fs_fixture_t f;
+  sm1::session_t *s = f.s();
+  // 1. The appends.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::fileset_append(s, f.store(), 1, 0, "annex.0", "ab") == 0);
+  REQUIRE(sm1::fileset_append(s, f.store(), 1, 0, "annex.1", "ef") == 0);
+  REQUIRE(sm1::fileset_append(s, f.store(), 1, 0, "annex.0", "cd") == 0);
+  std::string out;
+  REQUIRE(sm1::fileset_read(s, f.store(), 1, 0, "annex.0", 0, UINT64_MAX,
+                            out) == 0);
+  CHECK(out == "abcd");
+  // 2. Put, and commit.
+  REQUIRE(sm1::fileset_put(s, f.store(), 1, 0, "a") == 0);
+  REQUIRE(sm1::commit(s) == 0);
+  CHECK(f.pending().empty());
+  // 3. Read back, and after a restart.
+  for (int round = 0; round < 2; round++) {
+    s = f.s();
+    REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+    REQUIRE(sm1::fileset_read(s, f.store(), 1, 0, "annex.0", 0, UINT64_MAX,
+                              out) == 0);
+    CHECK(out == "abcd");
+    REQUIRE(sm1::fileset_read(s, f.store(), 1, 0, "annex.1", 1, 1, out) == 0);
+    CHECK(out == "f");
+    REQUIRE(sm1::commit(s) == 0);
+    f.reopen();
+  }
+}
+
+// Verify an abort, a rollback to a savepoint and a crash unlink files
+// appended to and not put, and a put ends the appends.
+// 1. Append to (1, 0) and abort: its file and pending key are gone.
+// 2. Append to (2, 0); set a savepoint; append to (2, 1); roll back:
+//    (2, 1)'s file is gone, and (2, 0) takes another append.
+// 3. Put (2, 0): an append to it now is SM_ERR_INVALID; commit.
+// 4. Write "x" of (3, 0) with fileset_write: an append to it is
+//    SM_ERR_INVALID.
+// 5. W appends to (4, 0) and crashes; the open unlinks the file.
+TEST_CASE("an abort, a rollback and a crash unlink files appended to") {
+  fs_fixture_t f;
+  sm1::session_t *s = f.s();
+  // 1. Abort.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::fileset_append(s, f.store(), 1, 0, "annex.0", "ab") == 0);
+  CHECK(fs::exists(f.path(1, 0, "annex.0")));
+  REQUIRE(sm1::abort(s) == 0);
+  CHECK_FALSE(fs::exists(f.path(1, 0, "annex.0")));
+  CHECK(f.pending().empty());
+  // 2. A rollback.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::fileset_append(s, f.store(), 2, 0, "annex.0", "ab") == 0);
+  int depth = sm1::savepoint(s);
+  REQUIRE(depth == 1);
+  REQUIRE(sm1::fileset_append(s, f.store(), 2, 1, "annex.0", "cd") == 0);
+  REQUIRE(sm1::rollback(s, depth) == 0);
+  CHECK_FALSE(fs::exists(f.path(2, 1, "annex.0")));
+  REQUIRE(sm1::fileset_append(s, f.store(), 2, 0, "annex.0", "cd") == 0);
+  // 3. The put ends the appends.
+  REQUIRE(sm1::fileset_put(s, f.store(), 2, 0, "b") == 0);
+  CHECK(sm1::fileset_append(s, f.store(), 2, 0, "annex.0", "ef") == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+  // 4. Not a file fileset_append made.
+  REQUIRE(sm1::fileset_write(s, f.store(), 3, 0, "x", "one") == 0);
+  CHECK(sm1::fileset_append(s, f.store(), 3, 0, "x", "two") == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+  REQUIRE(sm1::fileset_put(s, f.store(), 3, 0, "c") == 0);
+  REQUIRE(sm1::commit(s) == 0);
+  std::string out;
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::fileset_read(s, f.store(), 2, 0, "annex.0", 0, UINT64_MAX,
+                            out) == 0);
+  CHECK(out == "abcd");
+  REQUIRE(sm1::commit(s) == 0);
+  // 5. A crash.
+  sm1::session_t *w = f.open();
+  REQUIRE(sm1::begin(w, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::fileset_append(w, f.store(), 4, 0, "annex.0", "ab") == 0);
+  crash(w);
+  CHECK(fs::exists(f.path(4, 0, "annex.0")));
+  f.reopen();
+  CHECK_FALSE(fs::exists(f.path(4, 0, "annex.0")));
+  CHECK(fs::exists(f.path(2, 0, "annex.0")));
+  CHECK(f.pending().empty());
+}

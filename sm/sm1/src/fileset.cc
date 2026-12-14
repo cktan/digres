@@ -303,6 +303,16 @@ void fileset_discard(sm1::session_t *s, size_t files, size_t pending) {
   s->fs_pending.resize(std::min(pending, s->fs_pending.size()));
 }
 
+/* Close the files appended to after the first n; see session.h. */
+void fileset_close_appends(sm1::session_t *s, size_t n) noexcept {
+  for (size_t i = n; i < s->fs_appends.size(); i++) {
+    if (s->fs_appends[i].fd >= 0) {
+      ::close(s->fs_appends[i].fd);
+    }
+  }
+  s->fs_appends.resize(std::min(n, s->fs_appends.size()));
+}
+
 /*
  * Erase the committed transaction's pending keys; see session.h. A set
  * whose key it did not put keeps its key while a file of it could not
@@ -421,10 +431,23 @@ void fileset_recover(db_t *db) {
 
 } // namespace sm1_internal
 
-/* Write one file of a file set, durably; see sm1.h. */
-int sm1::fileset_write(sm1::session_t *s, uint64_t storeid, uint64_t rg_id,
-                       uint32_t ver, std::string_view name,
-                       std::string_view bytes) {
+namespace {
+
+/*
+ * Create file name of file set (rg_id, ver) of store storeid, for the
+ * session's transaction to write, into fd, its directory into dir.
+ * Returns 0 or -1.
+ * 1. Check the transaction, the version, the name and the store.
+ * 2. Make the set's directories; sync each new one in its parent, up
+ *    to the database's directory, so the open finds the store's
+ *    directory for its pending keys.
+ * 3. Record the set as pending, before its first file exists.
+ * 4. Create the file, never over one that exists, and list it, so an
+ *    abort unlinks it whatever happens next.
+ */
+int make_file(sm1::session_t *s, uint64_t storeid, uint64_t rg_id, uint32_t ver,
+              std::string_view name, fs::path &dir, int &fd) {
+  // 1. The checks.
   if (xct_check_active(s) != 0 || check_ver(ver) != 0 ||
       check_name(name) != 0) {
     return -1;
@@ -436,17 +459,13 @@ int sm1::fileset_write(sm1::session_t *s, uint64_t storeid, uint64_t rg_id,
   if (!st.owner && xct_check_readonly(s) != 0) {
     return -1;
   }
-  fs::path dir = set_dir(st.rdb, storeid, rg_id);
+  // 2. The directories.
+  dir = set_dir(st.rdb, storeid, rg_id);
   std::error_code ec;
-  // Make the directories, and keep them.
   bool made = fs::create_directories(dir, ec);
   if (ec) {
     return set_errno_error(ec.value(), "make a file set directory");
   }
-  // A new directory's name, and its parents' up to colstore/, must
-  // survive a crash, so the open finds the store's directory for its
-  // pending keys: each is synced in its parent, up to the database's
-  // directory.
   if (made) {
     fs::path p = dir;
     for (int up = 0; up < 4; up++) {
@@ -456,18 +475,59 @@ int sm1::fileset_write(sm1::session_t *s, uint64_t storeid, uint64_t rg_id,
       }
     }
   }
-  // Record the set as pending before its first file exists.
+  // 3. Pending.
   if (pending_put(s, st, storeid, rg_id, ver) != 0) {
     return -1;
   }
+  // 4. The file.
   fs::path path = dir / (file_prefix(rg_id, ver) + std::string(name));
-  // A file is written once: an existing one is never replaced.
-  int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+  fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
   if (fd < 0) {
     return set_errno_error(errno, "create a file set file");
   }
-  // Listed now, so an abort unlinks it whatever happens next.
   s->fs_files.push_back(path.string());
+  return 0;
+}
+
+/*
+ * Sync and close the files the transaction appended to of file set
+ * (rg_id, ver) of store storeid, then their directory, before the
+ * set's key is put: the key names them. Returns 0 or -1.
+ */
+int appends_close(sm1::session_t *s, uint64_t storeid, uint64_t rg_id,
+                  uint32_t ver) {
+  bool any = false;
+  for (sm1::session_t::fs_append_t &a : s->fs_appends) {
+    if (a.storeid != storeid || a.rg_id != rg_id || a.ver != ver || a.fd < 0) {
+      continue;
+    }
+    bool ok = ::fdatasync(a.fd) == 0;
+    int e = errno;
+    ::close(a.fd);
+    a.fd = -1;
+    if (!ok) {
+      return set_errno_error(e, "sync a file set file");
+    }
+    any = true;
+  }
+  if (!any) {
+    return 0;
+  }
+  const store_t &st = session_store(s, storeid);
+  return st.cf ? sync_dir(set_dir(st.rdb, storeid, rg_id)) : 0;
+}
+
+} // namespace
+
+/* Write one file of a file set, durably; see sm1.h. */
+int sm1::fileset_write(sm1::session_t *s, uint64_t storeid, uint64_t rg_id,
+                       uint32_t ver, std::string_view name,
+                       std::string_view bytes) {
+  fs::path dir;
+  int fd = -1;
+  if (make_file(s, storeid, rg_id, ver, name, dir, fd) != 0) {
+    return -1;
+  }
   bool ok = write_all(fd, bytes.data(), bytes.size()) && ::fdatasync(fd) == 0;
   int e = errno;
   ::close(fd);
@@ -477,6 +537,56 @@ int sm1::fileset_write(sm1::session_t *s, uint64_t storeid, uint64_t rg_id,
   // The file's name must survive a crash.
   if (sync_dir(dir) != 0) {
     return -1;
+  }
+  return 0;
+}
+
+/*
+ * Append to one file of a file set; see sm1.h.
+ * 1. Find the file among those the transaction appended to: one closed
+ *    by its set's put takes no more.
+ * 2. Else make it, which refuses a file that exists, and list it open.
+ * 3. Append the bytes, unsynced: the set's put syncs them.
+ */
+int sm1::fileset_append(sm1::session_t *s, uint64_t storeid, uint64_t rg_id,
+                        uint32_t ver, std::string_view name,
+                        std::string_view bytes) {
+  // 1. Appended to before.
+  sm1::session_t::fs_append_t *a = nullptr;
+  for (sm1::session_t::fs_append_t &e : s->fs_appends) {
+    if (e.storeid == storeid && e.rg_id == rg_id && e.ver == ver &&
+        e.name == name) {
+      a = &e;
+      break;
+    }
+  }
+  if (a && a->fd < 0) {
+    return set_error(sm1::SM_ERR_INVALID,
+                     "file set ({}, {}) file {} was put, and takes no more",
+                     rg_id, ver, std::string(name));
+  }
+  if (a && xct_check_active(s) != 0) {
+    return -1;
+  }
+  // 2. A new file.
+  if (!a) {
+    fs::path dir;
+    int fd = -1;
+    if (make_file(s, storeid, rg_id, ver, name, dir, fd) != 0) {
+      if (sm1::SM_ERR_EXISTS == errnum()) {
+        return set_error(sm1::SM_ERR_INVALID,
+                         "file set ({}, {}) file {} exists: only a file "
+                         "fileset_append made takes an append",
+                         rg_id, ver, std::string(name));
+      }
+      return -1;
+    }
+    s->fs_appends.push_back({storeid, rg_id, ver, std::string(name), fd});
+    a = &s->fs_appends.back();
+  }
+  // 3. The bytes.
+  if (!write_all(a->fd, bytes.data(), bytes.size())) {
+    return set_errno_error(errno, "append to a file set file");
   }
   return 0;
 }
@@ -680,6 +790,10 @@ int sm1::fileset_put(sm1::session_t *s, uint64_t storeid, uint64_t rg_id,
   if (payload.size() > sm1::max_datalen) {
     return set_error(sm1::SM_ERR_INVALID, "value of {} bytes exceeds {}",
                      payload.size(), sm1::max_datalen);
+  }
+  // The files appended to are durable before the key names them.
+  if (xct_check_active(s) != 0 || appends_close(s, storeid, rg_id, ver) != 0) {
+    return -1;
   }
   return fs_write(s, storeid, rg_id, ver, payload, false);
 }
