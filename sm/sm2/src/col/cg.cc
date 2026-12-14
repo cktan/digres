@@ -19,8 +19,10 @@
  * The body, before zstd: the encoding byte, the row count, a byte
  * that says whether flag bytes follow, a flag byte a row if a row is
  * null, then the values as the encoding lays them out. Every value is
- * in the body: a column store table takes no varlena past its limit
- * (sm3::col_max_value).
+ * in the body, or its annex pointer: a value past sm3::col_max_value
+ * is in the annex of its RG version (annex.cc). A CG with an annex
+ * pointer has plain encoding, a bloom filter of the keys' hashes, and
+ * sorted false (../../COLANNEX_PLAN.md §7).
  *
  * A CG is decoded into arrays (cg_vec, ../../COLDECODE_PLAN.md).
  */
@@ -422,6 +424,12 @@ namespace {
 /* What a null row of a varlena type points at: an empty varlena. */
 constexpr char no_varlena[1] = {'\x03'};
 
+/* Whether v is an annex pointer: its mark, its vartag and its length. */
+bool is_annex_ptr(std::string_view v) {
+  return v.size() == sm2::annex_ptr_len && v[0] == sm2::varlena_toast &&
+         static_cast<uint8_t>(v[1]) == sm2::annex_tag;
+}
+
 /*
  * Whether v is one whole varlena by its header, neither compressed nor a
  * TOAST pointer, whose header says a length of 0.
@@ -441,8 +449,14 @@ bool is_varlena(std::string_view v) {
   return 0 == (header & 3) && v.size() == header >> 2;
 }
 
-/* The whole varlena at p, which is_varlena said yes to. */
+/*
+ * The whole varlena at p, which is_varlena said yes to, or the annex
+ * pointer, which is_annex_ptr did.
+ */
 std::string_view varlena_at(const char *p) {
+  if (*p == sm2::varlena_toast) {
+    return {p, sm2::annex_ptr_len};
+  }
   const uint8_t first = static_cast<uint8_t>(*p);
   const size_t len =
       first & 1 ? first >> 1 : sm2::load_le<uint32_t>({p, 4}) >> 2;
@@ -498,7 +512,8 @@ bool get_fixed(std::string_view &in, size_t n, const uint8_t *flags, size_t len,
  * Read n varlenas, put_str's, from the front of the body's in, and their
  * addresses into out. Returns false if one is cut short, or is no varlena.
  * 1. Its length; a null row's is 0.
- * 2. The varlena, whose header must say that length.
+ * 2. The varlena, whose header must say that length; or an annex
+ *    pointer, of its length and vartag.
  * 3. One with a 4-byte header is aligned to 4, as PostgreSQL's macros need:
  *    it is moved left, over the length just read.
  */
@@ -525,8 +540,8 @@ bool get_varlenas(std::string_view &in, size_t n, const uint8_t *flags,
       out[i] = no_varlena;
       continue;
     }
-    // 2. The varlena.
-    if (!is_varlena({p, len})) {
+    // 2. The varlena, or an annex pointer.
+    if (!is_varlena({p, len}) && !is_annex_ptr({p, len})) {
       return false;
     }
     // 3. Its alignment.
@@ -618,6 +633,23 @@ int sm2::cg_stats_decode(std::string_view &in, cg_stats_t &st) {
   return 0;
 }
 
+/* The hash a CG's bloom filter takes; see sm2.h. */
+uint64_t sm2::cg_key_hash(std::string_view key) { return key_hash(key); }
+
+/* The key and hash of an annexed value; see sm2.h. */
+int sm2::cg_annex_key(const cg_column_t &col, std::string_view value,
+                      std::string &key, uint64_t &hash) {
+  key.clear();
+  if (col.type->key_encode(value, col.typmod, col.collation, key) != 0) {
+    return -1;
+  }
+  hash = key_hash(key);
+  if (key.size() > cg_minmax_max) {
+    key.resize(cg_minmax_max);
+  }
+  return 0;
+}
+
 /* Build a CG; see sm2.h. */
 int sm2::cg_build(const cg_column_t &col, std::span<const cg_value_t> values,
                   cg_built_t &out) {
@@ -630,13 +662,22 @@ int sm2::cg_build(const cg_column_t &col, std::span<const cg_value_t> values,
   if (col.collation) {
     st.collation_version = std::string(collation_version(col.collation));
   }
+  // A CG with an annex pointer counts and filters by hashes: its
+  // annexed keys are cut.
+  bool annexed = false;
+  for (size_t i = 0; varlena && i < n; i++) {
+    annexed = annexed ||
+              (!values[i].isnull && sm2::varlena_is_toast(values[i].datum));
+  }
   // 1. Each value's key, for the statistics, the filter and order.
   std::vector<std::string> keys(n);
   std::vector<bool> nulls(n, false);
   std::unordered_set<std::string> distinct;
+  std::unordered_set<uint64_t> hashes;
   std::string last;
   bool any = false, finite = false;
-  st.sorted = true;
+  bool min_of_cut = false, max_of_cut = false;
+  st.sorted = !annexed;
   for (size_t i = 0; i < n; i++) {
     if (values[i].isnull) {
       nulls[i] = true;
@@ -644,14 +685,32 @@ int sm2::cg_build(const cg_column_t &col, std::span<const cg_value_t> values,
       continue;
     }
     std::string_view d = values[i].datum;
-    // The key is of the value: a varlena's payload, past its header,
-    // as every key of sm2's is (encode_key).
-    if (col.type->key_encode(varlena ? sm2::varlena_payload(d) : d, col.typmod,
-                             col.collation, keys[i]) != 0) {
-      return -1;
+    // An annex pointer's key and hash are the caller's; any other
+    // TOAST pointer has no place in a CG.
+    const bool cut = varlena && sm2::varlena_is_toast(d);
+    if (cut) {
+      if (!is_annex_ptr(d) || values[i].key.empty() ||
+          values[i].key.size() > cg_minmax_max) {
+        return sm1::seterr(sm1::SM_ERR_INVALID,
+                           "CG: a TOAST pointer, or an annex pointer "
+                           "without its key");
+      }
+      keys[i] = std::string(values[i].key);
+      hashes.insert(values[i].hash);
+    } else {
+      // The key is of the value: a varlena's payload, past its header,
+      // as every key of sm2's is (encode_key).
+      if (col.type->key_encode(varlena ? sm2::varlena_payload(d) : d,
+                               col.typmod, col.collation, keys[i]) != 0) {
+        return -1;
+      }
+      if (annexed) {
+        hashes.insert(key_hash(keys[i]));
+      } else {
+        distinct.insert(keys[i]);
+      }
     }
     const std::string &k = keys[i];
-    distinct.insert(k);
     if (any && k < last) {
       st.sorted = false;
     }
@@ -665,21 +724,33 @@ int sm2::cg_build(const cg_column_t &col, std::span<const cg_value_t> values,
     } else if (!sp.neg_inf.empty() && k == sp.neg_inf) {
       st.has_neg_inf = true;
     } else {
+      // A cut key that ties a min or a max makes it cut: the whole
+      // key may be past it.
       if (!finite) {
         st.min = st.max = k;
+        min_of_cut = max_of_cut = cut;
         finite = true;
       } else {
         if (k < st.min) {
           st.min = k;
+          min_of_cut = cut;
+        } else if (k == st.min) {
+          min_of_cut = min_of_cut || cut;
         }
         if (k > st.max) {
           st.max = k;
+          max_of_cut = cut;
+        } else if (k == st.max) {
+          max_of_cut = max_of_cut || cut;
         }
       }
     }
   }
-  st.distinct = static_cast<uint32_t>(distinct.size());
+  st.distinct =
+      static_cast<uint32_t>(annexed ? hashes.size() : distinct.size());
   // Cut min and max: a prefix of the min is still a lower bound.
+  st.min_cut = min_of_cut;
+  st.max_cut = max_of_cut;
   if (st.min.size() > cg_minmax_max) {
     st.min.resize(cg_minmax_max);
     st.min_cut = true;
@@ -688,8 +759,27 @@ int sm2::cg_build(const cg_column_t &col, std::span<const cg_value_t> values,
     st.max.resize(cg_minmax_max);
     st.max_cut = true;
   }
-  // 2. The filter: the exact set, or a bloom filter.
-  {
+  // 2. The filter: the exact set, or a bloom filter; of the hashes
+  // alone with an annex pointer.
+  auto bloom = [&](const std::vector<uint64_t> &hs) {
+    uint32_t nbits = static_cast<uint32_t>(hs.size()) * bloom_bits_per_key;
+    std::string bits((nbits + 7) / 8, '\0');
+    for (uint64_t h : hs) {
+      for (uint8_t p = 0; p < bloom_probes; p++) {
+        uint32_t b = probe_bit(h, p, nbits);
+        bits[b / 8] = static_cast<char>(bits[b / 8] | (1 << (b % 8)));
+      }
+    }
+    out.filter.push_back(static_cast<char>(filter_bloom));
+    out.filter.push_back(static_cast<char>(bloom_probes));
+    sm0::put_be32(out.filter, nbits);
+    out.filter.append(bits);
+  };
+  if (annexed) {
+    std::vector<uint64_t> hs(hashes.begin(), hashes.end());
+    std::sort(hs.begin(), hs.end());
+    bloom(hs);
+  } else {
     std::vector<std::string> fk(distinct.begin(), distinct.end());
     std::sort(fk.begin(), fk.end());
     size_t total = 0;
@@ -705,22 +795,14 @@ int sm2::cg_build(const cg_column_t &col, std::span<const cg_value_t> values,
         put_str(out.filter, k);
       }
     } else {
-      uint32_t nbits = static_cast<uint32_t>(fk.size()) * bloom_bits_per_key;
-      std::string bits((nbits + 7) / 8, '\0');
+      std::vector<uint64_t> hs;
       for (const std::string &k : fk) {
-        uint64_t h = key_hash(k);
-        for (uint8_t p = 0; p < bloom_probes; p++) {
-          uint32_t b = probe_bit(h, p, nbits);
-          bits[b / 8] = static_cast<char>(bits[b / 8] | (1 << (b % 8)));
-        }
+        hs.push_back(key_hash(k));
       }
-      out.filter.push_back(static_cast<char>(filter_bloom));
-      out.filter.push_back(static_cast<char>(bloom_probes));
-      sm0::put_be32(out.filter, nbits);
-      out.filter.append(bits);
+      bloom(hs);
     }
   }
-  // 3. Each row's datum; every value is in the CG.
+  // 3. Each row's datum: its value, or its annex pointer.
   std::vector<std::string> datums(n);
   for (size_t i = 0; i < n; i++) {
     if (!nulls[i]) {
@@ -728,12 +810,13 @@ int sm2::cg_build(const cg_column_t &col, std::span<const cg_value_t> values,
     }
   }
   // 4. The encoding: delta for sorted integers with no null, else
-  // a dictionary where it is smaller than plain, else plain.
+  // a dictionary where it is smaller than plain, else plain; plain
+  // with an annex pointer, as each pointer is distinct.
   uint8_t enc = enc_plain;
   std::vector<std::string> dict;
   if (is_int(col.type) && st.nulls == 0 && st.sorted && n > 0) {
     enc = enc_delta;
-  } else if (n > 0) {
+  } else if (n > 0 && !annexed) {
     // The dictionary holds datums, in key order; equal keys under a
     // non-deterministic collation are distinct datums still.
     std::vector<std::pair<std::string, std::string>> kd;

@@ -1618,11 +1618,15 @@ const char* build_flags();
 
 /*
  * One value for a CG: a datum's bytes as sm2::datum_bytes gives them,
- * a varlena's header included, or null.
+ * a varlena's header included, or null. An annexed value's datum is
+ * its annex pointer, and the caller gives its key and hash
+ * (cg_annex_key): the pointer has no key (../../COLANNEX_PLAN.md §7).
  */
 struct cg_value_t {
     std::string_view datum;
     bool             isnull = false;
+    std::string_view key;      /* an annex pointer's: cut to cg_minmax_max */
+    uint64_t         hash = 0; /* an annex pointer's: of its whole key */
 };
 
 /* The column a CG holds. */
@@ -1634,6 +1638,20 @@ struct cg_column_t {
 
 /* Min and max are cut to this many bytes (§6.1). */
 constexpr size_t cg_minmax_max = 32;
+
+/*
+ * The hash of key bytes that a CG's bloom filter takes. It is part of
+ * the file format: it never changes.
+ */
+uint64_t cg_key_hash(std::string_view key);
+
+/*
+ * The key of an annexed value of col, from the value's bytes with no
+ * varlena header: key, cut to cg_minmax_max bytes, and hash, of the
+ * whole key, for its cg_value_t. Returns 0, or -1 with the error set.
+ */
+int cg_annex_key(const cg_column_t& col, std::string_view value,
+                 std::string& key, uint64_t& hash);
 
 /*
  * A CG's zonemap (../COLSTORE.md §6.1). min and max are key bytes
@@ -1674,7 +1692,10 @@ struct cg_built_t {
 /*
  * Build a CG of values, in row order: encode them, choose the
  * encoding, compress, and make the statistics and the filter
- * (../COLSTORE.md §5, §6). Returns 0, or -1 with the error set.
+ * (../COLSTORE.md §5, §6). A CG with any annex pointer has plain
+ * encoding, a bloom filter, and sorted false; its min and max may
+ * be a cut key (../../COLANNEX_PLAN.md §7). Another TOAST pointer
+ * is SM_ERR_INVALID. Returns 0, or -1 with the error set.
  */
 int cg_build(const cg_column_t& col, std::span<const cg_value_t> values,
              cg_built_t& out);
@@ -1692,8 +1713,9 @@ struct cg_vec_t {
     const void*     values; /* flat: one a row; a dictionary: dict_n.
                                A fixed type: its len bytes each,
                                aligned to 8. A varlena type: const
-                               char* each, at a varlena; one with a
-                               4-byte header is aligned to 4 */
+                               char* each, at a varlena, or at an
+                               annex pointer; one with a 4-byte
+                               header is aligned to 4 */
     const uint32_t* codes;  /* a dictionary: row i is
                                values[codes[i]]; nullptr: flat */
     uint32_t        dict_n; /* a dictionary: the values; 0: flat */
@@ -1718,8 +1740,8 @@ uint32_t cg_rows(const cg_t* cg);
 void cg_vec(const cg_t* cg, cg_vec_t& out);
 
 /*
- * Row i of a CG: 0 with datum viewing the value, valid until
- * cg_close; 1 if it is null. Every value is in the CG.
+ * Row i of a CG: 0 with datum viewing the value, or its annex
+ * pointer, valid until cg_close; 1 if it is null.
  */
 int cg_get(const cg_t* cg, uint32_t i, std::string_view& datum);
 

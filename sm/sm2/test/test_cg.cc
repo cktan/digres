@@ -64,8 +64,11 @@ std::vector<sm2::cg_value_t> values(const std::vector<std::string> &d,
   return v;
 }
 
-/* The length of the varlena at p, by its header. */
+/* The length of the varlena at p, by its header; an annex pointer's. */
 size_t varlena_size(const char *p) {
+  if (*p == sm2::varlena_toast) {
+    return sm2::annex_ptr_len;
+  }
   if (*p & 1) {
     return static_cast<unsigned char>(*p) >> 1;
   }
@@ -990,4 +993,117 @@ TEST_CASE("pruning never skips a match") {
       }
     }
   }
+}
+
+namespace {
+
+/* A text of n bytes that begins with head, then repeats fill. */
+std::string long_text(const std::string &head, size_t n, char fill) {
+  std::string t = head;
+  t.resize(n, fill);
+  return t;
+}
+
+/*
+ * The value of an annexed text t for a CG: its annex pointer, and its
+ * key and hash from cg_annex_key; key is kept in keep.
+ */
+sm2::cg_value_t annexed(const std::string &t, const std::string &ptr,
+                        std::string &keep) {
+  uint64_t hash = 0;
+  REQUIRE(sm2::cg_annex_key(column(sm2::type_text), t, keep, hash) == 0);
+  return {ptr, false, keep, hash};
+}
+
+} // namespace
+
+// Verify a CG of short texts and annex pointers: plain, a bloom filter
+// of the whole keys' hashes, sorted false, and a cut max that prunes
+// right (../../COLANNEX_PLAN.md §7).
+// 1. Rows: "apple"; L1, "m" then 3,000 bytes, annexed; a null;
+//    "zebra"; L2, "zz" then 3,000 bytes, annexed.
+// 2. The CG reads back, each annex pointer as it was given.
+// 3. Plain encoding, a bloom filter, sorted false, 4 distinct; min is
+//    "apple", whole; max is L2's key, cut.
+// 4. = L1 and = L2 by their whole keys may match; = "absent" does not.
+// 5. A lower bound at L2's whole key may match; one past its cut key
+//    does not.
+TEST_CASE("a CG with annex pointers prunes by their keys") {
+  const std::string l1 = long_text("m", 3000, 'q');
+  const std::string l2 = long_text("zz", 3000, 'a');
+  const std::string p1 = sm2::make_annex_ptr({3000, 9, 7, 0, 0});
+  const std::string p2 = sm2::make_annex_ptr({3000, 9, 7, 0, 3004});
+  // 1. The rows.
+  std::string k1, k2;
+  std::string apple = datum(sm2::type_text, "apple");
+  std::string zebra = datum(sm2::type_text, "zebra");
+  std::vector<sm2::cg_value_t> v = {
+      {apple}, annexed(l1, p1, k1), {"", true}, {zebra}, annexed(l2, p2, k2)};
+  CHECK(k1.size() == sm2::cg_minmax_max);
+  // 2. Back.
+  sm2::cg_built_t b = round_trip(column(sm2::type_text), v);
+  // 3. Its form and statistics.
+  CHECK(encoding_of(b.file) == 1);
+  CHECK(filter_kind(b.filter) == 2);
+  CHECK_FALSE(b.stats.sorted);
+  CHECK(b.stats.distinct == 4);
+  CHECK(b.stats.nulls == 1);
+  CHECK(b.stats.min == key(sm2::type_text, "apple"));
+  CHECK_FALSE(b.stats.min_cut);
+  CHECK(b.stats.max == k2);
+  CHECK(b.stats.max_cut);
+  // 4. Equality.
+  const sm2::cg_column_t col = column(sm2::type_text);
+  CHECK(sm2::cg_may_match(col, b.stats, b.filter,
+                          equal_to(key(sm2::type_text, l1))));
+  CHECK(sm2::cg_may_match(col, b.stats, b.filter,
+                          equal_to(key(sm2::type_text, l2))));
+  CHECK(sm2::cg_may_match(col, b.stats, b.filter,
+                          equal_to(key(sm2::type_text, "apple"))));
+  CHECK_FALSE(sm2::cg_may_match(col, b.stats, b.filter,
+                                equal_to(key(sm2::type_text, "absent"))));
+  // 5. Ranges past the cut max.
+  sm2::cg_bound_t lo;
+  lo.not_null = lo.has_lo = true;
+  lo.lo = key(sm2::type_text, l2);
+  CHECK(sm2::cg_may_match(col, b.stats, b.filter, lo));
+  lo.lo = key(sm2::type_text, std::string(40, 'z'));
+  CHECK_FALSE(sm2::cg_may_match(col, b.stats, b.filter, lo));
+}
+
+// Verify a CG refuses a pointer that is not an annex pointer with its
+// key, and its file refuses a malformed annex pointer.
+// 1. A row TOAST pointer: SM_ERR_INVALID.
+// 2. An annex pointer with no key: SM_ERR_INVALID.
+// 3. A CG of an annex pointer and "abc" opens; with the pointer's
+//    vartag changed to 0x40, or its mark to a short varlena's, it
+//    fails to open.
+TEST_CASE("a CG refuses a pointer that is not an annex pointer") {
+  const size_t hdr = 6; // the encoding, the rows, and the flags' byte
+  const sm2::cg_column_t col = column(sm2::type_text);
+  sm2::cg_built_t b;
+  // 1. A row TOAST pointer.
+  std::string t = sm2::make_toast_ptr({3000, 9, 42});
+  CHECK(sm2::cg_build(col, std::vector<sm2::cg_value_t>{{t}}, b) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+  // 2. No key.
+  std::string p = sm2::make_annex_ptr({3000, 9, 7, 0, 0});
+  CHECK(sm2::cg_build(col, std::vector<sm2::cg_value_t>{{p}}, b) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+  // 3. A malformed pointer in the file.
+  std::string k;
+  std::vector<sm2::cg_value_t> v = {annexed(long_text("x", 3000, 'y'), p, k),
+                                    {datum(sm2::type_text, "abc")}};
+  b = round_trip(col, v);
+  auto changed = [&](size_t at, char c) {
+    std::string body = body_of(b.file);
+    body[at] = c;
+    return with_body(b.file, body);
+  };
+  CHECK("" ==
+        open_error(changed(hdr + 4 + 1, char(sm2::annex_tag)), sm2::type_text));
+  CHECK("" !=
+        open_error(changed(hdr + 4 + 1, char(sm2::toast_tag)), sm2::type_text));
+  CHECK("" !=
+        open_error(changed(hdr + 4, char((30 << 1) | 1)), sm2::type_text));
 }
