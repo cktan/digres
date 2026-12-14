@@ -241,6 +241,12 @@ struct sm1::session_t {
     uint32_t ver = 0;
   };
   std::vector<fs_pending_t> fs_pending;
+  /*
+   * The file sets of a permanent store whose key the transaction put,
+   * in put order. A commit unlinks the files of a pending set not
+   * here: no key names them.
+   */
+  std::vector<fs_pending_t> fs_puts;
   size_t undo_bytes = 0; /* what undo holds, keys included */
 
   /*
@@ -261,6 +267,7 @@ struct sm1::session_t {
     size_t loaded_stores = 0;        /* loaded_stores.size() at the mark */
     size_t fs_files = 0;             /* fs_files.size() at the mark */
     size_t fs_pending = 0;           /* fs_pending.size() at the mark */
+    size_t fs_puts = 0;              /* fs_puts.size() at the mark */
   };
   std::vector<mark_t> savepoints;
   /*
@@ -818,7 +825,10 @@ void fileset_drop_store(const rocksdb::DB *rdb, uint64_t storeid);
  * the file sets of those pending keys.
  */
 void fileset_discard(sm1::session_t *session, size_t files, size_t pending);
-/* Erase the committed transaction's pending keys. */
+/*
+ * Erase the committed transaction's pending keys, after it unlinks the
+ * files of each pending set whose key it did not put.
+ */
 void fileset_committed(sm1::session_t *session) noexcept;
 /*
  * At open, after recovery: settle each pending key, and remove the

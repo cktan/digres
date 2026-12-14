@@ -32,6 +32,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <filesystem>
 
 using namespace sm1_internal;
@@ -302,10 +303,32 @@ void fileset_discard(sm1::session_t *s, size_t files, size_t pending) {
   s->fs_pending.resize(std::min(pending, s->fs_pending.size()));
 }
 
-/* Erase the committed transaction's pending keys; see session.h. */
+/*
+ * Erase the committed transaction's pending keys; see session.h. A set
+ * whose key it did not put keeps its key while a file of it could not
+ * be unlinked, so the next open unlinks it.
+ */
 void fileset_committed(sm1::session_t *s) noexcept {
-  pending_erase(s->db, s->fs_pending, 0);
+  std::vector<sm1::session_t::fs_pending_t> settled;
+  for (const sm1::session_t::fs_pending_t &p : s->fs_pending) {
+    bool put = std::any_of(s->fs_puts.begin(), s->fs_puts.end(), [&](auto &q) {
+      return q.storeid == p.storeid && q.rg_id == p.rg_id && q.ver == p.ver;
+    });
+    if (!put) {
+      store_t st = db_store(s->db, p.storeid);
+      if (st.cf && !fileset_unlink(st.rdb, p.storeid, p.rg_id, p.ver)) {
+        log_msg(sm1::loglevel_t::warn,
+                "database {}: unlinking file set ({}, {}) of store {}, "
+                "never put, failed; the next open unlinks it",
+                s->db->name.c_str(), p.rg_id, p.ver, p.storeid);
+        continue;
+      }
+    }
+    settled.push_back(p);
+  }
+  pending_erase(s->db, settled, 0);
   s->fs_pending.clear();
+  s->fs_puts.clear();
 }
 
 /*
@@ -315,8 +338,9 @@ void fileset_committed(sm1::session_t *s) noexcept {
  * directory.
  * 1. For each store directory: if the store is gone, remove the
  *    directory, as its drop did not finish.
- * 2. For each pending key of the store: if its writer is prepared,
- *    hand it to the prepared transaction, whose fate settles it.
+ * 2. For each pending key of the store: if its writer is prepared
+ *    and put the set's key, hand it to the prepared transaction,
+ *    whose fate settles it.
  * 3. Else, if no committed put of its file set's key keeps the files,
  *    unlink them.
  * 4. Erase the pending key, unless a file could not be unlinked.
@@ -362,15 +386,17 @@ void fileset_recover(db_t *db) {
           v.size() != 8) {
         continue; // not one: left alone
       }
-      // 2. A prepared writer's.
+      // 2. A prepared writer's, whose put keeps the files; a set it
+      //    never put goes now, as it can put none from here.
+      bool kept = set_kept(db, st, rg_id, ver);
       auto g = prepared.find(sm0::get_be64(v.data()));
-      if (g != prepared.end()) {
+      if (g != prepared.end() && kept) {
         g->second->fs_pending.push_back({storeid, rg_id, ver});
+        g->second->fs_puts.push_back({storeid, rg_id, ver});
         continue;
       }
       // 3. Its files, unless a committed put keeps them.
-      if (!set_kept(db, st, rg_id, ver) &&
-          !fileset_unlink(st.rdb, storeid, rg_id, ver)) {
+      if (!kept && !fileset_unlink(st.rdb, storeid, rg_id, ver)) {
         log_msg(sm1::loglevel_t::warn,
                 "database {}: unlinking file set ({}, {}) of store {} "
                 "failed; the next open tries again",
@@ -627,6 +653,10 @@ int fs_write(sm1::session_t *s, uint64_t storeid, uint64_t rg_id, uint32_t ver,
       st.rdb->Put(store_write_options(st), st.cf, vkey, vval);
   if (!status.ok()) {
     return set_status_error(status, "write a file set key");
+  }
+  // A put names the files: a commit keeps them.
+  if (!erase && !st.owner) {
+    s->fs_puts.push_back({storeid, rg_id, ver});
   }
   count_write(st, uk, vkey.size() + vval.size());
   s->seq = seq;

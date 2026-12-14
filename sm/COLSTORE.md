@@ -1256,6 +1256,9 @@ A listing of a directory or of S3 never decides it.
     transaction, whose `COMMIT PREPARED` erases it, and whose
     `ROLLBACK PREPARED` unlinks the files of its file sets, then
     erases it.
+  - A commit first unlinks the files of each pending set whose
+    key it did not put, or whose put a rollback to a savepoint
+    undid: no key names them.
   - A crash between the commit and the erase leaves a pending
     key beside a committed key. That is no error: the open keeps
     the files.
@@ -1272,7 +1275,8 @@ A listing of a directory or of S3 never decides it.
   2. Remove the directory of a store that is gone: its drop did
      not finish before the crash.
   3. Read the pending keys of each store. Hand a key whose
-     writer is prepared to the prepared transaction.
+     writer is prepared, and put the set's key, to the prepared
+     transaction. A set it did not put goes as in the next step.
   4. Else, judge the file set's key by its newest committed or
      prepared version. A committed or prepared put keeps the
      files. A committed erase, or no such version, unlinks

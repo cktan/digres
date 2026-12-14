@@ -256,6 +256,7 @@ void reset(sm1::session_t *s) {
   // Their pending keys were erased, or went with a prepare.
   s->fs_files.clear();
   s->fs_pending.clear();
+  s->fs_puts.clear();
   // Its on_commit functions go with it, run or not.
   s->on_commit.clear();
   // The savepoints end with the transaction.
@@ -446,6 +447,7 @@ int savepoint(sm1::session_t *s) {
   m.loaded_stores = s->loaded_stores.size();
   m.fs_files = s->fs_files.size();
   m.fs_pending = s->fs_pending.size();
+  m.fs_puts = s->fs_puts.size();
   // Mark the lock list: only this session's thread changes it.
   m.locks = s->locks.mark();
   s->savepoints.push_back(m);
@@ -665,6 +667,7 @@ int rollback(sm1::session_t *s, int depth) {
   // Unlink the file set files written since the mark: their keys
   // are gone with the undo list above.
   fileset_discard(s, m.fs_files, m.fs_pending);
+  s->fs_puts.resize(m.fs_puts); // their keys are gone with the undo
 
   // Stop counting the entries undone.
   for (size_t i = m.undo; i < s->undo.size(); i++) {
@@ -1177,6 +1180,7 @@ std::unique_ptr<sm1::session_t> make_prepared(sm1::session_t *s,
   g->dropped_seqs = s->dropped_seqs;
   // Its pending file sets: its fate settles them.
   g->fs_pending = s->fs_pending;
+  g->fs_puts = s->fs_puts;
   g->begin_seq = s->begin_seq;
   // Name it by gid.
   g->prepared_gid = gid;

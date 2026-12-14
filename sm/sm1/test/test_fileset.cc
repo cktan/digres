@@ -626,3 +626,68 @@ TEST_CASE("a file that cannot be unlinked keeps its key") {
   CHECK(f.pending().empty());
   CHECK(fs::exists(f.path(2, 0, "1")));
 }
+
+// Verify a commit unlinks the files of each pending set whose key it
+// did not put, and keeps those it put: no file is left that no key
+// names.
+// 1. Write files of (1, 0) and put its key; write files of (2, 0) and
+//    put none.
+// 2. Write files of (3, 0), set a savepoint, put its key, and roll
+//    back: the put is undone, the files stay.
+// 3. Commit: (1, 0)'s files stay; (2, 0)'s and (3, 0)'s are gone;
+//    nothing is pending.
+TEST_CASE("a commit unlinks the files of a file set it did not put") {
+  fs_fixture_t f;
+  sm1::session_t *s = f.s();
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  // 1. One put, one not.
+  make_set(s, f.store(), 1, 0, "a");
+  REQUIRE(sm1::fileset_write(s, f.store(), 2, 0, "1", "one") == 0);
+  // 2. A put rolled back.
+  REQUIRE(sm1::fileset_write(s, f.store(), 3, 0, "1", "one") == 0);
+  int depth = sm1::savepoint(s);
+  REQUIRE(depth == 1);
+  REQUIRE(sm1::fileset_put(s, f.store(), 3, 0, "c") == 0);
+  REQUIRE(sm1::rollback(s, depth) == 0);
+  CHECK(fs::exists(f.path(3, 0, "1")));
+  // 3. The commit.
+  REQUIRE(sm1::commit(s) == 0);
+  CHECK(fs::exists(f.path(1, 0, "1")));
+  CHECK(fs::exists(f.path(1, 0, "2")));
+  CHECK_FALSE(fs::exists(f.path(2, 0, "1")));
+  CHECK_FALSE(fs::exists(f.path(3, 0, "1")));
+  CHECK(f.pending().empty());
+}
+
+// Verify a prepared transaction's set that it never put goes at the
+// open, as it can put none from then, and its set it put stays.
+// 1. W writes files of (1, 0) and puts its key, writes files of (2, 0)
+//    and puts none, and prepares as "g"; reopen.
+// 2. (2, 0)'s files are gone; (1, 0)'s stay, still pending.
+// 3. COMMIT PREPARED "g": (1, 0) is listed, and nothing is pending.
+TEST_CASE("the open unlinks a prepared transaction's set it did not put") {
+  fs_fixture_t f;
+  // 1. Prepared, then the restart.
+  sm1::session_t *w = f.open();
+  REQUIRE(sm1::begin(w, sm1::xctlevel_t::read_committed) == 0);
+  make_set(w, f.store(), 1, 0, "a");
+  REQUIRE(sm1::fileset_write(w, f.store(), 2, 0, "1", "one") == 0);
+  REQUIRE(sm1::prepare(w, "g") == 0);
+  REQUIRE(sm1::closedb(w) == 0);
+  f.reopen();
+  // 2. Settled at the open.
+  CHECK(fs::exists(f.path(1, 0, "1")));
+  CHECK_FALSE(fs::exists(f.path(2, 0, "1")));
+  REQUIRE(f.pending().size() == 1);
+  CHECK(f.pending()[0] == std::make_pair<uint64_t, uint32_t>(1, 0));
+  // 3. Committed.
+  sm1::session_t *s = f.s();
+  REQUIRE(sm1::commit_prepared(s, "g") == 0);
+  CHECK(f.pending().empty());
+  CHECK(fs::exists(f.path(1, 0, "1")));
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  auto sets = listed(s, f.store());
+  REQUIRE(sets.size() == 1);
+  CHECK(sets[0].rg_id == 1);
+  REQUIRE(sm1::commit(s) == 0);
+}
