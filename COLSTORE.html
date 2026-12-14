@@ -101,9 +101,9 @@ ul{margin:0 0 12px;padding-left:20px}li{margin-bottom:6px;max-width:70ch}
 
 <span class="c">-- The seal, its own transaction:</span>
 <span class="c">--  1. sealed tombstones over delta rows 1..10000</span>
-<span class="c">--  2. pending key (1, 0), its own commit; CG files of RG 1, version 0; fsync</span>
+<span class="c">--  2. pending key (1, 0), synced; CG files of RG 1, version 0; fsync</span>
 <span class="c">--  3. RG key (1, 0): zonemaps; a filter key per CG</span>
-<span class="c">--  4. commit</span>
+<span class="c">--  4. commit; then the pending key is erased</span>
 
 <span class="k">UPDATE</span> ev <span class="k">SET</span> amount = 4 <span class="k">WHERE</span> _id = 900;
 <span class="c">-- place (1, 0, 899): a delete marker there,</span>
@@ -138,7 +138,7 @@ ul{margin:0 0 12px;padding-left:20px}li{margin-bottom:6px;max-width:70ch}
       <ul>
         <li>A CG file: zstd body (encoding, flags, values; plain, dictionary, or delta for sorted ints), zonemap, filter, and a 38-byte tail with sizes and a CRC32C.</li>
         <li>The RG key also holds each file's size and CRC32C; every read checks them.</li>
-        <li>sm1 owns the files as a file set: record as pending, write and fsync, put the key, unlink on abort, delete in GC, recover pending sets at open. sm3 never sees a path.</li>
+        <li>sm1 owns the files as a file set: record as pending, write and fsync, put the key, erase the pending key when the transaction ends, unlink on abort, delete in GC, settle pending sets at open. sm3 never sees a path.</li>
         <li>Files will move to S3; immutable files make the local cache need no invalidation.</li>
       </ul>
     </div>
@@ -153,10 +153,10 @@ ul{margin:0 0 12px;padding-left:20px}li{margin-bottom:6px;max-width:70ch}
           <tr><td>filter keys</td><td><code>be64(rg_id) ‖ ver ‖ be16(attnum+1)</code></td></tr>
           <tr><td>RG lock names</td><td><code>be64(rg_id)</code>, never written</td></tr>
           <tr><td>RG keys</td><td>class <code>0x05 ‖ be64(rg_id) ‖ ver</code></td></tr>
-          <tr><td>pending file sets</td><td><code>be64(rg_id) ‖ ver</code>, committed before the files are written</td></tr>
+          <tr><td>pending file sets</td><td>class <code>0x06 ‖ be64(rg_id) ‖ ver</code>, unversioned; its value is the writer's <code>xid</code>; put, synced, before the first file</td></tr>
         </tbody>
       </table></div>
-      <p class="foot" style="margin-top:8px">All versioned (<code>~wts ‖ ~seq</code> tail). <code>ver</code> is one byte, 0 to 3.</p>
+      <p class="foot" style="margin-top:8px">All versioned (<code>~wts ‖ ~seq</code> tail) but the pending key and the lock names. <code>ver</code> is one byte, 0 to 3.</p>
     </div>
   </div>
 </div></section>
@@ -249,8 +249,8 @@ ul{margin:0 0 12px;padding-left:20px}li{margin-bottom:6px;max-width:70ch}
 <span class="k">COMMIT</span>;</pre>
       <h3>Abort, savepoints and 2PC</h3>
       <ul>
-        <li><b>Abort or rollback to a savepoint</b>: the undo list removes markers and delta writes; files a bulk load wrote are unlinked from the transaction's list.</li>
-        <li><b>A crash</b> is an abort: recovery at open unlinks the files of each pending key whose transaction did not commit.</li>
+        <li><b>Abort or rollback to a savepoint</b>: the undo list removes markers and delta writes; files a bulk load wrote are unlinked from the transaction's list, then their pending keys are erased.</li>
+        <li><b>A crash</b> is an abort: at open, recovery unlinks the files of each pending key whose file set has no committed or prepared put.</li>
         <li><b>The seal is pessimistic</b>: its sealed tombstones lock the rows to its commit, so a writer of one waits, then follows <code>SM_ERR_SEALED</code> into the RG.</li>
         <li><b>A prepared transaction</b> keeps its IX on each RG it wrote, so the sealer's jobs give up on that RG. It holds the GC watermark back, across a restart too. Its seal counts wait for <code>COMMIT PREPARED</code>.</li>
       </ul>
@@ -268,11 +268,10 @@ ul{margin:0 0 12px;padding-left:20px}li{margin-bottom:6px;max-width:70ch}
         <li>Read the delta store's <code>_id</code>s and bytes. Below 10k rows and 128 MB, stop.</li>
         <li>For each row until the RG is full: try X on its delta key (a held lock skips the row), erase it with a sealed tombstone, and add the exact row the erase gave back to the RG in memory.</li>
         <li>Too few rows for a full RG: abort the transaction. There is no partial RG.</li>
-        <li>Draw an <code>rg_id</code>. In its own short transaction, put and commit a pending key for <code>(rg_id, 0)</code>.</li>
-        <li>Write the CG files of <code>(rg_id, 0)</code>, then fsync the files and the directories.</li>
+        <li>Draw an <code>rg_id</code>. Write the CG files of <code>(rg_id, 0)</code>, then fsync the files and the directories. Before the first file, sm1 puts the pending key of <code>(rg_id, 0)</code>, synced.</li>
         <li>Put the RG key and a filter key for each CG.</li>
         <li>Erase the TOAST chunks of the rows taken.</li>
-        <li><b>Commit.</b> Tombstones, RG key, filter keys and TOAST erases become visible together, and the pending key is erased.</li>
+        <li><b>Commit.</b> Tombstones, RG key, filter keys and TOAST erases become visible together. sm1 then erases the pending key.</li>
       </ol>
       <div class="key">The files are durable before any key names them, and only the commit of the key makes them part of the table. A file on disk proves nothing; RocksDB decides. A pending key says which files may exist, so recovery never lists a directory.</div>
     </div>
@@ -290,8 +289,8 @@ ul{margin:0 0 12px;padding-left:20px}li{margin-bottom:6px;max-width:70ch}
         <thead><tr><th>Ends at</th><th>Left behind</th><th>Cleaned up by</th></tr></thead>
         <tbody>
           <tr><td data-l="">steps 1 to 3</td><td data-l="Left">uncommitted tombstones only</td><td data-l="By">nothing: an uncommitted version is dead</td></tr>
-          <tr><td data-l="">steps 4 to 7</td><td data-l="Left">a pending key, and CG files that no committed key names</td><td data-l="By">an abort unlinks the files and erases the pending key; after a crash, recovery at open reads the pending keys, unlinks their files and erases them</td></tr>
-          <tr><td data-l="">after step 8</td><td data-l="Left">the new RG, durable: files fsynced, key committed</td><td data-l="By">nothing to do</td></tr>
+          <tr><td data-l="">steps 4 to 6</td><td data-l="Left">a pending key, and CG files that no committed key names</td><td data-l="By">an abort unlinks the files and erases the pending key; after a crash, recovery at open reads the pending keys, unlinks their files and erases them</td></tr>
+          <tr><td data-l="">after step 7</td><td data-l="Left">the new RG, durable: files fsynced, key committed; maybe its pending key, if the crash came before the erase</td><td data-l="By">recovery at open keeps the files and erases the pending key</td></tr>
         </tbody>
       </table></div>
       <h3>Writers meanwhile</h3>
@@ -305,8 +304,8 @@ ul{margin:0 0 12px;padding-left:20px}li{margin-bottom:6px;max-width:70ch}
   </div>
   <h3>The same rule elsewhere</h3>
   <ul>
-    <li><b>A bulk load</b> writes RGs in the statement's own transaction: a pending key first, committed on its own, then files, then keys. Its commit erases the pending key; its abort unlinks the files and erases it, and the undo list removes the keys.</li>
-    <li><b>RG compaction</b> puts <code>(rg_id, v+1)</code> and erases <code>(rg_id, v)</code> in one commit. It records a pending key for <code>(rg_id, v+1)</code> before it writes the files, and the commit erases it.</li>
+    <li><b>A bulk load</b> writes RGs in the statement's own transaction: for each RG, the pending key, synced, then files, then keys. After its commit, sm1 erases the pending keys; its abort unlinks the files and erases them, and the undo list removes the keys.</li>
+    <li><b>RG compaction</b> puts <code>(rg_id, v+1)</code> and erases <code>(rg_id, v)</code> in one commit. sm1 records a pending key for <code>(rg_id, v+1)</code> before the first file, and erases it after the commit. A crash before the commit leaves <code>(rg_id, v+1)</code>'s files, which the open unlinks; <code>(rg_id, v)</code> stays.</li>
     <li><b>Elimination</b>, the seal in reverse, puts the live rows into the delta store as moved-in versions and erases the RG key in one commit.</li>
     <li><b>One RG per transaction.</b> A seal job with more rows seals them one RG at a time, so its row locks last for one RG only.</li>
   </ul>
@@ -348,7 +347,7 @@ ul{margin:0 0 12px;padding-left:20px}li{margin-bottom:6px;max-width:70ch}
   <div>
     <h2>Rules that keep it correct</h2>
     <ul>
-      <li><b>A file is durable before anything names it.</b> Record the files as pending, write and fsync them and the directories, then put the RG key, in the writer's transaction.</li>
+      <li><b>A file is durable before anything names it.</b> Record the file set as pending, synced; write and fsync the files and the directories; then put the RG key, in the writer's transaction.</li>
       <li><b>A snapshot sees each row once.</b> The seal's tombstones and RG key commit together; so do a compaction's new and erased RG keys.</li>
       <li><b>The sealer never fails a user transaction.</b> Sealed tombstones and moved-in versions are transparent to first-committer-wins, as VACUUM is in PostgreSQL. A writer that meets a sealed row gets <code>SM_ERR_SEALED</code> internally and follows it into the RG.</li>
     </ul>
@@ -356,7 +355,8 @@ ul{margin:0 0 12px;padding-left:20px}li{margin-bottom:6px;max-width:70ch}
   <div>
     <ul style="margin-top:52px">
       <li><b>Old snapshots keep old versions.</b> RG compaction waits for no reader; GC deletes a version's files once its erase is at or below the watermark.</li>
-      <li><b>A crash is an abort.</b> At open, recovery reads the pending keys and deletes the files of each one whose transaction neither committed nor is prepared; a prepared transaction keeps its files. No directory is listed.</li>
+      <li><b>A crash is an abort.</b> At open, recovery lists only <code>colstore/</code>, one directory per store, and removes the directory of a store that is gone. It reads each store's pending keys: a prepared writer's key goes to its prepared transaction; otherwise the files stay if the file set's key has a committed or prepared put, and are unlinked if not. Then the key is erased. No file set's directory is listed.</li>
+      <li><b>GC unlinks before it deletes.</b> An erased RG key's files are unlinked first, then its versions go; a failed unlink keeps the key for a later try.</li>
       <li><b>No partial RG.</b> The seal and a bulk load write only full RGs; only RG compaction makes a smaller version. An idle table keeps its last rows in the delta store.</li>
     </ul>
   </div>
