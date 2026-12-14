@@ -1,13 +1,18 @@
 # COLANNEX_PLAN: long values of a column store table
 
-Status: being built. Steps "sm2: the annex pointer", "sm1:
-append to a file set", "sm2: the annex module", "sm2: a CG with
-annex pointers", "sm3: write annexes" and "sm3: delta writes
-resolve annex pointers" of §10 are done; the last two in one
-commit, as either alone would let a delta row hold an annex
-pointer. `rg_build_to_delta` leaves its annex to the commit,
-which unlinks a file set whose key it never put. An amendment
-to
+Status: being built. Of the steps of §10, these are done:
+
+- "sm2: the annex pointer";
+- "sm1: append to a file set";
+- "sm2: the annex module";
+- "sm2: a CG with annex pointers";
+- "sm3: write annexes" and "sm3: delta writes resolve annex
+  pointers", in one commit, as either alone would let a delta
+  row hold an annex pointer;
+- "sm: `sm_toast_fetch` reads annex pointers".
+
+`rg_build_to_delta` leaves its annex to the commit, which unlinks
+a file set whose key it never put. An amendment to
 [`COLSTORE.md`](COLSTORE.md): §12 lists the sections it changes
 once built.
 

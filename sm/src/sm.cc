@@ -2686,7 +2686,20 @@ int sm_tbl_decode(sm_tbl_t *tbl, const void *tuple, size_t len, size_t ordinal,
   });
 }
 
-/* Read the value a TOAST pointer of the table names. */
+namespace {
+
+/*
+ * The pointer at v, whose first byte is varlena_toast: an annex
+ * pointer's bytes by its vartag, else a TOAST pointer's.
+ */
+std::string_view pointer_at(const char *v) {
+  return {v, static_cast<uint8_t>(v[1]) == sm2::annex_tag ? sm2::annex_ptr_len
+                                                          : sm2::toast_ptr_len};
+}
+
+} // namespace
+
+/* Read the value a TOAST or annex pointer of the table names. */
 int sm_tbl_fetch(sm_tbl_t *tbl, sm_datum_t val, std::string *out) {
   return guard(tbl ? tbl->session : nullptr, [&] {
     if (!tbl || !val || !out) {
@@ -2697,11 +2710,11 @@ int sm_tbl_fetch(sm_tbl_t *tbl, sm_datum_t val, std::string *out) {
       return sm1::seterr(sm1::SM_ERR_INVALID,
                          "sm_tbl_fetch: not a TOAST pointer");
     }
-    return sm3::tbl_fetch(tbl->table, {v, sm2::toast_ptr_len}, *out);
+    return sm3::tbl_fetch(tbl->table, pointer_at(v), *out);
   });
 }
 
-/* Read the value a TOAST pointer names, by its store alone. */
+/* Read the value a TOAST or annex pointer names, by its store alone. */
 int sm_toast_fetch(sm_session_t *session, sm_datum_t val, std::string *out) {
   return guard(session, [&] {
     if (!session || !val || !out) {
@@ -2714,7 +2727,12 @@ int sm_toast_fetch(sm_session_t *session, sm_datum_t val, std::string *out) {
       return sm1::seterr(sm1::SM_ERR_INVALID,
                          "sm_toast_fetch: not a TOAST pointer");
     }
-    return sm2::toast_fetch(session_of(session), {v, sm2::toast_ptr_len}, *out);
+    // An annex pointer names its row group's file set, read as is.
+    sm2::annex_ptr_t p;
+    if (sm2::parse_annex_ptr(pointer_at(v), p)) {
+      return sm2::annex_fetch(session_of(session), p, *out);
+    }
+    return sm2::toast_fetch(session_of(session), pointer_at(v), *out);
   });
 }
 

@@ -1426,6 +1426,13 @@ int sm_set_index_evaluator(sm_env_t* env, sm_index_eval_fn fn, void* ctx);
  * sm_datum_is_toast tells and sm_tbl_fetch reads. sm moves a row's
  * longest values out once its tuple passes 2000 bytes.
  *
+ * A column store table's row group holds a value past 2,048 bytes in
+ * its annex, with TOAST on or off (../COLANNEX_PLAN.md): a scan of
+ * it gives an annex pointer, 31 bytes whose first is 0x01 and second
+ * 0x41, which sm_datum_is_toast tells too, and sm_tbl_fetch and
+ * sm_toast_fetch read. Given back to a write, it is read, and the
+ * value written.
+ *
  * A write is given values. One of the row's own pointers, given
  * back to sm_tbl_update for a column it leaves alone, is kept
  * without a write; sm_tbl_insert given a pointer stores a copy of
@@ -1452,7 +1459,10 @@ int sm_set_reaper_workers(sm_env_t* env, int workers);
 /* One pass of dbname's btree reaper, on this thread: for tests. */
 int sm_reaper_run(sm_env_t* env, const char* dbname);
 
-/* Whether val, a non-null variable-width value, is a TOAST pointer. */
+/*
+ * Whether val, a non-null variable-width value, is a TOAST pointer or
+ * an annex pointer.
+ */
 static inline bool sm_datum_is_toast(sm_datum_t val) {
     return *(const char*)val == 1;
 }
@@ -1877,9 +1887,9 @@ int sm_tbl_decode(sm_tbl_t* tbl, const void* tuple, size_t len,
                   size_t ordinal, sm_datum_t* val, bool* isnull);
 
 /*
- * Read the value the TOAST pointer val names, one sm_tbl_deform or
- * sm_tbl_decode gave of this table, into *out: its bytes, with no
- * varlena header. It reads as the session's transaction sees the
+ * Read the value the TOAST pointer or annex pointer val names, one
+ * sm_tbl_deform or sm_tbl_decode gave of this table, into *out: its
+ * bytes, with no varlena header. It reads as the session's transaction sees the
  * table, so a pointer is to be fetched in the statement that read
  * it. The old tuple sm_tbl_update and sm_tbl_delete hand back
  * names values that write erased: the statement that made the
@@ -1890,8 +1900,9 @@ int sm_tbl_decode(sm_tbl_t* tbl, const void* tuple, size_t len,
 int sm_tbl_fetch(sm_tbl_t* tbl, sm_datum_t val, std::string* out);
 
 /*
- * Read the value the TOAST pointer val names as sm_tbl_fetch does,
- * with no table: the pointer names the store that holds the value.
+ * Read the value the TOAST pointer or annex pointer val names as
+ * sm_tbl_fetch does, with no table: the pointer names the store that
+ * holds the value.
  * The table it was read from is open in the session's transaction,
  * which keeps the store from being dropped. Fails with
  * SM_ERR_INVALID if val is not a pointer, and SM_ERR_NOTFOUND if
