@@ -6,8 +6,11 @@ query with a scan. It has no primary key and no secondary index.
 Each scan skips the parts of the table that its predicate cannot
 match, from statistics kept in RocksDB.
 
-A scan hands out sm2 tuples, so a row of more than 64 KB, long
-values included, fails in a scan. [`NEXT.md`](NEXT.md) lists
+A value past 2,048 bytes, up to 1 GB, is in the annex of its RG
+version, and its CG holds an annex pointer to it
+([`COLANNEX_PLAN.md`](COLANNEX_PLAN.md)). A scan hands out sm2
+tuples, so a row of more than 64 KB in place, more than 31 values
+near 2,048 bytes, fails in a scan. [`NEXT.md`](NEXT.md) lists
 this and the other parts not built. §16 lists the questions that
 are still open.
 
@@ -89,14 +92,19 @@ SELECT sum(amount) FROM ev WHERE kind = 'view';
 | key bytes | a datum in its type's order-preserving key encoding (`type_t::key_encode`), of a varlena's payload past its header; memcmp order is SQL order |
 | RG compaction | the rewrite of an RG with many dead rows into its next version |
 | elimination | the move of an RG's live rows into the delta store, as moved-in versions |
-| the longest value | `col_max_value`, 2,048 bytes: the most a varlena value of a column store table may hold, its header not counted |
-| full RG | an RG at 10k rows (`rg_max_rows`) or at 128 MB in place (`rg_max_bytes`), whichever comes first (§7) |
-| in place | the bytes a row takes in its RG's CGs before encoding (`row_bytes`): 8 for its `_id`, and each non-null value's bytes; a value in TOAST counts at its length |
+| annex threshold | `col_max_value`, 2,048 bytes: a value longer than this, its header not counted, goes to the annex (§5.4) |
+| annex | the long values of one RG version, in the files `<rg_id>.<ver>.annex.<n>` of its file set |
+| annex file | one file of an annex, of 2^30 bytes at most; all but the last are exactly 2^30 |
+| annex address | a 64-bit offset into an annex, as if its files were one: file n starts at n × 2^30 |
+| record | what the annex holds for a value: CRC32C, 4 bytes little-endian, then the value's bytes |
+| annex pointer | a varlena of 31 bytes, vartag `0x41`, that names a record (`sm2/VARLENA.md` §2) |
+| full RG | an RG at 10k rows (`rg_max_rows`), at 128 MB in place (`rg_max_bytes`), or at 4 GB in all (`rg_max_total_bytes`), whichever comes first (§7) |
+| in place | the bytes a row takes in its RG's CGs before encoding (`row_bytes`): 8 for its `_id`, and each non-null value's bytes; a value in TOAST counts at its length, and an annexed value as its 31-byte annex pointer |
+| in all | the bytes in place, and each annexed value's length |
 | sealer | sm3's worker thread of a catalog, which runs the seal, the fold, RG compaction, elimination and the cleanup (§10.4) |
 
-[`COLANNEX_PLAN.md`](COLANNEX_PLAN.md) §2 has the terms of long
-values, which are planned: the annex, its files, records and
-pointers.
+[`COLANNEX_PLAN.md`](COLANNEX_PLAN.md) has the design of the
+annex.
 
 ---
 
@@ -123,12 +131,12 @@ pointers.
 | min and max | key bytes, cut to 32 bytes | §6.1 |
 | dictionary | for each CG, sorted in key order | §5.2 |
 | encodings | plain, dictionary, delta for sorted integers; zstd on each CG | §5 |
-| the longest value | 2,048 bytes; a longer one is refused at its write, and goes into a row store table that a query joins | §5.4 |
-| RG size | 10k rows, or 128 MB of values, whichever comes first | §7 |
+| long values | past 2,048 bytes, up to 1 GB, in the annex of the RG version; the CG holds an annex pointer | §5.4 |
+| RG size | 10k rows, 128 MB of values in place, or 4 GB in all, whichever comes first | §7 |
 | the seal | pessimistic; its tombstones are transparent to first-committer-wins | §10 |
 | RG compaction | at 20% dead rows, the next version of the same RG, at most 3; then elimination, whose moved-in versions are transparent in the same way | §11 |
 
-The constants (10k rows, 128 MB, 2,048 bytes, 32 bytes, 4 KB,
+The constants (10k rows, 128 MB, 4 GB, 2,048 bytes, 32 bytes, 4 KB,
 20%, 50%) may change. An RG key records the real sizes of its
 CGs, so a change of a constant does not make an existing file
 wrong. A test can give a catalog smaller RGs
@@ -184,6 +192,12 @@ hundred rows. The 20% and 50% are of the RG size set.
   key that names it.
 - **A file holds no transaction state.** It has no xid and no
   version. Its RG key decides which snapshots see it.
+- **An RG version's long values are in its annex files**,
+  `<rg_id>.<ver>.annex.<n>`, in the same directory. An annex file
+  is appended to (`sm1::fileset_append`) until its file set key
+  is put, which syncs it; it never changes after
+  ([`COLANNEX_PLAN.md`](COLANNEX_PLAN.md) §5). A version with no
+  long value has none.
 
 ### 4.2 S3 and the local file cache
 
@@ -262,6 +276,7 @@ one byte:
 | file size | CG |
 | CRC32C of the file | CG |
 | zonemap (§6.1) | CG |
+| the bytes of its annex's files | RG |
 
 The encoding of a CG is in the CG file's tail (§5.3), not in the
 RG key.
@@ -317,8 +332,10 @@ sm1 does the whole life of a file:
 | dictionary | where it is smaller than plain (§5.2) |
 | delta, bit-packed | `int2`, `int4` and `int8` in ascending order, with no null: the `_id` CG of a sealed or loaded RG |
 
-**A CG holds every value of its column, and no TOAST pointer.**
-A varlena value is at most 2,048 bytes (§5.4).
+**A CG holds every value of its column, or an annex pointer for
+one past 2,048 bytes (§5.4), and no TOAST pointer.** A CG with an
+annex pointer has plain encoding: each pointer is distinct, and
+key order needs the values.
 
 After the encoding, the CG is compressed with zstd. The tail
 tags the encoding, so a new encoding does not change the format
@@ -377,35 +394,42 @@ A CG file holds, in this order (`sm2/src/col/cg.cc`):
   header, `x-amz-checksum-crc32c`, so S3 checks the upload from
   end to end.
 
-### 5.4 The longest value
+### 5.4 Long values: the annex
 
-**A varlena value of a column store table is at most 2,048
-bytes**, its header not counted (`col_max_value` in
-`sm3/src/colstore/colstore.h`). A longer one is refused at its
-write with `SM_ERR_VALUETOOLONG`, which digres reports as
-SQLSTATE `54000`, program limit exceeded. A user keeps a longer
-value, a document or a long URL, in a row store table, and joins
-it.
+**A value past 2,048 bytes, up to 1 GB, goes to the annex of its
+RG version, and its CG holds an annex pointer to it**
+([`COLANNEX_PLAN.md`](COLANNEX_PLAN.md)). A value of 2,048 bytes
+or less is in place (`col_max_value` in
+`sm3/src/colstore/colstore.h`).
 
-- **Every write checks it** (`need_values_fit` in
-  `sm3/src/table/table.cc`): an insert, an update, an update of a
-  row of an RG, a bulk load's row, and a rewrite's row
-  (`rewrite_table`). `ADD COLUMN` checks its missing value
-  (`sm3/src/ddl/ddl.cc`). A TOAST
-  pointer names a value of the table's own, checked when it was
-  written.
-- **So every value is in its CG.** A CG has no pointer to
-  another file, and an RG's file set holds one file for each
-  column. A scan reads a value with its CG.
-- **The delta store still keeps a row past 2,000 bytes in
-  TOAST**, as a row store table does. The seal reads each value
-  out of line whole, and erases the chunks (§10.1).
-- **A row of many long values can still pass 64 KB.** A scan
+- **`rg_build_add` annexes a value as the RG is built**, at the
+  seal, a bulk load, RG compaction and `rewrite_table`. It reads a
+  TOAST pointer or an annex pointer back first, so RG compaction
+  copies each live value into the next version's annex. The
+  annex's records are written end to end by `sm2::annex_add`
+  (`sm2/src/col/annex.cc`), through `sm1::fileset_append`.
+- **The first row of a new RG draws its `rg_id`**, as an annex
+  pointer names it. RG compaction names its next version at its
+  start.
+- **A delta row never holds an annex pointer.** An insert, an
+  update, an update of a row of an RG, and elimination read an
+  annex pointer they are given, and write its value. The delta
+  store keeps a row past 2,000 bytes in TOAST, as a row store
+  table does.
+- **A bulk load's rows past its last RG go to the delta store**
+  (`rg_build_to_delta`), their annexed values read back. Their
+  annex is never put, and the commit unlinks it (§13).
+- **A read of an annex pointer checks its record's CRC32C**
+  (`sm3::tbl_fetch`, `sm_tbl_fetch`, `sm_toast_fetch`). digres
+  reads it as a TOAST pointer: its vartag `0x41` is one of sm's
+  ([`../dg/WORKNOTE.md`](../dg/WORKNOTE.md) step 474).
+- **`ADD COLUMN` keeps the limit of 2,048 bytes for its missing
+  value** (`sm3/src/ddl/ddl.cc`): an RG with no CG of the column
+  gives the value to every row, in place in the tuple.
+- **A row of many values in place can still pass 64 KB.** A scan
   hands out each row as an sm2 tuple, of 64 KB at most, so a row
   of more than 31 values near 2,048 bytes fails in a scan
   ([`NEXT.md`](NEXT.md)).
-- **The limit can change.** It is one constant, and no file
-  records it.
 
 ### 5.5 A CG in memory
 
@@ -447,7 +471,7 @@ goes row by row.
 | distinct count | `uint32`, exact when the CG is written | nothing reads it yet |
 | `has_nan` | bit; `float4`, `float8` | `x = 'NaN'`, `x <> 'NaN'`, and ranges with finite min and max |
 | `has_pos_inf`, `has_neg_inf` | bits; the types of `has_nan`, and `date`, `timestamp`, `timestamptz`, `interval` | `x = 'infinity'`, and ranges with finite min and max |
-| `sorted` | bit: the CG is in ascending key order | nothing reads it yet |
+| `sorted` | bit: the CG is in ascending key order; clear in a CG with an annex pointer | nothing reads it yet |
 | collation version | for each collated column | turns off pruning by value for a CG whose version is not the column's |
 
 These follow and need no field:
@@ -458,6 +482,11 @@ These follow and need no field:
   in min and max (`has_specials` in `sm2/src/col/cg.cc`).
 - **`count(*)` of an RG** is its row count less its visible
   delete markers.
+- **An annexed value's key is cut to 32 bytes** in min and max,
+  from the whole value when it is written (`sm2::cg_annex_key`).
+  Cutting keeps order, so a cut min is still a lower bound; a min
+  or max an annexed key sets is marked cut. The distinct count of
+  a CG with an annex pointer counts the keys' hashes.
 
 ### 6.2 The rules of pruning
 
@@ -493,14 +522,18 @@ none, for a CG of nulls alone, which no equality matches.
   key**: the key is the sort key alone, with no original string
   after it. So `'a' = 'A'` under a case-insensitive collation
   hashes the same.
+- **A CG with an annex pointer has a bloom filter** of the hashes
+  of its values' whole keys, the caller's for an annexed value
+  (`sm2::cg_key_hash`), as a cut key cannot be in an exact set.
 - **Every column has a filter.** There is no option and no GUC.
 
 ---
 
 ## 7. The size of an RG
 
-**An RG is full at 10k rows, or at 128 MB of values, whichever
-comes first** (`rg_max_rows`, `rg_max_bytes` in
+**An RG is full at 10k rows, at 128 MB of values in place, or at
+4 GB in all, whichever comes first** (`rg_max_rows`,
+`rg_max_bytes`, `rg_max_total_bytes` in
 `sm3/src/colstore/colstore.h`). The seal and a bulk load make
 only full RGs:
 
@@ -516,10 +549,12 @@ of the version that it rewrites (§11.2).
   bytes, a varlena with its header. A value in TOAST counts as
   the value, not as its pointer.
 - **The in-place count does not count a string longer than 2,048
-  bytes.** A column store table refuses one today (§5.4). With
-  the annex, it counts as its 31-byte annex pointer, and only a
+  bytes.** It counts as its 31-byte annex pointer, and only the
   limit of 4 GB in all counts its length
-  ([`COLANNEX_PLAN.md`](COLANNEX_PLAN.md) §6.1).
+  ([`COLANNEX_PLAN.md`](COLANNEX_PLAN.md) §6.1). That limit
+  bounds the delta store's TOAST before a seal, one RG's annex,
+  and how long one seal holds its row locks. `row_bytes` gives
+  both counts, and so do the commit's counts toward the seal.
 - **The bytes bound the memory of the seal and of a bulk load**,
   which build the whole RG in memory. Without them, an RG of
   wide rows, 10k rows of up to 64 KB, would take 640 MB.
@@ -841,9 +876,11 @@ begins and ends.
 3. With too few rows taken for a full RG, abort: no partial RG.
    Only the uncommitted sealed tombstones exist, and the abort
    leaves nothing.
-4. Draw a new `rg_id`. Write each CG's file of its version 0,
-   `(rg_id, 0)`, and fsync the files and the directory. Before
-   the first file, sm1 records `(rg_id, 0)` as pending (§13).
+4. Write each CG's file of version 0, `(rg_id, 0)`, of the
+   `rg_id` its first row drew, and fsync the files and the
+   directory. Its long values went to its annex as the rows were
+   added (§5.4). Before the first file, sm1 records `(rg_id, 0)`
+   as pending (§13).
 5. Put the RG key, and a filter key for each CG. The new version
    has no validmap.
 6. Erase the TOAST chunks of the rows taken, at once. A
@@ -1007,7 +1044,8 @@ of 0 to 2:
    state: its dead rows. `D_{v+1}` is `D_v` with the dead rows
    mapped to version 0.
 3. Write every CG of version `v+1`, with the live rows alone, in
-   their order. Fsync the files and the directory. Before the
+   their order, each long value copied into its own annex (§5.4).
+   Fsync the files and the directory. Before the
    first file, sm1 records `(rg_id, v+1)` as pending (§13). After
    a crash before the commit, the open unlinks the files of
    `(rg_id, v+1)`, and `(rg_id, v)` stays as it is.
@@ -1388,7 +1426,15 @@ store's directory; it lists no file set's directory; a file that
 cannot be unlinked keeps its key; a prepared file set across
 a restart; an erased file set's files kept for an old snapshot,
 then deleted by GC; an erase judged by newer commits; a missing
-file is corruption; a dropped store's directory goes.
+file is corruption; a dropped store's directory goes; a commit
+unlinks a pending set it did not put; appends read back once put,
+and unlinked by an abort, a rollback and a crash.
+
+`sm2/test/test_annex.cc`, the annex (§5.4): the annex pointer's
+form; the tuple codec stores it as it is; records end to end,
+across one and two file boundaries, and one that ends at a file's
+end, with files of 2^20 bytes; a changed byte or a short file is
+corruption; an annex through sm1's file set.
 
 `sm2/test/test_cg.cc`, the CG file and the statistics (§5, §6):
 a CG of each encoding read back; a changed byte is corruption;
@@ -1400,7 +1446,9 @@ dictionary only where it is smaller than plain; the exact set to
 4 KB of keys and a bloom filter above, with few
 false positives; a case-insensitive collation's filter, which
 matches another case; **pruning never skips a match**, for
-random CGs and random bounds, against a test of every value.
+random CGs and random bounds, against a test of every value; a
+CG with annex pointers prunes by their keys, with a cut max; a
+CG refuses a pointer that is not an annex pointer with its key.
 
 ### 15.3 sm3: unit tests
 
@@ -1453,8 +1501,12 @@ random CGs and random bounds, against a test of every value.
 17. A prepared transaction's delta rows and delete markers count
     toward the seal and RG compaction at its `COMMIT PREPARED`,
     and not after `ROLLBACK PREPARED`.
-18. A value of 2,048 bytes is taken and one of 2,049 refused, on
-    every write; a row store table takes the longer one.
+18. A value past 2,048 bytes is taken, and `ADD COLUMN` refuses a
+    missing value of 2,049; a bulk load and the seal annex long
+    values, whose RG keys count the annex's bytes, and the rows
+    past a load's last RG leave no annex; RG compaction copies
+    annexed values; an update by name and elimination write
+    values, not annex pointers; an RG full at its bytes in all.
 19. The fold: markers into the validmap, which every snapshot
     agrees on; it gives up on a writer, and writers of one RG do
     not wait for each other; a write of a folded row fails as of
@@ -1540,9 +1592,14 @@ commit that makes them enough queues the seal; the rows past a
 full RG stay in the delta store.
 `rel/test/test_toast.rel`, with TOAST on: 10k rows of values of
 2,000 bytes inserted one at a time, sealed by the seal's job,
-read back whole; a value of 2,049 bytes refused; a REPEATABLE
+read back whole; a value of 2,049 bytes taken; a REPEATABLE
 READ session older than an RG's elimination deletes and updates
 rows whose values elimination put out of line again.
+`rel/test/test_colannex.rel`, with TOAST on: values of 2,048 and
+2,049 bytes, 5 MB and 100 MB through the seal, read back; RG
+compaction under an older snapshot, which reads the old version;
+an update by name; elimination; an aborted load and one rolled
+back to a savepoint leave no annex file; a rewrite.
 
 `dg/test/columnar.sql`: `CREATE TABLE ... WITH (storage =
 columnar)`; the warnings of §14.1 but `EXCLUDE`'s, and the `NOT
@@ -1561,8 +1618,13 @@ references a column store table, which fails; bounds on a
 precision, against a row store copy; `TABLESAMPLE` refused with
 `0A000`; a `DELETE ... USING` that matches a row of an RG twice,
 at REPEATABLE READ, deletes it once; a value of 2,049 bytes
-refused with `54000`; bounds on a text column whose RG holds
+taken; bounds on a text column whose RG holds
 `'NaN'` and `'-Infinity'`, against a row store copy.
+`dg/test/columnar_annex.sql`: `INSERT ... SELECT` of 12,000 rows,
+every tenth of 3,000 to 102,900 bytes, into an RG and the delta
+store, read back by their md5; copied into a row store table; an
+`UPDATE` that leaves the long column alone; a row of 40 values of
+10,000 bytes.
 `dg/test/columnar_jobs.sql`: `DELETE`s and `UPDATE`s of a quarter of
 a table's rows each, which queue the sealer to compact and then
 eliminate its RGs while the statements that follow write them; a

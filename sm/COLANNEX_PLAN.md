@@ -1,20 +1,18 @@
 # COLANNEX_PLAN: long values of a column store table
 
-Status: being built. Of the steps of §10, these are done:
+Status: built, by the steps of §10. Two changed as they were
+built:
 
-- "sm2: the annex pointer";
-- "sm1: append to a file set";
-- "sm2: the annex module";
-- "sm2: a CG with annex pointers";
 - "sm3: write annexes" and "sm3: delta writes resolve annex
-  pointers", in one commit, as either alone would let a delta
-  row hold an annex pointer;
-- "sm: `sm_toast_fetch` reads annex pointers".
+  pointers" are one commit, as either alone would let a delta
+  row hold an annex pointer.
+- `rg_build_to_delta` does not unlink its annex at once. Its
+  file set's key is never put, and the commit unlinks such a
+  set's files ([`COLSTORE.md`](COLSTORE.md) §13).
 
-`rg_build_to_delta` leaves its annex to the commit, which unlinks
-a file set whose key it never put. An amendment to
-[`COLSTORE.md`](COLSTORE.md): §12 lists the sections it changes
-once built.
+[`COLSTORE.md`](COLSTORE.md) holds the design now; this file
+keeps the plan's reasons. What follows describes the work
+before it was built.
 
 Today a varlena value of a column store table holds at most
 2,048 bytes (`col_max_value`, [`COLSTORE.md`](COLSTORE.md) §5.4).

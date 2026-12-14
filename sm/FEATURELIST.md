@@ -98,7 +98,8 @@ ordered key as the only access path below sm2.
 - [x] temporary tables
 - [x] column store tables (`WITH (storage = columnar)`) — no
       index or key, READ COMMITTED and REPEATABLE READ only
-      (COLSTORE.md)
+      (COLSTORE.md); values up to 1 GB, those past 2,048 bytes
+      in the annex of their row group (COLANNEX_PLAN.md)
 - [ ] unlogged tables
 - [ ] materialized views — storage and refresh only; no query
       semantics needed from sm
