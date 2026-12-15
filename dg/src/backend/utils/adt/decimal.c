@@ -941,6 +941,9 @@ Numeric numeric_div_opt_error(Numeric num1, Numeric num2, bool *have_error) {
   ty_dec128_t b = {dec_value(num2), dec_scale(num2)};
   ty_dec128_t r;
 
+  if (have_error)
+    *have_error = false;
+
   if (b.value == 0) {
     division_by_zero(have_error);
     return NULL;
@@ -956,6 +959,9 @@ Numeric numeric_mod_opt_error(Numeric num1, Numeric num2, bool *have_error) {
   ty_dec128_t a = {dec_value(num1), dec_scale(num1)};
   ty_dec128_t b = {dec_value(num2), dec_scale(num2)};
   ty_dec128_t r;
+
+  if (have_error)
+    *have_error = false;
 
   /* The remainder is ty's; its one error is a zero num2. */
   if (ty_dec128_mod(&a, &b, &r) != 0) {
@@ -1202,6 +1208,9 @@ static bool dec_to_int(const decimal_t *num, int64 lo, int64 hi, int64 *out) {
 int32 numeric_int4_opt_error(Numeric num, bool *have_error) {
   int64 v;
 
+  if (have_error)
+    *have_error = false;
+
   if (!dec_to_int(num, PG_INT32_MIN, PG_INT32_MAX, &v)) {
     if (have_error) {
       *have_error = true;
@@ -1216,6 +1225,9 @@ int32 numeric_int4_opt_error(Numeric num, bool *have_error) {
 /* num as an int8, or false with *have_error set out of its range. */
 int64 numeric_int8_opt_error(Numeric num, bool *have_error) {
   int64 v;
+
+  if (have_error)
+    *have_error = false;
 
   if (!dec_to_int(num, PG_INT64_MIN, PG_INT64_MAX, &v)) {
     if (have_error) {
