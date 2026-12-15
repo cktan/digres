@@ -489,10 +489,19 @@ void rg_read_close(rg_read_t &r) {
   r = rg_read_t();
 }
 
-/* Read a row group for a scan; see colstore.h. */
-int rg_read_open(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
-                 const std::vector<bool> &cols, rg_read_t &r) {
+namespace {
+
+/*
+ * Read the CGs of version ver of row group rg_id, with metadata meta,
+ * into r: the _id CG, and those of the columns in cols, every column
+ * if cols is empty; not its rows deleted. ids, if not nullptr, is its
+ * _id CG, read already, which r takes. Returns 0 or -1.
+ */
+int rg_read_cgs(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
+                const std::vector<bool> &cols, rg_read_t &r,
+                sm2::cg_t *ids = nullptr) {
   rg_read_close(r);
+  r.ids = ids;
   const table_def_t &def = tbl_def(table);
   sm1::session_t *s = tbl_session(table)->sm1;
   r.rg_id = rg_id;
@@ -508,7 +517,7 @@ int rg_read_open(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
          !def.columns[c.attnum].dropped &&
          (cols.empty() ||
           (static_cast<size_t>(c.attnum) < cols.size() && cols[c.attnum])));
-    if (!want) {
+    if (!want || (c.attnum < 0 && r.ids)) {
       continue;
     }
     std::string file;
@@ -545,7 +554,19 @@ int rg_read_open(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
   if (!r.ids) {
     return corrupt(rg_ver_name(rg_id, ver) + " has no _id CG");
   }
-  // 3. Its rows deleted, at the transaction's view, as a bitmap by
+  return 0;
+}
+
+} // namespace
+
+/* Read a row group for a scan; see colstore.h. */
+int rg_read_open(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
+                 const std::vector<bool> &cols, rg_read_t &r) {
+  // 1. Its CGs.
+  if (rg_read_cgs(table, rg_id, ver, std::move(meta), cols, r) != 0) {
+    return -1;
+  }
+  // 2. Its rows deleted, at the transaction's view, as a bitmap by
   //    rno: its validmap's, and its markers' (../COLSTORE.md §12).
   return col_dead(table, rg_id, ver, sm2::cg_rows(r.ids), r.deleted, r.ndeleted,
                   r.nmarkers);
@@ -853,32 +874,92 @@ int col_scan_next(col_scan_t *c, uint64_t &id, std::string_view &tuple) {
 
 namespace {
 
+/*
+ * Whether row rno of version ver of row group rg_id is deleted, as
+ * the transaction sees it: its delete marker, then its validmap's
+ * bit. A fold erases the marker and sets the bit in one commit, so
+ * read in this order, a read of the newest state sees one or the
+ * other. 1, 0, or -1.
+ */
+int rno_dead(table_t *table, uint64_t rg_id, uint32_t ver, uint32_t rno) {
+  sm1::session_t *s = tbl_session(table)->sm1;
+  const uint64_t storeid = tbl_def(table).storeid;
+  std::string_view d;
+  int r = sm1::read(s, storeid, marker_key({rg_id, ver, rno}), d);
+  if (1 != r) {
+    return r < 0 ? -1 : 1;
+  }
+  r = sm1::read(s, storeid, validmap_key(rg_id, ver), d);
+  if (r < 0) {
+    return -1;
+  }
+  return 0 == r && validmap_test(d, rno) ? 1 : 0;
+}
+
+/*
+ * The rno of row id in an _id CG, into rno: a binary search if its
+ * _ids ascend, else a walk. 0, 1 if it holds none, or -1.
+ */
+int id_rno(const sm2::cg_t *ids, bool sorted, uint64_t id, uint32_t &rno) {
+  // An _id as int8 orders: its key's order, which sorted is of.
+  auto at = [ids](uint32_t i, int64_t &v) -> int {
+    std::string_view d;
+    if (sm2::cg_get(ids, i, d) != 0 || d.size() != 8) {
+      return corrupt("an _id CG's row is not an _id");
+    }
+    memcpy(&v, d.data(), 8);
+    return 0;
+  };
+  const int64_t want = static_cast<int64_t>(id);
+  const uint32_t n = sm2::cg_rows(ids);
+  int64_t v = 0;
+  if (!sorted) {
+    for (uint32_t i = 0; i < n; i++) {
+      if (at(i, v) != 0) {
+        return -1;
+      }
+      if (want == v) {
+        rno = i;
+        return 0;
+      }
+    }
+    return 1;
+  }
+  // The first row whose _id is not below id.
+  uint32_t lo = 0, hi = n;
+  while (lo < hi) {
+    uint32_t mid = lo + (hi - lo) / 2;
+    if (at(mid, v) != 0) {
+      return -1;
+    }
+    if (v < want) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  if (lo == n) {
+    return 1;
+  }
+  if (at(lo, v) != 0) {
+    return -1;
+  }
+  if (want != v) {
+    return 1;
+  }
+  rno = lo;
+  return 0;
+}
+
 /* The place of row id's live copy: newest committed with latest. */
 int find_row(table_t *table, uint64_t id, bool latest, place_t &place) {
-  place = place_t();
   sm1::session_t *s = tbl_session(table)->sm1;
   // Read the newest committed state, then the view as it was.
   bool was = false;
   if (latest && sm1::view_latest(s, true, &was) != 0) {
     return -1;
   }
-  int rc = 1;
-  col_scan_t *c = nullptr;
-  if (col_scan_open(table, {false}, {}, id, id, c) != 0) {
-    rc = -1;
-  } else {
-    // No column read but _id: a row is its row group's.
-    uint64_t got;
-    std::string_view tuple;
-    int r = col_scan_next(c, got, tuple);
-    if (r < 0) {
-      rc = -1;
-    } else if (r == 0) {
-      place = col_scan_place(c);
-      rc = 0;
-    }
-    col_scan_close(c);
-  }
+  int rc = col_lookup(table, id, place, nullptr);
   if (latest) {
     sm1::view_latest(s, was);
   }
@@ -886,6 +967,103 @@ int find_row(table_t *table, uint64_t id, bool latest, place_t &place) {
 }
 
 } // namespace
+
+/* Look up row id in the row groups; see colstore.h. */
+int col_lookup(table_t *table, uint64_t id, place_t &place,
+               std::string *tuple) {
+  place = place_t();
+  const table_def_t &def = tbl_def(table);
+  sm1::session_t *s = tbl_session(table)->sm1;
+  // _id = id, in key bytes, for the _id CG's filter.
+  const sm2::cg_column_t idcol{&sm2::type_int8, -1, nullptr};
+  sm2::cg_bound_t eq;
+  eq.not_null = true;
+  eq.has_in = true;
+  eq.in.emplace_back();
+  if (sm2::type_int8.key_encode(id_bytes(id), -1, nullptr, eq.in[0]) != 0) {
+    return -1;
+  }
+  // 1. The row groups the transaction sees: their RG keys alone.
+  std::vector<sm1::fileset_t> rgs;
+  if (sm1::fileset_list(s, def.storeid, rgs) != 0) {
+    return -1;
+  }
+  rg_read_t r;
+  defer { rg_read_close(r); };
+  for (const sm1::fileset_t &f : rgs) {
+    rg_meta_t meta;
+    if (rg_meta_decode(f.payload, meta) != 0) {
+      return -1;
+    }
+    // 2. Its _id range.
+    if (id < meta.id_min || id > meta.id_max) {
+      continue;
+    }
+    // 3. Its _id CG's filter.
+    const rg_col_t *idc = nullptr;
+    for (const rg_col_t &c : meta.cols) {
+      if (c.attnum < 0) {
+        idc = &c;
+      }
+    }
+    if (!idc) {
+      return corrupt(rg_ver_name(f.rg_id, f.ver) + " has no _id CG");
+    }
+    const bool sorted = idc->stats.sorted;
+    std::string_view filter;
+    int got = sm1::read(s, def.storeid, filter_key(f.rg_id, f.ver, -1), filter);
+    if (got < 0) {
+      return -1;
+    }
+    if (!sm2::cg_may_match(idcol, idc->stats,
+                           0 == got ? filter : std::string_view(), eq)) {
+      continue;
+    }
+    // 4. Its _id CG alone, and the row's rno in it.
+    if (rg_read_cgs(table, f.rg_id, f.ver, meta, {false}, r) != 0) {
+      return -1;
+    }
+    uint32_t rno = 0;
+    int found = id_rno(r.ids, sorted, id, rno);
+    if (found != 0) {
+      if (found < 0) {
+        return -1;
+      }
+      continue;
+    }
+    // 5. A dead copy: the live one, if any, is in another row group.
+    int dead = rno_dead(table, f.rg_id, f.ver, rno);
+    if (dead != 0) {
+      if (dead < 0) {
+        return -1;
+      }
+      continue;
+    }
+    place = {f.rg_id, f.ver, rno};
+    if (!tuple) {
+      return 0;
+    }
+    // 6. The row, from every CG of the version: its _id CG kept.
+    sm2::cg_t *ids = r.ids;
+    r.ids = nullptr;
+    if (rg_read_cgs(table, f.rg_id, f.ver, std::move(meta), {}, r, ids) != 0) {
+      return -1;
+    }
+    const size_t ncols = def.columns.size();
+    std::vector<sm2::datum_t> values(ncols);
+    std::unique_ptr<bool[]> isnull(new bool[ncols]);
+    r.at = rno;
+    uint64_t row_id = 0;
+    int rc = rg_read_next(table, r, row_id, values,
+                          std::span<bool>(isnull.get(), ncols));
+    if (rc != 0) {
+      return rc < 0 ? -1 : corrupt(rg_ver_name(f.rg_id, f.ver) + " lost a row");
+    }
+    return sm2::tup_encode(def.desc, values,
+                           std::span<const bool>(isnull.get(), ncols), *tuple);
+  }
+  return 1;
+}
 
 /* The place of row id's live copy, newest committed; see colstore.h. */
 int col_find_latest(table_t *table, uint64_t id, place_t &place) {

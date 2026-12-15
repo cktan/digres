@@ -117,7 +117,7 @@ annex.
 | the write path of small writes | the delta store, a keyless row store in RocksDB | §9 |
 | the write path of a bulk load | RGs written directly in the statement's transaction; the rows past the last full RG go to the delta store | §9.2 |
 | row identity | `_id`, drawn at insert, kept for the row's life, stored as a hidden CG | §8 |
-| a lookup by `_id` | a scan for `_id = n`, pruned by each RG's `_id` min and max; no map from `_id` to `rg_id` | §8 |
+| a lookup by `_id` | each RG's `_id` min and max, its `_id` filter, then its `_id` CG alone; no map from `_id` to `rg_id` | §8 |
 | the TID that digres carries | `_id`; a write takes the row's place from the scan on it | §8 |
 | locks | row locks on delta key `_id`; IX on the RG for a writer, X for the sealer's jobs | §9.1 |
 | isolation | READ COMMITTED and REPEATABLE READ; a SERIALIZABLE transaction that reads or writes a column store table fails | §9.1 |
@@ -614,23 +614,32 @@ of the version that it rewrites (§11.2).
   rows, and elimination moves them into the delta store. The
   `_id` is stable, and names the row for its life.
 
-A lookup of `_id` is a scan with the predicate `_id = n`:
+A lookup of `_id` `n` (`col_lookup`) reads the CGs of the
+version that holds the row live, and of no other version but
+its `_id` CG:
 
 1. Read the delta key `n`.
 2. Read the RG keys at the snapshot.
 3. Skip each RG whose `_id` min and max do not hold `n`.
-4. Read the `_id` CG of each version that is left, and walk it
-   row by row to `n`. A read of the row (`col_read`) reads
-   every CG of the version that holds it.
-5. Read the validmap and the delete markers of that version: its
-   dead `rno`s (`col_dead`). A copy at a dead `rno` is dead.
+4. Read its `_id` filter key, and skip the version if the filter
+   does not hold `n`.
+5. Read its `_id` CG alone. Find `n` by a binary search if the
+   CG is sorted, else by a walk row by row. No `n`: skip the
+   version.
+6. Read the delete marker of `n`'s `rno`, then the version's
+   validmap. A marker, or the `rno`'s bit, is a dead copy: skip
+   the version.
+7. The row is live here. For a read of the row (`col_read`), read
+   the other CGs of the version, and decode the row at `rno`.
 
-- **Steps 1 to 3 read RocksDB alone.** The `_id` filter is not
-  read: `col_find_latest` and `col_read` pass no bound.
+- **Steps 1 to 4 and 6 read RocksDB alone.** An RG that holds
+  only a dead copy costs its `_id` CG and two reads of RocksDB.
+- **The marker is read before the validmap.** A fold erases the
+  marker and sets the bit in one commit (§11.1). In this order, a
+  read of the newest state sees one or the other.
 - **The read of the RG keys reads every RG key**, so a lookup
-  costs in proportion to the RGs of the table. A lookup that
-  reads the `_id` filter, finds `n` by a binary search, and
-  reads one marker is in [`NEXT.md`](NEXT.md).
+  still costs in proportion to the RGs of the table.
+- **A CG is read and decoded whole**, for the one row it gives.
 
 **digres carries the `_id` alone**, as for a keyless row store
 table. A write takes the row's place from the scan instead:
@@ -1486,7 +1495,9 @@ CG refuses a pointer that is not an annex pointer with its key.
 7. `ANALYZE`: the sample of RGs and of the delta store.
 8. DDL: `TRUNCATE`, `ADD COLUMN`, `DROP COLUMN` and a rewrite.
 9. A changed byte in a CG file fails a scan of its column, and
-   not a scan of the others.
+   not a scan of the others. A lookup by `_id` reads no CG of an
+   RG that its `_id` filter rules out, and only the `_id` CG of
+   an RG that holds a dead copy of the row.
 10. A reader's `FOR SHARE` lock holds off elimination, not RG
     compaction, which keeps the lock; a prepared writer holds off
     RG compaction and the seal until it ends.

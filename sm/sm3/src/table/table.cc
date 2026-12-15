@@ -1605,17 +1605,8 @@ static int col_read(table_t *table, uint64_t id, bool latest,
   if (latest && sm1::view_latest(s, true, &was) != 0) {
     return -1;
   }
-  col_scan_t *c = nullptr;
-  int rc = col_scan_open(table, {}, {}, id, id, c);
-  if (rc == 0) {
-    uint64_t got;
-    std::string_view tuple;
-    rc = col_scan_next(c, got, tuple);
-    if (rc == 0) {
-      out.assign(tuple);
-    }
-    col_scan_close(c);
-  }
+  place_t place;
+  int rc = col_lookup(table, id, place, &out);
   if (latest) {
     sm1::view_latest(s, was);
   }

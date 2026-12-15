@@ -397,6 +397,16 @@ int col_orphans(table_t *table, std::set<rg_ver_t> &vers);
 int col_fold(table_t *table, uint64_t rg_id, uint32_t ver, bool &done);
 
 /*
+ * Look up row id in the row groups the transaction sees
+ * (../COLSTORE.md §8): the place of its live copy into place, and,
+ * with tuple, its row encoded there. Of a version, it reads the _id
+ * filter, then the _id CG alone, the row's marker and its validmap;
+ * every CG only of the version that holds the row live. 0, 1 if no
+ * row group holds it live, or -1.
+ */
+int col_lookup(table_t *table, uint64_t id, place_t &place, std::string *tuple);
+
+/*
  * The place of row id's live copy in a row group, at the newest
  * committed state, not the transaction's snapshot: a writer follows
  * a row the seal moved (../COLSTORE.md §10.2). 0 with place set, 1

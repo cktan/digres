@@ -389,11 +389,15 @@ Owed, and blocking nothing above:
     ([`COLANNEX_PLAN.md`](COLANNEX_PLAN.md)), and its row holds
     its 31-byte pointer. Datums handed out with no tuple remove
     the limit (§5.4, §12).
-  - **A lookup by `_id` reads each RG it may be in**: every
-    marker into a set, and the `_id` CG row by row; a read of the
-    row reads every CG of its RG. It is to read the `_id`
-    filter, find `n` by a binary search, and read one marker
-    (§8).
+  - **A lookup by `_id` reads every RG key, and CGs whole**
+    (§8). It reads the `_id` filter, the `_id` CG alone, and one
+    marker, of each RG that may hold the row; only the RG that
+    holds it live has its other CGs read. Left: the RG keys, all
+    read for each lookup, and a CG decoded whole for its one row.
+    On 21 RGs of 10k rows, one whose `_id` range holds every
+    other's, a read by `_id` went from 225 to 90 µs, and a delete
+    by `_id` from 560 to 85 µs (`-O3`); `cg_open` is about half
+    of what is left.
   - **A bulk load draws each `_id` from the sequence one at a
     time**, as sm1 has no draw of a batch (§9.2).
   - **Nothing reads the `sorted` bit or the distinct count**, and

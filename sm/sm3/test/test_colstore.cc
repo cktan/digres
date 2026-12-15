@@ -1532,6 +1532,81 @@ TEST_CASE("a changed byte in a CG file fails the scan") {
   CHECK(scan_error(db, c, {true, false}) == sm1::SM_ERR_CORRUPT);
 }
 
+namespace {
+
+/* Update the row a of c by its _id alone to b = "u", in one transaction. */
+void update_by_id(col_db_t &db, uint64_t c, int from, int to) {
+  std::vector<uint64_t> ids;
+  for (int a = from; a < to; a++) {
+    ids.push_back(where(db, c, a).second);
+  }
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  for (int a = from; a < to; a++) {
+    row_t r(a, "u");
+    REQUIRE_MESSAGE(sm3::tbl_update(t, ids[a - from], r.d, r.null) == 0,
+                    sm1::errmsg());
+  }
+  sm3::tbl_close(t);
+  db.commit();
+}
+
+} // namespace
+
+// Verify a lookup by _id reads the CGs of the version that holds the
+// row live alone: the _id filter passes over a version whose _id
+// range holds the _id, and a dead copy's other CGs are not read
+// (../COLSTORE.md §8), with row groups of 500 rows, whose _id
+// filters are exact sets.
+// 1. Load a = 0..499: RG 1.
+// 2. Update a = 0..249, insert a = 500..749, and seal: RG 2, whose
+//    _id range holds every _id of RG 1.
+// 3. Update a = 250, insert a = 750..1,248, and seal: RG 3 holds
+//    a = 250 live; RG 1 holds its dead copy.
+// 4. Change a byte of RG 1's CGs of a and b, and of each of RG 2's.
+// 5. Read a = 250 by its _id; delete it by its _id: both succeed.
+TEST_CASE("a lookup by _id reads only the CGs it needs") {
+  col_db_t db(500);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. RG 1.
+  load_rows(db, c, 500);
+  // 2. RG 2.
+  update_by_id(db, c, 0, 250);
+  insert_rows(db, c, 500, 750);
+  REQUIRE(seal(db.ss, c));
+  // 3. RG 3.
+  update_by_id(db, c, 250, 251);
+  insert_rows(db, c, 750, 1249);
+  REQUIRE(seal(db.ss, c));
+  std::vector<rgv_t> rgs = rg_ids(db, c);
+  REQUIRE(rgs.size() == 3);
+  auto [at, id] = where(db, c, 250);
+  REQUIRE(rgv(at) == rgs[2]);
+  // 4. The CGs no lookup of a = 250 is to read.
+  auto name = [](rgv_t v, const char *cg) {
+    return std::to_string(v.rg_id) + "." + std::to_string(v.ver) + "." + cg;
+  };
+  flip_byte(db, name(rgs[0], "0"), 10);
+  flip_byte(db, name(rgs[0], "1"), 10);
+  flip_byte(db, name(rgs[1], "id"), 10);
+  flip_byte(db, name(rgs[1], "0"), 10);
+  flip_byte(db, name(rgs[1], "1"), 10);
+  // 5. The read and the delete.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  std::string_view tuple;
+  REQUIRE_MESSAGE(sm3::tbl_read(t, id, tuple) == 0, std::string(sm1::errmsg()));
+  CHECK(decode(t, tuple) == std::pair<int32_t, std::string>(250, "u"));
+  REQUIRE_MESSAGE(sm3::tbl_delete(t, id) == 0, std::string(sm1::errmsg()));
+  CHECK(sm3::tbl_read(t, id, tuple) == 1);
+  sm3::tbl_close(t);
+  db.commit();
+}
+
 // Verify that a reader's FOR SHARE lock keeps a row from elimination,
 // and not from RG compaction, which keeps the lock; and that a
 // prepared writer keeps a row from RG compaction and from the seal,
