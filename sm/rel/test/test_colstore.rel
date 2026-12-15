@@ -1,16 +1,16 @@
 # test_colstore.rel -- a column store table through sm.h
 # (../../COLSTORE.md): its row groups, made by a load and by the
 # seal, read by a scan, its rows deleted by name, across a restart.
-# Its row groups are of 10,000 rows, a release build's, set after each
-# open, as a debug build's are of 1,000 (../../../BUILDING.md).
+# Its row groups are of 1,000 rows, set after each open: a debug
+# build's, and a tenth of a release build's (../../../BUILDING.md).
 #
-# 1. A load of 25,000 rows into a column store table: a scan gives
+# 1. A load of 2,500 rows into a column store table: a scan gives
 #    every row, after a restart too.
 # 2. A SERIALIZABLE transaction cannot read it, and it takes no
 #    index; the other levels read it.
 # 3. A row of a row group is deleted by its name (place, _id); an
 #    aborted delete leaves it.
-# 4. 12,000 rows inserted one at a time: the commit queues the
+# 4. 1,200 rows inserted one at a time: the commit queues the
 #    table, and the seal's job seals a row group of them; a seal by
 #    hand finds too few rows left; a scan gives every row.
 # 5. Rows of a row group updated and deleted by _id alone, as
@@ -20,7 +20,7 @@
 # 6. A scan of some columns, pruned by bounds: a bound skips the row
 #    groups whose zonemaps cannot hold a match, and the delta store
 #    is read whole; a column not read is nil in a row group's rows.
-# 7. 9,999 rows inserted into tr and one row of its row group
+# 7. 999 rows inserted into tr and one row of its row group
 #    updated by _id: the update's new version counts toward the
 #    seal too, making a row group's worth, and the seal follows.
 # 8. Two loads of a row group each into tp, prepared, across a
@@ -30,16 +30,16 @@
 #    and b "zz", b < 'b' and b IN ('zz') each read one. A third row
 #    group holds "NaN", "zebra", "!" and "-Infinity" as text: b > 'p'
 #    and b < '#' each read it, as text has no NaN or infinity.
-# 10. 10,000 rows inserted one at a time and prepared: COMMIT PREPARED
+# 10. 1,000 rows inserted one at a time and prepared: COMMIT PREPARED
 #     counts them toward the seal, which seals them.
-# 11. 150 rows of a row group deleted by name: the sealer folds their
+# 11. 15 rows of a row group deleted by name: the sealer folds their
 #     markers into the validmap; the count is the same, and a delete
 #     of a folded row finds no row.
-# 12. 2,000 rows of a row group of 10,000 deleted: the sealer compacts
+# 12. 200 rows of a row group of 1,000 deleted: the sealer compacts
 #     it into version 1 of the same row group. A REPEATABLE READ
-#     session older than the compaction still counts 10,000 rows,
+#     session older than the compaction still counts 1,000 rows,
 #     deletes a row by its old place, and no longer sees it.
-# 13. 3,000 more rows of that version deleted: under half its rows
+# 13. 300 more rows of that version deleted: under half its rows
 #     live, the sealer eliminates it, and its rows go into the delta
 #     store. A REPEATABLE READ session older than the elimination
 #     still counts the version's rows, deletes a row by its place
@@ -55,7 +55,7 @@
 
 (db-create "csdb")
 (db-open "csdb")
-(set-rg-rows 10000)
+(set-rg-rows 1000)
 
 # The message of the error expr raises, or "no error".
 (defmacro err-of [expr]
@@ -74,22 +74,22 @@
 (commit)
 
 # 1. A load, and a scan, after a restart too.
-(def rows (map (fn [i] [i (string "n" (% i 7))]) (range 25000)))
+(def rows (map (fn [i] [i (string "n" (% i 7))]) (range 2500)))
 (begin :rc)
     (def ids (load ev rows))
 (commit)
 (begin :rr)
-    (assert-eq (scan-count ev) 25000 "every row loaded")
+    (assert-eq (scan-count ev) 2500 "every row loaded")
 (commit)
 
 (db-close)
 (env-detach :force true)
 (env-attach test-dir)
 (db-open "csdb")
-(set-rg-rows 10000)
+(set-rg-rows 1000)
 
 (begin :rr)
-    (assert-eq (scan-count ev) 25000 "every row after a restart")
+    (assert-eq (scan-count ev) 2500 "every row after a restart")
 (commit)
 
 # 2. SERIALIZABLE is refused; so is an index.
@@ -112,14 +112,14 @@
     (delete-at ev rg7 id7)
 (commit)
 (begin :rr)
-    (assert-eq (scan-count ev) 24999 "the deleted row is gone")
+    (assert-eq (scan-count ev) 2499 "the deleted row is gone")
     (assert-nil (rg-of ev id7) "no row has its _id")
 (commit)
 (begin :rc)
     (delete-at ev (place-of ev id8) id8)
 (abort)
 (begin :rr)
-    (assert-eq (scan-count ev) 24999 "an aborted delete leaves the row")
+    (assert-eq (scan-count ev) 2499 "an aborted delete leaves the row")
 (commit)
 
 # 4. The seal.
@@ -130,13 +130,13 @@
 (commit)
 (begin :rc)
     (var last 0)
-    (for i 0 12000
+    (for i 0 1200
       (set last (insert tr [i "x"])))
 (commit)
 (seal-wait)
-(assert-eq (seal tr) false "2,000 rows are too few to seal")
+(assert-eq (seal tr) false "200 rows are too few to seal")
 (begin :rr)
-    (assert-eq (scan-count tr) 12000 "every row once, sealed or not")
+    (assert-eq (scan-count tr) 1200 "every row once, sealed or not")
     (assert-eq (> (rg-of tr 1) 0) true "the first row is in a row group")
     (assert-eq (rg-of tr last) 0 "the last row is in the delta store")
 (commit)
@@ -150,35 +150,35 @@
     (assert-eq (get old 0) 10 "the delete hands back the row deleted")
 (commit)
 (begin :rr)
-    (assert-eq (scan-count ev) 24998 "the deleted row is gone")
+    (assert-eq (scan-count ev) 2498 "the deleted row is gone")
     (assert-eq (rg-of ev id9) 0 "the updated row is in the delta store")
     (assert-nil (rg-of ev id10) "no row has the deleted _id")
 (commit)
 
-# 6. Columns and bounds. Row group 1 holds a 0..9,999, 9,997 of them
-# live; row group 2 a 10,000..19,999; the delta store 5,001 rows.
+# 6. Columns and bounds. Row group 1 holds a 0..999, 997 of them
+# live; row group 2 a 1,000..1,999; the delta store 501 rows.
 (defn nil-b [rows] (length (filter (fn [r] (nil? (get (get r 1) 1))) rows)))
 (begin :rr)
-    (assert-eq (length (scan-columns ev [] [[:a :>= 15000]])) 15001
-               "a >= 15000 skips row group 1")
-    (assert-eq (length (scan-columns ev [] [[:a :< 5000]])) 14998
-               "a < 5000 skips row group 2")
-    (assert-eq (length (scan-columns ev [] [[:a :null]])) 5001
+    (assert-eq (length (scan-columns ev [] [[:a :>= 1500]])) 1501
+               "a >= 1500 skips row group 1")
+    (assert-eq (length (scan-columns ev [] [[:a :< 500]])) 1498
+               "a < 500 skips row group 2")
+    (assert-eq (length (scan-columns ev [] [[:a :null]])) 501
                "a IS NULL skips every row group: a holds no null")
-    (assert-eq (length (scan-columns ev [] [[:a :in [3 12000]]])) 24998
+    (assert-eq (length (scan-columns ev [] [[:a :in [3 1200]]])) 2498
                "an IN of both row groups' values skips neither")
     (def some (scan-columns ev [:a] []))
-    (assert-eq (length some) 24998 "every row, of some columns")
-    (assert-eq (nil-b some) 19997 "b is not read in the row groups' rows")
+    (assert-eq (length some) 2498 "every row, of some columns")
+    (assert-eq (nil-b some) 1997 "b is not read in the row groups' rows")
     (assert-eq (nil-b (scan-columns ev [] [])) 0 "every column, with none named")
 (commit)
 
 # 7. An update counts toward the seal. tr's row group holds _id 1
-# to 10,000; its delta store 2,000 rows, counted already. No scan
-# comes between, as a scan of 10k delta rows queues a seal itself.
+# to 1,000; its delta store 200 rows, counted already. No scan
+# comes between, as a scan of 1k delta rows queues a seal itself.
 (begin :rc)
     (def tr-rg (rg-of tr 1))
-    (for i 0 9999
+    (for i 0 999
       (insert tr [i "y"]))
     (update tr 1 [1 "u"])
 (commit)
@@ -187,7 +187,7 @@
     (def now (rg-of tr 1))
     (assert-eq (and (> now 0) (not= now tr-rg)) true
                "the updated row is sealed into a new row group")
-    (assert-eq (scan-count tr) 21999 "every row once")
+    (assert-eq (scan-count tr) 2199 "every row once")
 (commit)
 
 # 8. Prepared loads across a restart.
@@ -197,26 +197,26 @@
       :column-store)
 (commit)
 (begin :rc)
-    (load tp (map (fn [i] [i "p1"]) (range 10000)))
+    (load tp (map (fn [i] [i "p1"]) (range 1000)))
 (prepare "cs_p1")
 (session-open "s2" "csdb")
 (session-use "s2")
 (begin :rc)
-    (load tp (map (fn [i] [i "p2"]) (range 10000)))
+    (load tp (map (fn [i] [i "p2"]) (range 1000)))
 (prepare "cs_p2")
 (session-use "default")
 (db-close)
 (env-detach :force true)
 (env-attach test-dir)
 (db-open "csdb")
-(set-rg-rows 10000)
+(set-rg-rows 1000)
 (begin :rr)
     (assert-eq (scan-count tp) 0 "prepared loads are not seen")
 (commit)
 (commit-prepared "cs_p1")
 (abort-prepared "cs_p2")
 (begin :rr)
-    (assert-eq (scan-count tp) 10000 "the committed load's row group")
+    (assert-eq (scan-count tp) 1000 "the committed load's row group")
     (assert-eq (> (rg-of tp 1) 0) true "its rows are in a row group")
 (commit)
 
@@ -227,35 +227,35 @@
       :column-store)
 (commit)
 (begin :rc)
-    (load tt (map (fn [i] [i (if (< i 10000) "aa" "zz")]) (range 20000)))
+    (load tt (map (fn [i] [i (if (< i 1000) "aa" "zz")]) (range 2000)))
 (commit)
 (begin :rr)
-    (assert-eq (length (scan-columns tt [] [[:b :< "b"]])) 10000
+    (assert-eq (length (scan-columns tt [] [[:b :< "b"]])) 1000
                "b < 'b' reads the first row group")
-    (assert-eq (length (scan-columns tt [] [[:b :in ["zz"]]])) 10000
+    (assert-eq (length (scan-columns tt [] [[:b :in ["zz"]]])) 1000
                "b IN ('zz') reads the second")
 (commit)
 (begin :rc)
-    (load tt (map (fn [i] [i (get {20000 "NaN" 20001 "zebra" 20002 "!"
-                                   20003 "-Infinity"} i "m")])
-                  (range 20000 30000)))
+    (load tt (map (fn [i] [i (get {2000 "NaN" 2001 "zebra" 2002 "!"
+                                   2003 "-Infinity"} i "m")])
+                  (range 2000 3000)))
 (commit)
 (begin :rr)
-    (assert-eq (length (scan-columns tt [] [[:b :> "p"]])) 20000
+    (assert-eq (length (scan-columns tt [] [[:b :> "p"]])) 2000
                "b > 'p' reads the second and the third, its max 'zebra'")
-    (assert-eq (length (scan-columns tt [] [[:b :< "#"]])) 10000
+    (assert-eq (length (scan-columns tt [] [[:b :< "#"]])) 1000
                "b < '#' reads the third, its min '!'")
 (commit)
 
 # 10. A prepared transaction's inserts count at COMMIT PREPARED. No
-# scan comes between, as a scan of 10k delta rows queues a seal.
+# scan comes between, as a scan of 1k delta rows queues a seal.
 (begin :rc)
     (table-create tq
       (columns (a :int4) (b :text))
       :column-store)
 (commit)
 (begin :rc)
-    (for i 0 10000
+    (for i 0 1000
       (insert tq [i "q"]))
 (prepare "cs_q1")
 (commit-prepared "cs_q1")
@@ -265,7 +265,7 @@
                "COMMIT PREPARED's rows are sealed")
 (commit)
 
-# 11. Deletes by name of 150 rows of a row group of 10,000, past 1%
+# 11. Deletes by name of 15 rows of a row group of 1,000, past 1%
 # of its rows: the sealer folds their markers into its validmap.
 # Every snapshot counts each row once, and a delete of a folded row
 # fails as a delete of a deleted one.
@@ -275,22 +275,22 @@
       :column-store)
 (commit)
 (begin :rc)
-    (def fids (load tf (map (fn [i] [i "f"]) (range 10000))))
+    (def fids (load tf (map (fn [i] [i "f"]) (range 1000))))
 (commit)
 (begin :rc)
-    (def fplaces (map (fn [i] (place-of tf (get fids i))) (range 150)))
+    (def fplaces (map (fn [i] (place-of tf (get fids i))) (range 15)))
     (assert-eq (> (get (get fplaces 0) 0) 0) true "a loaded row is in a row group")
 (commit)
 (begin :rr)
-    (assert-eq (scan-count tf) 10000 "before the deletes")
+    (assert-eq (scan-count tf) 1000 "before the deletes")
 (commit)
 (begin :rc)
-    (for i 0 150
+    (for i 0 15
       (delete-at tf (get fplaces i) (get fids i)))
 (commit)
 (seal-wait)
 (begin :rr)
-    (assert-eq (scan-count tf) 9850 "the deleted rows are gone, once folded")
+    (assert-eq (scan-count tf) 985 "the deleted rows are gone, once folded")
     (assert-nil (rg-of tf (get fids 0)) "no row has a folded row's _id")
 (commit)
 (begin :rc)
@@ -306,34 +306,34 @@
       :column-store)
 (commit)
 (begin :rc)
-    (def vids (load tv (map (fn [i] [i "v"]) (range 10000))))
+    (def vids (load tv (map (fn [i] [i "v"]) (range 1000))))
 (commit)
 (def v0 (do (begin :rc) (def p (places tv)) (commit) p))
 (session-open s2 "csdb")
 (session-use s2)
 (begin :rr)
-    (assert-eq (scan-count tv) 10000 "s2's snapshot, before the deletes")
+    (assert-eq (scan-count tv) 1000 "s2's snapshot, before the deletes")
 (session-use default)
 (begin :rc)
-    (for i 0 2000
+    (for i 0 200
       (delete-at tv (get v0 (get vids i)) (get vids i)))
 (commit)
 (seal-wait)
 (begin :rc)
-    (def vid (get vids 5000))
+    (def vid (get vids 500))
     (assert-eq (rg-of tv vid) (get (get v0 vid) 0) "the same row group")
     (assert-eq (get (place-of tv vid) 1) (+ (get (get v0 vid) 1) 1)
                "the row group is in its next version")
-    (assert-eq (get (place-of tv vid) 2) 3000 "the rows are renumbered")
+    (assert-eq (get (place-of tv vid) 2) 300 "the rows are renumbered")
 (commit)
 (session-use s2)
-    (assert-eq (scan-count tv) 10000 "s2 reads the version it saw")
+    (assert-eq (scan-count tv) 1000 "s2 reads the version it saw")
     (delete-at tv (get v0 vid) vid)
-    (assert-eq (scan-count tv) 9999 "s2 no longer sees the row it deleted")
+    (assert-eq (scan-count tv) 999 "s2 no longer sees the row it deleted")
 (commit)
 (session-use default)
 (begin :rr)
-    (assert-eq (scan-count tv) 7999 "the delete went to the newest version")
+    (assert-eq (scan-count tv) 799 "the delete went to the newest version")
     (assert-nil (rg-of tv vid) "no row has the deleted _id")
 (commit)
 (session-close s2)
@@ -343,26 +343,26 @@
 (session-open s3 "csdb")
 (session-use s3)
 (begin :rr)
-    (assert-eq (scan-count tv) 7999 "s3's snapshot, before the deletes")
+    (assert-eq (scan-count tv) 799 "s3's snapshot, before the deletes")
 (session-use default)
 (begin :rc)
-    (for i 2000 5000
+    (for i 200 500
       (delete-at tv (get v1 (get vids i)) (get vids i)))
 (commit)
 (seal-wait)
 (begin :rc)
-    (def eid (get vids 7000))
-    (assert-eq (scan-count tv) 4999 "the live rows, once each")
+    (def eid (get vids 700))
+    (assert-eq (scan-count tv) 499 "the live rows, once each")
     (assert-eq (rg-of tv eid) 0 "the rows are in the delta store")
 (commit)
 (session-use s3)
-    (assert-eq (scan-count tv) 7999 "s3 reads the version it saw")
+    (assert-eq (scan-count tv) 799 "s3 reads the version it saw")
     (delete-at tv (get v1 eid) eid)
-    (assert-eq (scan-count tv) 7998 "s3 no longer sees the row it deleted")
+    (assert-eq (scan-count tv) 798 "s3 no longer sees the row it deleted")
 (commit)
 (session-use default)
 (begin :rr)
-    (assert-eq (scan-count tv) 4998 "the delete went to the delta store")
+    (assert-eq (scan-count tv) 498 "the delete went to the delta store")
     (assert-nil (rg-of tv eid) "no row has the deleted _id")
 (commit)
 (session-close s3)
@@ -374,17 +374,17 @@
       :column-store)
 (commit)
 (begin :rc)
-    (def lids (load tl (map (fn [i] [i "l"]) (range 10000))))
+    (def lids (load tl (map (fn [i] [i "l"]) (range 1000))))
 (commit)
 (def l0 (do (begin :rc) (def p (places tl)) (commit) p))
-(def lid (get lids 5000))
+(def lid (get lids 500))
 (session-open s4 "csdb")
 (session-use s4)
 (begin :rc)
     (lock-row tl lid :shared)
 (session-use default)
 (begin :rc)
-    (for i 0 2000
+    (for i 0 200
       (delete-at tl (get l0 (get lids i)) (get lids i)))
 (commit)
 (seal-wait)
