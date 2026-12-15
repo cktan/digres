@@ -1,6 +1,8 @@
 # test_colannex.rel -- a column store table's long values, in the
 # annexes of its row groups (../../COLANNEX_PLAN.md), through sm.h,
 # with row groups of 4 rows and TOAST on.
+# It counts on a debug build's limits: a release build skips it
+# (../Makefile's DEBUG_ONLY).
 #
 # 1. Values of 2,048 and 2,049 bytes, 5 MB and 100 MB are inserted, and
 #    the sealer seals them into one row group, as the commit makes a

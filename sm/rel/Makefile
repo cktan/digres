@@ -47,6 +47,15 @@ $(BIN): $(OBJS) $(BUILD)/libsm.a $(ROCKSDB_REL) $(TY_LIB)
 	@mkdir -p $(dir $@)
 	$(CXX) -o $@ $(OBJS) $(BUILD)/libsm.a $(LDLIBS)
 
+# The tests that count on a debug build's smaller Column Store limits
+# (../../BUILDING.md): a release build skips them.
+DEBUG_ONLY := test/test_colannex.rel
+ifeq ($(DEBUG),1)
+TESTS := $(sort $(wildcard test/*.rel))
+else
+TESTS := $(filter-out $(DEBUG_ONLY),$(sort $(wildcard test/*.rel)))
+endif
+
 # Each run's databases are in a directory of its own, REL_TMP, which
 # the tests make theirs under: runs side by side, by one user or two,
 # do not meet. It is removed after a run that passes, kept after one
@@ -55,7 +64,7 @@ test: $(BIN)
 	@mkdir -p test
 	@REL_TMP=$$(mktemp -d "$${TMPDIR:-/tmp}/sm_rel_test.XXXXXX") && \
 	export REL_TMP && \
-	for t in test/*.rel; do \
+	for t in $(TESTS); do \
 		if [ -f "$$t" ]; then \
 			echo "Running $$t..."; \
 			$(BIN) "$$t" || { echo "kept $$REL_TMP"; exit 1; }; \
