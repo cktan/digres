@@ -95,8 +95,12 @@ CXX ?= g++
 # not ask for. -w hides PostgreSQL's warnings; a new file is compiled
 # with -Wall instead (NEW_SRCS, below). -ffp-contract=off: no a*b + c
 # fused into one rounding, so a float's result is the same on every
-# machine, as ty's is.
-STD := -x c++ -std=gnu++20 -fno-rtti -ffp-contract=off -w
+# machine, as ty's is. -fwrapv and -fno-strict-aliasing, as
+# PostgreSQL's own build has them: its code lets a signed integer
+# wrap on overflow, and reads memory through a pointer of another
+# type.
+STD := -x c++ -std=gnu++20 -fno-rtti -ffp-contract=off -fwrapv \
+       -fno-strict-aliasing -w
 # What the build says of assertions: Assert() and assert() on, as a
 # debug build has them, or NDEBUG, which compiles both out.
 ASSERT := -DUSE_ASSERT_CHECKING
