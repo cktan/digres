@@ -1033,8 +1033,17 @@ compares, and the flag and bool operations are built.
   type is bool only.
 - **Two multiplications are not plain vector types.** int32's
   takes NEON's intrinsics on aarch64, as GCC 13 makes scalar ones
-  of the vector types'. int64's is one row at a time: neither
-  NEON nor SSE multiplies 64 bits by 64 bits.
+  of the vector types'. On x86-64 it takes SSE4.1's `pmuldq` if
+  the build's `-march` has SSE4.1, as GCC without AVX2 makes 52
+  instructions of the vector types'. int64's is one row at a
+  time: neither NEON nor SSE multiplies 64 bits by 64 bits.
+- **x86-64's intrinsics follow the build's `-march`**, with no
+  check at run time. The mask of kept rows is SSE2's
+  `pmovmskb`, which every x86-64 has. The shuffle is SSSE3's
+  `pshufb`, and int32's multiplication SSE4.1's. A build for
+  plain x86-64 has neither, and takes the vector types: correct,
+  but its shuffle is a byte at a time. GCC on Ubuntu 26.10
+  builds for x86-64-v3, which has both.
 - **A flag is widened to its row's lane by interleaving** the
   flags' vector with itself. GCC makes a move a row of
   `__builtin_convertvector` from bytes.
@@ -1096,7 +1105,8 @@ compares, and the flag and bool operations are built.
   at once, or stays where it is. A block with all rows dropped
   is passed. In another, the mask of its kept rows picks a row
   of a table of byte places, made at compile time, and one
-  shuffle packs each 16 bytes of values, `tbl` on NEON. The
+  shuffle packs each 16 bytes of values, `tbl` on NEON and
+  `pshufb` on x86-64. The
   flags take two shuffles of 8 bytes. A row of 16 bytes is one
   vector: each is stored, and the place steps past it if it is
   kept. No branch depends on a row.

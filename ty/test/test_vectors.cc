@@ -2075,7 +2075,9 @@ bool run128(const vec_t &v) {
 /*
  * Run one vector of the integer width N, of type T, named "iN.op"; false
  * if it is not of that width. A value is a long long in the vector, and
- * a result is checked as a long long.
+ * a result is checked as a long long. An operation runs before r is
+ * read: the order in which a call's arguments are evaluated is not fixed,
+ * and on x86-64 GCC reads r first.
  */
 #define RUN_INT(N, T) \
 bool run_i##N(const vec_t &v) { \
@@ -2089,43 +2091,56 @@ bool run_i##N(const vec_t &v) { \
   int n = v.args.size() > 1 ? (int)std::stoll(v.args[1]) : 0; \
   T r = 0; \
   if (name == "add") { \
-    check_int(v, ty_int##N##_add(a, b, &r), r); \
+    int rc = ty_int##N##_add(a, b, &r); \
+    check_int(v, rc, r); \
   } \
   else if (name == "sub") { \
-    check_int(v, ty_int##N##_sub(a, b, &r), r); \
+    int rc = ty_int##N##_sub(a, b, &r); \
+    check_int(v, rc, r); \
   } \
   else if (name == "mul") { \
-    check_int(v, ty_int##N##_mul(a, b, &r), r); \
+    int rc = ty_int##N##_mul(a, b, &r); \
+    check_int(v, rc, r); \
   } \
   else if (name == "div") { \
-    check_int(v, ty_int##N##_div(a, b, &r), r); \
+    int rc = ty_int##N##_div(a, b, &r); \
+    check_int(v, rc, r); \
   } \
   else if (name == "mod") { \
-    check_int(v, ty_int##N##_mod(a, b, &r), r); \
+    int rc = ty_int##N##_mod(a, b, &r); \
+    check_int(v, rc, r); \
   } \
   else if (name == "gcd") { \
-    check_int(v, ty_int##N##_gcd(a, b, &r), r); \
+    int rc = ty_int##N##_gcd(a, b, &r); \
+    check_int(v, rc, r); \
   } \
   else if (name == "lcm") { \
-    check_int(v, ty_int##N##_lcm(a, b, &r), r); \
+    int rc = ty_int##N##_lcm(a, b, &r); \
+    check_int(v, rc, r); \
   } \
   else if (name == "neg") { \
-    check_int(v, ty_int##N##_neg(a, &r), r); \
+    int rc = ty_int##N##_neg(a, &r); \
+    check_int(v, rc, r); \
   } \
   else if (name == "abs") { \
-    check_int(v, ty_int##N##_abs(a, &r), r); \
+    int rc = ty_int##N##_abs(a, &r); \
+    check_int(v, rc, r); \
   } \
   else if (name == "inc") { \
-    check_int(v, ty_int##N##_inc(a, &r), r); \
+    int rc = ty_int##N##_inc(a, &r); \
+    check_int(v, rc, r); \
   } \
   else if (name == "dec") { \
-    check_int(v, ty_int##N##_dec(a, &r), r); \
+    int rc = ty_int##N##_dec(a, &r); \
+    check_int(v, rc, r); \
   } \
   else if (name == "shl") { \
-    check_int(v, ty_int##N##_shl(a, n, &r), r); \
+    int rc = ty_int##N##_shl(a, n, &r); \
+    check_int(v, rc, r); \
   } \
   else if (name == "shr") { \
-    check_int(v, ty_int##N##_shr(a, n, &r), r); \
+    int rc = ty_int##N##_shr(a, n, &r); \
+    check_int(v, rc, r); \
   } \
   else if (name == "cmp") { \
     check_int(v, 0, ty_int##N##_cmp(a, b)); \

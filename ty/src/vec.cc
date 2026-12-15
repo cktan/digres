@@ -6,7 +6,10 @@
 /*
  * vec.cc -- the vector operations of ty_vec.h. A loop works on 16 bytes
  * at a time, in GCC's vector types, which the compiler turns into the
- * machine's vector instructions: NEON on aarch64, SSE on x86-64.
+ * machine's vector instructions: NEON on aarch64, SSE on x86-64. Where
+ * GCC makes poor code of a vector type, the machine's intrinsics take its
+ * place: NEON's, or SSE's that the build's -march allows, with the vector
+ * types as the fallback.
  */
 #include "ty_vec.h"
 
@@ -17,6 +20,8 @@
 
 #ifdef __aarch64__
 #include <arm_neon.h>
+#elif defined(__x86_64__)
+#include <immintrin.h>
 #endif
 
 #include "error.h"
@@ -110,6 +115,19 @@ template <typename T, typename U, typename W> struct mul_op_t : lanes_t<T, U> {
       int32x4_t hi = vreinterpretq_s32_s64(vmull_high_s32(x, y));
       int32x4_t r = vuzp1q_s32(lo, hi);
       *bad = (vec_t)veorq_s32(vuzp2q_s32(lo, hi), vshrq_n_s32(r, 31));
+      return (vec_t)r;
+    }
+#elif defined(__SSE4_1__)
+    // Without AVX2, GCC makes the loop below's int32 of 52 instructions.
+    // 1. Multiply the even lanes, then the odd ones, to 64 bits.
+    // 2. Blend the low halves into the product, the high into high.
+    if constexpr (4 == sizeof(T)) {
+      __m128i x = (__m128i)a, y = (__m128i)b;
+      __m128i even = _mm_mul_epi32(x, y);
+      __m128i odd = _mm_mul_epi32(_mm_srli_epi64(x, 32), _mm_srli_epi64(y, 32));
+      __m128i r = _mm_blend_epi16(even, _mm_slli_epi64(odd, 32), 0xCC);
+      __m128i high = _mm_blend_epi16(_mm_srli_epi64(even, 32), odd, 0xCC);
+      *bad = (vec_t)_mm_xor_si128(high, _mm_srai_epi32(r, 31));
       return (vec_t)r;
     }
 #endif
@@ -1029,6 +1047,21 @@ inline void shuffle_to(bytes_t v, const uint8_t *idx, uint8_t *to) {
   } else {
     vst1_u8(to, vqtbl1_u8((uint8x16_t)v, vld1_u8(idx)));
   }
+#elif defined(__SSSE3__)
+  // pshufb; without SSSE3, GCC makes __builtin_shuffle a byte at a time.
+  if constexpr (16 == B) {
+    _mm_storeu_si128(
+        reinterpret_cast<__m128i *>(to),
+        _mm_shuffle_epi8(
+            (__m128i)v,
+            _mm_loadu_si128(reinterpret_cast<const __m128i *>(idx))));
+  } else {
+    _mm_storel_epi64(
+        reinterpret_cast<__m128i *>(to),
+        _mm_shuffle_epi8(
+            (__m128i)v,
+            _mm_loadl_epi64(reinterpret_cast<const __m128i *>(idx))));
+  }
 #else
   bytes_t places = {};
   memcpy(&places, idx, B);
@@ -1059,6 +1092,10 @@ inline uint32_t kept_of(bytes_t d) {
                           1, 2, 4, 8, 16, 32, 64, 128};
   const uint8x16_t k = vandq_u8(vceqzq_u8((uint8x16_t)d), bit);
   return vaddv_u8(vget_low_u8(k)) | uint32_t(vaddv_u8(vget_high_u8(k))) << 8;
+#elif defined(__SSE2__)
+  // pmovmskb: the top bit of each byte of the compare, byte i at bit i.
+  return (uint32_t)_mm_movemask_epi8(
+      _mm_cmpeq_epi8((__m128i)d, _mm_setzero_si128()));
 #else
   // A multiply moves each byte's bit to its place in the top byte.
   const bytes_t one = d ^ uint8_t(1);
