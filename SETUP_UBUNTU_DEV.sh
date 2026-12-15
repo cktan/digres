@@ -41,7 +41,12 @@ DEBIAN_FRONTEND=noninteractive $sudo apt-get install -y \
   build-essential cmake git wget ca-certificates flex bison python3 \
   clang-format libicu-dev \
   libsnappy-dev liblz4-dev libzstd-dev zlib1g-dev libbz2-dev \
-  libreadline-dev libssl-dev openssl pkg-config bc linux-tools-generic
+  libreadline-dev libssl-dev openssl pkg-config bc linux-tools-generic \
+  locales
+
+# dg's tests set lc_time and lc_numeric to these: a minimal machine has
+# only C and POSIX.
+$sudo locale-gen de_DE.UTF-8 en_US.UTF-8
 
 mkdir -p "$src"
 

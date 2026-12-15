@@ -26,8 +26,13 @@ sudo apt install build-essential cmake git wget flex bison python3 \
     clang-format libicu-dev \
     libsnappy-dev liblz4-dev libzstd-dev zlib1g-dev libbz2-dev \
     libreadline-dev libssl-dev openssl pkg-config bc \
-    linux-tools-generic
+    linux-tools-generic locales
+sudo locale-gen de_DE.UTF-8 en_US.UTF-8
 ```
+
+dg's tests set `lc_time` and `lc_numeric` to `de_DE.utf8`
+and `en_US.utf8`. A minimal machine has only the C and POSIX
+locales, so `locale-gen` makes these two.
 
 `clang-format` must be version 22, which Ubuntu 26.10 has. On
 an older Ubuntu, install `clang-format-22` from apt.llvm.org,
