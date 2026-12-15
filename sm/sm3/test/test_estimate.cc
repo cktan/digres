@@ -277,6 +277,72 @@ TEST_CASE("tbl_analyze records each column's statistics and the sizes") {
   sm3::cat_close(cat);
 }
 
+TEST_CASE("tbl_size gives a flushed heap's bytes as they were in memtables") {
+  // Verify the heap's bytes before compression follow its rows from
+  // memtable to file, so a flush does not read as a shrink, and that
+  // an analyze records them.
+  // 1. Make t and insert 20,000 rows of an int and a repeated text:
+  //    its heap is in memtables only, raw 0.
+  // 2. Compact the table's store: mem is 0, raw is the memtable's
+  //    bytes within 15%, and more than disk, as the rows compress.
+  // 3. Analyze: the statistics record the same raw.
+  db_t db;
+  sm3::catalog_t *cat = nullptr;
+  sm3::session_t *ss = nullptr;
+  REQUIRE(sm3::cat_init(db.env(), "db") == 0);
+  REQUIRE(sm3::cat_open(db.env(), "db", cat) == 0);
+  REQUIRE(sm3::session_open(cat, db.open(), ss) == 0);
+  std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true},
+                                          {"b", sm2::type_text.code, -1, true}};
+  uint64_t oid = 0;
+  REQUIRE(sm3::begin(ss, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm3::create_table(ss, sm3::nsp_public, "t", cols, oid) == 0);
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(ss, oid, sm1::SM_LOCKMODE_IX, t) == 0);
+  std::string text = sm2::make_varlena(std::string(100, 'x'));
+  for (int32_t i = 1; i <= 20000; i++) {
+    sm2::datum_t d[2] = {sm2::datum_from_int32(i),
+                         sm2::datum_from_ptr(text.data())};
+    bool null[2] = {false, false};
+    uint64_t rowno = 0;
+    REQUIRE(sm3::tbl_insert(t, d, null, rowno) == 0);
+  }
+  sm3::tbl_close(t);
+  REQUIRE(sm3::commit(ss) == 0);
+
+  REQUIRE(sm3::begin(ss, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm3::tbl_open(ss, oid, sm1::SM_LOCKMODE_IS, t) == 0);
+  uint64_t disk = 1, mem = 0, raw = 1;
+  REQUIRE(sm3::tbl_size(t, disk, mem, true, &raw) == 0);
+  CHECK(disk == 0);
+  CHECK(raw == 0);
+  CHECK(mem > 20000 * 100);
+  uint64_t was = mem;
+
+  // 2. Compact.
+  REQUIRE_MESSAGE(sm3::tbl_compact(t) == 0, sm1::errmsg());
+  REQUIRE(sm3::tbl_size(t, disk, mem, true, &raw) == 0);
+  CHECK(mem == 0);
+  CHECK(raw > disk);
+  CHECK(raw > was * 85 / 100);
+  CHECK(raw < was * 115 / 100);
+
+  // 3. Analyze.
+  std::mt19937_64 rng(3);
+  REQUIRE_MESSAGE(sm3::analyze_table(t, 10, rng) == 0, sm1::errmsg());
+  sm3::tbl_close(t);
+  REQUIRE(sm3::commit(ss) == 0);
+  std::shared_ptr<const sm3::stats_t> st;
+  REQUIRE(sm3::begin(ss, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm3::cat_get_stats(ss, oid, st) == 0);
+  REQUIRE(st != nullptr);
+  CHECK(st->heap_raw == raw);
+  CHECK(st->heap_disk == disk);
+  REQUIRE(sm3::commit(ss) == 0);
+  sm3::session_close(ss);
+  sm3::cat_close(cat);
+}
+
 TEST_CASE("tbl_analyze asks the evaluator of partial and expression indexes") {
   // Verify the statistics of an index the host evaluates.
   // 1. Make t (a int4) with an evaluator that says "even" holds the

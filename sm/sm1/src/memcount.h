@@ -26,6 +26,7 @@
 #ifndef SM1_MEMCOUNT_H
 #define SM1_MEMCOUNT_H
 
+#include <rocksdb/db.h>
 #include <rocksdb/listener.h>
 
 #include <atomic>
@@ -123,6 +124,19 @@ private:
   /* A version, and the sealed memtables not yet flushed at it. */
   std::optional<std::pair<uint64_t, uint64_t>> m_unflushed;
 };
+
+/*
+ * The bytes disk of ranges[0..n) in db's cf sorted files, as they are
+ * before compression: disk times the ratio of the uncompressed keys
+ * and values to the blocks of data, index and filter, over the files
+ * the ranges touch.
+ * Each key is counted as sm1 writes it, without RocksDB's 8-byte
+ * tail, so the bytes compare with memcount_t's. A file holds other
+ * ranges too, so the ratio is the files', not the range's own.
+ * disk itself if no file is touched.
+ */
+uint64_t files_raw(rocksdb::DB *db, rocksdb::ColumnFamilyHandle *cf,
+                   const rocksdb::Range *ranges, size_t n, uint64_t disk);
 
 /*
  * A RocksDB instance's listener: each store's counts by its column

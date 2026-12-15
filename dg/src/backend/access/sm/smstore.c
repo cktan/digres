@@ -4008,7 +4008,7 @@ uint64 smstore_sample_slots(Relation rel) {
     ereport(ERROR, (errcode(ERRCODE_UNDEFINED_TABLE),
                     errmsg("relation \"%s\" does not exist",
                            RelationGetRelationName(rel))));
-  if (0 != sm_tbl_size(tbl, &disk, &mem))
+  if (0 != sm_tbl_size(tbl, &disk, &mem, NULL))
     sm_error("size a table");
   return Min((disk + mem + BLCKSZ - 1) / BLCKSZ, (uint64)MaxBlockNumber);
 }
@@ -6626,18 +6626,19 @@ static void keep_estimate(Oid oid, uint64_t index, uint64_t epoch,
  * 1. Count its heap's bytes now, at the compression recorded: bytes in
  *    memtables are uncompressed, so they count at c.
  * 2. If the analyze found nothing on disk, and the table has row numbers,
- *    return its row numbers now over then.  Its compression is unknown, and
- *    a flush since would read as a shrink.  Row numbers count inserts and
+ *    return its row numbers now over then.  Row numbers count inserts and
  *    not deletes (STATISTICS.md section 2.2).
- * 3. Else return its bytes now over then.  A table with a primary key draws
- *    no row numbers (../sm/ROWSTORE.md section 2.2), and its bytes say all the
- *    same.
+ * 3. Else return its bytes before compression now over then: in sorted
+ *    files, as sm scales them back (sm_tbl_size's raw), and in memtables.
+ *    A flush moves bytes from one to the other, and does not read as a
+ *    shrink.  A table with a primary key draws no row numbers
+ *    (../sm/ROWSTORE.md section 2.2), and its bytes say all the same.
  */
 static double growth(sm_tbl_t *tbl, const sm_stats_t &st, double *now) {
-  uint64_t disk, mem, n;
+  uint64_t disk, mem, raw, n;
   double c = compression(st), then;
 
-  if (sm_tbl_size(tbl, &disk, &mem) != 0)
+  if (sm_tbl_size(tbl, &disk, &mem, &raw) != 0)
     sm_error("size a table");
   *now = disk + mem * c;
   /* A table with a primary key has no row numbers: its bytes say. */
@@ -6646,8 +6647,8 @@ static double growth(sm_tbl_t *tbl, const sm_stats_t &st, double *now) {
       sm_error("read a table's row numbers");
     return (double)n / st.rowno_limit;
   }
-  then = st.heap_disk + st.heap_mem * c;
-  return then > 0 ? *now / then : 1.0;
+  then = st.heap_raw + st.heap_mem;
+  return then > 0 ? (raw + mem) / then : 1.0;
 }
 
 /*
@@ -6752,7 +6753,7 @@ int64 smstore_relation_bytes(Relation rel) {
   if (tbl == NULL)
     return 0;
   if ((index ? sm_tbl_idx_size(tbl, RelationGetRelid(rel), &disk, &mem)
-             : sm_tbl_size(tbl, &disk, &mem)) != 0)
+             : sm_tbl_size(tbl, &disk, &mem, NULL)) != 0)
     sm_error("size a table");
   return (int64)(disk + mem);
 }

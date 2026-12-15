@@ -1435,7 +1435,7 @@ int rel_range_size(rel_t *rel, std::string_view lo, const std::string *hi,
 
 /* The bytes under relid, from sm1's estimate of its key range. */
 int relid_size(sm1::session_t *session, uint64_t storeid, uint16_t relid,
-               uint64_t &disk, uint64_t &mem, bool old) {
+               uint64_t &disk, uint64_t &mem, bool old, uint64_t *raw) {
   // Every key of the rel starts with its relid, so the range is
   // [relid, relid + 1); the last relid's is open above.
   std::string lo, hi;
@@ -1445,7 +1445,7 @@ int relid_size(sm1::session_t *session, uint64_t storeid, uint16_t relid,
   }
   const char *h = hi.empty() ? nullptr : hi.data();
   if (sm1::approxsize(session, storeid, lo.data(), lo.size(), h, hi.size(),
-                      disk, mem) != 0) {
+                      disk, mem, raw) != 0) {
     return -1;
   }
   // A chained store's rows are its chained keys: a rel lives in the
@@ -1457,12 +1457,16 @@ int relid_size(sm1::session_t *session, uint64_t storeid, uint16_t relid,
     return -1;
   }
   if (chained) {
-    uint64_t cdisk, cmem;
+    uint64_t cdisk, cmem, craw = 0;
     if (sm1::chain_approxsize(session, storeid, lo.data(), lo.size(), h,
-                              hi.size(), cdisk, cmem, old) != 0) {
+                              hi.size(), cdisk, cmem, old,
+                              raw ? &craw : nullptr) != 0) {
       return -1;
     }
     disk += cdisk;
+    if (raw) {
+      *raw += craw;
+    }
   }
   return 0;
 }

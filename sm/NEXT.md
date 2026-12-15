@@ -249,23 +249,26 @@ the full list and the steps behind each entry).
 
 Owed, and blocking nothing above:
 
-- **A table's size, taken again after 10 s, is at times the
-  old one.** dg's `test/server.sh` failed once in four runs
-  (2026-10-28, debug build) at "a size taken again after 10
-  s": t33's estimates were 20,000, 20,000, 40,000, 40,000 and
-  40,000, where the last, after 20,000 more rows and 10.5 s,
-  should be 60,000 within 10%. `kept_estimate()` in
-  `../dg/src/backend/access/sm/smstore.c` lets an estimate go
-  after `size_cache_age`; whether it was made again from sizes
-  RocksDB had not yet changed (`sm1`'s approxsize, kept per
-  version of the tree), or a flush between the two read as no
-  growth, is not known. Under the thread sanitizer, once in
-  three runs (2026-10-28), "a transaction's own analyze"
-  estimated 107,256 rows right after the analyze's 80,000:
-  the table's bytes moved between the two, as a flush or a
-  compaction would move them. Next: repeat those checks
-  alone, and print the table's bytes in files and memtables
-  beside each estimate.
+- **A transaction's own analyze, estimated high once.** Under
+  the thread sanitizer, once in three runs (2026-10-28), dg's
+  `test/server.sh` check "a transaction's own analyze" estimated
+  107,256 rows right after the analyze's 80,000: the table's
+  bytes moved between the two, as a flush or a compaction would
+  move them. A flush no longer reads as a change of size: rows
+  scale by bytes before compression
+  ([`STATISTICS.md`](STATISTICS.md#92-sizes-and-the-unflushed-rows)
+  §9.2, [`../dg/WORKNOTE.md`](../dg/WORKNOTE.md) step 475), which
+  was the cause of "a size taken again after 10 s" failing. Not
+  seen since; whether it shared that cause is not known. Next:
+  repeat the check alone under the sanitizer.
+- **An ALTER right after a reader's commit, timed out once.**
+  dg's `test/slt/retype_lock_timeout.test` failed once in the
+  top-level suite (2026-12-15, debug build, every suite side by
+  side): after the reader committed, the second `ALTER COLUMN
+  TYPE`, with `lock_timeout` still at 100 ms, ended at the lock
+  timeout. Alone it passed five runs in five. Whether a lock
+  outlives the reader's commit for a moment, or the machine was
+  only slow, is not known. Next: run it in a loop under load.
 - **The commit cache's size** ([`XCTMGR.md`](XCTMGR.md#95-limits)
   §9.5). 65,536 entries reaches back under a second at 100,000
   transactions a second, while a version needs a lookup until

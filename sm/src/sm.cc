@@ -2909,12 +2909,12 @@ int sm_tbl_idx_deform(sm_tbl_t *tbl, uint64_t index, const void *value,
 }
 
 /* The heap's bytes, live. */
-int sm_tbl_size(sm_tbl_t *tbl, uint64_t *disk, uint64_t *mem) {
+int sm_tbl_size(sm_tbl_t *tbl, uint64_t *disk, uint64_t *mem, uint64_t *raw) {
   return guard(tbl ? tbl->session : nullptr, [&] {
     if (!tbl || !disk || !mem) {
       return null_arg("sm_tbl_size", !tbl ? "tbl" : !disk ? "disk" : "mem");
     }
-    return sm3::tbl_size(tbl->table, *disk, *mem);
+    return sm3::tbl_size(tbl->table, *disk, *mem, true, raw);
   });
 }
 

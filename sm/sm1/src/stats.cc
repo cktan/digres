@@ -14,6 +14,7 @@
  */
 
 #include "error.h"
+#include "memcount.h"
 #include "session.h"
 #include "version.h"
 
@@ -21,6 +22,7 @@
 #include <string>
 
 #include <rocksdb/options.h>
+#include <rocksdb/table_properties.h>
 
 using namespace sm1_internal;
 
@@ -58,7 +60,7 @@ store_t find_store(sm1::session_t *s, uint64_t storeid) {
 /* sm1::approxsize, minus the out-of-memory guard. */
 int approxsize(sm1::session_t *s, uint64_t storeid, const char *lo,
                size_t lolen, const char *hi, size_t hilen, uint64_t *disk,
-               uint64_t *mem) {
+               uint64_t *mem, uint64_t *raw) {
   // Require a usable session and a store.
   if (check_session(s, "sm1_approxsize") != 0) {
     return -1;
@@ -107,6 +109,12 @@ int approxsize(sm1::session_t *s, uint64_t storeid, const char *lo,
     }
   }
   *disk = files;
+  // The files' bytes before compression, read only when asked: the
+  // estimate of a table's rows (../STATISTICS.md §9.2) compares
+  // them with memtable bytes.
+  if (raw) {
+    *raw = files_raw(store.rdb, store.cf, &range, 1, files);
+  }
   // The memtables' share of a range of whole 2-byte prefixes, a heap's
   // or an index's: counted as written (memcount.h). Of any other
   // range, RocksDB's sample of its memtables.
@@ -132,6 +140,36 @@ int approxsize(sm1::session_t *s, uint64_t storeid, const char *lo,
   *mem = bytes;
   return 0;
 }
+
+} // namespace
+
+/* The bytes of ranges in cf's files before compression; see memcount.h. */
+uint64_t sm1_internal::files_raw(rocksdb::DB *db,
+                                 rocksdb::ColumnFamilyHandle *cf,
+                                 const rocksdb::Range *ranges, size_t n,
+                                 uint64_t disk) {
+  rocksdb::TablePropertiesCollection props;
+  if (disk == 0 ||
+      !db->GetPropertiesOfTablesInRange(cf, ranges, n, &props).ok()) {
+    return disk;
+  }
+  // 1. Sum the touched files' blocks, and their keys and values
+  //    before compression, each key less RocksDB's 8-byte tail. The
+  //    blocks are the data's, the index's and the filter's, as a
+  //    range over a whole file measures them all.
+  // 2. Scale disk by the ratio of the two.
+  uint64_t data = 0, plain = 0;
+  for (const auto &[name, p] : props) {
+    data += p->data_size + p->index_size + p->filter_size;
+    plain += p->raw_key_size - 8 * p->num_entries + p->raw_value_size;
+  }
+  if (data == 0) {
+    return disk;
+  }
+  return static_cast<uint64_t>(static_cast<double>(disk) * plain / data);
+}
+
+namespace {
 
 /* An integer property of store, or 0 if RocksDB has none. */
 uint64_t int_property(const store_t &store, const std::string &name) {
@@ -206,8 +244,8 @@ int compact(sm1::session_t *s, uint64_t storeid) {
 /* Estimate the bytes of a key range, in files and in memtables. */
 int sm1::approxsize(sm1::session_t *session, uint64_t storeid, const char *lo,
                     size_t lolen, const char *hi, size_t hilen, uint64_t &disk,
-                    uint64_t &mem) {
-  return ::approxsize(session, storeid, lo, lolen, hi, hilen, &disk, &mem);
+                    uint64_t &mem, uint64_t *raw) {
+  return ::approxsize(session, storeid, lo, lolen, hi, hilen, &disk, &mem, raw);
 }
 
 /* Count the sorted runs a point lookup of a store may visit. */

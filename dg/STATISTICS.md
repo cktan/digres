@@ -70,16 +70,17 @@ Where it stood before §3 was built.
   - `c`, the compression, is `rec.heap_disk / (rec.live_rows ×
     rec.avg_row_bytes)`, at most 1, and 1 when nothing was on
     disk then;
-  - bytes now are `disk + mem × c`, and bytes then
-    `rec.heap_disk + rec.heap_mem × c`;
-  - tuples are `rec.live_rows × now / then`: the row count
-    grows and shrinks with the table since the analyze. When
-    the analyze found nothing on disk, its compression is
-    unknown, and a flush since would read as a shrink: for a
-    table without a primary key, tuples are then
-    `rec.live_rows × N now / N then`, by the row numbers (its
-    `_id`s) handed out, which counts inserts exactly and not
-    deletes. A table with a primary key draws no row numbers
+  - bytes now are `disk + mem × c`, for the pages;
+  - tuples are `rec.live_rows × (raw + mem) / (rec.heap_raw +
+    rec.heap_mem)`, where `raw` is `disk` before compression
+    (`sm_tbl_size`): the row count grows and shrinks with the
+    table since the analyze, and a flush, which moves bytes
+    from `mem` to `raw`, does not read as a shrink. When the
+    analyze found nothing on disk, a table without a primary
+    key scales instead by `N now / N then`, the row numbers
+    (its `_id`s) handed out, which counts inserts exactly and
+    not deletes. A table with a primary key draws no row
+    numbers
     ([`../sm/ROWSTORE.md`](../sm/ROWSTORE.md#22-the-row-and-its-index-entries) §2.2), and its bytes scale it still;
   - pages are `⌈now / 8192⌉`, at least 1; `allvisfrac` 1, as
     there is no visibility map.

@@ -3502,9 +3502,10 @@ int tbl_idx_scan(table_t *table, uint64_t index, const sm2::bound_t *lo,
 }
 
 /* The rows' bytes, in files and in memtables; see sm3.h. */
-int tbl_size(table_t *table, uint64_t &disk, uint64_t &mem, bool old) {
+int tbl_size(table_t *table, uint64_t &disk, uint64_t &mem, bool old,
+             uint64_t *raw) {
   if (sm2::relid_size(table->session->sm1, table->def->storeid, heap_relid,
-                      disk, mem, old) != 0) {
+                      disk, mem, old, raw) != 0) {
     return -1;
   }
   // A column store table's row groups are in files, outside RocksDB:
@@ -3515,6 +3516,9 @@ int tbl_size(table_t *table, uint64_t &disk, uint64_t &mem, bool old) {
       return -1;
     }
     disk += cgs;
+    if (raw) {
+      *raw += cgs;
+    }
   }
   return 0;
 }

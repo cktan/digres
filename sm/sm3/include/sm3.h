@@ -2187,11 +2187,14 @@ int tbl_idx_scan(table_t* table, uint64_t index, const sm2::bound_t* lo,
  * included unless old is false, and tbl_idx_size the index
  * oid's, as sm2::relid_size gives them: in sorted files and in
  * memtables, apart (SM_ERR_NOTFOUND if the table has no such
- * index). tbl_id_limit sets N, the last _id handed out, 0
+ * index); with raw, tbl_size sets the heap's bytes in files before
+ * compression too, a column store's CG files counted as they are.
+ * tbl_id_limit sets N, the last _id handed out, 0
  * if none, as sm1::lastseq gives it. tbl_probes sets the sorted
  * runs a lookup in the table's store may visit, as sm1::probes.
  */
-int tbl_size(table_t* table, uint64_t& disk, uint64_t& mem, bool old = true);
+int tbl_size(table_t* table, uint64_t& disk, uint64_t& mem, bool old = true,
+             uint64_t* raw = nullptr);
 int tbl_idx_size(table_t* table, uint64_t index, uint64_t& disk,
                  uint64_t& mem);
 int tbl_id_limit(table_t* table, uint64_t& n);

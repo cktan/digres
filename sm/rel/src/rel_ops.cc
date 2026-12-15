@@ -2552,7 +2552,7 @@ static Janet cfun_table_size(int32_t argc, Janet *argv) {
   std::string tbl_name = identifier_of(argv[0]);
   table_def_t *p_tdef = need_table(s, tbl_name, SM_LOCKMODE_IS, "table-size");
   uint64_t disk = 0, mem = 0;
-  if (sm_tbl_size(p_tdef->tbl, &disk, &mem) != 0) {
+  if (sm_tbl_size(p_tdef->tbl, &disk, &mem, nullptr) != 0) {
     panic_sm_error("table-size sm_tbl_size");
   }
   return janet_wrap_number(static_cast<double>(disk + mem));
@@ -2660,7 +2660,7 @@ static Janet cfun_stats(int32_t argc, Janet *argv) {
                       stat_form(c, col.type_code, col.typmod));
     }
   }
-  JanetKV *kv = janet_struct_begin(10);
+  JanetKV *kv = janet_struct_begin(11);
   janet_struct_put(kv, janet_ckeywordv("target"),
                    janet_wrap_integer(st.target));
   janet_struct_put(kv, janet_ckeywordv("live-rows"),
@@ -2677,6 +2677,8 @@ static Janet cfun_stats(int32_t argc, Janet *argv) {
                    janet_wrap_number(static_cast<double>(st.heap_disk)));
   janet_struct_put(kv, janet_ckeywordv("heap-mem"),
                    janet_wrap_number(static_cast<double>(st.heap_mem)));
+  janet_struct_put(kv, janet_ckeywordv("heap-raw"),
+                   janet_wrap_number(static_cast<double>(st.heap_raw)));
   janet_struct_put(kv, janet_ckeywordv("columns"), janet_wrap_table(columns));
   janet_struct_put(kv, janet_ckeywordv("indexes"), janet_wrap_table(indexes));
   return janet_wrap_struct(janet_struct_end(kv));

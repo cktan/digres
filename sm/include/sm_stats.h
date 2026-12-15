@@ -67,6 +67,7 @@ struct sm_stats_t {
     double                         live_rows;
     uint64_t                       heap_disk;
     uint64_t                       heap_mem;
+    uint64_t                       heap_raw = 0;  /* heap_disk uncompressed */
     int32_t                        avg_row_bytes;
     std::vector<sm_stats_index_t>  indexes;
     std::vector<sm_stat_t>         stats;

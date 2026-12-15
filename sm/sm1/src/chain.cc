@@ -18,6 +18,7 @@
 
 #include "error.h"
 #include "log.h"
+#include "memcount.h"
 #include "session.h"
 #include "sm0_codec.h"
 #include "sm0_defer.h"
@@ -1771,8 +1772,8 @@ int sm1::chain_read_latest(sm1::session_t *session, uint64_t storeid,
 /* Estimate the bytes of a chained store's keys in [lo, hi); see sm1.h. */
 int sm1::chain_approxsize(sm1::session_t *session, uint64_t storeid,
                           const char *lo, size_t lolen, const char *hi,
-                          size_t hilen, uint64_t &disk, uint64_t &mem,
-                          bool old) {
+                          size_t hilen, uint64_t &disk, uint64_t &mem, bool old,
+                          uint64_t *raw) {
   disk = mem = 0;
   if (!session) {
     return xct_check_active(session);
@@ -1807,6 +1808,9 @@ int sm1::chain_approxsize(sm1::session_t *session, uint64_t storeid,
     disk += sizes[i];
     st.rdb->GetApproximateMemTableStats(st.cf, ranges[i], &count, &bytes);
     mem += bytes;
+  }
+  if (raw) {
+    *raw = files_raw(st.rdb, st.cf, ranges, n, disk);
   }
   return 0;
 }

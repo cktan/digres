@@ -13975,3 +13975,25 @@ measures of the moves into ty, steps 458 to 464.
   pointer, and sm reads it and writes the value.
 - **Test**: `columnar_annex.sql`; `columnar.sql`'s value of
   2,049 bytes is taken.
+
+## Step 475: a flush does not read as a shrink of a table
+
+- **What it is**: `growth()` in `smstore.c` scales a table's
+  rows by its heap's bytes before compression, `raw + mem` now
+  over `heap_raw + heap_mem` at the analyze. `raw` is a new
+  argument of `sm_tbl_size`: the bytes in sorted files, scaled
+  back by the ratio of the files' keys and values to their
+  blocks (`../sm/STATISTICS.md` §9.2). An analyze records the
+  heap's `raw` as `heap_raw`.
+- **Before it**: a table analyzed with its rows in memtables
+  had a compression of 1, and a flush since counted its
+  compressed bytes as memtable bytes. A table with a primary
+  key, which scales by bytes, read as smaller: 60,000 rows
+  planned as about 34,000. It is why `server.sh` failed at
+  times at "a size taken again after 10 s", when a flush came
+  between the analyze and the estimate. A table without a
+  primary key that had nothing on disk still scales by its row
+  numbers.
+- **Test**: `server.sh`, "a flush after an analyze that saw
+  memtables only", which failed before it with 34,269;
+  sm1's and sm3's unit tests of `raw`.

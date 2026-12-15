@@ -1949,9 +1949,11 @@ int sm_tbl_idx_deform(sm_tbl_t* tbl, uint64_t index, const void* value,
  * (disk) and in memtables (mem), apart, never summed; N, the last
  * _id handed out, 0 if none, as in a table with a primary key,
  * whose rows draw none; and the sorted runs a lookup in the table's
- * store may visit.
+ * store may visit. sm_tbl_size sets *raw, if raw is not NULL, to
+ * the heap's bytes in sorted files before compression, which
+ * compare with mem: a flush moves bytes from mem to raw, not less.
  */
-int sm_tbl_size(sm_tbl_t* tbl, uint64_t* disk, uint64_t* mem);
+int sm_tbl_size(sm_tbl_t* tbl, uint64_t* disk, uint64_t* mem, uint64_t* raw);
 
 /*
  * The keys at fractions fs[0..n) of the bytes of the table's rows,

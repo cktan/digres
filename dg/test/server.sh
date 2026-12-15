@@ -2635,6 +2635,25 @@ n=$(sed -n 4p "$work/sizes.rows")
 within "$n" 40000 10 || fail "a size kept for 10 s: $n"
 n=$(sed -n 5p "$work/sizes.rows")
 within "$n" 60000 10 || fail "a size taken again after 10 s: $n"
+
+# Verify that a flush after an analyze that saw memtables only does not
+# read as a shrink of a table with a primary key, whose size scales by
+# its bytes (STATISTICS.md section 2.2).
+# 1. Make t35 of 20,000 rows, and analyze it while its rows are in
+#    memtables.
+# 2. Insert 40,000 more, and VACUUM it, which flushes them to sorted
+#    files, compressed.
+# 3. In a new session, which keeps no size, estimate a scan: 60,000
+#    within 10%. Compressed bytes counted as memtable bytes would give
+#    about 34,000.
+local_psql -c 'create table t35 (a int4 primary key, b int8)' \
+  -c 'insert into t35 select g, g from generate_series(1, 20000) g' \
+  -c 'analyze t35' \
+  -c 'insert into t35 select g, g from generate_series(20001, 60000) g' \
+  -c 'vacuum t35' >> "$work/stats.out" 2>&1
+local_psql -c 'explain select * from t35' > "$work/sizes3.out" 2>&1
+n=$(grep -o 'rows=[0-9]*' "$work/sizes3.out" | cut -d= -f2)
+within "$n" 60000 10 || fail "a size after a flush that follows an analyze: $n"
 local_psql -c 'create table t34 (a int4 primary key, b int8)' \
   -c 'insert into t34 select g, g from generate_series(1, 20000) g' \
   -c 'analyze t34' >> "$work/stats.out" 2>&1

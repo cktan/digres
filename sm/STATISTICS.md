@@ -693,7 +693,7 @@ sm3's statistics; it does not hand over loose numbers.
 | The planner wants | The host makes it from |
 | --- | --- |
 | `pages` | bytes now, over 8 KB, and never less than 1 for an object with a row, so that the page cost constants keep their meaning. Returned from `smstore_estimate_size`, not stored |
-| `tuples` | recorded live rows, scaled by bytes now over bytes recorded, or, for a table without a primary key that had nothing on disk, moved by the `_id`s handed out since. Also from `smstore_estimate_size` |
+| `tuples` | recorded live rows, scaled by bytes now over bytes recorded, both before compression (§9.2), or, for a table without a primary key that had nothing on disk, moved by the `_id`s handed out since. Also from `smstore_estimate_size` |
 | `allvisfrac` | 1. An LSM Index's entry carries versions of its own ([`INDEXBUILD.md`](INDEXBUILD.md#2-the-protocol) §2), so an index-only scan never visits the heap, and §7 measured that this is exactly what removes the heap-fetch charge. A B-tree Index's entry carries none, and its index-only scan reads the row ([`BTREEINDEX.md`](BTREEINDEX.md#4-page-layout) §4), yet digres gives 1 for it too |
 | null fraction, most common values, histogram | the same, values decoded to PostgreSQL's datums |
 | average width | average bytes as stored |
@@ -1046,6 +1046,7 @@ a key range of a store:
 | --- | --- | --- |
 | `disk` | bytes in sorted files, compressed | RocksDB's `GetApproximateSizes`, files only |
 | `mem` | bytes in the memtables, uncompressed | sm1's own count of the writes under the relid (`sm1/src/memcount.h`) |
+| `raw` | `disk` before compression, when asked for | `disk` times the ratio of keys and values before compression to the blocks, over the files the range touches (`sm1::files_raw`) |
 
 sm2 asks this of a relid's range, and sm3 of the heap and of each
 index. The stack corrects neither part, and does not add them.
@@ -1063,6 +1064,15 @@ index. The stack corrects neither part, and does not add them.
   analyze (`smstore.c`). So a table never flushed costs its
   uncompressed size, which it occupies. A flushed table's rows in
   memory cost its own compression.
+- **`raw` makes a flush no shrink.** A row counts in `raw + mem`
+  near the same before and after a flush, and `c` is not needed.
+  The host scales a table's rows by `raw + mem` now over the same
+  at the analyze. Before `raw`, a table analyzed with nothing on
+  disk had `c` 1, and a flush since read its rows at their
+  compressed size: a table of 60,000 rows of a primary key and an
+  `int8` planned as about 34,000. A file holds the keys of other
+  ranges too, so the ratio is the files', not the range's own. An
+  analyze records the heap's `raw`, `heap_raw`.
 - **`mem` is counted exactly for a relid** (§3.1). A range that
   is not whole relids, as the bisection of §9.4 asks, still gets
   RocksDB's sample.

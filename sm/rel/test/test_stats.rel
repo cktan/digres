@@ -11,6 +11,9 @@
 # 4. The partial index holds the free quarter of the rows, and the
 #    expression index's lower(owner) has eight values, in lower case.
 # 5. Another session sees them once committed.
+# 6. Compacted, the table's rows are in sorted files: analyzed again,
+#    its heap's bytes before compression are more than its bytes in
+#    files, and none is in memtables.
 
 (def test-dir (string (or (os/getenv "REL_TMP") "/tmp") "/sm_rel_test_stats"))
 (rm-rf test-dir)
@@ -79,6 +82,18 @@
     (assert-eq ((stats jobs) :live-rows) 2000)
 (commit)
 (session-close other)
+
+# 6.
+(begin :rc)
+    (compact jobs)
+    (analyze jobs 10)
+(commit)
+(begin :rc)
+    (def st (stats jobs))
+    (assert-eq (st :heap-mem) 0)
+    (assert-eq (> (st :heap-disk) 0) true)
+    (assert-eq (> (st :heap-raw) (st :heap-disk)) true)
+(commit)
 
 (db-close)
 (env-detach)

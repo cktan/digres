@@ -102,6 +102,7 @@ sm3::stats_t sample_stats(uint64_t index, double live_rows) {
   st.live_rows = live_rows;
   st.heap_disk = 123456;
   st.heap_mem = 789;
+  st.heap_raw = 345678;
   st.avg_row_bytes = 40;
   st.indexes = {{index, 2048, 16, live_rows, 1.0f}};
   sm3::stat_t a;
@@ -136,6 +137,7 @@ void check_same(const sm3::stats_t &x, const sm3::stats_t &y) {
   CHECK(x.live_rows == y.live_rows);
   CHECK(x.heap_disk == y.heap_disk);
   CHECK(x.heap_mem == y.heap_mem);
+  CHECK(x.heap_raw == y.heap_raw);
   CHECK(x.avg_row_bytes == y.avg_row_bytes);
   REQUIRE(x.indexes.size() == y.indexes.size());
   for (size_t i = 0; i < x.indexes.size(); i++) {

@@ -2988,11 +2988,16 @@ types.
 ### `sm_tbl_size`
 
 ```cpp
-int sm_tbl_size(sm_tbl_t* tbl, uint64_t* disk, uint64_t* mem);
+int sm_tbl_size(sm_tbl_t* tbl, uint64_t* disk, uint64_t* mem,
+                uint64_t* raw);
 ```
 
 Gives the bytes of the table's rows, their older versions
-included.
+included. If `raw` is not `NULL`, `*raw` is `disk` before
+compression, which compares with `mem`: a flush moves bytes from
+`mem` to `raw`, and the sum stays near the same
+([`STATISTICS.md`](STATISTICS.md#92-sizes-and-the-unflushed-rows)
+§9.2).
 
 ### `sm_tbl_keys_at`
 

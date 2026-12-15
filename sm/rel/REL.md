@@ -861,6 +861,7 @@ the transaction. It takes the table's lock as a reader.
 The table's statistics, `nil` if it was never analyzed: a
 struct of `:live-rows`, `:rows-sampled`, `:rowno-limit`,
 `:run-length`, `:avg-row-bytes`, `:heap-disk`, `:heap-mem`,
+`:heap-raw`, the heap's bytes in files before compression,
 `:columns`, by name, and `:indexes`, by name, each with
 `:belongs`, `:entries`, its sizes, and `:exprs`, its
 expressions' by place. A column's or an expression's has

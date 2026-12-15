@@ -1207,6 +1207,9 @@ int lsstore(session_t* session, std::vector<uint64_t>& out);
  * value as sm1 writes it. Of any other range it is RocksDB's
  * estimate from sampling its memtables, an order of magnitude and
  * no better: for a range among others, measured from 0 to 4 times.
+ * With raw, *raw is disk before compression, comparable with mem:
+ * disk scaled by the ratio of the uncompressed keys and values to
+ * the data blocks of the files the range touches.
  *
  * Reads RocksDB's estimates, not the rows: it needs no
  * transaction, takes no lock and sees no snapshot. A store
@@ -1219,7 +1222,7 @@ int lsstore(session_t* session, std::vector<uint64_t>& out);
 int approxsize(session_t* session, uint64_t storeid,
                const char* lo, size_t lolen,
                const char* hi, size_t hilen,
-               uint64_t& disk, uint64_t& mem);
+               uint64_t& disk, uint64_t& mem, uint64_t* raw = nullptr);
 
 /*
  * Count in out the sorted runs a point lookup in the store may
@@ -1697,12 +1700,14 @@ int chain_trylock_row(session_t* session, uint64_t storeid,
 /*
  * sm1::approxsize of a chained store's chained keys in [lo, hi):
  * their newest versions alone; with old, the store's older versions
- * too, which no key range divides.
+ * too, which no key range divides; with raw, their bytes in files
+ * before compression, as sm1::approxsize's.
  */
 int chain_approxsize(session_t* session, uint64_t storeid,
                      const char* lo, size_t lolen,
                      const char* hi, size_t hilen,
-                     uint64_t& disk, uint64_t& mem, bool old = false);
+                     uint64_t& disk, uint64_t& mem, bool old = false,
+                     uint64_t* raw = nullptr);
 
 /*
  * sm1::scan over a chained store's chained keys: the same bounds,

@@ -486,6 +486,64 @@ TEST_CASE("sm1_approxsize counts a sealed memtable until it is flushed") {
   CHECK(mem_of(f.s(), f.store(), 1, 2, disk) == 0);
 }
 
+TEST_CASE("sm1_approxsize gives a range's file bytes before compression") {
+  // Verify raw counts flushed rows as they were in the memtable, so a
+  // flush does not read as a shrink.
+  // 1. 2,000 rows of 200 bytes under prefix 1 and 1,000 of 20 under
+  //    prefix 2, unflushed: raw is 0, as no file holds them.
+  // 2. After a flush, the whole store's raw is the rows' memtable
+  //    bytes within 10%, and more than twice disk, as rows of one
+  //    repeated byte compress.
+  // 3. Without raw asked for, approxsize answers as before.
+  // 4. chain_approxsize of a chained store, compacted, gives raw the
+  //    same way.
+  stats_fixture_t f;
+  uint64_t a = load_prefix(f.s(), f.store(), 1, 2000, 200);
+  uint64_t b = load_prefix(f.s(), f.store(), 2, 1000, 20);
+  uint64_t disk = 1, mem = 1, raw = 1;
+  REQUIRE(sm1::approxsize(f.s(), f.store(), nullptr, 0, nullptr, 0, disk, mem,
+                          &raw) == 0);
+  CHECK(disk == 0);
+  CHECK(raw == 0);
+  CHECK(mem == a + b);
+
+  // 2. Flush.
+  f.flush();
+  REQUIRE(sm1::approxsize(f.s(), f.store(), nullptr, 0, nullptr, 0, disk, mem,
+                          &raw) == 0);
+  CHECK(mem == 0);
+  CHECK(raw > 2 * disk);
+  CHECK(raw > (a + b) * 9 / 10);
+  CHECK(raw < (a + b) * 11 / 10);
+
+  // 3. No raw.
+  uint64_t disk2 = 0;
+  REQUIRE(sm1::approxsize(f.s(), f.store(), nullptr, 0, nullptr, 0, disk2,
+                          mem) == 0);
+  CHECK(disk2 == disk);
+
+  // 4. A chained store.
+  uint64_t cs = 0;
+  REQUIRE(sm1::begin(f.s(), sm1::xctlevel_t::repeatable_read) == 0);
+  REQUIRE(sm1::mkstore(f.s(), cs, false, true) == 0);
+  REQUIRE(sm1::commit(f.s()) == 0);
+  uint64_t c = 0;
+  REQUIRE(sm1::begin(f.s(), sm1::xctlevel_t::repeatable_read) == 0);
+  for (int i = 0; i < 2000; i++) {
+    std::string key = two_bytes(1);
+    sm0::put_be32(key, i);
+    std::string val(200, 'v');
+    REQUIRE(sm1::chain_insert(f.s(), cs, key, val) == 0);
+    c += key.size() + val.size();
+  }
+  REQUIRE(sm1::commit(f.s()) == 0);
+  REQUIRE(sm1::compact(f.s(), cs) == 0);
+  REQUIRE(sm1::chain_approxsize(f.s(), cs, nullptr, 0, nullptr, 0, disk, mem,
+                                false, &raw) == 0);
+  CHECK(raw > 2 * disk);
+  CHECK(raw > c);
+}
+
 TEST_CASE("every sorted file is LZ4") {
   // Verify sm1 compresses every column family's blocks with LZ4.
   // 1. Load rows of repeated bytes, which compress, and flush the

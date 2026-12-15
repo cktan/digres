@@ -267,7 +267,7 @@ const std::vector<attribute_t> &schema_of(sm3::part_t part) {
       /* stats_table */
       {att(type_int4), att(type_int4), att(type_int4), att(type_int8),
        att(type_int8), att(type_float8), att(type_int8), att(type_int8),
-       att(type_int4), att(type_int4), att(type_int4)},
+       att(type_int4), att(type_int4), att(type_int4), att(type_int8)},
       /* stats_index */
       {att(type_int8), att(type_int8), att(type_int8), att(type_float8),
        att(type_float4)},
@@ -1074,7 +1074,7 @@ int encode_stats_table(const stats_t &st, std::string &blob) {
   if (st.format != stats_format) {
     return bad_stats("an unknown format");
   }
-  writer_t t(11);
+  writer_t t(12);
   t.i4(0, st.format);
   t.i4(1, st.target);
   t.i4(2, st.run_length);
@@ -1086,6 +1086,7 @@ int encode_stats_table(const stats_t &st, std::string &blob) {
   t.i4(8, st.avg_row_bytes);
   t.i4(9, static_cast<int32_t>(st.indexes.size()));
   t.i4(10, static_cast<int32_t>(st.stats.size()));
+  t.i8(11, st.heap_raw);
   if (t.append(part_desc(part_t::stats_table), blob) != 0) {
     return -1;
   }
@@ -1123,6 +1124,7 @@ int decode_stats_table(std::string_view blob, const table_def_t &def,
   st.heap_disk = t.i8(6);
   st.heap_mem = t.i8(7);
   st.avg_row_bytes = t.i4(8);
+  st.heap_raw = t.i8(11);
   int32_t nindex = t.i4(9);
   if (!t.ok || nindex < 0) {
     return corrupt("a statistics part cut short");

@@ -1098,10 +1098,13 @@ bool rel_scan_rolled_back(const rel_scan_t* scan);
  * with its caveats. With old, a chained store's older versions in
  * files too, which belong to its row rel alone
  * (sm1::chain_approxsize); those in memtables are counted under the
- * row's relid, old or not. Needs no open rel and no transaction.
+ * row's relid, old or not. With raw, *raw is disk before
+ * compression, as sm1::approxsize() gives it. Needs no open rel and
+ * no transaction.
  */
 int relid_size(sm1::session_t* session, uint64_t storeid, uint16_t relid,
-               uint64_t& disk, uint64_t& mem, bool old = false);
+               uint64_t& disk, uint64_t& mem, bool old = false,
+               uint64_t* raw = nullptr);
 
 /*
  * The keys at fractions fs of the rel's bytes, each in [0, 1), in

@@ -135,7 +135,7 @@ int analyze_table(table_t *table, int32_t target, std::mt19937_64 &rng,
   const table_def_t &def = tbl_def(table);
   session_t *session = tbl_session(table);
   stats_t st;
-  if (tbl_size(table, st.heap_disk, st.heap_mem) != 0) {
+  if (tbl_size(table, st.heap_disk, st.heap_mem, true, &st.heap_raw) != 0) {
     return -1;
   }
   // A second analyze of the table waits here, before it samples, or,
