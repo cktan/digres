@@ -1227,7 +1227,9 @@ static TableScanDesc catrel_scan_begin(Relation rel, Snapshot snapshot,
   generate(rel, scan->rows, nkeys, key);
   scan->nkeys = nkeys;
   scan->keys = (ScanKey)palloc(Max(nkeys, 1) * sizeof(ScanKeyData));
-  memcpy(scan->keys, key, nkeys * sizeof(ScanKeyData));
+  /* No keys may come as NULL, which memcpy may not take. */
+  if (nkeys > 0)
+    memcpy(scan->keys, key, nkeys * sizeof(ScanKeyData));
   return &scan->base;
 }
 
