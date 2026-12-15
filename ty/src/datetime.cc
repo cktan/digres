@@ -40,22 +40,27 @@ bool valid_julian(int y, int m) {
 
 } // namespace
 
-/* The Julian day of a date (the arithmetic is the Fliegel-Van Flandern one). */
+/*
+ * The Julian day of a date (the arithmetic is the Fliegel-Van Flandern one).
+ * It is computed in 64 bits and cut to an int: a year far out of range, as
+ * to_char of a long interval passes, wraps as PostgreSQL's does under
+ * -fwrapv, and is not an overflow of int.
+ */
 int ty_date2j(int year, int month, int day) {
-  int julian, century;
+  int64_t y = year, julian, century;
 
   if (month > 2) {
     month += 1;
-    year += 4800;
+    y += 4800;
   } else {
     month += 13;
-    year += 4799;
+    y += 4799;
   }
-  century = year / 100;
-  julian = year * 365 - 32167;
-  julian += year / 4 - century + century / 4;
+  century = y / 100;
+  julian = y * 365 - 32167;
+  julian += y / 4 - century + century / 4;
   julian += 7834 * month / 256 + day;
-  return julian;
+  return (int)julian;
 }
 
 /* The date of a Julian day. */
