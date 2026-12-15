@@ -16,6 +16,10 @@
  *   tail     fixed: magic, format, encoding, rows, the sizes of
  *            the parts above, the CRC32C of all before it, magic
  *
+ * The magic is "SCG1" in a release build and "SCGD" in a debug build,
+ * whose limits are lower (../../../BUILDING.md): one build refuses
+ * the other's file.
+ *
  * The body, before zstd: the encoding byte, the row count, a byte
  * that says whether flag bytes follow, a flag byte a row if a row is
  * null, then the values as the encoding lays them out. Every value is
@@ -64,8 +68,14 @@ constexpr size_t exact_max = 4096;
 constexpr uint32_t bloom_bits_per_key = 10;
 constexpr uint8_t bloom_probes = 7;
 
-/* The tail's magic, format, and size. */
-constexpr uint32_t cg_magic = 0x53434731; /* "SCG1" */
+/* The tail's magic, this build's and the other's; format; size. */
+#ifdef NDEBUG
+constexpr uint32_t cg_magic = 0x53434731;       /* "SCG1" */
+constexpr uint32_t cg_other_magic = 0x53434744; /* "SCGD" */
+#else
+constexpr uint32_t cg_magic = 0x53434744;       /* "SCGD" */
+constexpr uint32_t cg_other_magic = 0x53434731; /* "SCG1" */
+#endif
 constexpr uint32_t cg_format = 2;
 /* magic, format, encoding, flags, rows, 4 sizes, CRC32C, magic. */
 constexpr size_t tail_size = 4 + 4 + 1 + 1 + 4 + 4 * 4 + 4 + 4;
@@ -943,6 +953,13 @@ int sm2::cg_open(std::string_view file, const type_t *type, cg_t *&out) {
   const char *t = file.data() + file.size() - tail_size;
   if (sm0::get_be32(t) != cg_magic ||
       sm0::get_be32(t + tail_size - 4) != cg_magic) {
+    if (sm0::get_be32(t) == cg_other_magic) {
+#ifdef NDEBUG
+      return corrupt("file made by a debug build");
+#else
+      return corrupt("file made by a release build");
+#endif
+    }
     return corrupt("bad magic");
   }
   if (sm0::get_be32(t + 4) != cg_format) {

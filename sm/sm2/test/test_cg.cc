@@ -232,6 +232,39 @@ TEST_CASE("a CG file with a changed byte is corrupt") {
   CHECK(sm1::errnum() == sm1::SM_ERR_CORRUPT);
 }
 
+// Verify a CG file whose magic is not this build's is refused: one made
+// by the other build, debug or release, or with no magic at all.
+// 1. Build a CG.
+// 2. Put the other build's magic at both ends of its tail: opening
+//    fails with SM_ERR_CORRUPT, and says which build made it.
+// 3. Put a magic of neither build: SM_ERR_CORRUPT, "bad magic".
+TEST_CASE("a CG file of the other build is refused") {
+  // 1. Build.
+  std::vector<std::string> d = {datum(sm2::type_int4, "1"),
+                                datum(sm2::type_int4, "7")};
+  sm2::cg_built_t b;
+  REQUIRE(sm2::cg_build(column(sm2::type_int4), values(d), b) == 0);
+  const size_t tail = b.file.size() - 38; /* the tail's first magic */
+  // 2. The other build's.
+#ifdef NDEBUG
+  const char *other = "SCGD", *made = "CG: file made by a debug build";
+#else
+  const char *other = "SCG1", *made = "CG: file made by a release build";
+#endif
+  b.file.replace(tail, 4, other);
+  b.file.replace(b.file.size() - 4, 4, other);
+  sm2::cg_t *cg = nullptr;
+  CHECK(sm2::cg_open(b.file, &sm2::type_int4, cg) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_CORRUPT);
+  CHECK(std::string(sm1::errmsg()) == made);
+  // 3. Neither.
+  b.file.replace(tail, 4, "XXXX");
+  b.file.replace(b.file.size() - 4, 4, "XXXX");
+  CHECK(sm2::cg_open(b.file, &sm2::type_int4, cg) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_CORRUPT);
+  CHECK(std::string(sm1::errmsg()) == "CG: bad magic");
+}
+
 // Verify the zonemap: min and max, NaN and infinity, cut min and max.
 // 1. float8 with NaN and both infinities: min and max are finite.
 // 2. Long keys are cut at 32 bytes, with the cut flags.

@@ -150,7 +150,7 @@ struct mem_annex_t {
         files.resize(n + 1);
       }
       files[n] += bytes;
-      REQUIRE(files[n].size() <= file_bytes);
+      REQUIRE(files[n].size() <= sm2::annex_header_len + file_bytes);
       return 0;
     };
     return w;
@@ -188,13 +188,14 @@ std::string value_of(size_t n) {
 // Verify records go end to end, cross into the next file where one is
 // full, and read back, with files of 2^20 bytes.
 // 1. A value of 1,000 bytes: its record is at address 0, 1,004 bytes
-//    of file 0; its pointer names it.
+//    of file 0 past its header; its pointer names it.
 // 2. A value of 2^20 bytes: its record, at 1,004, fills file 0 and
 //    goes on into file 1.
 // 3. A value of 2 * 2^20 bytes crosses two boundaries, into file 3.
 // 4. Each value reads back whole.
 TEST_CASE("annex records go end to end, across files, and read back") {
   const uint64_t fb = uint64_t{1} << 20;
+  const uint64_t hl = sm2::annex_header_len;
   mem_annex_t m{{}, fb};
   sm2::annex_writer_t w = m.writer();
   std::string a = value_of(1000), b = value_of(fb), c = value_of(2 * fb);
@@ -209,14 +210,14 @@ TEST_CASE("annex records go end to end, across files, and read back") {
   CHECK(p.ver == 1);
   CHECK(p.address == 0);
   REQUIRE(m.files.size() == 1);
-  CHECK(m.files[0].size() == 1004);
+  CHECK(m.files[0].size() == hl + 1004);
   // 2. Across one boundary.
   REQUIRE(sm2::annex_add(w, b, pb) == 0);
   REQUIRE(sm2::parse_annex_ptr(pb, p));
   CHECK(p.address == 1004);
   REQUIRE(m.files.size() == 2);
-  CHECK(m.files[0].size() == fb);
-  CHECK(m.files[1].size() == 1004 + fb + 4 - fb);
+  CHECK(m.files[0].size() == hl + fb);
+  CHECK(m.files[1].size() == hl + 1004 + fb + 4 - fb);
   // 3. Across two.
   REQUIRE(sm2::annex_add(w, c, pc) == 0);
   CHECK(m.files.size() == 4);
@@ -241,6 +242,7 @@ TEST_CASE("annex records go end to end, across files, and read back") {
 // 3. An empty value: a record of its CRC32C alone; each reads back.
 TEST_CASE("an annex record that ends at a file's end") {
   const uint64_t fb = uint64_t{1} << 20;
+  const uint64_t hl = sm2::annex_header_len;
   mem_annex_t m{{}, fb};
   sm2::annex_writer_t w = m.writer();
   std::string a = value_of(fb - 4), b = value_of(10);
@@ -248,14 +250,14 @@ TEST_CASE("an annex record that ends at a file's end") {
   // 1. A full file.
   REQUIRE(sm2::annex_add(w, a, pa) == 0);
   REQUIRE(m.files.size() == 1);
-  CHECK(m.files[0].size() == fb);
+  CHECK(m.files[0].size() == hl + fb);
   // 2. The next file.
   REQUIRE(sm2::annex_add(w, b, pb) == 0);
   sm2::annex_ptr_t p{};
   REQUIRE(sm2::parse_annex_ptr(pb, p));
   CHECK(p.address == fb);
   REQUIRE(m.files.size() == 2);
-  CHECK(m.files[1].size() == 14);
+  CHECK(m.files[1].size() == hl + 14);
   // 3. Empty, and each back.
   REQUIRE(sm2::annex_add(w, "", pe) == 0);
   std::string out;
@@ -290,7 +292,7 @@ TEST_CASE("an annex record changed or cut short is corruption") {
   m.files[0][100] ^= 0x01;
   REQUIRE(m.read(pa, out) == 0);
   // 2. Cut short.
-  m.files[0].resize(3004 + 200);
+  m.files[0].resize(sm2::annex_header_len + 3004 + 200);
   CHECK(m.read(pb, out) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_CORRUPT);
   // 3. A wrong size.
@@ -304,6 +306,37 @@ TEST_CASE("an annex record changed or cut short is corruption") {
   std::string ph;
   CHECK(sm2::annex_add(w, huge, ph) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+}
+
+// Verify an annex file whose magic is not this build's is refused: one
+// made by the other build, debug or release, or with no magic at all.
+// 1. Write a value; it reads back.
+// 2. Put the other build's magic in its file's header: the read fails
+//    with SM_ERR_CORRUPT, and says which build made it.
+// 3. Put a magic of neither build: SM_ERR_CORRUPT, "bad magic".
+TEST_CASE("an annex file of the other build is refused") {
+  mem_annex_t m{{}, uint64_t{1} << 20};
+  sm2::annex_writer_t w = m.writer();
+  std::string a = value_of(3000), pa, out;
+  // 1. Written.
+  REQUIRE(sm2::annex_add(w, a, pa) == 0);
+  REQUIRE(m.read(pa, out) == 0);
+  // 2. The other build's.
+#ifdef NDEBUG
+  m.files[0].replace(0, 4, "SAXD");
+  const char *made = "annex: file made by a debug build";
+#else
+  m.files[0].replace(0, 4, "SAX1");
+  const char *made = "annex: file made by a release build";
+#endif
+  CHECK(m.read(pa, out) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_CORRUPT);
+  CHECK(std::string(sm1::errmsg()) == made);
+  // 3. Neither.
+  m.files[0].replace(0, 4, "XXXX");
+  CHECK(m.read(pa, out) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_CORRUPT);
+  CHECK(std::string(sm1::errmsg()) == "annex: bad magic");
 }
 
 // Verify an annex written through sm1's file set reads back through it,

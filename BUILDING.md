@@ -111,3 +111,13 @@ changes to threads, latches, locks or shared state.
   `make -C sm/sm1 -j4`, `DEBUG=1` or not.
 - **`make format`** before a commit. dg is formatted by the
   lines a change touches ([`dg/CODE.md`](dg/CODE.md#8-style) §8).
+
+## Limits of a debug build
+
+- **The two builds do not share column store files.** Each CG
+  file and each annex file has a magic number of its build:
+  `SCG1` and `SAX1` from a release build, `SCGD` and `SAXD` from
+  a debug build. A build that reads a file of the other build
+  fails with `SM_ERR_CORRUPT`, "file made by a debug build" or
+  "file made by a release build". So use a data directory with
+  one build only.

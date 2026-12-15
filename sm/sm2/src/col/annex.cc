@@ -20,14 +20,18 @@
  *
  * The annex: records end to end from address 0, each a CRC32C of the
  * value, 4 bytes little-endian, then the value's bytes. File
- * "annex.<n>" of the file set holds the addresses from n * file_bytes,
- * file_bytes of them while a later file exists; a record that does
- * not fit goes on in the next file. A writer and a reader take a
+ * "annex.<n>" of the file set is a header, the magic, then the
+ * addresses from n * file_bytes, file_bytes of them while a later file
+ * exists; a record that does not fit goes on in the next file. The
+ * magic is "SAX1" in a release build and "SAXD" in a debug build,
+ * whose limits are lower (../../../BUILDING.md): one build refuses
+ * the other's file. A writer and a reader take a
  * function for the file I/O, so a reader can use another cache of the
  * files; the wrappers go through sm1's file sets.
  */
 
 #include "native.h"
+#include "sm0_codec.h"
 #include "sm0_crc.h"
 #include "sm2.h"
 
@@ -36,14 +40,32 @@
 
 namespace {
 
+/* An annex file's magic, this build's and the other's. */
+#ifdef NDEBUG
+constexpr uint32_t annex_magic = 0x53415831;       /* "SAX1" */
+constexpr uint32_t annex_other_magic = 0x53415844; /* "SAXD" */
+#else
+constexpr uint32_t annex_magic = 0x53415844;       /* "SAXD" */
+constexpr uint32_t annex_other_magic = 0x53415831; /* "SAX1" */
+#endif
+static_assert(sm2::annex_header_len == 4);
+
 /*
  * Append bytes to the annex w at its end, w.size, each part to the
- * file its addresses are in: 0, or -1 with the error set.
+ * file its addresses are in, a new file's header first: 0, or -1 with
+ * the error set.
  */
 int append_at_end(sm2::annex_writer_t &w, std::string_view bytes) {
   while (!bytes.empty()) {
     uint32_t n = static_cast<uint32_t>(w.size / w.file_bytes);
     uint64_t room = w.file_bytes - w.size % w.file_bytes;
+    if (room == w.file_bytes) {
+      std::string header;
+      sm0::put_be32(header, annex_magic);
+      if (w.append(n, header) != 0) {
+        return -1;
+      }
+    }
     std::string_view part =
         bytes.substr(0, std::min<uint64_t>(room, bytes.size()));
     if (w.append(n, part) != 0) {
@@ -53,6 +75,34 @@ int append_at_end(sm2::annex_writer_t &w, std::string_view bytes) {
     bytes.remove_prefix(part.size());
   }
   return 0;
+}
+
+/*
+ * Check the header of annex file n, read by read: 0, or -1 with
+ * SM_ERR_CORRUPT if its magic is not this build's.
+ */
+int check_header(const sm2::annex_read_fn &read, uint32_t n) {
+  std::string header;
+  if (read(n, 0, sm2::annex_header_len, header) != 0) {
+    return -1;
+  }
+  if (header.size() != sm2::annex_header_len) {
+    return sm1::seterr(sm1::SM_ERR_CORRUPT, "annex: a header cut short");
+  }
+  uint32_t magic = sm0::get_be32(header.data());
+  if (magic == annex_magic) {
+    return 0;
+  }
+  if (magic == annex_other_magic) {
+#ifdef NDEBUG
+    return sm1::seterr(sm1::SM_ERR_CORRUPT,
+                       "annex: file made by a debug build");
+#else
+    return sm1::seterr(sm1::SM_ERR_CORRUPT,
+                       "annex: file made by a release build");
+#endif
+  }
+  return sm1::seterr(sm1::SM_ERR_CORRUPT, "annex: bad magic");
 }
 
 } // namespace
@@ -123,7 +173,7 @@ int annex_add(annex_writer_t &w, std::string_view value, std::string &ptr) {
 /*
  * Read the value an annex pointer names; see sm2.h.
  * 1. Read the record, 4 + p.size bytes at p.address, each part from
- *    the file its addresses are in.
+ *    the file its addresses are in, past its header, which is checked.
  * 2. Check its CRC32C against the value's bytes, and keep the value.
  */
 int annex_read(const annex_ptr_t &p, const annex_read_fn &read,
@@ -138,7 +188,8 @@ int annex_read(const annex_ptr_t &p, const annex_read_fn &read,
     uint32_t n = static_cast<uint32_t>(address / file_bytes);
     uint64_t offset = address % file_bytes;
     uint64_t take = std::min(left, file_bytes - offset);
-    if (read(n, offset, take, part) != 0) {
+    if (check_header(read, n) != 0 ||
+        read(n, annex_header_len + offset, take, part) != 0) {
       return -1;
     }
     if (part.size() != take) {

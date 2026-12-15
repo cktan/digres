@@ -435,12 +435,16 @@ bool parse_annex_ptr(std::string_view v, annex_ptr_t& out);
 /*
  * The annex of an RG version (../../COLANNEX_PLAN.md §5): its records
  * end to end, from annex address 0, each the CRC32C of a value, 4
- * bytes little-endian, then the value's bytes. Annex file n holds
- * addresses n * file_bytes to (n + 1) * file_bytes - 1, so all files
- * but the last are full; a record that does not fit goes on in the
- * next file. file_bytes is annex_file_bytes, but in a unit test.
+ * bytes little-endian, then the value's bytes. Annex file n is a
+ * header of annex_header_len bytes, its build's magic, then addresses
+ * n * file_bytes to (n + 1) * file_bytes - 1, so all files but the
+ * last are full; a record that does not fit goes on in the next file.
+ * file_bytes is annex_file_bytes, but in a unit test.
  */
 constexpr uint64_t annex_file_bytes = uint64_t{1} << 30;
+
+/* The bytes of an annex file's header: its magic. */
+constexpr uint64_t annex_header_len = 4;
 
 /* The longest value an annex holds: PostgreSQL's, 1 GB. */
 constexpr uint64_t annex_max_value = uint64_t{1} << 30;

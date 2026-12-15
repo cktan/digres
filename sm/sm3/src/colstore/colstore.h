@@ -97,7 +97,7 @@ struct rg_meta_t {
   std::vector<rg_col_t> cols; /* the _id CG first */
   uint32_t rows0 = 0;         /* version 0's rows; 0 in version 0 */
   std::string dropped;        /* a bit for each of rows0: not held here */
-  uint64_t annex_bytes = 0;   /* the bytes of its annex's files */
+  uint64_t annex_bytes = 0;   /* the bytes of its annex's records */
 };
 
 /* The last version of a row group (../COLSTORE.md §11). */

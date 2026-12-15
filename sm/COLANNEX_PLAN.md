@@ -66,11 +66,13 @@ bytes comes:
 
 1. Its record is 2,000,004 bytes, at address 1,073,000,000.
 2. The address is in file 0: `1,073,000,000 >> 30 = 0`.
-3. File 0 takes 741,824 bytes, which fill it to exactly 2^30.
-4. File 1 takes the other 1,258,180 bytes, from its offset 0.
+3. File 0 takes 741,824 bytes, which fill it to exactly 2^30
+   bytes past its 4-byte header.
+4. File 1 takes the other 1,258,180 bytes, from its offset 4.
 
 A read of it is two reads: 741,824 bytes of `7.0.annex.0` at
-1,073,000,000, and 1,258,180 bytes of `7.0.annex.1` at 0.
+1,073,000,004, and 1,258,180 bytes of `7.0.annex.1` at 4. Each
+read also checks its file's header.
 
 **RG compaction copies.** Version 1 of RG 7 is file set `(7, 1)`.
 It copies each live row's value into `7.1.annex.0` and so on, and
@@ -145,12 +147,18 @@ GC, as its CG files do.
 - **The path is a CG file's, with the name `annex.<n>`**:
   `colstore/<storeid>/<rg_id % 64>/<rg_id / 16384>/<rg_id>.<ver>.annex.<n>`.
   n is `address >> 30`. The offset in the file is
-  `address & (2^30 − 1)`.
+  `4 + (address & (2^30 − 1))`.
+- **Each file starts with a header of 4 bytes, its magic
+  number**: `SAX1` from a release build, `SAXD` from a debug
+  build. A debug build has smaller limits
+  ([`BUILDING.md`](../BUILDING.md#limits-of-a-debug-build)), so
+  each build refuses the other's file. A read checks the header
+  of each file it reads from. A wrong magic is `SM_ERR_CORRUPT`.
 - **The writer appends records end to end**, from address 0. It
   has no gap and no padding.
 - **A record that does not fit goes on in the next file.** Its
-  first part fills file n to exactly 2^30 bytes. The rest starts
-  file n + 1 at offset 0. A record is at most 1 GB + 4 bytes, so
+  first part fills file n to exactly 2^30 bytes past the header.
+  The rest starts file n + 1 just past its header, at offset 4. A record is at most 1 GB + 4 bytes, so
   it crosses at most one boundary.
 - **Each read checks the record's CRC32C**, which covers the
   value's bytes. A mismatch is `SM_ERR_CORRUPT`, as a CG's is.

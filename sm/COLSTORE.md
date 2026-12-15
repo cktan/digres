@@ -375,6 +375,12 @@ A CG file holds, in this order (`sm2/src/col/cg.cc`):
    the filter), the CRC32C of the file before it, and the magic
    number again.
 
+- **The magic number tells the build.** It is `SCG1` from a
+  release build and `SCGD` from a debug build, whose limits are
+  smaller ([`BUILDING.md`](../BUILDING.md#limits-of-a-debug-build)).
+  Each build refuses the other's file with `SM_ERR_CORRUPT`. An
+  annex file has the same kind of magic number in its header.
+
 - **A file describes itself without RocksDB.** The tail is read
   with one small read, or one ranged GET from S3.
 - **The RG key also holds each file's CRC32C** (§4.4). RocksDB
