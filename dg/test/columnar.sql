@@ -30,9 +30,9 @@
 --     the scan on the row each time, deletes it once, at REPEATABLE
 --     READ too, as PostgreSQL does.
 -- 11. Bounds on a numeric(10,2) column, of constants at a finer scale
---     or past its precision, give what a row store copy gives: two
---     row groups, d 0.00 to 99.99 and 100.00 to 199.99, and the
---     delta store.
+--     or past its precision, give what a row store copy gives: 25 row
+--     groups of a debug build's 1,000 rows (../../BUILDING.md), d 0.00
+--     to 9.99, 10.00 to 19.99 and so on, 100.00 the first of one.
 -- 15. A text column of a row group holding 'NaN', 'zebra', '!' and
 --     '-Infinity': s > 'p' and s < '#' give what a row store copy
 --     gives, as text has no NaN or infinity to sort outside min and

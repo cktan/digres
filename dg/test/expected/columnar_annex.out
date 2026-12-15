@@ -2,8 +2,9 @@
 -- in the annexes of its row groups, and reads each back whole
 -- (../../sm/COLANNEX_PLAN.md).
 -- 1. INSERT ... SELECT loads 12,000 rows, every tenth with a text of
---    3,000 to 102,900 bytes: a row group of 10,000, the rest in the
---    delta store.
+--    3,000 to 102,900 bytes: row groups full at a debug build's 1,000
+--    rows or 16 MB in all, its annex files of 4 MB
+--    (../../BUILDING.md), the rest in the delta store.
 -- 2. The count, the lengths and an md5 of the long values match the
 --    values built again.
 -- 3. INSERT ... SELECT into a row store table copies them whole.

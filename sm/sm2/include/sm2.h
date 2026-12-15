@@ -439,9 +439,15 @@ bool parse_annex_ptr(std::string_view v, annex_ptr_t& out);
  * header of annex_header_len bytes, its build's magic, then addresses
  * n * file_bytes to (n + 1) * file_bytes - 1, so all files but the
  * last are full; a record that does not fit goes on in the next file.
- * file_bytes is annex_file_bytes, but in a unit test.
+ * file_bytes is annex_file_bytes, but in a unit test; a debug build's
+ * is smaller, so that its tests reach a second file
+ * (../../../BUILDING.md).
  */
+#ifdef NDEBUG
 constexpr uint64_t annex_file_bytes = uint64_t{1} << 30;
+#else
+constexpr uint64_t annex_file_bytes = uint64_t{4} << 20;
+#endif
 
 /* The bytes of an annex file's header: its magic. */
 constexpr uint64_t annex_header_len = 4;

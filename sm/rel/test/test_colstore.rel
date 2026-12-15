@@ -1,6 +1,8 @@
 # test_colstore.rel -- a column store table through sm.h
 # (../../COLSTORE.md): its row groups, made by a load and by the
 # seal, read by a scan, its rows deleted by name, across a restart.
+# Its row groups are of 10,000 rows, a release build's, set after each
+# open, as a debug build's are of 1,000 (../../../BUILDING.md).
 #
 # 1. A load of 25,000 rows into a column store table: a scan gives
 #    every row, after a restart too.
@@ -53,6 +55,7 @@
 
 (db-create "csdb")
 (db-open "csdb")
+(set-rg-rows 10000)
 
 # The message of the error expr raises, or "no error".
 (defmacro err-of [expr]
@@ -83,6 +86,7 @@
 (env-detach :force true)
 (env-attach test-dir)
 (db-open "csdb")
+(set-rg-rows 10000)
 
 (begin :rr)
     (assert-eq (scan-count ev) 25000 "every row after a restart")
@@ -205,6 +209,7 @@
 (env-detach :force true)
 (env-attach test-dir)
 (db-open "csdb")
+(set-rg-rows 10000)
 (begin :rr)
     (assert-eq (scan-count tp) 0 "prepared loads are not seen")
 (commit)

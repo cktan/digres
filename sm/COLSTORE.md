@@ -139,10 +139,14 @@ annex.
 The constants (10k rows, 128 MB, 4 GB, 2,048 bytes, 32 bytes, 4 KB,
 20%, 50%) may change. An RG key records the real sizes of its
 CGs, so a change of a constant does not make an existing file
-wrong. A test can give a catalog smaller RGs
-(`sm3::cat_set_rg_rows`, `sm3::cat_set_rg_bytes`), so that a
-seal, an RG compaction and an elimination come after a few
-hundred rows. The 20% and 50% are of the RG size set.
+wrong. A debug build has smaller RGs and annex files, 1k rows, 1
+MB in place, 16 MB in all and 4 MB files:
+[`BUILDING.md`](../BUILDING.md#limits-of-a-debug-build) lists
+each limit of both builds. A test can give a catalog smaller RGs
+(`sm3::cat_set_rg_rows`, `sm3::cat_set_rg_bytes`,
+`sm3::cat_set_rg_total_bytes`), so that a seal, an RG compaction
+and an elimination come after a few hundred rows. The 20% and
+50% are of the RG size set.
 
 **Which level owns each part:**
 

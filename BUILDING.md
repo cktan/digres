@@ -114,6 +114,37 @@ changes to threads, latches, locks or shared state.
 
 ## Limits of a debug build
 
+- **A debug build has smaller limits for the Column Store**, so
+  that the tests reach a seal, an RG compaction, an elimination
+  and a second annex file with a few thousand rows. The table
+  gives every limit of the Column Store
+  ([`sm/COLSTORE.md`](sm/COLSTORE.md) §3, §7). A limit marked
+  "the same" does not change with the build.
+
+| Limit | Debug (`DEBUG=1`) | Release | Where |
+| --- | --- | --- | --- |
+| the rows of a row group | 1,000 | 10,000 | `sm3::rg_default_rows` |
+| the bytes of a row group's values in place, before encoding | 1 MB | 128 MB | `sm3::rg_default_bytes` |
+| the bytes in all of a row group: in place, and each annexed value's length | 16 MB | 4 GB | `sm3::rg_default_total_bytes` |
+| the bytes of an annex file, its header not counted | 4 MB | 1 GB | `sm2::annex_file_bytes` |
+| the longest value a CG holds in place; a longer one goes to the annex | 2,048 bytes, the same | 2,048 bytes | `sm3::col_max_value` |
+| the longest value an annex holds | 1 GB, the same | 1 GB | `sm2::annex_max_value` |
+| the min and max of a CG's zonemap, cut to | 32 bytes, the same | 32 bytes | `sm2::cg_minmax_max` |
+| an exact filter, its keys in all at most; past it, a bloom filter | 4 KB, the same | 4 KB | `exact_max`, `sm2/src/col/cg.cc` |
+| the markers that queue a fold into the validmap | 1% of the rows of a row group: 10 | 1%: 100 | `sealer_count_marks`, `sm3/src/colstore/sealer.cc` |
+| the dead rows that queue an RG compaction | a fifth of the rows of a row group: 200 | a fifth: 2,000 | the same |
+| the live rows under which a version is eliminated | half of version 0's rows | the same | `rg_plan`, `sm3/src/colstore/sealer.cc` |
+| the versions of a row group | 0 to 3, the same | 0 to 3 | `sm1::fileset_last_ver` |
+| the magic number of a CG file | `SCGD` | `SCG1` | `sm2/src/col/cg.cc` |
+| the magic number of an annex file | `SAXD` | `SAX1` | `sm2/src/col/annex.cc` |
+
+- **A test can set the three limits of a row group** for its
+  catalog: `sm3::cat_set_rg_rows`, `cat_set_rg_bytes` and
+  `cat_set_rg_total_bytes`, through `sm.h` as `sm_set_rg_rows`,
+  `sm_set_rg_bytes` and `sm_set_rg_total_bytes`, and in a `.rel`
+  file as `set-rg-rows` and `set-rg-bytes`. Each takes a value up
+  to the release default, in either build.
+
 - **The two builds do not share column store files.** Each CG
   file and each annex file has a magic number of its build:
   `SCG1` and `SAX1` from a release build, `SCGD` and `SAXD` from

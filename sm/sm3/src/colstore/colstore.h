@@ -33,8 +33,17 @@ constexpr uint16_t validmap_relid = 3;
 constexpr uint16_t filter_relid = 4;
 constexpr uint16_t rglock_relid = 5;
 
-/* The rows of a row group (../COLSTORE.md §7). */
+/*
+ * The rows of a row group (../COLSTORE.md §7): the most a test may set,
+ * and the default, fewer in a debug build, so that its tests seal,
+ * compact and eliminate with few rows (../../BUILDING.md).
+ */
 constexpr uint32_t rg_max_rows = 10000;
+#ifdef NDEBUG
+constexpr uint32_t rg_default_rows = rg_max_rows;
+#else
+constexpr uint32_t rg_default_rows = 1000;
+#endif
 
 /*
  * The longest varlena value a CG holds in place, in octets, its
@@ -47,32 +56,44 @@ constexpr size_t col_max_value = 2048;
 /* The rows of a row group of cat's tables: fewer if a test set them. */
 inline uint32_t rg_rows(const catalog_t *cat) {
   const uint32_t rows = cat->rg_rows.load(std::memory_order_relaxed);
-  return rows ? rows : rg_max_rows;
+  return rows ? rows : rg_default_rows;
 }
 
 /*
  * The bytes of a row group's values before encoding, in its CGs
  * (../COLSTORE.md §7): a row group is full at rg_rows rows or at
- * this many bytes, whichever comes first.
+ * rg_bytes bytes, whichever comes first. The most a test may set, and
+ * the default, less in a debug build.
  */
 constexpr uint64_t rg_max_bytes = uint64_t{128} << 20;
+#ifdef NDEBUG
+constexpr uint64_t rg_default_bytes = rg_max_bytes;
+#else
+constexpr uint64_t rg_default_bytes = uint64_t{1} << 20;
+#endif
 
 /* The bytes of a full row group of cat's tables: fewer if a test set them. */
 inline uint64_t rg_bytes(const catalog_t *cat) {
   const uint64_t bytes = cat->rg_bytes.load(std::memory_order_relaxed);
-  return bytes ? bytes : rg_max_bytes;
+  return bytes ? bytes : rg_default_bytes;
 }
 
 /*
  * The bytes in all of a full row group: those in place, and each
- * annexed value's length (../COLANNEX_PLAN.md §6.1).
+ * annexed value's length (../COLANNEX_PLAN.md §6.1). The most a test
+ * may set, and the default, less in a debug build.
  */
 constexpr uint64_t rg_max_total_bytes = uint64_t{4} << 30;
+#ifdef NDEBUG
+constexpr uint64_t rg_default_total_bytes = rg_max_total_bytes;
+#else
+constexpr uint64_t rg_default_total_bytes = uint64_t{16} << 20;
+#endif
 
 /* The bytes in all of a full row group of cat's tables; fewer in a test. */
 inline uint64_t rg_total_bytes(const catalog_t *cat) {
   const uint64_t bytes = cat->rg_total_bytes.load(std::memory_order_relaxed);
-  return bytes ? bytes : rg_max_total_bytes;
+  return bytes ? bytes : rg_default_total_bytes;
 }
 
 /* The name of the _id CG's file, among the columns' attnums. */

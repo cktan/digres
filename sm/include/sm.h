@@ -1702,22 +1702,24 @@ int sm_tbl_rg_markers(sm_tbl_t* tbl, uint64_t rg_id, uint32_t ver,
 /*
  * Give the column store tables of the session's catalog row groups
  * of rows rows, 1 to 10,000 (../COLSTORE.md §7), before they have
- * rows. For tests.
+ * rows. The default is 10,000, and 1,000 in a debug build
+ * (../../BUILDING.md). For tests.
  */
 int sm_set_rg_rows(sm_session_t* session, uint32_t rows);
 
 /*
  * Give the column store tables of the session's catalog row groups
  * full at bytes bytes of values, 1 to 128 MB (../COLSTORE.md §7),
- * before they have rows. For tests.
+ * before they have rows. The default is 128 MB, and 1 MB in a debug
+ * build. For tests.
  */
 int sm_set_rg_bytes(sm_session_t* session, uint64_t bytes);
 
 /*
  * Give the column store tables of the session's catalog row groups
  * full at bytes bytes in all, their annexed values' lengths included,
- * 1 to 4 GB (../COLANNEX_PLAN.md §6.1), before they have rows. For
- * tests.
+ * 1 to 4 GB (../COLANNEX_PLAN.md §6.1), before they have rows. The
+ * default is 4 GB, and 16 MB in a debug build. For tests.
  */
 int sm_set_rg_total_bytes(sm_session_t* session, uint64_t bytes);
 

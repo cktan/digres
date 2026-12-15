@@ -5,8 +5,9 @@
 # 1. Values of 2,048 and 2,049 bytes, 5 MB and 100 MB are inserted, and
 #    the sealer seals them into one row group, as the commit makes a
 #    row group's worth: each reads back whole, by a scan and
-#    by read. The row group has one annex file: 2,048 bytes stay in
-#    place.
+#    by read. 2,048 bytes stay in place: the annex holds 105,002,061
+#    bytes, in 26 files of a debug build's 4 MB (../../../BUILDING.md),
+#    so the 100 MB value is read across files.
 # 2. A REPEATABLE READ session R begins. The row of 2,049 bytes is
 #    deleted: a fourth of the row group dead, the sealer compacts it
 #    into its next version, with its own annex. R reads the old
@@ -17,7 +18,8 @@
 #    and read back whole.
 # 5. A bulk load of a row group of long values, aborted, and one rolled
 #    back to a savepoint, leave no annex file: the files on disk are
-#    those before them.
+#    those before them, once the sealer has sealed the eliminated rows,
+#    106 MB, past a debug build's 16 MB in all.
 # 6. Four rows more, sealed by the sealer, then a rewrite of the table
 #    (ALTER COLUMN TYPE of a): every value reads back.
 
@@ -71,7 +73,7 @@
     (assert-eq (deep= (rows-of "ca") want) true "each value whole, by a scan")
     (assert-eq ((read ca (ids 4)) 1) (want 4) "100 MB, by read")
 (commit)
-(assert-eq (annex-files test-dir) 1 "one annex file")
+(assert-eq (annex-files test-dir) 26 "105,002,061 bytes in files of 4 MB")
 
 # 2. Compacted, under R's older snapshot.
 (session-use s2)
@@ -121,6 +123,7 @@
 (commit)
 
 # 5. Loads aborted, and rolled back.
+(seal-wait)
 (def before (annex-files test-dir))
 (def rows (map (fn [i] [(+ 10 i) (value "f" (+ 3000 i))]) (range 4)))
 (begin :rc)

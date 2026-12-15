@@ -1182,28 +1182,28 @@ int cat_set_toast(catalog_t* cat, bool on);
 
 /*
  * Give the column store tables of the catalog row groups of rows
- * rows, fewer than the 10k they have (../COLSTORE.md §7), so that a
- * seal, an RG compaction and an elimination come sooner: for tests.
- * Before the tables have rows. 0, or -1 with SM_ERR_INVALID for rows
- * 0 or past 10k.
+ * rows, not the 10k they have, 1k in a debug build (../COLSTORE.md
+ * §7, ../../BUILDING.md), so that a seal, an RG compaction and an
+ * elimination come sooner or later: for tests. Before the tables have
+ * rows. 0, or -1 with SM_ERR_INVALID for rows 0 or past 10k.
  */
 int cat_set_rg_rows(catalog_t* cat, uint32_t rows);
 
 /*
  * Give the column store tables of the catalog row groups full at
- * bytes bytes of values, fewer than the 128 MB they have
- * (../COLSTORE.md §7), so that a seal of wide rows comes sooner: for
- * tests. Before the tables have rows. 0, or -1 with SM_ERR_INVALID
- * for bytes 0 or past 128 MB.
+ * bytes bytes of values, not the 128 MB they have, 1 MB in a debug
+ * build (../COLSTORE.md §7), so that a seal of wide rows comes sooner
+ * or later: for tests. Before the tables have rows. 0, or -1 with
+ * SM_ERR_INVALID for bytes 0 or past 128 MB.
  */
 int cat_set_rg_bytes(catalog_t* cat, uint64_t bytes);
 
 /*
  * Give the column store tables of the catalog row groups full at
- * bytes bytes in all, their annexed values' lengths included, fewer
- * than the 4 GB they have (../COLANNEX_PLAN.md §6.1): for tests.
- * Before the tables have rows. 0, or -1 with SM_ERR_INVALID for bytes
- * 0 or past 4 GB.
+ * bytes bytes in all, their annexed values' lengths included, not
+ * the 4 GB they have, 16 MB in a debug build (../COLANNEX_PLAN.md
+ * §6.1): for tests. Before the tables have rows. 0, or -1 with
+ * SM_ERR_INVALID for bytes 0 or past 4 GB.
  */
 int cat_set_rg_total_bytes(catalog_t* cat, uint64_t bytes);
 
@@ -1724,7 +1724,7 @@ int tbl_delete_at(table_t* table, place_t place, uint64_t id);
  * which it begins and ends: the session has none. Its first rows,
  * each locked if it is free now and passed over if not, are erased
  * with a sealed tombstone, and written as a new row group, full at
- * rg_max_rows rows or rg_max_bytes bytes (../COLSTORE.md §7), and the
+ * rg_rows rows or rg_bytes bytes (../COLSTORE.md §7), and the
  * transaction commits. With too few rows to take, it aborts: sealed
  * is false, and nothing is left written. A failure aborts it too.
  */

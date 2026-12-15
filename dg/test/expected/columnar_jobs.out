@@ -3,7 +3,8 @@
 -- RG compaction into versions, and elimination. The jobs run when
 -- they run; every result here is the same whenever they do.
 -- 1. A table of its own name, as 8 sessions run this file at once;
---    INSERT ... SELECT loads 30,000 rows: three row groups.
+--    INSERT ... SELECT loads 30,000 rows: 30 row groups of a debug
+--    build's 1,000 rows (../../BUILDING.md).
 -- 2. DELETE a quarter of the rows: each row group is a fifth dead,
 --    and the sealer is queued to compact it.
 -- 3. UPDATE another quarter, by the scan's name of each row, while

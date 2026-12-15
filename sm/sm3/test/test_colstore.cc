@@ -47,8 +47,9 @@ rgv_t rgv(const sm3::place_t &p) { return {p.rg_id, p.ver}; }
 
 /*
  * A catalog on a fresh database, loaded, with a session ss over s; its
- * row groups of rg_rows rows, if not 0 (sm3::cat_set_rg_rows); with
- * toast, its long datums out of line (sm3::cat_set_toast).
+ * row groups of rg_rows rows, if not 0 (sm3::cat_set_rg_rows), and of
+ * a release build's limits otherwise, in either build; with toast, its
+ * long datums out of line (sm3::cat_set_toast).
  */
 class col_db_t : public db_t {
 public:
@@ -92,9 +93,12 @@ private:
   /* Load the catalog, with its row group size; open ss over s. */
   void load() {
     REQUIRE_MESSAGE(sm3::cat_open(env(), "db", cat) == 0, sm1::errmsg());
-    if (rg_rows != 0) {
-      REQUIRE(sm3::cat_set_rg_rows(cat, rg_rows) == 0);
-    }
+    // A debug build's limits are smaller (BUILDING.md); these tests
+    // count by a release build's.
+    REQUIRE(sm3::cat_set_rg_rows(cat, rg_rows ? rg_rows : sm3::rg_max_rows) ==
+            0);
+    REQUIRE(sm3::cat_set_rg_bytes(cat, sm3::rg_max_bytes) == 0);
+    REQUIRE(sm3::cat_set_rg_total_bytes(cat, sm3::rg_max_total_bytes) == 0);
     if (toast) {
       REQUIRE(sm3::cat_set_toast(cat, true) == 0);
     }
