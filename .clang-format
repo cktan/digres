@@ -3,7 +3,10 @@
 # clang-format 21 unwraps the braced list in sm/sm1/mvcc/mvcc.h's
 # MVCC_PAIRINGS that an earlier release had wrapped. Pinning the
 # style here keeps `make format` from rewriting the tree whenever the
-# distro's clang moves.
+# distro's clang moves. The tree is formatted by clang-format 22:
+# older versions lay out a block that stands alone, and a lambda with
+# an attribute, differently, which no option here can pin. `make
+# format` stops on another version.
 BasedOnStyle: LLVM
 
 # Macro bodies in this tree are laid out by hand, MVCC_PAIRINGS among

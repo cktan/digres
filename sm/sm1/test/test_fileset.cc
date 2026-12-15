@@ -529,7 +529,9 @@ TEST_CASE("the open removes a dropped store's directory") {
   REQUIRE_FALSE(fs::exists(dir));
   // 2. Left by a crash.
   fs::create_directories(dir / "1" / "0");
-  { std::ofstream(dir / "1" / "0" / "1.0.1") << "x"; }
+  {
+    std::ofstream(dir / "1" / "0" / "1.0.1") << "x";
+  }
   REQUIRE(fs::exists(dir / "1" / "0" / "1.0.1"));
   // 3. Removed.
   f.reopen();
@@ -548,7 +550,9 @@ TEST_CASE("the open lists no file set directory") {
   make_set(s, f.store(), 1, 0, "a");
   REQUIRE(sm1::commit(s) == 0);
   fs::path stray = f.path(1, 1, "1");
-  { std::ofstream(stray) << "x"; }
+  {
+    std::ofstream(stray) << "x";
+  }
   // 2. Not listed, so not unlinked.
   f.reopen();
   CHECK(fs::exists(stray));

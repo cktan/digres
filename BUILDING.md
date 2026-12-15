@@ -29,6 +29,11 @@ sudo apt install build-essential cmake git wget flex bison python3 \
     linux-tools-generic
 ```
 
+`clang-format` must be version 22, which Ubuntu 26.10 has. On
+an older Ubuntu, install `clang-format-22` from apt.llvm.org,
+and put it on `PATH` as `clang-format`. Other versions lay out
+some code differently, so `make format` stops on them.
+
 `libssl-dev` is OpenSSL, which digres always links for TLS.
 `wget` downloads `ext/`'s sources. `libsnappy-dev` to
 `libbz2-dev` are RocksDB's compression libraries.
@@ -80,7 +85,7 @@ one there (`Makefile`):
 export DEBUG=1; make -j4    # debug: dg/build/digres
 unset DEBUG; make -j4       # release: dg/build/digres-release
 make -j4 tsan               # dg/build/digres-tsan, and its tests
-make format                 # clang-format ty, sm, sq and aa
+make format                 # clang-format 22 on ty, sm, sq and aa
 make clean
 ```
 

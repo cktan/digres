@@ -438,16 +438,16 @@ int arith_vec(uint32_t n, uint8_t *flag, const typename OP::elem_t *a,
       }
       // All ones in the byte of a row computed, zero in another.
       const bytes_t computed = (bytes_t)((f & uint8_t(TY_VEC_SKIP)) == 0);
-      for_lanes<sizeof(T)>(
-          computed,
-          i, [&](bytes_t mask, size_t row) __attribute__((always_inline)) {
-            vec_t va, vb, o;
-            memcpy(&va, a + row, 16);
-            memcpy(&vb, b + row, 16);
-            vec_t vr = OP::vec(va, vb, &o);
-            memcpy(out + row, &vr, 16);
-            bad |= o & (vec_t)mask;
-          });
+      for_lanes<sizeof(T)>(computed, i,
+                           [&](bytes_t mask, size_t row)
+                               __attribute__((always_inline)) {
+                                 vec_t va, vb, o;
+                                 memcpy(&va, a + row, 16);
+                                 memcpy(&vb, b + row, 16);
+                                 vec_t vr = OP::vec(va, vb, &o);
+                                 memcpy(out + row, &vr, 16);
+                                 bad |= o & (vec_t)mask;
+                               });
     }
     const words_t any = (words_t)(bad & OP::bad_bits);
     if (TY_UNLIKELY(any[0] | any[1])) {
@@ -503,13 +503,13 @@ int cmp_vec(uint32_t n, const T *a, const T *b, uint8_t *out, OP op) {
   const size_t whole = n - n % 16;
   // 1. 16 rows at a time.
   for (; i < whole; i += 16) {
-    bytes_t r = narrow_masks<sizeof(T)>(
-        i, [&](size_t row) __attribute__((always_inline)) {
-          vec_t x, y;
-          memcpy(&x, a + row, 16);
-          memcpy(&y, b + row, 16);
-          return (bytes_t)op(x, y);
-        });
+    bytes_t r = narrow_masks<sizeof(T)>(i, [&](size_t row)
+                                               __attribute__((always_inline)) {
+                                                 vec_t x, y;
+                                                 memcpy(&x, a + row, 16);
+                                                 memcpy(&y, b + row, 16);
+                                                 return (bytes_t)op(x, y);
+                                               });
     r &= 1;
     memcpy(out + i, &r, 16);
   }

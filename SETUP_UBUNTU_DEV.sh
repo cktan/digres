@@ -45,6 +45,12 @@ DEBIAN_FRONTEND=noninteractive $sudo apt-get install -y \
 
 mkdir -p "$src"
 
+# The tree is formatted by clang-format 22, Ubuntu 26.10's: an older
+# Ubuntu's needs clang-format-22 from apt.llvm.org (BUILDING.md).
+cf=$(clang-format --version | sed -n 's/.*version \([0-9]*\)\..*/\1/p')
+[ "$cf" = 22 ] ||
+  echo "warning: clang-format is version '$cf', make format needs 22"
+
 # 2. Janet, which sm/rel embeds, at the commit its tests run on.
 if [ ! -f /usr/local/include/janet.h ]; then
   step "janet"

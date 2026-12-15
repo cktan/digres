@@ -18,7 +18,7 @@
 #                       test-sm, test-sq, test-aa or test-dg, one part's
 #   make -j4 tsan       digres under the thread sanitizer, and its tests
 #   make -j4 bench      the release build, then bench/run.sh
-#   make format         clang-format ty, sm, sq and aa
+#   make format         clang-format 22 on ty, sm, sq and aa
 #   make clean          remove every part's build directory
 #
 # dg is not formatted here: its tree is formatted by the lines a change
@@ -62,9 +62,19 @@ bench: ext
 ext:
 	$(MAKE) -C ext
 
-format: $(FORMATDIRS)
+format: check-clang-format $(FORMATDIRS)
 
-$(FORMATDIRS):
+# The tree is formatted by clang-format 22. Other versions lay out some
+# code differently, so stop before one rewrites the tree (BUILDING.md).
+CLANG_FORMAT_MAJOR := 22
+check-clang-format:
+	@v=$$(clang-format --version | sed -n 's/.*version \([0-9]*\)\..*/\1/p'); \
+	if [ "$$v" != "$(CLANG_FORMAT_MAJOR)" ]; then \
+	  echo "make format needs clang-format $(CLANG_FORMAT_MAJOR), found '$$v'" >&2; \
+	  exit 1; \
+	fi
+
+$(FORMATDIRS): check-clang-format
 	$(MAKE) -C $(@:format-%=%) format
 
 clean: $(CLEANDIRS)
@@ -73,4 +83,4 @@ $(CLEANDIRS):
 	$(MAKE) -C $(@:clean-%=%) clean
 
 .PHONY: $(TESTDIRS) $(CLEANDIRS) $(FORMATDIRS)
-.PHONY: all ext test tsan bench format clean
+.PHONY: all ext test tsan bench format check-clang-format clean
