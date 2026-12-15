@@ -31,7 +31,9 @@ endif
 
 CXX      ?= g++
 CXXFLAGS ?= $(OPTFLAGS)
-CXXFLAGS += -std=c++20 -fno-rtti -Wall -Wextra -Iinclude -I../include -Isrc \
+# The machine built for: ARCH_FLAGS (../../arch.mk).
+include ../../arch.mk
+CXXFLAGS += $(ARCH_FLAGS) -std=c++20 -fno-rtti -Wall -Wextra -Iinclude -I../include -Isrc \
             -MMD -MP
 # doctest, for the tests (../../ext/doctest).
 CXXFLAGS += -I../../ext/doctest
@@ -71,7 +73,7 @@ $(TEST_BIN): $(TEST_OBJS) $(LIB)
 	$(CXX) $(CXXFLAGS) -o $@ $(TEST_OBJS) $(LIB) $(LDLIBS)
 
 # The flags it is built with, which build_flags() reports.
-$(BUILD)/src/error.o: CXXFLAGS += -D'SM0_BUILD_FLAGS="$(OPTFLAGS)"'
+$(BUILD)/src/error.o: CXXFLAGS += -D'SM0_BUILD_FLAGS="$(strip $(OPTFLAGS) $(ARCH_FLAGS))"'
 
 $(BUILD)/src/%.o: src/%.cc $(FLAGS_FILE)
 	@mkdir -p $(dir $@)

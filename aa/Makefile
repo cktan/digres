@@ -28,7 +28,9 @@ endif
 
 CXX      ?= g++
 CXXFLAGS ?= $(OPTFLAGS)
-CXXFLAGS += -std=c++20 -fno-rtti -Wall -Wextra -Iinclude -I../sm/include \
+# The machine built for: ARCH_FLAGS (../arch.mk).
+include ../arch.mk
+CXXFLAGS += $(ARCH_FLAGS) -std=c++20 -fno-rtti -Wall -Wextra -Iinclude -I../sm/include \
             -I../sm/sm0/include -Isrc -MMD -MP
 # RocksDB, the release build ../ext makes.
 include ../ext/ext.mk

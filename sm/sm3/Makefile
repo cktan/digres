@@ -31,7 +31,9 @@ SM2 := ../sm2
 
 CXX      ?= g++
 CXXFLAGS ?= $(OPTFLAGS)
-CXXFLAGS += -std=c++20 -fno-rtti -Wall -Wextra -Iinclude -Isrc/catalog \
+# The machine built for: ARCH_FLAGS (../../arch.mk).
+include ../../arch.mk
+CXXFLAGS += $(ARCH_FLAGS) -std=c++20 -fno-rtti -Wall -Wextra -Iinclude -Isrc/catalog \
             -Isrc/analyze -I$(SM2)/include -I$(SM1)/include \
             -I$(SM0)/include -I../include -MMD -MP
 # RocksDB, built in ../../ext: the release build's, or with make tsan
@@ -102,7 +104,7 @@ $(TEST_BIN): $(TEST_OBJS) $(LIB) $(SM2_LIB) $(SM1_LIB) $(SM0_LIB) \
 	    $(SM0_LIB) $(LDLIBS)
 
 # The flags it is built with, which build_flags() reports.
-$(BUILD)/src/table/table.o: CXXFLAGS += -D'SM3_BUILD_FLAGS="$(OPTFLAGS)"'
+$(BUILD)/src/table/table.o: CXXFLAGS += -D'SM3_BUILD_FLAGS="$(strip $(OPTFLAGS) $(ARCH_FLAGS))"'
 
 $(BUILD)/src/%.o: src/%.cc $(FLAGS_FILE)
 	@mkdir -p $(dir $@)

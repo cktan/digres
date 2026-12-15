@@ -126,6 +126,9 @@ LINK_AA := $(LIBAA_REL)
 else
 $(error FLAVOR is obj, tsan or rel, not "$(FLAVOR)")
 endif
+# The machine built for, in every flavor: ARCH_FLAGS (../arch.mk).
+include ../arch.mk
+OPT += $(ARCH_FLAGS)
 
 # Every directory may include sm_sys.h: the services dg is built on, in
 # sm's level 0 (../sm/sm0); and aa.h, roles and privileges (../aa),

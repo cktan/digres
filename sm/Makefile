@@ -35,7 +35,9 @@ else
 OPTFLAGS ?= -O3 -DNDEBUG
 endif
 CXXFLAGS ?= $(OPTFLAGS)
-CXXFLAGS += -std=c++20 -fno-rtti -Wall -Wextra -Iinclude -Ism0/include \
+# The machine built for: ARCH_FLAGS (../arch.mk).
+include ../arch.mk
+CXXFLAGS += $(ARCH_FLAGS) -std=c++20 -fno-rtti -Wall -Wextra -Iinclude -Ism0/include \
             -Ism1/include -Ism2/include -Ism3/include -MMD -MP
 # RocksDB, the release build ../ext makes.
 include ../ext/ext.mk
@@ -96,7 +98,7 @@ $(shell mkdir -p $(BUILD); \
 # The wrapper's flags, which sm_build_flags() reports with the levels'.
 $(BUILD)/src/sm.o: src/sm.cc $(FLAGS_FILE)
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -D'SM_BUILD_FLAGS="$(OPTFLAGS)"' -c -o $@ $<
+	$(CXX) $(CXXFLAGS) -D'SM_BUILD_FLAGS="$(strip $(OPTFLAGS) $(ARCH_FLAGS))"' -c -o $@ $<
 
 # One archive of every level's objects and the wrapper's, by an
 # ar script: ADDLIB keeps two levels' same-named objects apart.

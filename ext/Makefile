@@ -80,8 +80,11 @@ $(PG_DONE): $(PG18)/.unpacked
 
 # The flags of each of RocksDB's builds; the name of its directory picks
 # them. flags beside the library is what "digres --build" reports.
-ROCKSDB_FLAGS_release := -O3 -DNDEBUG
-ROCKSDB_FLAGS_tsan := -O1 -g -fsanitize=thread
+# ARCH_FLAGS is the machine built for (../arch.mk): PORTABLE=1 below
+# adds no -march of its own on x86-64.
+include ../arch.mk
+ROCKSDB_FLAGS_release := -O3 -DNDEBUG $(ARCH_FLAGS)
+ROCKSDB_FLAGS_tsan := -O1 -g -fsanitize=thread $(ARCH_FLAGS)
 
 # A static library of the store alone: no tools, tests or benchmarks,
 # and no io_uring, so it links with the compression libraries alone.

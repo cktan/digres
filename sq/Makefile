@@ -18,7 +18,9 @@
 
 CXX ?= g++
 OPT ?= -O0 -g
-LIB_CXXFLAGS := -std=c++20 -Wall -Wextra $(OPT) -Iinclude -Isrc -Ibuild/gen \
+# The machine built for: ARCH_FLAGS (../arch.mk).
+include ../arch.mk
+LIB_CXXFLAGS := -std=c++20 -Wall -Wextra $(OPT) $(ARCH_FLAGS) -Iinclude -Isrc -Ibuild/gen \
                 -Ispec -MMD -MP
 # doctest, for the tests (../ext/doctest).
 TEST_CXXFLAGS := $(LIB_CXXFLAGS) -I../ext/doctest
@@ -113,8 +115,8 @@ REL_LIB_CXXFLAGS := $(filter-out -O0 -g,$(LIB_CXXFLAGS)) $(REL_OPT)
 REL_GEN_CXXFLAGS := $(filter-out -O0 -g,$(GEN_CXXFLAGS)) $(REL_OPT)
 
 # The flags each is built with, which sq_build_flags() reports.
-build/src/error.o: LIB_CXXFLAGS += -D'SQ_BUILD_FLAGS="$(OPT)"'
-build/rel/src/error.o: REL_LIB_CXXFLAGS += -D'SQ_BUILD_FLAGS="$(REL_OPT)"'
+build/src/error.o: LIB_CXXFLAGS += -D'SQ_BUILD_FLAGS="$(strip $(OPT) $(ARCH_FLAGS))"'
+build/rel/src/error.o: REL_LIB_CXXFLAGS += -D'SQ_BUILD_FLAGS="$(strip $(REL_OPT) $(ARCH_FLAGS))"'
 
 build/libsq-release.a: $(REL_OBJS)
 	rm -f $@

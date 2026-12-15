@@ -35,10 +35,12 @@ SM1 := ../sm1
 
 CC       ?= gcc
 CFLAGS   ?= $(OPTFLAGS)
-CFLAGS   += -std=c11 -Wall -DFRONTEND -Isrc/ryu -MMD -MP
+# The machine built for: ARCH_FLAGS (../../arch.mk).
+include ../../arch.mk
+CFLAGS   += $(ARCH_FLAGS) -std=c11 -Wall -DFRONTEND -Isrc/ryu -MMD -MP
 CXX      ?= g++
 CXXFLAGS ?= $(OPTFLAGS)
-CXXFLAGS += -std=c++20 -fno-rtti -Wall -Wextra -Iinclude -Isrc/type -Isrc/ryu \
+CXXFLAGS += $(ARCH_FLAGS) -std=c++20 -fno-rtti -Wall -Wextra -Iinclude -Isrc/type -Isrc/ryu \
             -I$(SM1)/include -I$(SM0)/include -I../include \
             -MMD -MP
 # RocksDB, built in ../../ext: the release build's, or with make tsan
@@ -109,7 +111,7 @@ $(TEST_BIN): $(TEST_OBJS) $(LIB) $(SM1_LIB) $(SM0_LIB) $(ROCKSDB_LIB) \
 	    $(LDLIBS)
 
 # The flags it is built with, which build_flags() reports.
-$(BUILD)/src/tuple/tuple.o: CXXFLAGS += -D'SM2_BUILD_FLAGS="$(OPTFLAGS)"'
+$(BUILD)/src/tuple/tuple.o: CXXFLAGS += -D'SM2_BUILD_FLAGS="$(strip $(OPTFLAGS) $(ARCH_FLAGS))"'
 
 $(BUILD)/src/%.o: src/%.cc $(FLAGS_FILE)
 	@mkdir -p $(dir $@)

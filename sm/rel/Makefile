@@ -11,7 +11,9 @@ else
 OPTFLAGS ?= -O3 -DNDEBUG
 endif
 CXXFLAGS ?= $(OPTFLAGS)
-CXXFLAGS += -std=c++20 -fno-rtti -Wall -Wextra -I../include -I/usr/local/include -Isrc -MMD -MP
+# The machine built for: ARCH_FLAGS (../../arch.mk).
+include ../../arch.mk
+CXXFLAGS += $(ARCH_FLAGS) -std=c++20 -fno-rtti -Wall -Wextra -I../include -I/usr/local/include -Isrc -MMD -MP
 # RocksDB, the release build ../../ext makes.
 include ../../ext/ext.mk
 # ty, which sm1's threads call; this level's tests link it.

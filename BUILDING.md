@@ -117,6 +117,15 @@ changes to threads, latches, locks or shared state.
 - **Flags are not tracked** by the make of dg and sq: after
   changing them, delete `dg/build/rel` and `sq/build/rel` before
   building the release again.
+- **An x86-64 build is for x86-64-v3**, whatever the compiler's
+  default: [`arch.mk`](arch.mk) adds `-march=x86-64-v3` to every
+  compile of ty, sm, sq, aa, dg and RocksDB. It needs AVX2, FMA
+  and BMI2. Every Intel Xeon since 2020 has them, from Cooper
+  Lake to Xeon 6, its E-cores included; so does every AMD EPYC
+  since Zen 2. An older chip, such as a Xeon E5 v2, stops with
+  an illegal instruction. An aarch64 build keeps the compiler's
+  default. `ext/`'s PostgreSQL is not built with it: digres does
+  not link it.
 - **A part alone** builds in its own directory, as
   `make -C sm/sm1 -j4`, `DEBUG=1` or not.
 - **`make format`** before a commit. dg is formatted by the

@@ -44,7 +44,9 @@ include ../../ext/ext.mk
 include ../../ty/ty.mk
 ROCKSDB_LIB ?= $(ROCKSDB_REL)
 
-CXXFLAGS += -std=c++20 -fno-rtti -Wall -Wextra -Iinclude -I../include \
+# The machine built for: ARCH_FLAGS (../../arch.mk).
+include ../../arch.mk
+CXXFLAGS += $(ARCH_FLAGS) -std=c++20 -fno-rtti -Wall -Wextra -Iinclude -I../include \
             -I$(SM0)/include -I$(ROCKSDB_INC) -I$(TY_INC) -I$(DOCTEST_INC) \
             -Isrc -MMD -MP
 LDLIBS   += $(SM0_LIB) $(ROCKSDB_LIB) $(ROCKSDB_DEPS) $(TY_LIB) -lpthread
@@ -148,7 +150,7 @@ $(BUILD)/bench/%.o: bench/%.cc $(FLAGS_FILE)
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
 # The flags it is built with, which build_flags() reports.
-$(BUILD)/src/env.o: CXXFLAGS += -D'SM1_BUILD_FLAGS="$(OPTFLAGS)"'
+$(BUILD)/src/env.o: CXXFLAGS += -D'SM1_BUILD_FLAGS="$(strip $(OPTFLAGS) $(ARCH_FLAGS))"'
 
 $(BUILD)/src/%.o: src/%.cc $(FLAGS_FILE)
 	@mkdir -p $(dir $@)
