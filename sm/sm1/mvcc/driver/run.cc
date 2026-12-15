@@ -885,6 +885,75 @@ private:
     return 0;
   }
 
+  /*
+   * Whether a blocked session's wait has ended, though its step has
+   * not finished. The waiter empties its own waits-for list only when
+   * its thread runs: until then the list still names the session that
+   * released it. A lock let go before its transaction ends (a rollback
+   * to a savepoint) is not seen.
+   * 1. Copy the session's waits-for list, under every lock mutex.
+   * 2. An empty list: the session waits on nobody, and runs.
+   * 3. For each session on the list, look at its worker, under its
+   *    mutex: a worker that runs no step changes its session in no
+   *    way.
+   * 4. Ended if one of them runs no step and has no transaction, and
+   *    so holds nothing.
+   */
+  bool released(sm1::session_t *s) {
+    std::vector<sm1::session_t *> holders;
+    {
+      sm1_internal::lock_all_t all(s->db);
+      holders = s->waiting_for;
+    }
+    if (holders.empty()) {
+      return true;
+    }
+    for (sm1::session_t *h : holders) {
+      for (std::unique_ptr<worker_t> &wp : m_workers) {
+        if (wp->sess != h) {
+          continue;
+        }
+        std::lock_guard<std::mutex> lk(wp->mu);
+        if (wp->done && !h->active) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /*
+   * Wait for a blocked step, with lk holding w.mu; true if it
+   * finished. A step whose wait has ended (released) is waited for
+   * up to the patience limit, however slow the machine is to run its
+   * thread, so the transcript does not depend on timing.
+   * 1. Wait wait_ms for the step.
+   * 2. Then, while it has not finished and its wait has ended, wait
+   *    in slices of 1 ms, up to the patience limit.
+   * 3. Stop when it finishes, or blocks again behind a session that
+   *    holds what it wants.
+   */
+  bool wait_blocked(worker_t &w, std::unique_lock<std::mutex> &lk,
+                    int wait_ms) {
+    if (w.cv.wait_for(lk, std::chrono::milliseconds(wait_ms),
+                      [&w] { return w.done; })) {
+      return true;
+    }
+    for (int ms = wait_ms; ms < m_patience_ms; ms++) {
+      lk.unlock();
+      bool ended = released(w.sess);
+      lk.lock();
+      if (w.done || !ended) {
+        return w.done;
+      }
+      if (w.cv.wait_for(lk, std::chrono::milliseconds(1),
+                        [&w] { return w.done; })) {
+        return true;
+      }
+    }
+    return w.done;
+  }
+
   /* Print each waiting permutation step that has finished. */
   void drain_steps(std::vector<const named_step_t *> &pending, int wait_ms) {
     for (size_t i = 0; i < pending.size(); i++) {
@@ -893,8 +962,7 @@ private:
       }
       worker_t &w = *m_workers[i];
       std::unique_lock<std::mutex> lk(w.mu);
-      if (!w.cv.wait_for(lk, std::chrono::milliseconds(wait_ms),
-                         [&w] { return w.done; })) {
+      if (!wait_blocked(w, lk, wait_ms)) {
         continue;
       }
       std::string r = w.result;
@@ -967,9 +1035,7 @@ private:
         continue;
       }
       std::unique_lock<std::mutex> lk(w.mu);
-      bool finished = w.cv.wait_for(lk, std::chrono::milliseconds(wait_ms),
-                                    [&w] { return w.done; });
-      if (!finished) {
+      if (!wait_blocked(w, lk, wait_ms)) {
         continue;
       }
       w.last = w.result;
