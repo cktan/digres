@@ -25,8 +25,11 @@ OPTFLAGS := -O3 -DNDEBUG
 endif
 
 CXX      ?= g++
+# No a*b + c fused into one rounding: a float's result is PostgreSQL's,
+# on every machine. GCC fuses by default where the machine has FMA.
+FP_FLAGS := -ffp-contract=off
 CXXFLAGS ?= $(OPTFLAGS)
-CXXFLAGS += -std=c++20 -fno-rtti -Wall -Wextra -Iinclude -Isrc -MMD -MP
+CXXFLAGS += $(FP_FLAGS) -std=c++20 -fno-rtti -Wall -Wextra -Iinclude -Isrc -MMD -MP
 # doctest, for the tests (../ext/doctest).
 CXXFLAGS += -I../ext/doctest
 LDLIBS   += -lpthread
@@ -87,7 +90,7 @@ test: all
 # digres's release build links, as it links sq's.
 REL_OBJS     := $(LIB_OBJS:$(BUILD)/%=$(BUILD)/rel/%)
 REL_CXXFLAGS := -std=c++20 -fno-rtti -Wall -Wextra -Iinclude -Isrc -MMD -MP \
-                -O2 -DNDEBUG
+                $(FP_FLAGS) -O2 -DNDEBUG
 
 $(BUILD)/libty-release.a: $(REL_OBJS)
 	rm -f $@
@@ -106,7 +109,7 @@ $(BUILD)/rel/src/ryu/%.o: src/ryu/%.c
 # the sanitizer's shadow memory.
 $(BUILD)/test_ty_tsan: $(LIB_SRCS) $(RYU_SRCS) $(TEST_SRCS)
 	$(CXX) -std=c++20 -fno-rtti -Wall -Wextra -Iinclude -Isrc \
-	    -I../ext/doctest -O1 -g -w \
+	    -I../ext/doctest $(FP_FLAGS) -O1 -g -w \
 	    $(RYU_FLAGS) -x c++ -fsanitize=thread -o $@ $^ $(LDLIBS)
 
 tsan: $(BUILD)/test_ty_tsan

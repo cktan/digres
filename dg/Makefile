@@ -93,8 +93,10 @@ CXX ?= g++
 # strict C++: src/tools/cxx_keywords.py renamed the identifiers that
 # are C++ keywords, and src/tools/cxx_casts.py wrote the casts C does
 # not ask for. -w hides PostgreSQL's warnings; a new file is compiled
-# with -Wall instead (NEW_SRCS, below).
-STD := -x c++ -std=gnu++20 -fno-rtti -w
+# with -Wall instead (NEW_SRCS, below). -ffp-contract=off: no a*b + c
+# fused into one rounding, so a float's result is the same on every
+# machine, as ty's is.
+STD := -x c++ -std=gnu++20 -fno-rtti -ffp-contract=off -w
 # What the build says of assertions: Assert() and assert() on, as a
 # debug build has them, or NDEBUG, which compiles both out.
 ASSERT := -DUSE_ASSERT_CHECKING
