@@ -155,6 +155,15 @@ $(OBJDIR)/backend/main/%.o:         CPPFLAGS += -I$(SM)/include -I$(SQ)/include
 # prints.
 $(OBJDIR)/backend/main/main.o: CPPFLAGS += -D'DG_BUILD_FLAGS="$(strip $(OPT) $(ASSERT))"'
 
+# The platform and the compiler PG_VERSION_STR names (src/include/
+# pg_config.h), asked of the compiler, as configure does; version() and
+# the startup log show them.
+VERSION_STR_OBJS := $(OBJDIR)/backend/utils/adt/version.o \
+                    $(OBJDIR)/backend/postmaster/postmaster.o
+$(VERSION_STR_OBJS): CPPFLAGS += \
+    -D'DG_PLATFORM="$(shell $(CXX) -dumpmachine)"' \
+    -D'DG_COMPILER="$(shell $(CXX) --version | head -1)"'
+
 # Not compiled, each with the reason: a file that another #includes;
 # a variant for a library digres does not link; one for an
 # architecture, which the build never chooses (CODE.md section 1); or

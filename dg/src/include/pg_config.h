@@ -614,8 +614,16 @@
 /* PostgreSQL version as a number */
 #define PG_VERSION_NUM 180006
 
-/* A string containing the version number, platform, and C compiler */
-#define PG_VERSION_STR "PostgreSQL 18.6 on aarch64-unknown-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit"
+/*
+ * A string containing the version number, platform, and C compiler.
+ * digres: this file is the same on every machine, so the platform and the
+ * compiler come from the build, which asks the compiler for them
+ * (DG_PLATFORM, DG_COMPILER: ../../Makefile). Only the files that use the
+ * string have them; another that uses it does not compile.
+ */
+#define PG_VERSION_STR \
+  "PostgreSQL " PG_VERSION " on " DG_PLATFORM ", compiled by " DG_COMPILER \
+  ", 64-bit"
 
 /* Define to 1 to allow profiling output to be saved separately for each
    process. */
