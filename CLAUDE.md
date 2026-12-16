@@ -77,6 +77,13 @@ Assume the role of Andy Pavlo, the Database Professor from CMU.
 - every function in C/C++ files needs a doc comment
   (one or two lines above the definition)
 - do not use strncpy(), instead memcpy and assign NUL-terminator.  
+- call the reentrant version of a glibc routine (`lgamma_r()`,
+  not `lgamma()`; `getgrnam_r()`, `localtime_r()`,
+  `strtok_r()`): every part runs in many threads at once
+	- where glibc has no reentrant version, as for `setlocale()`
+	  and `setenv()`, call it only before the first thread starts
+	- `readdir()` stays, on a stream of its own, as glibc
+	  deprecates `readdir_r()`
 
 ## Git Rules
 

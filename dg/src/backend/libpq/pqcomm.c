@@ -70,6 +70,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <utime.h>
+#include <vector>
 #ifdef WIN32
 #include <mstcpip.h>
 #endif
@@ -691,10 +692,23 @@ static int Setup_AF_UNIX(const char *sock_path) {
     if (*endptr == '\0') { /* numeric group id */
       gid = val;
     } else { /* convert group name to id */
-      struct group *gr;
+      struct group grp;
+      struct group *gr = NULL;
+      std::vector<char> buf(1024);
+      int err;
 
-      gr = getgrnam(postmaster_tcb->Unix_socket_group.c_str());
-      if (!gr) {
+      /* The reentrant one, its buffer grown until the group fits. */
+      while (ERANGE == (err = getgrnam_r(
+                            postmaster_tcb->Unix_socket_group.c_str(), &grp,
+                            buf.data(), buf.size(), &gr)))
+        buf.resize(2 * buf.size());
+      if (0 != err) {
+        errno = err;
+        ereport(LOG, (errmsg("could not look up group \"%s\": %m",
+                             postmaster_tcb->Unix_socket_group.c_str())));
+        return STATUS_ERROR;
+      }
+      if (NULL == gr) {
         ereport(LOG, (errmsg("group \"%s\" does not exist",
                              postmaster_tcb->Unix_socket_group.c_str())));
         return STATUS_ERROR;

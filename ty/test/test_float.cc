@@ -219,3 +219,22 @@ TEST_CASE("the float hash treats equal values alike") {
   // 3. A float32 and the float64 of its value hash alike.
   CHECK(ty_fp32_hash(1.5f, 3) == ty_fp64_hash(1.5, 3));
 }
+
+// Verify that lgamma writes no global of the C library, so two
+// sessions may call it at once.
+// 1. Set signgam to a value lgamma() never writes.
+// 2. Take the lgamma of -0.5, whose gamma is negative.
+// 3. Confirm the result, and that signgam is as it was.
+TEST_CASE("lgamma leaves signgam alone") {
+  double r = 0;
+
+  // 1. Set signgam to a value lgamma() never writes.
+  signgam = 42;
+
+  // 2. Take the lgamma of -0.5, whose gamma is negative.
+  CHECK(0 == ty_fp64_lgamma(-0.5, &r));
+
+  // 3. Confirm the result, and that signgam is as it was.
+  CHECK(doctest::Approx(1.2655121234846454) == r);
+  CHECK(42 == signgam);
+}

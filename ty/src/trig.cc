@@ -439,7 +439,9 @@ int ty_fp64_gamma(double a, double *r) {
 /* The log of the absolute value of gamma. */
 int ty_fp64_lgamma(double a, double *r) {
   errno = 0;
-  double v = lgamma(a);
+  // The reentrant one: lgamma() writes the global signgam.
+  int sign;
+  double v = lgamma_r(a, &sign);
 
   if (errno == ERANGE || (isinf(v) && !isinf(a))) {
     return ty_err_range();

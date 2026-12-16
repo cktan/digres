@@ -14017,3 +14017,23 @@ measures of the moves into ty, steps 458 to 464.
 - **Test**: `test/slt/lock_timeout_no_wait.test`, whose two
   ALTERs sleep 300 ms in their converter under a `lock_timeout`
   of 100 ms; both failed before the fix.
+
+## Step 477: the reentrant routines of glibc
+
+- **The rule** (`../CLAUDE.md`): call the reentrant version of a
+  glibc routine, as every part runs in many threads.
+- **Found**: `ty_fp64_lgamma()` called `lgamma()`, which writes
+  the global `signgam`; `make tsan` reported two sessions in it.
+  It calls `lgamma_r()`.
+- **digres**: `unix_socket_group` is looked up by `getgrnam_r()`
+  (`pqcomm.c`), and `PostmasterMain()` reads its options by
+  `pg_getopt_ctx`, as a session does (`postmaster.c`). Its reset
+  of `getopt()`'s globals for subprocesses went with them.
+  Neither raced, as both run before the first thread.
+- **Audited**: the C library symbols of ty, sq, aa, sm and
+  digres. sq, aa and sm needed no change.
+- **Left, with no reentrant version**: `setlocale()`,
+  `setenv()` and `unsetenv()`, reached at startup, by
+  `--parse`, or to ask alone; and `getopt_long()` in `--init`.
+- **Left, dead**: the `setlocale()` branch of `check_locale()`
+  in `pg_locale.c`, for a canonical name that no caller asks.

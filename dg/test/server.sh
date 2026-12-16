@@ -6804,13 +6804,35 @@ fi
 wait $server || fail "logging_collector: status"
 rm "$work/data/postgresql.conf"
 
+# Verify that unix_socket_group gives the socket that group, and that a
+# group that does not exist stops the start (WORKNOTE.md step 477).
+# 1. Start the server with a group of the user, a second one if there is
+#    one, as the first is the socket's anyway.
+# 2. Confirm the socket has the group, and stop the server.
+# 3. Start it with a group that does not exist.
+# 4. Confirm it fails, and says which group.
+group=$(id -Gn | awk '{ print ($2 ? $2 : $1) }')
+$digres -D "$work/data" -k "$work" -p "$port" -c unix_socket_group="$group" \
+  > "$work/log11" 2>&1 &
+server=$!
+server_ready $server "$work/log11" || fail "unix_socket_group: start"
+[ "$(stat -c %G "$work/.s.PGSQL.$port")" = "$group" ] ||
+  fail "unix_socket_group: the socket's group"
+kill -INT $server
+wait $server || fail "unix_socket_group: shutdown status"
+timeout 60 $digres -D "$work/data" -k "$work" -p "$port" \
+  -c unix_socket_group=no_such_group > "$work/log12" 2>&1 &&
+  fail "unix_socket_group: a group that does not exist"
+grep -q 'group "no_such_group" does not exist' "$work/log12" ||
+  fail "unix_socket_group: the group named"
+
 grep -q "terminated by signal" "$work/log" "$work/log2" "$work/log3" \
   "$work/log4" "$work/log5" "$work/log6" "$work/log7" "$work/log8" \
-  "$work/log9" "$work/log10" &&
+  "$work/log9" "$work/log10" "$work/log11" &&
   fail "a process crashed"
 grep -q "ThreadSanitizer" "$work/log" "$work/log2" "$work/log3" \
   "$work/log4" "$work/log5" "$work/log6" "$work/log7" "$work/log8" \
-  "$work/log9" "$work/log10" &&
+  "$work/log9" "$work/log10" "$work/log11" &&
   fail "a thread sanitizer report"
 
 [ $failed = 0 ] && echo "server: PASSED"
