@@ -292,7 +292,7 @@ void datadir_open_session(const char *dbname) {
   (void)sm_session_tag(sm_session, (uint64_t)MyProcPid);
   /* sm waits as long as deadlock_timeout says before it looks for a cycle. */
   (void)sm_set_deadlock_ms(sm_session, tcb->guc.DeadlockTimeout);
-  /* Time sm's lock waits even when a bulk load does other work first. */
+  /* Time each of sm's lock waits by lock_timeout, and no other work. */
   (void)sm_set_lock_wait_hook(sm_session, smstore_lock_wait, NULL);
   /* The transaction that opened it has begun: sm starts its clock now. */
   smstore_xact_clock_start();

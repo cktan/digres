@@ -261,14 +261,6 @@ Owed, and blocking nothing above:
   was the cause of "a size taken again after 10 s" failing. Not
   seen since; whether it shared that cause is not known. Next:
   repeat the check alone under the sanitizer.
-- **An ALTER right after a reader's commit, timed out once.**
-  dg's `test/slt/retype_lock_timeout.test` failed once in the
-  top-level suite (2026-12-15, debug build, every suite side by
-  side): after the reader committed, the second `ALTER COLUMN
-  TYPE`, with `lock_timeout` still at 100 ms, ended at the lock
-  timeout. Alone it passed five runs in five. Whether a lock
-  outlives the reader's commit for a moment, or the machine was
-  only slow, is not known. Next: run it in a loop under load.
 - **The commit cache's size** ([`XCTMGR.md`](XCTMGR.md#95-limits)
   §9.5). 65,536 entries reaches back under a second at 100,000
   transactions a second, while a version needs a lookup until
@@ -283,11 +275,12 @@ Owed, and blocking nothing above:
   (`sm_tbl_tryopen`), and digres's NOWAIT, SKIP LOCKED and
   `LOCK TABLE ... NOWAIT` use them, and `lock_timeout` ends a
   wait in sm by a timer's cancel
-  ([`../dg/WORKNOTE.md`](../dg/WORKNOTE.md) step
-  168), counted from the call, as sm does not say when a call
-  begins to wait. Not built: a write that does not wait, which
-  nothing in SQL asks for. sm1's `set_qa_nowait` is still for
-  QA only ([`LOCKMGR.md`](LOCKMGR.md#32-the-lock-table) §3.2).
+  ([`../dg/WORKNOTE.md`](../dg/WORKNOTE.md) step 168), timed
+  from the start of each wait, which sm's lock-wait hook reports
+  (steps 410 and 476). Not built: a write that does not wait,
+  which nothing in SQL asks for. sm1's `set_qa_nowait` is still
+  for QA only
+  ([`LOCKMGR.md`](LOCKMGR.md#32-the-lock-table) §3.2).
 - **The evaluator's cost is unmeasured**: what a call a row
   adds to a write on a table with a partial or an expression
   index.

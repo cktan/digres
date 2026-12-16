@@ -1,0 +1,27 @@
+# Verify that lock_timeout does not end a statement that waits for
+# no lock, however long its work takes (WORKNOTE.md step 476).
+# 1. Make a table of one row, and set lock_timeout to 100 ms.
+# 2. ALTER COLUMN TYPE with a USING that sleeps 300 ms succeeds.
+# 3. ADD COLUMN with a volatile DEFAULT that sleeps 300 ms succeeds.
+
+statement ok
+create table t (i int4)
+
+statement ok
+insert into t values (1)
+
+statement ok
+set lock_timeout = '100ms'
+
+statement ok
+alter table t alter column i type int8
+  using case when pg_sleep(0.3) is null then 0 else i end
+
+statement ok
+alter table t add column x int4
+  default case when pg_sleep(0.3) is null then 0 else 7 end
+
+query TII nosort
+select pg_typeof(i)::text, i, x from t
+----
+bigint	1	7

@@ -418,10 +418,9 @@ static void sm_error(const char *what) {
 
 /*
  * Call f, a call into sm that may wait for another transaction, until it
- * does not fail on an interrupted wait.  lock_wait says the call itself is
- * a wait for a lock, so lock_timeout bounds it from the call.  When it is
- * false, smstore_lock_wait() still bounds each lock or transaction wait
- * inside the call; a call that waits for neither is not bounded.
+ * does not fail on an interrupted wait.  No timer is armed here:
+ * smstore_lock_wait() times each lock or transaction wait inside the call
+ * by lock_timeout, and the call's other work is not timed.
  * 1. Call f.  An interrupt in this thread's wait mask ends sm's wait, with
  *    SM_ERR_INTERRUPTED (miscinit.c sets the mask).
  * 2. Return what f returned, unless it failed with SM_ERR_INTERRUPTED.
@@ -430,26 +429,13 @@ static void sm_error(const char *what) {
  * 4. Go to step 1.  An interrupt that calls for nothing, or that must wait
  *    until interrupts are allowed, has been taken, so the call waits again.
  */
-template <class F> static int waiting(F f, bool lock_wait = true) {
-  const bool timed = lock_wait && tcb->guc.LockTimeout > 0;
-
-  /*
-   * lock_timeout ends a wait for a lock that lasts longer, by a cancel the
-   * timer raises (postinit.c). It counts from the call; smstore_lock_wait()
-   * times waits inside calls that leave this timer disabled. A call that
-   * ends in time disarms it, and a cancel it raised meanwhile is not taken.
-   */
-  if (timed)
-    enable_timeout_after(LOCK_TIMEOUT, tcb->guc.LockTimeout);
+template <class F> static int waiting(F f) {
   for (;;) {
     int rc = f();
 
     /* Only -1 is an error: 1, a lock not had at once, is an answer. */
-    if (rc != -1 || sm_errnum() != SM_ERR_INTERRUPTED) {
-      if (timed)
-        disable_timeout(LOCK_TIMEOUT, false);
+    if (rc != -1 || sm_errnum() != SM_ERR_INTERRUPTED)
       return rc;
-    }
     CHECK_FOR_INTERRUPTS();
   }
 }
@@ -3179,14 +3165,15 @@ static void load_error(Relation rel, TupleTableSlot *slot, const char *what) {
 }
 
 /*
- * Time an sm lock wait if the caller did not arm a timer already. Leave
- * an expired timer armed for the alarm handler to report its timeout.
+ * Time one sm lock wait by lock_timeout, unless a timer is armed already.
+ * The timer raises a cancel (postinit.c), which ends the wait. Leave an
+ * expired timer armed for the alarm handler to report its timeout.
  */
 bool smstore_lock_wait(void *arg, bool start) noexcept {
   if (start) {
     if (tcb->guc.LockTimeout <= 0 || get_timeout_active(LOCK_TIMEOUT))
       return false;
-    /* Count the blocked interval, not the load's sort or file writes. */
+    /* Count the blocked interval, not the call's other work. */
     enable_timeout_after(LOCK_TIMEOUT, tcb->guc.LockTimeout);
     return true;
   }
@@ -3223,11 +3210,8 @@ void smstore_load(Relation rel, TupleTableSlot **slots, int n) {
                     errmsg("relation \"%s\" does not exist",
                            RelationGetRelationName(rel))));
   if (load_oid != oid) {
-    /*
-     * Try the table's lock X without waiting. The wait hook times any
-     * later lock wait; sorting and file writes have no lock timer.
-     */
-    if (waiting([&] { return sm_tbl_load_begin(tbl); }, false) != 0)
+    /* Try the table's lock X without waiting. */
+    if (waiting([&] { return sm_tbl_load_begin(tbl); }) != 0)
       load_error(rel, NULL, "begin a bulk load");
     load_oid = oid;
   }
@@ -3239,12 +3223,10 @@ void smstore_load(Relation rel, TupleTableSlot **slots, int n) {
     const sm_datum_t *row =
         row_to_sm(tbl, slot->tts_tupleDescriptor, slot->tts_values,
                   slot->tts_isnull, slot->tts_nvalid, NULL);
-    if (waiting(
-            [&] {
-              return sm_tbl_load_add(tbl, row, slot->tts_isnull,
-                                     slot->tts_nvalid, &rowno);
-            },
-            false) != 0)
+    if (waiting([&] {
+          return sm_tbl_load_add(tbl, row, slot->tts_isnull, slot->tts_nvalid,
+                                 &rowno);
+        }) != 0)
       load_error(rel, slot, "load a row");
     slot->tts_rowno = rowno;
     slot->tts_tableOid = oid;
@@ -8690,8 +8672,9 @@ void smstore_wait_indexes(void) {
   built.swap(tcb->smstore->built_after_commit);
   for (const made_index_t &m : built) {
     /* A build is no lock: lock_timeout does not end the wait for it. */
-    if (waiting([&] { return sm_cat_index_wait(session(), m.table, m.index); },
-                false) == 0)
+    if (waiting([&] {
+          return sm_cat_index_wait(session(), m.table, m.index);
+        }) == 0)
       continue;
     /* Dropped since, in its transaction or by another. */
     if (sm_errnum() == SM_ERR_NOTFOUND)

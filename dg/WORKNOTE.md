@@ -13997,3 +13997,23 @@ measures of the moves into ty, steps 458 to 464.
 - **Test**: `server.sh`, "a flush after an analyze that saw
   memtables only", which failed before it with 34,269;
   sm1's and sm3's unit tests of `raw`.
+
+## Step 476: lock_timeout times each lock wait, not the call
+
+- **What it is**: `waiting()` in `smstore.c` arms no timer. The
+  lock-wait hook of step 410, `smstore_lock_wait()`, is now the
+  only thing that arms `LOCK_TIMEOUT` for a wait in sm, as
+  PostgreSQL times each lock wait.
+- **Before it**: `waiting()` armed the timer around the whole
+  call (step 168). A call that also did work was cancelled after
+  `lock_timeout` with no lock wait at all: `ALTER COLUMN TYPE`
+  and `ADD COLUMN` of a volatile default failed with 55P03 on a
+  table of 500,000 rows, as their converter takes the
+  interrupt. Under load, one row was enough, which is why
+  `retype_lock_timeout.test` failed at times.
+- **What bounds a wait**: the lock manager's sleeps call the
+  hook. The wait for an index build does not, as before, and a
+  buffer latch is no lock.
+- **Test**: `test/slt/lock_timeout_no_wait.test`, whose two
+  ALTERs sleep 300 ms in their converter under a `lock_timeout`
+  of 100 ms; both failed before the fix.
