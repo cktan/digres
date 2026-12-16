@@ -154,7 +154,7 @@ changes to threads, latches, locks or shared state.
 | the dead rows that queue an RG compaction | a fifth of the rows of a row group: 200 | a fifth: 2,000 | the same |
 | the live rows under which a version is eliminated | half of version 0's rows | the same | `rg_plan`, `sm3/src/colstore/sealer.cc` |
 | the versions of a row group | 0 to 3, the same | 0 to 3 | `sm1::fileset_last_ver` |
-| the magic number of a CG file | `SCGD` | `SCG1` | `sm2/src/col/cg.cc` |
+| the magic number of a CG file | `TYCD` | `TYC1` | `ty/src/chunk.cc` |
 | the magic number of an annex file | `SAXD` | `SAX1` | `sm2/src/col/annex.cc` |
 
 - **A test can set the three limits of a row group** for its
@@ -166,7 +166,7 @@ changes to threads, latches, locks or shared state.
 
 - **The two builds do not share column store files.** Each CG
   file and each annex file has a magic number of its build:
-  `SCG1` and `SAX1` from a release build, `SCGD` and `SAXD` from
+  `TYC1` and `SAX1` from a release build, `TYCD` and `SAXD` from
   a debug build. A build that reads a file of the other build
   fails with `SM_ERR_CORRUPT`, "file made by a debug build" or
   "file made by a release build". So use a data directory with

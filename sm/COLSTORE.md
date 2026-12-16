@@ -363,7 +363,9 @@ The rows of an RG that `rewrite_table` wrote (§9.2) may not be in
 
 ### 5.3 The layout of a file
 
-A CG file holds, in this order (`sm2/src/col/cg.cc`):
+A CG file is a chunk of ty
+([`../ty/DESIGN.md`](../ty/DESIGN.md) section 27). It holds, in
+this order (`../ty/src/chunk.cc`):
 
 1. The body, compressed with zstd: the encoding, the row count,
    a byte that says whether flag bytes follow, a flag byte for
@@ -379,8 +381,8 @@ A CG file holds, in this order (`sm2/src/col/cg.cc`):
    the filter), the CRC32C of the file before it, and the magic
    number again.
 
-- **The magic number tells the build.** It is `SCG1` from a
-  release build and `SCGD` from a debug build, whose limits are
+- **The magic number tells the build.** It is `TYC1` from a
+  release build and `TYCD` from a debug build, whose limits are
   smaller ([`BUILDING.md`](../BUILDING.md#limits-of-a-debug-build)).
   Each build refuses the other's file with `SM_ERR_CORRUPT`. An
   annex file has the same kind of magic number in its header.
@@ -534,7 +536,7 @@ none, for a CG of nulls alone, which no equality matches.
   hashes the same.
 - **A CG with an annex pointer has a bloom filter** of the hashes
   of its values' whole keys, the caller's for an annexed value
-  (`sm2::cg_key_hash`), as a cut key cannot be in an exact set.
+  (`ty_chunk_key_hash`), as a cut key cannot be in an exact set.
 - **Every column has a filter.** There is no option and no GUC.
 
 ---

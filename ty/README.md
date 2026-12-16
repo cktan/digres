@@ -12,8 +12,9 @@ make clean       remove build/
 make format      clang-format src/ and test/
 ```
 
-It needs a C++20 compiler and nothing else. Nothing ty is built
-from is outside this directory.
+It needs a C++20 compiler and zstd (`libzstd-dev`), which a
+program that links `libty.a` links too. Nothing else that ty is
+built from is outside this directory.
 
 [`DESIGN.md`](DESIGN.md) says how it is put together and why.
 The plan to move the types into it is
@@ -46,6 +47,7 @@ A thread that calls `ty_set_alloc` for nothing gets `malloc` and
 | `include/ty_int.h` | the integer operations |
 | `include/ty_bool.h` | the boolean parse |
 | `include/ty_uuid.h` | the uuid operations |
+| `include/ty_chunk.h` | the chunk: the values of one type as immutable bytes, with a zonemap and a filter |
 | `include/ty_varlena.h` | the varlena: text, bytea and character values, as PostgreSQL has them |
 | `include/ty_bytea.h` | the bytea operations, on varlenas |
 | `include/ty_float.h` | the float4 and float8 operations, with their text |

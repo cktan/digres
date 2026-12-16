@@ -145,7 +145,7 @@ std::string rg_file_name(int32_t attnum) {
 }
 
 /* Encode an RG key's value; see colstore.h. */
-void rg_meta_encode(const rg_meta_t &meta, std::string &out) {
+int rg_meta_encode(const rg_meta_t &meta, std::string &out) {
   out.clear();
   sm0::put_be32(out, rg_meta_version);
   sm0::put_be32(out, meta.rows);
@@ -157,12 +157,15 @@ void rg_meta_encode(const rg_meta_t &meta, std::string &out) {
     sm0::put_be64(out, c.size);
     sm0::put_be32(out, c.crc);
     std::string st;
-    sm2::cg_stats_encode(c.stats, st);
+    if (sm2::cg_stats_encode(c.stats, st) != 0) {
+      return -1;
+    }
     put_str(out, st);
   }
   sm0::put_be32(out, meta.rows0);
   put_str(out, meta.dropped);
   sm0::put_be64(out, meta.annex_bytes);
+  return 0;
 }
 
 /* Decode an RG key's value; see colstore.h. */
@@ -458,8 +461,8 @@ int rg_build_flush(rg_build_t &b) {
   // 3. The RG key, once its files are durable (../COLSTORE.md §13):
   //    sm1::fileset_put syncs the annex's files first.
   std::string payload;
-  rg_meta_encode(meta, payload);
-  if (sm1::fileset_put(s, def.storeid, rg_id, ver, payload) != 0) {
+  if (rg_meta_encode(meta, payload) != 0 ||
+      sm1::fileset_put(s, def.storeid, rg_id, ver, payload) != 0) {
     return -1;
   }
   // 4. The next row group starts empty, and new.

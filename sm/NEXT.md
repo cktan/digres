@@ -415,6 +415,19 @@ Owed, and blocking nothing above:
 
 ## 3. Not blocking
 
+- **Move collation into ty.** A collation is part of how text
+  compares, and ty has the C collation alone
+  ([`../ty/DESIGN.md`](../ty/DESIGN.md) section 16). ICU is in
+  two places: sm2's keys (`sm2/src/type/collation.cc`) and
+  digres's comparisons
+  (`../dg/src/backend/utils/adt/pg_locale_icu.c`).
+  - The columnar executor needs it to filter or sort a text
+    column of an ICU collation on a worker
+    ([`../fx/FX_PLAN.md`](../fx/FX_PLAN.md) section 7).
+  - ty would then link ICU. To decide: whether digres's
+    comparisons move too, so that one copy is left.
+  - A chunk would still take a key function from its caller,
+    unless sm's key format moves into ty too.
 - **Explore dropping a chained store's OLD entries at startup.**
   After a restart no snapshot is older than the start, so an old
   entry (class `0x02`,

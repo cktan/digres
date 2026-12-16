@@ -134,8 +134,11 @@ using rg_ver_t = std::pair<uint64_t, uint32_t>;
 bool rg_map_rno(const rg_meta_t &from, uint32_t rno, const rg_meta_t &to,
                 uint32_t &out);
 
-/* Encode and decode an RG key's value; decode fails SM_ERR_CORRUPT. */
-void rg_meta_encode(const rg_meta_t &meta, std::string &out);
+/*
+ * Encode and decode an RG key's value: 0, or -1 with the error set; decode
+ * fails SM_ERR_CORRUPT.
+ */
+int rg_meta_encode(const rg_meta_t &meta, std::string &out);
 int rg_meta_decode(std::string_view in, rg_meta_t &meta);
 
 /* The file name of attnum's CG: "id" for -1, else the attnum. */

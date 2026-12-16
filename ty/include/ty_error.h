@@ -31,8 +31,10 @@ typedef enum ty_errnum_t {
   TY_ERR_DIVZERO = 5,   /* a division by zero */
   TY_ERR_UNDERFLOW = 6, /* a result too small for a double: not zero */
 
+  TY_ERR_CORRUPT = 7, /* stored bytes that are not what they say */
+
   /* The highest code; move it when one is appended. */
-  TY_ERR_LAST = TY_ERR_UNDERFLOW
+  TY_ERR_LAST = TY_ERR_CORRUPT
 } ty_errnum_t;
 
 #endif /* TY_ERROR_H */

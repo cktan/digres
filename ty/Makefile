@@ -34,7 +34,9 @@ CXXFLAGS ?= $(OPTFLAGS)
 CXXFLAGS += $(FP_FLAGS) $(ARCH_FLAGS) -std=c++20 -fno-rtti -Wall -Wextra -Iinclude -Isrc -MMD -MP
 # doctest, for the tests (../ext/doctest).
 CXXFLAGS += -I../ext/doctest
-LDLIBS   += -lpthread
+# zstd, for a chunk's body (ty_chunk.h). Whoever links the library
+# links it too.
+LDLIBS   += -lzstd -lpthread
 
 BUILD := build
 

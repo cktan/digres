@@ -44,10 +44,10 @@ primary adds the 1,000 sums, and the rows of the delta store.
 | how columnar execution joins digres | a columnar subtree inside PostgreSQL's plan, grown from the bottom: scan, filter and projection, then aggregation, then hash join | a scan pushdown alone, with every node above row by row; a second executor for whole queries |
 | where execution runs | in the primary, or on workers beside the ring's nodes | always on the primary |
 | where the columnar operators live | `fx/`, a new top-level part, outside dg; it links no PostgreSQL, no sm1 and no RocksDB | in dg's executor; a level of sm; ty |
-| what a worker links | `fx`, the CG reader library (section 7), ty, zstd, ICU, an HTTP library | sm2 whole |
+| what a worker links | `fx`, ty (whose chunk reads a CG, section 7), zstd, an HTTP library | sm2 whole; a reader library cut out of sm2 |
 | the CG cache | distcache's ring; each node caches CG files on its local disk | a cache on the primary alone; a shared cache tier read over the network |
 | how an RG's CGs land on one node | the caller's placement hash, one for each RG, kept in the cache path `cache/_<8 hex>/<bucket>/<key>` ([distcache-cpp issue 1](https://github.com/cktan/distcache-cpp/issues/1)) | a hash of a key's prefix; an RG in one S3 object |
-| how a worker reads a CG | from the file in its node's cache directory, by `cg_open`; through the node's `GET` on a miss | over HTTP each time |
+| how a worker reads a CG | from the file in its node's cache directory, by `ty_chunk_open`; through the node's `GET` on a miss | over HTTP each time |
 | the primary on the ring | a client only: it sends each RG's fragment to the owner of its hash, and merges | a node of the ring too |
 | with no ring | the primary runs the fragments itself, over a local CG cache, by the same `fx` | a path of its own |
 | what a fragment returns | first the rows that pass; then partial aggregates | rows always |
@@ -79,7 +79,7 @@ The worker needs no snapshot and no sm1.
    RG's placement hash. With none, it runs each in its own
    process.
 4. A worker opens the RG's CGs from its cache, decodes them to
-   vectors (`cg_vec`), marks the dead rows `TY_VEC_NOTVALID`,
+   vectors (`ty_chunk_vec`), marks the dead rows `TY_VEC_NOTVALID`,
    runs the program, and squeezes the rows that pass
    (`tyvec_squeeze`, `tyvec_dict_mark`).
 5. It sends back the rows that pass, or a partial aggregate.
@@ -112,9 +112,7 @@ The worker needs no snapshot and no sm1.
    PostgreSQL. → verify: a debug GUC that also runs each
    converted program on every row, against PostgreSQL's result,
    through `run.sh` and pgregress.
-2. **Split the CG reader out of sm2** (section 7). → verify: a
-   program that builds, opens and reads a CG links with no sm1
-   and no RocksDB; sm, aa and dg's suites pass.
+2. **Move the CG reader into ty** (section 7): built.
 3. **`fx`, stage 1, local:** a fragment of scan, filter and
    projection on one RG, in the primary's process, giving the
    rows that pass; a columnar scan node in dg that runs it over
@@ -133,45 +131,30 @@ The worker needs no snapshot and no sm1.
    a ring of 3 as locally; a node stopped during a query.
 6. **Hash join**: a small table sent to every worker first.
 
-## 7. The CG reader split
+## 7. The CG reader is ty's chunk
 
-What `../sm/sm2/src/col/cg.cc` needs, measured on its object
-files:
+A CG file is a **chunk** of ty: the values of one type, with
+their statistics and filter (`../ty/DESIGN.md` section 27). ty
+builds, checks, reads and prunes it. A worker links ty and zstd
+to read one, and no sm2, no sm1, no RocksDB and no ICU. To
+filter or sort text of an ICU collation, a worker needs collation
+in ty: `../sm/NEXT.md` section 3.
 
-- **It links no sm1 object and no RocksDB.** The closure of
-  `cg.o` is sm0's `crc.o`, `error.o` and `format.o`; sm2's
-  type objects (`type.o`, `bool.o`, `int.o`, `float.o`,
-  `decimal.o`, `datetime.o`, `interval.o`, `text.o`, `uuid.o`,
-  `collation.o`) and ryu; and `tuple.o`, for `varlena_payload`
-  alone. Outside the repository: zstd, ICU and libm. It needs
-  no `key.o`, and links nothing of ty: `cg.cc` takes only the
-  flag constants of `ty_vec.h`.
-- **Only the header ties it to sm1.** `sm2.h` includes `sm1.h`,
-  and names `sm1::` about 60 times, almost all in the rel, the
-  index and the catalog interfaces. Of the parts the CG reader
-  uses, only `key_budget()` does, by `sm1::max_keylen`.
+What a column of a type adds stays in sm2 (`sm2/src/col/cg.cc`):
 
-The split:
+- the keys of its values, by `sm2`'s type table;
+- the version of its collation;
+- `sm`'s error codes.
 
-1. Split `sm2.h`: `sm2_type.h` (types, collation, varlena, tuple
-   descriptors) and `sm2_cg.h` (a CG's build and read), neither
-   including `sm1.h`. `sm2.h` keeps the rel, index and catalog
-   interfaces and includes both, so no caller changes.
-   `key_budget()` moves into `sm2.h`.
-2. Move `varlena_payload` beside the type code, so the library
-   takes no `tuple.o`.
-3. Build `libsm2cg.a` of those objects, linked with no sm1.
-   sm2's own library stays as it is.
-4. A test links a program with `libsm2cg.a`, ty, zstd and ICU
-   alone: it builds a CG, opens it and reads its vectors. A
-   change that pulls in sm1 fails its link.
+A worker that reads a CG needs only the width of a value and
+whether it is an integer. The primary prunes, with sm2.
 
 ## 8. Rules for work now
 
 These hold now, so that the steps above stay possible:
 
-- **ty, and the CG reader, depend on no PostgreSQL, no sm1 and
-  no RocksDB.** A vector operation or an engine feature goes in
+- **ty, its chunk included, depends on no PostgreSQL, no sm1
+  and no RocksDB.** A vector operation or an engine feature goes in
   ty, not in dg.
 - **A ty program travels as its text.** Bytecode stays in
   memory, in its process.
@@ -193,9 +176,9 @@ These hold now, so that the steps above stay possible:
 - ty's vector operations, the evaluation engine
   (`../ty/EVAL_PLAN.md`), `tyvec_squeeze` for each width, and
   `tyvec_dict_mark`.
-- sm2's CG decode to vectors (`cg_vec`,
-  `../sm/COLDECODE_PLAN.md`).
-- Nothing of sections 6 and 7.
+- ty's chunk, which decodes a CG to vectors (`ty_chunk_vec`,
+  `../sm/COLDECODE_PLAN.md`): section 7.
+- Nothing else of section 6.
 
 ## 10. Open questions
 

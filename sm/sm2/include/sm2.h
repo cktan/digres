@@ -24,6 +24,7 @@
 #define SM2_H
 
 #include "sm1.h"
+#include "ty_chunk.h"
 
 #include <cstdint>
 #include <cstring>
@@ -1624,23 +1625,33 @@ const char* build_flags();
 
 /*
  * The Column Store's column group, a CG (../COLSTORE.md §5, §6):
- * the values of one column of a row group, as one immutable file,
- * with its statistics and its filter. sm2 builds and reads the
- * bytes; sm1 stores them (../COLSTORE.md §4.5).
+ * one column's chunk of one row group, which the store keeps as one
+ * immutable file. The chunk is ty's (ty_chunk.h): ty builds, checks
+ * and reads the bytes, and says what each of these types holds. sm2
+ * gives it what a column of a type adds: its keys and its
+ * collation's version. sm1 stores the files (../COLSTORE.md §4.5).
  */
 
 /*
- * One value for a CG: a datum's bytes as sm2::datum_bytes gives them,
- * a varlena's header included, or null. An annexed value's datum is
- * its annex pointer, and the caller gives its key and hash
- * (cg_annex_key): the pointer has no key (../../COLANNEX_PLAN.md §7).
+ * One value for a CG (ty_chunk_value_t): a datum's bytes as
+ * sm2::datum_bytes gives them, or null. An annexed value's datum is
+ * its annex pointer, ty's external pointer, and the caller gives its
+ * key and hash (cg_annex_key).
  */
-struct cg_value_t {
-    std::string_view datum;
-    bool             isnull = false;
-    std::string_view key;      /* an annex pointer's: cut to cg_minmax_max */
-    uint64_t         hash = 0; /* an annex pointer's: of its whole key */
-};
+using cg_value_t = ty_chunk_value_t;
+/* A CG's zonemap; its min and max are type_t::key_encode's keys. */
+using cg_stats_t = ty_chunk_stats_t;
+/* What cg_build makes of one column of a row group. */
+using cg_built_t = ty_chunk_built_t;
+/* A CG file, read and decoded. */
+using cg_t = ty_chunk_t;
+/* A CG's values as arrays, valid until cg_close. */
+using cg_vec_t = ty_chunk_vec_t;
+/* Bounds on one column (../COLSTORE.md §12); values are key bytes. */
+using cg_bound_t = ty_chunk_bound_t;
+
+/* Min and max are cut to this many bytes (§6.1). */
+constexpr size_t cg_minmax_max = TY_CHUNK_MINMAX_MAX;
 
 /* The column a CG holds. */
 struct cg_column_t {
@@ -1648,15 +1659,6 @@ struct cg_column_t {
     int32_t            typmod;
     const collation_t* collation; /* text, varchar; nullptr: bytes */
 };
-
-/* Min and max are cut to this many bytes (§6.1). */
-constexpr size_t cg_minmax_max = 32;
-
-/*
- * The hash of key bytes that a CG's bloom filter takes. It is part of
- * the file format: it never changes.
- */
-uint64_t cg_key_hash(std::string_view key);
 
 /*
  * The key of an annexed value of col, from the value's bytes with no
@@ -1667,27 +1669,10 @@ int cg_annex_key(const cg_column_t& col, std::string_view value,
                  std::string& key, uint64_t& hash);
 
 /*
- * A CG's zonemap (../COLSTORE.md §6.1). min and max are key bytes
- * (type_t::key_encode) of the finite values, cut to cg_minmax_max
- * bytes; both empty when the CG has no finite value. NaN and the
- * infinities are in the flags, not in min and max.
+ * Append st's bytes to out, for the RG key (§4.4). Returns 0, or -1
+ * with the error set.
  */
-struct cg_stats_t {
-    uint32_t    rows = 0;
-    uint32_t    nulls = 0;
-    uint32_t    distinct = 0;     /* distinct non-null keys */
-    std::string min, max;
-    bool        min_cut = false;  /* min is a prefix of the true min */
-    bool        max_cut = false;  /* max is a prefix of the true max */
-    bool        has_nan = false;
-    bool        has_pos_inf = false;
-    bool        has_neg_inf = false;
-    bool        sorted = false;   /* non-null keys ascend, row by row */
-    std::string collation_version;
-};
-
-/* Append st's bytes to out, for the RG key (§4.4). */
-void cg_stats_encode(const cg_stats_t& st, std::string& out);
+int cg_stats_encode(const cg_stats_t& st, std::string& out);
 
 /*
  * Read a cg_stats_encode's bytes from the front of in, advancing
@@ -1695,46 +1680,13 @@ void cg_stats_encode(const cg_stats_t& st, std::string& out);
  */
 int cg_stats_decode(std::string_view& in, cg_stats_t& st);
 
-/* What cg_build makes of one column of a row group. */
-struct cg_built_t {
-    std::string file;      /* the CG file */
-    std::string filter;    /* the filter key's value (§6.3) */
-    cg_stats_t  stats;
-};
-
 /*
- * Build a CG of values, in row order: encode them, choose the
- * encoding, compress, and make the statistics and the filter
- * (../COLSTORE.md §5, §6). A CG with any annex pointer has plain
- * encoding, a bloom filter, and sorted false; its min and max may
- * be a cut key (../../COLANNEX_PLAN.md §7). Another TOAST pointer
- * is SM_ERR_INVALID. Returns 0, or -1 with the error set.
+ * Build a CG of values of col, in row order (ty_chunk_build). A TOAST
+ * pointer that is not an annex pointer is SM_ERR_INVALID. Returns 0,
+ * or -1 with the error set.
  */
 int cg_build(const cg_column_t& col, std::span<const cg_value_t> values,
              cg_built_t& out);
-
-/* A CG file, read and decoded. */
-struct cg_t;
-
-/*
- * A CG's values as arrays, valid until cg_close. A null row's value
- * means nothing, but can be read: zero bytes, the address of an empty
- * varlena, or a code below dict_n.
- */
-struct cg_vec_t {
-    uint32_t        n;      /* rows */
-    const void*     values; /* flat: one a row; a dictionary: dict_n.
-                               A fixed type: its len bytes each,
-                               aligned to 8. A varlena type: const
-                               char* each, at a varlena, or at an
-                               annex pointer; one with a 4-byte
-                               header is aligned to 4 */
-    const uint32_t* codes;  /* a dictionary: row i is
-                               values[codes[i]]; nullptr: flat */
-    uint32_t        dict_n; /* a dictionary: the values; 0: flat */
-    const uint8_t*  flags;  /* a byte a row, 0 or TY_VEC_NULL (ty's
-                               ty_vec.h); nullptr: no row is null */
-};
 
 /*
  * Check and decode a CG file of a column of type, into arrays. Returns 0
@@ -1757,23 +1709,6 @@ void cg_vec(const cg_t* cg, cg_vec_t& out);
  * pointer, valid until cg_close; 1 if it is null.
  */
 int cg_get(const cg_t* cg, uint32_t i, std::string_view& datum);
-
-/*
- * Bounds on one column, which every matching row meets
- * (../COLSTORE.md §12): a conjunction. Values are key bytes.
- */
-struct cg_bound_t {
-    bool                     is_null = false;  /* IS NULL */
-    bool                     not_null = false; /* any other test */
-    bool                     has_lo = false;
-    bool                     lo_incl = true;
-    std::string              lo;
-    bool                     has_hi = false;
-    bool                     hi_incl = true;
-    std::string              hi;
-    bool                     has_in = false;   /* IN, or = */
-    std::vector<std::string> in;
-};
 
 /*
  * Whether a CG with these statistics and this filter may hold a

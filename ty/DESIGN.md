@@ -23,7 +23,8 @@ uuid, bytea, the string types, `date`, `time`, `timetz`,
 ## 1. Where ty stands
 
 - **ty depends on nothing else in the repository**, as sq does.
-  It needs only the C++ standard library and POSIX.
+  It needs the C++ standard library, POSIX, and zstd for the
+  chunk (section 27).
 - **sm and digres depend on ty.** sm uses it for the type API.
   digres calls it from its wrappers, which keep
   `PG_FUNCTION_ARGS`, the aggregates and the error text.
@@ -218,9 +219,10 @@ takes ty's result with no copy.
 
 - ty has its own codes, in `include/ty_error.h`:
   `TY_ERR_INVALID`, `TY_ERR_NOMEM`, `TY_ERR_EXCEPTION`,
-  `TY_ERR_RANGE`, `TY_ERR_DIVZERO` and `TY_ERR_UNDERFLOW`
-  today. The last is a result of `exp` or a power that is not
-  zero, but is zero or below the smallest normal double.
+  `TY_ERR_RANGE`, `TY_ERR_DIVZERO`, `TY_ERR_UNDERFLOW` and
+  `TY_ERR_CORRUPT`, stored bytes that are not what they say,
+  today. An underflow is a result of `exp` or a power that
+  is not zero, but is zero or below the smallest normal double.
 - `exp`, `ln`, `log` and the powers are computed in `double`,
   never `long double`: some 15 digits. `ty_dec128_to_double`
   and `_from_double` convert a value, rounded once.
@@ -1334,3 +1336,44 @@ is the host's. `test/test_rest.cc` and `test/rest_known.txt`
 (`test/gen_rest.py`) do the same for `date_bin`, `in_range`,
 `to_timestamp`, the pattern operators, `quote_literal` and
 `extract` of a timetz.
+
+## 27. The chunk
+
+A chunk holds the values of one type, in order, as one immutable
+run of bytes: `include/ty_chunk.h`, `src/chunk.cc`. It has its
+encodings, a zstd body, a CRC32C, a zonemap, a filter and a
+pruning test. ty builds, checks and reads the bytes. The host
+stores them. sm's column group is one column's chunk of one row
+group ([`../sm/COLSTORE.md`](../sm/COLSTORE.md) section 5).
+
+ty knows no column or table, and has no collation but C
+(section 16). The host gives:
+
+- the width of a value, and whether it is an integer;
+- a function that makes the key of a value;
+- the keys of NaN and the infinities;
+- the version of the order of the keys.
+
+**Why the key is the host's.** A key is the format of sm's
+indexes, and the key of text needs its collation. ty has neither
+today (`../sm/NEXT.md` section 3). Reading a chunk needs only the
+width and the integer flag, so a reader links no sm and no ICU.
+
+**A pointer in place of a value.** A host can keep a large value
+outside the chunk, and put a pointer in its place. ty keeps the
+pointer and hands it back. It reads only the first two bytes and
+the length (`TY_CHUNK_PTR_MARK`, `TY_CHUNK_EXT_TAG`,
+`TY_CHUNK_EXT_LEN`). This is the one place where ty takes a
+varlena that section 3.4 excludes.
+
+**The magic number** is `TYC1` from a release build and `TYCD`
+from a debug build. Each build refuses the chunk of the other.
+
+**Memory.** A chunk uses the C++ allocator, not the alloc
+function of section 3.1, as a host keeps it past one call. No
+exception leaves a call.
+
+CRC32C is a copy of sm0's, in `src/crc.cc`.
+
+The tests: `test/test_chunk.cc`, with keys that the test makes.
+sm2's `test/test_cg.cc` tests the keys of the real types.

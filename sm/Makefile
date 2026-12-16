@@ -41,6 +41,9 @@ CXXFLAGS += $(ARCH_FLAGS) -std=c++20 -fno-rtti -Wall -Wextra -Iinclude -Ism0/inc
             -Ism1/include -Ism2/include -Ism3/include -MMD -MP
 # RocksDB, the release build ../ext makes.
 include ../ext/ext.mk
+# ty's headers, which sm2.h includes; its chunk is a CG's.
+include ../ty/ty.mk
+CXXFLAGS += -I$(TY_INC)
 LDLIBS   += $(ROCKSDB_REL) $(ROCKSDB_DEPS) -licui18n -licuuc -licudata \
             -lpthread
 
