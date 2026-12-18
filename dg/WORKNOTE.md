@@ -14058,5 +14058,9 @@ measures of the moves into ty, steps 458 to 464.
   float with NaN and infinity, a decimal, a date, a bool and a
   text; each count of extra and missing rows is 0. With the
   lower bound's operator inverted, two quals fail.
-- **Found, not fixed**: `select 1.8500000000000000 - 20` fails
-  with "numeric field overflow"; `1.85 - 20` does not.
+- **Not a bug**: `select 1.8500000000000000 - 20` fails with
+  "numeric field overflow"; `1.85 - 20` does not. A bare numeric
+  is a `decimal64` of at most 17 digits, and `-` is exact or an
+  error: the result, -18.1500000000000000, has 18 digits
+  (`DECIMAL.md` §2.5: nothing is widened). Cast an operand to
+  `numeric(30, 16)` for more digits.
