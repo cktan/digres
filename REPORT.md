@@ -417,7 +417,7 @@ typedef struct sm_vec_t {
                                dictionary's values */
     const uint64_t* valid;  /* bit i 1: row i not null; NULL:
                                no null */
-    const uint32_t* codes;  /* DICT: a code a row */
+    const uint16_t* codes;  /* DICT: a code a row */
     uint32_t        dict_n; /* DICT: the dictionary's values */
 } sm_vec_t;
 

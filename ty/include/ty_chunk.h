@@ -41,6 +41,18 @@ constexpr size_t TY_CHUNK_EXT_LEN = 31;
 /* Min and max are cut to this many bytes. */
 constexpr size_t TY_CHUNK_MINMAX_MAX = 32;
 
+/*
+ * A chunk has at most this many rows: sm's row group, and fewer in a
+ * debug build, so that its tests reach the limit. A dictionary has no
+ * more values than its chunk has rows, so a code fits 16 bits.
+ */
+#ifdef NDEBUG
+constexpr uint32_t TY_CHUNK_ITEM_MAX = 10000;
+#else
+constexpr uint32_t TY_CHUNK_ITEM_MAX = 1024;
+#endif
+static_assert(TY_CHUNK_ITEM_MAX <= 65536, "a code is a uint16_t");
+
 /* The type of a chunk's values: all that reading one needs. */
 typedef struct {
   int16_t len;  /* bytes a value: 1, 2, 4, 8, 16 or 64; -1: a varlena */
@@ -116,7 +128,7 @@ typedef struct {
                             to 8. A varlena type: const char* each, at
                             a varlena, or at an external pointer; one
                             with a 4-byte header is aligned to 4 */
-  const uint32_t *codes; /* a dictionary: row i is values[codes[i]];
+  const uint16_t *codes; /* a dictionary: row i is values[codes[i]];
                             nullptr: flat */
   uint32_t dict_n;       /* a dictionary: the values; 0: flat */
   const uint8_t *flags;  /* a byte a row, 0 or TY_VEC_NULL (ty_vec.h);
@@ -148,7 +160,8 @@ uint64_t ty_chunk_key_hash(std::string_view key);
 
 /*
  * Build a chunk of values, in row order: encode them, choose the
- * encoding, compress, and make the statistics and the filter. A chunk
+ * encoding, compress, and make the statistics and the filter. More than
+ * TY_CHUNK_ITEM_MAX values is TY_ERR_INVALID. A chunk
  * with an external pointer has plain encoding, a bloom filter, and
  * sorted false; its min and max may be a cut key. A pointer of another
  * tag is TY_ERR_INVALID.

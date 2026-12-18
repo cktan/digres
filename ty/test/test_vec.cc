@@ -1367,6 +1367,7 @@ template <typename T> void check_squeeze() {
 // null ones too, in their order, for each type, of each width.
 TEST_CASE("tyvec_squeeze drops the rows not valid") {
   check_squeeze<int16_t>();
+  check_squeeze<uint16_t>();
   check_squeeze<int32_t>();
   check_squeeze<int64_t>();
   check_squeeze<float>();
@@ -1403,10 +1404,10 @@ TEST_CASE("tyvec_dict_mark marks the entries no row uses") {
       dict[c] = bytes[c].data();
     }
     for (uint32_t n : {0u, 1u, 16u, 33u, 1000u}) {
-      std::vector<uint32_t> codes(n);
+      std::vector<uint16_t> codes(n);
       std::vector<uint8_t> flag(n);
       for (uint32_t i = 0; i < n; i++) {
-        codes[i] = uint32_t(rng() % dict_n);
+        codes[i] = uint16_t(rng() % dict_n);
         const uint64_t r = rng() % 8;
         flag[i] = 0 == r ? TY_VEC_NOTVALID : 1 == r ? TY_VEC_NULL : 0;
       }

@@ -1101,7 +1101,7 @@ compares, and the flag and bool operations are built.
   rows that would move. A debug build asserts it. Only a value's width matters: there is one for each C
   type of a column's vector, of 1, 2, 4, 8 or 16 bytes. A
   varlena type's vector is of `const char *`, and a dictionary's
-  of its `uint32_t` codes.
+  of its `uint16_t` codes.
 - **Squeeze works on 16 rows at a time.** A block with no row
   dropped, which a test of two words of its flags shows, moves
   at once, or stays where it is. A block with all rows dropped
@@ -1365,6 +1365,14 @@ pointer and hands it back. It reads only the first two bytes and
 the length (`TY_CHUNK_PTR_MARK`, `TY_CHUNK_EXT_TAG`,
 `TY_CHUNK_EXT_LEN`). This is the one place where ty takes a
 varlena that section 3.4 excludes.
+
+**A chunk has at most `TY_CHUNK_ITEM_MAX` rows**: 10,000, sm's
+row group, or 1,024 in a debug build, so that the tests of a
+debug build reach it. A build with more values fails with
+`TY_ERR_INVALID`, and a chunk with more rows fails to open. A
+dictionary has no more values than its chunk has rows, so a
+code is a `uint16_t`. Narrow codes put 8 rows in a vector of 16
+bytes, not 4, and the codes of 10k rows take 20 KB, not 40 KB.
 
 **The magic number** is `TYC1` from a release build and `TYCD`
 from a debug build. Each build refuses the chunk of the other.

@@ -428,7 +428,7 @@ struct ty_chunk_t {
   bool dict = false;             /* codes are the rows */
   std::unique_ptr<char[]> fixed; /* nvalues of type.len bytes */
   std::vector<const char *> ptrs;
-  std::vector<uint32_t> codes;
+  std::vector<uint16_t> codes;
   std::vector<uint8_t> flags; /* empty: no row is null */
   std::string body;           /* empty for a fixed type */
 };
@@ -684,6 +684,9 @@ int ty_chunk_build(const ty_chunk_desc_t &desc,
   out = ty_chunk_built_t();
   ty_chunk_stats_t &st = out.stats;
   const size_t n = values.size();
+  if (n > TY_CHUNK_ITEM_MAX) {
+    return ty_internal::set_error(TY_ERR_INVALID, "chunk: too many values");
+  }
   const bool varlena = desc.type.len < 0;
   st.rows = static_cast<uint32_t>(n);
   st.key_version = std::string(desc.key_version);
@@ -1013,6 +1016,9 @@ int ty_chunk_open(std::string_view file, const ty_chunk_type_t &type,
   in.remove_prefix(6);
   if (n != rows) {
     return corrupt("row counts differ");
+  }
+  if (n > TY_CHUNK_ITEM_MAX) {
+    return corrupt("too many rows");
   }
   std::unique_ptr<ty_chunk_t> chunk(new ty_chunk_t);
   chunk->type = type;

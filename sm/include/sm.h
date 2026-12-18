@@ -1701,8 +1701,9 @@ int sm_tbl_rg_markers(sm_tbl_t* tbl, uint64_t rg_id, uint32_t ver,
 
 /*
  * Give the column store tables of the session's catalog row groups
- * of rows rows, 1 to 10,000 (../COLSTORE.md §7), before they have
- * rows. The default is 10,000, and 1,000 in a debug build
+ * of rows rows, 1 to 10,000, or to 1,024 in a debug build
+ * (../COLSTORE.md §7), before they have rows. The default is 10,000,
+ * and 1,000 in a debug build
  * (../../BUILDING.md). For tests.
  */
 int sm_set_rg_rows(sm_session_t* session, uint32_t rows);

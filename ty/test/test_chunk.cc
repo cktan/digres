@@ -627,7 +627,8 @@ TEST_CASE("a chunk of each width reads back as arrays") {
 
 // Verify that the packed codes and deltas read back at each width.
 // 1. Deltas of 0 to 63 bits, of int8, and the largest, of 64.
-// 2. Dictionaries of 1 value to 1,025: codes of 0 to 11 bits.
+// 2. Dictionaries of 1 value to half of TY_CHUNK_ITEM_MAX: codes of 0 to 9
+//    bits, or 13 in a release build.
 TEST_CASE("a chunk's packed fields read back at each width") {
   // 1. Deltas: a small one, then the widest, then small ones.
   for (int bits = 0; bits <= 64; bits++) {
@@ -644,15 +645,56 @@ TEST_CASE("a chunk's packed fields read back at each width") {
     CHECK(encoding_of(b.file) == 3);
   }
   // 2. Codes.
-  for (uint32_t kinds : {1u, 2u, 3u, 4u, 5u, 16u, 17u, 256u, 257u, 1025u}) {
+  for (uint32_t kinds :
+       {1u, 2u, 3u, 4u, 5u, 16u, 17u, 256u, 257u, TY_CHUNK_ITEM_MAX / 2}) {
     std::vector<std::string> d;
-    for (uint32_t i = 0; i < 10000; i++) {
+    for (uint32_t i = 0; i < TY_CHUNK_ITEM_MAX; i++) {
       d.push_back(datum_of(type_w16, i * 7919 % kinds));
     }
     CAPTURE(kinds);
     ty_chunk_built_t b = round_trip(column(type_w16), values(d));
     CHECK(encoding_of(b.file) == 2);
   }
+}
+
+// Verify that a chunk has at most TY_CHUNK_ITEM_MAX rows, so a
+// dictionary's codes fit 16 bits.
+// 1. TY_CHUNK_ITEM_MAX values, each distinct, then each twice: a chunk.
+// 2. One value more fails to build.
+// 3. A chunk whose body and tail say one row more fails to open.
+TEST_CASE("a chunk has at most TY_CHUNK_ITEM_MAX rows") {
+  // 1. As many values as a chunk holds.
+  for (uint32_t kinds : {TY_CHUNK_ITEM_MAX, TY_CHUNK_ITEM_MAX / 2}) {
+    std::vector<std::string> d;
+    for (uint32_t i = 0; i < TY_CHUNK_ITEM_MAX; i++) {
+      d.push_back(datum_of(type_w16, i % kinds));
+    }
+    CAPTURE(kinds);
+    ty_chunk_built_t b = round_trip(column(type_w16), values(d));
+  }
+  // 2. One more.
+  std::vector<std::string> d;
+  for (uint32_t i = 0; i <= TY_CHUNK_ITEM_MAX; i++) {
+    d.push_back(datum_of(type_w16, i % 2));
+  }
+  std::vector<ty_chunk_value_t> v = values(d);
+  ty_chunk_built_t b;
+  CHECK(-1 == ty_chunk_build(column(type_w16), v, b));
+  CHECK(TY_ERR_INVALID == ty_errnum());
+  // 3. A chunk of one row more: its body's rows, its tail's and its CRC32C.
+  d.pop_back();
+  b = round_trip(column(type_w16), values(d));
+  std::string rows;
+  put_be32(rows, TY_CHUNK_ITEM_MAX + 1);
+  std::string body = body_of(b.file);
+  body.replace(1, 4, rows);
+  std::string f = with_body(b.file, body);
+  const size_t t = f.size() - 38;
+  f.replace(t + 10, 4, rows);
+  std::string crc;
+  put_be32(crc, ty_internal::crc32c(0, f.data(), f.size() - 8));
+  f.replace(t + 30, 4, crc);
+  CHECK(std::string::npos != open_error(f, type_w16).find("too many rows"));
 }
 
 // Verify that a varlena with a 4-byte header is aligned, wherever the body
@@ -670,7 +712,7 @@ TEST_CASE("a chunk's long varlenas are aligned to 4") {
     ty_chunk_built_t b = round_trip(column(type_text), values(d));
     // 2. A dictionary.
     std::vector<std::string> many;
-    for (int i = 0; i < 20; i++) {
+    for (int i = 0; i < 10; i++) {
       many.insert(many.end(), d.begin(), d.end());
     }
     b = round_trip(column(type_text), values(many));
@@ -684,7 +726,7 @@ TEST_CASE("a chunk's long varlenas are aligned to 4") {
 // 2. Plain text: a header that is not the length; a compressed varlena; a
 //    TOAST pointer; an empty value.
 // 3. Delta: of a type with no delta; of another width; a width of 65 bits.
-// 4. A dictionary: more values than rows; a code past it; 33-bit codes.
+// 4. A dictionary: more values than rows; a code past it; 17-bit codes.
 // 5. An unknown encoding, and a row count that is not the tail's.
 TEST_CASE("a badly made chunk fails to open") {
   const size_t hdr = 6; // the encoding, the rows, and the flags' byte
@@ -789,7 +831,7 @@ TEST_CASE("a badly made chunk fails to open") {
                          type_w16));
   CHECK("" != open_error(changed(b.file,
                                  [&](std::string &s) {
-                                   s[hdr + 4 + 40] = 33;
+                                   s[hdr + 4 + 40] = 17;
                                    s.append(400, '\0');
                                  }),
                          type_w16));

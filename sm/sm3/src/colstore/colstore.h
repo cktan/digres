@@ -35,10 +35,11 @@ constexpr uint16_t rglock_relid = 5;
 
 /*
  * The rows of a row group (../COLSTORE.md §7): the most a test may set,
- * and the default, fewer in a debug build, so that its tests seal,
- * compact and eliminate with few rows (../../BUILDING.md).
+ * which is the most a CG's chunk holds, and the default, fewer in a
+ * debug build, so that its tests seal, compact and eliminate with few
+ * rows (../../BUILDING.md).
  */
-constexpr uint32_t rg_max_rows = 10000;
+constexpr uint32_t rg_max_rows = TY_CHUNK_ITEM_MAX;
 #ifdef NDEBUG
 constexpr uint32_t rg_default_rows = rg_max_rows;
 #else

@@ -355,6 +355,9 @@ The rows of an RG that `rewrite_table` wrote (§9.2) may not be in
 - **The dictionary holds datums, sorted in key order.** The codes
   keep the order of the values.
 - **The values are bit-packed codes.**
+- **A code read is a `uint16_t`.** A CG is a chunk of ty, of at
+  most `TY_CHUNK_ITEM_MAX` rows, which is `rg_max_rows`: 10k, or
+  1,024 in a debug build. Its dictionary has no more values.
 - **The writer of the CG chooses.** It uses a dictionary if the
   dictionary and its codes are smaller than plain.
 - **A read decodes it into arrays**, of values and of codes
@@ -455,7 +458,7 @@ goes row by row.
 | --- | --- |
 | `values`, flat | a value a row: a fixed type's bytes, or the address of a varlena |
 | `values`, dictionary | each distinct value once |
-| `codes` | a dictionary alone: row i is `values[codes[i]]` |
+| `codes` | a dictionary alone: row i is `values[codes[i]]`, a `uint16_t` |
 | `flags` | a flag byte a row; none if no row is null |
 
 - **Plain and delta are flat.** A dictionary stays one: an

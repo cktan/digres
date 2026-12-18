@@ -48,8 +48,8 @@ rgv_t rgv(const sm3::place_t &p) { return {p.rg_id, p.ver}; }
 /*
  * A catalog on a fresh database, loaded, with a session ss over s; its
  * row groups of rg_rows rows, if not 0 (sm3::cat_set_rg_rows), and of
- * a release build's limits otherwise, in either build; with toast, its
- * long datums out of line (sm3::cat_set_toast).
+ * sm3::rg_max_rows otherwise; of a release build's bytes, in either
+ * build; with toast, its long datums out of line (sm3::cat_set_toast).
  */
 class col_db_t : public db_t {
 public:
@@ -94,7 +94,7 @@ private:
   void load() {
     REQUIRE_MESSAGE(sm3::cat_open(env(), "db", cat) == 0, sm1::errmsg());
     // A debug build's limits are smaller (BUILDING.md); these tests
-    // count by a release build's.
+    // count rows by the build's most, and bytes by a release build's.
     REQUIRE(sm3::cat_set_rg_rows(cat, rg_rows ? rg_rows : sm3::rg_max_rows) ==
             0);
     REQUIRE(sm3::cat_set_rg_bytes(cat, sm3::rg_max_bytes) == 0);
@@ -105,6 +105,23 @@ private:
     REQUIRE(sm3::session_open(cat, s, ss) == 0);
   }
 };
+
+/*
+ * The rows of a row group of col_db_t's default: a release build's
+ * 10,000, or a debug build's 1,024. The tests count by it, and their
+ * comments call it R.
+ */
+constexpr int rg_n = int(sm3::rg_max_rows);
+
+/*
+ * The rows a = 0 .. cut1 - 1 are a fifth of R; then to cut2, a fifth
+ * of the rest; then to cut3, a fifth of what is left: the deletes
+ * before three compactions. A release build's are 2,000, 3,600 and
+ * 4,880.
+ */
+constexpr int cut1 = rg_n / 5;
+constexpr int cut2 = cut1 + (rg_n - cut1) / 5;
+constexpr int cut3 = cut2 + (rg_n - cut2) / 5;
 
 /* Make the table name (a int4, b text) in public; its oid. */
 uint64_t make(col_db_t &db, const char *name, bool column_store) {
@@ -292,7 +309,7 @@ size_t row_groups(col_db_t &db, uint64_t c) {
 
 // Verify a bulk load writes whole row groups, the rest to the delta
 // store, and a scan reads every row once, before and after a restart.
-// 1. Load 25,000 rows into c: two row groups, 5,000 rows in the delta.
+// 1. Load 2R + R/2 rows into c: two row groups, R/2 rows in the delta.
 // 2. A scan gives each row once, with its values.
 // 3. After a restart, the same.
 TEST_CASE("a bulk load writes row groups, and a scan reads every row") {
@@ -301,26 +318,28 @@ TEST_CASE("a bulk load writes row groups, and a scan reads every row") {
   uint64_t c = make(db, "c", true);
   db.commit();
   // 1. The load.
-  load_rows(db, c, 25000);
+  const int n = 2 * rg_n + rg_n / 2;
+  load_rows(db, c, n);
   CHECK(row_groups(db, c) == 2);
   // 2. Every row, once.
   auto rows = scan_rows(db, c);
-  REQUIRE(rows.size() == 25000);
+  REQUIRE(rows.size() == size_t(n));
   CHECK(rows[0] == "n0");
-  CHECK(rows[12345] == "n" + std::to_string(12345 % 7));
-  CHECK(rows[24999] == "n" + std::to_string(24999 % 7));
+  const int mid = rg_n + rg_n / 4;
+  CHECK(rows[mid] == "n" + std::to_string(mid % 7));
+  CHECK(rows[n - 1] == "n" + std::to_string((n - 1) % 7));
   // 3. After a restart.
   db.reload();
-  CHECK(scan_rows(db, c).size() == 25000);
+  CHECK(scan_rows(db, c).size() == size_t(n));
 }
 
 // Verify a scan's bounds skip row groups, and its columns are those
 // read.
-// 1. Load 25,000 rows, a ascending: row group 1 holds a 0..9,999,
-//    row group 2 a 10,000..19,999.
-// 2. With a = 15,000, row group 1 is skipped: the scan gives row
-//    group 2's rows and the delta store's, 15,000.
-// 3. With a > 30,000, both are skipped: the delta's 5,000 alone.
+// 1. Load 2R + R/2 rows, a ascending: row group 1 holds a 0..R-1,
+//    row group 2 a R..2R-1.
+// 2. With a = R + R/2, row group 1 is skipped: the scan gives row
+//    group 2's rows and the delta store's, R + R/2.
+// 3. With a > 3R, both are skipped: the delta's R/2 alone.
 // 4. Reading a alone, b is null in the row groups' rows.
 TEST_CASE("a scan's bounds skip row groups that cannot match") {
   col_db_t db;
@@ -328,7 +347,7 @@ TEST_CASE("a scan's bounds skip row groups that cannot match") {
   uint64_t c = make(db, "c", true);
   db.commit();
   // 1. The rows.
-  load_rows(db, c, 25000);
+  load_rows(db, c, 2 * rg_n + rg_n / 2);
   auto key = [](int32_t v) {
     std::string k, d(4, '\0');
     memcpy(d.data(), &v, 4);
@@ -338,23 +357,24 @@ TEST_CASE("a scan's bounds skip row groups that cannot match") {
   // 2. An equality.
   sm3::col_bound_t eq{0, {}};
   eq.bound.has_lo = eq.bound.has_hi = true;
-  eq.bound.lo = eq.bound.hi = key(15000);
-  CHECK(scan_rows(db, c, {}, {eq}).size() == 15000);
+  eq.bound.lo = eq.bound.hi = key(rg_n + rg_n / 2);
+  CHECK(scan_rows(db, c, {}, {eq}).size() == size_t(rg_n + rg_n / 2));
   // 3. A range past every row group.
   sm3::col_bound_t gt{0, {}};
   gt.bound.has_lo = true;
   gt.bound.lo_incl = false;
-  gt.bound.lo = key(30000);
-  CHECK(scan_rows(db, c, {}, {gt}).size() == 5000);
+  gt.bound.lo = key(3 * rg_n);
+  CHECK(scan_rows(db, c, {}, {gt}).size() == size_t(rg_n / 2));
   // 4. One column read.
   auto rows = scan_rows(db, c, {true, false});
-  REQUIRE(rows.size() == 25000);
+  REQUIRE(rows.size() == size_t(2 * rg_n + rg_n / 2));
   CHECK(rows[5] == "-");
-  CHECK(rows[24000] == "n" + std::to_string(24000 % 7));
+  const int in_delta = 2 * rg_n + rg_n / 4;
+  CHECK(rows[in_delta] == "n" + std::to_string(in_delta % 7));
 }
 
 // Verify an aborted bulk load leaves no row group and no row.
-// 1. Load 12,000 rows, and abort.
+// 1. Load R + R/5 rows, and abort.
 // 2. No row group is seen, and a scan gives no row.
 TEST_CASE("an aborted bulk load leaves no row group") {
   col_db_t db;
@@ -362,7 +382,7 @@ TEST_CASE("an aborted bulk load leaves no row group") {
   uint64_t c = make(db, "c", true);
   db.commit();
   // 1. The aborted load.
-  load_rows(db, c, 12000, false);
+  load_rows(db, c, rg_n + rg_n / 5, false);
   // 2. Nothing.
   CHECK(row_groups(db, c) == 0);
   CHECK(scan_rows(db, c).empty());
@@ -408,23 +428,24 @@ struct row_t {
 } // namespace
 
 // Verify a row of a row group is deleted and updated by its name.
-// 1. Load 15,000 rows: a = 7 and a = 8 in the row group, a = 12,000
+// 1. Load R + R/2 rows: a = 7 and a = 8 in the row group, a = R + R/5
 //    in the delta store.
 // 2. Delete a = 7 at (rg_id, _id): a scan no longer gives it; a
 //    second delete fails with SM_ERR_NOTFOUND.
 // 3. Update a = 8 to b = "x": a scan gives it once, from the delta
 //    store, under its _id.
-// 4. Delete a = 12,000 in the delta store, at (0, _id).
+// 4. Delete a = R + R/5 in the delta store, at (0, _id).
 TEST_CASE("a row of a row group is deleted and updated") {
   col_db_t db;
   db.begin();
   uint64_t c = make(db, "c", true);
   db.commit();
   // 1. The rows.
-  load_rows(db, c, 15000);
+  const int n = rg_n + rg_n / 2, in_delta = rg_n + rg_n / 5;
+  load_rows(db, c, n);
   auto [rg7, id7] = where(db, c, 7);
   auto [rg8, id8] = where(db, c, 8);
-  auto [rg12, id12] = where(db, c, 12000);
+  auto [rg12, id12] = where(db, c, in_delta);
   CHECK(rg7.rg_id != 0);
   CHECK(rgv(rg8) == rgv(rg7));
   CHECK(rg12.rg_id == 0);
@@ -436,7 +457,7 @@ TEST_CASE("a row of a row group is deleted and updated") {
   sm3::tbl_close(t);
   db.commit();
   auto rows = scan_rows(db, c);
-  CHECK(rows.size() == 14999);
+  CHECK(rows.size() == size_t(n - 1));
   CHECK(rows.count(7) == 0);
   db.begin();
   REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
@@ -453,7 +474,7 @@ TEST_CASE("a row of a row group is deleted and updated") {
   sm3::tbl_close(t);
   db.commit();
   rows = scan_rows(db, c);
-  CHECK(rows.size() == 14999);
+  CHECK(rows.size() == size_t(n - 1));
   CHECK(rows[8] == "x");
   auto [rg8b, id8b] = where(db, c, 8);
   CHECK(rg8b.rg_id == 0);
@@ -464,7 +485,7 @@ TEST_CASE("a row of a row group is deleted and updated") {
   REQUIRE(sm3::tbl_delete_at(t, {}, id12) == 0);
   sm3::tbl_close(t);
   db.commit();
-  CHECK(scan_rows(db, c).count(12000) == 0);
+  CHECK(scan_rows(db, c).count(in_delta) == 0);
 }
 
 // Verify concurrent writers of a row of a row group, by level.
@@ -479,7 +500,7 @@ TEST_CASE("concurrent writers of a row of a row group") {
   db.begin();
   uint64_t c = make(db, "c", true);
   db.commit();
-  load_rows(db, c, 12000);
+  load_rows(db, c, rg_n + rg_n / 5);
   auto [rg9, id9] = where(db, c, 9);
   auto [rg10, id10] = where(db, c, 10);
   auto [rg11, id11] = where(db, c, 11);
@@ -555,9 +576,9 @@ bool seal(sm3::session_t *ss, uint64_t c) {
 
 // Verify the seal moves the delta store's first rows into a row group,
 // and seals no partial one.
-// 1. Insert 12,000 rows one at a time: all in the delta store.
-// 2. Seal: one row group of 10,000; a scan gives every row once.
-// 3. Seal again: 2,000 rows are too few, nothing changes.
+// 1. Insert R + R/5 rows one at a time: all in the delta store.
+// 2. Seal: one row group of R; a scan gives every row once.
+// 3. Seal again: R/5 rows are too few, nothing changes.
 // 4. After a restart, every row once still.
 TEST_CASE("the seal moves rows into a row group, never a partial one") {
   col_db_t db;
@@ -565,40 +586,41 @@ TEST_CASE("the seal moves rows into a row group, never a partial one") {
   uint64_t c = make(db, "c", true);
   db.commit();
   // 1. The rows.
-  insert_rows(db, c, 0, 12000);
+  const int n = rg_n + rg_n / 5;
+  insert_rows(db, c, 0, n);
   CHECK(row_groups(db, c) == 0);
   // 2. The seal.
   CHECK(seal(db.ss, c));
   CHECK(row_groups(db, c) == 1);
   auto rows = scan_rows(db, c);
-  REQUIRE(rows.size() == 12000);
-  CHECK(rows[11999] == "n" + std::to_string(11999 % 7));
+  REQUIRE(rows.size() == size_t(n));
+  CHECK(rows[n - 1] == "n" + std::to_string((n - 1) % 7));
   CHECK(where(db, c, 5).first.rg_id != 0);
-  CHECK(where(db, c, 11000).first.rg_id == 0);
+  CHECK(where(db, c, rg_n + rg_n / 10).first.rg_id == 0);
   // 3. Too few rows.
   CHECK_FALSE(seal(db.ss, c));
   CHECK(row_groups(db, c) == 1);
-  CHECK(scan_rows(db, c).size() == 12000);
+  CHECK(scan_rows(db, c).size() == size_t(n));
   // 4. After a restart.
   db.reload();
-  CHECK(scan_rows(db, c).size() == 12000);
+  CHECK(scan_rows(db, c).size() == size_t(n));
 }
 
 // Verify the seal passes over a locked row, and a writer whose
 // snapshot is older than the seal follows the row it moved.
-// 1. Insert 10,001 rows; S2 locks a = 3 FOR UPDATE.
-// 2. Seal: 10,000 rows sealed, a = 3 left in the delta store.
-// 3. R (REPEATABLE READ) began before a second seal of rows 10,001 to
-//    20,000; it updates a = 15,000 by its delta name (0, _id): it
+// 1. Insert R + 1 rows; S2 locks a = 3 FOR UPDATE.
+// 2. Seal: R rows sealed, a = 3 left in the delta store.
+// 3. R (REPEATABLE READ) began before a second seal of rows R + 1 to
+//    2R; it updates a = R + R/2 by its delta name (0, _id): it
 //    follows the row to its row group, and commits.
-// 4. A scan gives a = 15,000 once, with R's value.
+// 4. A scan gives a = R + R/2 once, with R's value.
 TEST_CASE("the seal passes over a locked row; a writer follows a sealed row") {
   col_db_t db;
   db.begin();
   uint64_t c = make(db, "c", true);
   db.commit();
   // 1. The rows, and a lock on one.
-  insert_rows(db, c, 0, 10001);
+  insert_rows(db, c, 0, rg_n + 1);
   auto [rg3, id3] = where(db, c, 3);
   CHECK(rg3.rg_id == 0);
   sm1::session_t *s2 = db.open();
@@ -618,24 +640,25 @@ TEST_CASE("the seal passes over a locked row; a writer follows a sealed row") {
   sm3::tbl_close(t2);
   REQUIRE(sm3::commit(ss2) == 0);
   // 3. R, then a second seal, then R's update.
-  insert_rows(db, c, 10001, 20001);
-  auto [rgx, idx] = where(db, c, 15000);
+  const int x = rg_n + rg_n / 2;
+  insert_rows(db, c, rg_n + 1, 2 * rg_n + 1);
+  auto [rgx, idx] = where(db, c, x);
   CHECK(rgx.rg_id == 0);
   REQUIRE(sm3::begin(ss2, sm1::xctlevel_t::repeatable_read) == 0);
   REQUIRE(sm3::tbl_open(ss2, c, sm1::SM_LOCKMODE_IX, t2) == 0);
   std::string_view tuple;
   REQUIRE(sm3::tbl_read(t2, idx, tuple) == 0);
   CHECK(seal(ss3, c));
-  CHECK(where(db, c, 15000).first.rg_id != 0);
-  row_t r(15000, "r");
+  CHECK(where(db, c, x).first.rg_id != 0);
+  row_t r(x, "r");
   REQUIRE_MESSAGE(sm3::tbl_update_at(t2, {}, idx, r.d, r.null) == 0,
                   sm1::errmsg());
   sm3::tbl_close(t2);
   REQUIRE(sm3::commit(ss2) == 0);
   // 4. Once, with R's value.
   auto rows = scan_rows(db, c);
-  CHECK(rows.size() == 20001);
-  CHECK(rows[15000] == "r");
+  CHECK(rows.size() == size_t(2 * rg_n + 1));
+  CHECK(rows[x] == "r");
   sm3::session_close(ss2);
   sm3::session_close(ss3);
 }
@@ -658,18 +681,18 @@ size_t colstore_files(col_db_t &db) {
 // Verify a seal that a locked row leaves short of a full row group
 // aborts in its own transaction, and leaves nothing: no row group, no
 // file, and every row in the delta store.
-// 1. Insert 10,000 rows, a full row group; S2 locks a = 3 FOR UPDATE.
+// 1. Insert R rows, a full row group; S2 locks a = 3 FOR UPDATE.
 // 2. The seal passes a = 3 over and takes too few: it seals nothing,
 //    and no row group or file is left; a = 4 is in the delta store.
 // 3. The seal refuses a session with a transaction open.
-// 4. S2 commits: the seal takes all 10,000 rows into a row group.
+// 4. S2 commits: the seal takes all R rows into a row group.
 TEST_CASE("a seal short of a full row group aborts and leaves nothing") {
   col_db_t db;
   db.begin();
   uint64_t c = make(db, "c", true);
   db.commit();
   // 1. The rows, and a lock on one.
-  insert_rows(db, c, 0, 10000);
+  insert_rows(db, c, 0, rg_n);
   auto [rg3, id3] = where(db, c, 3);
   sm1::session_t *s2 = db.open();
   sm3::session_t *ss2 = nullptr;
@@ -683,7 +706,7 @@ TEST_CASE("a seal short of a full row group aborts and leaves nothing") {
   CHECK(row_groups(db, c) == 0);
   CHECK(colstore_files(db) == 0);
   CHECK(where(db, c, 4).first.rg_id == 0);
-  CHECK(scan_rows(db, c).size() == 10000);
+  CHECK(scan_rows(db, c).size() == size_t(rg_n));
   // 3. Not inside a transaction.
   db.begin();
   bool sealed = true;
@@ -719,8 +742,8 @@ size_t files_of(col_db_t &db, uint64_t c) {
 
 // Verify a prepared bulk load's row groups survive a restart, and the
 // prepared transaction's fate then settles their files.
-// 1. Load 10,000 rows into c and prepare it as "ga"; load 10,000 rows
-//    into d and prepare it as "gb"; restart.
+// 1. Load R rows into c and prepare it as "ga"; load R rows into d
+//    and prepare it as "gb"; restart.
 // 2. Both tables' files are there, and no row is seen yet.
 // 3. COMMIT PREPARED "ga": c has one row group and every row.
 // 4. ROLLBACK PREPARED "gb": d's files are gone at once, and d has no
@@ -741,7 +764,7 @@ TEST_CASE("a prepared bulk load's row groups survive a restart") {
     REQUIRE(sm3::tbl_open(ss2, oid, sm1::SM_LOCKMODE_IX, t) == 0);
     sm3::loader_t *l = nullptr;
     REQUIRE_MESSAGE(sm3::tbl_load_open(t, l) == 0, sm1::errmsg());
-    for (int i = 0; i < 10000; i++) {
+    for (int i = 0; i < rg_n; i++) {
       row_t r(i, "n");
       uint64_t id = 0;
       REQUIRE_MESSAGE(sm3::tbl_load_add(l, r.d, r.null, id) == 0,
@@ -762,7 +785,7 @@ TEST_CASE("a prepared bulk load's row groups survive a restart") {
   // 3. ga commits.
   REQUIRE_MESSAGE(sm3::commit_prepared(db.ss, "ga") == 0, sm1::errmsg());
   CHECK(row_groups(db, c) == 1);
-  CHECK(scan_rows(db, c).size() == 10000);
+  CHECK(scan_rows(db, c).size() == size_t(rg_n));
   // 4. gb rolls back.
   REQUIRE_MESSAGE(sm3::abort_prepared(db.ss, "gb") == 0, sm1::errmsg());
   CHECK(files_of(db, d) == 0);
@@ -773,7 +796,7 @@ TEST_CASE("a prepared bulk load's row groups survive a restart") {
 // Verify the seal's job seals a delta store once a transaction's
 // commit makes it a row group's worth, and not before.
 // 1. Attach a sealer to the catalog.
-// 2. Commit 9,999 inserts: nothing is queued; no row group.
+// 2. Commit R - 1 inserts: nothing is queued; no row group.
 // 3. Commit one more: the table is queued and sealed.
 // 4. A scan gives every row once.
 TEST_CASE("the seal's job seals a delta store at a row group's worth") {
@@ -788,15 +811,15 @@ TEST_CASE("the seal's job seals a delta store at a row group's worth") {
             return sm1::opendb(env, "db", s) == 0 ? s : nullptr;
           }) == 0);
   // 2. Not yet.
-  insert_rows(db, c, 0, 9999);
+  insert_rows(db, c, 0, rg_n - 1);
   sm3::sealer_wait_idle(db.cat);
   CHECK(row_groups(db, c) == 0);
   // 3. Now.
-  insert_rows(db, c, 9999, 10000);
+  insert_rows(db, c, rg_n - 1, rg_n);
   sm3::sealer_wait_idle(db.cat);
   CHECK(row_groups(db, c) == 1);
   // 4. Every row once.
-  CHECK(scan_rows(db, c).size() == 10000);
+  CHECK(scan_rows(db, c).size() == size_t(rg_n));
   sm3::sealer_detach(db.cat);
 }
 
@@ -872,11 +895,11 @@ void delete_rows(col_db_t &db, uint64_t c, int from, int to) {
 
 // Verify RG compaction rewrites a row group's live rows into its next
 // version, and gives up on a writer of the row group in flight.
-// 1. Load 10,000 rows: one row group; delete a = 0 .. 29.
+// 1. Load R rows: one row group; delete a = 0 .. 29.
 // 2. S2 deletes a = 50, in flight: compaction gives up, and nothing
 //    changes.
-// 3. S2 commits: compaction makes the next version, of 9,969 rows,
-//    and the old one is gone; a scan gives 9,969 rows, without
+// 3. S2 commits: compaction makes the next version, of R - 31 rows,
+//    and the old one is gone; a scan gives R - 31 rows, without
 //    a = 50.
 TEST_CASE("RG compaction rewrites live rows, and gives up on a writer") {
   col_db_t db;
@@ -884,7 +907,7 @@ TEST_CASE("RG compaction rewrites live rows, and gives up on a writer") {
   uint64_t c = make(db, "c", true);
   db.commit();
   // 1. The rows, some deleted.
-  load_rows(db, c, 10000);
+  load_rows(db, c, rg_n);
   rgv_t rg = rgv(where(db, c, 100).first);
   REQUIRE(rg.rg_id != 0);
   delete_rows(db, c, 0, 30);
@@ -911,7 +934,7 @@ TEST_CASE("RG compaction rewrites live rows, and gives up on a writer") {
   CHECK(rg2.rg_id != 0);
   CHECK(rg2 != rg);
   auto rows = scan_rows(db, c);
-  CHECK(rows.size() == 9969);
+  CHECK(rows.size() == size_t(rg_n - 31));
   CHECK(rows.count(50) == 0);
   CHECK(rows.count(51) == 1);
   CHECK(rows.count(10) == 0);
@@ -921,16 +944,16 @@ TEST_CASE("RG compaction rewrites live rows, and gives up on a writer") {
 
 // Verify a writer whose snapshot is older than RG compaction follows
 // a moved row to its new row group.
-// 1. Load 10,000 rows; R (REPEATABLE READ) reads; RG compaction runs.
+// 1. Load R rows; R (REPEATABLE READ) reads; RG compaction runs.
 // 2. R deletes a = 7 at its old name: it follows the moved marker to
 //    the new row group, and commits.
-// 3. A scan gives 9,999 rows, and no a = 7.
+// 3. A scan gives R - 1 rows, and no a = 7.
 TEST_CASE("a writer follows a row RG compaction moved") {
   col_db_t db;
   db.begin();
   uint64_t c = make(db, "c", true);
   db.commit();
-  load_rows(db, c, 10000);
+  load_rows(db, c, rg_n);
   auto [rg7, id7] = where(db, c, 7);
   // 1. R, then RG compaction.
   sm1::session_t *s2 = db.open();
@@ -951,7 +974,7 @@ TEST_CASE("a writer follows a row RG compaction moved") {
   REQUIRE(sm3::commit(ss2) == 0);
   // 3. Gone.
   auto rows = scan_rows(db, c);
-  CHECK(rows.size() == 9999);
+  CHECK(rows.size() == size_t(rg_n - 1));
   CHECK(rows.count(7) == 0);
   sm3::session_close(ss2);
   sm3::session_close(ss3);
@@ -959,15 +982,15 @@ TEST_CASE("a writer follows a row RG compaction moved") {
 
 // Verify the sealer compacts a row group that committed delete
 // markers have made a fifth dead, with row groups of 100 rows.
-// 1. Row groups of 0 rows, or of more than 10k, are refused. Attach a
-//    sealer; load 100 rows: one row group.
+// 1. Row groups of 0 rows, or of more than rg_max_rows, are refused.
+//    Attach a sealer; load 100 rows: one row group.
 // 2. Delete 19 of its rows: not yet a fifth; nothing is queued.
 // 3. Delete one more: the row group is queued and compacted into a
 //    new one of 80 rows.
 TEST_CASE("the sealer compacts a row group a fifth dead") {
   col_db_t db(100);
   CHECK(sm3::cat_set_rg_rows(db.cat, 0) == -1);
-  CHECK(sm3::cat_set_rg_rows(db.cat, 10001) == -1);
+  CHECK(sm3::cat_set_rg_rows(db.cat, sm3::rg_max_rows + 1) == -1);
   db.begin();
   uint64_t c = make(db, "c", true);
   db.commit();
@@ -1018,7 +1041,7 @@ std::pair<int32_t, std::string> decode(sm3::table_t *t,
 // Verify a read and a write of a column store table's row by its _id
 // alone find the row in its row group, as digres names a row it has
 // not just scanned (QUESTION.md 3).
-// 1. Load 15,000 rows: a row group of a 0..9,999, and the delta store.
+// 1. Load R + R/2 rows: a row group of a 0..R-1, and the delta store.
 // 2. Read a = 5 by its _id: as the snapshot sees it, the newest
 //    under its lock, and into a pin.
 // 3. Update a = 5 by its _id: the new version is in the delta store.
@@ -1031,7 +1054,7 @@ TEST_CASE("a read and a write by _id alone find a row of a row group") {
   uint64_t c = make(db, "c", true);
   db.commit();
   // 1. The rows.
-  load_rows(db, c, 15000);
+  load_rows(db, c, rg_n + rg_n / 2);
   auto [rg5, id5] = where(db, c, 5);
   auto [rg6, id6] = where(db, c, 6);
   REQUIRE(rg5.rg_id != 0);
@@ -1068,7 +1091,7 @@ TEST_CASE("a read and a write by _id alone find a row of a row group") {
   sm3::tbl_close(t);
   db.commit();
   auto rows = scan_rows(db, c);
-  CHECK(rows.size() == 14999);
+  CHECK(rows.size() == size_t(rg_n + rg_n / 2 - 1));
   CHECK(rows[5] == "five");
   CHECK(rows.count(6) == 0);
   CHECK(where(db, c, 5).first.rg_id == 0);
@@ -1089,12 +1112,13 @@ TEST_CASE("a read and a write by _id alone find a row of a row group") {
 // Verify ANALYZE's sample of a column store table: an exact row
 // count, rows from the row groups and the delta store by their
 // shares, no deleted row, and the CGs' bytes in the table's size.
-// 1. Load 25,000 rows: two row groups, 5,000 in the delta store.
+// 1. Load 2R + R/2 rows: two row groups, R/2 in the delta store.
 // 2. Delete 10 rows of the first row group by name; insert 7 rows
 //    into the delta store.
-// 3. Sample at target 1, 300 rows: 24,997 live, exactly; 60 rows
-//    from the delta store (300 x 5,007 / 24,997), 241 from the row
-//    groups (120 and 121, by their live rows); none deleted.
+// 3. Sample at target 1, 300 rows: 2R + R/2 - 3 live, exactly; 60
+//    rows from the delta store (300 x (R/2 + 7) / (2R + R/2 - 3),
+//    cut), 241 from the row groups (120 and 121, by their live
+//    rows, each rounded up), in either build; none deleted.
 // 4. The table's size counts the CGs' bytes on disk.
 TEST_CASE("ANALYZE samples a column store table's row groups and delta") {
   col_db_t db;
@@ -1102,7 +1126,7 @@ TEST_CASE("ANALYZE samples a column store table's row groups and delta") {
   uint64_t c = make(db, "c", true);
   db.commit();
   // 1. The load.
-  load_rows(db, c, 25000);
+  load_rows(db, c, 2 * rg_n + rg_n / 2);
   REQUIRE(row_groups(db, c) == 2);
   // 2. The deletes and the inserts.
   std::set<uint64_t> gone;
@@ -1120,7 +1144,7 @@ TEST_CASE("ANALYZE samples a column store table's row groups and delta") {
   db.begin();
   sm3::table_t *t = nullptr;
   REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
-  for (int32_t a = 30000; a < 30007; a++) {
+  for (int32_t a = 3 * rg_n; a < 3 * rg_n + 7; a++) {
     row_t r(a, "new");
     uint64_t id = 0;
     REQUIRE_MESSAGE(sm3::tbl_insert(t, r.d, r.null, id) == 0, sm1::errmsg());
@@ -1133,14 +1157,14 @@ TEST_CASE("ANALYZE samples a column store table's row groups and delta") {
   std::mt19937_64 rng(42);
   sm3::sample_t s;
   REQUIRE_MESSAGE(sm3::sample_table(t, 1, rng, s) == 0, sm1::errmsg());
-  CHECK(s.live_rows == 24997);
-  CHECK(s.rows_read == 24997);
+  CHECK(s.live_rows == 2 * rg_n + rg_n / 2 - 3);
+  CHECK(s.rows_read == size_t(2 * rg_n + rg_n / 2 - 3));
   CHECK(s.runs == 2);
   CHECK(s.rows.size() == 301);
   size_t from_delta = 0;
   for (size_t i = 0; i < s.rows.size(); i++) {
     CHECK(gone.count(s.rows[i].id) == 0);
-    if (s.rows[i].id > 20000) {
+    if (s.rows[i].id > uint64_t(2 * rg_n)) {
       from_delta++;
     }
     if (i > 0) {
@@ -1229,7 +1253,7 @@ std::set<int32_t> cg_attnums(col_db_t &db, uint64_t c) {
 
 // Verify a column store table's DDL (../COLSTORE.md §14): ADD COLUMN
 // with no rewrite, DROP COLUMN, a rewrite, and TRUNCATE.
-// 1. Load 15,000 rows: a row group, and 5,000 in the delta store.
+// 1. Load R + R/2 rows: a row group, and R/2 in the delta store.
 // 2. ADD COLUMN z with a missing value of 42: every row reads 42,
 //    the row group's from no CG. A NOT NULL column with no missing
 //    value is refused, as the row group holds rows.
@@ -1244,7 +1268,8 @@ TEST_CASE("a column store table's DDL") {
   uint64_t c = make(db, "c", true);
   db.commit();
   // 1. The rows.
-  load_rows(db, c, 15000);
+  const int n = rg_n + rg_n / 2;
+  load_rows(db, c, n);
   REQUIRE(row_groups(db, c) == 1);
   // 2. ADD COLUMN.
   int32_t v42 = 42;
@@ -1256,10 +1281,10 @@ TEST_CASE("a column store table's DDL") {
                   sm1::errmsg());
   db.commit();
   auto z = scan_col(db, c, 2);
-  REQUIRE(z.size() == 15000);
+  REQUIRE(z.size() == size_t(n));
   CHECK(z[0] == 42);
-  CHECK(z[9999] == 42);
-  CHECK(z[14999] == 42);
+  CHECK(z[rg_n - 1] == 42);
+  CHECK(z[n - 1] == 42);
   db.begin();
   CHECK(sm3::add_column(db.ss, c, {"w", sm2::type_int4.code, -1, true},
                         std::nullopt) == -1);
@@ -1275,7 +1300,7 @@ TEST_CASE("a column store table's DDL") {
   }
   CHECK(cg_attnums(db, c) == std::set<int32_t>{0, 2});
   z = scan_col(db, c, 2);
-  CHECK(z.size() == 15000);
+  CHECK(z.size() == size_t(n));
   CHECK(z[5] == 42);
   CHECK(scan_col(db, c, 1)[5] == -1);
   // 4. The rewrite.
@@ -1294,10 +1319,10 @@ TEST_CASE("a column store table's DDL") {
   db.commit();
   CHECK(row_groups(db, c) == 1);
   z = scan_col(db, c, 2);
-  REQUIRE(z.size() == 15000);
+  REQUIRE(z.size() == size_t(n));
   CHECK(z.begin()->first == 0);
-  CHECK(z.rbegin()->first == 14999);
-  CHECK(z[12345] == 42);
+  CHECK(z.rbegin()->first == n - 1);
+  CHECK(z[rg_n + rg_n / 4] == 42);
   // 5. TRUNCATE.
   db.begin();
   REQUIRE_MESSAGE(sm3::truncate_table(db.ss, c) == 0, sm1::errmsg());
@@ -1353,17 +1378,18 @@ void delete_in(col_db_t &db, uint64_t c, rgv_t rg, size_t n) {
 // Verify the sealer eliminates a row group under half live: its
 // rows go into the delta store, and the seal takes them again with
 // others (../COLSTORE.md §11.3).
-// 1. Load 10,000 rows; attach a sealer; delete 6,000: the row group
-//    is queued, and, 4,000 live, eliminated.
-// 2. No row group: the 4,000 rows are in the delta store, once each.
-// 3. Insert 6,000 rows: the seal makes one row group of 10,000.
+// 1. Load R rows; attach a sealer; delete 3R/5: the row group is
+//    queued, and, under half live, eliminated.
+// 2. No row group: the live rows are in the delta store, once each.
+// 3. Insert 3R/5 rows: the seal makes one row group of R.
 TEST_CASE("the sealer eliminates a row group under half live") {
   col_db_t db;
   db.begin();
   uint64_t c = make(db, "c", true);
   db.commit();
   // 1. The rows; the sealer; the deletes.
-  load_rows(db, c, 10000);
+  const int dead = rg_n * 3 / 5;
+  load_rows(db, c, rg_n);
   std::vector<rgv_t> first = rg_ids(db, c);
   REQUIRE(first.size() == 1);
   sm1::env_t *env = db.env();
@@ -1371,23 +1397,23 @@ TEST_CASE("the sealer eliminates a row group under half live") {
             sm1::session_t *s = nullptr;
             return sm1::opendb(env, "db", s) == 0 ? s : nullptr;
           }) == 0);
-  delete_in(db, c, first[0], 6000);
+  delete_in(db, c, first[0], dead);
   sm3::sealer_wait_idle(db.cat);
   // 2. In the delta store.
   CHECK(row_groups(db, c) == 0);
   auto rows = scan_rows(db, c);
-  CHECK(rows.size() == 4000);
-  CHECK(rows.count(5999) == 0);
-  CHECK(rows.count(6000) == 1);
-  CHECK(rows.count(9999) == 1);
-  CHECK(where(db, c, 6000).first.rg_id == 0);
+  CHECK(rows.size() == size_t(rg_n - dead));
+  CHECK(rows.count(dead - 1) == 0);
+  CHECK(rows.count(dead) == 1);
+  CHECK(rows.count(rg_n - 1) == 1);
+  CHECK(where(db, c, dead).first.rg_id == 0);
   // 3. Sealed again.
-  insert_rows(db, c, 10000, 16000);
+  insert_rows(db, c, rg_n, rg_n + dead);
   sm3::sealer_wait_idle(db.cat);
   CHECK(row_groups(db, c) == 1);
-  CHECK(rg_rows(db, c) == 10000);
-  CHECK(where(db, c, 6000).first.rg_id != 0);
-  CHECK(scan_rows(db, c).size() == 10000);
+  CHECK(rg_rows(db, c) == uint64_t(rg_n));
+  CHECK(where(db, c, dead).first.rg_id != 0);
+  CHECK(scan_rows(db, c).size() == size_t(rg_n));
   sm3::sealer_detach(db.cat);
 }
 
@@ -2610,10 +2636,10 @@ size_t count_in(sm3::session_t *ss, uint64_t c) {
 
 // Verify a fold moves a row group's delete markers into its validmap,
 // and that a snapshot older than the fold counts the same rows.
-// 1. Load 10,000 rows, and delete a = 0 .. 149 by their names.
-// 2. R (REPEATABLE READ) counts 9,850 rows.
+// 1. Load R rows, and delete a = 0 .. 149 by their names.
+// 2. R (REPEATABLE READ) counts R - 150 rows.
 // 3. Fold the row group: its 150 markers become 150 validmap bits.
-// 4. R counts 9,850 still, and so does a new transaction.
+// 4. R counts R - 150 still, and so does a new transaction.
 // 5. A second fold finds no marker, and changes nothing.
 TEST_CASE("a fold moves markers into the validmap; snapshots agree") {
   col_db_t db;
@@ -2621,33 +2647,33 @@ TEST_CASE("a fold moves markers into the validmap; snapshots agree") {
   uint64_t c = make(db, "c", true);
   db.commit();
   // 1. The rows, some deleted.
-  load_rows(db, c, 10000);
+  load_rows(db, c, rg_n);
   rgv_t rv = rgv(where(db, c, 500).first);
   REQUIRE(rv.rg_id != 0);
   delete_rows(db, c, 0, 150);
-  CHECK(dead_of(db, c, rv, 10000) == std::pair<uint32_t, uint32_t>(0, 150));
+  CHECK(dead_of(db, c, rv, rg_n) == std::pair<uint32_t, uint32_t>(0, 150));
   // 2. R, before the fold.
   sm1::session_t *s2 = db.open();
   sm3::session_t *ss2 = nullptr;
   REQUIRE(sm3::session_open(db.cat, s2, ss2) == 0);
   REQUIRE(sm3::begin(ss2, sm1::xctlevel_t::repeatable_read) == 0);
-  CHECK(count_in(ss2, c) == 9850);
+  CHECK(count_in(ss2, c) == size_t(rg_n - 150));
   // 3. The fold.
   sm1::session_t *s3 = db.open();
   sm3::session_t *ss3 = nullptr;
   REQUIRE(sm3::session_open(db.cat, s3, ss3) == 0);
   CHECK(fold(ss3, c, rv));
-  CHECK(dead_of(db, c, rv, 10000) == std::pair<uint32_t, uint32_t>(150, 0));
+  CHECK(dead_of(db, c, rv, rg_n) == std::pair<uint32_t, uint32_t>(150, 0));
   // 4. Every snapshot counts the same rows.
-  CHECK(count_in(ss2, c) == 9850);
+  CHECK(count_in(ss2, c) == size_t(rg_n - 150));
   REQUIRE(sm3::commit(ss2) == 0);
   auto rows = scan_rows(db, c);
-  CHECK(rows.size() == 9850);
+  CHECK(rows.size() == size_t(rg_n - 150));
   CHECK(rows.count(149) == 0);
   CHECK(rows.count(150) == 1);
   // 5. Nothing more to fold.
   CHECK(fold(ss3, c, rv));
-  CHECK(dead_of(db, c, rv, 10000) == std::pair<uint32_t, uint32_t>(150, 0));
+  CHECK(dead_of(db, c, rv, rg_n) == std::pair<uint32_t, uint32_t>(150, 0));
   sm3::session_close(ss2);
   sm3::session_close(ss3);
 }
@@ -2655,7 +2681,7 @@ TEST_CASE("a fold moves markers into the validmap; snapshots agree") {
 // Verify a fold gives up while a writer of the row group holds IX on
 // it, and that writers of different rows of one row group do not wait
 // for each other.
-// 1. Load 10,000 rows. S1 and S2, at REPEATABLE READ, each delete a
+// 1. Load R rows. S1 and S2, at REPEATABLE READ, each delete a
 //    row of the one row group, and neither waits.
 // 2. A fold gives up while they are in flight, and writes nothing.
 // 3. Both commit; the fold now moves both markers.
@@ -2664,7 +2690,7 @@ TEST_CASE("a fold gives up on a writer; writers of one RG do not wait") {
   db.begin();
   uint64_t c = make(db, "c", true);
   db.commit();
-  load_rows(db, c, 10000);
+  load_rows(db, c, rg_n);
   auto [p1, id1] = where(db, c, 10);
   auto [p2, id2] = where(db, c, 20);
   REQUIRE(rgv(p1) == rgv(p2));
@@ -2687,10 +2713,10 @@ TEST_CASE("a fold gives up on a writer; writers of one RG do not wait") {
     sm3::tbl_close(t[i]);
     REQUIRE_MESSAGE(sm3::commit(ss[i]) == 0, sm1::errmsg());
   }
-  CHECK(dead_of(db, c, rgv(p1), 10000) == std::pair<uint32_t, uint32_t>(0, 2));
+  CHECK(dead_of(db, c, rgv(p1), rg_n) == std::pair<uint32_t, uint32_t>(0, 2));
   CHECK(fold(ss3, c, rgv(p1)));
-  CHECK(dead_of(db, c, rgv(p1), 10000) == std::pair<uint32_t, uint32_t>(2, 0));
-  CHECK(scan_rows(db, c).size() == 9998);
+  CHECK(dead_of(db, c, rgv(p1), rg_n) == std::pair<uint32_t, uint32_t>(2, 0));
+  CHECK(scan_rows(db, c).size() == size_t(rg_n - 2));
   for (int i = 0; i < 2; i++) {
     sm3::session_close(ss[i]);
   }
@@ -2700,7 +2726,7 @@ TEST_CASE("a fold gives up on a writer; writers of one RG do not wait") {
 // Verify a write of a row whose delete a fold has folded fails: at
 // REPEATABLE READ with a snapshot from before the delete, with
 // SM_ERR_CONFLICT; at READ COMMITTED, with SM_ERR_NOTFOUND.
-// 1. Load 10,000 rows; R (REPEATABLE READ) reads a = 7 and keeps its
+// 1. Load R rows; R (REPEATABLE READ) reads a = 7 and keeps its
 //    name.
 // 2. Another transaction deletes a = 7; a fold folds it.
 // 3. R's delete of a = 7 fails with SM_ERR_CONFLICT.
@@ -2711,13 +2737,13 @@ TEST_CASE("a write of a folded row fails as a write of a deleted one") {
   db.begin();
   uint64_t c = make(db, "c", true);
   db.commit();
-  load_rows(db, c, 10000);
+  load_rows(db, c, rg_n);
   auto [p7, id7] = where(db, c, 7);
   // 1. R, before the delete.
   sm3::session_t *ss2 = nullptr;
   REQUIRE(sm3::session_open(db.cat, db.open(), ss2) == 0);
   REQUIRE(sm3::begin(ss2, sm1::xctlevel_t::repeatable_read) == 0);
-  CHECK(count_in(ss2, c) == 10000);
+  CHECK(count_in(ss2, c) == size_t(rg_n));
   // 2. The delete, folded.
   delete_rows(db, c, 7, 8);
   sm3::session_t *ss3 = nullptr;
@@ -2738,24 +2764,26 @@ TEST_CASE("a write of a folded row fails as a write of a deleted one") {
   CHECK(sm1::errnum() == sm1::SM_ERR_NOTFOUND);
   sm3::tbl_close(t);
   REQUIRE(sm3::abort(db.ss) == 0);
-  CHECK(scan_rows(db, c).size() == 9999);
+  CHECK(scan_rows(db, c).size() == size_t(rg_n - 1));
   sm3::session_close(ss2);
   sm3::session_close(ss3);
 }
 
 // Verify the sealer folds a row group whose committed delete markers
 // reach 1% of a row group's rows.
-// 1. Load 10,000 rows, with the sealer attached.
-// 2. Delete 120 rows by name, and commit: past 100 markers.
-// 3. When the sealer is idle, the row group has 120 validmap bits and
-//    no marker; a scan gives 9,880 rows.
+// 1. Load R rows, with the sealer attached.
+// 2. Delete R/100 + 20 rows by name, and commit: past R/100 markers,
+//    short of a fifth.
+// 3. When the sealer is idle, the row group has R/100 + 20 validmap
+//    bits and no marker; a scan gives the rest.
 TEST_CASE("the sealer folds a row group past 1% markers") {
   col_db_t db;
   db.begin();
   uint64_t c = make(db, "c", true);
   db.commit();
   // 1. The rows, and the sealer.
-  load_rows(db, c, 10000);
+  const int dead = rg_n / 100 + 20;
+  load_rows(db, c, rg_n);
   sm1::env_t *env = db.env();
   REQUIRE(sm3::sealer_attach(db.cat, [env]() -> sm1::session_t * {
             sm1::session_t *s = nullptr;
@@ -2763,11 +2791,11 @@ TEST_CASE("the sealer folds a row group past 1% markers") {
           }) == 0);
   rgv_t rv = rgv(where(db, c, 500).first);
   // 2. The deletes.
-  delete_rows(db, c, 0, 120);
+  delete_rows(db, c, 0, dead);
   // 3. Folded.
   sm3::sealer_wait_idle(db.cat);
-  CHECK(dead_of(db, c, rv, 10000) == std::pair<uint32_t, uint32_t>(120, 0));
-  CHECK(scan_rows(db, c).size() == 9880);
+  CHECK(dead_of(db, c, rv, rg_n) == std::pair<uint32_t, uint32_t>(dead, 0));
+  CHECK(scan_rows(db, c).size() == size_t(rg_n - dead));
   sm3::sealer_detach(db.cat);
 }
 
@@ -2806,38 +2834,38 @@ bool sees(sm3::session_t *ss, uint64_t c, int32_t a) {
 // Verify RG compaction writes the next version of a row group in
 // place, with its live rows alone, and that a snapshot older than it
 // still reads the version it saw.
-// 1. Load 10,000 rows; R (REPEATABLE READ) counts them.
-// 2. Delete a = 0 .. 1,999, and compact: version 1 of the same row
-//    group, of 8,000 rows; a = 2,000 is at rno 0.
-// 3. R counts 10,000 still; a new transaction counts 8,000.
+// 1. Load R rows; R (REPEATABLE READ) counts them.
+// 2. Delete a = 0 .. cut1 - 1, and compact: version 1 of the same row
+//    group, of R - cut1 rows; a = cut1 is at rno 0.
+// 3. R counts R still; a new transaction counts R - cut1.
 TEST_CASE("RG compaction writes the next version of a row group") {
   col_db_t db;
   db.begin();
   uint64_t c = make(db, "c", true);
   db.commit();
   // 1. The rows; R.
-  load_rows(db, c, 10000);
+  load_rows(db, c, rg_n);
   rgv_t rv = rgv(where(db, c, 0).first);
   REQUIRE(rv.ver == 0);
   sm3::session_t *ss2 = nullptr;
   REQUIRE(sm3::session_open(db.cat, db.open(), ss2) == 0);
   REQUIRE(sm3::begin(ss2, sm1::xctlevel_t::repeatable_read) == 0);
-  CHECK(count_in(ss2, c) == 10000);
+  CHECK(count_in(ss2, c) == size_t(rg_n));
   // 2. The deletes, and the compaction.
-  delete_rows(db, c, 0, 2000);
+  delete_rows(db, c, 0, cut1);
   sm3::session_t *ss3 = nullptr;
   REQUIRE(sm3::session_open(db.cat, db.open(), ss3) == 0);
   CHECK(compact(ss3, c, {rv}));
-  auto [p, id] = where(db, c, 2000);
+  auto [p, id] = where(db, c, cut1);
   CHECK(rgv(p) == rv + 1);
   CHECK(p.rg_id == rv.rg_id);
   CHECK(p.rno == 0);
   CHECK(row_groups(db, c) == 1);
-  CHECK(rg_rows(db, c) == 8000);
+  CHECK(rg_rows(db, c) == uint64_t(rg_n - cut1));
   // 3. Each snapshot, its version.
-  CHECK(count_in(ss2, c) == 10000);
+  CHECK(count_in(ss2, c) == size_t(rg_n));
   REQUIRE(sm3::commit(ss2) == 0);
-  CHECK(scan_rows(db, c).size() == 8000);
+  CHECK(scan_rows(db, c).size() == size_t(rg_n - cut1));
   sm3::session_close(ss2);
   sm3::session_close(ss3);
 }
@@ -2845,63 +2873,65 @@ TEST_CASE("RG compaction writes the next version of a row group") {
 // Verify a REPEATABLE READ writer whose snapshot is older than two
 // compactions deletes the right row, at its newest place, and does
 // not see it afterwards.
-// 1. Load 10,000 rows; R (REPEATABLE READ) finds a = 5,000 at rno
-//    5,000 of version 0.
-// 2. Delete a = 0 .. 1,999 and compact; delete a = 2,000 .. 3,599
-//    and compact again: version 2 holds a = 5,000 at rno 1,400.
-// 3. R deletes a = 5,000 by its old place: R no longer sees it, and
-//    sees a = 4,999 and a = 5,001.
-// 4. R commits: a new transaction counts 6,399 rows, without
-//    a = 5,000.
+// 1. Load R rows; R (REPEATABLE READ) finds a = R/2 at rno R/2 of
+//    version 0.
+// 2. Delete a = 0 .. cut1 - 1 and compact; delete a = cut1 ..
+//    cut2 - 1 and compact again: version 2 holds a = R/2 at rno
+//    R/2 - cut2.
+// 3. R deletes a = R/2 by its old place: R no longer sees it, and
+//    sees a = R/2 - 1 and a = R/2 + 1.
+// 4. R commits: a new transaction counts R - cut2 - 1 rows, without
+//    a = R/2.
 TEST_CASE("a writer older than two compactions deletes the right row") {
   col_db_t db;
   db.begin();
   uint64_t c = make(db, "c", true);
   db.commit();
-  // 1. The rows; R's name for a = 5,000.
-  load_rows(db, c, 10000);
+  // 1. The rows; R's name for a = R/2.
+  const int mid = rg_n / 2;
+  load_rows(db, c, rg_n);
   sm3::session_t *ss2 = nullptr;
   REQUIRE(sm3::session_open(db.cat, db.open(), ss2) == 0);
   REQUIRE(sm3::begin(ss2, sm1::xctlevel_t::repeatable_read) == 0);
-  auto [p0, id0] = where_in(ss2, c, 5000);
+  auto [p0, id0] = where_in(ss2, c, mid);
   REQUIRE(p0.ver == 0);
-  REQUIRE(p0.rno == 5000);
+  REQUIRE(p0.rno == uint32_t(mid));
   // 2. Two compactions.
   sm3::session_t *ss3 = nullptr;
   REQUIRE(sm3::session_open(db.cat, db.open(), ss3) == 0);
-  delete_rows(db, c, 0, 2000);
+  delete_rows(db, c, 0, cut1);
   CHECK(compact(ss3, c, {rgv(p0)}));
-  delete_rows(db, c, 2000, 3600);
+  delete_rows(db, c, cut1, cut2);
   CHECK(compact(ss3, c, {rgv(p0) + 1}));
-  auto [p2, id2] = where(db, c, 5000);
+  auto [p2, id2] = where(db, c, mid);
   CHECK(rgv(p2) == rgv(p0) + 2);
-  CHECK(p2.rno == 1400);
+  CHECK(p2.rno == uint32_t(mid - cut2));
   CHECK(id2 == id0);
   // 3. R's delete, by its old place.
   sm3::table_t *t2 = nullptr;
   REQUIRE(sm3::tbl_open(ss2, c, sm1::SM_LOCKMODE_IX, t2) == 0);
   REQUIRE_MESSAGE(sm3::tbl_delete_at(t2, p0, id0) == 0, sm1::errmsg());
   sm3::tbl_close(t2);
-  CHECK_FALSE(sees(ss2, c, 5000));
-  CHECK(sees(ss2, c, 4999));
-  CHECK(sees(ss2, c, 5001));
-  CHECK(count_in(ss2, c) == 9999);
+  CHECK_FALSE(sees(ss2, c, mid));
+  CHECK(sees(ss2, c, mid - 1));
+  CHECK(sees(ss2, c, mid + 1));
+  CHECK(count_in(ss2, c) == size_t(rg_n - 1));
   // 4. Committed.
   REQUIRE_MESSAGE(sm3::commit(ss2) == 0, sm1::errmsg());
   auto rows = scan_rows(db, c);
-  CHECK(rows.size() == 6399);
-  CHECK(rows.count(5000) == 0);
-  CHECK(rows.count(5001) == 1);
+  CHECK(rows.size() == size_t(rg_n - cut2 - 1));
+  CHECK(rows.count(mid) == 0);
+  CHECK(rows.count(mid + 1) == 1);
   sm3::session_close(ss2);
   sm3::session_close(ss3);
 }
 
 // Verify two writers of one row, of snapshots on each side of a
 // compaction, meet at the row's newest place: the second fails.
-// 1. Load 10,000 rows; R (REPEATABLE READ) finds a = 3,000.
-// 2. Delete a = 0 .. 1,999, and compact.
-// 3. W, newer, deletes a = 3,000 at its newest place, and commits.
-// 4. R's delete of a = 3,000 by its old place fails with
+// 1. Load R rows; R (REPEATABLE READ) finds a = 3R/10.
+// 2. Delete a = 0 .. cut1 - 1, and compact.
+// 3. W, newer, deletes a = 3R/10 at its newest place, and commits.
+// 4. R's delete of a = 3R/10 by its old place fails with
 //    SM_ERR_CONFLICT.
 TEST_CASE("writers of a row on each side of a compaction conflict") {
   col_db_t db;
@@ -2909,18 +2939,19 @@ TEST_CASE("writers of a row on each side of a compaction conflict") {
   uint64_t c = make(db, "c", true);
   db.commit();
   // 1. The rows; R.
-  load_rows(db, c, 10000);
+  const int a = rg_n * 3 / 10;
+  load_rows(db, c, rg_n);
   sm3::session_t *ss2 = nullptr;
   REQUIRE(sm3::session_open(db.cat, db.open(), ss2) == 0);
   REQUIRE(sm3::begin(ss2, sm1::xctlevel_t::repeatable_read) == 0);
-  auto [p0, id0] = where_in(ss2, c, 3000);
+  auto [p0, id0] = where_in(ss2, c, a);
   // 2. The compaction.
-  delete_rows(db, c, 0, 2000);
+  delete_rows(db, c, 0, cut1);
   sm3::session_t *ss3 = nullptr;
   REQUIRE(sm3::session_open(db.cat, db.open(), ss3) == 0);
   CHECK(compact(ss3, c, {rgv(p0)}));
   // 3. W.
-  delete_rows(db, c, 3000, 3001);
+  delete_rows(db, c, a, a + 1);
   // 4. R.
   sm3::table_t *t2 = nullptr;
   REQUIRE(sm3::tbl_open(ss2, c, sm1::SM_LOCKMODE_IX, t2) == 0);
@@ -2928,7 +2959,7 @@ TEST_CASE("writers of a row on each side of a compaction conflict") {
   CHECK(sm1::errnum() == sm1::SM_ERR_CONFLICT);
   sm3::tbl_close(t2);
   sm3::abort(ss2);
-  CHECK(scan_rows(db, c).size() == 7999);
+  CHECK(scan_rows(db, c).size() == size_t(rg_n - cut1 - 1));
   sm3::session_close(ss2);
   sm3::session_close(ss3);
 }
@@ -2964,26 +2995,26 @@ size_t markers_of(col_db_t &db, uint64_t c, rgv_t rv) {
 
 // Verify the markers of an old version, a shadow marker among them,
 // go once no snapshot sees the version, and not before.
-// 1. Load 10,000 rows; R (REPEATABLE READ) finds a = 5,000.
-// 2. Delete a = 0 .. 1,999, and compact: version 0 keeps 2,000
-//    markers. R deletes a = 5,000 by its old place: a shadow marker
-//    in version 0 too.
+// 1. Load R rows; R (REPEATABLE READ) finds a = R/2.
+// 2. Delete a = 0 .. cut1 - 1, and compact: version 0 keeps cut1
+//    markers. R deletes a = R/2 by its old place: a shadow marker in
+//    version 0 too.
 // 3. The cleanup of version 0 waits while R's snapshot sees it.
-// 4. R commits: the cleanup erases version 0's 2,001 markers, and the
-//    rows are as they were.
+// 4. R commits: the cleanup erases version 0's cut1 + 1 markers, and
+//    the rows are as they were.
 TEST_CASE("an old version's markers go once no snapshot sees it") {
   col_db_t db;
   db.begin();
   uint64_t c = make(db, "c", true);
   db.commit();
   // 1. The rows; R.
-  load_rows(db, c, 10000);
+  load_rows(db, c, rg_n);
   sm3::session_t *ss2 = nullptr;
   REQUIRE(sm3::session_open(db.cat, db.open(), ss2) == 0);
   REQUIRE(sm3::begin(ss2, sm1::xctlevel_t::repeatable_read) == 0);
-  auto [p0, id0] = where_in(ss2, c, 5000);
+  auto [p0, id0] = where_in(ss2, c, rg_n / 2);
   // 2. The compaction; R's delete.
-  delete_rows(db, c, 0, 2000);
+  delete_rows(db, c, 0, cut1);
   sm3::session_t *ss3 = nullptr;
   REQUIRE(sm3::session_open(db.cat, db.open(), ss3) == 0);
   CHECK(compact(ss3, c, {rgv(p0)}));
@@ -2993,16 +3024,16 @@ TEST_CASE("an old version's markers go once no snapshot sees it") {
   sm3::tbl_close(t2);
   // 3. Not yet.
   CHECK_FALSE(cleanup(ss3, c, rgv(p0)));
-  CHECK(markers_of(db, c, rgv(p0)) == 2000);
+  CHECK(markers_of(db, c, rgv(p0)) == size_t(cut1));
   // 4. Now.
   REQUIRE_MESSAGE(sm3::commit(ss2) == 0, sm1::errmsg());
-  CHECK(markers_of(db, c, rgv(p0)) == 2001);
+  CHECK(markers_of(db, c, rgv(p0)) == size_t(cut1 + 1));
   CHECK(cleanup(ss3, c, rgv(p0)));
   CHECK(markers_of(db, c, rgv(p0)) == 0);
   CHECK(markers_of(db, c, rgv(p0) + 1) == 1);
   auto rows = scan_rows(db, c);
-  CHECK(rows.size() == 7999);
-  CHECK(rows.count(5000) == 0);
+  CHECK(rows.size() == size_t(rg_n - cut1 - 1));
+  CHECK(rows.count(rg_n / 2) == 0);
   sm3::session_close(ss2);
   sm3::session_close(ss3);
 }
@@ -3011,14 +3042,14 @@ namespace {
 
 /* Compact c's row group three times, from its version 0: version 3. */
 rgv_t to_version3(col_db_t &db, sm3::session_t *ss, uint64_t c) {
-  rgv_t rv = rgv(where(db, c, 9999).first);
+  rgv_t rv = rgv(where(db, c, rg_n - 1).first);
   REQUIRE(rv.ver == 0);
-  // 10,000, then 8,000, 6,400 and 5,120 rows: a fifth each time.
-  delete_rows(db, c, 0, 2000);
+  // R rows, then less a fifth each time: R - cut3 rows at version 3.
+  delete_rows(db, c, 0, cut1);
   REQUIRE(compact(ss, c, rv));
-  delete_rows(db, c, 2000, 3600);
+  delete_rows(db, c, cut1, cut2);
   REQUIRE(compact(ss, c, rv + 1));
-  delete_rows(db, c, 3600, 4880);
+  delete_rows(db, c, cut2, cut3);
   REQUIRE(compact(ss, c, rv + 2));
   return rv + 3;
 }
@@ -3039,15 +3070,15 @@ int update_at(sm3::session_t *ss, uint64_t c, sm3::place_t p, uint64_t id,
 // Verify elimination puts a version 3's live rows into the delta
 // store, and that writers of snapshots older than it write the row
 // there, or fail where it changed since.
-// 1. Load 10,000 rows, and compact three times: version 3, of 5,120
-//    rows, a = 4,880 .. 9,999. R and R2 (REPEATABLE READ) see it.
-// 2. W updates a = 6,000 at its place, and commits. Compact version
-//    3: it is eliminated, its 5,120 live rows in the delta store.
-// 3. R reads version 3 still. R deletes a = 5,000 by its old place:
-//    R no longer sees it. R2's update of a = 6,000 fails with
+// 1. Load R rows, and compact three times: version 3, of R - cut3
+//    rows, a = cut3 .. R - 1. R and R2 (REPEATABLE READ) see it.
+// 2. W updates a = 6R/10 at its place, and commits. Compact version
+//    3: it is eliminated, its R - cut3 live rows in the delta store.
+// 3. R reads version 3 still. R deletes a = R/2 by its old place: R
+//    no longer sees it. R2's update of a = 6R/10 fails with
 //    SM_ERR_CONFLICT.
-// 4. R commits: a new transaction finds no row group, 5,119 rows, in
-//    the delta store, and W's a = 6,000.
+// 4. R commits: a new transaction finds no row group, R - cut3 - 1
+//    rows, in the delta store, and W's a = 6R/10.
 // 5. No snapshot sees version 3: the cleanup erases its markers, R's
 //    shadow marker among them.
 TEST_CASE("an RR writer older than an elimination writes the moved-in row") {
@@ -3056,7 +3087,8 @@ TEST_CASE("an RR writer older than an elimination writes the moved-in row") {
   uint64_t c = make(db, "c", true);
   db.commit();
   // 1. Version 3; R and R2.
-  load_rows(db, c, 10000);
+  const int a5 = rg_n / 2, a6 = rg_n * 6 / 10;
+  load_rows(db, c, rg_n);
   sm3::session_t *ss3 = nullptr;
   REQUIRE(sm3::session_open(db.cat, db.open(), ss3) == 0);
   rgv_t v3 = to_version3(db, ss3, c);
@@ -3065,35 +3097,35 @@ TEST_CASE("an RR writer older than an elimination writes the moved-in row") {
   REQUIRE(sm3::session_open(db.cat, db.open(), ss4) == 0);
   REQUIRE(sm3::begin(ss2, sm1::xctlevel_t::repeatable_read) == 0);
   REQUIRE(sm3::begin(ss4, sm1::xctlevel_t::repeatable_read) == 0);
-  auto [p5, id5] = where_in(ss2, c, 5000);
-  auto [p6, id6] = where_in(ss4, c, 6000);
+  auto [p5, id5] = where_in(ss2, c, a5);
+  auto [p6, id6] = where_in(ss4, c, a6);
   REQUIRE(rgv(p5) == v3);
   REQUIRE(rgv(p6) == v3);
   // 2. W's update; the elimination.
   db.begin();
-  REQUIRE_MESSAGE(update_at(db.ss, c, p6, id6, 6000, "w") == 0, sm1::errmsg());
+  REQUIRE_MESSAGE(update_at(db.ss, c, p6, id6, a6, "w") == 0, sm1::errmsg());
   db.commit();
   CHECK(compact(ss3, c, v3));
   CHECK(row_groups(db, c) == 0);
-  CHECK(where(db, c, 5000).first.rg_id == 0);
+  CHECK(where(db, c, a5).first.rg_id == 0);
   // 3. R and R2.
-  CHECK(count_in(ss2, c) == 5120);
+  CHECK(count_in(ss2, c) == size_t(rg_n - cut3));
   sm3::table_t *t2 = nullptr;
   REQUIRE(sm3::tbl_open(ss2, c, sm1::SM_LOCKMODE_IX, t2) == 0);
   REQUIRE_MESSAGE(sm3::tbl_delete_at(t2, p5, id5) == 0, sm1::errmsg());
   sm3::tbl_close(t2);
-  CHECK_FALSE(sees(ss2, c, 5000));
-  CHECK(sees(ss2, c, 5001));
-  CHECK(count_in(ss2, c) == 5119);
-  CHECK(update_at(ss4, c, p6, id6, 6000, "r2") == -1);
+  CHECK_FALSE(sees(ss2, c, a5));
+  CHECK(sees(ss2, c, a5 + 1));
+  CHECK(count_in(ss2, c) == size_t(rg_n - cut3 - 1));
+  CHECK(update_at(ss4, c, p6, id6, a6, "r2") == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_CONFLICT);
   sm3::abort(ss4);
   // 4. Committed.
   REQUIRE_MESSAGE(sm3::commit(ss2) == 0, sm1::errmsg());
   auto rows = scan_rows(db, c);
-  CHECK(rows.size() == 5119);
-  CHECK(rows.count(5000) == 0);
-  CHECK(rows[6000] == "w");
+  CHECK(rows.size() == size_t(rg_n - cut3 - 1));
+  CHECK(rows.count(a5) == 0);
+  CHECK(rows[a6] == "w");
   CHECK(row_groups(db, c) == 0);
   // 5. The cleanup.
   CHECK(markers_of(db, c, v3) > 0);
@@ -3107,57 +3139,58 @@ TEST_CASE("an RR writer older than an elimination writes the moved-in row") {
 // Verify a writer by _id alone, as digres names a row it has not
 // just scanned, hides the row from its own reads of the version its
 // snapshot sees, after a compaction and after an elimination.
-// 1. Load 10,000 rows; R (REPEATABLE READ) sees version 0. Delete
-//    a = 0 .. 1,999, and compact into version 1.
-// 2. R deletes a = 5,000 by its _id: R no longer sees it, and counts
-//    9,999 rows.
+// 1. Load R rows; R (REPEATABLE READ) sees version 0. Delete
+//    a = 0 .. cut1 - 1, and compact into version 1.
+// 2. R deletes a = R/2 by its _id: R no longer sees it, and counts
+//    R - 1 rows.
 // 3. R2 (REPEATABLE READ) sees version 3, after two more
-//    compactions; version 3 is eliminated. R2 updates a = 6,000 by
-//    its _id: R2 counts 5,119 rows, and a = 6,000 once.
+//    compactions; version 3 is eliminated. R2 updates a = 6R/10 by
+//    its _id: R2 counts R - cut3 - 1 rows, and a = 6R/10 once.
 TEST_CASE("a writer by _id older than a compaction hides the row it wrote") {
   col_db_t db;
   db.begin();
   uint64_t c = make(db, "c", true);
   db.commit();
   // 1. R; version 1.
-  load_rows(db, c, 10000);
+  const int a5 = rg_n / 2, a6 = rg_n * 6 / 10;
+  load_rows(db, c, rg_n);
   sm3::session_t *ss2 = nullptr, *ss3 = nullptr, *ss4 = nullptr;
   REQUIRE(sm3::session_open(db.cat, db.open(), ss2) == 0);
   REQUIRE(sm3::session_open(db.cat, db.open(), ss3) == 0);
   REQUIRE(sm3::session_open(db.cat, db.open(), ss4) == 0);
   REQUIRE(sm3::begin(ss2, sm1::xctlevel_t::repeatable_read) == 0);
-  auto [p5, id5] = where_in(ss2, c, 5000);
+  auto [p5, id5] = where_in(ss2, c, a5);
   REQUIRE(p5.ver == 0);
-  delete_rows(db, c, 0, 2000);
+  delete_rows(db, c, 0, cut1);
   REQUIRE(compact(ss3, c, rgv(p5)));
   // 2. R's delete by _id.
   sm3::table_t *t = nullptr;
   REQUIRE(sm3::tbl_open(ss2, c, sm1::SM_LOCKMODE_IX, t) == 0);
   REQUIRE_MESSAGE(sm3::tbl_delete(t, id5) == 0, sm1::errmsg());
   sm3::tbl_close(t);
-  CHECK_FALSE(sees(ss2, c, 5000));
-  CHECK(count_in(ss2, c) == 9999);
+  CHECK_FALSE(sees(ss2, c, a5));
+  CHECK(count_in(ss2, c) == size_t(rg_n - 1));
   REQUIRE_MESSAGE(sm3::commit(ss2) == 0, sm1::errmsg());
   // 3. R2; version 3, eliminated; R2's update by _id.
-  delete_rows(db, c, 2000, 3600);
+  delete_rows(db, c, cut1, cut2);
   REQUIRE(compact(ss3, c, rgv(p5) + 1));
-  delete_rows(db, c, 3600, 4880);
+  delete_rows(db, c, cut2, cut3);
   REQUIRE(compact(ss3, c, rgv(p5) + 2));
   REQUIRE(sm3::begin(ss4, sm1::xctlevel_t::repeatable_read) == 0);
-  auto [p6, id6] = where_in(ss4, c, 6000);
+  auto [p6, id6] = where_in(ss4, c, a6);
   REQUIRE(rgv(p6) == rgv(p5) + 3);
-  CHECK(count_in(ss4, c) == 5119);
+  CHECK(count_in(ss4, c) == size_t(rg_n - cut3 - 1));
   REQUIRE(compact(ss3, c, rgv(p5) + 3));
   REQUIRE(row_groups(db, c) == 0);
   REQUIRE(sm3::tbl_open(ss4, c, sm1::SM_LOCKMODE_IX, t) == 0);
-  row_t r(6000, "r2");
+  row_t r(a6, "r2");
   REQUIRE_MESSAGE(sm3::tbl_update(t, id6, r.d, r.null) == 0, sm1::errmsg());
   sm3::tbl_close(t);
-  CHECK(count_in(ss4, c) == 5119);
+  CHECK(count_in(ss4, c) == size_t(rg_n - cut3 - 1));
   REQUIRE_MESSAGE(sm3::commit(ss4) == 0, sm1::errmsg());
   auto rows = scan_rows(db, c);
-  CHECK(rows.size() == 5119);
-  CHECK(rows[6000] == "r2");
+  CHECK(rows.size() == size_t(rg_n - cut3 - 1));
+  CHECK(rows[a6] == "r2");
   sm3::session_close(ss2);
   sm3::session_close(ss3);
   sm3::session_close(ss4);
@@ -3198,8 +3231,8 @@ TEST_CASE("a write by _id in a statement marks its row once") {
 
 // Verify the sealer's first pass finds an old version whose cleanup
 // a restart lost, and cleans it up.
-// 1. Load 10,000 rows; delete a = 0 .. 1,999, and compact with no
-//    sealer attached: version 0 keeps its 2,000 markers, and no
+// 1. Load R rows; delete a = 0 .. cut1 - 1, and compact with no
+//    sealer attached: version 0 keeps its cut1 markers, and no
 //    cleanup is queued, as after a restart.
 // 2. Attach a sealer: its first pass finds version 0, and the cleanup
 //    erases its markers.
@@ -3209,13 +3242,13 @@ TEST_CASE("the sealer's first pass cleans up an old version a restart left") {
   uint64_t c = make(db, "c", true);
   db.commit();
   // 1. Version 0 left.
-  load_rows(db, c, 10000);
-  rgv_t v0 = rgv(where(db, c, 5000).first);
-  delete_rows(db, c, 0, 2000);
+  load_rows(db, c, rg_n);
+  rgv_t v0 = rgv(where(db, c, rg_n / 2).first);
+  delete_rows(db, c, 0, cut1);
   sm3::session_t *ss3 = nullptr;
   REQUIRE(sm3::session_open(db.cat, db.open(), ss3) == 0);
   REQUIRE(compact(ss3, c, v0));
-  REQUIRE(markers_of(db, c, v0) == 2000);
+  REQUIRE(markers_of(db, c, v0) == size_t(cut1));
   // 2. The sealer; the cleanup comes within a pass or two.
   sm1::env_t *env = db.env();
   REQUIRE(sm3::sealer_attach(db.cat, [env]() -> sm1::session_t * {
@@ -3228,7 +3261,7 @@ TEST_CASE("the sealer's first pass cleans up an old version a restart left") {
     left = markers_of(db, c, v0);
   }
   CHECK(left == 0);
-  CHECK(scan_rows(db, c).size() == 8000);
+  CHECK(scan_rows(db, c).size() == size_t(rg_n - cut1));
   sm3::sealer_detach(db.cat);
   sm3::session_close(ss3);
 }
@@ -3236,26 +3269,26 @@ TEST_CASE("the sealer's first pass cleans up an old version a restart left") {
 // Verify the cleanup of an old version waits for a prepared writer of
 // its row group across a restart, whose snapshot no longer holds the
 // watermark back, and does not block on its shadow marker.
-// 1. Load 10,000 rows; R (REPEATABLE READ) finds a = 5,000. Delete
-//    a = 0 .. 1,999, and compact: version 1.
-// 2. R deletes a = 5,000 by its old place, a shadow marker in version
+// 1. Load R rows; R (REPEATABLE READ) finds a = R/2. Delete
+//    a = 0 .. cut1 - 1, and compact: version 1.
+// 2. R deletes a = R/2 by its old place, a shadow marker in version
 //    0, and prepares. Restart.
 // 3. The cleanup of version 0 gives up while R is prepared.
-// 4. COMMIT PREPARED: the cleanup erases version 0's markers; 7,999
-//    rows.
+// 4. COMMIT PREPARED: the cleanup erases version 0's markers;
+//    R - cut1 - 1 rows.
 TEST_CASE("the cleanup waits for a prepared writer across a restart") {
   col_db_t db;
   db.begin();
   uint64_t c = make(db, "c", true);
   db.commit();
   // 1. R; version 1.
-  load_rows(db, c, 10000);
+  load_rows(db, c, rg_n);
   sm3::session_t *ss2 = nullptr, *ss3 = nullptr;
   REQUIRE(sm3::session_open(db.cat, db.open(), ss2) == 0);
   REQUIRE(sm3::session_open(db.cat, db.open(), ss3) == 0);
   REQUIRE(sm3::begin(ss2, sm1::xctlevel_t::repeatable_read) == 0);
-  auto [p0, id0] = where_in(ss2, c, 5000);
-  delete_rows(db, c, 0, 2000);
+  auto [p0, id0] = where_in(ss2, c, rg_n / 2);
+  delete_rows(db, c, 0, cut1);
   REQUIRE(compact(ss3, c, rgv(p0)));
   // 2. R's delete, prepared; the restart.
   sm3::table_t *t = nullptr;
@@ -3269,14 +3302,14 @@ TEST_CASE("the cleanup waits for a prepared writer across a restart") {
   REQUIRE(sm3::session_open(db.cat, db.open(), ss3) == 0);
   // 3. Not while R is prepared.
   CHECK_FALSE(cleanup(ss3, c, rgv(p0)));
-  CHECK(markers_of(db, c, rgv(p0)) == 2000);
+  CHECK(markers_of(db, c, rgv(p0)) == size_t(cut1));
   // 4. Now.
   REQUIRE_MESSAGE(sm3::commit_prepared(db.ss, "gc") == 0, sm1::errmsg());
   CHECK(cleanup(ss3, c, rgv(p0)));
   CHECK(markers_of(db, c, rgv(p0)) == 0);
   auto rows = scan_rows(db, c);
-  CHECK(rows.size() == 7999);
-  CHECK(rows.count(5000) == 0);
+  CHECK(rows.size() == size_t(rg_n - cut1 - 1));
+  CHECK(rows.count(rg_n / 2) == 0);
   sm3::session_close(ss3);
 }
 

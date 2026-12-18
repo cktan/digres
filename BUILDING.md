@@ -143,6 +143,7 @@ changes to threads, latches, locks or shared state.
 | Limit | Debug (`DEBUG=1`) | Release | Where |
 | --- | --- | --- | --- |
 | the rows of a row group | 1,000 | 10,000 | `sm3::rg_default_rows` |
+| the most rows of a row group a test may set, and of a CG's chunk | 1,024 | 10,000 | `TY_CHUNK_ITEM_MAX`, `ty/include/ty_chunk.h`; `sm3::rg_max_rows` |
 | the bytes of a row group's values in place, before encoding | 1 MB | 128 MB | `sm3::rg_default_bytes` |
 | the bytes in all of a row group: in place, and each annexed value's length | 16 MB | 4 GB | `sm3::rg_default_total_bytes` |
 | the bytes of an annex file, its header not counted | 4 MB | 1 GB | `sm2::annex_file_bytes` |
@@ -161,8 +162,9 @@ changes to threads, latches, locks or shared state.
   catalog: `sm3::cat_set_rg_rows`, `cat_set_rg_bytes` and
   `cat_set_rg_total_bytes`, through `sm.h` as `sm_set_rg_rows`,
   `sm_set_rg_bytes` and `sm_set_rg_total_bytes`, and in a `.rel`
-  file as `set-rg-rows` and `set-rg-bytes`. Each takes a value up
-  to the release default, in either build.
+  file as `set-rg-rows` and `set-rg-bytes`. The rows go up to
+  the most of the build, in the table; each of the bytes up to
+  the release default, in either build.
 
 - **The two builds do not share column store files.** Each CG
   file and each annex file has a magic number of its build:

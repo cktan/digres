@@ -1260,6 +1260,11 @@ int tyvec_squeeze(uint32_t n, uint8_t *flag, int16_t *vec) {
 }
 
 /* Drop the rows not valid; see ty_vec.h. */
+int tyvec_squeeze(uint32_t n, uint8_t *flag, uint16_t *vec) {
+  return squeeze_vec<sizeof *vec>(n, flag, vec);
+}
+
+/* Drop the rows not valid; see ty_vec.h. */
 int tyvec_squeeze(uint32_t n, uint8_t *flag, int32_t *vec) {
   return squeeze_vec<sizeof *vec>(n, flag, vec);
 }
@@ -1326,7 +1331,7 @@ static const char empty_varlena = '\x03';
  * 1. Each entry: not valid, and, if there is out_dict, the empty varlena.
  * 2. Each row that counts: its entry valid, and dict's in out_dict.
  */
-void tyvec_dict_mark(uint32_t n, const uint8_t *flag, const uint32_t *codes,
+void tyvec_dict_mark(uint32_t n, const uint8_t *flag, const uint16_t *codes,
                      uint32_t dict_n, const char *const *dict,
                      const char **out_dict, uint8_t *dict_flag) {
   // 1. No entry used.

@@ -122,9 +122,8 @@
  *       What is past that count means nothing. Only a value's width
  *       matters, so there is one for each C type of a column's vector:
  *         1 byte:   uint8_t: bool, "char"
- *         2 bytes:  int16_t
- *         4 bytes:  int32_t: int4, date; float; uint32_t: oid, a
- *                   dictionary's codes
+ *         2 bytes:  int16_t; uint16_t: a dictionary's codes
+ *         4 bytes:  int32_t: int4, date; float; uint32_t: oid
  *         8 bytes:  int64_t: int8, time, timestamp, timestamptz, a
  *                   decimal64's value; double; const char *: a varlena
  *                   type's, such as text, bytea and numeric
@@ -265,6 +264,7 @@ int tyvec_bool_or(uint32_t n, uint8_t *flag_a, const uint8_t *a,
 void ty_bitor_vec(uint32_t n, uint8_t *a, const uint8_t *b, const uint8_t *c);
 
 int tyvec_squeeze(uint32_t n, uint8_t *flag, int16_t *vec);
+int tyvec_squeeze(uint32_t n, uint8_t *flag, uint16_t *vec);
 int tyvec_squeeze(uint32_t n, uint8_t *flag, int32_t *vec);
 int tyvec_squeeze(uint32_t n, uint8_t *flag, int64_t *vec);
 int tyvec_squeeze(uint32_t n, uint8_t *flag, float *vec);
@@ -276,7 +276,7 @@ int tyvec_squeeze(uint32_t n, uint8_t *flag, ty_int128_t *vec);
 int tyvec_squeeze(uint32_t n, uint8_t *flag, ty_uuid_t *vec);
 int tyvec_squeeze(uint32_t n, uint8_t *flag, ty_interval_t *vec);
 int tyvec_squeeze(uint32_t n, uint8_t *flag, ty_timetz_t *vec);
-void tyvec_dict_mark(uint32_t n, const uint8_t *flag, const uint32_t *codes,
+void tyvec_dict_mark(uint32_t n, const uint8_t *flag, const uint16_t *codes,
                      uint32_t dict_n, const char *const *dict,
                      const char **out_dict, uint8_t *dict_flag);
 void tyvec_print(uint32_t n, const uint8_t *flag, const int16_t *values,
