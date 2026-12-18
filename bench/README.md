@@ -98,6 +98,31 @@ the machine.
 | `sortload.sh` | a `COPY` of 5,000,000 rows into a table with three indexes; the sort spills (`KIND=lsm` or `btree`) |
 | `idxopen.sh` | what 0, 1, 4 or 16 secondary indexes cost a statement that uses none of them |
 | `privcheck.sh` | what privilege checks cost a role that is not a superuser |
+| `colcursor.sh` | scans of a column store table, with a qual the row cursor pushes into its filter and the same qual it cannot push |
+
+`colcursor.sh` compares a scan of digres with itself, as it
+asks what the filter saves, not how digres stands against
+PostgreSQL. It loads 2,000,000 rows, and runs each pair of
+quals with `pgbench`: prepared, one client, 5 seconds. A qual
+that the cursor cannot push, `x + 0 < K`, reads every row; the
+executor tests it. The run of 2026-12-18 on the release build
+(average latency in ms, one run each):
+
+| Qual | Rows | Pushed | Not pushed | Ratio |
+| --- | --: | --: | --: | --: |
+| `count(*)`, `x < 1000` | 2,000 | 34.4 | 291.1 | 8.5 |
+| `count(*)`, `x < 10000` | 20,000 | 37.4 | 291.2 | 7.8 |
+| `count(*)`, `x < 100000` | 200,000 | 65.7 | 297.2 | 4.5 |
+| `count(*)`, `x < 500000` | 1,000,000 | 186.3 | 324.2 | 1.7 |
+| `count(*)`, `x < 1000001` | 2,000,000 | 332.8 | 336.9 | 1.0 |
+| `count(*)`, `s = 's7'`, a dictionary | 40,000 | 27.1 | 378.1 | 13.9 |
+| `count(*)`, `t < '01'`, no dictionary | 7,713 | 471.3 | 515.6 | 1.1 |
+
+The gain follows how few rows meet the qual. A column with no
+dictionary gains little: the cursor does not make the key of
+each row. When every row meets the qual, the filter costs
+nothing that shows. The "not pushed" time includes the cost of
+the extra expression, so the ratios are a little high.
 
 ## 4. Long runs and memory leaks
 
