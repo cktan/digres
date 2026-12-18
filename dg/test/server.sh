@@ -1484,6 +1484,38 @@ local_psql -c '\set VERBOSITY verbose' -c "set lock_timeout = '200ms'" \
 held_send lt_a "rollback;"
 held_end lt_a
 
+# Verify that lock_timeout restarts for each wait of a statement, as
+# PostgreSQL's does: a statement that waits twice, each wait shorter than
+# lock_timeout, succeeds.
+# 1. Held sessions A and B each update one row of lt3, in a transaction.
+# 2. With lock_timeout 2s, a third session updates both rows in one
+#    statement, in the background: it waits for A, then for B.
+# 3. A commits after 1.2s, and B after 2.4s: each wait is 1.2s, and the
+#    two together are over lock_timeout.
+# 4. Confirm the update succeeds, and both rows hold its value.
+local_psql -c 'create table lt3 (k int4, v int4)' \
+  -c 'insert into lt3 values (1, 0), (2, 0)' > /dev/null
+held_start lw_a
+held_start lw_b
+held_send lw_a "begin; update lt3 set v = 1 where k = 1; select 'lw a held';"
+held_wait lw_a 'lw a held' || fail "A holds the first row of lt3"
+held_send lw_b "begin; update lt3 set v = 1 where k = 2; select 'lw b held';"
+held_wait lw_b 'lw b held' || fail "B holds the second row of lt3"
+local_psql -c '\set VERBOSITY verbose' -c "set lock_timeout = '2s'" \
+  -c 'update lt3 set v = v + 10' > "$work/lw_third.out" 2>&1 &
+lw_pid=$!
+sleep 1.2
+held_send lw_a "commit;"
+sleep 1.2
+held_send lw_b "commit;"
+wait "$lw_pid"
+grep -q 'UPDATE 2' "$work/lw_third.out" ||
+  fail "lock_timeout restarts for each wait of a statement"
+[ "$(local_psql -t -A -c 'select sum(v) from lt3')" = 22 ] ||
+  fail "the update that waited twice changed both rows"
+held_end lw_a
+held_end lw_b
+
 # Verify that advisory locks keep PostgreSQL's semantics in digres's own
 # table: holds are counted, a transaction's go as it or a savepoint ends,
 # a wait ends on lock_timeout, on a cancel, and on a deadlock among them.
