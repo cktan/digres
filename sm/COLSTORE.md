@@ -1348,6 +1348,23 @@ and the bound `x = 10`. A test of a text column, such as `t =
   value, has none. The delta store has none either. There the
   bound only prunes, and the batch says `exact` is false: the
   executor tests each row.
+- **The caller gives predicates, a list for each column.** For a
+  table `(a, b, c, d)` and `b = 10 AND c = 20 AND d = 40`, the
+  lists are `{}`, `{eq 10}`, `{eq 20}`, `{eq 40}`
+  (`col_filters_t`). A predicate is `eq`, `ne`, `lt`, `le`, `gt`,
+  `ge`, `in`, `is_null` or `not_null`, with its constants as
+  datums of the column's type. sm3 makes the rest:
+  1. A bound for each predicate but `ne`, to prune by the
+     zonemap and the filter. A comparison also says the row is
+     not null.
+  2. For a column of `int2`, `int4`, `int8`, `float4`, `float8`
+     or `bool`, a ty program: the predicates joined by `and`,
+     each constant a scalar parameter, so a float has no text
+     form.
+  3. For a column of another type, a keyed bound, tested on the
+     codes. `ne` and `is_null` cannot be, so the batch is not
+     exact.
+- **A column that no predicate names is not read.**
 - **A dictionary CG of a numeric column is still expanded** for
   the program, which reads flat values.
 

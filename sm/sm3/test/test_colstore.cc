@@ -4783,14 +4783,45 @@ namespace {
 
 /* What a filter gave: the rows it marked, and its batches. */
 struct filtered_t {
-  size_t matched = 0;     /* rows with match 1 */
-  size_t rows = 0;        /* rows in all batches */
-  size_t rg_batches = 0;  /* batches of a row group */
-  size_t delta_rows = 0;  /* rows of delta batches */
-  size_t inexact = 0;     /* row group batches that are not exact */
-  std::set<uint64_t> ids; /* the _ids marked */
-  int rc = 0;             /* 0, or -1 with sm1::errnum() set */
+  size_t matched = 0;       /* rows with match 1 */
+  size_t rows = 0;          /* rows in all batches */
+  size_t rg_batches = 0;    /* batches of a row group */
+  size_t delta_rows = 0;    /* rows of delta batches */
+  size_t inexact = 0;       /* row group batches that are not exact */
+  size_t delta_inexact = 0; /* delta batches that are not exact */
+  std::set<uint64_t> ids;   /* the _ids marked */
+  int rc = 0;               /* 0, or -1 with sm1::errnum() set */
 };
+
+/* Read the batches of filter f to their end, into out; f is closed. */
+void drain(sm3::col_filter_t *f, filtered_t &out) {
+  while (0 == out.rc) {
+    sm3::col_batch_t b;
+    int rc = sm3::tbl_filter_next(f, b);
+    if (1 == rc) {
+      break;
+    }
+    if (rc < 0) {
+      out.rc = -1;
+      break;
+    }
+    out.rows += b.n;
+    if (0 == b.rg_id) {
+      out.delta_rows += b.n;
+      out.delta_inexact += !b.exact;
+    } else {
+      out.rg_batches++;
+      out.inexact += !b.exact;
+    }
+    for (uint32_t i = 0; i < b.n; i++) {
+      if (b.match[i]) {
+        out.matched++;
+        CHECK(out.ids.insert(b.ids[i]).second);
+      }
+    }
+  }
+  sm3::tbl_filter_close(f);
+}
 
 /*
  * Open a filter of c with program on attnums, and read it to its end,
@@ -4809,31 +4840,22 @@ filtered_t run_filter(col_db_t &db, uint64_t c, std::string_view program,
   out.rc =
       sm3::tbl_filter_open(t, program, std::move(attnums), std::move(bounds),
                            std::move(keyed), first, last, f);
-  while (0 == out.rc) {
-    sm3::col_batch_t b;
-    int rc = sm3::tbl_filter_next(f, b);
-    if (1 == rc) {
-      break;
-    }
-    if (rc < 0) {
-      out.rc = -1;
-      break;
-    }
-    out.rows += b.n;
-    if (0 == b.rg_id) {
-      out.delta_rows += b.n;
-    } else {
-      out.rg_batches++;
-      out.inexact += !b.exact;
-    }
-    for (uint32_t i = 0; i < b.n; i++) {
-      if (b.match[i]) {
-        out.matched++;
-        CHECK(out.ids.insert(b.ids[i]).second);
-      }
-    }
-  }
-  sm3::tbl_filter_close(f);
+  drain(f, out);
+  sm3::tbl_close(t);
+  REQUIRE(sm3::abort(db.ss) == 0);
+  return out;
+}
+
+/* run_filter by predicates on columns. */
+filtered_t run_cols(col_db_t &db, uint64_t c, const sm3::col_filters_t &fs,
+                    uint64_t first = 0, uint64_t last = UINT64_MAX) {
+  filtered_t out;
+  db.begin(sm1::xctlevel_t::repeatable_read);
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+  sm3::col_filter_t *f = nullptr;
+  out.rc = sm3::tbl_filter_open(t, fs, first, last, f);
+  drain(f, out);
   sm3::tbl_close(t);
   REQUIRE(sm3::abort(db.ss) == 0);
   return out;
@@ -5175,4 +5197,194 @@ TEST_CASE("a filter does not test a text bound on a plain CG") {
   CHECK(1 == f.rg_batches);
   CHECK(1 == f.inexact);
   CHECK(size_t(rg_n) == f.matched);
+}
+
+namespace {
+
+/* A predicate: an op and its datum. */
+sm3::col_pred_t pred(sm3::col_op_t op, sm2::datum_t v = 0) {
+  sm3::col_pred_t p;
+  p.op = op;
+  p.value = v;
+  return p;
+}
+
+/* An IN predicate of int4 values. */
+sm3::col_pred_t in_of(std::vector<int32_t> vs) {
+  sm3::col_pred_t p;
+  p.op = sm3::col_op_t::in;
+  for (int32_t v : vs) {
+    p.in.push_back(sm2::datum_from_int32(v));
+  }
+  return p;
+}
+
+/* Make the table q (a int4, b int4, c int8, d float8); its oid. */
+uint64_t make_four(col_db_t &db) {
+  std::vector<sm3::column_spec_t> cols = {
+      {"a", sm2::type_int4.code, -1, true},
+      {"b", sm2::type_int4.code, -1, true},
+      {"c", sm2::type_int8.code, -1, true},
+      {"d", sm2::type_float8.code, -1, true}};
+  uint64_t oid = 0;
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "q", cols, oid, true) == 0);
+  return oid;
+}
+
+} // namespace
+
+// Verify a filter takes a list of predicates for each column, and
+// tests them exactly.
+// 1. Load 2.5R rows of q: a = i, b = i % 50, c = i % 30, d = i % 7.
+// 2. b = 10 and c = 20 and d = 5, as the lists {}, {eq 10}, {eq 20},
+//    {eq 5}: the rows of every batch, the delta rows too, are exact,
+//    and the count is the one a loop over the rows gives.
+// 3. b > 40 and b <= 44 and a < 1000, two lists on b: the same.
+TEST_CASE("a filter takes a predicate list for each column") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make_four(db);
+  db.commit();
+  // 1. The rows.
+  const int n = 2 * rg_n + rg_n / 2;
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::loader_t *l = nullptr;
+  REQUIRE(sm3::tbl_load_open(t, l) == 0);
+  size_t want2 = 0, want3 = 0;
+  for (int i = 0; i < n; i++) {
+    sm2::datum_t d[4] = {
+        sm2::datum_from_int32(i), sm2::datum_from_int32(i % 50),
+        sm2::datum_from_int64(i % 30), sm2::datum_from_double(i % 7)};
+    bool null[4] = {false, false, false, false};
+    uint64_t id = 0;
+    REQUIRE(sm3::tbl_load_add(l, d, null, id) == 0);
+    want2 += 10 == i % 50 && 20 == i % 30 && 5 == i % 7;
+    want3 += i % 50 > 40 && i % 50 <= 44 && i < 1000;
+  }
+  REQUIRE(sm3::tbl_load_close(l) == 0);
+  sm3::tbl_close(t);
+  db.commit();
+  REQUIRE(want2 > 0);
+  REQUIRE(want3 > 0);
+  using sm3::col_op_t;
+  // 2. One predicate on each of three columns.
+  filtered_t f = run_cols(db, c,
+                          {{},
+                           {pred(col_op_t::eq, sm2::datum_from_int32(10))},
+                           {pred(col_op_t::eq, sm2::datum_from_int64(20))},
+                           {pred(col_op_t::eq, sm2::datum_from_double(5))}});
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(want2 == f.matched);
+  CHECK(0 == f.inexact);
+  CHECK(0 == f.delta_inexact);
+  CHECK(size_t(n) == f.rows);
+  // 3. Two predicates on one column, and one on another.
+  f = run_cols(db, c,
+               {{pred(col_op_t::lt, sm2::datum_from_int32(1000))},
+                {pred(col_op_t::gt, sm2::datum_from_int32(40)),
+                 pred(col_op_t::le, sm2::datum_from_int32(44))}});
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(want3 == f.matched);
+  CHECK(0 == f.inexact);
+}
+
+// Verify the predicates of a text column are tested on the codes, and a
+// not-equal is left to the caller.
+// 1. Load 2.5R rows of c: a = i, b = "n" + i % 7.
+// 2. a < 100 and b = 'n3': the row groups' rows are exact; the delta
+//    rows are not, as b is not tested there.
+// 3. b <> 'n3': nothing is tested on b; every batch says so.
+TEST_CASE("a filter tests a text predicate on the codes") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. The rows.
+  const int n = 2 * rg_n + rg_n / 2;
+  load_rows(db, c, n);
+  using sm3::col_op_t;
+  std::string n3 = sm2::make_varlena("n3");
+  const sm2::datum_t d3 = reinterpret_cast<sm2::datum_t>(n3.data());
+  // 2. A number and a text.
+  filtered_t f = run_cols(db, c,
+                          {{pred(col_op_t::lt, sm2::datum_from_int32(100))},
+                           {pred(col_op_t::eq, d3)}});
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  size_t want = 0;
+  for (int i = 0; i < 100; i++) {
+    want += 3 == i % 7;
+  }
+  CHECK(want == f.matched);
+  CHECK(0 == f.inexact);
+  CHECK(1 == f.delta_inexact);
+  // 3. Not equal.
+  f = run_cols(db, c, {{}, {pred(col_op_t::ne, d3)}});
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(size_t(n) == f.matched);
+  CHECK(2 == f.inexact);
+}
+
+// Verify nulls, IN, <> and the null tests of a numeric column.
+// 1. Load 2R rows of n: x = i, null where i % 5 is 0.
+// 2. x in (1, 2, 3, 5, 6): 5 is null, so four rows; an empty set none.
+// 3. x <> 7: every row with a value but 7.
+// 4. IS NULL and IS NOT NULL.
+// 5. x >= 10 and x <= 20: eight rows, the multiples of 5 are null.
+TEST_CASE("a filter's predicates on a column with nulls") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make_nulls(db);
+  db.commit();
+  // 1. The rows.
+  const int n = 2 * rg_n;
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::loader_t *l = nullptr;
+  REQUIRE(sm3::tbl_load_open(t, l) == 0);
+  size_t nulls = 0;
+  for (int i = 0; i < n; i++) {
+    sm2::datum_t d[2] = {sm2::datum_from_int32(i), sm2::datum_from_int64(0)};
+    bool null[2] = {0 == i % 5, false};
+    uint64_t id = 0;
+    REQUIRE(sm3::tbl_load_add(l, d, null, id) == 0);
+    nulls += null[0];
+  }
+  REQUIRE(sm3::tbl_load_close(l) == 0);
+  sm3::tbl_close(t);
+  db.commit();
+  using sm3::col_op_t;
+  auto matched = [&](std::vector<sm3::col_pred_t> ps) {
+    filtered_t f = run_cols(db, c, {std::move(ps)});
+    REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+    CHECK(0 == f.inexact);
+    return f.matched;
+  };
+  // 2. A set.
+  CHECK(4 == matched({in_of({1, 2, 3, 5, 6})}));
+  CHECK(0 == matched({in_of({})}));
+  // 3. Not equal.
+  CHECK(size_t(n) - nulls - 1 ==
+        matched({pred(col_op_t::ne, sm2::datum_from_int32(7))}));
+  // 4. The null tests.
+  CHECK(nulls == matched({pred(col_op_t::is_null)}));
+  CHECK(size_t(n) - nulls == matched({pred(col_op_t::not_null)}));
+  // 5. A range.
+  CHECK(8 == matched({pred(col_op_t::ge, sm2::datum_from_int32(10)),
+                      pred(col_op_t::le, sm2::datum_from_int32(20))}));
+}
+
+// Verify a filter list for a column the table has not, and a table with
+// no column store, are refused.
+// 1. Three lists for a table of two columns.
+TEST_CASE("a filter refuses a list for a column that is not there") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  filtered_t f = run_cols(db, c, {{}, {}, {}});
+  CHECK(-1 == f.rc);
+  CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
 }

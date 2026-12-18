@@ -2054,6 +2054,61 @@ int tbl_filter_open(table_t* table, std::string_view program,
                     std::vector<col_bound_t> keyed, uint64_t first,
                     uint64_t last, col_filter_t*& out);
 
+/* A test of one column's value against constants (../COLSTORE.md §12.2). */
+enum class col_op_t : uint8_t {
+    eq,       /* = value */
+    ne,       /* <> value */
+    lt,       /* < value */
+    le,       /* <= value */
+    gt,       /* > value */
+    ge,       /* >= value */
+    in,       /* = ANY (in) */
+    is_null,  /* IS NULL */
+    not_null, /* IS NOT NULL */
+};
+
+/*
+ * A predicate on one column: an op, and its constant datums of the
+ * column's type, as the tuple codec takes them (a varlena in place).
+ * value is eq to ge's; in is in's. A comparison with a null is false for
+ * every row: ne is not true of a null row, nor is any but is_null.
+ */
+struct col_pred_t {
+    col_op_t                   op;
+    sm2::datum_t               value = 0;
+    std::vector<sm2::datum_t>  in;
+};
+
+/*
+ * The predicates of a filter, a list for each column by its attnum, from
+ * 0; a list may be empty, and the list may end before the last column.
+ * A row meets the filter if it meets every predicate of every column.
+ * For a table (a, b, c, d) and b = 10 and c = 20 and d = 40:
+ * { {}, {eq 10}, {eq 20}, {eq 40} }.
+ */
+using col_filters_t = std::vector<std::vector<col_pred_t>>;
+
+/*
+ * Open a filter of the rows first..last of a column store table by
+ * predicates on its columns. sm3 makes of them what the batches need:
+ *
+ *   - the bounds that prune row groups by their zonemaps and filters,
+ *     of every predicate but ne;
+ *   - a program of ty's evaluation engine, for the columns of int2,
+ *     int4, int8, float4, float8 and bool, with each constant a scalar
+ *     parameter, so a float needs no text;
+ *   - a test on the codes of a dictionary CG, for a column of any other
+ *     type (tbl_filter_open's keyed bounds).
+ *
+ * A batch is exact unless a predicate of a column of another type is
+ * not tested there: a CG with no dictionary, a delta row, ne, or
+ * is_null. A column that no predicate names is not read. SM_ERR_INVALID
+ * for a table that is not a column store table, or a filter list for a
+ * column the table has not. Returns 0 or -1.
+ */
+int tbl_filter_open(table_t* table, const col_filters_t& filters,
+                    uint64_t first, uint64_t last, col_filter_t*& out);
+
 /*
  * The next batch of a filter: the row groups' in the order of the
  * scan, one row group each, then the delta store's rows, up to a row

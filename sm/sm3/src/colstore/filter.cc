@@ -31,7 +31,9 @@ struct col_filter_t {
   ty_run_t *code_run = nullptr;
   std::vector<col_bound_t> keyed; /* tested on a dictionary's codes */
   std::vector<uint8_t> keyed_flags, keyed_match;
-  std::vector<int32_t> attnums;      /* the program's parameters */
+  std::vector<int32_t> attnums; /* the program's vector parameters */
+  std::vector<uint64_t> sslots; /* its scalar parameters, after them */
+  bool unevaluated = false;     /* a predicate is not tested: never exact */
   std::vector<ty_eval_type_t> types; /* of each parameter */
   uint64_t first = 0, last = UINT64_MAX;
   col_scan_t *scan = nullptr; /* the row groups */
@@ -311,7 +313,11 @@ int rg_batch(col_filter_t *f, col_batch_t &batch) {
   }
   // 4. Each parameter's column as a vector.
   const size_t np = f->attnums.size();
-  std::vector<ty_arg_t> args(np);
+  std::vector<ty_arg_t> args(np + f->sslots.size());
+  for (size_t j = 0; j < f->sslots.size(); j++) {
+    args[np + j].values = &f->sslots[j];
+    args[np + j].flags = nullptr;
+  }
   for (size_t p = 0; p < np; p++) {
     const int32_t att = f->attnums[p];
     const uint32_t len = eval_size(f->types[p]);
@@ -377,7 +383,7 @@ int rg_batch(col_filter_t *f, col_batch_t &batch) {
       f->match[i] = f->invalid.empty() || 0 == f->invalid[i];
     }
   }
-  batch.exact = exact;
+  batch.exact = exact && !f->unevaluated;
   batch.n = n;
   batch.rg_id = r.rg_id;
   batch.ver = r.ver;
@@ -406,7 +412,11 @@ int delta_batch(col_filter_t *f, col_batch_t &batch) {
   std::unique_ptr<bool[]> isnull(new bool[ncols]);
   std::vector<uint64_t> slot(np);
   std::vector<uint8_t> flag(np);
-  std::vector<ty_arg_t> args(np);
+  std::vector<ty_arg_t> args(np + f->sslots.size());
+  for (size_t j = 0; j < f->sslots.size(); j++) {
+    args[np + j].values = &f->sslots[j];
+    args[np + j].flags = nullptr;
+  }
   for (size_t p = 0; p < np; p++) {
     args[p].values = &slot[p];
     args[p].flags = &flag[p];
@@ -452,7 +462,7 @@ int delta_batch(col_filter_t *f, col_batch_t &batch) {
   batch.rg_id = 0;
   batch.ver = 0;
   // A delta row has no dictionary: a keyed bound is not tested.
-  batch.exact = f->keyed.empty();
+  batch.exact = f->keyed.empty() && !f->unevaluated;
   batch.ids = f->id_list.data();
   batch.match = f->match.data();
   return 0;
@@ -460,12 +470,19 @@ int delta_batch(col_filter_t *f, col_batch_t &batch) {
 
 } // namespace
 
-/* Open a filter; see sm3.h. */
-int tbl_filter_open(table_t *table, std::string_view program,
-                    std::vector<int32_t> attnums,
-                    std::vector<col_bound_t> bounds,
-                    std::vector<col_bound_t> keyed, uint64_t first,
-                    uint64_t last, col_filter_t *&out) {
+namespace {
+
+/*
+ * Open a filter: tbl_filter_open's, with the program's scalar parameters
+ * after its vectors, of types stypes, values in slots, and unevaluated if
+ * a predicate is left to the caller.
+ */
+int open_filter(table_t *table, std::string_view program,
+                std::vector<int32_t> attnums,
+                const std::vector<ty_eval_type_t> &stypes,
+                std::vector<uint64_t> slots, bool unevaluated,
+                std::vector<col_bound_t> bounds, std::vector<col_bound_t> keyed,
+                uint64_t first, uint64_t last, col_filter_t *&out) {
   out = nullptr;
   const table_def_t &def = tbl_def(table);
   if (!def.column_store) {
@@ -480,18 +497,26 @@ int tbl_filter_open(table_t *table, std::string_view program,
   f->table = table;
   f->first = first;
   f->last = last;
+  f->sslots = std::move(slots);
+  f->unevaluated = unevaluated;
   std::vector<bool> cols(def.columns.size(), false);
   // 1. Compile the program, and check it against the columns.
   if (program.empty()) {
-    if (!attnums.empty() || keyed.empty()) {
-      return fail(invalid("no program, and no keyed bound or columns given"));
+    if (!attnums.empty() || !stypes.empty()) {
+      return fail(invalid("columns given with no program"));
     }
   } else {
     if (ty_prog_compile(program.data(), program.size(), &f->prog) != 0) {
       return fail(ty_failed());
     }
-    if (ty_prog_nparams(f->prog) != attnums.size()) {
+    if (ty_prog_nparams(f->prog) != attnums.size() + stypes.size()) {
       return fail(invalid("the program's parameters and the columns differ"));
+    }
+    for (size_t j = 0; j < stypes.size(); j++) {
+      const ty_eval_slot_t want = ty_prog_param(f->prog, attnums.size() + j);
+      if (want.vec || want.type != stypes[j]) {
+        return fail(invalid("a scalar parameter is not of its type"));
+      }
     }
   }
   for (size_t p = 0; p < attnums.size(); p++) {
@@ -548,6 +573,210 @@ int tbl_filter_open(table_t *table, std::string_view program,
   }
   out = f;
   return 0;
+}
+
+} // namespace
+
+/* Open a filter on a program; see sm3.h. */
+int tbl_filter_open(table_t *table, std::string_view program,
+                    std::vector<int32_t> attnums,
+                    std::vector<col_bound_t> bounds,
+                    std::vector<col_bound_t> keyed, uint64_t first,
+                    uint64_t last, col_filter_t *&out) {
+  return open_filter(table, program, std::move(attnums), {}, {}, false,
+                     std::move(bounds), std::move(keyed), first, last, out);
+}
+
+namespace {
+
+/* The short name of a type of the language, as its text has it. */
+const char *eval_name(ty_eval_type_t t) {
+  static const char *const name[] = {"i16", "i32", "i64", "f32", "f64", "bool"};
+  return name[int(t)];
+}
+
+/* The key of datum d of column cd, into key. Returns 0 or -1. */
+int datum_key(const column_def_t &cd, sm2::datum_t d, std::string &key) {
+  std::string_view bytes;
+  if (sm2::datum_bytes(cd.type, cd.typmod, d, bytes) != 0) {
+    return -1;
+  }
+  if (cd.type->len < 0) {
+    bytes = sm2::varlena_payload(bytes);
+  }
+  key.clear();
+  return cd.type->key_encode(bytes, cd.typmod, cd.collation, key);
+}
+
+/*
+ * The bound of predicate p, on a column of cd, as the zonemap and the
+ * filter take it (../COLSTORE.md §6.2). A comparison is a test of rows
+ * that are not null. Returns 0 or -1.
+ */
+int pred_bound(const column_def_t &cd, const col_pred_t &p,
+               sm2::cg_bound_t &b) {
+  std::string k;
+  switch (p.op) {
+  case col_op_t::eq:
+    if (datum_key(cd, p.value, k) != 0) {
+      return -1;
+    }
+    b.has_in = true;
+    b.in.push_back(k);
+    break;
+  case col_op_t::lt:
+  case col_op_t::le:
+    if (datum_key(cd, p.value, k) != 0) {
+      return -1;
+    }
+    b.has_hi = true;
+    b.hi_incl = col_op_t::le == p.op;
+    b.hi = k;
+    break;
+  case col_op_t::gt:
+  case col_op_t::ge:
+    if (datum_key(cd, p.value, k) != 0) {
+      return -1;
+    }
+    b.has_lo = true;
+    b.lo_incl = col_op_t::ge == p.op;
+    b.lo = k;
+    break;
+  case col_op_t::in:
+    b.has_in = true;
+    for (sm2::datum_t d : p.in) {
+      if (datum_key(cd, d, k) != 0) {
+        return -1;
+      }
+      b.in.push_back(k);
+    }
+    break;
+  case col_op_t::is_null:
+    b.is_null = true;
+    return 0;
+  case col_op_t::ne:
+  case col_op_t::not_null:
+    break;
+  }
+  b.not_null = true;
+  return 0;
+}
+
+} // namespace
+
+/* Open a filter by predicates on columns; see sm3.h. */
+int tbl_filter_open(table_t *table, const col_filters_t &filters,
+                    uint64_t first, uint64_t last, col_filter_t *&out) {
+  out = nullptr;
+  const table_def_t &def = tbl_def(table);
+  if (!def.column_store) {
+    return invalid("the table is not a column store table");
+  }
+  if (filters.size() > def.columns.size()) {
+    return invalid("a filter for a column the table has not");
+  }
+  std::vector<int32_t> attnums;
+  std::vector<ty_eval_type_t> stypes;
+  std::vector<uint64_t> slots;
+  std::vector<col_bound_t> bounds, keyed;
+  std::string vdecl, sdecl, body;
+  bool unevaluated = false;
+  for (size_t att = 0; att < filters.size(); att++) {
+    if (filters[att].empty()) {
+      continue;
+    }
+    const column_def_t &cd = def.columns[att];
+    if (cd.dropped) {
+      return invalid("no such column");
+    }
+    ty_eval_type_t t = TY_EVAL_I32;
+    const bool numeric = eval_type_of(cd.type, t);
+    const std::string tn = eval_name(t), col = "c" + std::to_string(att);
+    bool declared = false;
+    for (const col_pred_t &p : filters[att]) {
+      // 1. The bound: it prunes. A column ty has no type of tests it
+      //    on its dictionary's codes; ne cannot be, and is left out.
+      col_bound_t b;
+      b.attnum = static_cast<int32_t>(att);
+      if (pred_bound(cd, p, b.bound) != 0) {
+        return -1;
+      }
+      if (!numeric) {
+        if (col_op_t::ne == p.op) {
+          unevaluated = true;
+          bounds.push_back(std::move(b));
+        } else {
+          keyed.push_back(std::move(b));
+        }
+        continue;
+      }
+      bounds.push_back(std::move(b));
+      // 2. The test, as program text over the column and scalar
+      //    constants.
+      if (!declared) {
+        attnums.push_back(static_cast<int32_t>(att));
+        vdecl += " " + col + ":" + tn + ".v";
+        declared = true;
+      }
+      // A constant is a scalar parameter: no text for a float.
+      auto konst = [&](sm2::datum_t d) {
+        const std::string k = "k" + std::to_string(slots.size());
+        uint64_t slot = 0;
+        datum_to_slot(t, d, slot);
+        slots.push_back(slot);
+        stypes.push_back(t);
+        sdecl += " " + k + ":" + tn;
+        return "(splat." + tn + " " + k + ")";
+      };
+      auto cmp = [&](const char *op, sm2::datum_t d) {
+        return "(cmp." + std::string(op) + "." + tn + ".v " + col + " " +
+               konst(d) + ")";
+      };
+      std::string e;
+      switch (p.op) {
+      case col_op_t::eq:
+        e = cmp("eq", p.value);
+        break;
+      case col_op_t::ne:
+        e = cmp("ne", p.value);
+        break;
+      case col_op_t::lt:
+        e = cmp("lt", p.value);
+        break;
+      case col_op_t::le:
+        e = cmp("le", p.value);
+        break;
+      case col_op_t::gt:
+        e = cmp("gt", p.value);
+        break;
+      case col_op_t::ge:
+        e = cmp("ge", p.value);
+        break;
+      case col_op_t::in:
+        // An empty set is false for every row.
+        e = "(cmp.ne." + tn + ".v " + col + " " + col + ")";
+        for (size_t i = 0; i < p.in.size(); i++) {
+          const std::string one = cmp("eq", p.in[i]);
+          e = 0 == i ? one : "(or.bool.v " + e + " " + one + ")";
+        }
+        break;
+      case col_op_t::is_null:
+        e = "(isnull." + tn + ".v " + col + ")";
+        break;
+      case col_op_t::not_null:
+        e = "(isnotnull." + tn + ".v " + col + ")";
+        break;
+      }
+      body = body.empty() ? e : "(and.bool.v " + body + " " + e + ")";
+    }
+  }
+  const std::string program = body.empty() ? std::string()
+                                           : "(fn [" + vdecl.substr(1) +
+                                                 (sdecl.empty() ? "" : sdecl) +
+                                                 "] " + body + ")";
+  return open_filter(table, program, std::move(attnums), stypes,
+                     std::move(slots), unevaluated, std::move(bounds),
+                     std::move(keyed), first, last, out);
 }
 
 /* The next batch of a filter; see sm3.h. */
