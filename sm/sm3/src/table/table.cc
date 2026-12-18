@@ -3380,7 +3380,10 @@ int tbl_scannxt(scan_t *scan, uint64_t &id, pin_ref_t &ref,
   // key, as the delta store would name it, only if asked.
   if (scan->col_oid != 0) {
     scan->col_row = 0 == rc && nullptr != scan->col;
-    scan->col_id = id;
+    // At the end of the scan the caller's id is not set: do not read it.
+    if (scan->col_row) {
+      scan->col_id = id;
+    }
     scan->col_key.clear();
   }
   // Every ref to the row before goes stale, whatever comes next.
