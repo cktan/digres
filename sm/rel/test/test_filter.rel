@@ -1,0 +1,141 @@
+# test_filter.rel -- a filter of a column store table through sm.h
+# (../../COLSTORE.md section 12.2): predicates on columns, a byte
+# for each row, in batches, with no row built.
+# Its row groups are of 1,000 rows, set after each open: a debug
+# build's, and a tenth of a release build's (../../../BUILDING.md).
+#
+# 1. 2,500 rows, a = i and b = "n" + i % 7: two row groups and 500
+#    delta rows. a = 10 reads one row group and the delta rows, and
+#    marks one row.
+# 2. a text equality, b = "n3": tested on the codes in the row groups,
+#    which have a dictionary, and on the keys in the delta rows, which
+#    have none; every batch is exact.
+# 3. a < 100 and b = "n3", a number and a text; a range, a >= 10 and
+#    a <= 20; and an IN set.
+# 4. A deleted row is never marked, and an _id range limits the rows.
+# 5. A table with nulls: IS NULL, IS NOT NULL, and <> mark no null.
+# 6. A row store table and a column that is not there are refused.
+
+(def test-dir (string (or (os/getenv "REL_TMP") "/tmp") "/sm_rel_test_filter"))
+(rm-rf test-dir)
+(env-init test-dir)
+(env-attach test-dir)
+
+(db-create "fdb")
+(db-open "fdb")
+(set-rg-rows 1000)
+
+# The message of the error expr raises, or "no error".
+(defmacro err-of [expr]
+  ~(try (do ,expr "no error") ([e] (string e))))
+
+(defn says [msg what]
+  (truthy? (string/find what msg)))
+
+# The rows marked in all batches, and the batches of row groups and of
+# the delta store.
+(defn marked [bs] (sum (map |(length (get $ 4)) bs)))
+(defn rg-batches [bs] (length (filter |(> (get $ 0) 0) bs)))
+(defn delta-batches [bs] (length (filter |(= (get $ 0) 0) bs)))
+(defn all-exact [bs] (all |(get $ 3) bs))
+
+(begin :rc)
+    (table-create ev
+      (columns
+        (a :int4 :not-null)
+        (b :text))
+      :column-store)
+    (table-create rs
+      (columns (a :int4 :not-null))
+      )
+(commit)
+
+(def rows (map (fn [i] [i (string "n" (% i 7))]) (range 2500)))
+(begin :rc)
+    (def ids (load ev rows))
+(commit)
+
+# 1. A number's equality: one row group, and the delta store.
+(begin :rr)
+    (def f1 (scan-filter ev [[:a := 10]]))
+    (assert-eq (marked f1) 1 "a = 10 marks one row")
+    (assert-eq (rg-batches f1) 1 "the zonemaps skip the other row group")
+    (assert-eq (delta-batches f1) 1 "the delta rows are read")
+    (assert-eq (all-exact f1) true "a number is tested exactly")
+    (def f1b (scan-filter ev [[:a := 12345]]))
+    (assert-eq (marked f1b) 0 "no row")
+    (assert-eq (rg-batches f1b) 0 "no row group holds it")
+(commit)
+
+# 2. A text equality, tested on the codes.
+(def want-n3 (length (filter |(= 3 (% $ 7)) (range 2500))))
+(begin :rr)
+    (def f2 (scan-filter ev [[:b := "n3"]]))
+    (assert-eq (rg-batches f2) 2 "both row groups hold n3")
+    (assert-eq (all-exact f2) true "every batch is exact")
+    # The rows with n3, in the row groups and the delta store.
+    (assert-eq (marked f2) want-n3 "n3 in all rows")
+    (assert-eq (rg-batches (scan-filter ev [[:b := "n35"]])) 0
+               "a value no dictionary holds reads no row group")
+(commit)
+
+# 3. A number and a text, a range, a set.
+(begin :rr)
+    (def want (length (filter |(= 3 (% $ 7)) (range 100))))
+    (assert-eq (marked (scan-filter ev [[:a :< 100] [:b := "n3"]])) want
+               "a < 100 and b = n3")
+    (assert-eq (marked (scan-filter ev [[:a :>= 10] [:a :<= 20]])) 11
+               "a between 10 and 20")
+    (assert-eq (marked (scan-filter ev [[:a :in [1 5 7 4000]]])) 3
+               "a in (1, 5, 7, 4000)")
+    (assert-eq (marked (scan-filter ev [[:a :in []]])) 0 "an empty set")
+    (assert-eq (marked (scan-filter ev [[:a :<> 7]])) 2499 "a <> 7")
+    (assert-eq (marked (scan-filter ev [[:b :<> "n3"]])) (- 2500 want-n3)
+               "b <> n3, by keys")
+    (assert-eq (marked (scan-filter ev [[:b :in ["n1" "n2"]]]))
+               (length (filter |(or (= 1 (% $ 7)) (= 2 (% $ 7))) (range 2500)))
+               "b in (n1, n2)")
+(commit)
+
+# 4. A deleted row, and an _id range.
+(def id7 (get ids 7))
+(begin :rc)
+    (delete-at ev (place-of ev id7) id7)
+(commit)
+(begin :rr)
+    (assert-eq (marked (scan-filter ev [[:a :in [6 7 8]]])) 2
+               "the deleted row is not marked")
+    (assert-eq (marked (scan-filter ev [[:a :< 100]] :from (get ids 10) :to (get ids 19)))
+               10 "ten rows by their _id")
+(commit)
+
+# 5. Nulls.
+(begin :rc)
+    (table-create nn
+      (columns (x :int4) (y :int8))
+      :column-store)
+(commit)
+(def nrows (map (fn [i] [(if (= 0 (% i 5)) nil i) 0]) (range 1000)))
+(begin :rc)
+    (load nn nrows)
+(commit)
+(begin :rr)
+    (assert-eq (marked (scan-filter nn [[:x :null]])) 200 "IS NULL")
+    (assert-eq (marked (scan-filter nn [[:x :not-null]])) 800 "IS NOT NULL")
+    (assert-eq (marked (scan-filter nn [[:x :<> 7]])) 799 "<> is false of a null")
+    (assert-eq (marked (scan-filter nn [[:x :< 10]])) 8 "< is false of a null")
+(commit)
+
+# 6. Refusals.
+(begin :rc)
+    (assert-eq (says (err-of (scan-filter rs [[:a := 1]])) "ERR_INVALID") true
+               "a row store table has no filter")
+(abort)
+(begin :rc)
+    (assert-eq (says (err-of (scan-filter ev [[:nope := 1]])) "no column") true
+               "a column that is not there")
+(abort)
+
+(db-close)
+(env-detach :force true)
+(print "test_filter passed")

@@ -2846,6 +2846,80 @@ int sm_row_scanopen_columns(sm_tbl_t *tbl, const bool *cols, size_t ncols,
   });
 }
 
+static_assert(int(SM_OP_EQ) == int(sm3::col_op_t::eq) &&
+              int(SM_OP_NE) == int(sm3::col_op_t::ne) &&
+              int(SM_OP_LT) == int(sm3::col_op_t::lt) &&
+              int(SM_OP_LE) == int(sm3::col_op_t::le) &&
+              int(SM_OP_GT) == int(sm3::col_op_t::gt) &&
+              int(SM_OP_GE) == int(sm3::col_op_t::ge) &&
+              int(SM_OP_IN) == int(sm3::col_op_t::in) &&
+              int(SM_OP_IS_NULL) == int(sm3::col_op_t::is_null) &&
+              int(SM_OP_NOT_NULL) == int(sm3::col_op_t::not_null));
+
+/* Open a filter of a column store table by predicates; see sm.h. */
+int sm_filter_open(sm_tbl_t *tbl, const sm_pred_t *preds, size_t npreds,
+                   uint64_t first, uint64_t last, sm_filter_t **out) {
+  return guard(tbl->session, [&] {
+    if (!out || (npreds > 0 && !preds)) {
+      return null_arg("sm_filter_open", !out ? "out" : "preds");
+    }
+    const sm3::table_def_t &def = sm3::tbl_def(tbl->table);
+    // The predicates of each column, by its attnum.
+    sm3::col_filters_t filters(def.columns.size());
+    for (size_t i = 0; i < npreds; i++) {
+      const sm_pred_t &p = preds[i];
+      if (p.attnum < 0 || static_cast<size_t>(p.attnum) >= def.columns.size() ||
+          def.columns[p.attnum].dropped || p.op > SM_OP_NOT_NULL ||
+          (SM_OP_IN == p.op && p.n_in > 0 && !p.in)) {
+        return sm1::seterr(sm1::SM_ERR_INVALID,
+                           "sm_filter_open: a predicate on no live column, "
+                           "of no op or of no values");
+      }
+      sm3::col_pred_t x;
+      // sm_op_t and sm3::col_op_t list the ops in one order.
+      x.op = static_cast<sm3::col_op_t>(p.op);
+      x.value = static_cast<sm2::datum_t>(p.value);
+      for (size_t j = 0; SM_OP_IN == p.op && j < p.n_in; j++) {
+        x.in.push_back(static_cast<sm2::datum_t>(p.in[j]));
+      }
+      filters[p.attnum].push_back(std::move(x));
+    }
+    sm3::col_filter_t *f = nullptr;
+    if (sm3::tbl_filter_open(tbl->table, filters, first, last, f) != 0) {
+      return -1;
+    }
+    *out = reinterpret_cast<sm_filter_t *>(f);
+    return 0;
+  });
+}
+
+/* The next batch of a filter; see sm.h. */
+int sm_filter_next(sm_filter_t *filter, sm_batch_t *batch) {
+  // Like a cursor's: a read writes nothing, so no session.
+  return guard(nullptr, [&] {
+    if (!filter || !batch) {
+      return null_arg("sm_filter_next", !filter ? "filter" : "batch");
+    }
+    sm3::col_batch_t b;
+    int rc =
+        sm3::tbl_filter_next(reinterpret_cast<sm3::col_filter_t *>(filter), b);
+    if (0 == rc) {
+      batch->n = b.n;
+      batch->rg_id = b.rg_id;
+      batch->ver = b.ver;
+      batch->ids = b.ids;
+      batch->match = b.match;
+      batch->exact = b.exact;
+    }
+    return rc;
+  });
+}
+
+/* Close a filter; see sm.h. */
+void sm_filter_close(sm_filter_t *filter) {
+  sm3::tbl_filter_close(reinterpret_cast<sm3::col_filter_t *>(filter));
+}
+
 /* Open a cursor over the rows of the table's primary key. */
 int sm_row_scanopen_with_index(sm_tbl_t *tbl, uint64_t index,
                                const sm_bound_t *lo, const sm_bound_t *hi,

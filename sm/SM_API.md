@@ -253,6 +253,7 @@ After it, a failed allocation ends the process.
 | `sm_session_t` | `sm_opendb` | `sm_closedb`, or a forced `sm_detach` | one session on one database |
 | `sm_tbl_t` | `sm_tbl_open`, `sm_tbl_tryopen` | `sm_tbl_close` | one transaction; close it before or after that transaction ends |
 | `sm_row_scan_t` | `sm_row_scanopen_idrange`, `sm_row_scanopen`, `sm_row_scanopen_with_index` | `sm_row_scanclose` | one transaction; close it before the session's next begin |
+| `sm_filter_t` | `sm_filter_open` | `sm_filter_close` | one transaction; close it before the session's next begin, and before its table's close |
 | `sm_idx_scan_t` | `sm_idx_scanopen` | `sm_idx_scanclose` | one transaction; close it before the session's next begin |
 | `sm_stmt_t` | `sm_stmt_begin_inner`, `sm_stmt_resume`, `sm_stmt_save` | `sm_stmt_end`, or `sm_stmt_free` for a saved view | one transaction |
 | `sm_collation_t` | `sm_collation_open` | `sm_collation_close` | no session or environment |
@@ -1394,6 +1395,72 @@ On any other table it is `sm_row_scanopen`: every column, every
 row.
 
 Errors: `SM_ERR_INVALID` (a bound on no live column).
+
+### `sm_filter_open`, `sm_filter_next`, `sm_filter_close`
+
+```cpp
+enum sm_op_t : uint8_t {
+    SM_OP_EQ, SM_OP_NE, SM_OP_LT, SM_OP_LE, SM_OP_GT, SM_OP_GE,
+    SM_OP_IN, SM_OP_IS_NULL, SM_OP_NOT_NULL,
+};
+
+struct sm_pred_t {
+    int32_t           attnum;
+    sm_op_t           op;
+    sm_datum_t        value = 0;      /* EQ to GE */
+    const sm_datum_t* in = nullptr;   /* IN: in[0..n_in) */
+    size_t            n_in = 0;
+};
+
+struct sm_batch_t {
+    uint32_t        n = 0;
+    uint64_t        rg_id = 0;
+    uint32_t        ver = 0;
+    const uint64_t* ids = nullptr;
+    const uint8_t*  match = nullptr;
+    bool            exact = true;
+};
+
+int  sm_filter_open(sm_tbl_t* tbl, const sm_pred_t* preds, size_t npreds,
+                    uint64_t first, uint64_t last, sm_filter_t** out);
+int  sm_filter_next(sm_filter_t* filter, sm_batch_t* batch);
+void sm_filter_close(sm_filter_t* filter);
+```
+
+A filter tests predicates on the columns of a column store table,
+and hands out a byte for each row, in batches. It builds no row.
+The caller decides what to do with the bytes. For `SELECT
+count(*) FROM t WHERE x = 10`, it gives one predicate,
+`{x, SM_OP_EQ, 10}`, and sums the `match` bytes
+([`COLSTORE.md`](COLSTORE.md#122-the-filter) §12.2).
+
+- **A row meets the filter if it meets every predicate.** The
+  predicates of one column are tested together. A comparison with
+  a null is false: only `SM_OP_IS_NULL` is true of a null.
+- **A batch is one row group's rows,** then the delta store's
+  rows, up to a row group's. Row `i` has `_id` `ids[i]`;
+  `match[i]` is 1 if it meets the filter. A row deleted, or
+  outside `first..last`, is 0. In a row group's batch, row `i`
+  is its `rno` `i`; `rg_id` 0 is a batch of the delta store.
+- **A row group is skipped** when its zonemaps and filters prove
+  that no row meets a predicate. A column no predicate names is
+  not read.
+- **`exact` false** says a long value kept in the annex was not
+  tested: its key is not at hand. Its row is 1, and the caller
+  tests it. Every other value is tested, in every batch.
+- **A column of `int2`, `int4`, `int8`, `float4`, `float8` or
+  `bool` is tested by value; any other type by the key of its
+  values.** On a dictionary CG the key test is a test of codes,
+  which is fast. With no dictionary, or keys of another version
+  of the collation's order, and in the delta store, the filter
+  makes the key of each row's value, which costs more.
+- **`sm_filter_next` returns 0 with a batch, 1 past the last, or
+  -1.** The arrays stay valid until the next call. A row that
+  fails the test where it is valid and not deleted, as a division
+  by zero would, fails the call.
+
+Errors: `SM_ERR_INVALID` (a table that is not a column store
+table, a predicate on no live column, or of no values).
 
 ### `sm_row_scanopen_idrange`
 

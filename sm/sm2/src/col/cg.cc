@@ -179,13 +179,18 @@ bool sm2::cg_may_match(const cg_column_t &col, const cg_stats_t &st,
 }
 
 /* The codes of a dictionary whose values meet b; see sm2.h. */
-int sm2::cg_code_ranges(const cg_column_t &col, const cg_t *cg,
-                        const cg_bound_t &b,
+int sm2::cg_code_ranges(const cg_column_t &col, const cg_stats_t &st,
+                        const cg_t *cg, const cg_bound_t &b,
                         std::vector<cg_code_range_t> &out) {
   out.clear();
   cg_vec_t v;
   cg_vec(cg, v);
   if (0 == v.dict_n || b.is_null) {
+    return 0;
+  }
+  // Keys of another version of their order may sort otherwise: the
+  // dictionary's order says nothing (as ty_chunk_may_match's).
+  if (st.key_version != column_t(col, false).desc.key_version) {
     return 0;
   }
   const uint32_t n = v.dict_n;

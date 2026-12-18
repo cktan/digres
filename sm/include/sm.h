@@ -814,6 +814,89 @@ int sm_row_scan_seek_key(sm_row_scan_t* scan, const void* key, size_t len);
  */
 void sm_row_scanclose(sm_row_scan_t* scan);
 
+/*
+ * A filter over a column store table: it tests predicates on the
+ * columns of each row, and hands out a byte for each row, in batches
+ * (../COLSTORE.md section 12.2). It does not build rows. The caller
+ * decides what to do with the bytes, such as to count them.
+ */
+typedef struct sm_filter_t sm_filter_t;
+
+/* What a predicate tests of its column's value. */
+enum sm_op_t : uint8_t {
+    SM_OP_EQ,       /* = value */
+    SM_OP_NE,       /* <> value */
+    SM_OP_LT,       /* < value */
+    SM_OP_LE,       /* <= value */
+    SM_OP_GT,       /* > value */
+    SM_OP_GE,       /* >= value */
+    SM_OP_IN,       /* = ANY (in[0..n_in)) */
+    SM_OP_IS_NULL,  /* IS NULL */
+    SM_OP_NOT_NULL, /* IS NOT NULL */
+};
+
+/*
+ * A predicate on the column attnum, from 0. Its datums are of the
+ * column's type, as a row's are: value for EQ to GE, in for IN. A
+ * comparison with a null is false for every row, so only IS NULL is
+ * true of a null.
+ */
+struct sm_pred_t {
+    int32_t           attnum;
+    sm_op_t           op;
+    sm_datum_t        value = 0;
+    const sm_datum_t* in = nullptr;
+    size_t            n_in = 0;
+};
+
+/*
+ * A batch of rows of a filter. Row i has _id ids[i] and match[i] is
+ * 1 if it meets every predicate, else 0: a row deleted, outside
+ * first..last, or null where a predicate needs a value, is 0. A row
+ * group's batch has its rg_id and ver, and row i is its rno i; a
+ * batch of rg_id 0 is of the delta store's rows. The arrays stay
+ * valid until the next sm_filter_next or sm_filter_close.
+ *
+ * exact says match is the whole answer. If false, a long value kept in
+ * the annex, whose key the filter has not at hand, was not tested: its
+ * row is 1, and the caller tests it.
+ */
+struct sm_batch_t {
+    uint32_t        n = 0;
+    uint64_t        rg_id = 0;
+    uint32_t        ver = 0;
+    const uint64_t* ids = nullptr;
+    const uint8_t*  match = nullptr;
+    bool            exact = true;
+};
+
+/*
+ * Open a filter over the rows with _id first..last, both included,
+ * of a column store table, at the transaction's view, by the
+ * predicates preds, npreds of them, all of which a row must meet.
+ * Predicates of one column are tested together. A column no
+ * predicate names is not read, and a row group that no row can
+ * meet, by its zonemaps and filters, is not read. On any other
+ * table, SM_ERR_INVALID. SM_ERR_INVALID too for a predicate on no
+ * live column.
+ */
+int sm_filter_open(sm_tbl_t* tbl, const sm_pred_t* preds, size_t npreds,
+                   uint64_t first, uint64_t last, sm_filter_t** out);
+
+/*
+ * The next batch: 0 with *batch, 1 past the last, or -1. A row group
+ * with no row to meet a predicate gives none. A row that fails in
+ * the test, as a division by zero would, fails the call, as
+ * PostgreSQL would on that row.
+ */
+int sm_filter_next(sm_filter_t* filter, sm_batch_t* batch);
+
+/*
+ * Close a filter; NULL is a no-op. Call it before the session's
+ * next begin, and before the table's close, as for a cursor.
+ */
+void sm_filter_close(sm_filter_t* filter);
+
 /* Encode values and isnull, one per attribute of schema, into tuple. */
 int sm_tup_encode(const std::vector<sm_attribute_t>& schema,
                   const sm_datum_t* values, const bool* isnull,

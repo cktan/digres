@@ -5127,9 +5127,11 @@ TEST_CASE("a filter tests a text equality on a dictionary's codes") {
   // 1. The rows.
   const int n = 2 * rg_n + rg_n / 2;
   load_rows(db, c, n);
+  // The rows of the whole table, row groups and delta rows, that a
+  // test on i = a meets.
   auto in_rg = [&](auto pred) {
     size_t k = 0;
-    for (int i = 0; i < 2 * rg_n; i++) {
+    for (int i = 0; i < n; i++) {
       k += pred(i);
     }
     return k;
@@ -5139,7 +5141,8 @@ TEST_CASE("a filter tests a text equality on a dictionary's codes") {
   REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
   CHECK(2 == f.rg_batches);
   CHECK(0 == f.inexact);
-  CHECK(in_rg([](int i) { return 3 == i % 7; }) + rg_n / 2 == f.matched);
+  CHECK(0 == f.delta_inexact);
+  CHECK(in_rg([](int i) { return 3 == i % 7; }) == f.matched);
   // 3. A value no dictionary holds.
   f = run_filter(db, c, "", {}, {}, 0, UINT64_MAX, {b_in({"n35"})});
   REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
@@ -5147,15 +5150,14 @@ TEST_CASE("a filter tests a text equality on a dictionary's codes") {
   // 4. A set.
   f = run_filter(db, c, "", {}, {}, 0, UINT64_MAX, {b_in({"n1", "n2"})});
   REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
-  CHECK(in_rg([](int i) { return 1 == i % 7 || 2 == i % 7; }) + rg_n / 2 ==
-        f.matched);
+  CHECK(in_rg([](int i) { return 1 == i % 7 || 2 == i % 7; }) == f.matched);
   // 5. A range.
   sm3::col_bound_t ge{1, {}};
   ge.bound.has_lo = true;
   ge.bound.lo = text_key("n5");
   f = run_filter(db, c, "", {}, {}, 0, UINT64_MAX, {ge});
   REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
-  CHECK(in_rg([](int i) { return i % 7 >= 5; }) + rg_n / 2 == f.matched);
+  CHECK(in_rg([](int i) { return i % 7 >= 5; }) == f.matched);
   // 6. With a program on the other column.
   f = run_filter(db, c, "(fn [a:i32.v] (cmp.lt.i32.v a (splat.i32 100)))", {0},
                  {}, 0, UINT64_MAX, {b_in({"n3"})});
@@ -5163,12 +5165,13 @@ TEST_CASE("a filter tests a text equality on a dictionary's codes") {
   CHECK(in_rg([](int i) { return i < 100 && 3 == i % 7; }) == f.matched);
 }
 
-// Verify a text bound is not tested where a CG has no dictionary: the
-// batch says it is not exact.
+// Verify a text bound is tested by the key of each row where a CG has no
+// dictionary, and the batch is exact.
 // 1. Load R rows, b unique: its CG is plain.
-// 2. b = 'u5': every row is marked, and the batch is not exact; the
-//    filter of the CG would have pruned a row group without 'u5'.
-TEST_CASE("a filter does not test a text bound on a plain CG") {
+// 2. b = 'u1000005': one row is marked, and the batch is exact.
+// 3. b <> 'u1000005': every other row.
+// 4. b > 'u1000010' and b <= 'u1000020': ten rows, by the range.
+TEST_CASE("a filter tests a text bound by key on a plain CG") {
   col_db_t db;
   db.begin();
   uint64_t c = make(db, "c", true);
@@ -5195,8 +5198,26 @@ TEST_CASE("a filter does not test a text bound on a plain CG") {
       run_filter(db, c, "", {}, {}, 0, UINT64_MAX, {b_in({"u1000005"})});
   REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
   CHECK(1 == f.rg_batches);
-  CHECK(1 == f.inexact);
-  CHECK(size_t(rg_n) == f.matched);
+  CHECK(0 == f.inexact);
+  CHECK(1 == f.matched);
+  // 3. A <> is the keyed bound of a value it must not equal.
+  sm3::col_bound_t ne = b_in({"u1000005"});
+  ne.negate = true;
+  f = run_filter(db, c, "", {}, {}, 0, UINT64_MAX, {ne});
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(0 == f.inexact);
+  CHECK(size_t(rg_n) - 1 == f.matched);
+  // 4. A range.
+  sm3::col_bound_t range{1, {}};
+  range.bound.has_lo = true;
+  range.bound.lo_incl = false;
+  range.bound.lo = text_key("u1000010");
+  range.bound.has_hi = true;
+  range.bound.hi = text_key("u1000020");
+  f = run_filter(db, c, "", {}, {}, 0, UINT64_MAX, {range});
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(0 == f.inexact);
+  CHECK(10 == f.matched);
 }
 
 namespace {
@@ -5290,12 +5311,11 @@ TEST_CASE("a filter takes a predicate list for each column") {
   CHECK(0 == f.inexact);
 }
 
-// Verify the predicates of a text column are tested on the codes, and a
-// not-equal is left to the caller.
+// Verify the predicates of a text column are tested exactly: on the
+// codes of a dictionary, and on the keys of the delta rows.
 // 1. Load 2.5R rows of c: a = i, b = "n" + i % 7.
-// 2. a < 100 and b = 'n3': the row groups' rows are exact; the delta
-//    rows are not, as b is not tested there.
-// 3. b <> 'n3': nothing is tested on b; every batch says so.
+// 2. a < 100 and b = 'n3': the rows with i % 7 = 3.
+// 3. b <> 'n3': the other rows, delta rows too.
 TEST_CASE("a filter tests a text predicate on the codes") {
   col_db_t db;
   db.begin();
@@ -5318,12 +5338,17 @@ TEST_CASE("a filter tests a text predicate on the codes") {
   }
   CHECK(want == f.matched);
   CHECK(0 == f.inexact);
-  CHECK(1 == f.delta_inexact);
+  CHECK(0 == f.delta_inexact);
   // 3. Not equal.
   f = run_cols(db, c, {{}, {pred(col_op_t::ne, d3)}});
   REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
-  CHECK(size_t(n) == f.matched);
-  CHECK(2 == f.inexact);
+  size_t others = 0;
+  for (int i = 0; i < n; i++) {
+    others += 3 != i % 7;
+  }
+  CHECK(others == f.matched);
+  CHECK(0 == f.inexact);
+  CHECK(0 == f.delta_inexact);
 }
 
 // Verify nulls, IN, <> and the null tests of a numeric column.
@@ -5387,4 +5412,56 @@ TEST_CASE("a filter refuses a list for a column that is not there") {
   filtered_t f = run_cols(db, c, {{}, {}, {}});
   CHECK(-1 == f.rc);
   CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
+}
+
+// Verify a filter reads a column added after the seal as its missing
+// value, for a number and for a text, and as null with none.
+// 1. Load 1.5R rows of c, then ADD COLUMN z int4 missing 42, t text
+//    missing 'old', and w int4 with none.
+// 2. z = 42 marks every row; z = 7 none.
+// 3. t = 'old' every row, t <> 'old' none, t = 'new' none.
+// 4. w IS NULL every row; w = 1 none.
+TEST_CASE("a filter reads a column added after the seal") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. The rows, and the columns.
+  const int n = rg_n + rg_n / 2;
+  load_rows(db, c, n);
+  int32_t v42 = 42;
+  std::string z_missing(reinterpret_cast<const char *>(&v42), 4);
+  std::string t_missing = sm2::make_varlena("old");
+  db.begin();
+  REQUIRE(sm3::add_column(db.ss, c, {"z", sm2::type_int4.code, -1, false},
+                          std::string_view(z_missing)) == 0);
+  REQUIRE(sm3::add_column(db.ss, c, {"t", sm2::type_text.code, -1, false},
+                          std::string_view(t_missing)) == 0);
+  REQUIRE(sm3::add_column(db.ss, c, {"w", sm2::type_int4.code, -1, false},
+                          std::nullopt) == 0);
+  db.commit();
+  using sm3::col_op_t;
+  auto of = [&](size_t col, sm3::col_pred_t p) {
+    sm3::col_filters_t fs(col + 1);
+    fs[col].push_back(std::move(p));
+    filtered_t f = run_cols(db, c, fs);
+    REQUIRE_MESSAGE(0 == f.rc, std::string(sm1::errmsg()));
+    CHECK(0 == f.inexact);
+    return f.matched;
+  };
+  // (an error message is read before the next call)
+  // 2. A number.
+  CHECK(size_t(n) == of(2, pred(col_op_t::eq, sm2::datum_from_int32(42))));
+  CHECK(0 == of(2, pred(col_op_t::eq, sm2::datum_from_int32(7))));
+  // 3. A text.
+  auto text = [](const std::string &v) {
+    return reinterpret_cast<sm2::datum_t>(v.data());
+  };
+  std::string old = sm2::make_varlena("old"), fresh = sm2::make_varlena("new");
+  CHECK(size_t(n) == of(3, pred(col_op_t::eq, text(old))));
+  CHECK(0 == of(3, pred(col_op_t::ne, text(old))));
+  CHECK(0 == of(3, pred(col_op_t::eq, text(fresh))));
+  // 4. No missing value: null.
+  CHECK(size_t(n) == of(4, pred(col_op_t::is_null)));
+  CHECK(0 == of(4, pred(col_op_t::eq, sm2::datum_from_int32(1))));
 }

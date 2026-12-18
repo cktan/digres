@@ -1292,7 +1292,9 @@ A scan at a snapshot:
 ### 12.2 The filter
 
 `tbl_filter_open`, `tbl_filter_next` and `tbl_filter_close`
-(`sm3/include/sm3.h`) run a program of ty's evaluation engine
+(`sm3/include/sm3.h`; `sm_filter_open`, `sm_filter_next` and
+`sm_filter_close` in [`SM_API.md`](SM_API.md)) run a program of
+ty's evaluation engine
 ([`../ty/EVAL_PLAN.md`](../ty/EVAL_PLAN.md)) on the rows of a
 table, and give a byte for each row: 1 where the program is true.
 The executor decides what to do with the bytes, such as to count
@@ -1342,12 +1344,19 @@ and the bound `x = 10`. A test of a text column, such as `t =
      The CG's codes are not copied.
   4. No run, no value of the dictionary meets the bound: the
      RG has no batch.
-- **A keyed bound is exact only where the CG has a dictionary.**
-  A writer chooses a dictionary only if it is smaller than plain
-  (§5.2), so a column with many distinct values, or an annexed
-  value, has none. The delta store has none either. There the
-  bound only prunes, and the batch says `exact` is false: the
-  executor tests each row.
+- **Where a CG has no dictionary, the keyed bound is tested by the
+  key of each row's value.** A writer chooses a dictionary only if
+  it is smaller than plain (§5.2), so a column with many distinct
+  values has none. Its keys may also be of another version of the
+  collation's order, which a search of the dictionary cannot use.
+  The delta store has no dictionary either. A key is made for each
+  row, which costs more, most with a collation's sort key. A
+  `<>` is a keyed bound of the one key a value must not have.
+- **A long value, kept in the annex, is not tested:** its key is
+  not at hand. Its row is 1, and the batch says `exact` is false.
+- **A column added since the seal has no CG:** its rows have the
+  missing value, or are null if it was added with none. The
+  filter tests the value once for the row group.
 - **The caller gives predicates, a list for each column.** For a
   table `(a, b, c, d)` and `b = 10 AND c = 20 AND d = 40`, the
   lists are `{}`, `{eq 10}`, `{eq 20}`, `{eq 40}`
@@ -1362,8 +1371,8 @@ and the bound `x = 10`. A test of a text column, such as `t =
      each constant a scalar parameter, so a float has no text
      form.
   3. For a column of another type, a keyed bound, tested on the
-     codes. `ne` and `is_null` cannot be, so the batch is not
-     exact.
+     codes or on the keys of the values. `ne` is a keyed bound
+     of the key a value must not have.
 - **A column that no predicate names is not read.**
 - **A dictionary CG of a numeric column is still expanded** for
   the program, which reads flat values.

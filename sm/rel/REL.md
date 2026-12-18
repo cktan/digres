@@ -996,6 +996,20 @@ prunes: a row that meets none may come.
 (scan-columns ev [:a] [[:a :>= 15000]])
 ```
 
+### `(scan-filter table [[col op value] ...] [:from first] [:to last])`
+The batches of a filter of a column store table
+(`sm_filter_open`, [`COLSTORE.md`](../COLSTORE.md#122-the-filter)
+§12.2). Each is `[rg_id ver n exact ids]`: `n` the rows of the
+batch, `ids` the `_id`s of those that meet every test, in order,
+and `rg_id` 0 for a batch of the delta store's rows. `exact` is
+false where a test was not made in the batch. `op` is `:=`,
+`:<>`, `:<`, `:<=`, `:>=`, `:>`, `:null`, `:not-null`, or `:in`
+with a tuple of values.
+
+```janet
+(scan-filter ev [[:a := 10] [:kind :in ["click" "view"]]])
+```
+
 ### `(idx-scan index [:ge lo] [:gt lo] [:le hi] [:lt hi])`
 Scans a secondary index across key prefix bounds.
 Bounds are tuples matching key prefix columns.

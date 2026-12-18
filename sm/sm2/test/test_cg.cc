@@ -689,7 +689,8 @@ std::string show(const std::vector<sm2::cg_code_range_t> &r) {
 // 2. An equality is one code; an IN is its codes, joined where they touch.
 // 3. A range is a run; a value that is not in the dictionary is no code,
 //    though it is between two that are.
-// 4. IS NULL cannot be said, and a CG with no dictionary is not asked.
+// 4. Keys of another version of the order cannot be searched.
+// 5. IS NULL cannot be said, and a CG with no dictionary is not asked.
 TEST_CASE("a bound is a run of the codes of a dictionary") {
   auto k = [](const char *s) { return key(sm2::type_text, s); };
   // 1. The CG.
@@ -707,15 +708,15 @@ TEST_CASE("a bound is a run of the codes of a dictionary") {
   REQUIRE(4 == v.dict_n);
   std::vector<sm2::cg_code_range_t> r;
   // 2. An equality, and a set.
-  CHECK(1 == sm2::cg_code_ranges(col, cg, eq(k("b")), r));
+  CHECK(1 == sm2::cg_code_ranges(col, b.stats, cg, eq(k("b")), r));
   CHECK("1-2 " == show(r));
   sm2::cg_bound_t in;
   in.has_in = true;
   in.in = {k("c"), k("b"), k("a"), k("zz")};
-  CHECK(1 == sm2::cg_code_ranges(col, cg, in, r));
+  CHECK(1 == sm2::cg_code_ranges(col, b.stats, cg, in, r));
   CHECK("0-3 " == show(r));
   in.in = {k("a"), k("c")};
-  CHECK(1 == sm2::cg_code_ranges(col, cg, in, r));
+  CHECK(1 == sm2::cg_code_ranges(col, b.stats, cg, in, r));
   CHECK("0-1 2-3 " == show(r));
   // 3. Ranges.
   sm2::cg_bound_t range;
@@ -725,17 +726,21 @@ TEST_CASE("a bound is a run of the codes of a dictionary") {
   range.has_hi = true;
   range.hi_incl = true;
   range.hi = k("c");
-  CHECK(1 == sm2::cg_code_ranges(col, cg, range, r));
+  CHECK(1 == sm2::cg_code_ranges(col, b.stats, cg, range, r));
   CHECK("1-3 " == show(r));
-  CHECK(1 == sm2::cg_code_ranges(col, cg, eq(k("bb")), r));
+  CHECK(1 == sm2::cg_code_ranges(col, b.stats, cg, eq(k("bb")), r));
   CHECK(r.empty());
   range.lo = k("d");
-  CHECK(1 == sm2::cg_code_ranges(col, cg, range, r));
+  CHECK(1 == sm2::cg_code_ranges(col, b.stats, cg, range, r));
   CHECK(r.empty());
-  // 4. IS NULL, and a plain CG.
+  // 4. Keys of another version of the order say nothing.
+  sm2::cg_stats_t other = b.stats;
+  other.key_version = "another";
+  CHECK(0 == sm2::cg_code_ranges(col, other, cg, eq(k("b")), r));
+  // 5. IS NULL, and a plain CG.
   sm2::cg_bound_t isnull;
   isnull.is_null = true;
-  CHECK(0 == sm2::cg_code_ranges(col, cg, isnull, r));
+  CHECK(0 == sm2::cg_code_ranges(col, b.stats, cg, isnull, r));
   sm2::cg_close(cg);
   std::vector<std::string> u;
   for (int i = 0; i < 20; i++) {
@@ -744,7 +749,7 @@ TEST_CASE("a bound is a run of the codes of a dictionary") {
   sm2::cg_built_t p;
   REQUIRE(sm2::cg_build(col, values(u), p) == 0);
   cg = open_built(col, p);
-  CHECK(0 == sm2::cg_code_ranges(col, cg, eq(k("unique1005")), r));
+  CHECK(0 == sm2::cg_code_ranges(col, p.stats, cg, eq(k("unique1005")), r));
   sm2::cg_close(cg);
 }
 
@@ -777,9 +782,9 @@ TEST_CASE("values of one key are a run of codes") {
   REQUIRE(3 == v.dict_n);
   // 2. One run for two values.
   std::vector<sm2::cg_code_range_t> r;
-  CHECK(1 == sm2::cg_code_ranges(col, cg, eq(k("a")), r));
+  CHECK(1 == sm2::cg_code_ranges(col, b.stats, cg, eq(k("a")), r));
   CHECK("0-2 " == show(r));
-  CHECK(1 == sm2::cg_code_ranges(col, cg, eq(k("B")), r));
+  CHECK(1 == sm2::cg_code_ranges(col, b.stats, cg, eq(k("B")), r));
   CHECK("2-3 " == show(r));
   sm2::cg_close(cg);
   sm2::collation_close(ci);

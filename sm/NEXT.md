@@ -393,9 +393,25 @@ Owed, and blocking nothing above:
     of what is left.
   - **A bulk load draws each `_id` from the sequence one at a
     time**, as sm1 has no draw of a batch (§9.2).
-  - **Nothing reads the `sorted` bit or the distinct count**, and
-    a predicate is not evaluated on dictionary codes (§5.2,
-    §6.1). Each waits for the columnar executor.
+  - **Nothing reads the `sorted` bit or the distinct count**
+    (§5.2, §6.1). It waits for the columnar executor. A filter
+    (`sm_filter_*`, [`COLSTORE.md`](COLSTORE.md#122-the-filter)
+    §12.2) tests a predicate on a dictionary's codes.
+  - **The filter is not called yet.** Left, in order:
+    - digres builds the predicates from `qual_bounds()` in
+      `smstore.c`, and says when a bound is wider than the
+      qual (a decimal's widening): the caller then tests the
+      rows;
+    - the executor counts the matches of a batch for
+      `SELECT count(*)`;
+    - a text predicate on a plain CG, or a delta row, makes the
+      key of each row: a dictionary of the delta store's rows,
+      or the sort key of a CG's values kept with it, would
+      avoid that;
+    - `>= AND <=` on one column is two runs of codes: one run
+      would do;
+    - `NOT BETWEEN` and `SYMMETRIC` are not pushed: a set of
+      two ranges would do.
   - **The commit's trigger of RG compaction is 2,000 markers**,
     a fifth of a full RG, whatever the RG's rows; a scan
     catches a small RG (§11.1).

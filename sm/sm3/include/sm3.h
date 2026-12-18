@@ -1984,6 +1984,11 @@ int tbl_scan_rows(table_t* table, scan_t*& out);
 struct col_bound_t {
     int32_t         attnum;
     sm2::cg_bound_t bound;
+    /*
+     * A filter's keyed bound only: the row must not equal the key
+     * in bound.in[0] (<>), not meet the bound.
+     */
+    bool            negate = false;
 };
 
 /*
@@ -2017,9 +2022,9 @@ struct col_batch_t {
     const uint8_t*   match = nullptr;
     /*
      * Whether match is exactly what the program and the keyed bounds
-     * give. False if a keyed bound was not tested in this batch, a
-     * column with no dictionary or a delta row: match then holds rows
-     * that may fail it, and the caller tests them.
+     * give. False if a keyed bound was not tested on a row, a long
+     * value kept in the annex, whose key is not at hand: match is 1 for
+     * that row, and the caller tests it.
      */
     bool exact = true;
 };
@@ -2037,12 +2042,13 @@ struct col_batch_t {
  * attnums: then the keyed bounds decide alone.
  *
  * keyed are bounds, on columns of any type, that the filter tests
- * on the codes of a dictionary CG, as a run of codes (sm2::
- * cg_code_ranges): t = 'abc' is an equality on an integer. A
- * keyed bound also prunes, as one of bounds. A row group none of
- * whose dictionary values meets a keyed bound is skipped. Where a
- * CG has no dictionary, the bound is not tested: the batch is
- * not exact.
+ * on the keys of the values. On a dictionary CG it tests the codes,
+ * as a run of codes (sm2::cg_code_ranges): t = 'abc' is an equality
+ * on an integer, and a row group none of whose dictionary values
+ * meets it is skipped. Where a CG has no dictionary, or its keys are
+ * of another version of the collation's order, it makes the key of
+ * each row, which costs more. A keyed bound also prunes, as one of
+ * bounds.
  *
  * SM_ERR_INVALID for a program that does not compile or does not
  * fit the columns, or a table that is not a column store table.
@@ -2100,9 +2106,9 @@ using col_filters_t = std::vector<std::vector<col_pred_t>>;
  *   - a test on the codes of a dictionary CG, for a column of any other
  *     type (tbl_filter_open's keyed bounds).
  *
- * A batch is exact unless a predicate of a column of another type is
- * not tested there: a CG with no dictionary, a delta row, ne, or
- * is_null. A column that no predicate names is not read. SM_ERR_INVALID
+ * A batch is exact unless a value is a long one, kept in the annex,
+ * whose key is not at hand: its row is 1 for the caller to test. A
+ * column that no predicate names is not read. SM_ERR_INVALID
  * for a table that is not a column store table, or a filter list for a
  * column the table has not. Returns 0 or -1.
  */

@@ -3342,6 +3342,125 @@ static Janet cfun_scan_columns(int32_t argc, Janet *argv) {
 }
 
 /*
+ * (scan-filter table [[col op value] ...] [:from first] [:to last]): the
+ * batches of a filter of a column store table (sm_filter_open), each
+ * [rg_id ver n exact ids]: ids those of its rows that match, in order, and
+ * rg_id 0 the delta store's rows. op is := :<> :< :<= :>= :> :null
+ * :not-null, or :in with a tuple of values; a column's tests are
+ * all met.
+ */
+static Janet cfun_scan_filter(int32_t argc, Janet *argv) {
+  janet_arity(argc, 2, -1);
+  session_ctx_t *s = require_session();
+  table_def_t *p_tdef =
+      need_table(s, identifier_of(argv[0]), SM_LOCKMODE_IS, "scan-filter");
+  sm_tbl_t *tbl = p_tdef->tbl;
+  JanetView tests = janet_getindexed(argv, 1);
+  std::vector<sm_pred_t> preds;
+  std::vector<row_values_t> held;
+  held.reserve(tests.len);
+  for (int32_t i = 0; i < tests.len; i++) {
+    JanetView t = janet_getindexed(&tests.items[i], 0);
+    if (t.len < 2) {
+      janet_panicf("scan-filter: a test is [col op value]");
+    }
+    size_t at = column_place(p_tdef, t.items[0], "scan-filter");
+    std::string op =
+        reinterpret_cast<const char *>(janet_getkeyword(&t.items[1], 0));
+    sm_pred_t p{};
+    p.attnum = static_cast<int32_t>(at);
+    if (op == "null" || op == "not-null") {
+      p.op = op == "null" ? SM_OP_IS_NULL : SM_OP_NOT_NULL;
+      preds.push_back(p);
+      continue;
+    }
+    if (t.len < 3) {
+      janet_panicf("scan-filter: %s needs a value", op.c_str());
+    }
+    const Janet *items = &t.items[2];
+    int32_t n = 1;
+    if (op == "in") {
+      JanetView v = janet_getindexed(&t.items[2], 0);
+      items = v.items;
+      n = v.len;
+    }
+    held.emplace_back(static_cast<size_t>(n));
+    row_values_t &vals = held.back();
+    for (int32_t j = 0; j < n; j++) {
+      if (janet_to_value(items[j], p_tdef->columns[at], vals.bufs[j],
+                         &vals.values[j], &vals.isnull[j]) != 0) {
+        janet_panicf("scan-filter: a value not of the column's type");
+      }
+    }
+    if (op == "in") {
+      p.op = SM_OP_IN;
+      p.in = vals.values.data();
+      p.n_in = static_cast<size_t>(n);
+    } else {
+      p.value = vals.values[0];
+      if (op == "=") {
+        p.op = SM_OP_EQ;
+      } else if (op == "<>") {
+        p.op = SM_OP_NE;
+      } else if (op == "<") {
+        p.op = SM_OP_LT;
+      } else if (op == "<=") {
+        p.op = SM_OP_LE;
+      } else if (op == ">") {
+        p.op = SM_OP_GT;
+      } else if (op == ">=") {
+        p.op = SM_OP_GE;
+      } else {
+        janet_panicf("scan-filter: no op %s", op.c_str());
+      }
+    }
+    preds.push_back(p);
+  }
+  uint64_t first = 0, last = UINT64_MAX;
+  for (int32_t i = 2; i + 1 < argc; i += 2) {
+    std::string key = reinterpret_cast<const char *>(janet_getkeyword(argv, i));
+    uint64_t v = static_cast<uint64_t>(janet_getinteger64(argv, i + 1));
+    if (key == "from") {
+      first = v;
+    } else if (key == "to") {
+      last = v;
+    } else {
+      janet_panicf("scan-filter: no option :%s", key.c_str());
+    }
+  }
+  sm_filter_t *f = nullptr;
+  if (sm_filter_open(tbl, preds.data(), preds.size(), first, last, &f) != 0) {
+    panic_sm_error("scan-filter sm_filter_open");
+  }
+  JanetArray *out = janet_array(4);
+  sm_batch_t b;
+  int rc;
+  while ((rc = sm_filter_next(f, &b)) == 0) {
+    JanetArray *ids = janet_array(16);
+    for (uint32_t i = 0; i < b.n; i++) {
+      if (b.match[i]) {
+        janet_array_push(ids, janet_wrap_number(static_cast<double>(b.ids[i])));
+      }
+    }
+    Janet *row = janet_tuple_begin(5);
+    row[0] = janet_wrap_number(static_cast<double>(b.rg_id));
+    row[1] = janet_wrap_number(static_cast<double>(b.ver));
+    row[2] = janet_wrap_number(static_cast<double>(b.n));
+    row[3] = janet_wrap_boolean(b.exact);
+    row[4] = janet_wrap_tuple(janet_tuple_n(ids->data, ids->count));
+    janet_array_push(out, janet_wrap_tuple(janet_tuple_end(row)));
+  }
+  if (rc < 0) {
+    if (!engine_aborted()) {
+      sm_filter_close(f);
+    }
+    panic_sm_error("scan-filter sm_filter_next");
+  }
+  sm_filter_close(f);
+  return janet_wrap_array(out);
+}
+
+/*
  * (scan-count table [:from first] [:to last]): the rows (scan) gives,
  * counted, none decoded. Each is stepped to in the cursor's pin, as
  * digres's scans step (sm_row_scannxt with a ref).
@@ -3991,6 +4110,7 @@ static const JanetReg s_rel_cfuns[] = {
     {"_scan", cfun_scan, "internal"},
     {"_scan-count", cfun_scan_count, "internal"},
     {"_scan-columns", cfun_scan_columns, "internal"},
+    {"_scan-filter", cfun_scan_filter, "internal"},
     {"_idx-scan", cfun_idx_scan, "internal"},
     {"_idx-rows", cfun_idx_rows, "internal"},
     {"_idx-entries", cfun_idx_entries, "internal"},
@@ -4156,6 +4276,8 @@ static const char *s_prelude = R"janet(
   ~(_scan-count (string ',tbl) ,;rest))
 (defmacro scan-columns [tbl & rest]
   ~(_scan-columns (string ',tbl) ,;rest))
+(defmacro scan-filter [tbl & rest]
+  ~(_scan-filter (string ',tbl) ,;rest))
 
 (defmacro seal [tbl]
   ~(_seal (string ',tbl)))
