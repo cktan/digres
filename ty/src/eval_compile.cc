@@ -746,3 +746,29 @@ void ty_prog_dump(const ty_prog_t *prog, std::string &out) {
     out += '\n';
   }
 }
+
+static_assert(int(ty_internal::vtype_t::i16) == TY_EVAL_I16 &&
+              int(ty_internal::vtype_t::i32) == TY_EVAL_I32 &&
+              int(ty_internal::vtype_t::i64) == TY_EVAL_I64 &&
+              int(ty_internal::vtype_t::f32) == TY_EVAL_F32 &&
+              int(ty_internal::vtype_t::f64) == TY_EVAL_F64 &&
+              int(ty_internal::vtype_t::boolean) == TY_EVAL_BOOL);
+
+/* A slot's type and vector-ness, as ty_eval.h gives them. */
+static ty_eval_slot_t slot_of(const ty_internal::slot_type_t &s) {
+  // vtype_t and ty_eval_type_t list the types in one order.
+  return {static_cast<ty_eval_type_t>(int(s.type)), s.vec};
+}
+
+/* The number of parameters; see ty_eval.h. */
+size_t ty_prog_nparams(const ty_prog_t *prog) { return prog->params.size(); }
+
+/* Parameter i's type; see ty_eval.h. */
+ty_eval_slot_t ty_prog_param(const ty_prog_t *prog, size_t i) {
+  return slot_of(prog->params[i].type);
+}
+
+/* The result's type; see ty_eval.h. */
+ty_eval_slot_t ty_prog_result(const ty_prog_t *prog) {
+  return slot_of(prog->result);
+}

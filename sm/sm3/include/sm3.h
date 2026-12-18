@@ -1998,6 +1998,75 @@ int tbl_scan_columns(table_t* table, std::vector<bool> cols,
                      std::vector<col_bound_t> bounds, uint64_t first,
                      uint64_t last, scan_t*& out);
 
+/* A filter of a column store table's rows (../COLSTORE.md §12.2). */
+struct col_filter_t;
+
+/*
+ * Rows of a filter's result: n rows, each with its _id, and match[i]
+ * 1 if the program is true on row i, else 0: a row false, null,
+ * deleted or outside first..last is 0. A row group's batch has
+ * rg_id and ver, and row i is its rno i; rg_id 0 is a batch of
+ * delta rows. The arrays are valid until the next tbl_filter_next
+ * or tbl_filter_close.
+ */
+struct col_batch_t {
+    uint32_t         n = 0;
+    uint64_t         rg_id = 0;
+    uint32_t         ver = 0;
+    const uint64_t*  ids = nullptr;
+    const uint8_t*   match = nullptr;
+    /*
+     * Whether match is exactly what the program and the keyed bounds
+     * give. False if a keyed bound was not tested in this batch, a
+     * column with no dictionary or a delta row: match then holds rows
+     * that may fail it, and the caller tests them.
+     */
+    bool exact = true;
+};
+
+/*
+ * Open a filter over the rows first..last of a column store table,
+ * at the transaction's view: program is one fn form of ty's
+ * evaluation engine (../../ty/EVAL_PLAN.md §4) whose parameters are
+ * all vectors, the columns attnums in order, each of the type its
+ * parameter declares (int2 i16, int4 i32, int8 i64, float4 f32,
+ * float8 f64, bool bool), and whose result is a vector of bool.
+ * Only the row groups whose zonemaps and filters may hold a row
+ * that meets every bound are read (../COLSTORE.md §12): bounds
+ * prune, and the program decides. program may be empty, with no
+ * attnums: then the keyed bounds decide alone.
+ *
+ * keyed are bounds, on columns of any type, that the filter tests
+ * on the codes of a dictionary CG, as a run of codes (sm2::
+ * cg_code_ranges): t = 'abc' is an equality on an integer. A
+ * keyed bound also prunes, as one of bounds. A row group none of
+ * whose dictionary values meets a keyed bound is skipped. Where a
+ * CG has no dictionary, the bound is not tested: the batch is
+ * not exact.
+ *
+ * SM_ERR_INVALID for a program that does not compile or does not
+ * fit the columns, or a table that is not a column store table.
+ * Returns 0 or -1.
+ */
+int tbl_filter_open(table_t* table, std::string_view program,
+                    std::vector<int32_t> attnums,
+                    std::vector<col_bound_t> bounds,
+                    std::vector<col_bound_t> keyed, uint64_t first,
+                    uint64_t last, col_filter_t*& out);
+
+/*
+ * The next batch of a filter: the row groups' in the order of the
+ * scan, one row group each, then the delta store's rows, up to a row
+ * group's rows each. 0 with batch, 1 past the last, or -1: also for
+ * a row of the program that fails where it is valid and not
+ * deleted, as PostgreSQL would raise (a division by zero), with
+ * the message of ty's error.
+ */
+int tbl_filter_next(col_filter_t* filter, col_batch_t& batch);
+
+/* Close a filter; nullptr is a no-op. */
+void tbl_filter_close(col_filter_t* filter);
+
 /*
  * Fold the delete markers of version ver of row group rg_id of a
  * column store table into its validmap (../COLSTORE.md §11.1), in the caller's

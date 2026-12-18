@@ -39,6 +39,26 @@ ty_prog_t *compile(const std::string &text) {
 
 } // namespace
 
+// Verify that a program says its parameters' and its result's types.
+// 1. Compile a filter of one vector parameter and one scalar.
+// 2. Check the number of parameters, and each one's type and shape.
+// 3. Check the result's type and shape.
+TEST_CASE("a program says what it declared") {
+  // 1. The program.
+  ty_prog_t *p =
+      compile("(fn [x:i32.v k:f64] (cmp.eq.i32.v x (splat.i32 10)))");
+  // 2. Its parameters.
+  REQUIRE(2 == ty_prog_nparams(p));
+  CHECK(TY_EVAL_I32 == ty_prog_param(p, 0).type);
+  CHECK(ty_prog_param(p, 0).vec);
+  CHECK(TY_EVAL_F64 == ty_prog_param(p, 1).type);
+  CHECK(!ty_prog_param(p, 1).vec);
+  // 3. Its result.
+  CHECK(TY_EVAL_BOOL == ty_prog_result(p).type);
+  CHECK(ty_prog_result(p).vec);
+  ty_prog_free(p);
+}
+
 // Verify the bytecode of EVAL_PLAN.md §1's example: scalar parts once, splat
 // to a vector, the vector compares, and.
 // 1. Compile it.

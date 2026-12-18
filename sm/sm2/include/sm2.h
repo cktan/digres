@@ -1710,6 +1710,24 @@ void cg_vec(const cg_t* cg, cg_vec_t& out);
  */
 int cg_get(const cg_t* cg, uint32_t i, std::string_view& datum);
 
+/* A run of a dictionary's codes: lo <= code < hi. */
+struct cg_code_range_t {
+    uint32_t lo;
+    uint32_t hi;
+};
+
+/*
+ * The codes of a dictionary CG whose values meet b, into ranges: sorted,
+ * apart and not touching. The dictionary is in key order, so a value's
+ * place is a search by key, and the values of one key, such as 'a' and
+ * 'A' under a case-insensitive collation, are one run
+ * (../COLSTORE.md §5.2). Returns 1 with the ranges, none if no value
+ * meets b; 0 if it cannot say, a CG with no dictionary or b with IS
+ * NULL, and the caller tests each row; or -1 with the error set.
+ */
+int cg_code_ranges(const cg_column_t& col, const cg_t* cg,
+                   const cg_bound_t& b, std::vector<cg_code_range_t>& out);
+
 /*
  * Whether a CG with these statistics and this filter may hold a
  * row that meets b (../COLSTORE.md §6.2): false means no row can,

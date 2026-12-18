@@ -361,8 +361,8 @@ The rows of an RG that `rewrite_table` wrote (§9.2) may not be in
 - **The writer of the CG chooses.** It uses a dictionary if the
   dictionary and its codes are smaller than plain.
 - **A read decodes it into arrays**, of values and of codes
-  (§5.5). digres evaluates a predicate on each row's datums. A
-  predicate evaluated on codes waits for the columnar executor.
+  (§5.5). digres evaluates a predicate on each row's datums. The
+  filter tests a bound on the codes (§12.2).
 
 ### 5.3 The layout of a file
 
@@ -1288,6 +1288,68 @@ A scan at a snapshot:
   places only, and the distinct counts come out low. One
   hundred RGs of 300 rows each spread the sample over the
   table.
+
+### 12.2 The filter
+
+`tbl_filter_open`, `tbl_filter_next` and `tbl_filter_close`
+(`sm3/include/sm3.h`) run a program of ty's evaluation engine
+([`../ty/EVAL_PLAN.md`](../ty/EVAL_PLAN.md)) on the rows of a
+table, and give a byte for each row: 1 where the program is true.
+The executor decides what to do with the bytes, such as to count
+them. sm3 does not know the query.
+
+```sql
+SELECT count(*) FROM t WHERE t.x = 10;
+```
+
+The executor passes the program
+`(fn [x:i32.v] (cmp.eq.i32.v x (splat.i32 10)))`, the column `x`,
+and the bound `x = 10`. A test of a text column, such as `t =
+'abc'`, goes as a keyed bound with no program.
+
+1. Compile the program, and check its parameters against the
+   columns: `int2` is `i16`, `int4` is `i32`, `int8` is `i64`,
+   `float4` is `f32`, `float8` is `f64`, and `bool` is `bool`.
+   The result must be a vector of `bool`.
+2. For each RG version, skip it if its zonemap or its filter
+   proves that no row meets the bounds (§6.2). No CG is read.
+3. Read the CGs of the program's columns only. A dictionary CG is
+   made flat first.
+4. Mark each deleted row, and each row outside the `_id` range,
+   as not valid on input. The program does not compute it, and it
+   cannot raise an error.
+5. Run the program on the RG's rows. A row is 1 if its result is
+   true, and not null.
+6. After the RGs, run the program on each delta row, one row a
+   run, and give the rows in batches of up to an RG's rows.
+
+- **The bounds prune; the program decides.** The caller passes
+  both. A bound that is too wide costs a read of an RG, never a
+  wrong row.
+- **A valid row that fails raises.** `tbl_filter_next` returns -1
+  with ty's message, as PostgreSQL would for a division by zero.
+- **A keyed bound is tested on the codes** of a dictionary CG.
+  It is for a column of any type, text included: `t = 'abc'` is
+  an integer test on `t`'s codes, and ty needs no text type.
+  1. Search the dictionary by key. It is in key order, so this
+     is a binary search (`sm2::cg_code_ranges`).
+  2. The bound is a run of codes: one for `=`, one for each
+     key of an `IN` (joined where they touch), and one for a
+     range. The values of one key are one run: `'a'` and `'A'`
+     under a case-insensitive collation, or `char(n)` values
+     that differ in trailing spaces.
+  3. Run `lo <= code < hi` on the `uint16_t` codes, as `i16`.
+     The CG's codes are not copied.
+  4. No run, no value of the dictionary meets the bound: the
+     RG has no batch.
+- **A keyed bound is exact only where the CG has a dictionary.**
+  A writer chooses a dictionary only if it is smaller than plain
+  (§5.2), so a column with many distinct values, or an annexed
+  value, has none. The delta store has none either. There the
+  bound only prunes, and the batch says `exact` is false: the
+  executor tests each row.
+- **A dictionary CG of a numeric column is still expanded** for
+  the program, which reads flat values.
 
 ---
 

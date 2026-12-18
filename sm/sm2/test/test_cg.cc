@@ -662,3 +662,125 @@ TEST_CASE("a CG refuses a pointer that is not an annex pointer") {
   CHECK(sm2::cg_build(col, std::vector<sm2::cg_value_t>{{p}}, b) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
 }
+
+namespace {
+
+/* Open the file of a built CG; the caller closes it. */
+sm2::cg_t *open_built(const sm2::cg_column_t &col, const sm2::cg_built_t &b) {
+  sm2::cg_t *cg = nullptr;
+  REQUIRE_MESSAGE(sm2::cg_open(b.file, col.type, cg) == 0, sm1::errmsg());
+  return cg;
+}
+
+/* The ranges as "lo-hi" texts, in order. */
+std::string show(const std::vector<sm2::cg_code_range_t> &r) {
+  std::string s;
+  for (const sm2::cg_code_range_t &x : r) {
+    s += std::to_string(x.lo) + "-" + std::to_string(x.hi) + " ";
+  }
+  return s;
+}
+
+} // namespace
+
+// Verify a bound is a run of codes of a dictionary CG, found by key.
+// 1. A text CG of 300 rows cycling "a", "b", "c", "d": a dictionary
+//    of four, in key order, codes 0 to 3.
+// 2. An equality is one code; an IN is its codes, joined where they touch.
+// 3. A range is a run; a value that is not in the dictionary is no code,
+//    though it is between two that are.
+// 4. IS NULL cannot be said, and a CG with no dictionary is not asked.
+TEST_CASE("a bound is a run of the codes of a dictionary") {
+  auto k = [](const char *s) { return key(sm2::type_text, s); };
+  // 1. The CG.
+  std::vector<std::string> d;
+  const char *const names[] = {"c", "a", "d", "b"};
+  for (int i = 0; i < 300; i++) {
+    d.push_back(datum(sm2::type_text, names[i % 4]));
+  }
+  sm2::cg_column_t col = column(sm2::type_text);
+  sm2::cg_built_t b;
+  REQUIRE(sm2::cg_build(col, values(d), b) == 0);
+  sm2::cg_t *cg = open_built(col, b);
+  sm2::cg_vec_t v;
+  sm2::cg_vec(cg, v);
+  REQUIRE(4 == v.dict_n);
+  std::vector<sm2::cg_code_range_t> r;
+  // 2. An equality, and a set.
+  CHECK(1 == sm2::cg_code_ranges(col, cg, eq(k("b")), r));
+  CHECK("1-2 " == show(r));
+  sm2::cg_bound_t in;
+  in.has_in = true;
+  in.in = {k("c"), k("b"), k("a"), k("zz")};
+  CHECK(1 == sm2::cg_code_ranges(col, cg, in, r));
+  CHECK("0-3 " == show(r));
+  in.in = {k("a"), k("c")};
+  CHECK(1 == sm2::cg_code_ranges(col, cg, in, r));
+  CHECK("0-1 2-3 " == show(r));
+  // 3. Ranges.
+  sm2::cg_bound_t range;
+  range.has_lo = true;
+  range.lo_incl = false;
+  range.lo = k("a");
+  range.has_hi = true;
+  range.hi_incl = true;
+  range.hi = k("c");
+  CHECK(1 == sm2::cg_code_ranges(col, cg, range, r));
+  CHECK("1-3 " == show(r));
+  CHECK(1 == sm2::cg_code_ranges(col, cg, eq(k("bb")), r));
+  CHECK(r.empty());
+  range.lo = k("d");
+  CHECK(1 == sm2::cg_code_ranges(col, cg, range, r));
+  CHECK(r.empty());
+  // 4. IS NULL, and a plain CG.
+  sm2::cg_bound_t isnull;
+  isnull.is_null = true;
+  CHECK(0 == sm2::cg_code_ranges(col, cg, isnull, r));
+  sm2::cg_close(cg);
+  std::vector<std::string> u;
+  for (int i = 0; i < 20; i++) {
+    u.push_back(datum(sm2::type_text, "unique" + std::to_string(1000 + i)));
+  }
+  sm2::cg_built_t p;
+  REQUIRE(sm2::cg_build(col, values(u), p) == 0);
+  cg = open_built(col, p);
+  CHECK(0 == sm2::cg_code_ranges(col, cg, eq(k("unique1005")), r));
+  sm2::cg_close(cg);
+}
+
+// Verify the values of one key are one run under a case-insensitive
+// collation, where "a" and "A" are two values and one key.
+// 1. A CG of 300 rows cycling "a", "A", "b": a dictionary of three.
+// 2. = 'a' is two codes, and = 'b' one.
+TEST_CASE("values of one key are a run of codes") {
+  sm2::collation_t *ci = nullptr;
+  REQUIRE_MESSAGE(sm2::collation_open("und-u-ks-level2", false, "", ci) == 0,
+                  sm1::errmsg());
+  sm2::cg_column_t col{&sm2::type_text, -1, ci};
+  auto k = [&](std::string_view s) {
+    std::string out;
+    REQUIRE(sm2::type_text.key_encode(payload(sm2::type_text, s), -1, ci,
+                                      out) == 0);
+    return out;
+  };
+  // 1. The CG.
+  std::vector<std::string> d;
+  const char *const names[] = {"a", "A", "b"};
+  for (int i = 0; i < 300; i++) {
+    d.push_back(datum(sm2::type_text, names[i % 3]));
+  }
+  sm2::cg_built_t b;
+  REQUIRE(sm2::cg_build(col, values(d), b) == 0);
+  sm2::cg_t *cg = open_built(col, b);
+  sm2::cg_vec_t v;
+  sm2::cg_vec(cg, v);
+  REQUIRE(3 == v.dict_n);
+  // 2. One run for two values.
+  std::vector<sm2::cg_code_range_t> r;
+  CHECK(1 == sm2::cg_code_ranges(col, cg, eq(k("a")), r));
+  CHECK("0-2 " == show(r));
+  CHECK(1 == sm2::cg_code_ranges(col, cg, eq(k("B")), r));
+  CHECK("2-3 " == show(r));
+  sm2::cg_close(cg);
+  sm2::collation_close(ci);
+}

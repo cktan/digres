@@ -293,6 +293,13 @@ int col_scan_open(table_t *table, std::vector<bool> cols,
                   uint64_t id_hi, col_scan_t *&out);
 
 /*
+ * Open the next row group of c that may hold a row, as c->rg, and
+ * set c->open: 0, 1 past the last row group, or -1. The caller
+ * closes c->rg (rg_read_close) and clears c->open when it is done.
+ */
+int col_scan_advance(col_scan_t *c);
+
+/*
  * The next row of the row groups: 0 with id and tuple, the row as
  * sm2's tuple, viewing c until its next call; 1 past the last row
  * group; -1.

@@ -259,6 +259,11 @@ void ty_prog_free(ty_prog_t *prog);
 /* The bytecode as text, one instruction a line: for tests. */
 void ty_prog_dump(const ty_prog_t *prog, std::string &out);
 
+/* What the text declared: a caller checks its columns against it. */
+size_t         ty_prog_nparams(const ty_prog_t *prog);
+ty_eval_slot_t ty_prog_param(const ty_prog_t *prog, size_t i);
+ty_eval_slot_t ty_prog_result(const ty_prog_t *prog);
+
 /* A thread's state for batches of at most max_n rows. */
 int  ty_run_new(const ty_prog_t *prog, uint32_t max_n, ty_run_t **out);
 void ty_run_free(ty_run_t *run);

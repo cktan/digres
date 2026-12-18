@@ -4778,3 +4778,401 @@ TEST_CASE("a row group full at its bytes is eliminated under half its rows") {
   CHECK(scan_rows(db, c).size() == 45);
   sm3::sealer_detach(db.cat);
 }
+
+namespace {
+
+/* What a filter gave: the rows it marked, and its batches. */
+struct filtered_t {
+  size_t matched = 0;     /* rows with match 1 */
+  size_t rows = 0;        /* rows in all batches */
+  size_t rg_batches = 0;  /* batches of a row group */
+  size_t delta_rows = 0;  /* rows of delta batches */
+  size_t inexact = 0;     /* row group batches that are not exact */
+  std::set<uint64_t> ids; /* the _ids marked */
+  int rc = 0;             /* 0, or -1 with sm1::errnum() set */
+};
+
+/*
+ * Open a filter of c with program on attnums, and read it to its end,
+ * in a transaction of its own.
+ */
+filtered_t run_filter(col_db_t &db, uint64_t c, std::string_view program,
+                      std::vector<int32_t> attnums,
+                      std::vector<sm3::col_bound_t> bounds = {},
+                      uint64_t first = 0, uint64_t last = UINT64_MAX,
+                      std::vector<sm3::col_bound_t> keyed = {}) {
+  filtered_t out;
+  db.begin(sm1::xctlevel_t::repeatable_read);
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+  sm3::col_filter_t *f = nullptr;
+  out.rc =
+      sm3::tbl_filter_open(t, program, std::move(attnums), std::move(bounds),
+                           std::move(keyed), first, last, f);
+  while (0 == out.rc) {
+    sm3::col_batch_t b;
+    int rc = sm3::tbl_filter_next(f, b);
+    if (1 == rc) {
+      break;
+    }
+    if (rc < 0) {
+      out.rc = -1;
+      break;
+    }
+    out.rows += b.n;
+    if (0 == b.rg_id) {
+      out.delta_rows += b.n;
+    } else {
+      out.rg_batches++;
+      out.inexact += !b.exact;
+    }
+    for (uint32_t i = 0; i < b.n; i++) {
+      if (b.match[i]) {
+        out.matched++;
+        CHECK(out.ids.insert(b.ids[i]).second);
+      }
+    }
+  }
+  sm3::tbl_filter_close(f);
+  sm3::tbl_close(t);
+  REQUIRE(sm3::abort(db.ss) == 0);
+  return out;
+}
+
+/* The bound a = v on column a (attnum 0), as a scan takes it. */
+sm3::col_bound_t a_equals(int32_t v) {
+  sm3::col_bound_t eq{0, {}};
+  std::string k, d(4, '\0');
+  memcpy(d.data(), &v, 4);
+  REQUIRE(sm2::type_int4.key_encode(d, -1, nullptr, k) == 0);
+  eq.bound.has_lo = eq.bound.has_hi = true;
+  eq.bound.lo = eq.bound.hi = k;
+  return eq;
+}
+
+} // namespace
+
+// Verify a filter marks the rows a program is true on, and the bound's
+// zonemap skips the row groups that cannot match before the program runs.
+// 1. Load two row groups and R / 2 delta rows, a = 0 .. 2.5R - 1.
+// 2. select count(*) where a = 10, with the bound a = 10: one row,
+//    one row group read, and the delta rows tested.
+// 3. The same with no bound: one row, both row groups read.
+// 4. a % 3 = 0 marks a third of the rows, row groups and delta alike.
+TEST_CASE("a filter marks the rows a program is true on") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. The rows.
+  const int n = 2 * rg_n + rg_n / 2;
+  load_rows(db, c, n);
+  const std::string eq10 = "(fn [a:i32.v] (cmp.eq.i32.v a (splat.i32 10)))";
+  // 2. With the bound.
+  filtered_t f = run_filter(db, c, eq10, {0}, {a_equals(10)});
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(1 == f.matched);
+  CHECK(1 == f.rg_batches);
+  CHECK(size_t(rg_n / 2) == f.delta_rows);
+  // 3. With none.
+  f = run_filter(db, c, eq10, {0});
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(1 == f.matched);
+  CHECK(2 == f.rg_batches);
+  CHECK(size_t(n) == f.rows);
+  // 4. A program the bound cannot help.
+  f = run_filter(db, c,
+                 "(fn [a:i32.v] (cmp.eq.i32.v (mod.i32.v a (splat.i32 3)) "
+                 "(splat.i32 0)))",
+                 {0});
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(size_t((n + 2) / 3) == f.matched);
+}
+
+// Verify a deleted row is never marked and never raises, and an _id
+// range limits the rows.
+// 1. Load R rows, a = 0 .. R - 1; the program 100 / a = 1 fails on a = 0.
+// 2. Delete a = 0 .. 29: no row fails, and the rows with a in 51 .. 100
+//    are marked.
+// 3. An _id range of the first 60 rows marks only those a in 51 .. 100
+//    that it holds.
+TEST_CASE("a filter skips deleted rows and rows out of the _id range") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. The failing row.
+  load_rows(db, c, rg_n);
+  const std::string prog =
+      "(fn [a:i32.v] (cmp.eq.i32.v (div.i32.v (splat.i32 100) a) "
+      "(splat.i32 1)))";
+  filtered_t f = run_filter(db, c, prog, {0});
+  CHECK(-1 == f.rc);
+  // 2. Without it.
+  delete_rows(db, c, 0, 30);
+  f = run_filter(db, c, prog, {0});
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(50 == f.matched);
+  // 3. An _id range. The loader draws _ids from 1 in the order of a.
+  f = run_filter(db, c, prog, {0}, {}, 1, 61);
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(10 == f.matched); // a = 51 .. 60: ids 52 .. 61
+}
+
+namespace {
+
+/* Make the table n (x int4, y int8, both null allowed); its oid. */
+uint64_t make_nulls(col_db_t &db) {
+  std::vector<sm3::column_spec_t> cols = {
+      {"x", sm2::type_int4.code, -1, false},
+      {"y", sm2::type_int8.code, -1, false}};
+  uint64_t oid = 0;
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "n", cols, oid, true) == 0);
+  return oid;
+}
+
+} // namespace
+
+// Verify null rows are never marked, a column of few values is read
+// the same, and a program of two columns works.
+// 1. Load 2R rows, with x null where i % 5 is 0, and y = i % 7.
+// 2. x < 10 marks x = 1 .. 9 except 5: 8 rows. A null is not true.
+// 3. x < 10 and y = 3 marks the rows of both.
+TEST_CASE("a filter does not mark a null, and reads two columns") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make_nulls(db);
+  db.commit();
+  // 1. The rows.
+  const int n = 2 * rg_n;
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::loader_t *l = nullptr;
+  REQUIRE(sm3::tbl_load_open(t, l) == 0);
+  size_t both = 0;
+  for (int i = 0; i < n; i++) {
+    sm2::datum_t d[2] = {sm2::datum_from_int32(i),
+                         sm2::datum_from_int64(i % 7)};
+    bool null[2] = {0 == i % 5, false};
+    uint64_t id = 0;
+    REQUIRE(sm3::tbl_load_add(l, d, null, id) == 0);
+    both += !null[0] && i < 10 && 3 == i % 7;
+  }
+  REQUIRE(sm3::tbl_load_close(l) == 0);
+  sm3::tbl_close(t);
+  db.commit();
+  // 2. One column.
+  filtered_t f =
+      run_filter(db, c, "(fn [x:i32.v] (cmp.lt.i32.v x (splat.i32 10)))", {0});
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(8 == f.matched);
+  // 3. Two columns.
+  f = run_filter(db, c,
+                 "(fn [x:i32.v y:i64.v] (and.bool.v "
+                 "(cmp.lt.i32.v x (splat.i32 10)) "
+                 "(cmp.eq.i64.v y (splat.i64 3))))",
+                 {0, 1});
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(both == f.matched);
+}
+
+// Verify a filter refuses a program that does not fit.
+// 1. A parameter of another type than its column.
+// 2. A program of two parameters and one column.
+// 3. A column of a type the language has not.
+// 4. A result that is not a vector of bool.
+// 5. A program that does not compile.
+// 6. A row store table.
+TEST_CASE("a filter refuses a program that does not fit its columns") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  uint64_t r = make(db, "r", false);
+  db.commit();
+  load_rows(db, c, 10);
+  // 1. i64 against int4.
+  filtered_t f =
+      run_filter(db, c, "(fn [a:i64.v] (cmp.eq.i64.v a (splat.i64 1)))", {0});
+  CHECK(-1 == f.rc);
+  CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
+  // 2. Two parameters.
+  f = run_filter(db, c, "(fn [a:i32.v b:i32.v] (cmp.eq.i32.v a b))", {0});
+  CHECK(-1 == f.rc);
+  CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
+  // 3. The text column.
+  f = run_filter(db, c, "(fn [b:i32.v] (cmp.eq.i32.v b b))", {1});
+  CHECK(-1 == f.rc);
+  CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
+  // 4. An i32 result.
+  f = run_filter(db, c, "(fn [a:i32.v] (add.i32.v a a))", {0});
+  CHECK(-1 == f.rc);
+  CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
+  // 5. No program.
+  f = run_filter(db, c, "(fn [a:i32.v] (cmp.eq.i32.v a", {0});
+  CHECK(-1 == f.rc);
+  CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
+  // 6. A row store table.
+  f = run_filter(db, r, "(fn [a:i32.v] (cmp.eq.i32.v a a))", {0});
+  CHECK(-1 == f.rc);
+  CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
+}
+
+// Verify a filter reads only the row groups whose zonemap covers the value
+// and whose filter may hold it.
+// 1. Load 2R rows, x = 2i: even, so 11 is in both zonemaps' range and in
+//    neither row group.
+// 2. x = 11 with the bound: no row group is read, and no row is marked.
+// 3. x = 10 with the bound: the first row group alone, one row marked.
+// 4. x = 10 with no bound: both row groups are read, one row marked.
+TEST_CASE("a filter reads only the row groups whose zonemap and filter allow") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make_nulls(db);
+  db.commit();
+  // 1. The rows.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::loader_t *l = nullptr;
+  REQUIRE(sm3::tbl_load_open(t, l) == 0);
+  for (int i = 0; i < 2 * rg_n; i++) {
+    sm2::datum_t d[2] = {sm2::datum_from_int32(2 * i),
+                         sm2::datum_from_int64(0)};
+    bool null[2] = {false, false};
+    uint64_t id = 0;
+    REQUIRE(sm3::tbl_load_add(l, d, null, id) == 0);
+  }
+  REQUIRE(sm3::tbl_load_close(l) == 0);
+  sm3::tbl_close(t);
+  db.commit();
+  auto prog = [](int v) {
+    return "(fn [x:i32.v] (cmp.eq.i32.v x (splat.i32 " + std::to_string(v) +
+           ")))";
+  };
+  // 2. Inside the range, not in the filter.
+  filtered_t f = run_filter(db, c, prog(11), {0}, {a_equals(11)});
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(0 == f.rg_batches);
+  CHECK(0 == f.matched);
+  // 3. In the first row group only.
+  f = run_filter(db, c, prog(10), {0}, {a_equals(10)});
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(1 == f.rg_batches);
+  CHECK(1 == f.matched);
+  // 4. No bound: every row group is read.
+  f = run_filter(db, c, prog(10), {0});
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(2 == f.rg_batches);
+  CHECK(1 == f.matched);
+}
+
+namespace {
+
+/* The key of the text v, as a bound on a text column takes it. */
+std::string text_key(const std::string &v) {
+  std::string k;
+  REQUIRE(sm2::type_text.key_encode(v, -1, nullptr, k) == 0);
+  return k;
+}
+
+/* A bound on column b (attnum 1) that is an equality, or a set. */
+sm3::col_bound_t b_in(std::vector<std::string> values) {
+  sm3::col_bound_t in{1, {}};
+  in.bound.has_in = true;
+  for (const std::string &v : values) {
+    in.bound.in.push_back(text_key(v));
+  }
+  return in;
+}
+
+} // namespace
+
+// Verify a text equality is tested on a dictionary's codes: exactly in
+// the row groups, and not at all in the delta rows.
+// 1. Load 2R + R/2 rows, b = "n" + i % 7: a dictionary of 7 values.
+// 2. b = 'n3', no program: the row groups' rows with i % 7 = 3 are
+//    marked, exactly; every delta row is, and not exactly.
+// 3. b = 'n35', inside the zonemap and in no dictionary: no row group.
+// 4. b in ('n1', 'n2'): two codes, as two runs.
+// 5. b >= 'n5': one run of two codes.
+// 6. b = 'n3' and a < 100: the two tests together.
+TEST_CASE("a filter tests a text equality on a dictionary's codes") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. The rows.
+  const int n = 2 * rg_n + rg_n / 2;
+  load_rows(db, c, n);
+  auto in_rg = [&](auto pred) {
+    size_t k = 0;
+    for (int i = 0; i < 2 * rg_n; i++) {
+      k += pred(i);
+    }
+    return k;
+  };
+  // 2. An equality.
+  filtered_t f = run_filter(db, c, "", {}, {}, 0, UINT64_MAX, {b_in({"n3"})});
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(2 == f.rg_batches);
+  CHECK(0 == f.inexact);
+  CHECK(in_rg([](int i) { return 3 == i % 7; }) + rg_n / 2 == f.matched);
+  // 3. A value no dictionary holds.
+  f = run_filter(db, c, "", {}, {}, 0, UINT64_MAX, {b_in({"n35"})});
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(0 == f.rg_batches);
+  // 4. A set.
+  f = run_filter(db, c, "", {}, {}, 0, UINT64_MAX, {b_in({"n1", "n2"})});
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(in_rg([](int i) { return 1 == i % 7 || 2 == i % 7; }) + rg_n / 2 ==
+        f.matched);
+  // 5. A range.
+  sm3::col_bound_t ge{1, {}};
+  ge.bound.has_lo = true;
+  ge.bound.lo = text_key("n5");
+  f = run_filter(db, c, "", {}, {}, 0, UINT64_MAX, {ge});
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(in_rg([](int i) { return i % 7 >= 5; }) + rg_n / 2 == f.matched);
+  // 6. With a program on the other column.
+  f = run_filter(db, c, "(fn [a:i32.v] (cmp.lt.i32.v a (splat.i32 100)))", {0},
+                 {}, 0, UINT64_MAX, {b_in({"n3"})});
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(in_rg([](int i) { return i < 100 && 3 == i % 7; }) == f.matched);
+}
+
+// Verify a text bound is not tested where a CG has no dictionary: the
+// batch says it is not exact.
+// 1. Load R rows, b unique: its CG is plain.
+// 2. b = 'u5': every row is marked, and the batch is not exact; the
+//    filter of the CG would have pruned a row group without 'u5'.
+TEST_CASE("a filter does not test a text bound on a plain CG") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. The rows.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::loader_t *l = nullptr;
+  REQUIRE(sm3::tbl_load_open(t, l) == 0);
+  for (int i = 0; i < rg_n; i++) {
+    std::string b = sm2::make_varlena("u" + std::to_string(1000000 + i));
+    sm2::datum_t d[2] = {sm2::datum_from_int32(i),
+                         reinterpret_cast<sm2::datum_t>(b.data())};
+    bool null[2] = {false, false};
+    uint64_t id = 0;
+    REQUIRE(sm3::tbl_load_add(l, d, null, id) == 0);
+  }
+  REQUIRE(sm3::tbl_load_close(l) == 0);
+  sm3::tbl_close(t);
+  db.commit();
+  // 2. An equality on a value the row group holds.
+  filtered_t f =
+      run_filter(db, c, "", {}, {}, 0, UINT64_MAX, {b_in({"u1000005"})});
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(1 == f.rg_batches);
+  CHECK(1 == f.inexact);
+  CHECK(size_t(rg_n) == f.matched);
+}

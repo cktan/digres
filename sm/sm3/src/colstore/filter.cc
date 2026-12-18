@@ -1,0 +1,603 @@
+/*
+ * Copyright (c) 2026 CK Tan
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * filter.cc -- a filter of a column store table (sm3.h,
+ * ../../COLSTORE.md §12.2): a program of ty's evaluation engine, run on
+ * each row group's columns as vectors, with its zonemap pruning first.
+ * It gives each batch of rows a byte for each row, 1 where the program
+ * is true. What the caller does with the bytes, such as to count them,
+ * is the caller's.
+ */
+
+#include "colstore.h"
+
+#include "ty_eval.h"
+#include "ty_vec.h"
+
+#include <algorithm>
+#include <cstring>
+
+namespace sm3 {
+
+/* The state of a filter: its program, its scans and its buffers. */
+struct col_filter_t {
+  table_t *table = nullptr;
+  ty_prog_t *prog = nullptr;
+  ty_run_t *run = nullptr;
+  ty_prog_t *code_prog = nullptr; /* a run of codes; keyed's */
+  ty_run_t *code_run = nullptr;
+  std::vector<col_bound_t> keyed; /* tested on a dictionary's codes */
+  std::vector<uint8_t> keyed_flags, keyed_match;
+  std::vector<int32_t> attnums;      /* the program's parameters */
+  std::vector<ty_eval_type_t> types; /* of each parameter */
+  uint64_t first = 0, last = UINT64_MAX;
+  col_scan_t *scan = nullptr; /* the row groups */
+  scan_t *delta = nullptr;    /* the delta store; after the row groups */
+  bool delta_done = false;    /* the row groups are done */
+  bool delta_end = false;     /* the delta store is done */
+  std::vector<std::vector<uint8_t>> values; /* a parameter's, if expanded */
+  std::vector<std::vector<uint8_t>> flags;  /* a parameter's, if changed */
+  std::vector<uint8_t> invalid;             /* a row's TY_VEC_NOTVALID */
+  std::vector<uint8_t> id_bytes;            /* the _ids, if expanded */
+  std::vector<uint64_t> id_list;            /* a delta batch's _ids */
+  std::vector<uint8_t> match;
+};
+
+namespace {
+
+/*
+ * A dictionary's codes are uint16_t, and the program reads them as i16:
+ * a code is below the rows of a CG.
+ */
+static_assert(TY_CHUNK_ITEM_MAX <= 32768, "a code is read as an i16");
+
+/* The test of a run of codes: lo <= code < hi. */
+constexpr std::string_view code_program =
+    "(fn [c:i16.v lo:i16 hi:i16] (and.bool.v "
+    "(cmp.ge.i16.v c (splat.i16 lo)) (cmp.lt.i16.v c (splat.i16 hi))))";
+
+/* Record ty's error as sm's; returns -1. */
+int ty_failed() {
+  sm1::errnum_t code;
+  switch (ty_errnum()) {
+  case TY_ERR_NOMEM:
+    code = sm1::SM_ERR_NOMEM;
+    break;
+  case TY_ERR_EXCEPTION:
+    code = sm1::SM_ERR_EXCEPTION;
+    break;
+  default:
+    code = sm1::SM_ERR_INVALID;
+    break;
+  }
+  return sm1::seterr(code, ty_errmsg());
+}
+
+/* Fail with SM_ERR_INVALID: what is wrong with a filter. */
+int invalid(const std::string &what) {
+  return sm1::seterr(sm1::SM_ERR_INVALID, "filter: " + what);
+}
+
+/* The bytes of a value of type t. */
+uint32_t eval_size(ty_eval_type_t t) {
+  static const uint8_t size[] = {2, 4, 8, 4, 8, 1};
+  return size[int(t)];
+}
+
+/* The program's type of column type t, into out; false if it has none. */
+bool eval_type_of(const sm2::type_t *t, ty_eval_type_t &out) {
+  if (&sm2::type_int2 == t) {
+    out = TY_EVAL_I16;
+  } else if (&sm2::type_int4 == t) {
+    out = TY_EVAL_I32;
+  } else if (&sm2::type_int8 == t) {
+    out = TY_EVAL_I64;
+  } else if (&sm2::type_float4 == t) {
+    out = TY_EVAL_F32;
+  } else if (&sm2::type_float8 == t) {
+    out = TY_EVAL_F64;
+  } else if (&sm2::type_bool == t) {
+    out = TY_EVAL_BOOL;
+  } else {
+    return false;
+  }
+  return true;
+}
+
+/* Write datum d, of program type t, into the 8 bytes at slot. */
+void datum_to_slot(ty_eval_type_t t, sm2::datum_t d, uint64_t &slot) {
+  slot = 0;
+  switch (t) {
+  case TY_EVAL_I16: {
+    int16_t v = sm2::datum_to_int16(d);
+    memcpy(&slot, &v, sizeof v);
+    break;
+  }
+  case TY_EVAL_I32: {
+    int32_t v = sm2::datum_to_int32(d);
+    memcpy(&slot, &v, sizeof v);
+    break;
+  }
+  case TY_EVAL_I64: {
+    int64_t v = sm2::datum_to_int64(d);
+    memcpy(&slot, &v, sizeof v);
+    break;
+  }
+  case TY_EVAL_F32: {
+    float v = sm2::datum_to_float(d);
+    memcpy(&slot, &v, sizeof v);
+    break;
+  }
+  case TY_EVAL_F64: {
+    double v = sm2::datum_to_double(d);
+    memcpy(&slot, &v, sizeof v);
+    break;
+  }
+  case TY_EVAL_BOOL: {
+    uint8_t v = sm2::datum_to_bool(d) ? 1 : 0;
+    memcpy(&slot, &v, sizeof v);
+    break;
+  }
+  }
+}
+
+/*
+ * The values of a CG's vector as one flat array of its n rows of len
+ * bytes: its own array, or a dictionary's values taken by its codes,
+ * into buf.
+ */
+const void *flat_values(const sm2::cg_vec_t &v, uint32_t len,
+                        std::vector<uint8_t> &buf) {
+  if (nullptr == v.codes) {
+    return v.values;
+  }
+  buf.resize(size_t(v.n) * len);
+  const uint8_t *dict = static_cast<const uint8_t *>(v.values);
+  for (uint32_t i = 0; i < v.n; i++) {
+    memcpy(buf.data() + size_t(i) * len, dict + size_t(v.codes[i]) * len, len);
+  }
+  return buf.data();
+}
+
+/*
+ * Run f's program on n rows of args, and set out[0..n): 1 where the
+ * result is true, and the row is valid and not null. f->invalid, if not
+ * empty, has a TY_VEC_NOTVALID for each row not to be computed.
+ * Returns 0 or -1.
+ */
+int run_batch(col_filter_t *f, uint32_t n, const ty_arg_t *args, uint8_t *out) {
+  ty_result_t res;
+  // The program is run on every valid row, and raises the lowest
+  // failed one, as PostgreSQL does row by row.
+  if (ty_run(f->run, n, args, &res) != 0) {
+    return ty_failed();
+  }
+  const uint8_t *val = static_cast<const uint8_t *>(res.values);
+  for (uint32_t i = 0; i < n; i++) {
+    bool skip = res.flags && (res.flags[i] & TY_VEC_SKIP);
+    skip |= !f->invalid.empty() && f->invalid[i];
+    out[i] = (!skip && 0 != val[i]) ? 1 : 0;
+  }
+  return 0;
+}
+
+/*
+ * Test each keyed bound of f on the codes of its column's dictionary
+ * (sm2::cg_code_ranges): a row that fails one is marked not valid, as a
+ * deleted row is. exact is false if a bound could not be tested. Returns 0,
+ * 1 if no row of the row group can meet a bound, so it has no batch, or -1.
+ */
+int keyed_rows(col_filter_t *f, uint32_t n, bool &exact) {
+  rg_read_t &r = f->scan->rg;
+  const table_def_t &def = tbl_def(f->table);
+  std::vector<sm2::cg_code_range_t> ranges;
+  exact = true;
+  for (const col_bound_t &kb : f->keyed) {
+    const int32_t att = kb.attnum;
+    if (nullptr == r.cgs[att]) {
+      exact = false; // a column added since the seal: no CG
+      continue;
+    }
+    const column_def_t &cd = def.columns[att];
+    const int rc = sm2::cg_code_ranges({cd.type, cd.typmod, cd.collation},
+                                       r.cgs[att], kb.bound, ranges);
+    if (rc < 0) {
+      return -1;
+    }
+    if (0 == rc) {
+      exact = false; // no dictionary
+      continue;
+    }
+    if (ranges.empty()) {
+      return 1; // no value of the dictionary meets it
+    }
+    sm2::cg_vec_t v;
+    sm2::cg_vec(r.cgs[att], v);
+    if (v.n != n) {
+      return sm1::seterr(sm1::SM_ERR_CORRUPT, "column store: a CG's rows");
+    }
+    // The CG's flags, and the rows not valid already: a row of neither
+    // kind is tested.
+    const uint8_t *fl = v.flags;
+    if (!f->invalid.empty()) {
+      f->keyed_flags.resize(n);
+      if (fl) {
+        memcpy(f->keyed_flags.data(), fl, n);
+      } else {
+        std::fill(f->keyed_flags.begin(), f->keyed_flags.end(), 0);
+      }
+      for (uint32_t i = 0; i < n; i++) {
+        f->keyed_flags[i] |= f->invalid[i];
+      }
+      fl = f->keyed_flags.data();
+    }
+    // A row meets the bound if its code is in a range.
+    f->keyed_match.assign(n, 0);
+    for (const sm2::cg_code_range_t &cr : ranges) {
+      int16_t lo = static_cast<int16_t>(cr.lo),
+              hi = static_cast<int16_t>(cr.hi);
+      const ty_arg_t args[3] = {{v.codes, fl}, {&lo, nullptr}, {&hi, nullptr}};
+      ty_result_t res;
+      if (ty_run(f->code_run, n, args, &res) != 0) {
+        return ty_failed();
+      }
+      const uint8_t *val = static_cast<const uint8_t *>(res.values);
+      for (uint32_t i = 0; i < n; i++) {
+        if (0 != val[i] && !(res.flags && (res.flags[i] & TY_VEC_SKIP))) {
+          f->keyed_match[i] = 1;
+        }
+      }
+    }
+    if (f->invalid.empty()) {
+      f->invalid.assign(n, 0);
+    }
+    bool any = false;
+    for (uint32_t i = 0; i < n; i++) {
+      if (f->keyed_match[i]) {
+        any = true;
+      } else {
+        f->invalid[i] = TY_VEC_NOTVALID;
+      }
+    }
+    if (!any) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* The next batch from the row group c->rg of f's scan; 1 if it has none. */
+int rg_batch(col_filter_t *f, col_batch_t &batch) {
+  col_scan_t *c = f->scan;
+  rg_read_t &r = c->rg;
+  const table_def_t &def = tbl_def(f->table);
+  const uint32_t n = sm2::cg_rows(r.ids);
+  // 1. The _ids, as a flat array.
+  sm2::cg_vec_t iv;
+  sm2::cg_vec(r.ids, iv);
+  if (iv.n != n) {
+    return sm1::seterr(sm1::SM_ERR_CORRUPT, "column store: an _id CG's rows");
+  }
+  const uint64_t *ids =
+      static_cast<const uint64_t *>(flat_values(iv, 8, f->id_bytes));
+  // 2. The rows not to compute: deleted, or past the _id range. Most
+  //    row groups have none: then no flag is written.
+  f->invalid.clear();
+  uint32_t skipped = 0;
+  const bool ranged = f->first > 0 || f->last < UINT64_MAX;
+  if (r.ndeleted > 0 || ranged) {
+    f->invalid.assign(n, 0);
+    for (uint32_t i = 0; i < n; i++) {
+      if ((i < r.deleted.size() && r.deleted[i]) || ids[i] < f->first ||
+          ids[i] > f->last) {
+        f->invalid[i] = TY_VEC_NOTVALID;
+        skipped++;
+      }
+    }
+    if (0 == skipped) {
+      f->invalid.clear();
+    }
+  }
+  // 3. The keyed bounds, on the dictionaries' codes.
+  bool exact = true;
+  if (!f->keyed.empty()) {
+    const int k = keyed_rows(f, n, exact);
+    if (k != 0) {
+      return k;
+    }
+  }
+  // 4. Each parameter's column as a vector.
+  const size_t np = f->attnums.size();
+  std::vector<ty_arg_t> args(np);
+  for (size_t p = 0; p < np; p++) {
+    const int32_t att = f->attnums[p];
+    const uint32_t len = eval_size(f->types[p]);
+    const uint8_t *fl = nullptr;
+    bool own_flags = false; /* fl is f->flags[p] */
+    if (r.cgs[att]) {
+      sm2::cg_vec_t v;
+      sm2::cg_vec(r.cgs[att], v);
+      if (v.n != n) {
+        return sm1::seterr(sm1::SM_ERR_CORRUPT, "column store: a CG's rows");
+      }
+      args[p].values = flat_values(v, len, f->values[p]);
+      fl = v.flags;
+    } else if (r.added[att]) {
+      // A column added since the seal: its missing value in every row.
+      const column_def_t &cd = def.columns[att];
+      f->values[p].assign(size_t(n) * len, 0);
+      f->flags[p].assign(n, 0);
+      if (!cd.missing) {
+        std::fill(f->flags[p].begin(), f->flags[p].end(), TY_VEC_NULL);
+      } else if (cd.missing->size() != len) {
+        return sm1::seterr(sm1::SM_ERR_CORRUPT,
+                           "column store: a missing value's width");
+      } else {
+        for (uint32_t i = 0; i < n; i++) {
+          memcpy(f->values[p].data() + size_t(i) * len, cd.missing->data(),
+                 len);
+        }
+      }
+      args[p].values = f->values[p].data();
+      fl = f->flags[p].data();
+      own_flags = true;
+    } else {
+      return sm1::seterr(sm1::SM_ERR_CORRUPT, "column store: a CG is missing");
+    }
+    // The flags change only if a row is not to be computed. NULLs
+    // and dead rows are rare: the usual column passes its own.
+    if (!f->invalid.empty()) {
+      std::vector<uint8_t> &out = f->flags[p];
+      if (!own_flags) {
+        out.resize(n);
+        if (fl) {
+          memcpy(out.data(), fl, n);
+        } else {
+          std::fill(out.begin(), out.end(), 0);
+        }
+      }
+      for (uint32_t i = 0; i < n; i++) {
+        out[i] |= f->invalid[i];
+      }
+      fl = out.data();
+    }
+    args[p].flags = fl;
+  }
+  // 5. Run the program: with none, every row not marked is a match.
+  f->match.resize(n);
+  if (f->prog) {
+    if (run_batch(f, n, args.data(), f->match.data()) != 0) {
+      return -1;
+    }
+  } else {
+    for (uint32_t i = 0; i < n; i++) {
+      f->match[i] = f->invalid.empty() || 0 == f->invalid[i];
+    }
+  }
+  batch.exact = exact;
+  batch.n = n;
+  batch.rg_id = r.rg_id;
+  batch.ver = r.ver;
+  batch.ids = ids;
+  batch.match = f->match.data();
+  return 0;
+}
+
+/*
+ * The next batch of delta rows: each row is a run of its own, of one
+ * row. 0, or 1 if there is none, or -1.
+ */
+int delta_batch(col_filter_t *f, col_batch_t &batch) {
+  const table_def_t &def = tbl_def(f->table);
+  const size_t ncols = def.columns.size();
+  const size_t np = f->attnums.size();
+  if (f->delta_end) {
+    return 1;
+  }
+  if (nullptr == f->delta) {
+    if (tbl_scan_delta(f->table, f->delta) != 0) {
+      return -1;
+    }
+  }
+  std::vector<sm2::datum_t> d(ncols);
+  std::unique_ptr<bool[]> isnull(new bool[ncols]);
+  std::vector<uint64_t> slot(np);
+  std::vector<uint8_t> flag(np);
+  std::vector<ty_arg_t> args(np);
+  for (size_t p = 0; p < np; p++) {
+    args[p].values = &slot[p];
+    args[p].flags = &flag[p];
+  }
+  f->id_list.clear();
+  f->match.clear();
+  f->invalid.clear();
+  uint64_t id;
+  std::string_view tuple;
+  int rc = 0;
+  while (f->id_list.size() < TY_CHUNK_ITEM_MAX &&
+         (rc = tbl_scannxt(f->delta, id, tuple)) == 0) {
+    if (id < f->first || id > f->last) {
+      f->id_list.push_back(id);
+      f->match.push_back(0);
+      continue;
+    }
+    if (sm2::tup_deform(def.desc, tuple, d,
+                        std::span<bool>(isnull.get(), ncols)) != 0) {
+      return -1;
+    }
+    for (size_t p = 0; p < np; p++) {
+      const int32_t att = f->attnums[p];
+      flag[p] = isnull[att] ? TY_VEC_NULL : 0;
+      datum_to_slot(f->types[p], isnull[att] ? 0 : d[att], slot[p]);
+    }
+    // With no program, a row is a match.
+    uint8_t m = 1;
+    if (f->prog && run_batch(f, 1, args.data(), &m) != 0) {
+      return -1;
+    }
+    f->match.push_back(m);
+    f->id_list.push_back(id);
+  }
+  if (rc < 0) {
+    return -1;
+  }
+  f->delta_end = 1 == rc;
+  if (f->id_list.empty()) {
+    return 1;
+  }
+  batch.n = static_cast<uint32_t>(f->id_list.size());
+  batch.rg_id = 0;
+  batch.ver = 0;
+  // A delta row has no dictionary: a keyed bound is not tested.
+  batch.exact = f->keyed.empty();
+  batch.ids = f->id_list.data();
+  batch.match = f->match.data();
+  return 0;
+}
+
+} // namespace
+
+/* Open a filter; see sm3.h. */
+int tbl_filter_open(table_t *table, std::string_view program,
+                    std::vector<int32_t> attnums,
+                    std::vector<col_bound_t> bounds,
+                    std::vector<col_bound_t> keyed, uint64_t first,
+                    uint64_t last, col_filter_t *&out) {
+  out = nullptr;
+  const table_def_t &def = tbl_def(table);
+  if (!def.column_store) {
+    return invalid("the table is not a column store table");
+  }
+  col_filter_t *f = new col_filter_t;
+  // Any failure below closes what is open so far.
+  auto fail = [&](int rc) {
+    tbl_filter_close(f);
+    return rc;
+  };
+  f->table = table;
+  f->first = first;
+  f->last = last;
+  std::vector<bool> cols(def.columns.size(), false);
+  // 1. Compile the program, and check it against the columns.
+  if (program.empty()) {
+    if (!attnums.empty() || keyed.empty()) {
+      return fail(invalid("no program, and no keyed bound or columns given"));
+    }
+  } else {
+    if (ty_prog_compile(program.data(), program.size(), &f->prog) != 0) {
+      return fail(ty_failed());
+    }
+    if (ty_prog_nparams(f->prog) != attnums.size()) {
+      return fail(invalid("the program's parameters and the columns differ"));
+    }
+  }
+  for (size_t p = 0; p < attnums.size(); p++) {
+    const int32_t att = attnums[p];
+    if (att < 0 || static_cast<size_t>(att) >= def.columns.size() ||
+        def.columns[att].dropped) {
+      return fail(invalid("no such column"));
+    }
+    ty_eval_type_t t;
+    const ty_eval_slot_t want = ty_prog_param(f->prog, p);
+    if (!eval_type_of(def.columns[att].type, t) || t != want.type) {
+      return fail(invalid("column " + def.columns[att].name +
+                          " is not of its parameter's type"));
+    }
+    if (!want.vec) {
+      return fail(invalid("a parameter is not a vector"));
+    }
+    f->types.push_back(t);
+    cols[att] = true;
+  }
+  if (f->prog) {
+    const ty_eval_slot_t res = ty_prog_result(f->prog);
+    if (TY_EVAL_BOOL != res.type || !res.vec) {
+      return fail(invalid("the result is not a vector of bool"));
+    }
+  }
+  f->attnums = std::move(attnums);
+  f->values.resize(f->attnums.size());
+  f->flags.resize(f->attnums.size());
+  // 2. The keyed bounds: their columns are read, and they prune too.
+  for (const col_bound_t &kb : keyed) {
+    if (kb.attnum < 0 || static_cast<size_t>(kb.attnum) >= def.columns.size() ||
+        def.columns[kb.attnum].dropped) {
+      return fail(invalid("no such column"));
+    }
+    cols[kb.attnum] = true;
+    bounds.push_back(kb);
+  }
+  f->keyed = std::move(keyed);
+  // 3. A run for the largest batch: a row group's rows.
+  if (f->prog && ty_run_new(f->prog, TY_CHUNK_ITEM_MAX, &f->run) != 0) {
+    return fail(ty_failed());
+  }
+  if (!f->keyed.empty() &&
+      (ty_prog_compile(code_program.data(), code_program.size(),
+                       &f->code_prog) != 0 ||
+       ty_run_new(f->code_prog, TY_CHUNK_ITEM_MAX, &f->code_run) != 0)) {
+    return fail(ty_failed());
+  }
+  // 4. The row groups, pruned by the bounds, reading these columns.
+  if (col_scan_open(table, std::move(cols), std::move(bounds), first, last,
+                    f->scan) != 0) {
+    return fail(-1);
+  }
+  out = f;
+  return 0;
+}
+
+/* The next batch of a filter; see sm3.h. */
+int tbl_filter_next(col_filter_t *f, col_batch_t &batch) {
+  batch = col_batch_t();
+  for (;;) {
+    if (f->scan->open) {
+      // The last batch viewed this row group.
+      rg_read_close(f->scan->rg);
+      f->scan->open = false;
+    }
+    if (f->delta_done) {
+      return delta_batch(f, batch);
+    }
+    int a = col_scan_advance(f->scan);
+    if (a < 0) {
+      return -1;
+    }
+    if (a > 0) {
+      f->delta_done = true;
+      continue;
+    }
+    // A row group that has no batch, as no row can meet a keyed
+    // bound, is skipped.
+    int rc = rg_batch(f, batch);
+    if (1 != rc) {
+      return rc;
+    }
+  }
+}
+
+/* Close a filter; see sm3.h. */
+void tbl_filter_close(col_filter_t *f) {
+  if (nullptr == f) {
+    return;
+  }
+  if (f->scan) {
+    if (f->scan->open) {
+      rg_read_close(f->scan->rg);
+    }
+    col_scan_close(f->scan);
+  }
+  if (f->delta) {
+    tbl_scanend(f->delta);
+  }
+  ty_run_free(f->run);
+  ty_prog_free(f->prog);
+  ty_run_free(f->code_run);
+  ty_prog_free(f->code_prog);
+  delete f;
+}
+
+} // namespace sm3
