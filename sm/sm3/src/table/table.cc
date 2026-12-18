@@ -3376,13 +3376,12 @@ int tbl_scannxt(scan_t *scan, uint64_t &id, pin_ref_t &ref,
       }
     } while (0 == rc && !keep);
   }
-  // A row group's row: its key, as the delta store would name it.
+  // A row group's row: its _id, from which tbl_scan_key makes its
+  // key, as the delta store would name it, only if asked.
   if (scan->col_oid != 0) {
-    if (rc == 0 && scan->col) {
-      scan->col_key = sm2::id_key(id);
-    } else {
-      scan->col_key.clear();
-    }
+    scan->col_row = 0 == rc && nullptr != scan->col;
+    scan->col_id = id;
+    scan->col_key.clear();
   }
   // Every ref to the row before goes stale, whatever comes next.
   pin_scan_move(scan->pin, rc == 0 ? tuple : std::string_view());
@@ -3479,7 +3478,10 @@ std::string_view tbl_scan_key(const scan_t *scan) {
     // Before the first row a tree's cursor has no key.
     return 0 == scan->at ? std::string_view() : batch_row(scan, scan->at - 1);
   }
-  if (!scan->col_key.empty()) {
+  if (scan->col_row) {
+    if (scan->col_key.empty()) {
+      scan->col_key = sm2::id_key(scan->col_id);
+    }
     return scan->col_key;
   }
   return sm2::rel_scan_key(scan->rel);

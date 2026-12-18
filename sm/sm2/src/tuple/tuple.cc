@@ -579,15 +579,23 @@ int datum_bytes(const type_t *type, int32_t typmod, const datum_t &d,
   return 0;
 }
 
+/* Append a varlena holding datum, in its shortest form, to out. */
+static void append_varlena(std::string_view datum, std::string &out) {
+  if (datum.size() <= short_max) {
+    out += static_cast<char>((datum.size() + 1) << 1 | 0x01);
+  } else {
+    // store_le assigns, so the 4-byte header goes through head.
+    std::string head;
+    store_le(static_cast<uint32_t>((datum.size() + 4) << 2), head);
+    out += head;
+  }
+  out += datum;
+}
+
 /* A varlena holding datum, in its shortest form. */
 std::string make_varlena(std::string_view datum) {
   std::string v;
-  if (datum.size() <= short_max) {
-    v += static_cast<char>((datum.size() + 1) << 1 | 0x01);
-  } else {
-    store_le(static_cast<uint32_t>((datum.size() + 4) << 2), v);
-  }
-  v += datum;
+  append_varlena(datum, v);
   return v;
 }
 
@@ -625,14 +633,34 @@ std::string_view varlena_payload(std::string_view v) {
 }
 
 /*
+ * Room for the bytes of each attribute of a tuple being encoded: on
+ * the stack for at most inline_attrs attributes, so a narrow row's
+ * encode allocates nothing; on the heap past that.
+ */
+struct attr_bytes_t {
+  static constexpr size_t inline_attrs = 32;
+  std::string_view m_inline[inline_attrs];
+  std::vector<std::string_view> m_heap;
+
+  /* Room for n attributes' bytes. */
+  std::span<std::string_view> room(size_t n) {
+    if (n <= inline_attrs) {
+      return std::span<std::string_view>(m_inline, n);
+    }
+    m_heap.assign(n, {});
+    return m_heap;
+  }
+};
+
+/*
  * Check datums and isnull against desc, as tup_encode does, and
  * size the tuple they make: each attribute's bytes in attr_bytes,
  * whether any is null in nulls, where the var data starts in
  * var_start and the tuple's whole length in len.
  */
 static int measure(const tup_desc_t &desc, std::span<const datum_t> datums,
-                   std::span<const bool> isnull,
-                   std::vector<std::string_view> &attr_bytes, bool &nulls,
+                   std::span<const bool> isnull, attr_bytes_t &room,
+                   std::span<std::string_view> &attr_bytes, bool &nulls,
                    size_t &var_start, size_t &len) {
   if (check_desc(desc) != 0) {
     return -1;
@@ -645,7 +673,7 @@ static int measure(const tup_desc_t &desc, std::span<const datum_t> datums,
   // Check each datum, and size the fixed part and the var data.
   nulls = false;
   size_t fixed = 0, nvar = 0, var = 0;
-  attr_bytes.assign(datums.size(), {});
+  attr_bytes = room.room(datums.size());
   for (size_t i = 0; i < datums.size(); i++) {
     if (isnull[i]) {
       nulls = true;
@@ -678,19 +706,22 @@ static int measure(const tup_desc_t &desc, std::span<const datum_t> datums,
 /* The length of the tuple tup_encode would make; see sm2.h. */
 int tup_size(const tup_desc_t &desc, std::span<const datum_t> datums,
              std::span<const bool> isnull, size_t &len) {
-  std::vector<std::string_view> attr_bytes;
+  attr_bytes_t room;
+  std::span<std::string_view> attr_bytes;
   bool nulls;
   size_t var_start;
-  return measure(desc, datums, isnull, attr_bytes, nulls, var_start, len);
+  return measure(desc, datums, isnull, room, attr_bytes, nulls, var_start, len);
 }
 
 /* Encode datums and isnull under schema into tuple; see sm2.h. */
 int tup_encode(const tup_desc_t &desc, std::span<const datum_t> datums,
                std::span<const bool> isnull, std::string &tuple) {
-  std::vector<std::string_view> attr_bytes;
+  attr_bytes_t room;
+  std::span<std::string_view> attr_bytes;
   bool nulls;
   size_t var_start, len;
-  if (measure(desc, datums, isnull, attr_bytes, nulls, var_start, len) != 0) {
+  if (measure(desc, datums, isnull, room, attr_bytes, nulls, var_start, len) !=
+      0) {
     return -1;
   }
   const auto &w = desc.width;
@@ -701,8 +732,21 @@ int tup_encode(const tup_desc_t &desc, std::span<const datum_t> datums,
                                                    " bytes is longer than " +
                                                    std::to_string(max_tup_len));
   }
+  // The tuple is written in tuple's own buffer, so a reused string
+  // allocates nothing; in a scratch string if a datum's bytes lie in
+  // that buffer, which the writes would overwrite.
+  const auto lo = reinterpret_cast<uintptr_t>(tuple.data());
+  const auto hi = lo + tuple.capacity();
+  bool alias = false;
+  for (size_t i = 0; i < datums.size(); i++) {
+    const auto p = reinterpret_cast<uintptr_t>(attr_bytes[i].data());
+    alias = alias || (!isnull[i] && p >= lo && p < hi);
+  }
+  std::string scratch;
+  std::string &out = alias ? scratch : tuple;
+  out.clear();
+  out.reserve(len);
   // The header, then the null bitmap, a set bit for a null.
-  std::string out;
   out += static_cast<char>(nulls ? has_nulls : 0);
   put_varint(datums.size(), out);
   if (nulls) {
@@ -738,10 +782,12 @@ int tup_encode(const tup_desc_t &desc, std::span<const datum_t> datums,
     if (varlena_is_toast(attr_bytes[i])) {
       out += attr_bytes[i];
     } else {
-      out += make_varlena(varlena_payload(attr_bytes[i]));
+      append_varlena(varlena_payload(attr_bytes[i]), out);
     }
   }
-  tuple = std::move(out);
+  if (alias) {
+    tuple = std::move(scratch);
+  }
   return 0;
 }
 

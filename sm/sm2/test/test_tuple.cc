@@ -762,3 +762,53 @@ TEST_CASE("a wide row decodes each attribute alone, across bitmap words") {
   CHECK(decode_bytes(bad, t, 0, d) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
 }
+
+TEST_CASE("tup_encode reuses its output string, and reads datums within it") {
+  // Verify a reused output string, and datums deformed from the
+  // string they are encoded into, give the bytes a fresh string does.
+  // 1. Encode a row of an int4, a long text and a short text, with
+  //    a long row and then a short row in one string.
+  // 2. Each encode gives the bytes that encode into a fresh string.
+  // 3. Deform the long row from that string, and encode the datums
+  //    back into it: the bytes are the long row's, unchanged.
+  // 4. Do the same with a 40-attribute row, past the attributes an
+  //    encode holds on the stack.
+  std::vector<sm2::attribute_t> schema = {
+      attr(sm2::type_int4), attr(sm2::type_text), attr(sm2::type_text)};
+  std::vector<std::optional<std::string>> long_row = {
+      le(int32_t{7}), vl(std::string(300, 'x')), vl("short")};
+  std::vector<std::optional<std::string>> short_row = {le(int32_t{8}),
+                                                       std::nullopt, vl("y")};
+  const std::string long_tuple = encode(schema, long_row);
+  const std::string short_tuple = encode(schema, short_row);
+
+  std::string t;
+  values_t lv = datums_of(schema, long_row);
+  REQUIRE(sm2::tup_encode(schema, lv.d(), lv.null(), t) == 0);
+  CHECK(t == long_tuple);
+  values_t sv = datums_of(schema, short_row);
+  REQUIRE(sm2::tup_encode(schema, sv.d(), sv.null(), t) == 0);
+  CHECK(t == short_tuple);
+
+  // Datums that point into t, encoded back into t.
+  auto reencode = [](const std::vector<sm2::attribute_t> &s,
+                     const std::string &want) {
+    std::string t = want;
+    std::vector<sm2::datum_t> d(s.size());
+    std::unique_ptr<bool[]> isnull(new bool[s.size()]);
+    std::span<bool> nulls(isnull.get(), s.size());
+    REQUIRE(sm2::tup_deform(s, t, d, nulls) == 0);
+    REQUIRE(sm2::tup_encode(s, d, nulls, t) == 0);
+    CHECK(t == want);
+  };
+  reencode(schema, long_tuple);
+
+  std::vector<sm2::attribute_t> wide;
+  std::vector<std::optional<std::string>> wide_row;
+  for (size_t i = 0; i < 40; i++) {
+    wide.push_back(attr(sm2::type_text));
+    wide_row.push_back(
+        vl(std::string(20 + i, static_cast<char>('a' + i % 26))));
+  }
+  reencode(wide, encode(wide, wide_row));
+}

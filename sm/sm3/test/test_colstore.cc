@@ -574,6 +574,45 @@ bool seal(sm3::session_t *ss, uint64_t c) {
 
 } // namespace
 
+// Verify a scan gives each row's key, a row group's and a delta row's,
+// as id_key(_id), however often it is asked.
+// 1. Load R + R/5 rows, so a row group, and insert 10 delta rows.
+// 2. Scan c; ask each row's key twice before the next row.
+// 3. Each answer is id_key(_id), and both kinds of row were seen.
+TEST_CASE("a scan gives a row group's row its key, as a delta row's") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. A row group, and rows in the delta store.
+  load_rows(db, c, rg_n + rg_n / 5);
+  insert_rows(db, c, 3 * rg_n, 3 * rg_n + 10);
+  REQUIRE(row_groups(db, c) >= 1);
+  // 2. Each row's key, twice.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+  sm3::scan_t *scan = nullptr;
+  REQUIRE(sm3::tbl_scan_rows(t, scan) == 0);
+  uint64_t id;
+  std::string_view tuple;
+  size_t in_rg = 0, in_delta = 0;
+  while (sm3::tbl_scannxt(scan, id, tuple) == 0) {
+    CAPTURE(id);
+    // 3. Each answer is id_key(_id).
+    const std::string want = sm2::id_key(id);
+    CHECK(sm3::tbl_scan_key(scan) == want);
+    CHECK(sm3::tbl_scan_key(scan) == want);
+    (0 == sm3::tbl_scan_place(scan).rg_id ? in_delta : in_rg)++;
+  }
+  sm3::tbl_scanend(scan);
+  sm3::tbl_close(t);
+  db.commit();
+  CHECK(in_rg > 0);
+  CHECK(in_delta > 0);
+  CHECK(in_rg + in_delta == size_t(rg_n + rg_n / 5 + 10));
+}
+
 // Verify the seal moves the delta store's first rows into a row group,
 // and seals no partial one.
 // 1. Insert R + R/5 rows one at a time: all in the delta store.
