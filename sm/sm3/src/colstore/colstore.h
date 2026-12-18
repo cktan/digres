@@ -291,7 +291,7 @@ struct col_scan_t {
    * with filters); it reads this scan's row groups, and match is its
    * byte for each row of the open row group.
    */
-  col_filter_t *filter = nullptr;
+  col_filter_t *filter = nullptr; /* the scan's (scan_t) owns it */
   const uint8_t *match = nullptr;
 };
 
@@ -313,6 +313,13 @@ int tbl_filter_attach(table_t *table, const col_filters_t &filters,
 
 /* Free the filter of a scan, which does not own the scan's row groups. */
 void col_scan_filter_free(col_filter_t *f);
+
+/*
+ * Test a delta row, tuple, by the filter f of a scan: keep is 0 if no
+ * predicate lets it through. A long value kept apart is not tested:
+ * the row is kept. Returns 0 or -1.
+ */
+int col_filter_delta_row(col_filter_t *f, std::string_view tuple, bool &keep);
 
 /*
  * Open the row group part of a scan of table, at its transaction's

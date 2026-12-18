@@ -115,10 +115,18 @@ executor tests it. The run of 2026-12-18 on the release build
 | `count(*)`, `x < 100000` | 200,000 | 65.7 | 297.2 | 4.5 |
 | `count(*)`, `x < 500000` | 1,000,000 | 186.3 | 324.2 | 1.7 |
 | `count(*)`, `x < 1000001` | 2,000,000 | 332.8 | 336.9 | 1.0 |
+| `count(*)`, `id <= 20000`, zonemaps | 20,000 | 3.3 | 272.7 | 82.6 |
+| `count(*)`, `id <= 200000`, zonemaps | 200,000 | 31.3 | 276.7 | 8.8 |
+| `count(*)`, `id <= 1000000`, zonemaps | 1,000,000 | 155.3 | 294.0 | 1.9 |
+| `count(*)`, `x < 1000`, delta rows only (9,000) | 9 | 1.14 | 1.37 | 1.2 |
 | `count(*)`, `s = 's7'`, a dictionary | 40,000 | 27.1 | 378.1 | 13.9 |
 | `count(*)`, `t < '01'`, no dictionary | 7,713 | 471.3 | 515.6 | 1.1 |
 
-The gain follows how few rows meet the qual. A column with no
+The largest gain is from the zonemaps: a row group that cannot
+meet the qual is not read at all. `x` is uniform, so no zonemap
+prunes it, and its rows show what the cursor gains by dropping
+rows alone. `id` ascends with the load. The gain follows how few
+rows meet the qual. A column with no
 dictionary gains little: the cursor does not make the key of
 each row. When every row meets the qual, the filter costs
 nothing that shows. The "not pushed" time includes the cost of

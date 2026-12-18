@@ -100,6 +100,11 @@ struct sm3::scan_t {
    * any other table.
    */
   col_scan_t *col = nullptr;
+  /*
+   * The filter of that scan (tbl_scan_filtered): it tests the delta
+   * rows too, after the row groups; the scan owns it.
+   */
+  col_filter_t *filter = nullptr;
   /* A column store table's delta rows read, for its seal's queue. */
   uint64_t delta_rows = 0;
   /* Their tuples' bytes: a value in TOAST counts as its pointer. */

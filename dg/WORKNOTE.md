@@ -14064,3 +14064,29 @@ measures of the moves into ty, steps 458 to 464.
   error: the result, -18.1500000000000000, has 18 digits
   (`DECIMAL.md` §2.5: nothing is widened). Cast an operand to
   `numeric(30, 16)` for more digits.
+
+## Step 479: a column store scan tests the delta rows
+
+- **Before** (step 478): the scan tested the rows of row groups.
+  Every row of the delta store reached the executor.
+- **Now**: the cursor tests each delta row by its values, as it
+  reads it, with the filter's predicates and its program run on
+  one row (`col_filter_delta_row()`). A row that fails is not
+  handed out. A long value kept apart is not tested: its row is
+  handed out.
+- **A delta row is tested on its datums**, not by a program run
+  on one row: that run cost more than the rows it saved (9,000
+  delta rows, `x < 1000`: 1.57 ms, against 1.37 ms with no test).
+  The datums of the tests' columns are read alone, and compared
+  as ty compares (a NaN last). Now 1.14 ms (`bench/colcursor.sh`).
+- **Found by the dg suite**: the filter kept the flags of the
+  last row group, and `run_batch` read them for a delta row,
+  which dropped the row. The delta test clears them. Test: the
+  first row of the last row group deleted, then a qual with a
+  number.
+- **The scan owns its filter** (`scan_t::filter`), as the delta
+  rows come after the row groups, which close first.
+- **digres**: no change. The executor tests the whole qual.
+- **Test**: "a row cursor with filters drops the rows that fail
+  them" (sm3): the 500 delta rows meet no predicate it does not
+  give. With the delta test off, it fails.

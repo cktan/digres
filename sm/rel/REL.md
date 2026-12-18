@@ -993,8 +993,7 @@ as `scan` gives them. `op` is `:<`, `:<=`, `:=`, `:>=`, `:>`,
 `:null`, `:not-null`, or `:in` with a tuple of values. A bound
 prunes row groups, and drops the rows of the others that fail
 it, where the scan can tell from a number or a dictionary. A
-row that meets none may come: a text with no dictionary, or a
-row of the delta store.
+row that meets none may come: a text with no dictionary.
 
 ```janet
 (scan-columns ev [:a] [[:a :>= 15000]])

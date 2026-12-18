@@ -15,12 +15,25 @@
 #include "colstore.h"
 
 #include "ty_eval.h"
+#include "ty_float.h"
 #include "ty_vec.h"
 
 #include <algorithm>
 #include <cstring>
 
 namespace sm3 {
+
+/*
+ * A predicate of a column ty has a type of, as a delta row is tested: a
+ * comparison of the value with constants, with no program run on one row.
+ */
+struct delta_pred_t {
+  int32_t att = 0;
+  ty_eval_type_t type = TY_EVAL_I32;
+  col_op_t op = col_op_t::eq;
+  uint64_t value = 0;       /* the constant, as the program's slot */
+  std::vector<uint64_t> in; /* an IN list's */
+};
 
 /* The state of a filter: its program, its scans and its buffers. */
 struct col_filter_t {
@@ -47,6 +60,20 @@ struct col_filter_t {
   std::vector<uint8_t> id_bytes;            /* the _ids, if expanded */
   std::vector<uint64_t> id_list;            /* a delta batch's _ids */
   std::vector<uint8_t> match;
+  /* A delta row's, made once: its datums, and the program's arguments. */
+  std::vector<sm2::datum_t> row_d;
+  std::unique_ptr<bool[]> row_null;
+  std::vector<uint64_t> row_slot;
+  std::vector<uint8_t> row_flag;
+  std::vector<ty_arg_t> row_args;
+  /*
+   * With direct, a delta row's numeric predicates are these, tested
+   * on the datums: a program on one row costs more than the row's
+   * deform. row_n is the columns it reads: the last any test needs.
+   */
+  bool direct = false;
+  std::vector<delta_pred_t> dpreds;
+  size_t row_n = 0;
 };
 
 namespace {
@@ -144,6 +171,84 @@ void datum_to_slot(ty_eval_type_t t, sm2::datum_t d, uint64_t &slot) {
     memcpy(&slot, &v, sizeof v);
     break;
   }
+  }
+}
+
+/*
+ * Compare the values of type t in slots a and b: -1, 0 or 1, as ty's
+ * comparisons do, a NaN above every number and equal to itself.
+ */
+int slot_cmp(ty_eval_type_t t, uint64_t a, uint64_t b) {
+  switch (t) {
+  case TY_EVAL_I16: {
+    int16_t x, y;
+    memcpy(&x, &a, sizeof x);
+    memcpy(&y, &b, sizeof y);
+    return (x > y) - (x < y);
+  }
+  case TY_EVAL_I32: {
+    int32_t x, y;
+    memcpy(&x, &a, sizeof x);
+    memcpy(&y, &b, sizeof y);
+    return (x > y) - (x < y);
+  }
+  case TY_EVAL_I64: {
+    int64_t x, y;
+    memcpy(&x, &a, sizeof x);
+    memcpy(&y, &b, sizeof y);
+    return (x > y) - (x < y);
+  }
+  case TY_EVAL_F32: {
+    float x, y;
+    memcpy(&x, &a, sizeof x);
+    memcpy(&y, &b, sizeof y);
+    return ty_fp32_cmp(x, y);
+  }
+  case TY_EVAL_F64: {
+    double x, y;
+    memcpy(&x, &a, sizeof x);
+    memcpy(&y, &b, sizeof y);
+    return ty_fp64_cmp(x, y);
+  }
+  case TY_EVAL_BOOL:
+  default: {
+    const uint8_t x = static_cast<uint8_t>(a), y = static_cast<uint8_t>(b);
+    return (x > y) - (x < y);
+  }
+  }
+}
+
+/* Whether a value, or a null, meets the predicate p. */
+bool dpred_meets(const delta_pred_t &p, bool isnull, uint64_t slot) {
+  if (col_op_t::is_null == p.op) {
+    return isnull;
+  }
+  if (isnull) {
+    return false; // a comparison with a null is false
+  }
+  switch (p.op) {
+  case col_op_t::eq:
+    return 0 == slot_cmp(p.type, slot, p.value);
+  case col_op_t::ne:
+    return 0 != slot_cmp(p.type, slot, p.value);
+  case col_op_t::lt:
+    return slot_cmp(p.type, slot, p.value) < 0;
+  case col_op_t::le:
+    return slot_cmp(p.type, slot, p.value) <= 0;
+  case col_op_t::gt:
+    return slot_cmp(p.type, slot, p.value) > 0;
+  case col_op_t::ge:
+    return slot_cmp(p.type, slot, p.value) >= 0;
+  case col_op_t::in:
+    for (uint64_t v : p.in) {
+      if (0 == slot_cmp(p.type, slot, v)) {
+        return true;
+      }
+    }
+    return false;
+  case col_op_t::not_null:
+  default:
+    return true;
   }
 }
 
@@ -511,28 +616,104 @@ int rg_batch(col_filter_t *f, col_batch_t &batch) {
 }
 
 /*
+ * Test a delta row, tuple, by f's keyed bounds and its program, into m: 1
+ * if it meets all, else 0. exact is false if a long value was not tested.
+ * Returns 0 or -1.
+ */
+int delta_row(col_filter_t *f, std::string_view tuple, uint8_t &m,
+              bool &exact) {
+  const table_def_t &def = tbl_def(f->table);
+  const size_t ncols = def.columns.size();
+  const size_t np = f->attnums.size();
+  // The columns to read: those of the tests, or all, if a program is
+  // run.
+  const size_t nread = f->direct ? f->row_n : ncols;
+  // No row is excluded: a row group's rows, tested before, left their
+  // flags, and run_batch reads them.
+  f->invalid.clear();
+  // The buffers are made on the first row.
+  if (f->row_d.size() != ncols) {
+    f->row_d.assign(ncols, 0);
+    f->row_null.reset(new bool[ncols]);
+    f->row_slot.assign(np, 0);
+    f->row_flag.assign(np, 0);
+    f->row_args.assign(np + f->sslots.size(), ty_arg_t());
+    for (size_t j = 0; j < f->sslots.size(); j++) {
+      f->row_args[np + j].values = &f->sslots[j];
+      f->row_args[np + j].flags = nullptr;
+    }
+    for (size_t p = 0; p < np; p++) {
+      f->row_args[p].values = &f->row_slot[p];
+      f->row_args[p].flags = &f->row_flag[p];
+    }
+  }
+  std::vector<sm2::datum_t> &d = f->row_d;
+  bool *isnull = f->row_null.get();
+  if (f->direct) {
+    // 1. Read the columns up to the last a test needs.
+    sm2::tup_reader_t reader;
+    std::fill(isnull, isnull + nread, true);
+    if (sm2::tup_read_begin(def.desc, tuple, reader) != 0 ||
+        sm2::tup_read(reader, nread, d, std::span<bool>(isnull, nread)) != 0) {
+      return -1;
+    }
+  } else if (sm2::tup_deform(def.desc, tuple, d,
+                             std::span<bool>(isnull, ncols)) != 0) {
+    return -1;
+  }
+  // 2. The keyed bounds, by the key of each value: a delta row has no
+  //    dictionary.
+  for (const col_bound_t &kb : f->keyed) {
+    const column_def_t &cd = def.columns[kb.attnum];
+    std::string_view whole;
+    bool meets = false;
+    if (!isnull[kb.attnum] &&
+        sm2::datum_bytes(cd.type, cd.typmod, d[kb.attnum], whole) != 0) {
+      return -1;
+    }
+    if (value_meets(cd, kb, isnull[kb.attnum], whole, meets, exact) != 0) {
+      return -1;
+    }
+    if (!meets) {
+      m = 0;
+      return 0;
+    }
+  }
+  // 3. The numeric predicates, on the datums.
+  if (f->direct) {
+    for (const delta_pred_t &dp : f->dpreds) {
+      uint64_t slot = 0;
+      if (!isnull[dp.att]) {
+        datum_to_slot(dp.type, d[dp.att], slot);
+      }
+      if (!dpred_meets(dp, isnull[dp.att], slot)) {
+        m = 0;
+        return 0;
+      }
+    }
+    m = 1;
+    return 0;
+  }
+  // 4. Else the program, on one row: with none, a row is a match.
+  for (size_t p = 0; p < np; p++) {
+    const int32_t att = f->attnums[p];
+    f->row_flag[p] = isnull[att] ? TY_VEC_NULL : 0;
+    datum_to_slot(f->types[p], isnull[att] ? 0 : d[att], f->row_slot[p]);
+  }
+  m = 1;
+  if (f->prog && run_batch(f, 1, f->row_args.data(), &m) != 0) {
+    return -1;
+  }
+  return 0;
+}
+
+/*
  * The next batch of delta rows: each row is a run of its own, of one
  * row. 0, or 1 if there is none, or -1.
  */
 int delta_batch(col_filter_t *f, col_batch_t &batch) {
-  const table_def_t &def = tbl_def(f->table);
-  const size_t ncols = def.columns.size();
-  const size_t np = f->attnums.size();
   if (f->delta_end) {
     return 1;
-  }
-  std::vector<sm2::datum_t> d(ncols);
-  std::unique_ptr<bool[]> isnull(new bool[ncols]);
-  std::vector<uint64_t> slot(np);
-  std::vector<uint8_t> flag(np);
-  std::vector<ty_arg_t> args(np + f->sslots.size());
-  for (size_t j = 0; j < f->sslots.size(); j++) {
-    args[np + j].values = &f->sslots[j];
-    args[np + j].flags = nullptr;
-  }
-  for (size_t p = 0; p < np; p++) {
-    args[p].values = &slot[p];
-    args[p].flags = &flag[p];
   }
   f->id_list.clear();
   f->match.clear();
@@ -548,37 +729,8 @@ int delta_batch(col_filter_t *f, col_batch_t &batch) {
       f->match.push_back(0);
       continue;
     }
-    if (sm2::tup_deform(def.desc, tuple, d,
-                        std::span<bool>(isnull.get(), ncols)) != 0) {
-      return -1;
-    }
-    for (size_t p = 0; p < np; p++) {
-      const int32_t att = f->attnums[p];
-      flag[p] = isnull[att] ? TY_VEC_NULL : 0;
-      datum_to_slot(f->types[p], isnull[att] ? 0 : d[att], slot[p]);
-    }
-    // The keyed bounds, by the key of each value: a delta row has no
-    // dictionary.
-    bool meets_all = true;
-    for (const col_bound_t &kb : f->keyed) {
-      const column_def_t &cd = def.columns[kb.attnum];
-      std::string_view whole;
-      bool meets = false;
-      if (!isnull[kb.attnum] &&
-          sm2::datum_bytes(cd.type, cd.typmod, d[kb.attnum], whole) != 0) {
-        return -1;
-      }
-      if (value_meets(cd, kb, isnull[kb.attnum], whole, meets, exact) != 0) {
-        return -1;
-      }
-      if (!meets) {
-        meets_all = false;
-        break;
-      }
-    }
-    // With no program, a row is a match.
-    uint8_t m = meets_all ? 1 : 0;
-    if (meets_all && f->prog && run_batch(f, 1, args.data(), &m) != 0) {
+    uint8_t m = 0;
+    if (delta_row(f, tuple, m, exact) != 0) {
       return -1;
     }
     f->match.push_back(m);
@@ -831,6 +983,7 @@ int open_by_filters(table_t *table, const col_filters_t &filters,
   std::vector<ty_eval_type_t> stypes;
   std::vector<uint64_t> slots;
   std::vector<col_bound_t> bounds, keyed;
+  std::vector<delta_pred_t> dpreds;
   std::string vdecl, sdecl, body;
   for (size_t att = 0; att < filters.size(); att++) {
     if (filters[att].empty()) {
@@ -938,15 +1091,44 @@ int open_by_filters(table_t *table, const col_filters_t &filters,
         break;
       }
       body = body.empty() ? e : "(and.bool.v " + body + " " + e + ")";
+      // The same test, for a delta row, on its datum.
+      delta_pred_t dp;
+      dp.att = static_cast<int32_t>(att);
+      dp.type = t;
+      dp.op = p.op;
+      if (col_op_t::in == p.op) {
+        for (sm2::datum_t v : p.in) {
+          uint64_t slot = 0;
+          datum_to_slot(t, v, slot);
+          dp.in.push_back(slot);
+        }
+      } else {
+        datum_to_slot(t, p.value, dp.value);
+      }
+      dpreds.push_back(std::move(dp));
     }
   }
   const std::string program = body.empty() ? std::string()
                                            : "(fn [" + vdecl.substr(1) +
                                                  (sdecl.empty() ? "" : sdecl) +
                                                  "] " + body + ")";
-  return open_filter(table, program, std::move(attnums), stypes,
-                     std::move(slots), std::move(bounds), std::move(keyed),
-                     first, last, with_delta, out);
+  const int rc = open_filter(table, program, std::move(attnums), stypes,
+                             std::move(slots), std::move(bounds),
+                             std::move(keyed), first, last, with_delta, out);
+  if (0 != rc) {
+    return rc;
+  }
+  // A delta row is tested on its datums: the columns to read are those of
+  // the tests.
+  out->direct = true;
+  out->dpreds = std::move(dpreds);
+  for (const delta_pred_t &dp : out->dpreds) {
+    out->row_n = std::max(out->row_n, static_cast<size_t>(dp.att) + 1);
+  }
+  for (const col_bound_t &kb : out->keyed) {
+    out->row_n = std::max(out->row_n, static_cast<size_t>(kb.attnum) + 1);
+  }
+  return 0;
 }
 
 } // namespace
@@ -1050,6 +1232,21 @@ int tbl_filter_attach(table_t *table, const col_filters_t &filters,
   f->scan->filter = f;
   f->codes_only = true;
   out = f->scan;
+  return 0;
+}
+
+} // namespace sm3
+
+namespace sm3 {
+
+/* Test a delta row of a row cursor; see colstore.h. */
+int col_filter_delta_row(col_filter_t *f, std::string_view tuple, bool &keep) {
+  uint8_t m = 0;
+  bool exact = true;
+  if (delta_row(f, tuple, m, exact) != 0) {
+    return -1;
+  }
+  keep = 0 != m;
   return 0;
 }
 

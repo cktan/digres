@@ -1228,7 +1228,8 @@ All access is by scan. A scan takes three things from digres:
   RGs, it hands out only the rows that meet each bound, by the
   filter of §12.2, on a number or on the codes of a dictionary.
   It does not make the key of each row of a CG with no
-  dictionary, nor test a delta row: the scan hands those out.
+  dictionary: the scan hands those out. It tests each delta row
+  by its value, as it reads it.
   The executor of digres applies the whole qual to each row,
   the bounded columns too, so a bound wider than the qual is
   safe ([`sm3/SM3_DESIGN.md`](sm3/SM3_DESIGN.md) §5).

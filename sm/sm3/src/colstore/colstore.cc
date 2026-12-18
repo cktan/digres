@@ -1540,7 +1540,6 @@ void col_scan_close(col_scan_t *c) {
     return;
   }
   rg_read_close(c->rg);
-  col_scan_filter_free(c->filter);
   delete c;
 }
 

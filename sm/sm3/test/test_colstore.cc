@@ -5593,13 +5593,17 @@ std::map<int32_t, std::string> scan_filtered(col_db_t &db, uint64_t c,
 
 } // namespace
 
-// Verify a row cursor with filters hands out only the rows of the row
-// groups that meet them, and every delta row.
+// Verify a row cursor with filters hands out only the rows that meet
+// them, of the row groups and of the delta store.
 // 1. Load 2.5R rows of c: a = i, b = "n" + i % 7.
-// 2. a = 10: one row of the row groups, and every delta row.
-// 3. b = 'n3' on a dictionary, and a < 100 with it: the rows of both.
+// 2. a = 10: the one row.
+// 3. b = 'n3', on a dictionary's codes in the row groups and by key in
+//    the delta store, and a < 100 with it.
 // 4. Ask for column a only: the filter's column b is read too.
-// 5. A filter that no row group meets: only the delta rows.
+// 5. b <> 'n3': every other row, delta rows too.
+// 6. A value no row holds: none.
+// 7. Delete the first row of the last row group: the delta rows are still
+//    tested right.
 TEST_CASE("a row cursor with filters drops the rows that fail them") {
   using sm3::col_op_t;
   col_db_t db;
@@ -5609,39 +5613,73 @@ TEST_CASE("a row cursor with filters drops the rows that fail them") {
   // 1. The rows.
   const int n = 2 * rg_n + rg_n / 2;
   load_rows(db, c, n);
-  // 2. A number: row 10; the delta rows (i >= 2R) are not tested.
+  // 2. A number.
   auto rows = scan_filtered(db, c, {},
                             {{pred(col_op_t::eq, sm2::datum_from_int32(10))}});
-  CHECK(1 + rg_n / 2 == rows.size());
+  CHECK(1 == rows.size());
   CHECK(1 == rows.count(10));
-  CHECK(0 == rows.count(11));
-  CHECK(1 == rows.count(n - 1));
-  // 3. A text, tested on its dictionary's codes, with a number.
+  // 3. A text, with a number.
   std::string n3 = sm2::make_varlena("n3");
   auto text = pred(col_op_t::eq, reinterpret_cast<sm2::datum_t>(n3.data()));
   rows = scan_filtered(db, c, {}, {{}, {text}});
-  size_t want = rg_n / 2;
-  for (int i = 0; i < 2 * rg_n; i++) {
+  size_t want = 0;
+  for (int i = 0; i < n; i++) {
     want += 3 == i % 7;
   }
   CHECK(want == rows.size());
+  for (const auto &[a, b] : rows) {
+    CHECK(3 == a % 7);
+  }
   rows = scan_filtered(
       db, c, {}, {{pred(col_op_t::lt, sm2::datum_from_int32(100))}, {text}});
-  want = rg_n / 2;
+  want = 0;
   for (int i = 0; i < 100; i++) {
     want += 3 == i % 7;
   }
   CHECK(want == rows.size());
   // 4. Only column a is asked for.
   rows = scan_filtered(db, c, {true, false}, {{}, {text}});
-  CHECK(want > 0);
-  CHECK(rows.size() > size_t(rg_n / 2));
   for (const auto &[a, b] : rows) {
     // The filter's column is read, as the rows' b shows.
-    CHECK((a >= 2 * rg_n || ("n3" == b && 3 == a % 7)));
+    CHECK(("n3" == b && 3 == a % 7));
   }
-  // 5. A value no row group holds.
+  // 5. Not equal.
+  rows = scan_filtered(
+      db, c, {},
+      {{}, {pred(col_op_t::ne, reinterpret_cast<sm2::datum_t>(n3.data()))}});
+  want = 0;
+  for (int i = 0; i < n; i++) {
+    want += 3 != i % 7;
+  }
+  CHECK(want == rows.size());
+  CHECK(0 == rows.count(3));
+  CHECK(1 == rows.count(n - 1));
+  // 6. A value no row holds.
   rows = scan_filtered(db, c, {},
                        {{pred(col_op_t::eq, sm2::datum_from_int32(-5))}});
-  CHECK(size_t(rg_n / 2) == rows.size());
+  CHECK(0 == rows.size());
+  // 7. The first row of the last row group is deleted: its flags, as the
+  //    filter leaves them, must not hide a delta row.
+  auto [rg7, id7] = where(db, c, rg_n);
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  REQUIRE_MESSAGE(sm3::tbl_delete_at(t, rg7, id7) == 0, sm1::errmsg());
+  sm3::tbl_close(t);
+  db.commit();
+  rows = scan_filtered(db, c, {}, {{}, {text}});
+  want = 0;
+  for (int i = 0; i < n; i++) {
+    want += 3 == i % 7;
+  }
+  CHECK(want == rows.size());
+  int last3 = n - 1;
+  while (3 != last3 % 7) {
+    last3--;
+  }
+  CHECK(1 == rows.count(last3));
+  // A number's program runs on each delta row too.
+  rows = scan_filtered(db, c, {},
+                       {{pred(col_op_t::ge, sm2::datum_from_int32(rg_n))}});
+  CHECK(size_t(n - rg_n - 1) == rows.size());
 }

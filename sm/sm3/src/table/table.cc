@@ -2799,6 +2799,8 @@ int tbl_scan_filtered(table_t *table, std::vector<bool> cols,
     out = nullptr;
     return -1;
   }
+  // The scan owns the filter: it tests the delta rows after the row groups.
+  out->filter = out->col->filter;
   out->col_oid = table->def->oid;
   out->session = table->session;
   return 0;
@@ -3357,12 +3359,22 @@ int tbl_scannxt(scan_t *scan, uint64_t &id, pin_ref_t &ref,
     }
   }
   if (!scan->col && rc == 1) {
-    rc = scan->entries ? tree_next(scan, id, tuple)
-                       : sm2::rel_scannxt(scan->rel, id, tuple);
-    if (rc == 0 && scan->col_oid != 0) {
-      scan->delta_rows++;
-      scan->delta_bytes += tuple.size();
-    }
+    // A delta row that no predicate of the filter lets through is passed
+    // over: the caller tests each row it gets, as any.
+    bool keep;
+    do {
+      keep = true;
+      rc = scan->entries ? tree_next(scan, id, tuple)
+                         : sm2::rel_scannxt(scan->rel, id, tuple);
+      if (rc == 0 && scan->col_oid != 0) {
+        scan->delta_rows++;
+        scan->delta_bytes += tuple.size();
+      }
+      if (0 == rc && scan->filter &&
+          col_filter_delta_row(scan->filter, tuple, keep) != 0) {
+        return -1;
+      }
+    } while (0 == rc && !keep);
   }
   // A row group's row: its key, as the delta store would name it.
   if (scan->col_oid != 0) {
@@ -3479,6 +3491,7 @@ void tbl_scanend(scan_t *scan) {
     return;
   }
   col_scan_close(scan->col);
+  col_scan_filter_free(scan->filter);
   // A delta store a scan found that long, or that large, is queued
   // for its seal: a restart loses the inserts' counts
   // (../COLSTORE.md §10.4).

@@ -1394,8 +1394,8 @@ Opens a cursor over each row of a column store table, as
   [`COLSTORE.md`](COLSTORE.md#122-the-filter) §12.2, on a
   number or on the codes of a dictionary. A bound
   may be wider than the caller's test, so the caller tests each
-  row. A column of a bound is read too. The delta store's rows
-  are not tested.
+  row. A column of a bound is read too. A row of the delta store
+  is tested by its values, as it is read.
 
 On any other table it is `sm_row_scanopen`: every column, every
 row.

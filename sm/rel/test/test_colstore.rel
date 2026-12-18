@@ -158,17 +158,17 @@
 # 6. Columns and bounds. Row group 1 holds a 0..999, 997 of them
 # live; row group 2 a 1,000..1,999; the delta store 501 rows. A
 # bound skips a row group that cannot meet it, and the rows of the
-# others that fail it; the delta store's rows are not tested.
+# others that fail it, and the delta store's rows that fail it.
 (defn nil-b [rows] (length (filter (fn [r] (nil? (get (get r 1) 1))) rows)))
 (begin :rr)
-    (assert-eq (length (scan-columns ev [] [[:a :>= 1500]])) 1001
-               "a >= 1500: row group 1 skipped, row group 2's 500 rows, and the delta store's")
-    (assert-eq (length (scan-columns ev [] [[:a :< 500]])) 998
-               "a < 500: row group 2 skipped, row group 1's 497 live rows, and the delta store's")
-    (assert-eq (length (scan-columns ev [] [[:a :null]])) 501
-               "a IS NULL skips every row group: a holds no null")
-    (assert-eq (length (scan-columns ev [] [[:a :in [3 1200]]])) 503
-               "an IN of both row groups' values: one row of each, and the delta store's")
+    (assert-eq (length (scan-columns ev [] [[:a :>= 1500]])) 1000
+               "a >= 1500: row group 1 skipped, row group 2's 500 rows, and the delta store's 500")
+    (assert-eq (length (scan-columns ev [] [[:a :< 500]])) 498
+               "a < 500: row group 2 skipped, row group 1's 497 live rows, and the delta store's updated row")
+    (assert-eq (length (scan-columns ev [] [[:a :null]])) 0
+               "a IS NULL: no row group, and no delta row, holds a null")
+    (assert-eq (length (scan-columns ev [] [[:a :in [3 1200]]])) 2
+               "an IN of both row groups' values: one row of each")
     (def some (scan-columns ev [:a] []))
     (assert-eq (length some) 2498 "every row, of some columns")
     (assert-eq (nil-b some) 1997 "b is not read in the row groups' rows")

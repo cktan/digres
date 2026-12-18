@@ -51,6 +51,12 @@ create table cc (id int, x int, y int, s text, t text) with (storage = columnar)
 insert into cc select g, (g::bigint * 2654435761 % 1000000)::int, g % 100,
   's' || (g % 50), md5(g::text) from generate_series(1, 2000000) g;
 SQL
+# A table of rows in the delta store alone: fewer than a row group's.
+q <<'SQL'
+create table cd (id int, x int, y int) with (storage = columnar);
+insert into cd select g, (g::bigint * 2654435761 % 1000000)::int, g % 100
+  from generate_series(1, 9000) g;
+SQL
 sleep 5
 q -Atc "select count(*) from cc"
 run() { # label sql: print pgbench's average latency in ms, or fail
@@ -75,6 +81,20 @@ for k in 1000 10000 100000 500000 1000001; do
   a=$(run a "select sum(y) from cc where x < $k") || exit 1
   b=$(run b "select sum(y) from cc where x + 0 < $k") || exit 1
   printf '| sum(y), x < %s | %s | %s | %s | %s |\n' $k $rows $a $b $(echo "scale=2; $b / $a" | bc)
+done
+# id ascends with the load: a row group's zonemap rules most out.
+for k in 20000 200000 1000000; do
+  rows=$(q -Atc "select count(*) from cc where id <= $k")
+  a=$(run a "select count(*) from cc where id <= $k") || exit 1
+  b=$(run b "select count(*) from cc where id + 0 <= $k") || exit 1
+  printf '| count, id <= %s (zonemaps) | %s | %s | %s | %s |\n' $k $rows $a $b $(echo "scale=2; $b / $a" | bc)
+done
+# Rows of the delta store alone.
+for k in 1000 100000; do
+  rows=$(q -Atc "select count(*) from cd where x < $k")
+  a=$(run a "select count(*) from cd where x < $k") || exit 1
+  b=$(run b "select count(*) from cd where x + 0 < $k") || exit 1
+  printf '| count, x < %s (delta rows only) | %s | %s | %s | %s |\n' $k $rows $a $b $(echo "scale=2; $b / $a" | bc)
 done
 rows=$(q -Atc "select count(*) from cc where s = 's7'")
 a=$(run a "select count(*) from cc where s = 's7'") || exit 1
