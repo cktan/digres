@@ -1,3 +1,37 @@
+# Check-in review through `5911e251`
+
+Reviewed the three commits after `6708bf58` on `main`.
+
+## P2 — Failed measurements report success
+
+The `pgbench` pipeline sends errors to `sed`, which keeps
+only the latency line. The script uses `sed`'s exit status
+and continues with empty timing values. In an isolated
+check, each `pgbench` call exited 2. The script exited 0
+and printed a table with blank timings.
+[Measurement pipeline](bench/colcursor.sh#L49)
+
+## P2 — Concurrent runs share a data directory
+
+All invocations use `bench/build/colcursor` for server data,
+logs and query files. A second invocation removes this
+directory on startup, even when it uses a different `PORT`.
+It can remove the first server's data and logs while that
+server is still running.
+[Work directory and startup](bench/colcursor.sh#L27)
+
+## Verification
+
+- The debug build passed.
+- All 17 focused sm3 filter tests passed.
+- All 48 SQL comparisons with a row store copy passed.
+- The decimal example produced the documented overflow and
+  the expected result with the wider cast.
+
+The recorded release timings were outside this verification.
+
+---
+
 # Check-in review through `921146cd`
 
 Reviewed five check-ins from the preceding 48 hours, through
