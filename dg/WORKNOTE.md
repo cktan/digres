@@ -14037,3 +14037,26 @@ measures of the moves into ty, steps 458 to 464.
   `--parse`, or to ask alone; and `getopt_long()` in `--init`.
 - **Left, dead**: the `setlocale()` branch of `check_locale()`
   in `pg_locale.c`, for a canonical name that no caller asks.
+
+## Step 478: a column store scan drops the rows its bounds reject
+
+- **Before**: a scan's bounds (`qual_bounds()`) pruned row groups.
+  Every live row of the other row groups reached the executor,
+  which tested the whole qual.
+- **Now**: `sm_row_scanopen_columns` makes each bound a predicate
+  of sm3's filter, and the cursor does not read a row of a row
+  group that fails one. The filter tests a number by value and a
+  text or decimal on the codes of a dictionary. A CG with no
+  dictionary, and a delta row, are not tested.
+- **digres**: no change in `smstore.c`. The executor still tests
+  the whole qual, so a bound wider than the qual is safe: a
+  decimal's widened bound (`numeric_bound()`) is one.
+- **A column of a bound is read**, though the plan does not name
+  it. In the plan, the qual names it already.
+- **Test**: `test/columnar_filter.sql` compares the scans of a
+  column store table and of a row store copy, for a number, a
+  float with NaN and infinity, a decimal, a date, a bool and a
+  text; each count of extra and missing rows is 0. With the
+  lower bound's operator inverted, two quals fail.
+- **Found, not fixed**: `select 1.8500000000000000 - 20` fails
+  with "numeric field overflow"; `1.85 - 20` does not.

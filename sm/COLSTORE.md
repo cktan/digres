@@ -1220,11 +1220,17 @@ All access is by scan. A scan takes three things from digres:
   every row the qual would. sm encodes the values to key bytes
   (`sm_row_scanopen_columns`). A qual of another form, such as
   an `OR`, an expression, a `Param` or `LIKE`, gives no bound.
-- **Pruning is not filtering.** A scan skips RGs that cannot
-  match, and hands out every live row of the other RGs. The
-  executor of digres applies the whole qual to each row, the
-  bounded columns too. So the rule of sm3 holds: a scan filters
-  nothing ([`sm3/SM3_DESIGN.md`](sm3/SM3_DESIGN.md) §5).
+- **A scan prunes, and it filters rows as far as it can tell
+  cheaply.** A scan skips RGs that cannot match. In the other
+  RGs, it hands out only the rows that meet each bound, by the
+  filter of §12.2, on a number or on the codes of a dictionary.
+  It does not make the key of each row of a CG with no
+  dictionary, nor test a delta row: the scan hands those out.
+  The executor of digres applies the whole qual to each row,
+  the bounded columns too, so a bound wider than the qual is
+  safe ([`sm3/SM3_DESIGN.md`](sm3/SM3_DESIGN.md) §5).
+- **A column of a bound is read,** though the projection does
+  not name it: the filter tests it.
 - **A scan hands out one row at a time** through `sm.h`, as an
   sm2 tuple that sm3 forms from the projected columns' datums,
   with null for a column not read. So a row of more than 64 KB

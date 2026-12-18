@@ -245,12 +245,14 @@ int rg_read_open(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
 
 /*
  * The next live row of r, as datums into values and isnull, one per
- * column of the table; a column not read is null. 0 with id and
+ * column of the table; a column not read is null. A row with
+ * keep[rno] 0 is passed over, unread, if keep is not null. 0 with id and
  * r.last set, 1 at the end, or -1. The datums view r, until its next
  * call.
  */
 int rg_read_next(table_t *table, rg_read_t &r, uint64_t &id,
-                 std::span<sm2::datum_t> values, std::span<bool> isnull);
+                 std::span<sm2::datum_t> values, std::span<bool> isnull,
+                 const uint8_t *keep = nullptr);
 
 /*
  * Put the rows b holds into the delta store, under their _ids,
@@ -269,6 +271,8 @@ int rg_build_to_delta(
  * groups its snapshot sees, read one at a time, each skipped when
  * the bounds prove no row of it matches, and an _id range.
  */
+struct col_filter_t;
+
 struct col_scan_t {
   table_t *table = nullptr;
   std::vector<sm1::fileset_t> rgs; /* the versions, with their RG keys */
@@ -281,7 +285,34 @@ struct col_scan_t {
   std::vector<sm2::datum_t> values;
   std::unique_ptr<bool[]> isnull;
   std::string tuple;
+  /*
+   * A filter that drops the rows of an open row group that no row
+   * of its predicates meets, before they are read (tbl_scan_columns
+   * with filters); it reads this scan's row groups, and match is its
+   * byte for each row of the open row group.
+   */
+  col_filter_t *filter = nullptr;
+  const uint8_t *match = nullptr;
 };
+
+/*
+ * Test the open row group of c by its filter, into c->match: 0, or 1
+ * if no row of it can meet the filter, or -1.
+ */
+int col_scan_filter_rg(col_scan_t *c);
+
+/*
+ * Open the row group part of a scan, as a filter reads it: the
+ * columns cols, and those of filters too, and the row groups and rows
+ * that may meet filters (tbl_filter_open). The scan owns the filter.
+ * Returns 0 or -1.
+ */
+int tbl_filter_attach(table_t *table, const col_filters_t &filters,
+                      std::vector<bool> cols, uint64_t first, uint64_t last,
+                      col_scan_t *&out);
+
+/* Free the filter of a scan, which does not own the scan's row groups. */
+void col_scan_filter_free(col_filter_t *f);
 
 /*
  * Open the row group part of a scan of table, at its transaction's

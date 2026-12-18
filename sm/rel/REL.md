@@ -990,7 +990,10 @@ groups only the columns named, every one with none, and skips
 the row groups the bounds rule out (`sm_row_scanopen_columns`),
 as `scan` gives them. `op` is `:<`, `:<=`, `:=`, `:>=`, `:>`,
 `:null`, `:not-null`, or `:in` with a tuple of values. A bound
-prunes: a row that meets none may come.
+prunes row groups, and drops the rows of the others that fail
+it, where the scan can tell from a number or a dictionary. A
+row that meets none may come: a text with no dictionary, or a
+row of the delta store.
 
 ```janet
 (scan-columns ev [:a] [[:a :>= 15000]])

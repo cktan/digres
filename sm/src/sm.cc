@@ -2792,9 +2792,10 @@ int sm_row_scanopen_columns(sm_tbl_t *tbl, const bool *cols, size_t ncols,
       *out = reinterpret_cast<sm_row_scan_t *>(scan);
       return 0;
     }
-    // Each bound's values as key bytes of its column, as the
-    // zonemaps keep their min and max (../COLSTORE.md §6).
-    std::vector<sm3::col_bound_t> bs;
+    // Each bound is a predicate of its column: the cursor drops the
+    // rows of a row group that meet none, and prunes its row groups
+    // by them (../COLSTORE.md §12).
+    sm3::col_filters_t filters(def.columns.size());
     for (size_t i = 0; i < nbounds; i++) {
       const sm_col_bound_t &b = bounds[i];
       if (b.attnum < 0 || static_cast<size_t>(b.attnum) >= def.columns.size() ||
@@ -2803,42 +2804,44 @@ int sm_row_scanopen_columns(sm_tbl_t *tbl, const bool *cols, size_t ncols,
                            "sm_row_scanopen_columns: a bound on no live "
                            "column, or of no values");
       }
-      const sm3::column_def_t &c = def.columns[b.attnum];
-      // A bound's key is of its value: a varlena's payload, past its
-      // header, as a CG's keys are (sm2::cg_build).
-      auto key = [&](sm_datum_t d, std::string &k) {
-        std::string_view bytes;
-        if (sm2::datum_bytes(c.type, c.typmod, static_cast<sm2::datum_t>(d),
-                             bytes) != 0) {
-          return -1;
-        }
-        if (c.type->len < 0) {
-          bytes = sm2::varlena_payload(bytes);
-        }
-        return c.type->key_encode(bytes, c.typmod, c.collation, k);
+      std::vector<sm3::col_pred_t> &list = filters[b.attnum];
+      auto add = [&](sm3::col_op_t op, sm_datum_t v) {
+        sm3::col_pred_t x;
+        x.op = op;
+        x.value = static_cast<sm2::datum_t>(v);
+        list.push_back(std::move(x));
       };
-      sm3::col_bound_t x{b.attnum, {}};
-      x.bound.is_null = b.is_null;
-      x.bound.not_null = b.not_null;
-      x.bound.has_lo = b.has_lo;
-      x.bound.lo_incl = b.lo_incl;
-      x.bound.has_hi = b.has_hi;
-      x.bound.hi_incl = b.hi_incl;
-      x.bound.has_in = b.has_in;
-      if ((b.has_lo && key(b.lo, x.bound.lo) != 0) ||
-          (b.has_hi && key(b.hi, x.bound.hi) != 0)) {
+      if (b.is_null) {
+        add(sm3::col_op_t::is_null, 0);
+      }
+      if (b.has_lo) {
+        add(b.lo_incl ? sm3::col_op_t::ge : sm3::col_op_t::gt, b.lo);
+      }
+      if (b.has_hi) {
+        add(b.hi_incl ? sm3::col_op_t::le : sm3::col_op_t::lt, b.hi);
+      }
+      if (b.has_in) {
+        sm3::col_pred_t x;
+        x.op = sm3::col_op_t::in;
+        for (size_t j = 0; j < b.n_in; j++) {
+          x.in.push_back(static_cast<sm2::datum_t>(b.in[j]));
+        }
+        list.push_back(std::move(x));
+      }
+      // Any other test of a column is not a test of a null.
+      if (b.not_null && !b.has_lo && !b.has_hi && !b.has_in) {
+        add(sm3::col_op_t::not_null, 0);
+      }
+    }
+    if (0 == nbounds) {
+      if (sm3::tbl_scan_columns(tbl->table,
+                                std::vector<bool>(cols, cols + ncols), {}, 0,
+                                UINT64_MAX, scan) != 0) {
         return -1;
       }
-      for (size_t j = 0; b.has_in && j < b.n_in; j++) {
-        x.bound.in.emplace_back();
-        if (key(b.in[j], x.bound.in.back()) != 0) {
-          return -1;
-        }
-      }
-      bs.push_back(std::move(x));
-    }
-    if (sm3::tbl_scan_columns(tbl->table, std::vector<bool>(cols, cols + ncols),
-                              std::move(bs), 0, UINT64_MAX, scan) != 0) {
+    } else if (sm3::tbl_scan_filtered(tbl->table,
+                                      std::vector<bool>(cols, cols + ncols),
+                                      filters, 0, UINT64_MAX, scan) != 0) {
       return -1;
     }
     *out = reinterpret_cast<sm_row_scan_t *>(scan);

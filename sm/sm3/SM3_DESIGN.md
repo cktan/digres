@@ -20,7 +20,7 @@ the level is for.
 | Index entry | `encode(index columns) ‖ row key`, or a B+tree entry. The primary key has no entries of its own: the rows are keyed by it |
 | Encoder | sm2's, called with the same arguments for each column |
 | Relation mapping | one sm1 store for each table. The store holds several rels, told apart by sm2's 2-byte relid: one for the rows, one for each index, and one for TOAST |
-| API shape | one tuple at a time. A scan takes key bounds and filters nothing. The host evaluates expressions, through a callback |
+| API shape | one tuple at a time. A scan takes key bounds; a column store scan also drops rows that fail them. The host evaluates expressions, through a callback |
 | Index builds | online: the table's readers and writers do not wait |
 
 Built: the catalog, object mapping, index maintenance and
@@ -151,9 +151,12 @@ level as a whole prove these rules:
   encoding and no tuple format: it calls sm2's. It has no SQL, no
   planner and no executor. It has no PostgreSQL dependency
   ([`../PGFORK.md`](../PGFORK.md)).
-- **A scan filters nothing.** sm3 has no expression evaluator,
-  and will not get one. The host's planner derives the key range,
-  and the host's executor applies the rest of the predicate
+- **A scan is a filter that may be wider than the qual.** sm3
+  has no expression evaluator of its own. The host's planner
+  derives the key range, and the host's executor applies the
+  whole predicate to each row. A column store scan drops the
+  rows of a row group that fail a bound, as a filter does
+  ([`../COLSTORE.md`](../COLSTORE.md#122-the-filter) §12.2)
   ([`../LSMINDEX.md`](../LSMINDEX.md#55-what-a-scan-leaves-to-the-host)
   §5.5).
 - **The host evaluates.** For partial and expression indexes,

@@ -2781,6 +2781,29 @@ int tbl_scan_columns(table_t *table, std::vector<bool> cols,
   return 0;
 }
 
+/* Open a cursor over a column store table's filtered rows; see sm3.h. */
+int tbl_scan_filtered(table_t *table, std::vector<bool> cols,
+                      const col_filters_t &filters, uint64_t first,
+                      uint64_t last, scan_t *&out) {
+  if (!table->def->column_store) {
+    return tbl_scan_columns(table, {}, {}, first, last, out);
+  }
+  if (open_scan(table, out, [&](sm2::rel_scan_t *&rel) {
+        return sm2::rel_scan(table->rel, first, last, rel);
+      }) != 0) {
+    return -1;
+  }
+  if (tbl_filter_attach(table, filters, std::move(cols), first, last,
+                        out->col) != 0) {
+    tbl_scanend(out);
+    out = nullptr;
+    return -1;
+  }
+  out->col_oid = table->def->oid;
+  out->session = table->session;
+  return 0;
+}
+
 /* Open a cursor over a column store table's delta store; see colstore.h. */
 int tbl_scan_delta(table_t *table, scan_t *&out) {
   return open_scan(table, out, [&](sm2::rel_scan_t *&rel) {

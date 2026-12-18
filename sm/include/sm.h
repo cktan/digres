@@ -665,7 +665,11 @@ int sm_row_scanopen(sm_tbl_t* tbl, sm_row_scan_t** out);
  * A bound on one column of a scan of a column store table
  * (../COLSTORE.md section 12): the rows' values of column attnum,
  * from 0, meet it. Each value is a datum of the column's type. A
- * bound prunes row groups; it does not filter rows.
+ * bound prunes row groups, and the scan does not hand out a row of
+ * a row group that fails it, if it can tell from the column's
+ * dictionary or its number: it is a filter of rows that may be wider
+ * than the caller's test, which the caller makes of each row. The
+ * delta store's rows are not tested.
  */
 struct sm_col_bound_t {
     int32_t           attnum;
@@ -688,7 +692,7 @@ struct sm_col_bound_t {
  * that cols marks, ncols of them (every one with ncols 0), and only
  * the row groups that may hold a row meeting every bound. A column
  * not read is null in a row group's row, and a row meeting no bound
- * may come: the caller tests each row. On any other table,
+ * may come: the caller tests each row. A column of a bound is read. On any other table,
  * sm_row_scanopen: every column, every row. A bound on no live
  * column is SM_ERR_INVALID.
  */

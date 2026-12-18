@@ -655,7 +655,8 @@ int col_bytes(table_t *table, uint64_t &bytes) {
 
 /* The next live row of a row group; see colstore.h. */
 int rg_read_next(table_t *table, rg_read_t &r, uint64_t &id,
-                 std::span<sm2::datum_t> values, std::span<bool> isnull) {
+                 std::span<sm2::datum_t> values, std::span<bool> isnull,
+                 const uint8_t *keep) {
   const table_def_t &def = tbl_def(table);
   for (size_t c = 0; c < values.size(); c++) {
     values[c] = 0;
@@ -671,6 +672,10 @@ int rg_read_next(table_t *table, rg_read_t &r, uint64_t &id,
     memcpy(&row_id, d.data(), 8);
     // A row its delete marker names is gone from this row group.
     if (i < r.deleted.size() && r.deleted[i]) {
+      continue;
+    }
+    // A row the filter dropped is not read.
+    if (keep && 0 == keep[i]) {
       continue;
     }
     for (size_t c = 0; c < def.columns.size(); c++) {
@@ -861,9 +866,21 @@ int col_scan_next(col_scan_t *c, uint64_t &id, std::string_view &tuple) {
       if (a != 0) {
         return a;
       }
+      if (c->filter) {
+        // The row group's rows, tested whole by the filter.
+        const int m = col_scan_filter_rg(c);
+        if (m < 0) {
+          return -1;
+        }
+        if (m > 0) {
+          rg_read_close(c->rg);
+          c->open = false;
+          continue;
+        }
+      }
     }
     int r = rg_read_next(c->table, c->rg, id, c->values,
-                         std::span<bool>(c->isnull.get(), ncols));
+                         std::span<bool>(c->isnull.get(), ncols), c->match);
     if (r < 0) {
       return -1;
     }
@@ -1523,6 +1540,7 @@ void col_scan_close(col_scan_t *c) {
     return;
   }
   rg_read_close(c->rg);
+  col_scan_filter_free(c->filter);
   delete c;
 }
 

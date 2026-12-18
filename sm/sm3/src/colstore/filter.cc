@@ -36,6 +36,8 @@ struct col_filter_t {
   std::vector<ty_eval_type_t> types; /* of each parameter */
   uint64_t first = 0, last = UINT64_MAX;
   col_scan_t *scan = nullptr; /* the row groups */
+  bool shared = false;        /* scan is a row cursor's, which closes it */
+  bool codes_only = false;    /* a keyed bound is tested on codes alone */
   scan_t *delta = nullptr;    /* the delta store; after the row groups */
   bool delta_done = false;    /* the row groups are done */
   bool delta_end = false;     /* the delta store is done */
@@ -339,6 +341,11 @@ int keyed_rows(col_filter_t *f, uint32_t n, bool &exact) {
           }
         }
       }
+    } else if (r.cgs[att] && f->codes_only) {
+      // A row cursor does not pay for a key of each row: the caller
+      // tests the rows.
+      exact = false;
+      continue;
     } else if (r.cgs[att]) {
       // No dictionary, or keys of another version of the order: the key
       // of each row's value, of the rows not valid yet.
@@ -968,7 +975,7 @@ void tbl_filter_close(col_filter_t *f) {
   if (nullptr == f) {
     return;
   }
-  if (f->scan) {
+  if (f->scan && !f->shared) {
     if (f->scan->open) {
       rg_read_close(f->scan->rg);
     }
@@ -982,6 +989,51 @@ void tbl_filter_close(col_filter_t *f) {
   ty_run_free(f->code_run);
   ty_prog_free(f->code_prog);
   delete f;
+}
+
+} // namespace sm3
+
+namespace sm3 {
+
+/* Test the open row group of c by its filter; see colstore.h. */
+int col_scan_filter_rg(col_scan_t *c) {
+  col_batch_t batch;
+  const int rc = rg_batch(c->filter, batch);
+  c->match = 0 == rc ? batch.match : nullptr;
+  return rc;
+}
+
+/* Free the filter of a row cursor; see colstore.h. */
+void col_scan_filter_free(col_filter_t *f) {
+  if (f) {
+    f->shared = true;
+    tbl_filter_close(f);
+  }
+}
+
+/* Attach a filter of filters to the row group scan of cursor; see sm3.h. */
+int tbl_filter_attach(table_t *table, const col_filters_t &filters,
+                      std::vector<bool> cols, uint64_t first, uint64_t last,
+                      col_scan_t *&out) {
+  out = nullptr;
+  col_filter_t *f = nullptr;
+  if (tbl_filter_open(table, filters, first, last, f) != 0) {
+    return -1;
+  }
+  // 1. The scan reads the filter's columns, and the caller's.
+  if (cols.empty()) {
+    f->scan->cols.clear();
+  } else if (!f->scan->cols.empty()) {
+    cols.resize(std::max(cols.size(), f->scan->cols.size()));
+    for (size_t i = 0; i < f->scan->cols.size(); i++) {
+      cols[i] = cols[i] || f->scan->cols[i];
+    }
+    f->scan->cols = std::move(cols);
+  }
+  f->scan->filter = f;
+  f->codes_only = true;
+  out = f->scan;
+  return 0;
 }
 
 } // namespace sm3

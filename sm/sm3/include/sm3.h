@@ -2116,6 +2116,19 @@ int tbl_filter_open(table_t* table, const col_filters_t& filters,
                     uint64_t first, uint64_t last, col_filter_t*& out);
 
 /*
+ * tbl_scan_columns, with filters for rows (tbl_scan_filtered): of the rows of the row
+ * groups, only those that meet filters (a list of predicates for
+ * each column, as tbl_filter_open takes) are handed out, and are
+ * read; the row groups they prune are not read at all. A row of
+ * the delta store is not tested: the caller tests each row, as it
+ * does any, for a filter may be wider than its quals. The columns
+ * of filters are read too. Returns 0 or -1.
+ */
+int tbl_scan_filtered(table_t* table, std::vector<bool> cols,
+                      const col_filters_t& filters, uint64_t first,
+                      uint64_t last, scan_t*& out);
+
+/*
  * The next batch of a filter: the row groups' in the order of the
  * scan, one row group each, then the delta store's rows, up to a row
  * group's rows each. 0 with batch, 1 past the last, or -1: also for

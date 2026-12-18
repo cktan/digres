@@ -5554,3 +5554,94 @@ TEST_CASE("a filter does not run a program of no columns on a deleted row") {
   f = run_filter(db, c, prog, {}, {}, 3, 3);
   CHECK(-1 == f.rc);
 }
+
+namespace {
+
+/* The a of each row a scan of c with filters hands out, and its b. */
+std::map<int32_t, std::string> scan_filtered(col_db_t &db, uint64_t c,
+                                             std::vector<bool> cols,
+                                             const sm3::col_filters_t &fs) {
+  std::map<int32_t, std::string> out;
+  db.begin(sm1::xctlevel_t::repeatable_read);
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+  sm3::scan_t *scan = nullptr;
+  REQUIRE_MESSAGE(sm3::tbl_scan_filtered(t, cols, fs, 0, UINT64_MAX, scan) == 0,
+                  sm1::errmsg());
+  uint64_t id;
+  std::string_view tuple;
+  const sm3::table_def_t &def = sm3::tbl_def(t);
+  int rc;
+  while ((rc = sm3::tbl_scannxt(scan, id, tuple)) == 0) {
+    sm2::datum_t d[2];
+    bool null[2];
+    REQUIRE(sm2::tup_deform(def.desc, tuple, d, null) == 0);
+    std::string v = "-";
+    if (!null[1]) {
+      std::string_view bytes;
+      REQUIRE(sm2::datum_bytes(&sm2::type_text, -1, d[1], bytes) == 0);
+      v = std::string(sm2::varlena_payload(bytes));
+    }
+    out[null[0] ? -1 : sm2::datum_to_int32(d[0])] = v;
+  }
+  CHECK(rc == 1);
+  sm3::tbl_scanend(scan);
+  sm3::tbl_close(t);
+  db.commit();
+  return out;
+}
+
+} // namespace
+
+// Verify a row cursor with filters hands out only the rows of the row
+// groups that meet them, and every delta row.
+// 1. Load 2.5R rows of c: a = i, b = "n" + i % 7.
+// 2. a = 10: one row of the row groups, and every delta row.
+// 3. b = 'n3' on a dictionary, and a < 100 with it: the rows of both.
+// 4. Ask for column a only: the filter's column b is read too.
+// 5. A filter that no row group meets: only the delta rows.
+TEST_CASE("a row cursor with filters drops the rows that fail them") {
+  using sm3::col_op_t;
+  col_db_t db;
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. The rows.
+  const int n = 2 * rg_n + rg_n / 2;
+  load_rows(db, c, n);
+  // 2. A number: row 10; the delta rows (i >= 2R) are not tested.
+  auto rows = scan_filtered(db, c, {},
+                            {{pred(col_op_t::eq, sm2::datum_from_int32(10))}});
+  CHECK(1 + rg_n / 2 == rows.size());
+  CHECK(1 == rows.count(10));
+  CHECK(0 == rows.count(11));
+  CHECK(1 == rows.count(n - 1));
+  // 3. A text, tested on its dictionary's codes, with a number.
+  std::string n3 = sm2::make_varlena("n3");
+  auto text = pred(col_op_t::eq, reinterpret_cast<sm2::datum_t>(n3.data()));
+  rows = scan_filtered(db, c, {}, {{}, {text}});
+  size_t want = rg_n / 2;
+  for (int i = 0; i < 2 * rg_n; i++) {
+    want += 3 == i % 7;
+  }
+  CHECK(want == rows.size());
+  rows = scan_filtered(
+      db, c, {}, {{pred(col_op_t::lt, sm2::datum_from_int32(100))}, {text}});
+  want = rg_n / 2;
+  for (int i = 0; i < 100; i++) {
+    want += 3 == i % 7;
+  }
+  CHECK(want == rows.size());
+  // 4. Only column a is asked for.
+  rows = scan_filtered(db, c, {true, false}, {{}, {text}});
+  CHECK(want > 0);
+  CHECK(rows.size() > size_t(rg_n / 2));
+  for (const auto &[a, b] : rows) {
+    // The filter's column is read, as the rows' b shows.
+    CHECK((a >= 2 * rg_n || ("n3" == b && 3 == a % 7)));
+  }
+  // 5. A value no row group holds.
+  rows = scan_filtered(db, c, {},
+                       {{pred(col_op_t::eq, sm2::datum_from_int32(-5))}});
+  CHECK(size_t(rg_n / 2) == rows.size());
+}

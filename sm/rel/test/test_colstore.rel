@@ -156,17 +156,19 @@
 (commit)
 
 # 6. Columns and bounds. Row group 1 holds a 0..999, 997 of them
-# live; row group 2 a 1,000..1,999; the delta store 501 rows.
+# live; row group 2 a 1,000..1,999; the delta store 501 rows. A
+# bound skips a row group that cannot meet it, and the rows of the
+# others that fail it; the delta store's rows are not tested.
 (defn nil-b [rows] (length (filter (fn [r] (nil? (get (get r 1) 1))) rows)))
 (begin :rr)
-    (assert-eq (length (scan-columns ev [] [[:a :>= 1500]])) 1501
-               "a >= 1500 skips row group 1")
-    (assert-eq (length (scan-columns ev [] [[:a :< 500]])) 1498
-               "a < 500 skips row group 2")
+    (assert-eq (length (scan-columns ev [] [[:a :>= 1500]])) 1001
+               "a >= 1500: row group 1 skipped, row group 2's 500 rows, and the delta store's")
+    (assert-eq (length (scan-columns ev [] [[:a :< 500]])) 998
+               "a < 500: row group 2 skipped, row group 1's 497 live rows, and the delta store's")
     (assert-eq (length (scan-columns ev [] [[:a :null]])) 501
                "a IS NULL skips every row group: a holds no null")
-    (assert-eq (length (scan-columns ev [] [[:a :in [3 1200]]])) 2498
-               "an IN of both row groups' values skips neither")
+    (assert-eq (length (scan-columns ev [] [[:a :in [3 1200]]])) 503
+               "an IN of both row groups' values: one row of each, and the delta store's")
     (def some (scan-columns ev [:a] []))
     (assert-eq (length some) 2498 "every row, of some columns")
     (assert-eq (nil-b some) 1997 "b is not read in the row groups' rows")
@@ -241,10 +243,10 @@
                   (range 2000 3000)))
 (commit)
 (begin :rr)
-    (assert-eq (length (scan-columns tt [] [[:b :> "p"]])) 2000
-               "b > 'p' reads the second and the third, its max 'zebra'")
-    (assert-eq (length (scan-columns tt [] [[:b :< "#"]])) 1000
-               "b < '#' reads the third, its min '!'")
+    (assert-eq (length (scan-columns tt [] [[:b :> "p"]])) 1001
+               "b > 'p' reads the second, and the third's one row 'zebra'")
+    (assert-eq (length (scan-columns tt [] [[:b :< "#"]])) 1
+               "b < '#' reads the third's one row '!'")
 (commit)
 
 # 10. A prepared transaction's inserts count at COMMIT PREPARED. No

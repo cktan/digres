@@ -1388,8 +1388,14 @@ Opens a cursor over each row of a column store table, as
   whole.
 - **It skips each row group whose zonemaps and filters cannot
   hold a row that meets every bound.** A bound's values are
-  datums of its column's type, from 0, as a row's are. A bound
-  prunes; it does not filter: the caller tests each row.
+  datums of its column's type, from 0, as a row's are.
+- **It drops the rows of the other row groups that fail a
+  bound**, by the filter of
+  [`COLSTORE.md`](COLSTORE.md#122-the-filter) §12.2, on a
+  number or on the codes of a dictionary. A bound
+  may be wider than the caller's test, so the caller tests each
+  row. A column of a bound is read too. The delta store's rows
+  are not tested.
 
 On any other table it is `sm_row_scanopen`: every column, every
 row.
