@@ -55,7 +55,7 @@ namespace {
  * A dictionary's codes are uint16_t, and the program reads them as i16:
  * a code is below the rows of a CG.
  */
-static_assert(TY_CHUNK_ITEM_MAX <= 32768, "a code is read as an i16");
+static_assert(TY_CHUNK_READ_MAX <= 32768, "a code is read as an i16");
 
 /* The test of a run of codes: lo <= code < hi. */
 constexpr std::string_view code_program =
@@ -606,14 +606,15 @@ namespace {
 
 /*
  * Open a filter: tbl_filter_open's, with the program's scalar parameters
- * after its vectors, of types stypes, values in slots.
+ * after its vectors, of types stypes, values in slots. with_delta: also
+ * open the delta store's cursor, as a filter that hands out batches does.
  */
 int open_filter(table_t *table, std::string_view program,
                 std::vector<int32_t> attnums,
                 const std::vector<ty_eval_type_t> &stypes,
                 std::vector<uint64_t> slots, std::vector<col_bound_t> bounds,
                 std::vector<col_bound_t> keyed, uint64_t first, uint64_t last,
-                col_filter_t *&out) {
+                bool with_delta, col_filter_t *&out) {
   out = nullptr;
   const table_def_t &def = tbl_def(table);
   if (!def.column_store) {
@@ -696,13 +697,13 @@ int open_filter(table_t *table, std::string_view program,
   }
   f->keyed = std::move(keyed);
   // 3. A run for the largest batch: a row group's rows.
-  if (f->prog && ty_run_new(f->prog, TY_CHUNK_ITEM_MAX, &f->run) != 0) {
+  if (f->prog && ty_run_new(f->prog, TY_CHUNK_READ_MAX, &f->run) != 0) {
     return fail(ty_failed());
   }
   if (!f->keyed.empty() &&
       (ty_prog_compile(code_program.data(), code_program.size(),
                        &f->code_prog) != 0 ||
-       ty_run_new(f->code_prog, TY_CHUNK_ITEM_MAX, &f->code_run) != 0)) {
+       ty_run_new(f->code_prog, TY_CHUNK_READ_MAX, &f->code_run) != 0)) {
     return fail(ty_failed());
   }
   // 4. The row groups, pruned by the bounds, reading these columns.
@@ -712,7 +713,7 @@ int open_filter(table_t *table, std::string_view program,
   }
   // 5. The delta store, now: a seal between the two reads would move
   // rows from the delta store to a row group the list does not hold.
-  if (tbl_scan_delta(table, f->delta) != 0) {
+  if (with_delta && tbl_scan_delta(table, f->delta) != 0) {
     return fail(-1);
   }
   out = f;
@@ -728,7 +729,8 @@ int tbl_filter_open(table_t *table, std::string_view program,
                     std::vector<col_bound_t> keyed, uint64_t first,
                     uint64_t last, col_filter_t *&out) {
   return open_filter(table, program, std::move(attnums), {}, {},
-                     std::move(bounds), std::move(keyed), first, last, out);
+                     std::move(bounds), std::move(keyed), first, last, true,
+                     out);
 }
 
 namespace {
@@ -808,9 +810,15 @@ int pred_bound(const column_def_t &cd, const col_pred_t &p,
 
 } // namespace
 
-/* Open a filter by predicates on columns; see sm3.h. */
-int tbl_filter_open(table_t *table, const col_filters_t &filters,
-                    uint64_t first, uint64_t last, col_filter_t *&out) {
+namespace {
+
+/*
+ * Open a filter by predicates on columns, tbl_filter_open's; with_delta
+ * as open_filter's.
+ */
+int open_by_filters(table_t *table, const col_filters_t &filters,
+                    uint64_t first, uint64_t last, bool with_delta,
+                    col_filter_t *&out) {
   out = nullptr;
   const table_def_t &def = tbl_def(table);
   if (!def.column_store) {
@@ -938,7 +946,15 @@ int tbl_filter_open(table_t *table, const col_filters_t &filters,
                                                  "] " + body + ")";
   return open_filter(table, program, std::move(attnums), stypes,
                      std::move(slots), std::move(bounds), std::move(keyed),
-                     first, last, out);
+                     first, last, with_delta, out);
+}
+
+} // namespace
+
+/* Open a filter by predicates on columns; see sm3.h. */
+int tbl_filter_open(table_t *table, const col_filters_t &filters,
+                    uint64_t first, uint64_t last, col_filter_t *&out) {
+  return open_by_filters(table, filters, first, last, true, out);
 }
 
 /* The next batch of a filter; see sm3.h. */
@@ -1017,7 +1033,8 @@ int tbl_filter_attach(table_t *table, const col_filters_t &filters,
                       col_scan_t *&out) {
   out = nullptr;
   col_filter_t *f = nullptr;
-  if (tbl_filter_open(table, filters, first, last, f) != 0) {
+  // The cursor reads the delta store itself: the filter opens no cursor on it.
+  if (open_by_filters(table, filters, first, last, false, f) != 0) {
     return -1;
   }
   // 1. The scan reads the filter's columns, and the caller's.
