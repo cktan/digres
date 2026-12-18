@@ -16,11 +16,15 @@
 # 5. A table with nulls: IS NULL, IS NOT NULL, and <> mark no null;
 #    a nil constant marks no row, and an IN set skips its nils.
 # 6. A row store table and a column that is not there are refused.
+# 7. Two long text values in the annex of one row group: a filter for
+#    one is not exact, and a recheck of its marked rows keeps only the
+#    rows of that value.
+# 8. An unknown operator is refused, with a nil operand too.
 
 (def test-dir (string (or (os/getenv "REL_TMP") "/tmp") "/sm_rel_test_filter"))
 (rm-rf test-dir)
 (env-init test-dir)
-(env-attach test-dir)
+(env-attach test-dir :toast true)
 
 (db-create "fdb")
 (db-open "fdb")
@@ -140,6 +144,46 @@
 (begin :rc)
     (assert-eq (says (err-of (scan-filter ev [[:nope := 1]])) "no column") true
                "a column that is not there")
+(abort)
+
+# 7. Annexed values: a candidate needs a recheck.
+# 1. Load two distinct values of 3,000 bytes into one row group.
+# 2. Filter for one: its rows are marked, and the batch is not exact.
+# 3. Read the marked rows: only the rows of that value match.
+(def vx (string/repeat "x" 3000))
+(def vy (string/repeat "y" 3000))
+(begin :rc)
+    (table-create an
+      (columns (a :int4 :not-null) (b :text))
+      :column-store)
+(commit)
+(begin :rc)
+    (def an-ids (load an (map (fn [i] [i (if (even? i) vx vy)]) (range 1000))))
+(commit)
+(begin :rr)
+    (def fa (scan-filter an [[:b := vx]]))
+    (assert-eq (rg-batches fa) 1 "the row group holds the value")
+    (assert-eq (delta-batches fa) 0 "no delta row")
+    (assert-eq (all-exact fa) false "an annexed value is a candidate")
+    (assert-eq (> (marked fa) 0) true "the rows of the value are marked")
+    # Recheck: the rows that really hold vx.
+    (var hits 0)
+    (each b fa
+      (each id (get b 4)
+        (when (= vx ((read an id) 1)) (++ hits))))
+    (assert-eq hits 500 "only the rows of vx match after the recheck")
+(commit)
+
+# 8. An unknown operator is refused, whatever its operand.
+# 1. Call scan-filter with the operator :bogus and a number.
+# 2. Call it with :bogus and nil: no row-less shortcut hides the error.
+(begin :rc)
+    (assert-eq (says (err-of (scan-filter nn [[:x :bogus 1]]))
+                     "scan-filter: no op bogus") true
+               "an unknown operator, with a number")
+    (assert-eq (says (err-of (scan-filter nn [[:x :bogus nil]]))
+                     "scan-filter: no op bogus") true
+               "an unknown operator, with nil")
 (abort)
 
 (db-close)

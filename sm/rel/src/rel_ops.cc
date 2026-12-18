@@ -3377,6 +3377,12 @@ static Janet cfun_scan_filter(int32_t argc, Janet *argv) {
     if (t.len < 3) {
       janet_panicf("scan-filter: %s needs a value", op.c_str());
     }
+    // An unknown operator is refused here, before a nil operand can
+    // skip the check below.
+    if (op != "in" && op != "=" && op != "<>" && op != "<" && op != "<=" &&
+        op != ">" && op != ">=") {
+      janet_panicf("scan-filter: no op %s", op.c_str());
+    }
     const Janet *items = &t.items[2];
     int32_t n = 1;
     if (op == "in") {
