@@ -20,6 +20,11 @@
  *   ty_prog_dump(prog, out)
  *       Append the bytecode to out, an instruction a line, for a test.
  *
+ *   ty_prog_nparams(prog), ty_prog_param(prog, i), ty_prog_result(prog)
+ *       What the text declared: the number of parameters, parameter i's
+ *       type and whether it is a vector, and the body's. A caller checks
+ *       its columns against them: ty_run reads each input as declared.
+ *
  *   ty_run_new(prog, max_n, &run)
  *       A thread's state for running prog on batches of at most max_n
  *       rows: the stack's arrays, made once. 0, or -1 with TY_ERR_NOMEM.
@@ -51,6 +56,22 @@
 typedef struct ty_prog_t ty_prog_t;
 typedef struct ty_run_t ty_run_t;
 
+/* A type of the language, as its C type: int16_t, ..., uint8_t for bool. */
+typedef enum ty_eval_type_t {
+  TY_EVAL_I16,
+  TY_EVAL_I32,
+  TY_EVAL_I64,
+  TY_EVAL_F32,
+  TY_EVAL_F64,
+  TY_EVAL_BOOL,
+} ty_eval_type_t;
+
+/* A parameter's or a result's type, and whether it is a vector. */
+typedef struct ty_eval_slot_t {
+  ty_eval_type_t type;
+  bool vec;
+} ty_eval_slot_t;
+
 /* An input: a vector's values and flags, or a scalar's. */
 typedef struct ty_arg_t {
   const void *values;
@@ -66,6 +87,9 @@ typedef struct ty_result_t {
 int ty_prog_compile(const char *text, size_t len, ty_prog_t **out);
 void ty_prog_free(ty_prog_t *prog);
 void ty_prog_dump(const ty_prog_t *prog, std::string &out);
+size_t ty_prog_nparams(const ty_prog_t *prog);
+ty_eval_slot_t ty_prog_param(const ty_prog_t *prog, size_t i);
+ty_eval_slot_t ty_prog_result(const ty_prog_t *prog);
 int ty_run_new(const ty_prog_t *prog, uint32_t max_n, ty_run_t **out);
 void ty_run_free(ty_run_t *run);
 int ty_run(ty_run_t *run, uint32_t n, const ty_arg_t *args,

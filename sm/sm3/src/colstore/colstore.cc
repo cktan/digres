@@ -812,6 +812,44 @@ int may_hold(col_scan_t *c, uint64_t rg_id, uint32_t ver,
 
 } // namespace
 
+/* Open the next row group that may hold a row; see colstore.h. */
+int col_scan_advance(col_scan_t *c) {
+  for (;;) {
+    if (c->next >= c->rgs.size()) {
+      return 1;
+    }
+    const sm1::fileset_t &f = c->rgs[c->next++];
+    rg_meta_t meta;
+    if (rg_meta_decode(f.payload, meta) != 0) {
+      return -1;
+    }
+    int m = may_hold(c, f.rg_id, f.ver, meta);
+    if (m < 0) {
+      return -1;
+    }
+    if (m == 0) {
+      continue;
+    }
+    if (rg_read_open(c->table, f.rg_id, f.ver, std::move(meta), c->cols,
+                     c->rg) != 0) {
+      return -1;
+    }
+    c->open = true;
+    // A row group a fifth dead is queued for its compaction, and
+    // one whose markers are 1% of its rows for its fold: a restart
+    // loses the markers' counts (../COLSTORE.md §11.1,
+    // ../COLSTORE.md §10.4).
+    const catalog_t *cat = tbl_session(c->table)->cat;
+    if (static_cast<uint64_t>(c->rg.ndeleted) * 5 >= c->rg.meta.rows) {
+      sealer_enqueue_rg(cat, tbl_def(c->table).oid, f.rg_id, f.ver);
+    } else if (c->rg.nmarkers > 0 &&
+               static_cast<uint64_t>(c->rg.nmarkers) * 100 >= c->rg.meta.rows) {
+      sealer_enqueue_fold(cat, tbl_def(c->table).oid, f.rg_id, f.ver);
+    }
+    return 0;
+  }
+}
+
 /* The next row of the row groups; see colstore.h. */
 int col_scan_next(col_scan_t *c, uint64_t &id, std::string_view &tuple) {
   const table_def_t &def = tbl_def(c->table);
@@ -819,37 +857,9 @@ int col_scan_next(col_scan_t *c, uint64_t &id, std::string_view &tuple) {
   for (;;) {
     if (!c->open) {
       // The next row group that may hold a row.
-      if (c->next >= c->rgs.size()) {
-        return 1;
-      }
-      const sm1::fileset_t &f = c->rgs[c->next++];
-      rg_meta_t meta;
-      if (rg_meta_decode(f.payload, meta) != 0) {
-        return -1;
-      }
-      int m = may_hold(c, f.rg_id, f.ver, meta);
-      if (m < 0) {
-        return -1;
-      }
-      if (m == 0) {
-        continue;
-      }
-      if (rg_read_open(c->table, f.rg_id, f.ver, std::move(meta), c->cols,
-                       c->rg) != 0) {
-        return -1;
-      }
-      c->open = true;
-      // A row group a fifth dead is queued for its compaction, and
-      // one whose markers are 1% of its rows for its fold: a restart
-      // loses the markers' counts (../COLSTORE.md §11.1,
-      // ../COLSTORE.md §10.4).
-      const catalog_t *cat = tbl_session(c->table)->cat;
-      if (static_cast<uint64_t>(c->rg.ndeleted) * 5 >= c->rg.meta.rows) {
-        sealer_enqueue_rg(cat, tbl_def(c->table).oid, f.rg_id, f.ver);
-      } else if (c->rg.nmarkers > 0 &&
-                 static_cast<uint64_t>(c->rg.nmarkers) * 100 >=
-                     c->rg.meta.rows) {
-        sealer_enqueue_fold(cat, tbl_def(c->table).oid, f.rg_id, f.ver);
+      int a = col_scan_advance(c);
+      if (a != 0) {
+        return a;
       }
     }
     int r = rg_read_next(c->table, c->rg, id, c->values,
