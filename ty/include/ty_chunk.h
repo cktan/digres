@@ -42,15 +42,21 @@ constexpr size_t TY_CHUNK_EXT_LEN = 31;
 constexpr size_t TY_CHUNK_MINMAX_MAX = 32;
 
 /*
- * A chunk has at most this many rows: sm's row group, and fewer in a
- * debug build, so that its tests reach the limit. A dictionary has no
- * more values than its chunk has rows, so a code fits 16 bits.
+ * A chunk file holds at most this many rows: sm's row group. Every
+ * build reads a chunk up to it, so a debug build opens what a release
+ * build wrote. A dictionary has no more values than its chunk has
+ * rows, so a code fits 16 bits.
  */
+constexpr uint32_t TY_CHUNK_READ_MAX = 10000;
+
+/* A chunk is built with at most this many rows: fewer in a debug build,
+ * so that its tests reach the limit. */
 #ifdef NDEBUG
-constexpr uint32_t TY_CHUNK_ITEM_MAX = 10000;
+constexpr uint32_t TY_CHUNK_ITEM_MAX = TY_CHUNK_READ_MAX;
 #else
 constexpr uint32_t TY_CHUNK_ITEM_MAX = 1024;
 #endif
+static_assert(TY_CHUNK_READ_MAX <= 65536, "a code is a uint16_t");
 static_assert(TY_CHUNK_ITEM_MAX <= 65536, "a code is a uint16_t");
 
 /* The type of a chunk's values: all that reading one needs. */

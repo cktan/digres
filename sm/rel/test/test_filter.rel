@@ -13,7 +13,8 @@
 # 3. a < 100 and b = "n3", a number and a text; a range, a >= 10 and
 #    a <= 20; and an IN set.
 # 4. A deleted row is never marked, and an _id range limits the rows.
-# 5. A table with nulls: IS NULL, IS NOT NULL, and <> mark no null.
+# 5. A table with nulls: IS NULL, IS NOT NULL, and <> mark no null;
+#    a nil constant marks no row, and an IN set skips its nils.
 # 6. A row store table and a column that is not there are refused.
 
 (def test-dir (string (or (os/getenv "REL_TMP") "/tmp") "/sm_rel_test_filter"))
@@ -124,6 +125,11 @@
     (assert-eq (marked (scan-filter nn [[:x :not-null]])) 800 "IS NOT NULL")
     (assert-eq (marked (scan-filter nn [[:x :<> 7]])) 799 "<> is false of a null")
     (assert-eq (marked (scan-filter nn [[:x :< 10]])) 8 "< is false of a null")
+    (assert-eq (marked (scan-filter nn [[:x := nil]])) 0 "= nil marks no row")
+    (assert-eq (marked (scan-filter nn [[:x :<> nil]])) 0 "<> nil marks no row")
+    (assert-eq (marked (scan-filter nn [[:x :in [nil]]])) 0 "in (nil) marks no row")
+    (assert-eq (marked (scan-filter nn [[:x :in [nil 1]]])) 1
+               "in (nil, 1) marks only the 1")
 (commit)
 
 # 6. Refusals.

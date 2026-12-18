@@ -171,6 +171,14 @@ const void *flat_values(const sm2::cg_vec_t &v, uint32_t len,
  */
 int run_batch(col_filter_t *f, uint32_t n, const ty_arg_t *args, uint8_t *out) {
   ty_result_t res;
+  // A program of no columns cannot see which rows are excluded, and it
+  // could fail on a row that is not read: with none left, it is not run.
+  if (!f->invalid.empty() &&
+      std::all_of(f->invalid.begin(), f->invalid.begin() + n,
+                  [](uint8_t b) { return 0 != b; })) {
+    memset(out, 0, n);
+    return 0;
+  }
   // The program is run on every valid row, and raises the lowest
   // failed one, as PostgreSQL does row by row.
   if (ty_run(f->run, n, args, &res) != 0) {
@@ -506,11 +514,6 @@ int delta_batch(col_filter_t *f, col_batch_t &batch) {
   if (f->delta_end) {
     return 1;
   }
-  if (nullptr == f->delta) {
-    if (tbl_scan_delta(f->table, f->delta) != 0) {
-      return -1;
-    }
-  }
   std::vector<sm2::datum_t> d(ncols);
   std::unique_ptr<bool[]> isnull(new bool[ncols]);
   std::vector<uint64_t> slot(np);
@@ -700,6 +703,11 @@ int open_filter(table_t *table, std::string_view program,
                     f->scan) != 0) {
     return fail(-1);
   }
+  // 5. The delta store, now: a seal between the two reads would move
+  // rows from the delta store to a row group the list does not hold.
+  if (tbl_scan_delta(table, f->delta) != 0) {
+    return fail(-1);
+  }
   out = f;
   return 0;
 }
@@ -887,9 +895,24 @@ int tbl_filter_open(table_t *table, const col_filters_t &filters,
       case col_op_t::in:
         // An empty set is false for every row.
         e = "(cmp.ne." + tn + ".v " + col + " " + col + ")";
-        for (size_t i = 0; i < p.in.size(); i++) {
-          const std::string one = cmp("eq", p.in[i]);
-          e = 0 == i ? one : "(or.bool.v " + e + " " + one + ")";
+        if (!p.in.empty()) {
+          // The terms are joined as a balanced tree: a chain of a
+          // long list is deeper than the parser allows.
+          std::vector<std::string> terms;
+          for (size_t i = 0; i < p.in.size(); i++) {
+            terms.push_back(cmp("eq", p.in[i]));
+          }
+          while (terms.size() > 1) {
+            std::vector<std::string> up;
+            for (size_t i = 0; i + 1 < terms.size(); i += 2) {
+              up.push_back("(or.bool.v " + terms[i] + " " + terms[i + 1] + ")");
+            }
+            if (terms.size() % 2) {
+              up.push_back(std::move(terms.back()));
+            }
+            terms = std::move(up);
+          }
+          e = std::move(terms[0]);
         }
         break;
       case col_op_t::is_null:

@@ -5465,3 +5465,92 @@ TEST_CASE("a filter reads a column added after the seal") {
   CHECK(size_t(n) == of(4, pred(col_op_t::is_null)));
   CHECK(0 == of(4, pred(col_op_t::eq, sm2::datum_from_int32(1))));
 }
+
+// Verify a seal after a filter opens does not hide the reader's rows.
+// 1. Put R rows in the delta store, unsealed.
+// 2. A READ COMMITTED reader opens a filter with no program.
+// 3. Another session seals the rows before the reader fetches.
+// 4. The filter marks each of the R rows once.
+TEST_CASE("a seal after a filter opens does not hide rows from it") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. The rows.
+  insert_rows(db, c, 0, rg_n);
+  CHECK(row_groups(db, c) == 0);
+  // 2. The reader.
+  sm1::session_t *s2 = db.open();
+  sm3::session_t *ss2 = nullptr;
+  REQUIRE(sm3::session_open(db.cat, s2, ss2) == 0);
+  REQUIRE(sm3::begin(ss2, sm1::xctlevel_t::read_committed) == 0);
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(ss2, c, sm1::SM_LOCKMODE_IS, t) == 0);
+  sm3::col_filter_t *f = nullptr;
+  REQUIRE(sm3::tbl_filter_open(t, "", {}, {}, {}, 0, UINT64_MAX, f) == 0);
+  // 3. The seal.
+  CHECK(seal(db.ss, c));
+  // 4. Each row once.
+  filtered_t out;
+  drain(f, out);
+  CHECK(0 == out.rc);
+  CHECK(size_t(rg_n) == out.matched);
+  sm3::tbl_close(t);
+  REQUIRE(sm3::commit(ss2) == 0);
+  sm3::session_close(ss2);
+}
+
+// Verify a long integer IN list compiles and matches rows.
+// 1. Load R + R/2 rows, a = 0 .. n - 1.
+// 2. a IN (0 .. 299): the rows with a < 300, or all of them if n is less.
+// 3. a IN (1000 .. 1299): no row.
+TEST_CASE("a filter takes an IN list of 300 integers") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. The rows.
+  const int n = rg_n + rg_n / 2;
+  load_rows(db, c, n);
+  // 2. A list that holds some rows.
+  std::vector<int32_t> vs(300);
+  for (int i = 0; i < 300; i++) {
+    vs[i] = i;
+  }
+  filtered_t f = run_cols(db, c, {{in_of(vs)}});
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(size_t(std::min(n, 300)) == f.matched);
+  // 3. A list that holds none.
+  for (int i = 0; i < 300; i++) {
+    vs[i] = 1000 + i;
+  }
+  f = run_cols(db, c, {{in_of(vs)}});
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(size_t(std::max(0, std::min(n, 1300) - 1000)) == f.matched);
+}
+
+// Verify a program of no columns does not fail on a deleted row.
+// 1. Load R rows and delete the row a = 1, of _id 2.
+// 2. A constant program that divides by zero, over that _id alone.
+// 3. The filter gives no error and no match.
+// 4. The same program over a live row's _id fails: it is not skipped.
+TEST_CASE("a filter does not run a program of no columns on a deleted row") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. The rows.
+  load_rows(db, c, rg_n);
+  delete_rows(db, c, 1, 2);
+  // 2. The program.
+  const std::string prog =
+      "(fn [] (cmp.eq.i32.v (div.i32.v (splat.i32 1) (splat.i32 0)) "
+      "(splat.i32 1)))";
+  // 3. The deleted row.
+  filtered_t f = run_filter(db, c, prog, {}, {}, 2, 2);
+  REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
+  CHECK(0 == f.matched);
+  // 4. A live row.
+  f = run_filter(db, c, prog, {}, {}, 3, 3);
+  CHECK(-1 == f.rc);
+}

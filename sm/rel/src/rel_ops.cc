@@ -3392,11 +3392,34 @@ static Janet cfun_scan_filter(int32_t argc, Janet *argv) {
         janet_panicf("scan-filter: a value not of the column's type");
       }
     }
+    // A datum has no null flag: a comparison with nil is false for
+    // every row, and an IN list does not hold its nils. A test no row
+    // meets is IS NULL with IS NOT NULL, on the column.
+    auto never = [&] {
+      p.op = SM_OP_IS_NULL;
+      preds.push_back(p);
+      p.op = SM_OP_NOT_NULL;
+      preds.push_back(p);
+    };
     if (op == "in") {
+      size_t kept = 0;
+      for (int32_t j = 0; j < n; j++) {
+        if (!vals.isnull[j]) {
+          vals.values[kept++] = vals.values[j];
+        }
+      }
+      if (0 == kept) {
+        never();
+        continue;
+      }
       p.op = SM_OP_IN;
       p.in = vals.values.data();
-      p.n_in = static_cast<size_t>(n);
+      p.n_in = kept;
     } else {
+      if (vals.isnull[0]) {
+        never();
+        continue;
+      }
       p.value = vals.values[0];
       if (op == "=") {
         p.op = SM_OP_EQ;

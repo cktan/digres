@@ -1017,7 +1017,7 @@ int ty_chunk_open(std::string_view file, const ty_chunk_type_t &type,
   if (n != rows) {
     return corrupt("row counts differ");
   }
-  if (n > TY_CHUNK_ITEM_MAX) {
+  if (n > TY_CHUNK_READ_MAX) {
     return corrupt("too many rows");
   }
   std::unique_ptr<ty_chunk_t> chunk(new ty_chunk_t);

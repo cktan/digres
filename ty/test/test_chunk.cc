@@ -661,7 +661,8 @@ TEST_CASE("a chunk's packed fields read back at each width") {
 // dictionary's codes fit 16 bits.
 // 1. TY_CHUNK_ITEM_MAX values, each distinct, then each twice: a chunk.
 // 2. One value more fails to build.
-// 3. A chunk whose body and tail say one row more fails to open.
+// 3. A chunk whose body and tail say TY_CHUNK_READ_MAX + 1 rows fails
+//    to open; a build reads up to TY_CHUNK_READ_MAX, not its own limit.
 TEST_CASE("a chunk has at most TY_CHUNK_ITEM_MAX rows") {
   // 1. As many values as a chunk holds.
   for (uint32_t kinds : {TY_CHUNK_ITEM_MAX, TY_CHUNK_ITEM_MAX / 2}) {
@@ -681,11 +682,11 @@ TEST_CASE("a chunk has at most TY_CHUNK_ITEM_MAX rows") {
   ty_chunk_built_t b;
   CHECK(-1 == ty_chunk_build(column(type_w16), v, b));
   CHECK(TY_ERR_INVALID == ty_errnum());
-  // 3. A chunk of one row more: its body's rows, its tail's and its CRC32C.
+  // 3. A chunk of too many rows: its body's rows, its tail's and its CRC32C.
   d.pop_back();
   b = round_trip(column(type_w16), values(d));
   std::string rows;
-  put_be32(rows, TY_CHUNK_ITEM_MAX + 1);
+  put_be32(rows, TY_CHUNK_READ_MAX + 1);
   std::string body = body_of(b.file);
   body.replace(1, 4, rows);
   std::string f = with_body(b.file, body);
