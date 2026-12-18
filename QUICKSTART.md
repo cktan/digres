@@ -21,8 +21,9 @@ export DEBUG=1
 make -j4
 ```
 
-The server is `dg/build/digres`. The debug build links the
-system's RocksDB, so it needs no other download.
+The server is `dg/build/digres`. On the first build, `make`
+downloads and builds RocksDB and PostgreSQL 18.6 in `ext/`.
+Digres links that RocksDB statically.
 
 ## 2. Make a data directory
 
@@ -54,12 +55,12 @@ port, such as `-p 5433`, here and in step 4.
 In another terminal:
 
 ```
-psql -h /tmp -p 5432 -d postgres
+ext/pg18.6/install/bin/psql -h /tmp -p 5432 -d postgres
 ```
 
 `-h /tmp` connects by the local socket, as your OS user, with
-no password. Use PostgreSQL 18's `psql`; an older one connects
-too, but some of its `\` commands fail.
+no password. This command uses the PostgreSQL 18.6 client
+from the build. Some backslash commands fail on older clients.
 
 ## 5. Create a table
 
@@ -97,12 +98,11 @@ SELECT name, price FROM fruit WHERE price < 1 ORDER BY price;
 
 ## Next
 
-- **What works and what does not**: [`DG-vs-PG.md`](DG-vs-PG.md),
-  and the full list in [`dg/UNSUPPORTED.md`](dg/UNSUPPORTED.md).
-  A statement digres does not run fails with an error, not with a
-  wrong answer.
-- **More databases**: `CREATE DATABASE app` makes one more; each
-  is a directory of its own, `base/app`.
+- **Compatibility.** [`DG-vs-PG.md`](DG-vs-PG.md) and
+  [`dg/UNSUPPORTED.md`](dg/UNSUPPORTED.md) list the
+  differences from PostgreSQL.
+- **More databases.** `CREATE DATABASE app` makes one more.
+  Each database has a numbered directory, `base/<dbid>`.
 - **Connect over TCP**: give the superuser a password at step
   2 (`--init -W`), then `psql -h localhost -p 5432 -U NAME -d
   postgres`.

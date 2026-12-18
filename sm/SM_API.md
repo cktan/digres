@@ -1443,8 +1443,9 @@ count(*) FROM t WHERE x = 10`, it gives one predicate,
 - **A row meets the filter if it meets every predicate.** The
   predicates of one column are tested together. A comparison with
   a null is false: only `SM_OP_IS_NULL` is true of a null.
-- **A batch is one row group's rows,** then the delta store's
-  rows, up to a row group's. Row `i` has `_id` `ids[i]`;
+- **A batch is one row group's rows.** After the row groups,
+  each delta batch has up to `TY_CHUNK_ITEM_MAX` rows.
+  Row `i` has `_id` `ids[i]`;
   `match[i]` is 1 if it meets the filter. A row deleted, or
   outside `first..last`, is 0. In a row group's batch, row `i`
   is its `rno` `i`; `rg_id` 0 is a batch of the delta store.
@@ -1465,8 +1466,9 @@ count(*) FROM t WHERE x = 10`, it gives one predicate,
   fails the test where it is valid and not deleted, as a division
   by zero would, fails the call.
 
-Errors: `SM_ERR_INVALID` (a table that is not a column store
-table, a predicate on no live column, or of no values).
+Errors include `SM_ERR_INVALID` for a row store table, an
+invalid column or operator, or an IN list with a positive
+count and a null pointer. An empty IN list matches no rows.
 
 ### `sm_row_scanopen_idrange`
 
@@ -1523,14 +1525,21 @@ Moves to the next row. Returns 0 with it, 1 at the end, or -1.
 
 Errors: `SM_ERR_SCANCLOSED`.
 
-### `sm_row_scan_rg`
+### `sm_row_scan_place`
 
 ```cpp
-uint64_t sm_row_scan_rg(const sm_row_scan_t* scan);
+typedef struct sm_row_place_t {
+    uint64_t rg_id;
+    uint32_t ver;
+    uint32_t rno;
+} sm_row_place_t;
+
+sm_row_place_t sm_row_scan_place(const sm_row_scan_t* scan);
 ```
 
-The row group of the column store table's row the cursor handed
-out last, 0 for a row of its delta store and of any other table.
+Returns the place of the last row from the cursor. This
+includes its row group, version and position in the group.
+`rg_id` is 0 for a delta row or a row from a row store table.
 
 ### `sm_row_scan_seek`
 
@@ -2736,27 +2745,27 @@ Errors: as `sm_tbl_update`.
 ### `sm_tbl_delete_at`, `sm_tbl_update_at`, `sm_tbl_seal`
 
 ```cpp
-int sm_tbl_delete_at(sm_tbl_t* tbl, uint64_t rg_id, uint64_t id);
-int sm_tbl_update_at(sm_tbl_t* tbl, uint64_t rg_id, uint64_t id,
+int sm_tbl_delete_at(sm_tbl_t* tbl, sm_row_place_t place, uint64_t id);
+int sm_tbl_update_at(sm_tbl_t* tbl, sm_row_place_t place, uint64_t id,
                      const sm_datum_t* values, const bool* isnull, size_t n);
 int sm_tbl_seal(sm_session_t* session, uint64_t oid, bool* sealed);
 int sm_seal_wait(sm_session_t* session);
 ```
 
-A column store table's row by its name, `(rg_id, id)`:
-`rg_id` is the row group a scan read it from
-(`sm_row_scan_rg`), 0 for the delta store
-([`COLSTORE.md`](COLSTORE.md#9-writes) §9). A row of a row group
-is deleted by its delete marker, under its lock on its `_id`; an
-update reinserts it into the delta store. A row the seal moved is
-followed to its row group. `sm_tbl_seal` seals one row group of
-the delta store's first rows of table `oid`, in a READ COMMITTED
-transaction of its own, which it begins and ends: the session
-has none. `*sealed` says whether it did; with too few rows, the
-transaction aborts (§10). A commit that puts a row group's rows into
-the delta store queues the table for the seal's job, which seals
-it by itself; `sm_seal_wait` waits until that job is idle, for
-tests (§10.4).
+A write identifies the column store row by `(place, id)`.
+Pass the place from `sm_row_scan_place`
+([`COLSTORE.md`](COLSTORE.md#9-writes)). Deletion writes a
+marker under the lock on the row's `_id`. An update also
+reinserts the row into the delta store. The write follows a
+row that the seal moved into a row group.
+
+`sm_tbl_seal` seals one row group from the first delta rows
+of table `oid`. Call it outside a transaction. It runs its
+own READ COMMITTED transaction. `*sealed` reports whether
+it sealed a group. If there are too few rows, the
+transaction aborts (COLSTORE.md §10). A commit that fills a
+row group in the delta store queues the table for sealing.
+Tests can call `sm_seal_wait` until the job is idle.
 
 A column store table's row named by its `_id` alone is found too:
 `sm_tbl_read`, `sm_tbl_read_latest`, `sm_tbl_update` and
@@ -2764,8 +2773,49 @@ A column store table's row named by its `_id` alone is found too:
 no version of the row, in the row group that holds it (§8). That
 costs a lookup a row; a name from a scan costs none.
 
-Errors: as `sm_tbl_update`; `SM_ERR_UPDATED` at READ COMMITTED
-for a row updated since, read again by `(0, id)`.
+The write calls return the same errors as `sm_tbl_update`. At
+READ COMMITTED, after `SM_ERR_UPDATED`, read the latest row
+by `id` alone.
+
+### `sm_tbl_row_groups`, `sm_tbl_rg_markers`, `sm_tbl_rg_job`
+
+```cpp
+int sm_tbl_row_groups(sm_tbl_t* tbl, sm_rg_info_t* out, size_t cap,
+                      size_t* n);
+int sm_tbl_rg_markers(sm_tbl_t* tbl, uint64_t rg_id, uint32_t ver,
+                      size_t* n);
+int sm_tbl_rg_job(sm_tbl_t* tbl, sm_rg_job_t job, uint64_t rg_id,
+                  uint32_t ver, bool* done);
+```
+
+These calls support column store tests.
+
+- `sm_tbl_row_groups` lists visible versions in `(rg_id, ver)`
+  order. It writes up to `cap` entries and sets `*n` to the
+  total. Each entry holds the group ID, version, row count,
+  dead row count and delete marker count.
+- `sm_tbl_rg_markers` reports the visible delete marker count
+  for the requested version, including a version that is no
+  longer current.
+- `sm_tbl_rg_job` runs a sealer job in the current READ
+  COMMITTED transaction. The jobs fold markers, compact or
+  eliminate a group, or clean up an old version.
+  `*done` reports whether the job ran. A lock holder, a writer
+  or the watermark can defer the job.
+
+### `sm_set_rg_rows`, `sm_set_rg_bytes`, `sm_set_rg_total_bytes`
+
+```cpp
+int sm_set_rg_rows(sm_session_t* session, uint32_t rows);
+int sm_set_rg_bytes(sm_session_t* session, uint64_t bytes);
+int sm_set_rg_total_bytes(sm_session_t* session, uint64_t bytes);
+```
+
+Set the catalog's row group limits for tests before adding
+rows. The limits cover row count, bytes in place and total
+bytes including annexed values. See
+[`BUILDING.md`](../BUILDING.md#limits-of-a-debug-build) for
+the defaults and maxima.
 
 ### `sm_tbl_read`
 

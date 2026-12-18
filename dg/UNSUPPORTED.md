@@ -22,7 +22,7 @@ Each entry is marked:
 
 "pgregress: N" is how many statements of PostgreSQL's
 regression files are taken out for it (`test/pgregress`,
-`--dg-skip` markers, 6,063 in all).
+`--dg-skip` markers, 5,979 as of 2026-12-19).
 
 ---
 
@@ -316,8 +316,6 @@ regression files are taken out for it (`test/pgregress`,
 
 ## 8. Locking and isolation
 
-- **FOR KEY SHARE and FOR NO KEY UPDATE** — differs: they are
-  FOR SHARE and FOR UPDATE (step 106).
 - **LOCK TABLE's eight modes** — differs: mapped onto sm's
   five, so some conflict more (step 49).
 - **Lock wait queues** — differs: none, so a soft deadlock
@@ -374,8 +372,10 @@ it is digres's: PostgreSQL refuses it.
   - A SERIALIZABLE transaction, `TABLESAMPLE`, a foreign key
     that references the table, and `ON CONFLICT` with a column
     list are refused.
-  - A value of more than 2,048 bytes is refused, and a row of
-    more than 64 KB fails in a scan.
+  - Values longer than 2,048 bytes go to the annex, up to
+    1 GiB. The scan tuple has a 64 KiB limit and holds a
+    pointer for each annexed value. An ADD COLUMN missing
+    value still has a 2,048-byte limit.
 - **`USING lsm`** — added: an index whose entries are keys in
   RocksDB, the default method
   ([`../sm/LSMINDEX.md`](../sm/LSMINDEX.md)). `USING btree` makes

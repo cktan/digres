@@ -1,8 +1,8 @@
 # DUCKPLAN: run DuckDB's SQL tests against digres
 
-This is a plan for a coding agent. Nothing here is built. Read
-[`CLAUDE.md`](../CLAUDE.md), [`dg/CODE.md`](CODE.md) and
-[`dg/test/slt/README.md`](test/slt/README.md) first.
+The DuckDB test runner is built. See the
+[`runner guide`](test/duck/README.md) for current commands.
+This document records its design.
 
 **The goal.** DuckDB's repository holds 6,156 SQL test files
 under `test/sql`, in the sqllogictest format, under the MIT

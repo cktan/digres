@@ -143,14 +143,15 @@ changes to threads, latches, locks or shared state.
 | Limit | Debug (`DEBUG=1`) | Release | Where |
 | --- | --- | --- | --- |
 | the rows of a row group | 1,000 | 10,000 | `sm3::rg_default_rows` |
-| the most rows of a row group a test may set, and of a CG's chunk | 1,024 | 10,000 | `TY_CHUNK_ITEM_MAX`, `ty/include/ty_chunk.h`; `sm3::rg_max_rows` |
+| the most rows of a row group a test may set or a CG writer can write | 1,024 | 10,000 | `TY_CHUNK_ITEM_MAX`, `ty/include/ty_chunk.h`; `sm3::rg_max_rows` |
+| the most rows a CG reader accepts with its build's magic | 10,000 | 10,000 | `TY_CHUNK_READ_MAX`, `ty/include/ty_chunk.h` |
 | the bytes of a row group's values in place, before encoding | 1 MB | 128 MB | `sm3::rg_default_bytes` |
 | the bytes in all of a row group: in place, and each annexed value's length | 16 MB | 4 GB | `sm3::rg_default_total_bytes` |
 | the bytes of an annex file, its header not counted | 4 MB | 1 GB | `sm2::annex_file_bytes` |
 | the longest value a CG holds in place; a longer one goes to the annex | 2,048 bytes, the same | 2,048 bytes | `sm3::col_max_value` |
 | the longest value an annex holds | 1 GB, the same | 1 GB | `sm2::annex_max_value` |
 | the min and max of a CG's zonemap, cut to | 32 bytes, the same | 32 bytes | `sm2::cg_minmax_max` |
-| an exact filter, its keys in all at most; past it, a bloom filter | 4 KB, the same | 4 KB | `exact_max`, `sm2/src/col/cg.cc` |
+| an exact filter, its keys in all at most; past it, a bloom filter | 4 KB, the same | 4 KB | `exact_max`, `ty/src/chunk.cc` |
 | the markers that queue a fold into the validmap | 1% of the rows of a row group: 10 | 1%: 100 | `sealer_count_marks`, `sm3/src/colstore/sealer.cc` |
 | the dead rows that queue an RG compaction | a fifth of the rows of a row group: 200 | a fifth: 2,000 | the same |
 | the live rows under which a version is eliminated | half of version 0's rows | the same | `rg_plan`, `sm3/src/colstore/sealer.cc` |
@@ -159,12 +160,11 @@ changes to threads, latches, locks or shared state.
 | the magic number of an annex file | `SAXD` | `SAX1` | `sm2/src/col/annex.cc` |
 
 - **A test can set the three limits of a row group** for its
-  catalog: `sm3::cat_set_rg_rows`, `cat_set_rg_bytes` and
-  `cat_set_rg_total_bytes`, through `sm.h` as `sm_set_rg_rows`,
-  `sm_set_rg_bytes` and `sm_set_rg_total_bytes`, and in a `.rel`
-  file as `set-rg-rows` and `set-rg-bytes`. The rows go up to
-  the most of the build, in the table; each of the bytes up to
-  the release default, in either build.
+  catalog through `sm_set_rg_rows`, `sm_set_rg_bytes` and
+  `sm_set_rg_total_bytes`. A `.rel` test can set rows and bytes
+  in place with `set-rg-rows` and `set-rg-bytes`. The row
+  limit depends on the build, as shown in the table. Either
+  byte limit can go up to its release default in both builds.
 
 - **The two builds do not share column store files.** Each CG
   file and each annex file has a magic number of its build:

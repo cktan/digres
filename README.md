@@ -19,12 +19,13 @@ still to be built.
 **digres is a work in progress, and much remains to be done.**
 It is not ready for production. It has no PL/pgSQL, no
 triggers, no partitioning, no replication and no base backup
-yet. What it does not run fails with an error, not a wrong
-answer ([`dg/UNSUPPORTED.md`](dg/UNSUPPORTED.md)). It is also
-slower than PostgreSQL on every query we measure: 1.2 to 2.9
-times PostgreSQL's latency, on one client
-([`PERF.md`](PERF.md)). [`sm/NEXT.md`](sm/NEXT.md) lists what
-comes next.
+yet. [`dg/UNSUPPORTED.md`](dg/UNSUPPORTED.md) lists errors,
+warnings and differences from PostgreSQL. In the December
+2026 x86-64 run, digres took 1.00 to 3.62 times PostgreSQL's
+latency across five queries with one client
+([`benchmark report`](bench/results-gcp/20261215-1305.md)).
+[`PERF.md`](PERF.md) has the November results.
+[`sm/NEXT.md`](sm/NEXT.md) lists what comes next.
 
 ## What is new
 
@@ -71,25 +72,26 @@ of what is above them, and everything under them, is new.
   - A scan reads only the columns that the query uses. It skips
     each group of rows that the predicate cannot match, from
     the min, max and filter of each column, kept in RocksDB.
+    It can also test bounds on batches of sealed rows and
+    skip rows before making their tuples.
   - `UPDATE` and `DELETE` work on sealed rows. A delete marks
     the row dead in its group, and an update also writes the
     new version to the row store. When a fifth of a group is
     dead, the worker writes a new version of the group with
     the live rows alone. A group under half live goes back to
     the row store, to be sealed again with other rows.
-  - A value is 2 KB at most. Put a longer value in a row store
-    table, and join the two.
+  - A value longer than 2,048 bytes goes to the row group's
+    annex, up to 1 GiB. The scan tuple has a 64 KiB limit and
+    holds a pointer for each annexed value.
   - A column store table has no index and no key. digres
     ignores `PRIMARY KEY`, `UNIQUE`, foreign keys and `CREATE
     INDEX` on it, with a warning. It refuses `SERIALIZABLE`
     and `TABLESAMPLE` on it.
 - **The column store needs a vector-aware executor for its
-  full benefit.** PostgreSQL's executor takes one row at a
-  time. So a scan of a column store table makes each row again
-  from its columns, and the executor evaluates it row by row.
-  The scan reads less data, but it does no work on a column as
-  a batch. A vector-aware executor, which works on batches of
-  column values, is still to be built.
+  full benefit.** The scan builds a tuple for each row it
+  returns. PostgreSQL's executor evaluates the full
+  predicate one row at a time. A vector-aware executor for
+  batches of column values is planned.
 
 ## Get started
 

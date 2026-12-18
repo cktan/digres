@@ -276,7 +276,7 @@ limit:
 - **`cg_open` checks each annex pointer**: its length, 31, and
   its vartag. It reads no annex.
 - **`cg.cc` reads and writes no annex.** It links no sm1
-  ([`../fx/FX_PLAN.md`](../fx/FX_PLAN.md#7-the-cg-reader-split)
+  ([FX plan](../fx/FX_PLAN.md#7-the-cg-reader-is-tys-chunk)
   §7). The annex is a module of its own in sm2, `col/annex.cc`.
   Its read takes a function that reads a range of a file, so a
   worker of FX_PLAN can read an annex from its cache. A wrapper

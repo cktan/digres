@@ -355,9 +355,12 @@ The rows of an RG that `rewrite_table` wrote (§9.2) may not be in
 - **The dictionary holds datums, sorted in key order.** The codes
   keep the order of the values.
 - **The values are bit-packed codes.**
-- **A code read is a `uint16_t`.** A CG is a chunk of ty, of at
-  most `TY_CHUNK_ITEM_MAX` rows, which is `rg_max_rows`: 10k, or
-  1,024 in a debug build. Its dictionary has no more values.
+- **A code read is a `uint16_t`.** The writer builds a chunk of
+  up to `TY_CHUNK_ITEM_MAX` rows, which is also `rg_max_rows`.
+  That is 10,000 rows in release builds and 1,024 in debug
+  builds. The reader accepts up to `TY_CHUNK_READ_MAX` rows
+  with its build's magic. The dictionary has at most one
+  entry per row.
 - **The writer of the CG chooses.** It uses a dictionary if the
   dictionary and its codes are smaller than plain.
 - **A read decodes it into arrays**, of values and of codes
@@ -1233,9 +1236,10 @@ All access is by scan. A scan takes three things from digres:
   not name it: the filter tests it.
 - **A scan hands out one row at a time** through `sm.h`, as an
   sm2 tuple that sm3 forms from the projected columns' datums,
-  with null for a column not read. So a row of more than 64 KB
-  fails. Datums handed out with no tuple are in
-  [`NEXT.md`](NEXT.md). The row's name is `(place, _id)` (§8).
+  with null for a column not read. The tuple has a 64 KiB
+  limit and holds a pointer for each annexed value. Returning
+  datums directly is in [`NEXT.md`](NEXT.md). The row's name
+  is `(place, _id)` (§8).
 - **PostgreSQL's table access method has no projection
   argument for a sequential scan.** digres takes the columns
   from the scan's plan: its target list and quals. Its planner
@@ -1328,8 +1332,8 @@ and the bound `x = 10`. A test of a text column, such as `t =
    cannot raise an error.
 5. Run the program on the RG's rows. A row is 1 if its result is
    true, and not null.
-6. After the RGs, run the program on each delta row, one row a
-   run, and give the rows in batches of up to an RG's rows.
+6. After the RGs, run the program on each delta row. Return
+   the rows in batches of up to `TY_CHUNK_ITEM_MAX`.
 
 - **The bounds prune; the program decides.** The caller passes
   both. A bound that is too wide costs a read of an RG, never a

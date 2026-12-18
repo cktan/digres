@@ -6,11 +6,10 @@ GCP machine. Read the repository's `CLAUDE.md` first, then
 
 ## 1. Context
 
-- `wbench/` compares digres with PostgreSQL 18 on writes, with
-  each commit synced to disk on both. It is on branch
-  `wip-wbench`, not merged into `main`.
-- It was tested only on a WSL laptop, with 3-second runs. Those
-  numbers show that the harness works. They are not results.
+- `wbench/` is on `main`. It compares digres with PostgreSQL
+  18 on writes, with each commit synced to disk on both.
+- The initial smoke test used 3-second runs on a WSL laptop.
+  The current harness caps each run by transaction count.
 - The goal now: a full run on the GCP machine, and a results
   file in `wbench/results-gcp/`, in the form of
   `bench/results-gcp/20261109-1920.md`.
@@ -19,8 +18,7 @@ GCP machine. Read the repository's `CLAUDE.md` first, then
 
 ## 2. Steps
 
-1. Get the branch: `git fetch origin && git checkout
-   wip-wbench && git pull --ff-only`.
+1. Update the local `main` from `origin/main` before the run.
 2. Build the release digres: `make -C dg release -j4`. Then run
    `dg/build/digres-release --build`. Every line must say
    `-DNDEBUG`.
@@ -42,8 +40,8 @@ GCP machine. Read the repository's `CLAUDE.md` first, then
 7. Write the results file
    `wbench/results-gcp/<yyyymmdd-hhmm>.md`, with the content of
    "What the results file says" below.
-8. Commit it on `wip-wbench` and push. Do not merge into `main`
-   until the user asks.
+8. Commit the results on a working branch and push it. Wait
+   for the user to request the merge into `main`.
 
 ## 3. What the results file says
 

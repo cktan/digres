@@ -1,26 +1,20 @@
 # TYPEMOVE_PLAN — types move into ty
 
-Status: decimal is moved (2026-11-21); the other types are not.
-The library `ty/` holds every operation of `decimal64` and
-`decimal128`, with its error state and its per-thread allocator
-(§3); `decimal.c` in digres keeps only the PostgreSQL glue. This
-plan settled the interface of an operation before any code moved,
-and §7 says what was done and what it cost. The item is in
-[`NEXT.md`](NEXT.md), item 11.
-
-Every fact below was read from the code on 2026-11-09. Each
-number marked "grep" is a count, not an audit.
+The type operations have moved into `ty/`. See
+[`../ty/DESIGN.md`](../ty/DESIGN.md) for the current scope.
+This plan records the interface decisions and the work in §7.
+The migration started with `decimal64` and `decimal128`, with
+an error state and a per-thread allocator (§3).
 
 ---
 
 ## 1. What this is
 
-A type's operations (add, round, `sqrt`, compare, hash) are in
-digres today. sm2 keeps a type's storage only
-([`sm2/TYPE.md`](sm2/TYPE.md)). The item moves the operations
-into [`ty/`](../ty/DESIGN.md), a library of its own that depends
-on nothing else in the repository. sm uses ty for the type API,
-and digres calls it too. There are two reasons:
+On 2026-11-09, type operations such as addition, rounding,
+comparison and hashing lived in digres. sm2 handled storage
+([`sm2/TYPE.md`](sm2/TYPE.md)). The plan moved the operations
+into `ty/`, a library that sm and digres can both call.
+There were two goals.
 
 - sm evaluates expressions without digres (an index expression,
   a partial index, a check).

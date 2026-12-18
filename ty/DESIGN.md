@@ -1366,13 +1366,13 @@ the length (`TY_CHUNK_PTR_MARK`, `TY_CHUNK_EXT_TAG`,
 `TY_CHUNK_EXT_LEN`). This is the one place where ty takes a
 varlena that section 3.4 excludes.
 
-**A chunk has at most `TY_CHUNK_ITEM_MAX` rows**: 10,000, sm's
-row group, or 1,024 in a debug build, so that the tests of a
-debug build reach it. A build with more values fails with
-`TY_ERR_INVALID`, and a chunk with more rows fails to open. A
-dictionary has no more values than its chunk has rows, so a
-code is a `uint16_t`. Narrow codes put 8 rows in a vector of 16
-bytes, not 4, and the codes of 10k rows take 20 KB, not 40 KB.
+**The writer accepts up to `TY_CHUNK_ITEM_MAX` rows.** This
+is 10,000 in a release build and 1,024 in a debug build.
+Larger inputs fail with `TY_ERR_INVALID`. The reader accepts
+up to `TY_CHUNK_READ_MAX` rows (10,000) with its build's magic.
+A dictionary has at most one value per row, so a code fits in
+a `uint16_t`. A 16-byte vector holds eight codes. The codes
+of 10,000 rows take 20,000 bytes.
 
 **The magic number** is `TYC1` from a release build and `TYCD`
 from a debug build. Each build refuses the chunk of the other.

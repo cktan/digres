@@ -68,7 +68,7 @@ by driving the wrapper through the `rel/` test suite.
 - [`sm1/API.md`](sm1/API.md) — sm1's C++ API, call by call, in
   `namespace sm1`
 - [`sm1/mvcc/MVCC.md`](sm1/mvcc/MVCC.md) — the isolation rules,
-  as a table of scenarios that are executed on every build
+  as a table of scenarios that run in the sm1 test suite
 - [`sm1/mvcc/POSTGRES.md`](sm1/mvcc/POSTGRES.md) — PostgreSQL's
   isolation test suite, listed, and set against the scenarios
   here

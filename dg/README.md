@@ -45,9 +45,6 @@ it. What runs so far, each a step of
   catalog and the rows compiled in
   ([`SYSCATALOG.md`](SYSCATALOG.md)).
 
-A statement over constants also runs with no server: `echo
-'select 1 + 1;' | build/digres --parse --run`.
-
 `make -j4` generates what is generated, compiles every file as
 strict C++ with no `-fpermissive`, and links `build/digres`
 with `../sq` and `../sm`. The server has no catalog tables:
@@ -134,11 +131,12 @@ types, functions, operators — is compiled in:
 catalog data, and a caller gets a row with `cat_type(oid)`,
 `cat_proc(oid)` and the like, and keeps the pointer.
 
-`build/digres --parse --analyze`, `--plan` and `--run` take a
-statement through the analyzer, the planner or the executor with
-no server. A lookup that has not been moved to the new rows
-stops it, and says which. `make test` runs the statements in
-`test/` this way.
+`build/digres --parse --analyze` prints the analyzed query
+tree without a server. The debug build's `--parse --plan`
+mode can fail the planner's active-snapshot assertion.
+Use a running server to execute SQL or obtain a query plan
+with `EXPLAIN`. The SQL execution tests under `test/` use a
+running server.
 
 ## The data directory
 
@@ -149,14 +147,11 @@ to ([`../aa/ROLE.md`](../aa/ROLE.md)), and a `PG_VERSION` file.
 Its one role at first is the superuser, with the SCRAM secret of
 its password if one is given. There is no `initdb`: `--init` is
 an option of the server, and `digres --init --help` lists its
-options, which are few: the encoding is UTF8, the default
-collation is C, and authentication is not configured: on the
-local socket, peer if the OS user is the role's name, else the
-role's password; over TCP, the role's password, by
-SCRAM-SHA-256
-([`../aa/ROLE.md`](../aa/ROLE.md#5-how-a-client-gets-in) §5).
-PostgreSQL's other options
-are rejected ([`WORKNOTE.md`](WORKNOTE.md) step 8).
+options. The encoding is UTF8 and the default collation is C.
+Peer authentication on a local socket accepts a matching OS
+user or the data directory's owner as the bootstrap superuser.
+Other logins use SCRAM-SHA-256
+([`../aa/ROLE.md`](../aa/ROLE.md#5-how-a-client-gets-in)).
 
 ## The server
 

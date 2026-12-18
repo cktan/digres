@@ -142,6 +142,8 @@ layer. It moves the operations of the SQL types into a library,
   - **Scans.** A scan reads only the columns the query uses. It
     skips each group of rows that the predicate cannot match, by
     the min, max, and filter of each column.
+    It also skips sealed rows that fail bounds it can test
+    by value or dictionary code.
   - **Updates and deletes** work on sealed rows. A worker thread
     rewrites a group when a fifth of its rows are dead.
   - **Isolation.** `READ COMMITTED` and `REPEATABLE READ` work.
@@ -151,8 +153,9 @@ layer. It moves the operations of the SQL types into a library,
     A foreign key that references the table, `ON CONFLICT` with
     a column list, and `TABLESAMPLE` fail. `NOT NULL`, `CHECK`,
     and generated columns apply.
-  - **Limits.** A value is 2,048 bytes at most. A row of more
-    than 64 KB fails in a scan.
+  - **Limits.** A value longer than 2,048 bytes goes to the
+    annex, up to 1 GiB. The scan tuple has a 64 KiB limit and
+    holds a pointer for each annexed value.
   - **Executor.** PG's executor still takes one row at a time.
     A vector-aware executor is not built yet.
 - **PG's storage layers are removed.** PG's buffer manager,
@@ -242,10 +245,10 @@ layer. It moves the operations of the SQL types into a library,
   removed, and DG has none of its own. `sm1` holds every lock on
   a table, a row, a schema, or another object, and has its own
   deadlock detector. PG's eight `LOCK TABLE` modes map onto
-  `sm1`'s five modes, and `FOR KEY SHARE` / `FOR NO KEY UPDATE`
-  map to `FOR SHARE` / `FOR UPDATE`. There are no lock wait
-  queues: a soft deadlock aborts a transaction where PG reorders
-  the waiters. `pg_lock_status()` shows `sm`'s mode names.
+  `sm1`'s five object lock modes. `FOR KEY SHARE` and
+  `FOR NO KEY UPDATE` use sm1's KS and NKU row locks.
+  Digres aborts a transaction on a soft deadlock.
+  `pg_lock_status()` shows sm's mode names.
 - **Advisory locks are the one exception.** DG keeps them in an
   in-memory table of its own (`advisory_lock.c`). Neither
   detector sees a deadlock through an advisory lock and a lock

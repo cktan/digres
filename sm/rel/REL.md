@@ -946,9 +946,10 @@ that the
 transaction sees, of an old version too (`sm_tbl_rg_markers`).
 
 ### `(set-rg-rows n)`
-Gives the column store tables of the session's catalog row groups
-of `n` rows, 1 to 10,000 (`sm_set_rg_rows`), before they have
-rows: for tests.
+Sets the row group size for column store tables in the
+session's catalog, before the tables have rows. The range
+is 1 to 1,024 in a debug build and 1 to 10,000 in a release
+build (`sm_set_rg_rows`).
 
 ### `(set-rg-bytes n)`
 Gives the column store tables of the session's catalog row groups

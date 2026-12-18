@@ -186,11 +186,10 @@ prove SSI state is released, `e02` and `e03` run four threads
 for fifty rounds each, with retries, `e06` runs four READ
 COMMITTED threads for forty rounds each, with compaction
 running, and `e07` runs eight threads taking table locks.
-Everything else -- families A, B, C, F, G, H and P, and `e04`
-and `e05`, the blocking scenarios included -- is a script, 122
-of them, and `make scenarios` runs each twice, on
-versioned stores and on chained ones
-([`DRIVER.md`](DRIVER.md#7-chained-mode) §7).
+The other 150 scenarios are scripts in `in/`. The harness
+invokes each script in versioned and chained mode. A script
+can restrict which store mode it exercises
+([`DRIVER.md`](DRIVER.md#7-chained-mode)).
 
 ## 4. Family A — visibility
 
@@ -499,13 +498,15 @@ of the 390 permutations end as PostgreSQL's do. The rest:
 
 ## 7c. Family G — a key's versions
 
-How a key's versions read when one is set back, or left dead
-by an abort and then written over.
+These scenarios cover updates that restore a value, writes
+over aborted versions and the row reaper.
 
 | # | Schedule | Pairings | Outcome | File |
 |---|---|---|---|---|
 | g01 | `T1: r(R1)` ‖ `T2: w(R1 = 1) c` ‖ `T3: r(R1)` ‖ `T2: w(R1 = 0) c` ‖ `T1, T3: r(R1)`, `T3: w(R1)` | RR | T1 reads 0, T3 reads 1 still; T3's write CONFLICT | `in/g01_value_set_back.t` |
 | g02 | `T2: w(R1) w(R1) a` ‖ `T1, T3: r(R1)` ‖ `T3: w(R1) c` | all | readers pass both dead versions to 0; T3's insert of R2 DUPKEY, write of R9 NOTFOUND; T3 writes over the dead versions, T1 still reads 0 | `in/g02_dead_version_overwritten.t` |
+| g03 | T1 reads R1. T2 updates R1 twice and commits. Run the reaper before and after T1 ends. | RR, chained | The first pass preserves T1's version. The second pass cuts the chain. | `in/g03_reap_spares_a_needed_chain.t` |
+| g04 | Queue a row for reaping. Run the reaper during the store's drop and after it commits. | RR, chained | Both passes skip the store. Another store remains writable. | `in/g04_reap_passes_over_a_dropped_store.t` |
 
 ## 7d. Family H — table locks
 
@@ -524,16 +525,17 @@ show a slot still meets what conflicts with it.
 | h04 | `T1: IS(2)`, savepoint, `IS(1)`, rollback ‖ `T2: X(1) X(2)` | X(1) at once; X(2) BLOCK → OK at T1's commit | `in/h04_savepoint_releases_fast_lock.t` |
 | h05 | `T1: IS(1)` ‖ `T2: X(2)` ‖ `T1: X(2)` ‖ `T2: X(1)` | T2 DEADLOCK, the younger; T1's X(2) granted | `in/h05_deadlock_through_a_slot.t` |
 | h06 | `T1: IX(1)` ‖ `T2: IX(1)` ‖ `T3: S(1)` | IX and IX at once; T3 BLOCK → OK once both commit | `in/h06_writers_share_a_table.t` |
+| h07 | T1 acquires IS before a savepoint and IX after it. T3 asks for X. T1 rolls back to the savepoint. | The rollback releases IX. T1 keeps IS and T3 still waits for T1's commit. | `in/h07_slot_joins_a_hold_past_a_savepoint.t` |
+| h08 | T1 acquires IX, sets a savepoint, upgrades to X and rolls back to the savepoint. T2 asks for IS. | T1 keeps X and T2 waits until T1 commits. | `in/h08_table_upgrade_outlives_a_savepoint.t` |
 
 ## 7e. Family S — moves of sm's own
 
-A move that sm makes on its own, which changes no row: the
-Column Store's seal of a row into a row group, and RG
-compaction's moved marker
-([`../../COLSTORE.md`](../../COLSTORE.md) §10.2, §11). The
-version it writes is sealed: first-committer-wins judges a write
-by the committed version under it, and a write that passes gets
-`sealed`, so the caller follows the row.
+The Column Store moves rows between the delta store and row
+groups ([`../../COLSTORE.md`](../../COLSTORE.md)). A seal
+leaves a sealed version behind. First-committer-wins checks
+the committed version under it. A write that gets `sealed`
+can follow the row. The family also covers moved-in versions
+and the older moved-marker form.
 
 | # | Schedule | Outcome | File |
 |---|---|---|---|
@@ -545,6 +547,32 @@ by the committed version under it, and a write that passes gets
 | s06 | `T1(RR): r(R1)` ‖ `S: sealput(R1) c` ‖ `T1: i(R1)`, `w(R1)`, `d(R1)` | SEALED each; a later reader sees the marker | `in/s06_moved_marker.t` |
 | s07 | s01 with a plain delete in place of the seal | CONFLICT | `in/s07_plain_erase_conflicts.t` |
 | s08 | `T1(RR): r(R1)` ‖ `S: seal(R1) c` ‖ `T1: X(R1)`; then `T2: w(R2) c` ‖ `S: seal(R2) c` ‖ `T1: X(R2)` | X(R1) OK; X(R2) CONFLICT | `in/s08_lock_over_seal.t` |
+| s09 | A READ COMMITTED seal waits for an ordinary writer. | A commit gives the seal UPDATED. An abort lets the seal proceed. | `in/s09_seal_waits_for_writer.t` |
+| s10 | Seal a row and move it back into the delta store. Move in a row with no prior version as well. | Reads see the moved-in versions at their snapshots. The older writer can update the unchanged row. | `in/s10_moved_in_version.t` |
+| s11 | T2 changes a row after T1 and T3 start their snapshots. Then the row is sealed and moved back. | T1's write and T3's lock both get CONFLICT from T2's change. | `in/s11_moved_in_conflicts.t` |
+| s12 | A READ COMMITTED writer meets a moved-in version in flight. | The writer waits and then checks the commit beneath the move. The write succeeds. | `in/s12_rc_waits_for_moved_in.t` |
+
+## 7f. Family K — key-share and no-key-update locks
+
+KS is key share. NKU is no key update. These scenarios cover
+the row lock modes and the version checks for updates that
+keep a row's key. See
+[`LOCKMGR.md`](../../LOCKMGR.md#113-key-share-modes).
+
+| # | What the script checks | File |
+|---|---|---|
+| k01 | KS can lock a row while a key-preserving update is in flight. | `in/k01_ks_passes_kept_update.t` |
+| k02 | A key-preserving update proceeds under another session's KS lock. | `in/k02_kept_update_passes_ks.t` |
+| k03 | A key-changing update waits for KS to release the row. | `in/k03_key_change_waits_for_ks.t` |
+| k04 | KS waits for a key change in flight. It gets CONFLICT when that change commits after its snapshot. | `in/k04_ks_waits_for_key_change.t` |
+| k05 | KS accepts a key-preserving commit newer than its snapshot. Share detects a conflict. | `in/k05_ks_currency_passes_kept_commit.t` |
+| k06 | NKU lets KS acquire the lock. Share and another NKU wait. | `in/k06_row_mode_matrix.t` |
+| k07 | A KS holder upgrades to share. A key-preserving writer waits for it. | `in/k07_ks_converts_to_share.t` |
+| k08 | A writer that kept the key must wait for KS when it later changes the key. | `in/k08_kept_writer_then_changes_key.t` |
+| k09 | A READ COMMITTED writer gets UPDATED. It can read the latest version under NKU and retry the write. | `in/k09_kept_rewrite_after_reread.t` |
+| k10 | A second update that keeps the key preserves the effect of the transaction's first key change. | `in/k10_kept_update_hides_no_key_change.t` |
+| k11 | KS checks older committed versions for a key change when the newest version kept the key. | `in/k11_committed_key_change_under_kept_update.t` |
+| k12 | A key-preserving update over the writer's own insert still makes KS wait for the insert to commit. | `in/k12_kept_update_over_own_insert.t` |
 
 ## 8. What sm does not detect, by design
 
@@ -591,20 +619,12 @@ another can write into that read (update, insert, delete,
 and a store dropped) — c02 to c06, c16 to c18, c21 to
 c24, c30, c31 — plus the shapes that must not fail.
 
-**It is not a model check.** Each scenario is one schedule,
-chosen because it is the one that distinguishes the levels.
-Interleavings other than the ones written here are not
-explored, and the thirty-eight blocking scenarios (b09 to b11,
-b16, b17, b19 to b28, b30 to b36, f01 to f06, f08, f11, h01 to
-h06, s03 and s04) and four stress scenarios (e02, e03, e06, e07)
-are the only places where real concurrency, rather than a
-scripted order, is involved. They are also where it belongs:
-`test/test_lock.cc` and `test/test_savepoint.cc` used to
-play the same timelines out with threads and sleeps, and
-keep only what a script cannot say — error codes, argument
-handling, engine state, contention under load, and the
-index-build protocol, which needs a write to a second
-store the language has no verb for.
+**Each scenario tests one schedule.** The scripts cover the
+interleavings written here. A step marked `blocks` overlaps
+with another session's step. The stress scenarios e02, e03,
+e06 and e07 exercise concurrency under load. The unit tests
+cover error codes, argument handling, engine state and
+protocols such as index builds that need more than one store.
 
 **Read committed is mostly pinned, not paired.** a15, a16,
 f01 to f05 and f07 to f11 declare `session <name> rc` and run

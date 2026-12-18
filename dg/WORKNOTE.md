@@ -12984,7 +12984,7 @@ the btree reaper, the row reaper and the db reaper.
 - **The row reaper** was the OLD reaper, a design: it reaps the
   OLD entries behind a settled CURR. It gets threads of its own,
   a pool a database in sm1, as the btree reaper has
-  ([`../sm/GC.md`](../sm/GC.md#135-reaping-by-the-row-reapers-threads)
+  ([`GC.md`](../sm/GC.md#135-reaping-by-the-reapers-threads)
   §13.5); the GC worker does not reap. A writer reaps nothing,
   for now: its reap costs a Get and a `Delete` on every update,
   and saves I/O only while the copy is in the memtable (§13.4).

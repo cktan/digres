@@ -397,11 +397,10 @@ Owed, and blocking nothing above:
     (§5.2, §6.1). It waits for the columnar executor. A filter
     (`sm_filter_*`, [`COLSTORE.md`](COLSTORE.md#122-the-filter)
     §12.2) tests a predicate on a dictionary's codes.
-  - **The filter is not called yet.** Left, in order:
-    - digres builds the predicates from `qual_bounds()` in
-      `smstore.c`, and says when a bound is wider than the
-      qual (a decimal's widening): the caller then tests the
-      rows;
+  - **Column store scans use the filter for eligible bounds.**
+    The SQL executor tests the full predicate on each row the
+    scan returns. The `rel` driver also exposes the filter
+    directly. Work on the filter, in order:
     - the executor counts the matches of a batch for
       `SELECT count(*)`;
     - a text predicate on a plain CG, or a delta row, makes the
@@ -538,10 +537,11 @@ Owed, and blocking nothing above:
   PostgreSQL's: padded with spaces to `n`, and compared without
   its trailing spaces. sm's key of a `bpchar` leaves those
   spaces out, so a key can be much shorter than its value: a
-  `char(2000)` value `'a'` has a key of 3 bytes. That broke the
-  Column Store's filter of long values, which are gone now
-  ([`COLSTORE.md`](COLSTORE.md#54-the-longest-value) §5.4). The
-  choices:
+  `char(2000)` value `'a'` has a key of 3 bytes. The Column
+  Store decides whether to use the annex from the value's
+  byte length
+  ([`COLSTORE.md`](COLSTORE.md#54-long-values-the-annex)).
+  The choices:
   - **Keep it as PostgreSQL's**, as it is now.
   - **Store it unpadded**: strip the trailing spaces on a write,
     and pad again on output. Comparisons give what they give

@@ -1,18 +1,17 @@
 # EVAL_PLAN: an evaluation engine in ty
 
-Status: a design for review. Nothing is built. §10 lists what the
-user decided.
+Ty implements and tests the evaluation engine. The Column
+Store filter uses it on batches of rows
+([`../sm/COLSTORE.md`](../sm/COLSTORE.md#122-the-filter)).
+The `rel` test driver calls the filter. A columnar SQL
+executor is planned ([`../fx/FX_PLAN.md`](../fx/FX_PLAN.md)).
+Section 10 records the design decisions.
 
 ty gets an engine that evaluates an expression. Its text has
 Janet's syntax. The engine compiles the text into bytecode, and
 a stack machine runs the bytecode, on one value or on a batch of
 rows. Each instruction is one call of ty: a scalar operation
 (`ty_int32_add`) or a vector operation (`tyvec_int32_add`).
-
-Nothing calls the engine yet. It is built and tested in ty
-alone, as the vector operations were. A later step wires it into
-sm, for CHECK constraints, generated columns and expression
-indexes, or into a columnar executor.
 
 ---
 

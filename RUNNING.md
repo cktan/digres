@@ -18,11 +18,13 @@ connects to, with one superuser:
 
 - **`-U NAME`**: the superuser, by default your OS user name.
 - **`-W`** (prompt) or **`--pwfile=FILE`**: its password.
-  Without one, only local socket connections work.
-- The encoding is UTF8 and the collation C. Authentication is
-  not configurable: a local socket connection is admitted
-  when the OS user is the role (peer), a TCP connection by the
-  role's password (SCRAM-SHA-256). There is no `pg_hba.conf`.
+  The bootstrap superuser needs a password to connect over TCP.
+- The encoding is UTF8 and the collation is C. On a local
+  socket, peer authentication accepts a matching OS user.
+  It also accepts the data directory's owner as the bootstrap
+  superuser. Other logins use the role's password over
+  SCRAM-SHA-256. These rules are fixed.
+  See [`aa/ROLE.md`](aa/ROLE.md#5-how-a-client-gets-in).
 
 ## Start the server
 
@@ -58,5 +60,5 @@ psql -h localhost -p 5432 -U NAME -d postgres    # TCP, with the password
   against PostgreSQL 18 itself: it reads
   `pg_database.daticulocale`, which PostgreSQL 17 renamed
   `datlocale`. Any PostgreSQL driver connects.
-- `CREATE DATABASE app` makes another database; each is a
-  directory, `base/app`, of its own.
+- `CREATE DATABASE app` makes another database. Each database
+  has a numbered directory, `base/<dbid>`.

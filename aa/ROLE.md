@@ -1,9 +1,8 @@
 # ROLE — users, roles, privileges, and how a client gets in
 
-**Being built**, a step at a time (§9): steps 1 to 6 are
-done; the later steps are not. Roles and memberships are
-`pg_global`'s, made, changed and dropped by SQL; an object
-is owned by the role that made it, and privileges on
+Role and membership commands, object privileges and TLS are
+built. SQL manages roles and memberships in `pg_global`.
+The role that makes an object owns it. Privileges on
 databases, schemas, tables, views and sequences are granted,
 revoked and checked; a column's and a function's are later
 (§2). This file says what roles
@@ -523,5 +522,8 @@ it ([`../CLAUDE.md`](../CLAUDE.md), "Test at every layer"):
 6. `DROP ROLE` and its dependents, `REASSIGN OWNED`, `DROP
    OWNED`. Done ([`../dg/WORKNOTE.md`](../dg/WORKNOTE.md) step
    324).
-7. Later: column privileges, default privileges, row-level
-   security, TLS.
+7. TLS is built. See §5 for the connection rule and
+   [`../dg/WORKNOTE.md`](../dg/WORKNOTE.md) for the TLS work
+   (step 422).
+8. Later: column privileges, default privileges and row-level
+   security.
