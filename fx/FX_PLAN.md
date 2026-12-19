@@ -6,8 +6,10 @@ read it before a design or implementation choice in `../ty/`, in
 sm2's column store, or in digres's scans: a choice that this
 plan would have to undo needs the user's approval first.
 
-The [DuckDB plan](DUCKDB_PLAN.md) evaluates an embedded
-executor for local reads of column store tables.
+An earlier prototype ran a count of a column store table on
+DuckDB's shared library. It was removed: digres will not link
+`libduckdb.so`. fx replaces it, with operators of our own that
+follow DuckDB's design ([`FX_DESIGN.md`](FX_DESIGN.md)).
 
 ## 1. The goal
 

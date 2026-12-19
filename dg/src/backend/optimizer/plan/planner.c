@@ -21,9 +21,6 @@
 #include <math.h>
 
 #include "access/genam.h"
-#ifdef DG_DUCKDB
-#include "access/duck_count.h"
-#endif
 #ifdef DG_FX
 #include "access/fx_scan.h"
 #endif
@@ -3646,9 +3643,6 @@ static void create_ordinary_grouping_paths(
     grouped_rel->fdwroutine->GetForeignUpperPaths(
         root, UPPERREL_GROUP_AGG, input_rel, grouped_rel, extra);
 
-#ifdef DG_DUCKDB
-  dg_add_duck_count_path(root, input_rel, grouped_rel);
-#endif
 #ifdef DG_FX
   dg_add_fx_path(root, input_rel, grouped_rel);
 #endif

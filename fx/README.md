@@ -66,7 +66,8 @@ code is `dg/src/backend/access/sm/fx_scan.c`
 
 ## Also in this directory
 
-The DuckDB prototype is `duckdb_count.cc`. `dg/Makefile` builds
-it with `DUCKDB=1`; see [`DUCKDB_PLAN.md`](DUCKDB_PLAN.md).
-[`DISTQUERY.md`](DISTQUERY.md) is the plan for remote
-fragments.
+[`FX_PLAN.md`](FX_PLAN.md) is the direction, and
+[`DISTQUERY.md`](DISTQUERY.md) the plan for remote fragments.
+digres does not link DuckDB. Its source, to read, is in
+`ext/duckdb-src-2.0.1` (`make -C ext duckdb-src`): the hash
+table of groups follows it.

@@ -24,7 +24,6 @@
 #                      sanitizer, and run the statements in test/ with it
 #   make clean         remove build/ and the generated files
 #   make format        clang-format every .c and .h
-#   make DUCKDB=1      build the opt-in DuckDB count prototype
 #   make FX=1          build digres-fx, whose planner offers the fx scan
 #
 # This Makefile builds the tree alone, as each of sm's levels does
@@ -187,7 +186,7 @@ SKIP := \
 # Every other .c under src/, sorted, so the link is the same twice; the
 # generated ones are there because "all" generates in a make of its own
 # before this list is read.
-SRCS := $(filter-out $(SKIP) $(B)/access/sm/duck_count.c $(B)/access/sm/fx_scan.c,$(sort $(shell find src -name '*.c')))
+SRCS := $(filter-out $(SKIP) $(B)/access/sm/fx_scan.c,$(sort $(shell find src -name '*.c')))
 OBJS := $(SRCS:src/%.c=$(OBJDIR)/%.o)
 
 # A file with no PostgreSQL copyright is new, digres's own or another
@@ -202,20 +201,6 @@ UPSTREAM_NOCOPY := backend/regex/regcomp backend/regex/regexec \
     port/qsort port/qsort_arg backend/utils/sort/qsort_interruptible
 $(UPSTREAM_NOCOPY:%=$(OBJDIR)/%.o): STD += -Wno-sign-compare
 
-ifeq ($(DUCKDB),1)
-SERVER := $(SERVER)-duckdb
-# Only the prototype and its planner entry point need alternate objects.
-DUCKDB_PLANNER := $(OBJDIR)/duckdb/backend/optimizer/plan/planner.o
-DUCKDB_COUNT := $(OBJDIR)/duckdb/backend/access/sm/duck_count.o
-DUCKDB_FX := build/fx-$(FLAVOR)/duckdb_count.o
-OBJS := $(filter-out $(OBJDIR)/backend/optimizer/plan/planner.o,$(OBJS))
-OBJS += $(DUCKDB_PLANNER) $(DUCKDB_COUNT) $(DUCKDB_FX)
-LDLIBS += $(DUCKDB_LIB) -Wl,-rpath,$(DUCKDB_DIR)
-$(DUCKDB_PLANNER): CPPFLAGS += -DDG_DUCKDB
-$(DUCKDB_COUNT): CPPFLAGS += -I$(SM)/include -I../fx
-$(DUCKDB_COUNT): STD := $(filter-out -w,$(STD)) -Wall
-endif
-
 ifeq ($(FX),1)
 SERVER := $(SERVER)-fx
 # Only fx's scan and the planner's entry point to it need alternate objects.
@@ -223,22 +208,10 @@ FX_DIR := ../fx
 LIBFX := $(FX_DIR)/build/libfx.a
 FX_SCAN := $(OBJDIR)/fx/backend/access/sm/fx_scan.o
 OBJS += $(FX_SCAN)
-# One planner object serves both prototypes: a second copy would define
-# planner() twice. With DUCKDB=1 it has a path of its own and both flags,
-# so that make does not take the DuckDB-only object for it.
-OBJS := $(filter-out $(OBJDIR)/backend/optimizer/plan/planner.o \
-    $(DUCKDB_PLANNER),$(OBJS))
-ifeq ($(DUCKDB),1)
-FX_PLANNER := $(OBJDIR)/duckdb-fx/backend/optimizer/plan/planner.o
-$(FX_PLANNER): CPPFLAGS += -DDG_DUCKDB -DDG_FX
-
-$(OBJDIR)/duckdb-fx/%.o: src/%.c
-	@mkdir -p $(dir $@)
-	$(CXX) $(STD) $(OPT) $(CPPFLAGS) -MMD -MP -c -o $@ $<
-else
+# The planner is compiled again with -DDG_FX, and replaces the usual one.
+OBJS := $(filter-out $(OBJDIR)/backend/optimizer/plan/planner.o,$(OBJS))
 FX_PLANNER := $(OBJDIR)/fx/backend/optimizer/plan/planner.o
 $(FX_PLANNER): CPPFLAGS += -DDG_FX
-endif
 OBJS += $(FX_PLANNER)
 $(FX_SCAN): CPPFLAGS += -I$(SM)/include -I$(FX_DIR)/include -I$(TY)/include
 $(FX_SCAN): STD := $(filter-out -w,$(STD)) -Wall
@@ -292,7 +265,7 @@ gen: $(GEN)
 .PHONY: server
 server: $(SERVER)
 
-$(SERVER): $(OBJS) $(LIBSQ) $(LIBTY) $(LINK_SM) $(LINK_AA) $(ROCKSDB_LIB) $(if $(filter 1,$(DUCKDB)),$(DUCKDB_LIB)) $(if $(filter 1,$(FX)),$(LIBFX))
+$(SERVER): $(OBJS) $(LIBSQ) $(LIBTY) $(LINK_SM) $(LINK_AA) $(ROCKSDB_LIB) $(if $(filter 1,$(FX)),$(LIBFX))
 	@mkdir -p build
 	$(CHECK_GLOBALS)
 	# What it says of the RocksDB it links, for "digres --build"
@@ -307,16 +280,6 @@ $(SERVER): $(OBJS) $(LIBSQ) $(LIBTY) $(LINK_SM) $(LINK_AA) $(ROCKSDB_LIB) $(if $
 $(OBJDIR)/%.o: src/%.c
 	@mkdir -p $(dir $@)
 	$(CXX) $(STD) $(OPT) $(CPPFLAGS) -MMD -MP -c -o $@ $<
-
-ifeq ($(DUCKDB),1)
-$(OBJDIR)/duckdb/%.o: src/%.c
-	@mkdir -p $(dir $@)
-	$(CXX) $(STD) $(OPT) $(CPPFLAGS) -MMD -MP -c -o $@ $<
-
-$(DUCKDB_FX): ../fx/duckdb_count.cc $(DUCKDB_LIB)
-	@mkdir -p $(dir $@)
-	$(CXX) -std=c++20 -Wall $(OPT) -I$(DUCKDB_DIR) -I$(TY)/include -MMD -MP -c -o $@ $<
-endif
 
 # The server again, every object compiled once more for the thread
 # sanitizer, and the statements in test/ run with it, alone and in

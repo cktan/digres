@@ -3,8 +3,7 @@
 
 # fx -- the columnar executor: operators on ty's vectors, which digres
 # calls to run a scan, a filter and an aggregation in batches
-# (README.md). The DuckDB prototype in this directory (duckdb_count.cc)
-# is built by dg/Makefile, not here.
+# (README.md). dg/Makefile builds its scan, with FX=1.
 #
 #   make -j4          libfx.a, and the test binary
 #   make test         build, then run the tests

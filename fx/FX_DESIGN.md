@@ -7,10 +7,12 @@ and `fx/test`.
 
 The direction is in [`FX_PLAN.md`](FX_PLAN.md): a columnar
 subtree under PostgreSQL's planner, local first, remote later.
-[`DUCKDB_PLAN.md`](DUCKDB_PLAN.md) is a prototype of the same
-subtree on DuckDB. `fx` replaces DuckDB's executor with
-operators of our own. They work on ty's vectors, ty's flags
-and ty's programs, so a result is PostgreSQL's result.
+`fx` has operators of our own, with a design that follows
+DuckDB's executor. They work on ty's vectors, ty's flags and
+ty's programs, so a result is PostgreSQL's result. digres never
+links DuckDB: its source is in `ext/duckdb-src-2.0.1` to read
+(`make -C ext duckdb-src`), and an earlier prototype that ran a
+count on `libduckdb.so` was removed.
 
 ## 1. What fx depends on
 
@@ -243,7 +245,8 @@ column, so the program gets an extra parameter. It is harmless.
 
 ## 8. Why not DuckDB's operators
 
-The study ([`../REPORT.md`](../REPORT.md#34-coupling-and-size))
+digres does not link DuckDB, and does not copy its operators. The
+study ([`../REPORT.md`](../REPORT.md#34-coupling-and-size))
 found 97 of 229 executor files coupled to `ClientContext`, and
 operators made from a `LogicalOperator`. To use them we must
 copy a large part of DuckDB. Its vectors are not ty's, so a
@@ -251,9 +254,10 @@ result could differ from PostgreSQL's in casts and errors.
 
 `fx` takes DuckDB's design where it fits: batches of about
 a thousand rows, pull-based pipelines, morsels, a hash table
-that spills. It writes the code again on ty's vectors. If we
-copy a DuckDB file, it keeps its MIT notice, and its header
-names the source file ([`../CLAUDE.md`](../CLAUDE.md)).
+that spills. It writes the code again on ty's vectors. The hash
+table of groups is the first part that follows a DuckDB file
+closely (section 4, "Groups"): its header names the source files
+and keeps the MIT notice ([`../CLAUDE.md`](../CLAUDE.md)).
 
 ## 9. How dg calls fx
 

@@ -9,7 +9,6 @@
 #   make -C ext pg         PostgreSQL alone
 #   make -C ext rocksdb-release, rocksdb-tsan
 #                          one of RocksDB's static libraries
-#   make -C ext duckdb     DuckDB's shared library, for the prototype
 #   make -C ext duckdb-src DuckDB's source, to read: it is not built
 #   make -C ext clean      remove what is built and downloaded
 #
@@ -24,10 +23,9 @@
 # whose handovers between threads the sanitizer can see. Each is
 # static, with the system's compression libraries.
 #
-# duckdb-VERSION/ is DuckDB's release library and headers.
-# duckdb-src-VERSION/ is the source of the same release, for reading:
-# fx follows the design of DuckDB's executor, and its hash table in
-# particular. Nothing builds it.
+# duckdb-src-VERSION/ is DuckDB's source, for reading: fx follows the
+# design of DuckDB's executor, and its hash table in particular. Nothing
+# builds it, and digres never links DuckDB.
 #
 # The downloads are kept in dl/. Each build's output goes to a .log
 # beside it, and its tail is printed when it fails.
@@ -40,19 +38,11 @@ ROCKSDB_TARBALL := dl/rocksdb-$(ROCKSDB_VERSION).tar.gz
 ROCKSDB_URL := https://github.com/facebook/rocksdb/archive/refs/tags/v$(ROCKSDB_VERSION).tar.gz
 DUCKDB_SRC_TARBALL := dl/duckdb-src-$(DUCKDB_VERSION).tar.gz
 DUCKDB_SRC_URL := https://github.com/duckdb/duckdb/archive/refs/tags/v$(DUCKDB_VERSION).tar.gz
-DUCKDB_MACHINE := $(firstword $(subst -, ,$(shell $(CXX) -dumpmachine)))
-DUCKDB_ARCH_x86_64 := amd64
-DUCKDB_ARCH_aarch64 := arm64
-DUCKDB_ARCH := $(DUCKDB_ARCH_$(DUCKDB_MACHINE))
-DUCKDB_ARCHIVE := duckdb-shared-libs-linux-$(DUCKDB_ARCH).tar.gz
-DUCKDB_TARBALL := dl/duckdb-v$(DUCKDB_VERSION)-shared-libs-linux-$(DUCKDB_ARCH).tar.gz
-DUCKDB_SHA256_amd64 := e25502612fed533a243b61f23a2a574daad030e7e88906222a5f0ab30d06769e
-DUCKDB_SHA256_arm64 := 811e8b4d0226f5e531f583aadc798070ffb33b350e3823be563a2ebeb2c68593
 
 # psql is installed last: when it is there, the whole build is.
 PG_DONE := $(PG18)/install/bin/psql
 
-.PHONY: all pg rocksdb-src rocksdb-release rocksdb-tsan duckdb duckdb-src clean
+.PHONY: all pg rocksdb-src rocksdb-release rocksdb-tsan duckdb-src clean
 
 all: pg rocksdb-release
 
@@ -60,21 +50,7 @@ pg: $(PG_DONE)
 rocksdb-src: $(ROCKSDB_SRC)
 rocksdb-release: $(ROCKSDB_REL)
 rocksdb-tsan: $(ROCKSDB_TSAN)
-duckdb: $(DUCKDB_LIB)
 duckdb-src: $(DUCKDB_SRC)
-
-# Verify the release archive before unpacking the shared library.
-$(DUCKDB_TARBALL):
-	@test -n "$(DUCKDB_ARCH)" || { echo "DuckDB release unavailable for $(DUCKDB_MACHINE)"; exit 1; }
-	@mkdir -p dl
-	wget -q -O $@.part https://github.com/duckdb/duckdb/releases/download/v$(DUCKDB_VERSION)/$(DUCKDB_ARCHIVE)
-	mv $@.part $@
-
-$(DUCKDB_LIB): $(DUCKDB_TARBALL)
-	echo "$(DUCKDB_SHA256_$(DUCKDB_ARCH))  $<" | sha256sum -c -
-	mkdir -p $(DUCKDB_DIR)
-	tar -xzf $< -C $(DUCKDB_DIR)
-	touch $@
 
 # The source of DuckDB: a download, then unpacked into a fresh directory.
 $(DUCKDB_SRC_TARBALL):

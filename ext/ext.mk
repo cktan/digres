@@ -33,13 +33,10 @@ DOCTEST_INC := $(EXT)/doctest
 # in place, and installed into its install/.
 PG18 := $(EXT)/pg18.6
 
-# The FX prototype links this release of DuckDB.
+# DuckDB's source, unpacked and not built: fx's design follows its
+# executor, and its code is read from here. digres never links DuckDB.
+# A stamp, as tar keeps the archive's times.
 DUCKDB_VERSION := 2.0.1
-DUCKDB_DIR := $(EXT)/duckdb-$(DUCKDB_VERSION)
-DUCKDB_LIB := $(DUCKDB_DIR)/libduckdb.so
-# DuckDB's source of the same release, unpacked and not built: fx's
-# design follows its executor, and its code is read from here. A stamp,
-# as tar keeps the archive's times.
 DUCKDB_SRC_DIR := $(EXT)/duckdb-src-$(DUCKDB_VERSION)
 DUCKDB_SRC := $(DUCKDB_SRC_DIR)/.unpacked
 
@@ -54,8 +51,6 @@ $(ROCKSDB_REL):
 	$(MAKE) -C $(EXT) rocksdb-release
 $(ROCKSDB_TSAN):
 	$(MAKE) -C $(EXT) rocksdb-tsan
-$(DUCKDB_LIB):
-	$(MAKE) -C $(EXT) duckdb
 $(DUCKDB_SRC):
 	$(MAKE) -C $(EXT) duckdb-src
 .DEFAULT_GOAL := $(ext_goal)

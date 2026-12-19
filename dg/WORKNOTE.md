@@ -14109,7 +14109,8 @@ measures of the moves into ty, steps 458 to 464.
   the release build. Mean latency was 3.64 ms in PostgreSQL's
   executor, 2.37 ms with sm match bytes, and 9.54 ms in
   DuckDB. The DuckDB path copies projected rows into chunks.
-  See the [prototype](../fx/DUCKDB_PLAN.md#current-prototype).
+  The prototype was removed later, and is in git history
+  (commit `c2419c3b`).
 
 ## Step 481: feed DuckDB ty column vectors
 
