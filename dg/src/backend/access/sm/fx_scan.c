@@ -6,7 +6,7 @@
  * fx_scan.c -- run an aggregate of one int4 column of a column store
  * table on fx (../../../../../fx/FX_DESIGN.md), the columnar executor.
  *
- * The planner offers this path when digres.fx is on and the query is
+ * The planner offers this path, and prefers it, when the query is
  *
  *   SELECT count(*), count(x), sum(x), min(x), max(x)
  *   FROM t [WHERE x <op> const]
@@ -44,7 +44,6 @@
 #include "parser/parsetree.h"
 #include "utils/fmgroids.h"
 #include "utils/control_block.h"
-#include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
 #include "utils/tuplestore.h"
@@ -454,10 +453,6 @@ static bool group_key(Query *query, Index relid, AttrNumber &attnum) {
 /* Offer the opt-in path for an aggregate of one int4 column, grouped by it
  * or not. */
 void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
-  const char *mode = GetConfigOption("digres.fx", true, false);
-  if (NULL == mode || 0 != strcmp(mode, "on"))
-    return;
-
   Query *query = root->parse;
   if (1 != root->query_level || CMD_SELECT != query->commandType ||
       query->hasRowSecurity || query->hasModifyingCTE || query->hasSubLinks ||

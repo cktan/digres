@@ -262,9 +262,10 @@ and keeps the MIT notice ([`../CLAUDE.md`](../CLAUDE.md)).
 ## 9. How dg calls fx
 
 `dg/src/backend/access/sm/fx_scan.c` is the first caller. digres
-links `libfx.a` in every build, and the scan is part of it. The
-scan runs only after `SET digres.fx = 'on'`; the setting is off
-by default.
+links `libfx.a` in every build, and the scan is part of it.
+There is no setting: a statement that involves only column
+store tables, and that has one of the shapes below, always
+runs on fx. Any other statement stays on PostgreSQL's executor.
 
 1. **Plan time.** The planner hook looks at an aggregate over
    one column store table. It accepts `count(*)`, `count(x)`,

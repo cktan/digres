@@ -8,7 +8,8 @@ struct PlannerInfo;
 struct RelOptInfo;
 
 /* Offer the fx path for an aggregate of one int4 column, grouped by it or
- * not, when digres.fx is on. */
+ * not, and make it the only path: a query of a column store table alone
+ * always runs on fx. */
 void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped);
 
 #endif

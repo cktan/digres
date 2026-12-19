@@ -6,7 +6,8 @@
 # table, grouped by that column or not, and gives the answers of
 # PostgreSQL's executor.
 # 1. Load sealed and delta rows with nulls, deletes and updates.
-# 2. Run a battery of statements with fx off, then on, and compare.
+# 2. Run a battery of statements on the column store tables and on row
+#    store copies of them, which never take the fx path, and compare.
 # 3. Verify which statements take the fx path and which stay.
 # 4. Verify an uncommitted update, its rollback, and a repeatable read.
 # 5. Run the aggregate from concurrent sessions.
@@ -43,8 +44,10 @@ grep -q 'ready to accept connections' "$work/server.log"
 
 q() { "$psql" -XAtq -v ON_ERROR_STOP=1 "$@" 2>> "$work/psql.log"; }
 
-# 1. The data.
-q > /dev/null <<'SQL'
+# 1. The data, in column store tables (fx_*) and, from the same
+#    statements, in row store tables (rs_*), which PostgreSQL's
+#    executor alone runs.
+cat > "$work/setup.sql" <<'SQL'
 CREATE TABLE fx_rows (id int, x int) WITH (storage = columnar);
 INSERT INTO fx_rows
 SELECT i, CASE WHEN i % 10 = 0 THEN NULL ELSE i END
@@ -69,6 +72,9 @@ ALTER TABLE fx_dict ADD COLUMN absent int;
 CREATE TABLE fx_row_store (x int);
 INSERT INTO fx_row_store VALUES (NULL), (1);
 SQL
+q -f "$work/setup.sql" > /dev/null
+rowstore() { sed -e 's/ WITH (storage = columnar)//' -e 's/\bfx_/rs_/g'; }
+rowstore < "$work/setup.sql" | q -f - > /dev/null
 
 # 2. The battery. Each line is one statement.
 cat > "$work/battery.sql" <<'SQL'
@@ -121,26 +127,23 @@ SELECT x + 1, count(*) FROM fx_delta GROUP BY x + 1 ORDER BY 1;
 SELECT DISTINCT x FROM fx_delta ORDER BY x;
 SQL
 
-run_battery() { # mode
-  # A small work_mem, so that the groups of fx_rows spill from the
-  # tuplestore to a file.
-  { echo "SET digres.fx = '$1'; SET work_mem = '64kB';"; cat "$work/battery.sql"; } |
-    q -f - > "$work/battery.$1"
-}
-run_battery off
-run_battery on
+# A small work_mem, so that the groups of fx_rows spill from the tuplestore
+# to a file.
+{ echo "SET work_mem = '64kB';"; cat "$work/battery.sql"; } |
+  q -f - > "$work/battery.on"
+{ echo "SET work_mem = '64kB';"; rowstore < "$work/battery.sql"; } |
+  q -f - > "$work/battery.off"
 diff -u "$work/battery.off" "$work/battery.on"
 # A few answers fixed by hand, so that two wrong paths cannot agree.
 [[ $(sed -n 2p "$work/battery.on") == 17999 ]]
 [[ $(sed -n 13p "$work/battery.on") == 3 ]]
 [[ $(sed -n 15p "$work/battery.on") == '0|0|||' ]]
-[[ $(q -c "SET digres.fx = 'on'" \
-     -c "SELECT x, count(*) FROM fx_delta GROUP BY x ORDER BY x" |
+[[ $(q -c "SELECT x, count(*) FROM fx_delta GROUP BY x ORDER BY x" |
      paste -sd,) == '-1|1,1|2,5|1,|1' ]]
 
 # 3. Which statements take the path.
 explain() { # statement
-  q -c "SET digres.fx = 'on'" -c "EXPLAIN (COSTS OFF) $1" |
+  q -c "EXPLAIN (COSTS OFF) $1" |
     grep -cE 'Custom Scan \(FX colstore aggregate\)' || true
 }
 for stmt in \
@@ -169,14 +172,12 @@ for stmt in \
   "SELECT DISTINCT x FROM fx_delta"; do
   [[ $(explain "$stmt") == 0 ]] || { echo "on fx, and must not be: $stmt"; exit 1; }
 done
-# With the setting off, no statement takes it.
-[[ $(q -c "EXPLAIN (COSTS OFF) SELECT count(*) FROM fx_rows WHERE x < 5" |
-     grep -c 'FX colstore') == 0 ]]
+# A row store table never takes it.
+[[ $(explain "SELECT count(*), sum(x) FROM rs_rows WHERE x < 20000") == 0 ]]
 
 # 4. Visibility: the same transaction on both paths.
-vis() { # mode
-  q <<SQL
-SET digres.fx = '$1';
+vis() { # the statements of one session, on the tables of one store
+  cat <<SQL
 BEGIN;
 UPDATE fx_delta SET x = 4 WHERE x = 1;
 DELETE FROM fx_rows WHERE id = 3;
@@ -196,15 +197,14 @@ SELECT count(*), sum(x) FROM fx_delta WHERE x < 5;
 UPDATE fx_delta SET x = 1 WHERE x = 50;
 SQL
 }
-vis off > "$work/vis.off"
-vis on > "$work/vis.on"
+vis | q -f - > "$work/vis.on"
+vis | rowstore | q -f - > "$work/vis.off"
 diff -u "$work/vis.off" "$work/vis.on"
 
 # 5. Concurrent sessions, with different bounds.
 pids=()
 for bound in -1 0 2 20000; do
-  q -c "SET digres.fx = 'on'" \
-    -c "SELECT count(*), sum(x) FROM fx_rows WHERE x < $bound" \
+  q -c "SELECT count(*), sum(x) FROM fx_rows WHERE x < $bound" \
     > "$work/concurrent-$bound" &
   pids+=("$!")
 done
@@ -212,5 +212,16 @@ for pid in "${pids[@]}"; do wait "$pid"; done
 [[ $(cat "$work/concurrent--1") == '0|' ]]
 [[ $(cat "$work/concurrent-0") == '1|-1' ]]
 [[ $(cat "$work/concurrent-20000" | cut -d'|' -f1) == 17999 ]]
+
+# 6. A column store table is refused to a SERIALIZABLE transaction, as
+#    it is on PostgreSQL's executor: it takes no SIREAD lock.
+# 1. Run an aggregate of a column store table in SERIALIZABLE.
+# 2. Confirm sm's error, not a result.
+if q -c "BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) FROM fx_rows" \
+  > /dev/null 2>&1; then
+  echo "fx_scan: SERIALIZABLE read of a column store table worked" >&2
+  exit 1
+fi
+grep -q 'cannot be used in a SERIALIZABLE transaction' "$work/psql.log"
 
 echo "fx_scan: PASSED ($work)"

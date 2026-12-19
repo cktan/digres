@@ -33,7 +33,8 @@ make format      clang-format include/, src/ and test/
 ## Try it in SQL
 
 dg runs fx for two statement shapes. digres links fx in every
-build. Turn the path on in a session:
+build, and there is no setting: a statement of that shape on a
+column store table always runs on fx.
 
 ```
 DEBUG=1 make -C dg -j4             # dg/build/digres
@@ -42,7 +43,6 @@ bash dg/test/fx_scan.sh            # the test; "make -C dg test" runs it
 
 ```sql
 CREATE TABLE t (id int, x int) WITH (storage = columnar);
-SET digres.fx = 'on';
 EXPLAIN (COSTS OFF)
 SELECT count(*), sum(x), min(x), max(x) FROM t WHERE x < 20000;
 -- Custom Scan (FX colstore aggregate)
