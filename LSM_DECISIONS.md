@@ -208,9 +208,8 @@ for an upstream change.
 
 ### 4.4 Question for you: keep a scan's RocksDB iterator across transactions
 
-A probe makes a RocksDB iterator, seeks it and frees it: about
-13,800 instructions, of which about 5,500 make and free it. q1
-and q3 make one a statement.
+A probe makes a RocksDB iterator, seeks it and frees it. q1 and
+q3 make one a statement.
 
 - RocksDB allows it: an iterator can be refreshed, and its upper
   bound changed before a seek. `BlockBasedTableIterator::SeekImpl()`
@@ -218,15 +217,27 @@ and q3 make one a statement.
   might have changed", and RocksDB's tests change it.
 - pgbench runs one statement a transaction, so the iterator would
   be kept by the session after the transaction ends.
+- Measured with a prototype, not committed: the session kept the
+  last unchained scan's iterator, and the next scan on the column
+  family refreshed it, set its bound and sought. q1 90.2k to
+  79.9k (1.29 times PostgreSQL), q2 464.1k to 454.7k, q3 208.2k
+  to 197.5k (2.22). That is about 10,300 a probe, not the 5,500
+  the profile gave the iterator's make and free: a kept
+  iterator also keeps its child iterators and their index
+  iterators.
 - The cost: a kept iterator pins its SuperVersion. An idle session
   holds the memtables flushed since, and the SST files a
   compaction made obsolete, until its next statement. A large
   compaction frees no disk while a session sleeps.
 - Kept only to the transaction's end, it costs nothing new, but
   saves nothing on q1 to q3.
+- Bounded: let go of it after the session idles 1 s. The disk is
+  held at most 1 s past a session's last statement. dg needs an
+  idle timer that calls sm.
 
-**Recommendation: do not keep it.** About 6% of q1, against disk
-space an idle session holds. Not built.
+**Recommendation: the bounded form, once you approve it.** It
+holds disk, which CLAUDE.md says to ask about first, so it is not
+built. QUESTION.md 9.
 
 ## 5. Results
 
@@ -270,8 +281,8 @@ designed. Callgrind, per statement:
 - **q1 and q3: a probe costs about 13,800 in RocksDB.** About
   5,500 make and free the iterator; the rest is the seek, mostly
   binary searches of the index block through sm1's comparator.
-  PostgreSQL descends a btree of 3 or 4 levels. Only keeping the
-  iterator removes it (§4.4).
+  PostgreSQL descends a btree of 3 or 4 levels. A kept iterator
+  saves about 10,300 of it, measured (§4.4).
 - **q3: a row costs about 11,800; PostgreSQL's about 2,700**
   (q3 less q1, over its 10 rows).
   RocksDB's `MultiGet` takes about 9,000: the filter, the index
