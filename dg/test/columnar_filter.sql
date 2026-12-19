@@ -186,3 +186,33 @@ select 'i2 = 7 and s = ''s7'' and d > 10' as qual, (select count(*) from cf_t wh
 select 'id in (-1, 0, 1, 2999, 3000, 3499)' as qual, (select count(*) from cf_t where id in (-1, 0, 1, 2999, 3000, 3499)) as rows,
   (select count(*) from (select id from cf_t where id in (-1, 0, 1, 2999, 3000, 3499) except select id from cf_r where id in (-1, 0, 1, 2999, 3000, 3499)) x) as extra,
   (select count(*) from (select id from cf_r where id in (-1, 0, 1, 2999, 3000, 3499) except select id from cf_t where id in (-1, 0, 1, 2999, 3000, 3499)) x) as missing;
+
+-- Verify a strict bound outside a decimal column's range keeps the
+-- rows at the column's ends, as a row store scan does.
+-- 1. Make a row store and a column store table of numeric(6,2), each
+--    with the two ends of the range and zero: the rows are delta rows.
+-- 2. Count the rows each table gives for a strict bound past each end.
+--    Each count must be 3.
+create temp table cd_r (d numeric(6,2));
+create temp table cd_t (d numeric(6,2)) with (storage = columnar);
+insert into cd_r values (-9999.99), (0), (9999.99);
+insert into cd_t values (-9999.99), (0), (9999.99);
+select 'd > -10000' as qual, (select count(*) from cd_r where d > '-10000.00'::numeric(7,2)) as row_rows,
+  (select count(*) from cd_t where d > '-10000.00'::numeric(7,2)) as col_rows;
+select 'd < 10000' as qual, (select count(*) from cd_r where d < '10000.00'::numeric(7,2)) as row_rows,
+  (select count(*) from cd_t where d < '10000.00'::numeric(7,2)) as col_rows;
+
+-- Verify a column store scan accepts a conjunction of 300 quals, as a
+-- row store scan does.
+-- 1. Make a row store and a column store table of an int column, each
+--    with three rows that meet the quals.
+-- 2. Build a qual of 300 clauses joined by AND, "x >= 0 AND x >= 1 ...".
+-- 3. Count the rows each table gives for it. Each count must be 3.
+create temp table cc_r (x int);
+create temp table cc_t (x int) with (storage = columnar);
+insert into cc_r values (400), (401), (402);
+insert into cc_t values (400), (401), (402);
+select format('select ''300 quals'' as qual, (select count(*) from cc_r where %1$s) as row_rows, (select count(*) from cc_t where %1$s) as col_rows',
+              string_agg(format('x >= %s', i), ' and ' order by i)) as q
+  from generate_series(0, 299) i \gset
+:q;

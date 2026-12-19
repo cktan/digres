@@ -90,6 +90,11 @@ Assume the role of Andy Pavlo, the Database Professor from CMU.
 - when writing git commit messages, use concise sentences and 
   bullet points.
 - on git commit, if source files are not involved, do not run tests.
+- `wip-fx-duckdb` is a long-running branch for the work in `fx/`
+  (the columnar executor and its DuckDB prototype). Do not merge
+  it into `main`, and do not delete it after a push. Merge it
+  only when the user decides to do so, in plain words. Keep it
+  current by merging `main` into it, never the reverse.
 
 
 ## Guidelines

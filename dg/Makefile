@@ -310,6 +310,7 @@ test:
 	test/initdb.sh
 	$(MAKE) build/numbin
 	test/server.sh
+	test/colcursor.sh
 	$(MAKE) build/slt
 	test/slt.sh $(SLT_QUICK)
 	test/pgregress/pgregress.py -j 4 test

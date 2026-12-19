@@ -15,7 +15,8 @@
 # client. It prints a table: the average latency in ms of each pair, and
 # the ratio. The numbers are in README.md section 3. Runs on different
 # ports run at once; a second run on the same port refuses to start. It
-# exits 1, with pgbench's output, when a measurement fails.
+# exits 1, with pgbench's output, when a measurement fails, and exits 1
+# when a load fails.
 #
 # 1. Start the release server on a data directory under build/.
 # 2. Load 2,000,000 rows: x uniform (no row group is pruned by its
@@ -51,14 +52,17 @@ create table cc (id int, x int, y int, s text, t text) with (storage = columnar)
 insert into cc select g, (g::bigint * 2654435761 % 1000000)::int, g % 100,
   's' || (g % 50), md5(g::text) from generate_series(1, 2000000) g;
 SQL
+# A failed load leaves a table with missing rows: do not time it.
+[ $? -eq 0 ] || { echo "colcursor: the load of cc failed" >&2; exit 1; }
 # A table of rows in the delta store alone: fewer than a row group's.
 q <<'SQL'
 create table cd (id int, x int, y int) with (storage = columnar);
 insert into cd select g, (g::bigint * 2654435761 % 1000000)::int, g % 100
   from generate_series(1, 9000) g;
 SQL
+[ $? -eq 0 ] || { echo "colcursor: the load of cd failed" >&2; exit 1; }
 sleep 5
-q -Atc "select count(*) from cc"
+q -Atc "select count(*) from cc" || exit 1
 run() { # label sql: print pgbench's average latency in ms, or fail
   echo "$2;" > "$work/q.sql"
   local out=$work/pgbench-$1.log st ms

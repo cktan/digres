@@ -898,6 +898,73 @@ TEST_CASE("a ref to a row group's datums goes stale as a ref to bytes") {
   db.commit();
 }
 
+// Verify a pin_deform that rewinds refills the attributes before from,
+// for a row group's row read as bytes and as datums.
+// 1. Load one row group of w; its first row starts with the integer 0.
+// 2. For each of the two modes, open a scan and read its first row.
+// 3. Deform attributes 0 to 1: the first values.
+// 4. Deform from attribute 1 to 2 into arrays of sentinels: a rewind.
+// 5. Attribute 0 in them is the first values', not a sentinel.
+// 6. Deform from attribute 3 to 5 into new sentinels: a resume fills
+//    from where the last deform stopped, attribute 2, not from 3.
+TEST_CASE("a rewinding pin_deform refills the attributes before from") {
+  col_db_t db;
+  db.begin();
+  uint64_t w = make_kinds(db);
+  db.commit();
+  // 1. One row group.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, w, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::loader_t *l = nullptr;
+  REQUIRE(sm3::tbl_load_open(t, l) == 0);
+  for (int i = 0; i < rg_n; i++) {
+    kinds_row_t r(i);
+    uint64_t id = 0;
+    REQUIRE(sm3::tbl_load_add(l, r.d, r.null, id) == 0);
+  }
+  REQUIRE(sm3::tbl_load_close(l) == 0);
+  sm3::tbl_close(t);
+  db.commit();
+  REQUIRE(row_groups(db, w) >= 1);
+  db.begin();
+  REQUIRE(sm3::tbl_open(db.ss, w, sm1::SM_LOCKMODE_IS, t) == 0);
+  for (const bool by_datums : {false, true}) {
+    CAPTURE(by_datums);
+    // 2. The first row, by ref with its bytes, or by ref alone.
+    sm3::scan_t *scan = nullptr;
+    REQUIRE(sm3::tbl_scan_rows(t, scan) == 0);
+    uint64_t id;
+    sm3::pin_ref_t ref;
+    std::string_view tuple;
+    REQUIRE((by_datums ? sm3::tbl_scannxt(scan, id, ref)
+                       : sm3::tbl_scannxt(scan, id, ref, tuple)) == 0);
+    REQUIRE(sm3::tbl_scan_place(scan).rg_id != 0);
+    // 3. The first values.
+    sm2::datum_t first[2];
+    bool first_null[2];
+    REQUIRE(sm3::pin_deform(ref, 0, 2, first, first_null) == 0);
+    CHECK(sm2::datum_to_int32(first[0]) == 0);
+    // 4. The rewind, into sentinels.
+    sm2::datum_t d[2] = {sm2::datum_from_int32(12345), 0};
+    bool nl[2] = {true, true};
+    REQUIRE(sm3::pin_deform(ref, 1, 2, d, nl) == 0);
+    // 5. Attribute 0 is refilled.
+    CHECK(d[0] == first[0]);
+    CHECK(nl[0] == first_null[0]);
+    CHECK(!nl[0]);
+    // 6. A resume from past where the last deform stopped.
+    sm2::datum_t e[5] = {};
+    bool en[5];
+    std::fill(en, en + 5, true);
+    REQUIRE(sm3::pin_deform(ref, 3, 5, e, en) == 0);
+    CHECK(!en[2]);
+    sm3::tbl_scanend(scan);
+  }
+  sm3::tbl_close(t);
+  db.commit();
+}
+
 // Verify the seal moves the delta store's first rows into a row group,
 // and seals no partial one.
 // 1. Insert R + R/5 rows one at a time: all in the delta store.
