@@ -11,6 +11,14 @@
 
 #include "fx.h"
 
+/* What one aggregate holds for one group while rows go by. All zero is
+ * the state before any row. */
+struct cell_t {
+  int64_t count; /* rows counted, or rows with a value */
+  int64_t i;     /* a sum, a min or a max of integers */
+  double d;      /* a min or a max of floats */
+};
+
 /* Record the calling thread's ty error as an FX_ERR_EVAL, and return -1. */
 int fx_error_from_ty(void);
 

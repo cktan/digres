@@ -9,6 +9,11 @@
  */
 #include <math.h>
 
+#include <algorithm>
+#include <map>
+#include <optional>
+#include <tuple>
+
 #include "doctest.h"
 
 #include "fx.h"
@@ -465,9 +470,63 @@ ref_groups(const std::vector<int32_t> &key, const std::vector<bool> &key_null,
   return out;
 }
 
-// Verify grouped aggregation gives what a plain model of it gives: the
-// groups in the order their keys first appear, a null key a group of its
-// own, nulls and dead rows out, the filter applied first, across batches.
+/* The value of row i of a result column as a double, or nothing for a null. */
+static std::optional<double> val_at(const fx_out_col_t &c, uint32_t i) {
+  if (c.flags[i] & TY_VEC_NULL)
+    return std::nullopt;
+  switch (c.type) {
+  case TY_EVAL_I16:
+    return result_at<int16_t>(c, i);
+  case TY_EVAL_I32:
+    return result_at<int32_t>(c, i);
+  case TY_EVAL_I64:
+    return static_cast<double>(result_at<int64_t>(c, i));
+  case TY_EVAL_F32:
+    return result_at<float>(c, i);
+  case TY_EVAL_F64:
+    return result_at<double>(c, i);
+  case TY_EVAL_BOOL:
+    return result_at<uint8_t>(c, i);
+  }
+  return std::nullopt;
+}
+
+/* Every row of an execution, a row a vector of values (a null is nothing). */
+using rows_t = std::vector<std::vector<std::optional<double>>>;
+
+/* Read all the result batches of x into rows, and return the number of
+ * batches, or -1 if one failed. */
+static int collect(fx_exec_t *x, rows_t &rows) {
+  fx_result_t r;
+  int rc, batches = 0;
+  while (0 == (rc = fx_next(x, r))) {
+    ++batches;
+    for (uint32_t i = 0; i < r.n; ++i) {
+      rows.emplace_back();
+      for (const fx_out_col_t &c : r.cols)
+        rows.back().push_back(val_at(c, i));
+    }
+  }
+  return 1 == rc ? batches : -1;
+}
+
+/* The row of rows whose first nk values are key, or nullptr. A group
+ * is in a result once, in no order of its own. */
+static const std::vector<std::optional<double>> *
+find_group(const rows_t &rows, const std::vector<std::optional<double>> &key) {
+  const std::vector<std::optional<double>> *found = nullptr;
+  for (const auto &row : rows) {
+    if (std::equal(key.begin(), key.end(), row.begin())) {
+      REQUIRE(nullptr == found); // a group twice
+      found = &row;
+    }
+  }
+  return found;
+}
+
+// Verify grouped aggregation gives what a plain model of it gives: every
+// group once, a null key a group of its own, nulls and dead rows out, the
+// filter applied first, across batches.
 // 1. Make 25,000 rows in three batches: a key of 1,500 values with nulls,
 //    an int4 with nulls, and some dead rows.
 // 2. Run the plan of the key, count(*), count(v), sum(v), min(v), max(v),
@@ -521,31 +580,27 @@ TEST_CASE("fx: group by one key") {
     // 3.
     const std::vector<ref_group_t> ref =
         ref_groups(key, key_null, v, v_null, dead, limit);
-    size_t at = 0;
-    int rc;
-    fx_result_t r;
-    while (0 == (rc = fx_next(x, r))) {
-      REQUIRE(6 == r.cols.size());
-      for (uint32_t i = 0; i < r.n; ++i, ++at) {
-        REQUIRE(at < ref.size());
-        const ref_group_t &q = ref[at];
-        CHECK(q.knull == (0 != r.cols[0].flags[i]));
-        if (!q.knull)
-          CHECK(q.key == result_at<int32_t>(r.cols[0], i));
-        CHECK(q.count_star == result_at<int64_t>(r.cols[1], i));
-        CHECK(q.count_v == result_at<int64_t>(r.cols[2], i));
-        CHECK((0 == q.count_v) == (0 != r.cols[3].flags[i]));
-        CHECK((0 == q.count_v) == (0 != r.cols[4].flags[i]));
-        if (q.count_v > 0) {
-          CHECK(q.sum == result_at<int64_t>(r.cols[3], i));
-          CHECK(q.vmin == result_at<int32_t>(r.cols[4], i));
-          CHECK(q.vmax == result_at<int32_t>(r.cols[5], i));
-        }
+    rows_t rows;
+    CHECK(collect(x, rows) >= 1);
+    CHECK(ref.size() == rows.size());
+    CHECK(ref.size() > 1000);
+    for (const ref_group_t &q : ref) {
+      std::vector<std::optional<double>> k = {
+          q.knull ? std::nullopt : std::optional<double>(q.key)};
+      const auto *row = find_group(rows, k);
+      REQUIRE(nullptr != row);
+      CHECK(q.count_star == (*row)[1]);
+      CHECK(q.count_v == (*row)[2]);
+      if (0 == q.count_v) {
+        CHECK_FALSE((*row)[3].has_value());
+        CHECK_FALSE((*row)[4].has_value());
+        CHECK_FALSE((*row)[5].has_value());
+      } else {
+        CHECK(q.sum == (*row)[3]);
+        CHECK(q.vmin == (*row)[4]);
+        CHECK(q.vmax == (*row)[5]);
       }
     }
-    CHECK(1 == rc);
-    CHECK(ref.size() == at);
-    CHECK(ref.size() > 1000);
     fx_close(x);
   }
 }
@@ -557,7 +612,7 @@ TEST_CASE("fx: group by one key") {
 // 3. Give keys alone: each distinct key once.
 TEST_CASE("fx: two keys, a dictionary key, keys alone") {
   fx_exec_t *x;
-  fx_result_t r;
+  const std::optional<double> nul;
 
   // 1.
   mem_source_t s;
@@ -569,25 +624,23 @@ TEST_CASE("fx: two keys, a dictionary key, keys alone") {
                             {{FX_AGG_MIN, 2}, {FX_AGG_MAX, 2}});
   plan.group_cols = {0, 1};
   REQUIRE(0 == fx_open(plan, mem_src(s), x));
-  REQUIRE(0 == fx_next(x, r));
-  // The groups in order: (1,f) (1,t) (2,f) (2,null) (null,f).
-  REQUIRE(5 == r.n);
-  CHECK(1 == result_at<int16_t>(r.cols[0], 0));
-  CHECK(0 == result_at<uint8_t>(r.cols[1], 0));
-  CHECK(3.0 == result_at<double>(r.cols[2], 0));
-  CHECK(3.0 == result_at<double>(r.cols[3], 0));
-  CHECK(1 == result_at<uint8_t>(r.cols[1], 1));
-  CHECK(2.0 == result_at<double>(r.cols[2], 1));
-  CHECK(4.0 == result_at<double>(r.cols[3], 1));
-  CHECK(2 == result_at<int16_t>(r.cols[0], 2));
-  CHECK(5.0 == result_at<double>(r.cols[2], 2));
-  CHECK(TY_VEC_NULL == r.cols[1].flags[3]);
-  CHECK(7.0 == result_at<double>(r.cols[2], 3));
-  CHECK(TY_VEC_NULL == r.cols[0].flags[4]);
-  CHECK(0 == result_at<uint8_t>(r.cols[1], 4));
-  CHECK(1.0 == result_at<double>(r.cols[3], 4));
-  CHECK(1 == fx_next(x, r));
+  rows_t rows;
+  CHECK(1 == collect(x, rows));
   fx_close(x);
+  // The groups: (1,f) (1,t) (2,f) (2,null) (null,f).
+  REQUIRE(5 == rows.size());
+  auto g = [&](std::optional<double> a, std::optional<double> b) {
+    const auto *row = find_group(rows, {a, b});
+    REQUIRE(nullptr != row);
+    return row;
+  };
+  CHECK(3.0 == (*g(1, 0))[2]);
+  CHECK(3.0 == (*g(1, 0))[3]);
+  CHECK(2.0 == (*g(1, 1))[2]);
+  CHECK(4.0 == (*g(1, 1))[3]);
+  CHECK(5.0 == (*g(2, 0))[2]);
+  CHECK(7.0 == (*g(2, nul))[2]);
+  CHECK(1.0 == (*g(nul, 0))[3]);
 
   // 2.
   mem_source_t s2;
@@ -596,15 +649,13 @@ TEST_CASE("fx: two keys, a dictionary key, keys alone") {
   plan = agg_plan({TY_EVAL_I64}, {{FX_AGG_COUNT_STAR, -1}});
   plan.group_cols = {0};
   REQUIRE(0 == fx_open(plan, mem_src(s2), x));
-  REQUIRE(0 == fx_next(x, r));
-  REQUIRE(3 == r.n);
-  CHECK(300 == result_at<int64_t>(r.cols[0], 0));
-  CHECK(4 == result_at<int64_t>(r.cols[1], 0));
-  CHECK(100 == result_at<int64_t>(r.cols[0], 1));
-  CHECK(2 == result_at<int64_t>(r.cols[1], 1));
-  CHECK(200 == result_at<int64_t>(r.cols[0], 2));
-  CHECK(1 == result_at<int64_t>(r.cols[1], 2));
+  rows.clear();
+  CHECK(1 == collect(x, rows));
   fx_close(x);
+  REQUIRE(3 == rows.size());
+  CHECK(4 == (*find_group(rows, {300}))[1]);
+  CHECK(2 == (*find_group(rows, {100}))[1]);
+  CHECK(1 == (*find_group(rows, {200}))[1]);
 
   // 3.
   mem_source_t s3;
@@ -612,13 +663,14 @@ TEST_CASE("fx: two keys, a dictionary key, keys alone") {
   plan = agg_plan({TY_EVAL_I32}, {});
   plan.group_cols = {0};
   REQUIRE(0 == fx_open(plan, mem_src(s3), x));
-  REQUIRE(0 == fx_next(x, r));
-  REQUIRE(3 == r.n);
-  CHECK(1 == r.cols.size());
-  CHECK(4 == result_at<int32_t>(r.cols[0], 0));
-  CHECK(9 == result_at<int32_t>(r.cols[0], 1));
-  CHECK(1 == result_at<int32_t>(r.cols[0], 2));
+  rows.clear();
+  CHECK(1 == collect(x, rows));
   fx_close(x);
+  REQUIRE(3 == rows.size());
+  CHECK(1 == rows[0].size());
+  CHECK(nullptr != find_group(rows, {4}));
+  CHECK(nullptr != find_group(rows, {9}));
+  CHECK(nullptr != find_group(rows, {1}));
 }
 
 // Verify many groups come out in batches, and that a key that is the same
@@ -648,11 +700,14 @@ TEST_CASE("fx: more groups than a batch") {
   fx_result_t r;
   int batches = 0, rc;
   uint32_t rows = 0;
+  std::vector<uint8_t> seen(25000, 0);
   while (0 == (rc = fx_next(x, r))) {
     ++batches;
     for (uint32_t i = 0; i < r.n; ++i, ++rows) {
       const int32_t k = result_at<int32_t>(r.cols[0], i);
-      CHECK(static_cast<int32_t>(rows) == k);
+      REQUIRE((k >= 0 && k < 25000));
+      CHECK(0 == seen[k]);
+      seen[k] = 1;
       const bool twice = k < 5000;
       CHECK((twice ? 2 : 1) == result_at<int64_t>(r.cols[1], i));
       CHECK((twice ? 2 * k + 25000 : k) == result_at<int64_t>(r.cols[2], i));
@@ -741,4 +796,129 @@ TEST_CASE("fx: bad group plans, and their types") {
   std::vector<fx_type_t> types;
   REQUIRE(0 == fx_result_types(plan, types));
   CHECK(std::vector<fx_type_t>{TY_EVAL_I32, TY_EVAL_F64, TY_EVAL_I64} == types);
+}
+
+// Verify the hash table on keys of three types against std::map, with
+// many rows that repeat a key within one batch.
+// 1. Make 60,000 rows in six batches of an int2, an int8 and a bool key,
+//    from a small pool of values so that groups repeat; some nulls.
+// 2. Run count(*) and sum of an int4 by the three keys.
+// 3. Check the groups and their counts and sums against a map.
+TEST_CASE("fx: three keys against a map") {
+  // 1.
+  const uint32_t N = 60000;
+  std::vector<int16_t> k1(N);
+  std::vector<int64_t> k2(N);
+  std::vector<uint8_t> k3(N);
+  std::vector<int32_t> v(N);
+  std::vector<bool> n1(N), n2(N), n3(N);
+  uint64_t seed = 12345;
+  auto rnd = [&]() {
+    seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+    return static_cast<uint32_t>(seed >> 33);
+  };
+  using key_t = std::tuple<int, int64_t, int>; // -1 is null for each
+  std::map<key_t, std::pair<int64_t, int64_t>> ref;
+  for (uint32_t r = 0; r < N; ++r) {
+    n1[r] = 0 == rnd() % 50;
+    n2[r] = 0 == rnd() % 50;
+    n3[r] = 0 == rnd() % 50;
+    k1[r] = static_cast<int16_t>(rnd() % 40 - 20);
+    k2[r] = static_cast<int64_t>(rnd() % 300) * 1000000007ll - 5;
+    k3[r] = rnd() % 2;
+    v[r] = static_cast<int32_t>(rnd() % 2000) - 1000;
+    auto &g = ref[{n1[r] ? INT16_MIN - 1 : k1[r], n2[r] ? INT64_MIN : k2[r],
+                   n3[r] ? -1 : k3[r]}];
+    ++g.first;
+    g.second += v[r];
+  }
+  mem_source_t s;
+  for (uint32_t from = 0; from < N; from += 10000) {
+    auto sub = [&](auto &vec) {
+      return std::decay_t<decltype(vec)>(vec.begin() + from,
+                                         vec.begin() + from + 10000);
+    };
+    auto nulls = [&](const std::vector<bool> &n) {
+      std::vector<uint32_t> out;
+      for (uint32_t i = 0; i < 10000; ++i)
+        if (n[from + i])
+          out.push_back(i);
+      return out;
+    };
+    s.batches.push_back(
+        batch_of({col_of(sub(k1), nulls(n1)), col_of(sub(k2), nulls(n2)),
+                  col_of(sub(k3), nulls(n3)), col_of(sub(v))}));
+  }
+
+  // 2.
+  fx_plan_t plan =
+      agg_plan({TY_EVAL_I16, TY_EVAL_I64, TY_EVAL_BOOL, TY_EVAL_I32},
+               {{FX_AGG_COUNT_STAR, -1}, {FX_AGG_SUM, 3}});
+  plan.group_cols = {0, 1, 2};
+  fx_exec_t *x;
+  REQUIRE(0 == fx_open(plan, mem_src(s), x));
+
+  // 3.
+  fx_result_t r;
+  int rc;
+  size_t groups = 0;
+  while (0 == (rc = fx_next(x, r))) {
+    for (uint32_t i = 0; i < r.n; ++i, ++groups) {
+      const bool a = r.cols[0].flags[i], b = r.cols[1].flags[i],
+                 c = r.cols[2].flags[i];
+      const key_t key{a ? INT16_MIN - 1 : result_at<int16_t>(r.cols[0], i),
+                      b ? INT64_MIN : result_at<int64_t>(r.cols[1], i),
+                      c ? -1 : result_at<uint8_t>(r.cols[2], i)};
+      auto it = ref.find(key);
+      REQUIRE(it != ref.end());
+      CHECK(it->second.first == result_at<int64_t>(r.cols[3], i));
+      CHECK(it->second.second == result_at<int64_t>(r.cols[4], i));
+      ref.erase(it);
+    }
+  }
+  CHECK(1 == rc);
+  CHECK(ref.empty()); // each group came out once
+  CHECK(groups > 1000);
+  fx_close(x);
+}
+
+// Verify the memory limit stops a plan whose groups grow past it, after
+// some batches have run, and that a limit large enough lets the same plan
+// run.
+// 1. Make 30,000 distinct keys in three batches.
+// 2. Run with a limit of 600 KB, which holds the first table and some
+//    rows, but not 30,000 groups.
+// 3. Run with a limit that holds everything.
+TEST_CASE("fx: the limit at a resize") {
+  mem_source_t src[2];
+  for (auto &s : src) {
+    for (int b = 0; b < 3; ++b) {
+      std::vector<int32_t> k(10000);
+      for (int i = 0; i < 10000; ++i)
+        k[i] = b * 10000 + i;
+      s.batches.push_back(batch_of({col_of(k)}));
+    }
+  }
+  fx_plan_t plan = agg_plan({TY_EVAL_I32}, {{FX_AGG_COUNT_STAR, -1}});
+  plan.group_cols = {0};
+  fx_exec_t *x;
+  fx_result_t r;
+
+  // 2.
+  plan.memory_limit = 600 * 1024;
+  REQUIRE(0 == fx_open(plan, mem_src(src[0]), x));
+  CHECK(-1 == fx_next(x, r));
+  CHECK(FX_ERR_LIMIT == fx_errnum());
+  fx_close(x);
+
+  // 3.
+  plan.memory_limit = 64ull << 20;
+  REQUIRE(0 == fx_open(plan, mem_src(src[1]), x));
+  uint32_t rows = 0;
+  int rc;
+  while (0 == (rc = fx_next(x, r)))
+    rows += r.n;
+  CHECK(1 == rc);
+  CHECK(30000 == rows);
+  fx_close(x);
 }

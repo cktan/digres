@@ -154,18 +154,17 @@ typedef struct fx_agg_t {
  * filter_cols  the column each parameter of the program reads.
  * group_cols  the key columns, of i16, i32, i64 or bool: with them the
  *           aggregates are of each group, and fx gives a row for each
- *           distinct key, the keys then the aggregates, in the order the
- *           keys first appear. A null key is a group of its own. With no
+ *           distinct key, the keys then the aggregates, in no order a
+ *           caller may rely on. A null key is a group of its own. With no
  *           row in, no row out. With group_cols and no aggs, each key once.
  * aggs      the aggregates, over every row that passes. With no
  *           group_cols, one row of results, an aggregate a column,
  *           whatever the rows' number.
  * out_cols  with no aggs and no group_cols, fx gives the rows themselves:
  *           the columns to give, in this order.
- * memory_limit  the bytes the groups may take. There is no spill yet: a
- *           plan whose groups outgrow it fails with FX_ERR_LIMIT. The
- *           limit is checked after each batch, so a batch's new groups
- *           and a doubling of a table may go past it.
+ * memory_limit  the bytes the groups may take: their rows and the hash
+ *           table. There is no spill yet: a plan whose groups need more
+ *           fails with FX_ERR_LIMIT, before the memory is taken.
  */
 typedef struct fx_plan_t {
   std::vector<fx_type_t> columns;

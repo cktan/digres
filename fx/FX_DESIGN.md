@@ -90,30 +90,79 @@ lowest failing row, as PostgreSQL raises the first.
 
 ### Groups
 
-A plan with `group_cols` keeps one cell for each group and
-aggregate: the count, the integer sum, min or max, or the
-float min or max. fx reads the whole input before it gives a
-row.
+A plan with `group_cols` keeps a row for each group. fx reads
+the whole input before it gives a row. The table is
+`fx_group_table_t` (`src/fx_group.h`), and its design follows
+DuckDB's `GroupedAggregateHashTable`, from the source in
+`ext/duckdb-src-2.0.1` (`make -C ext duckdb-src`).
 
-1. Build the key of a live row: for each key column, one byte
-   that is 1 for a null, then the value's bytes (0 for a
-   null). Equal keys are equal bytes, so a null is a group of
-   its own and a key needs no type-specific compare.
-2. Hash the key bytes, and probe an open-addressing table of
-   group numbers. A group is a position in `keys`, so the
-   groups stay in the order their keys first appear.
-3. Add the row to the cells of its group, one aggregate at a
-   time, as the ungrouped plan does with its one cell.
-4. At the end, give the groups `FX_BATCH_MAX` at a time: the
-   keys, then the aggregates.
-5. After each batch, add up the bytes of the keys, the table
-   and the cells. If they pass `plan.memory_limit`, fail with
-   `FX_ERR_LIMIT`.
+A group is a row in a block that never moves:
 
-There is no spill yet. The limit stops a plan from taking the
-server's memory, and no more: the check is after a batch, so a
-batch of new groups may go past it. Keys of floats wait: they
-need a rule for NaN and for -0.0 and 0.0.
+```
+[null bits][key values][pad to 8][hash, 8 bytes][a cell for each aggregate]
+```
+
+The table is an array of 64-bit entries. An entry is 0 when it
+is empty. Else its upper 16 bits are the salt, the upper bits of
+the hash, and its lower 48 bits are the address of the row.
+
+For each batch:
+
+1. List the live rows. Make room: if the groups plus the rows
+   could pass 1/1.5 of the entries, double the table first, and
+   put the rows in again from their stored hashes.
+2. Hash each key column in a loop of its own: a Murmur
+   finalizer of the value, a fixed hash for a null, and the
+   columns combined in order. Compute the first place and the
+   salt of each row.
+3. Probe in rounds. Walk each row to an empty entry or to one
+   with its salt. An empty entry takes the salt at once, so a
+   later row of the batch with the same key finds it.
+4. Make a row for each new group, and put its address in the
+   entry.
+5. Compare the key columns of each row that found its salt
+   with the group's row, one column at a time. A row that does
+   not match steps on, by a step from its salt (odd, 1 to 31),
+   and the next round looks at it.
+6. Add each row to the cells of its group, through the row's
+   address, one aggregate at a time.
+7. At the end, give the groups in the order of the rows, at most
+   `FX_BATCH_MAX` at a time: the keys, then the aggregates.
+
+The rows are in the order the groups were made. A group found in
+a later round is made after groups of rows that came after it, so
+the order is not the order of first appearance. A caller must not
+rely on it.
+
+Memory: the blocks (256 KB each) and the table count against
+`plan.memory_limit`. fx checks before it takes a block or a
+bigger table, and fails with `FX_ERR_LIMIT`. There is no spill.
+A caller must not call `open()` for a spill: it uses what sm
+gives (`sm_vfd.h`, and the run files of `SORT.md`).
+
+### How the table differs from DuckDB's
+
+| Part | fx | DuckDB 2.0.1 |
+| --- | --- | --- |
+| Threads | one table for each execution | a table for each thread, combined |
+| Partitions | none | radix partitions on the hash, by thread |
+| Spill | none: `FX_ERR_LIMIT` | partitions go to disk through its buffer manager |
+| Dictionary and constant keys | the dictionary is gathered flat | probes each distinct value once |
+| Many groups | probes always | adaptivity can skip lookups and append |
+| Aggregate states | counts, sums, min, max | any, in the row |
+| Aggregate update | each aggregate in a loop over rows | the same, and clustered shortcuts |
+| Keys | int2, int4, int8, bool | any type |
+| Null bits | 1 means null: no null, zero bytes | 1 means valid |
+| Equality | bytes, and null equals null | `NOT DISTINCT FROM` |
+| Blocks | 256 KB, never moved | its buffer manager's |
+
+The first three rows are what comes next with spill. The null
+bit differs on purpose: NULLs are rare, so a row without one
+has all zero bytes there.
+
+fx's hash function and the constants of its Murmur finalizer are
+DuckDB's. DuckDB is MIT licensed, and `src/fx_group.cc` carries
+its notice.
 
 ## 5. What is built
 
@@ -122,7 +171,7 @@ need a rule for NaN and for -0.0 and 0.0.
 | types | int2, int4, int8, float4, float8, bool |
 | filter | any ty program that returns a bool vector |
 | aggregates | `count(*)`, `count(col)`, `sum` of int2 and int4, `min` and `max` of numbers |
-| keys | int2, int4, int8, bool columns, any number; a null is a group; in memory only |
+| keys | int2, int4, int8, bool columns, any number; a null is a group; in memory only, DuckDB's table design |
 | output | the columns that pass, in the order asked; or the keys, then the aggregates |
 | refused | `sum` of int8 (a numeric) and floats; `min` and `max` of bool; float keys |
 
