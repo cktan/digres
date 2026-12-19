@@ -11,8 +11,9 @@
  * points to a record, and holds 8 bytes of its key inline, so that
  * most compares touch no record.
  *
- * Records that overrun the budget go to runs: files of records, each
- * written once and read once, start to end. A merge reads them in
+ * Records that overrun the budget go to runs: raw row files of
+ * records (sm0_rfile.h), each written once and read once, start to
+ * end. A merge reads them in
  * step, through a heap of one head record a run.
  */
 #include "sm0_sort.h"
@@ -20,19 +21,15 @@
 #include "sm0_arena.h"
 #include "sm0_codec.h"
 #include "sm0_error.h"
+#include "sm0_rfile.h"
 #include "sm_sys.h"
-#include "sm_vfd.h"
 
-#include <fcntl.h>
 #include <stdint.h>
 #include <string.h>
-#include <sys/uio.h>
 #include <unistd.h>
 
 #include <algorithm>
-#include <atomic>
 #include <bit>
-#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -56,9 +53,6 @@ constexpr size_t varint_max = 10;
 
 /* The smallest buffer: it must hold a record's length. */
 constexpr size_t buffer_bytes_min = 16;
-
-/* Numbers a sort's run files, across the process's sorts. */
-std::atomic<uint64_t> sort_numbers{0};
 
 /* A record in memory, as the sort moves it. */
 struct item_t {
@@ -315,24 +309,28 @@ int quick_sort(item_t *a, size_t n, size_t depth, item_order_t &order) {
   return 0;
 }
 
-/* A run: a file of records, written once and read once. */
+/* A run: a row file of records, written once and read once. */
 struct run_t {
-  sm_vfd_t vfd = 0;      /* 0 once the file has gone */
-  std::string path;      /* the file */
-  uint64_t bytes = 0;    /* the file's size, so a short read shows */
-  uint64_t records = 0;  /* the records it holds */
-  std::string first_key; /* its least key */
-  size_t prefix = 0;     /* what all its keys start with */
+  int id = 0; /* its file in the registry; 0 once it has gone */
+  sm0::rfile_t *file = nullptr; /* open while the run is written */
+  uint64_t records = 0;         /* the records it holds */
+  std::string first_key;        /* its least key */
+  size_t prefix = 0;            /* what all its keys start with */
 };
 
-/* A run being read: a buffer, and how far through the file it is. */
+/* A run being read: a scan of its file, and the records still to read. */
 struct reader_t {
-  size_t run;          /* the run's place in sort_t::runs */
-  uint64_t offset = 0; /* the file's bytes read so far */
-  uint64_t left = 0;   /* the records not yet stepped to */
-  std::vector<char> buf;
-  size_t pos = 0; /* the next record, in buf */
-  size_t end = 0; /* the bytes held, in buf */
+  size_t run;                       /* the run's place in sort_t::runs */
+  uint64_t left = 0;                /* the records not yet stepped to */
+  sm0::rfilescan_t *scan = nullptr; /* closed at the last record */
+
+  reader_t() = default;
+  reader_t(reader_t &&o) noexcept : run(o.run), left(o.left), scan(o.scan) {
+    o.scan = nullptr;
+  }
+  reader_t(const reader_t &) = delete;
+  /* Close the scan, the file stays; the sort's registry deletes it. */
+  ~reader_t() { sm0::rfilescan_close(scan, false); }
 };
 
 /* A run's head record, in the merge's heap. */
@@ -361,15 +359,13 @@ struct sm0::sort_t {
   bool done = false;          /* the input has ended */
   size_t next = 0;            /* the item sort_next gives next */
 
-  uint64_t number = 0;             /* names its run files */
-  uint64_t runs_made = 0;          /* names its run files */
-  sm_vfd_cache_t *cache = nullptr; /* made at the first spill */
-  std::vector<run_t> runs;         /* a file each, oldest first */
-  std::unique_ptr<merge_t> merge;  /* the last pass, read by sort_next */
-  bool merge_started = false;      /* sort_next has given a record */
-  bool have_last = false;          /* last_key holds a key */
-  std::string last_key;            /* under unique, the last key seen */
-  uint64_t compares = 0;           /* sort_compares gives it */
+  sm0::rfile_registry_t *reg = nullptr; /* made at the first spill */
+  std::vector<run_t> runs;              /* a file each, oldest first */
+  std::unique_ptr<merge_t> merge;       /* the last pass, read by sort_next */
+  bool merge_started = false;           /* sort_next has given a record */
+  bool have_last = false;               /* last_key holds a key */
+  std::string last_key;                 /* under unique, the last key seen */
+  uint64_t compares = 0;                /* sort_compares gives it */
 };
 
 namespace {
@@ -455,37 +451,28 @@ int order_items(sort_t *sort, bool checks) {
   return order.duplicate ? duplicate_key() : 0;
 }
 
-/* Delete a run's file, if it has one. */
-void drop_run(sort_t *sort, run_t &run) {
-  if (0 != run.vfd) {
-    sm_vfd_close(sort->cache, run.vfd);
-    unlink(run.path.c_str());
-    run.vfd = 0;
-  }
-}
-
-/* Add an empty run, with its file; its place in sort->runs, in at. */
+/* Add an empty run, open to write; its place in sort->runs, in at. */
 int new_run(sort_t *sort, size_t &at) {
-  if (nullptr == sort->cache) {
-    std::error_code ec;
+  if (nullptr == sort->reg) {
+    sm0::rfile_options_t opt;
     // The directory is the caller's to name; the first spill makes it.
-    std::filesystem::create_directories(sort->options.dir, ec);
-    if (ec) {
-      return sm0::set_error(SM_ERR_IO, "sort: cannot make {}: {}",
-                            sort->options.dir, ec.message());
+    opt.dir = sort->options.dir;
+    opt.prefix = "run";
+    opt.buffer_bytes = sort->options.buffer_bytes;
+    // A sort has one thread, and a small share of fds.
+    opt.fd_share = sort->options.fd_share;
+    // A run is the Sort's own records, with their own lengths.
+    opt.raw = true;
+    if (0 != sm0::rfile_registry_open(opt, sort->reg)) {
+      return -1;
     }
-    sort->number = sort_numbers.fetch_add(1);
-    // Its own cache: a sort has one thread, and a small share of fds.
-    sort->cache = sm_vfd_cache_make(sort->options.fd_share);
   }
   run_t run;
-  run.path = sort->options.dir + "/run-" + std::to_string(getpid()) + "-" +
-             std::to_string(sort->number) + "-" +
-             std::to_string(sort->runs_made++);
-  run.vfd = sm_vfd_open(sort->cache, run.path.c_str(),
-                        O_RDWR | O_CREAT | O_EXCL, 0600);
-  if (run.vfd < 0) {
-    run.vfd = 0;
+  if (0 != sm0::rfile_new(sort->reg, run.id)) {
+    return -1;
+  }
+  if (0 != sm0::rfile_open(sort->reg, run.id, run.file)) {
+    sm0::rfile_drop(sort->reg, run.id);
     return -1;
   }
   at = sort->runs.size();
@@ -493,60 +480,20 @@ int new_run(sort_t *sort, size_t &at) {
   return 0;
 }
 
-/* Write n bytes at the run's end, whole. */
-int write_bytes(sort_t *sort, run_t &run, const char *data, size_t n) {
-  while (n > 0) {
-    struct iovec iov = {const_cast<char *>(data), n};
-    ssize_t wrote = sm_vfd_writev(sort->cache, run.vfd, &iov, 1,
-                                  static_cast<off_t>(run.bytes));
-    if (wrote < 0) {
-      return -1;
-    }
-    run.bytes += static_cast<size_t>(wrote);
-    data += wrote;
-    n -= static_cast<size_t>(wrote);
-  }
-  return 0;
+/* Add a record to the run being written. */
+int put_record(sort_t *sort, size_t at, const char *record) {
+  run_t &run = sort->runs[at];
+  run.records++;
+  return sm0::rfile_write(run.file, record, record_size(record));
 }
 
-/* A run's records going out through a buffer, in order. */
-class run_writer_t {
-public:
-  /* Write to the run at place at of sort. */
-  run_writer_t(sort_t *sort, size_t at)
-      : m_sort(sort), m_at(at), m_buf(sort->options.buffer_bytes) {}
-
-  /* Add a record, whole. */
-  int put(const char *record, size_t n) {
-    run_t &run = m_sort->runs[m_at];
-    run.records++;
-    if (n > m_buf.size() - m_used) {
-      if (0 != flush()) {
-        return -1;
-      }
-      // A record over the buffer goes out as it is.
-      if (n > m_buf.size()) {
-        return write_bytes(m_sort, run, record, n);
-      }
-    }
-    memcpy(m_buf.data() + m_used, record, n);
-    m_used += n;
-    return 0;
-  }
-
-  /* Write what the buffer holds. */
-  int flush() {
-    int rc = write_bytes(m_sort, m_sort->runs[m_at], m_buf.data(), m_used);
-    m_used = 0;
-    return rc;
-  }
-
-private:
-  sort_t *m_sort;
-  size_t m_at;
-  std::vector<char> m_buf;
-  size_t m_used = 0;
-};
+/* End the run's writing: flush it, and close its handle. */
+int end_run(sort_t *sort, size_t at) {
+  run_t &run = sort->runs[at];
+  int rc = sm0::rfile_close(run.file, false);
+  run.file = nullptr;
+  return rc;
+}
 
 /*
  * Write the records in memory as a run, and empty memory for the
@@ -560,13 +507,12 @@ int spill(sort_t *sort, bool checks) {
   if (0 != order_items(sort, checks) || 0 != new_run(sort, at)) {
     return -1;
   }
-  run_writer_t writer(sort, at);
   for (const item_t &item : sort->items) {
-    if (0 != writer.put(item.record, record_size(item.record))) {
+    if (0 != put_record(sort, at, item.record)) {
       return -1;
     }
   }
-  if (0 != writer.flush()) {
+  if (0 != end_run(sort, at)) {
     return -1;
   }
   run_t &run = sort->runs[at];
@@ -578,71 +524,50 @@ int spill(sort_t *sort, bool checks) {
   sort->first_key = {};
   sort->prefix = 0;
   // A run needs no fd until the merge: a load has many sorts.
-  sm_vfd_close_all(sort->cache);
-  return 0;
-}
-
-/*
- * Fill reader r's buffer behind what it holds still. A record cut by
- * the buffer's end moves to the start, so it comes back whole.
- */
-int refill(sort_t *sort, reader_t &r) {
-  if (0 != check_interrupt()) {
-    return -1;
-  }
-  run_t &run = sort->runs[r.run];
-  memmove(r.buf.data(), r.buf.data() + r.pos, r.end - r.pos);
-  r.end -= r.pos;
-  r.pos = 0;
-  while (r.end < r.buf.size() && r.offset < run.bytes) {
-    struct iovec iov = {r.buf.data() + r.end, r.buf.size() - r.end};
-    ssize_t got = sm_vfd_readv(sort->cache, run.vfd, &iov, 1,
-                               static_cast<off_t>(r.offset));
-    if (got < 0) {
-      return -1;
-    }
-    if (0 == got) {
-      return sm0::set_error(SM_ERR_IO, "sort: {} is short", run.path);
-    }
-    r.offset += static_cast<size_t>(got);
-    r.end += static_cast<size_t>(got);
-  }
-  // The next buffer's worth, while the merge works through this one.
-  sm_vfd_prefetch(sort->cache, run.vfd, static_cast<off_t>(r.offset),
-                  static_cast<off_t>(sort->options.buffer_bytes));
+  sm0::rfile_registry_release_fds(sort->reg);
   return 0;
 }
 
 /*
  * Step reader r to its next record: 0 with it in record, good until
  * the next step; 1 past the last, the run's file deleted then.
+ * 1. Peek enough bytes for the record's length, and read it.
+ * 2. Peek the whole record, which grows the buffer for a big one.
+ * 3. A file that ends before the record is an error.
  */
 int step_reader(sort_t *sort, reader_t &r, const char *&record) {
+  run_t &run = sort->runs[r.run];
   if (0 == r.left) {
-    drop_run(sort, sort->runs[r.run]);
+    sm0::rfilescan_close(r.scan, true);
+    r.scan = nullptr;
+    run.id = 0;
     return 1;
   }
-  if (r.end - r.pos < varint_max && 0 != refill(sort, r)) {
+  // A host's stop function is dear: look once in a while.
+  if (0 == r.left % interrupt_interval && 0 != check_interrupt()) {
+    return -1;
+  }
+  const void *data;
+  size_t avail;
+  if (0 != sm0::rfilescan_peek(r.scan, varint_max, data, avail)) {
     return -1;
   }
   size_t length;
-  const char *start = r.buf.data() + r.pos;
+  const char *start = static_cast<const char *>(data);
+  if (0 == avail) {
+    return sm0::set_error(SM_ERR_IO, "sort: a run is short");
+  }
   size_t size = (get_varint(start, length) - start) + length;
-  if (r.end - r.pos < size) {
-    // A record over the buffer: the buffer grows to hold it.
-    if (size > r.buf.size()) {
-      r.buf.resize(size);
-    }
-    if (0 != refill(sort, r)) {
+  if (avail < size) {
+    if (0 != sm0::rfilescan_peek(r.scan, size, data, avail)) {
       return -1;
     }
-    if (r.end - r.pos < size) {
-      return sm0::set_error(SM_ERR_IO, "sort: {} is short",
-                            sort->runs[r.run].path);
+    if (avail < size) {
+      return sm0::set_error(SM_ERR_IO, "sort: a run is short");
     }
   }
-  record = r.buf.data() + r.pos;
-  r.pos += size;
+  record = static_cast<const char *>(data);
+  sm0::rfilescan_consume(r.scan, size);
   r.left--;
   return 0;
 }
@@ -722,7 +647,9 @@ int merge_open(sort_t *sort, size_t first, size_t count,
     reader_t &r = m->readers[i];
     r.run = first + i;
     r.left = sort->runs[r.run].records;
-    r.buf.resize(sort->options.buffer_bytes);
+    if (0 != sm0::rfilescan_open(sort->reg, sort->runs[r.run].id, r.scan)) {
+      return -1;
+    }
     const char *record = nullptr;
     int rc = step_reader(sort, r, record);
     if (rc < 0) {
@@ -762,14 +689,12 @@ int merge_pass(sort_t *sort, size_t count) {
   if (0 != merge_open(sort, 0, count, m) || 0 != new_run(sort, at)) {
     return -1;
   }
-  run_writer_t writer(sort, at);
   sort->have_last = false;
   bool first = true;
   while (!m->heap.empty()) {
     const char *record = m->heap.front().item.record;
     std::string_view key = key_of(record);
-    if (0 != check_unique(sort, key) ||
-        0 != writer.put(record, record_size(record))) {
+    if (0 != check_unique(sort, key) || 0 != put_record(sort, at, record)) {
       return -1;
     }
     if (first) {
@@ -780,7 +705,7 @@ int merge_pass(sort_t *sort, size_t count) {
       return -1;
     }
   }
-  if (0 != writer.flush()) {
+  if (0 != end_run(sort, at)) {
     return -1;
   }
   sort->runs[at].prefix = m->offset;
@@ -934,10 +859,14 @@ void sm0::sort_free(sort_t *sort) {
   if (nullptr == sort) {
     return;
   }
+  // The merge's scans close before the registry, which needs them closed.
+  sort->merge.reset();
   for (run_t &run : sort->runs) {
-    drop_run(sort, run);
+    if (nullptr != run.file) {
+      sm0::rfile_close(run.file, true);
+    }
   }
-  // Closes every fd the cache holds.
-  sm_vfd_cache_free(sort->cache);
+  // Deletes every run file left, and closes every fd.
+  sm0::rfile_registry_free(sort->reg);
   delete sort;
 }

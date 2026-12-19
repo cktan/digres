@@ -56,6 +56,14 @@ struct rfile_options_t {
   /* The real fds the registry's files hold: a file closed for want of
    * one reopens at its next use. At least 1. */
   int fd_share = 4;
+  /*
+   * Headerless: the files hold the bytes the caller writes and no more,
+   * in place of records. The caller frames its own records, as the Sort
+   * does with its lengths, and finds their ends on reading. A registry
+   * is one mode: rfile_write, rfilescan_peek and rfilescan_consume are
+   * for a raw one, and the record calls are for the other.
+   */
+  bool raw = false;
 };
 
 /*
@@ -77,6 +85,13 @@ int rfile_registry_open(const rfile_options_t &options, rfile_registry_t *&out);
  * must be closed first.
  */
 void rfile_registry_free(rfile_registry_t *reg);
+
+/*
+ * Close the real fds the registry's files hold. The files stay, and
+ * reopen at their next use: a user with many registries gives its fds
+ * back between uses.
+ */
+void rfile_registry_release_fds(rfile_registry_t *reg);
 
 /* The directory of the registry's files. */
 const std::string &rfile_registry_dir(const rfile_registry_t *reg);
@@ -122,6 +137,15 @@ int rfile_emplace(rfile_t *file, uint32_t len, uint64_t hval, void *&dest);
 int rfile_put(rfile_t *file, std::string_view record, uint64_t hval);
 
 /*
+ * Raw registry: add n bytes at the end of the file, through the write
+ * buffer. A write over the buffer goes out as it is, after the buffer.
+ *
+ * Errors: SM_ERR_INVALID (a registry that is not raw), and the errors of
+ * rfile_emplace.
+ */
+int rfile_write(rfile_t *file, const void *data, size_t n);
+
+/*
  * Write what the buffer holds. A file is flushed by close, and by a
  * read of the bytes the buffer holds only if it must be: a scan on the
  * same handle reads them from the buffer.
@@ -153,10 +177,26 @@ int rfilescan_open(rfile_registry_t *reg, int id, rfilescan_t *&out);
  * The next record: 0 with its bytes, length and hash, good until the
  * next call on the scan; 1 past the last.
  *
- * Errors: SM_ERR_CORRUPT (a bad record, or one cut short), SM_ERR_IO.
+ * Errors: SM_ERR_CORRUPT (a bad record header, or a last record cut
+ * short), SM_ERR_IO (a read, or a file shorter than it was written).
  */
 int rfilescan_next(rfilescan_t *scan, const void *&record, uint32_t &len,
                    uint64_t &hval);
+
+/*
+ * Raw registry: give the bytes ahead of the scan, at least want of them
+ * if the file has that many, in data, and how many in avail: fewer than
+ * want means the end of the file. The bytes are good until the next call
+ * on the scan, and a want over the read buffer grows it.
+ *
+ * Errors: SM_ERR_INVALID (a registry that is not raw), SM_ERR_IO (a
+ * read, or a file shorter than it was written).
+ */
+int rfilescan_peek(rfilescan_t *scan, size_t want, const void *&data,
+                   size_t &avail);
+
+/* Raw registry: step past the first n of the bytes peek gave. */
+void rfilescan_consume(rfilescan_t *scan, size_t n);
 
 /* Remember the place of the next record. */
 void rfilescan_mark(rfilescan_t *scan);

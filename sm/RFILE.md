@@ -98,6 +98,31 @@ Any number of scans may run on one handle at once.
 `rfilescan_open` opens a handle and a scan together, and its
 close closes both. That is how a spill's bucket is read.
 
+### 1.5 Raw registry
+
+A registry made with `raw` in its options holds **raw** files:
+the bytes the caller writes, with no header, no hash and no
+padding. The caller frames its own records. The Sort does this:
+each of its records starts with its length.
+
+1. `rfile_write` adds bytes at the end. It copies into the write
+   buffer, and a write over the buffer goes out as it is.
+2. `rfilescan_peek(want)` gives the bytes ahead of the scan: at
+   least `want` of them, if the file has so many. Fewer means the
+   end of the file. A `want` over the read buffer grows it.
+3. `rfilescan_consume(n)` steps past `n` bytes of the peek.
+4. A peek is good until the next call on the scan.
+5. A file shorter than it was written is `SM_ERR_IO`.
+
+A registry is raw or it is not. A record call on a raw registry
+is `SM_ERR_INVALID`, and so is a byte call on the other. A raw
+file costs no bytes past the caller's own, so a user that keeps
+many small records, as the Sort does, pays no header for each.
+
+`rfile_registry_release_fds` closes the real fds of the files
+and keeps the files. A user that holds many registries gives its
+fds back between uses.
+
 ---
 
 ## 2. Spill
@@ -143,9 +168,9 @@ of the hash are free for the bucket.
 | Code | When |
 | --- | --- |
 | `SM_ERR_INVALID` | no directory; fewer than 1 fd; a record of 0 bytes or over the maximum; buckets out of 1 to 1024; a put after `spill_close`; no such id |
-| `SM_ERR_IO` | the directory or a file cannot be made or written |
+| `SM_ERR_IO` | the directory or a file cannot be made, written or read; a file shorter than it was written |
 | `SM_ERR_DISKFULL` | `ENOSPC`, from the virtual fd |
-| `SM_ERR_CORRUPT` | a bad record header, or a file that is shorter than it was written |
+| `SM_ERR_CORRUPT` | a bad record header, or a last record cut short |
 
 `rfile_close` returns -1 if its flush fails, and closes the
 handle anyway.
@@ -156,10 +181,9 @@ handle anyway.
 
 - hop's `rfilepq`, a priority queue that merges sorted files.
   The Sort merges its own runs.
-- The Sort does not use row files yet. It keeps its own run
-  type, with the same use of virtual fds: see
-  [`SORT.md`](SORT.md). Moving it onto row files is a later
-  step; it would add no capability.
+- The Sort uses a raw registry for its runs, and not the
+  records of rfile: see [`SORT.md`](SORT.md). A record header
+  would add 16 bytes and padding to each of its records.
 - fx does not use them yet. fx's spill in dg goes through
   PostgreSQL's `BufFile`, which keeps `temp_file_limit` and the
   clean-up on abort. Using sm0 row files there needs the same two

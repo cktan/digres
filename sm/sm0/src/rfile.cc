@@ -86,6 +86,7 @@ struct rfile_registry_t {
 struct rfile_t {
   rfile_registry_t *reg = nullptr;
   int id = 0;
+  bool raw = false; /* the registry's, for the fast paths */
   bytes_t wbuf;
   size_t wtop = 0; /* the bytes in wbuf */
   std::vector<rfilescan_t *> scans;
@@ -93,6 +94,7 @@ struct rfile_t {
 
 struct rfilescan_t {
   rfile_t *file = nullptr;
+  bool raw = false; /* the registry's, for the fast path */
   bool owns_file = false;
   bytes_t rbuf;
   size_t bot = 0, top = 0; /* rbuf[bot..top) is read from the file */
@@ -245,12 +247,15 @@ int read_more(rfilescan_t *s) {
     return -1;
   }
   if (0 == got) {
-    return set_error(SM_ERR_CORRUPT,
+    return set_error(SM_ERR_IO,
                      "rfile {}: the file is shorter than "
                      "its {} bytes",
                      e.path, e.bytes);
   }
   s->top += static_cast<size_t>(got);
+  // The next buffer's worth, while the caller works through this one.
+  sm_vfd_prefetch(reg->cache, e.vfd, static_cast<off_t>(next + got),
+                  static_cast<off_t>(reg->options.buffer_bytes));
   return 0;
 }
 
@@ -292,6 +297,12 @@ void rfile_registry_free(rfile_registry_t *reg) {
   delete reg;
 }
 
+void rfile_registry_release_fds(rfile_registry_t *reg) {
+  if (nullptr != reg->cache) {
+    sm_vfd_close_all(reg->cache);
+  }
+}
+
 const std::string &rfile_registry_dir(const rfile_registry_t *reg) {
   return reg->options.dir;
 }
@@ -322,6 +333,7 @@ int rfile_open(rfile_registry_t *reg, int id, rfile_t *&out) {
   auto *f = new rfile_t;
   f->reg = reg;
   f->id = id;
+  f->raw = reg->options.raw;
   reg->entries[id].open = true;
   reg->handles++;
   out = f;
@@ -331,6 +343,9 @@ int rfile_open(rfile_registry_t *reg, int id, rfile_t *&out) {
 int rfile_id(const rfile_t *file) { return file->id; }
 
 int rfile_emplace(rfile_t *file, uint32_t len, uint64_t hval, void *&dest) {
+  if (file->reg->options.raw) {
+    return set_error(SM_ERR_INVALID, "rfile: a raw registry has no records");
+  }
   if (0 == len || len > RFILE_MAX_RECORD) {
     return set_error(SM_ERR_INVALID, "rfile: a record of {} bytes", len);
   }
@@ -353,7 +368,7 @@ int rfile_emplace(rfile_t *file, uint32_t len, uint64_t hval, void *&dest) {
 }
 
 int rfile_put(rfile_t *file, std::string_view record, uint64_t hval) {
-  void *dest;
+  void *dest = nullptr;
   if (record.size() > RFILE_MAX_RECORD) {
     return set_error(SM_ERR_INVALID, "rfile: a record of {} bytes",
                      record.size());
@@ -364,6 +379,45 @@ int rfile_put(rfile_t *file, std::string_view record, uint64_t hval) {
   }
   memcpy(dest, record.data(), record.size());
   return 0;
+}
+
+namespace {
+
+/*
+ * The write that is not the usual one: a registry that is not raw, a
+ * buffer to make or to flush, or a write over the buffer. It is a
+ * function of its own so that the usual write is a leaf, with no frame.
+ */
+__attribute__((noinline)) int write_slow(rfile_t *file, const void *data,
+                                         size_t n) {
+  if (!file->raw) {
+    return set_error(SM_ERR_INVALID, "rfile: only a raw registry writes bytes");
+  }
+  if (n > file->reg->options.buffer_bytes) {
+    // Over the buffer: out as it is, after what the buffer holds.
+    return 0 != flush_buffer(file)
+               ? -1
+               : write_at_end(file->reg, file->id,
+                              static_cast<const char *>(data), n);
+  }
+  if (0 != ensure_write(file, n)) {
+    return -1;
+  }
+  memcpy(file->wbuf.p.get() + file->wtop, data, n);
+  file->wtop += n;
+  return 0;
+}
+
+} // namespace
+
+int rfile_write(rfile_t *file, const void *data, size_t n) {
+  // The usual write: raw, and it fits the buffer.
+  if (__builtin_expect(file->raw && n <= file->wbuf.cap - file->wtop, 1)) {
+    memcpy(file->wbuf.p.get() + file->wtop, data, n);
+    file->wtop += n;
+    return 0;
+  }
+  return write_slow(file, data, n);
 }
 
 int rfile_flush(rfile_t *file) { return flush_buffer(file); }
@@ -393,6 +447,7 @@ int rfile_close(rfile_t *file, bool dispose) {
 int rfilescan_start(rfile_t *file, rfilescan_t *&out) {
   auto *s = new rfilescan_t;
   s->file = file;
+  s->raw = file->raw;
   file->scans.push_back(s);
   out = s;
   return 0;
@@ -412,6 +467,9 @@ int rfilescan_open(rfile_registry_t *reg, int id, rfilescan_t *&out) {
 
 int rfilescan_next(rfilescan_t *scan, const void *&record, uint32_t &len,
                    uint64_t &hval) {
+  if (scan->file->reg->options.raw) {
+    return set_error(SM_ERR_INVALID, "rfile: a raw registry has no records");
+  }
   for (;;) {
     const size_t inuse = scan->top - scan->bot;
     if (inuse >= sizeof(rec_header_t)) {
@@ -445,6 +503,51 @@ int rfilescan_next(rfilescan_t *scan, const void *&record, uint32_t &len,
     }
   }
 }
+
+namespace {
+
+/*
+ * The peek that is not the usual one: a registry that is not raw, or
+ * bytes to read. It is a function of its own so that the usual peek is
+ * a leaf, with no frame.
+ */
+__attribute__((noinline)) int peek_slow(rfilescan_t *scan, size_t want,
+                                        const void *&data, size_t &avail) {
+  if (!scan->raw) {
+    return set_error(SM_ERR_INVALID, "rfile: only a raw registry peeks");
+  }
+  for (;;) {
+    const size_t inuse = scan->top - scan->bot;
+    if (inuse >= want) {
+      break;
+    }
+    if (0 != read_more(scan)) {
+      return -1;
+    }
+    if (scan->top - scan->bot == inuse) {
+      // Nothing was added: the end of the file.
+      break;
+    }
+  }
+  data = nullptr == scan->rbuf.p ? nullptr : scan->rbuf.p.get() + scan->bot;
+  avail = scan->top - scan->bot;
+  return 0;
+}
+
+} // namespace
+
+int rfilescan_peek(rfilescan_t *scan, size_t want, const void *&data,
+                   size_t &avail) {
+  // The usual peek: raw, and the buffer holds enough.
+  if (__builtin_expect(scan->raw && scan->top - scan->bot >= want, 1)) {
+    data = scan->rbuf.p.get() + scan->bot;
+    avail = scan->top - scan->bot;
+    return 0;
+  }
+  return peek_slow(scan, want, data, avail);
+}
+
+void rfilescan_consume(rfilescan_t *scan, size_t n) { scan->bot += n; }
 
 void rfilescan_mark(rfilescan_t *scan) { scan->mark = scan->pos + scan->bot; }
 

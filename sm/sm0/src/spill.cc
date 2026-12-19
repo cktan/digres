@@ -129,7 +129,7 @@ int spill_emplace(spill_t *spill, uint64_t hval, uint32_t len, void *&dest) {
 }
 
 int spill_put(spill_t *spill, uint64_t hval, std::string_view record) {
-  void *dest;
+  void *dest = nullptr;
   if (record.size() > RFILE_MAX_RECORD) {
     return set_error(SM_ERR_INVALID, "spill: a record of {} bytes",
                      record.size());

@@ -154,21 +154,30 @@ A sort is opened **unique** or not.
 ### 1.7 Runs
 
 A run is a file of records, one after the next, and nothing else:
-no header, no index, no checksum and no end mark. The Sort keeps
-each run's size and record count in memory, so a short read is
-`SM_ERR_IO`, not an end.
+no header, no index, no checksum and no end mark. A run is a
+**raw** row file ([`RFILE.md`](RFILE.md)): rfile writes and reads
+the bytes, and the Sort frames its own records with their
+lengths. The Sort keeps each run's record count in memory, and
+rfile knows the file's size, so a short read is `SM_ERR_IO`, not
+an end.
 
-- **Writing.** Records go out through a buffer of 256 KB, in
-  order, at the file's end. A record larger than the buffer is
-  written directly. The file is never written again, and never
-  synced: a crash loses the run anyway.
-- **Reading.** A run being merged has a read buffer of 256 KB. A
-  record cut by the buffer's end moves to the buffer's start, and
-  the next read fills in behind it. A record larger than the
-  buffer grows it. `sm_vfd_prefetch` asks for the next piece.
-- **Names.** `run-<pid>-<sort>-<run>` in the sort's directory,
-  which the caller names, and which the first spill makes.
-  `<sort>` is from one counter for the process.
+- **Writing.** Records go out through rfile's write buffer of
+  256 KB, in order, at the file's end. A record larger than the
+  buffer is written directly. The file is never written again,
+  and never synced: a crash loses the run anyway.
+- **Reading.** A run being merged is an rfile scan, with a read
+  buffer of 256 KB. The Sort asks for the bytes of a record's
+  length, and then for the whole record. A record cut by the
+  buffer's end moves to the buffer's start, and the next read
+  fills in behind it. A record larger than the buffer grows it.
+  rfile asks `sm_vfd_prefetch` for the next piece.
+- **Names.** `run-<pid>-<registry>-<id>` in the sort's
+  directory, which the caller names, and which the first spill
+  makes. `<registry>` is from one counter for the process, and
+  `<id>` counts the sort's runs.
+- **Descriptors.** A sort has one rfile registry, made at its
+  first spill, with a share of `fd_share` real fds. After each
+  run is written the sort gives them back.
 
 A run goes as soon as the merge reads its last record, so a sort
 of one merge pass needs at most about the data in disk space.
