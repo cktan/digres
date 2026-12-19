@@ -3897,7 +3897,7 @@ smstore_scan_t *smstore_beginscan_seq(Relation rel, Plan *plan, Index scanrelid,
  * good until the next row.
  */
 bool smstore_getnext(smstore_scan_t *scan, TupleTableSlot *slot) {
-  uint64_t rowno;
+  uint64_t rowno = 0;
 
   ExecClearTuple(slot);
   slot->tts_tableOid = scan->relid;
