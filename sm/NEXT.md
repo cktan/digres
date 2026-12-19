@@ -435,6 +435,13 @@ Owed, and blocking nothing above:
 
 ## 3. Not blocking
 
+- **Consider an LSM Index read through a tree in memory**
+  ([`MEMTREE_PLAN.md`](MEMTREE_PLAN.md)). The LSM entries stay
+  the only copy on disk, so a write stays one small entry. A
+  B-link tree in the buffer pool, never written out and built
+  again from the entries at a restart, serves the reads at a
+  tree's cost. To decide first: the memory budget, and a
+  measure of the tree's q1 to q3 at 1 and 16 clients.
 - **Move collation into ty.** A collation is part of how text
   compares, and ty has the C collation alone
   ([`../ty/DESIGN.md`](../ty/DESIGN.md) section 16). ICU is in

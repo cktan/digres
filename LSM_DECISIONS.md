@@ -24,6 +24,11 @@ scope.
 - The rest of the gap is RocksDB's cost of a step and of a
   `MultiGet` key (§6). Only a different row store changes it.
 - The last column adds the two savings, measured one at a time.
+- An alternative design, not built: read each LSM Index through
+  a B-link tree in memory, never written out, built again from
+  the LSM entries at a restart
+  ([`sm/MEMTREE_PLAN.md`](sm/MEMTREE_PLAN.md)). It keeps the
+  LSM Index's small writes and gives reads a tree's cost.
 
 ## 1. Measure
 
