@@ -703,8 +703,16 @@ int sm_row_scanopen_columns(sm_tbl_t* tbl, const bool* cols, size_t ncols,
 struct ty_chunk_vec_t;
 struct sm_int4_scan_t;
 
-/* Open a batch scan of one int4 column at the table's snapshot. */
-int sm_int4_scanopen(sm_tbl_t* tbl, int32_t attnum, sm_int4_scan_t** out);
+/*
+ * Open a batch scan of one int4 column at the table's snapshot. Each
+ * bound, nbounds of them (see sm_col_bound_t), prunes the row groups
+ * whose zonemaps hold no row that meets it, and drops no row: the
+ * caller tests each row of the batches. A bound on no live column is
+ * SM_ERR_INVALID.
+ */
+int sm_int4_scanopen(sm_tbl_t* tbl, int32_t attnum,
+                     const sm_col_bound_t* bounds, size_t nbounds,
+                     sm_int4_scan_t** out);
 
 /*
  * Give one RG or up to max_delta rows from the delta store. The owner

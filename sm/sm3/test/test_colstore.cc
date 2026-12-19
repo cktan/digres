@@ -832,6 +832,66 @@ TEST_CASE("an int4 batch holds its column after scan close") {
   CHECK(static_cast<const int32_t *>(delta.values)[0] == rg_n);
 }
 
+// Verify a bounded int4 batch scan prunes row groups by their zonemaps
+// and drops no row of a batch it does read.
+// 1. Load a row group and ten delta rows; a is 0 .. rg_n + 9.
+// 2. Read the batches under a bound that no sealed row meets: only the
+//    delta rows come.
+// 3. Read under a bound that all sealed rows meet: both come.
+// 4. Read under a bound that part of a row group meets: the row group
+//    comes whole, as the caller tests each row.
+// 5. Read under a "not equal" bound: it prunes nothing.
+TEST_CASE("a bounded int4 batch scan prunes row groups and no rows") {
+  col_db_t db;
+  db.begin();
+  const uint64_t c = make(db, "pruned", true);
+  db.commit();
+  load_rows(db, c, rg_n + 10);
+
+  // The batches of a scan of a under one predicate: those of a row group
+  // (rg_n rows) and the delta rows.
+  auto read = [&](sm3::col_op_t op, sm2::datum_t v) {
+    sm3::col_filters_t filters(2);
+    sm3::col_pred_t p;
+    p.op = op;
+    p.value = v;
+    filters[0].push_back(std::move(p));
+    std::pair<int, int> got{0, 0};
+    db.begin();
+    sm3::table_t *t = nullptr;
+    REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+    sm3::scan_t *scan = nullptr;
+    REQUIRE_MESSAGE(sm3::tbl_scan_pruned(t, {true, false}, filters, 0,
+                                         UINT64_MAX, scan) == 0,
+                    sm1::errmsg());
+    for (;;) {
+      ty_chunk_vec_t vec{};
+      std::shared_ptr<const void> owner;
+      std::vector<bool> dead;
+      const int rc = sm3::tbl_int4_batch_next(scan, 0, 100, vec, owner, dead);
+      REQUIRE(rc >= 0);
+      if (rc == 1)
+        break;
+      (vec.n == static_cast<uint32_t>(rg_n) ? got.first : got.second)++;
+    }
+    sm3::tbl_scanend(scan);
+    sm3::tbl_close(t);
+    db.commit();
+    return got;
+  };
+  using op = sm3::col_op_t;
+  // 2. a < 0: the row group's zonemap is 0 .. rg_n - 1.
+  CHECK(read(op::lt, sm2::datum_from_int32(0)) == std::pair<int, int>{0, 1});
+  CHECK(read(op::gt, sm2::datum_from_int32(rg_n + 100)) ==
+        std::pair<int, int>{0, 1});
+  // 3. a >= 0: nothing is pruned.
+  CHECK(read(op::ge, sm2::datum_from_int32(0)) == std::pair<int, int>{1, 1});
+  // 4. a < 5: some rows of the row group meet it, and it is read whole.
+  CHECK(read(op::lt, sm2::datum_from_int32(5)) == std::pair<int, int>{1, 1});
+  // 5. a <> -1: no bound.
+  CHECK(read(op::ne, sm2::datum_from_int32(-1)) == std::pair<int, int>{1, 1});
+}
+
 // Verify a ref to a row group's row as datums goes stale as a ref to
 // bytes does.
 // 1. Load R rows of w; in a transaction, set a savepoint and read the

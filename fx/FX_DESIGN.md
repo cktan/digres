@@ -276,7 +276,12 @@ runs on fx. Any other statement stays on PostgreSQL's executor.
    key, then the aggregates; the target may have them in any
    order), and keeps both in a `CustomScan`.
 2. **Execute time.** The scan compiles the text, opens an sm
-   batch scan of the column as fx's source, and opens fx.
+   batch scan of the column as fx's source, and opens fx. The
+   qual `x <op> constant` goes to sm as a bound, so that sm
+   skips each row group whose zonemap holds no row that meets
+   it. The bound only prunes: fx still tests each row of a
+   batch with the filter. `EXPLAIN ANALYZE` shows the batches
+   the source read, as `FX batches read`.
 3. **The source** reads `sm_int4_scannxt` and fills a batch:
    the ty vector, and a dead byte for each deleted row.
 4. **The result.** Without a key it is one row, which the scan

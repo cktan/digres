@@ -1417,6 +1417,15 @@ advance and close by retaining that owner. The owner holds
 decoded bytes, so releasing it needs no sm session.
 The cursor follows the same transaction rules as a row scan.
 
+`sm_int4_scanopen` takes bounds, as `sm_row_scanopen_columns`
+does, and uses them to prune row groups by their zonemaps. A
+bound drops no row: a batch of a row group it reads has every
+row of the group, and a batch of delta rows is not tested. The
+caller tests each row. A "not equal" bound prunes nothing. Pass
+no bound for every row group.
+
+Errors: `SM_ERR_INVALID` (a bound on no live column).
+
 ### `sm_filter_open`, `sm_filter_next`, `sm_filter_close`
 
 ```cpp

@@ -4164,9 +4164,37 @@ static sm_tbl_t *open_count_table(Relation rel) {
 }
 
 /* Open the projected batch cursor at the active snapshot. */
-sm_int4_scan_t *smstore_begin_int4_scan(Relation rel, AttrNumber attnum) {
+sm_int4_scan_t *smstore_begin_int4_scan(Relation rel, AttrNumber attnum,
+                                        int strategy, int32 value) {
   sm_int4_scan_t *scan = nullptr;
-  if (0 != sm_int4_scanopen(open_count_table(rel), attnum - 1, &scan))
+  sm_col_bound_t bound = {};
+  sm_datum_t in[1] = {(sm_datum_t)Int32GetDatum(value)};
+
+  /* A bound only prunes row groups: fx tests each row it is given. */
+  bound.attnum = attnum - 1;
+  bound.not_null = true;
+  switch (strategy) {
+  case BTEqualStrategyNumber:
+    bound.has_in = true;
+    bound.in = in;
+    bound.n_in = 1;
+    break;
+  case BTLessStrategyNumber:
+  case BTLessEqualStrategyNumber:
+    bound.has_hi = true;
+    bound.hi_incl = BTLessEqualStrategyNumber == strategy;
+    bound.hi = in[0];
+    break;
+  case BTGreaterStrategyNumber:
+  case BTGreaterEqualStrategyNumber:
+    bound.has_lo = true;
+    bound.lo_incl = BTGreaterEqualStrategyNumber == strategy;
+    bound.lo = in[0];
+    break;
+  }
+  if (0 != sm_int4_scanopen(open_count_table(rel), attnum - 1,
+                            0 == strategy ? nullptr : &bound,
+                            0 == strategy ? 0 : 1, &scan))
     sm_error("open an int4 batch scan");
   return scan;
 }

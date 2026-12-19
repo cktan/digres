@@ -322,7 +322,11 @@ extern bool smstore_getnext(smstore_scan_t *scan, TupleTableSlot *slot);
 extern void smstore_endscan(smstore_scan_t *scan);
 struct sm_int4_scan_t;
 struct ty_chunk_vec_t;
-extern sm_int4_scan_t *smstore_begin_int4_scan(Relation rel, AttrNumber attnum);
+/* strategy: a btree strategy number, with value its constant, to prune row
+ * groups by; 0 for no bound. The scan still hands out every row of a row
+ * group it reads. */
+extern sm_int4_scan_t *smstore_begin_int4_scan(Relation rel, AttrNumber attnum,
+                                               int strategy, int32 value);
 extern bool smstore_next_int4_batch(sm_int4_scan_t *scan, uint32 max_delta,
                                    ty_chunk_vec_t &vec,
                                    std::shared_ptr<const void> &owner,

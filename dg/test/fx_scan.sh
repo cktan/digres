@@ -224,4 +224,24 @@ if q -c "BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) FROM fx_rows" \
 fi
 grep -q 'cannot be used in a SERIALIZABLE transaction' "$work/psql.log"
 
+# 7. Row groups are pruned by the qual's bound, as on the standard scan.
+# 1. Count the batches fx reads for a statement.
+# 2. With no qual every row group is read.
+# 3. A qual that no value of a row group meets prunes it: fewer batches.
+# 4. A qual that some rows meet reads the row group whole, and the
+#    result is the same as on the row store twin.
+batches() {
+  q -c "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) $1" |
+    sed -n 's/.*FX batches read: //p'
+}
+all_n=$(batches "SELECT count(x) FROM fx_rows")
+none_n=$(batches "SELECT count(x) FROM fx_rows WHERE x < -5")
+beyond_n=$(batches "SELECT count(x) FROM fx_rows WHERE x > 1000000")
+some_n=$(batches "SELECT count(x) FROM fx_rows WHERE x < 100")
+# The delta rows are one batch, and are never pruned.
+[[ $all_n -ge 20 ]]
+[[ $none_n -eq 1 ]]
+[[ $beyond_n -eq 1 ]]
+[[ $some_n -le 2 ]]
+
 echo "fx_scan: PASSED ($work)"

@@ -32,8 +32,12 @@
 
 #include "access/fx_scan.h"
 #include "access/smstore.h"
+#include "access/stratnum.h"
 #include "catalog/pg_aggregate.h"
 #include "catalog/pg_type_d.h"
+#include "commands/explain.h"
+#include "commands/explain_format.h"
+#include "commands/explain_state.h"
 #include "executor/executor.h"
 #include "fx.h"
 #include "miscadmin.h"
@@ -63,6 +67,7 @@ namespace {
     std::shared_ptr<const void> owner; /* keeps the batch's buffers alive */
     std::vector<bool> deleted;
     std::vector<uint8_t> dead;
+    uint64_t *batches; /* the node's count of the batches read */
   };
 
   /*
@@ -83,6 +88,7 @@ namespace {
 struct fx_state_t {
   CustomScanState scan;
   bool done;
+  uint64 batches;        /* the batches the source read, for EXPLAIN ANALYZE */
   Tuplestorestate *rows; /* the groups' rows, once they are made */
   TupleTableSlot *out;   /* a slot that can hold the tuplestore's rows */
 };
@@ -105,6 +111,7 @@ static int fx_sm_next(void *ctx, uint32_t max_n, fx_batch_t &batch) {
                                    src->deleted))
         return 1;
     } while (0 == vec.n);
+    ++*src->batches;
     batch.n = vec.n;
     batch.cols[0] = vec;
     batch.dead = nullptr;
@@ -165,18 +172,24 @@ static void open_run(CustomScanState *scan, fx_run_t *run) {
   auto *plan = castNode(CustomScan, scan->ss.ps.plan);
   const char *text = strVal(linitial(plan->custom_private));
   const AttrNumber attnum = intVal(lsecond(plan->custom_private));
+  // The qual's strategy and constant, to prune row groups by.
+  const List *bound = static_cast<List *>(list_nth(plan->custom_private, 5));
+  const int strategy = NIL == bound ? 0 : linitial_int(bound);
+  const int32 value = NIL == bound ? 0 : lsecond_int(bound);
 
   fx_plan_t fx_plan;
   if (0 != fx_plan_compile(text, strlen(text), fx_plan))
     ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
                     errmsg("fx plan: %s", fx_errmsg())));
-  auto *src = new sm_source_t{
-      &run->error,
-      {smstore_begin_int4_scan(scan->ss.ss_currentRelation, attnum),
-       smstore_end_int4_scan},
-      {},
-      {},
-      {}};
+  auto *src =
+      new sm_source_t{&run->error,
+                      {smstore_begin_int4_scan(scan->ss.ss_currentRelation,
+                                               attnum, strategy, value),
+                       smstore_end_int4_scan},
+                      {},
+                      {},
+                      {},
+                      &reinterpret_cast<fx_state_t *>(scan)->batches};
   // fx owns the source from this call, and closes it, on failure too.
   if (0 !=
       fx_open(fx_plan, fx_source_t{fx_sm_next, fx_sm_close, src}, run->exec))
@@ -239,6 +252,7 @@ static void run_fx(CustomScanState *scan, fx_state_t *state) {
       static_cast<const List *>(list_nth(plan->custom_private, 3));
   const bool grouped = 0 != intVal(list_nth(plan->custom_private, 4));
   auto run = std::make_unique<fx_run_t>();
+  state->batches = 0;
   open_run(scan, run.get());
 
   TupleTableSlot *slot = scan->ss.ss_ScanTupleSlot;
@@ -294,6 +308,13 @@ static void end_fx(CustomScanState *scan) {
   state->rows = NULL;
 }
 
+/* Show how many batches the scan read: row groups it prunes are not read. */
+static void explain_fx(CustomScanState *scan, List *, ExplainState *es) {
+  if (es->analyze)
+    ExplainPropertyUInteger("FX batches read", NULL,
+                            reinterpret_cast<fx_state_t *>(scan)->batches, es);
+}
+
 /* A rescan gives the rows again: the groups' rows are kept, an aggregate's
  * one row is made again. */
 static void rescan_fx(CustomScanState *scan) {
@@ -310,6 +331,7 @@ static const CustomExecMethods exec_methods{
     .ExecCustomScan = exec_fx,
     .EndCustomScan = end_fx,
     .ReScanCustomScan = rescan_fx,
+    .ExplainCustomScan = explain_fx,
 };
 
 /* Allocate the node's executor state. */
@@ -339,6 +361,24 @@ static Plan *plan_fx(PlannerInfo *, RelOptInfo *, CustomPath *path, List *tlist,
 
 static const CustomPathMethods path_methods{"FX colstore aggregate", plan_fx,
                                             NULL};
+
+/* The btree strategy of an int4 comparison that prunes row groups: not
+ * "not equal", which prunes none; 0 if none. */
+static int compare_strategy(Oid proc) {
+  switch (proc) {
+  case F_INT4LT:
+    return BTLessStrategyNumber;
+  case F_INT4LE:
+    return BTLessEqualStrategyNumber;
+  case F_INT4EQ:
+    return BTEqualStrategyNumber;
+  case F_INT4GE:
+    return BTGreaterEqualStrategyNumber;
+  case F_INT4GT:
+    return BTGreaterStrategyNumber;
+  }
+  return 0;
+}
 
 /* The name of fx's compare for an int4 comparison, or NULL if none. */
 static const char *compare_name(Oid proc) {
@@ -374,9 +414,13 @@ static bool int4_column(Node *e, Index relid, AttrNumber &attnum) {
   return true;
 }
 
-/* Write the filter clause for the one qual, or leave text alone if none. */
+/*
+ * Write the filter clause for the one qual, or leave text alone if none.
+ * The qual's strategy and constant go to bound, for the scan to prune row
+ * groups by: list_make2_int(strategy, value), or NIL for none.
+ */
 static bool filter_text(RelOptInfo *input, PlannerInfo *root,
-                        AttrNumber &attnum, std::string &text) {
+                        AttrNumber &attnum, std::string &text, List *&bound) {
   if (NIL == input->baserestrictinfo)
     return true;
   auto *rte = planner_rt_fetch(input->relid, root);
@@ -396,6 +440,9 @@ static bool filter_text(RelOptInfo *input, PlannerInfo *root,
     return false;
   text += " (filter (cmp." + std::string(name) + ".i32.v x (splat.i32 " +
           std::to_string(DatumGetInt32(arg->constvalue)) + ")))";
+  const int strategy = compare_strategy(get_opcode(op->opno));
+  if (0 != strategy)
+    bound = list_make2_int(strategy, DatumGetInt32(arg->constvalue));
   return true;
 }
 
@@ -476,7 +523,8 @@ void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
   const bool keyed = NIL != query->groupClause;
   AttrNumber attnum = 0;
   std::string text = "(plan [x:i32]";
-  if (!filter_text(input, root, attnum, text))
+  List *bound = NIL;
+  if (!filter_text(input, root, attnum, text, bound))
     return;
   if (keyed) {
     if (!group_key(query, input->relid, attnum))
@@ -517,6 +565,7 @@ void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
   path->custom_private =
       list_make5(makeString(pstrdup(text.c_str())), makeInteger(attnum),
                  makeInteger(input->relid), map, makeInteger(keyed));
+  path->custom_private = lappend(path->custom_private, bound);
   path->methods = &path_methods;
   add_path(grouped, &path->path);
 }

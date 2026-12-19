@@ -2145,6 +2145,17 @@ int tbl_scan_filtered(table_t* table, std::vector<bool> cols,
                       uint64_t last, scan_t*& out);
 
 /*
+ * tbl_scan_columns, with the bounds written as predicates, as
+ * tbl_scan_filtered takes them: a predicate of a column prunes the
+ * row groups whose zonemaps and filters hold no row that meets it,
+ * and filters no row. A "not equal" predicate prunes nothing. On
+ * any other table, tbl_scan_columns. Returns 0 or -1.
+ */
+int tbl_scan_pruned(table_t* table, std::vector<bool> cols,
+                    const col_filters_t& filters, uint64_t first,
+                    uint64_t last, scan_t*& out);
+
+/*
  * The next batch of a filter: the row groups' in the order of the
  * scan, one row group each, then the delta store's rows, up to a row
  * group's rows each. 0 with batch, 1 past the last, or -1: also for

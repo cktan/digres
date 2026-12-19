@@ -1149,6 +1149,30 @@ int open_by_filters(table_t *table, const col_filters_t &filters,
 
 } // namespace
 
+/* Open a scan whose predicates prune row groups only; see sm3.h. */
+int tbl_scan_pruned(table_t *table, std::vector<bool> cols,
+                    const col_filters_t &filters, uint64_t first, uint64_t last,
+                    scan_t *&out) {
+  const table_def_t &def = tbl_def(table);
+  std::vector<col_bound_t> bounds;
+  for (size_t att = 0; def.column_store && att < filters.size(); att++) {
+    for (const col_pred_t &p : filters[att]) {
+      // A "not equal" bound would prune nothing: a zonemap holds ranges.
+      if (col_op_t::ne == p.op) {
+        continue;
+      }
+      col_bound_t b;
+      b.attnum = static_cast<int32_t>(att);
+      if (pred_bound(def.columns[att], p, b.bound) != 0) {
+        return -1;
+      }
+      bounds.push_back(std::move(b));
+    }
+  }
+  return tbl_scan_columns(table, std::move(cols), std::move(bounds), first,
+                          last, out);
+}
+
 /* Open a filter by predicates on columns; see sm3.h. */
 int tbl_filter_open(table_t *table, const col_filters_t &filters,
                     uint64_t first, uint64_t last, col_filter_t *&out) {

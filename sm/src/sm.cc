@@ -2778,10 +2778,62 @@ struct sm_int4_scan_t {
   int32_t attnum;
 };
 
+/*
+ * Each bound is a predicate of its column (../COLSTORE.md §12): write
+ * them into filters, a list of predicates for each column. Returns 0, or
+ * -1 for a bound on no live column or of no values.
+ */
+static int bounds_to_filters(const sm3::table_def_t &def,
+                             const sm_col_bound_t *bounds, size_t nbounds,
+                             sm3::col_filters_t &filters) {
+  filters.assign(def.columns.size(), {});
+  for (size_t i = 0; i < nbounds; i++) {
+    const sm_col_bound_t &b = bounds[i];
+    if (b.attnum < 0 || static_cast<size_t>(b.attnum) >= def.columns.size() ||
+        def.columns[b.attnum].dropped || (b.has_in && b.n_in > 0 && !b.in)) {
+      return sm1::seterr(sm1::SM_ERR_INVALID,
+                         "a bound on no live column, or of no values");
+    }
+    std::vector<sm3::col_pred_t> &list = filters[b.attnum];
+    auto add = [&](sm3::col_op_t op, sm_datum_t v) {
+      sm3::col_pred_t x;
+      x.op = op;
+      x.value = static_cast<sm2::datum_t>(v);
+      list.push_back(std::move(x));
+    };
+    if (b.is_null) {
+      add(sm3::col_op_t::is_null, 0);
+    }
+    if (b.has_lo) {
+      add(b.lo_incl ? sm3::col_op_t::ge : sm3::col_op_t::gt, b.lo);
+    }
+    if (b.has_hi) {
+      add(b.hi_incl ? sm3::col_op_t::le : sm3::col_op_t::lt, b.hi);
+    }
+    if (b.has_in) {
+      sm3::col_pred_t x;
+      x.op = sm3::col_op_t::in;
+      for (size_t j = 0; j < b.n_in; j++) {
+        x.in.push_back(static_cast<sm2::datum_t>(b.in[j]));
+      }
+      list.push_back(std::move(x));
+    }
+    // Any other test of a column is not a test of a null.
+    if (b.not_null && !b.has_lo && !b.has_hi && !b.has_in) {
+      add(sm3::col_op_t::not_null, 0);
+    }
+  }
+  return 0;
+}
+
 /* Open a projected scan without storage predicates; see sm.h. */
-int sm_int4_scanopen(sm_tbl_t *tbl, int32_t attnum, sm_int4_scan_t **out) {
+int sm_int4_scanopen(sm_tbl_t *tbl, int32_t attnum,
+                     const sm_col_bound_t *bounds, size_t nbounds,
+                     sm_int4_scan_t **out) {
   return guard(tbl->session, [&] {
     const auto &def = sm3::tbl_def(tbl->table);
+    if (nbounds > 0 && !bounds)
+      return null_arg("sm_int4_scanopen", "bounds");
     if (!out || !def.column_store || attnum < 0 ||
         static_cast<size_t>(attnum) >= def.columns.size() ||
         def.columns[attnum].dropped ||
@@ -2791,8 +2843,12 @@ int sm_int4_scanopen(sm_tbl_t *tbl, int32_t attnum, sm_int4_scan_t **out) {
     cols[attnum] = true;
     auto scan = std::make_unique<sm_int4_scan_t>();
     scan->attnum = attnum;
-    if (0 != sm3::tbl_scan_columns(tbl->table, std::move(cols), {}, 0,
-                                   UINT64_MAX, scan->cursor))
+    // The bounds prune row groups by their zonemaps and drop no row: the
+    // caller tests each row.
+    sm3::col_filters_t filters;
+    if (0 != bounds_to_filters(def, bounds, nbounds, filters) ||
+        0 != sm3::tbl_scan_pruned(tbl->table, std::move(cols), filters, 0,
+                                  UINT64_MAX, scan->cursor))
       return -1;
     *out = scan.release();
     return 0;
@@ -2841,43 +2897,9 @@ int sm_row_scanopen_columns(sm_tbl_t *tbl, const bool *cols, size_t ncols,
     // Each bound is a predicate of its column: the cursor drops the
     // rows of a row group that meet none, and prunes its row groups
     // by them (../COLSTORE.md §12).
-    sm3::col_filters_t filters(def.columns.size());
-    for (size_t i = 0; i < nbounds; i++) {
-      const sm_col_bound_t &b = bounds[i];
-      if (b.attnum < 0 || static_cast<size_t>(b.attnum) >= def.columns.size() ||
-          def.columns[b.attnum].dropped || (b.has_in && b.n_in > 0 && !b.in)) {
-        return sm1::seterr(sm1::SM_ERR_INVALID,
-                           "sm_row_scanopen_columns: a bound on no live "
-                           "column, or of no values");
-      }
-      std::vector<sm3::col_pred_t> &list = filters[b.attnum];
-      auto add = [&](sm3::col_op_t op, sm_datum_t v) {
-        sm3::col_pred_t x;
-        x.op = op;
-        x.value = static_cast<sm2::datum_t>(v);
-        list.push_back(std::move(x));
-      };
-      if (b.is_null) {
-        add(sm3::col_op_t::is_null, 0);
-      }
-      if (b.has_lo) {
-        add(b.lo_incl ? sm3::col_op_t::ge : sm3::col_op_t::gt, b.lo);
-      }
-      if (b.has_hi) {
-        add(b.hi_incl ? sm3::col_op_t::le : sm3::col_op_t::lt, b.hi);
-      }
-      if (b.has_in) {
-        sm3::col_pred_t x;
-        x.op = sm3::col_op_t::in;
-        for (size_t j = 0; j < b.n_in; j++) {
-          x.in.push_back(static_cast<sm2::datum_t>(b.in[j]));
-        }
-        list.push_back(std::move(x));
-      }
-      // Any other test of a column is not a test of a null.
-      if (b.not_null && !b.has_lo && !b.has_hi && !b.has_in) {
-        add(sm3::col_op_t::not_null, 0);
-      }
+    sm3::col_filters_t filters;
+    if (bounds_to_filters(def, bounds, nbounds, filters) != 0) {
+      return -1;
     }
     if (0 == nbounds) {
       if (sm3::tbl_scan_columns(tbl->table,
