@@ -20,6 +20,8 @@ error codes, besides the C++ standard library and POSIX.
 | a list of fixed blocks, cut back to a mark, its entries never moving: `blist_t` | `include/sm0_blist.h` | — |
 | a memory area, bytes cut into pieces and freed at once: `arena_t` | `include/sm0_arena.h` | `src/arena.cc` |
 | a sort of records by key, in memory and in runs on files: `sort_t` ([`../SORT.md`](../SORT.md)) | `include/sm0_sort.h` | `src/sort.cc` |
+| temporary files of records, written and read in order: `rfile_t` ([`../RFILE.md`](../RFILE.md)) | `include/sm0_rfile.h` | `src/rfile.cc` |
+| records sent to row files by a hash, to run again: `spill_t` ([`../RFILE.md`](../RFILE.md)) | `include/sm0_spill.h` | `src/spill.cc` |
 | interrupting a thread, interruptible waits, and timers that interrupt ([`INTERRUPT.md`](INTERRUPT.md)) | `include/sm_sys.h` | `src/interrupt.cc` |
 | virtual file descriptors over a share of real ones, under one ceiling for the process ([`VFD.md`](VFD.md)) | `include/sm_vfd.h` | `src/vfd.cc` |
 

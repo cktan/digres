@@ -1,0 +1,166 @@
+# RFILE: Row Files and Spill
+
+A **row file** is a temporary file of records, written once in
+order and read back in order. A **spill** sends the records of an
+operator that does not fit its memory to a fixed number of row
+files, by a hash, so that each file can be run again alone. Both
+are general: the Sort's runs, a hash aggregate and a hash join
+can all use them.
+
+The code is `sm0/src/rfile.cc` and `sm0/src/spill.cc`. The APIs
+are `sm0/include/sm0_rfile.h` and `sm0/include/sm0_spill.h`. The
+tests are `sm0/test/test_rfile.cc` and `sm0/test/test_spill.cc`.
+
+The design and the code are those of `rfile.c`, `rfilereg.c`,
+`spill.c` and `mbloom.c` in hop, the author's project, on sm0's
+virtual file descriptors ([`sm0/VFD.md`](sm0/VFD.md)) and error
+state. hop's hash aggregation is the model of a user: see
+[`../fx/SPILL_PLAN.md`](../fx/SPILL_PLAN.md).
+
+**Warning.**
+
+- A registry, its files, its scans and its spill belong to one
+  thread. Their file descriptors are one virtual fd cache, which
+  takes no lock. Create, use and free them on the same thread.
+- A record from `rfilescan_next` is good only until the next call
+  on the scan.
+- The registry deletes every file it made when it is freed.
+  After a crash the files stay: the caller owns the directory.
+- sm does not count these files against any limit. A host that
+  has such a limit, as `temp_file_limit` in dg, must do it at its
+  own level.
+
+---
+
+## 1. Row file
+
+### 1.1 Record format
+
+A record in a file is a 16-byte header, the bytes, and zeros up
+to a multiple of 8.
+
+| Field | Bytes | Meaning |
+| --- | --- | --- |
+| magic | 2 | `0x2024`; a scan stops with `SM_ERR_CORRUPT` on any other |
+| padding | 1 | the zeros after the bytes |
+| unused | 1 | zero |
+| len | 4 | the bytes, 1 to `RFILE_MAX_RECORD` (1 GiB) |
+| hval | 8 | a hash the caller gives; a spill routes by it |
+
+A record's place in a buffer is 8-aligned, so a caller can use
+it as a struct.
+
+### 1.2 Registry
+
+A **registry** owns the row files of one user, in one directory.
+
+1. `rfile_registry_open` takes the options and makes no file.
+2. `rfile_new` gives the next id, from 1. The file on disk is
+   made at its first flush, with a name from the prefix, the
+   pid, the registry's number and the id. An empty file is never
+   on disk.
+3. The directory is made, with its parents, when the first file
+   is. The caller names it.
+4. `rfile_drop` and `rfile_registry_free` delete files. The free
+   deletes all of them.
+
+The registry holds the files as sm0 virtual fds, so more files
+than `fd_share` may be open. A file whose real fd was taken
+reopens at its next use.
+
+### 1.3 Writing
+
+`rfile_open` gives a handle. `rfile_emplace` gives the place of
+a record in the handle's write buffer, and the caller copies the
+bytes there. `rfile_put` does both for a `string_view`.
+
+1. The buffer starts at `buffer_bytes` and holds whole records.
+2. A record that does not fit flushes the buffer first.
+3. A record bigger than the buffer makes the buffer bigger.
+4. A flush writes at the end of the file with `sm_vfd_writev`.
+5. `rfile_close` flushes, unless the call disposes of the file.
+
+### 1.4 Scanning
+
+A scan reads the records of a handle in the order they were put.
+Any number of scans may run on one handle at once.
+
+1. A scan has its own read buffer, which starts at `buffer_bytes`
+   and grows for a bigger record.
+2. When the scan reaches what the writer has put and not yet
+   flushed, it reads that from the writer's buffer. A reader
+   follows its writer without a flush.
+3. `rfilescan_mark` and `rfilescan_restore` go back to a record.
+   A mark inside the read buffer costs no read.
+4. `rfilescan_next` returns 1 at the end. A header with a bad
+   magic or length, or a record cut short, is `SM_ERR_CORRUPT`.
+
+`rfilescan_open` opens a handle and a scan together, and its
+close closes both. That is how a spill's bucket is read.
+
+---
+
+## 2. Spill
+
+A spill has `buckets` row files, 1 to 1024. A record goes to
+bucket `hval % buckets`.
+
+1. `spill_open` takes a registry and makes the ids. No file is
+   on disk until a record goes to its bucket.
+2. `spill_emplace` and `spill_put` add a record. A bucket's
+   handle opens at its first record.
+3. `spill_close` flushes and closes every handle, and no record
+   may be added after. The files stay, to be read by
+   `spill_rfile_id` and `rfilescan_open`.
+4. `spill_free` deletes the files.
+
+### 2.1 Levels
+
+A bucket that is still too big for memory is run again, and its
+records spill again. With the same hash they would go to the
+same bucket. `spill_rehash(hval, seed)` mixes a seed that is
+different at each level into the hash, so that records of one
+bucket part at the next level. A user must stop at a depth, and
+report an error, when a level cannot hold one group of records:
+the hash cannot part records that are equal.
+
+### 2.2 Bloom filter
+
+With `bloom` in the options the spill keeps one bit for the hash
+of each record, in a table of `bloom_bits` bits, 1 MiB by
+default. `spill_can_ignore(hval)` is true only if no record with
+that hash was put. A hash join uses it: a probe row that could
+match only a spilled build row, and that has no bit, is dropped
+and not spilled.
+
+The bit is `(hval >> 13) & mask`, as in hop, so the low 13 bits
+of the hash are free for the bucket.
+
+---
+
+## 3. Errors
+
+| Code | When |
+| --- | --- |
+| `SM_ERR_INVALID` | no directory; fewer than 1 fd; a record of 0 bytes or over the maximum; buckets out of 1 to 1024; a put after `spill_close`; no such id |
+| `SM_ERR_IO` | the directory or a file cannot be made or written |
+| `SM_ERR_DISKFULL` | `ENOSPC`, from the virtual fd |
+| `SM_ERR_CORRUPT` | a bad record header, or a file that is shorter than it was written |
+
+`rfile_close` returns -1 if its flush fails, and closes the
+handle anyway.
+
+---
+
+## 4. What is not here
+
+- hop's `rfilepq`, a priority queue that merges sorted files.
+  The Sort merges its own runs.
+- The Sort does not use row files yet. It keeps its own run
+  type, with the same use of virtual fds: see
+  [`SORT.md`](SORT.md). Moving it onto row files is a later
+  step; it would add no capability.
+- fx does not use them yet. fx's spill in dg goes through
+  PostgreSQL's `BufFile`, which keeps `temp_file_limit` and the
+  clean-up on abort. Using sm0 row files there needs the same two
+  things from the host.

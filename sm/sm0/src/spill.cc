@@ -1,0 +1,182 @@
+/*
+ * Copyright (c) 2026 CK Tan
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * spill.cc -- a spill (include/sm0_spill.h, ../../RFILE.md). The design
+ * and the code are those of hop's spill.c and mbloom.c (the author's),
+ * on sm0's row files.
+ */
+#include "sm0_spill.h"
+
+#include "sm0_error.h"
+
+#include <string.h>
+
+#include <algorithm>
+#include <bit>
+#include <vector>
+
+namespace sm0 {
+
+namespace {
+
+constexpr int MAX_BUCKETS = 1024;
+
+/* A bit for the hash of each record; a power of 2 of bits. */
+struct bloom_t {
+  std::vector<uint8_t> map;
+  uint64_t mask = 0;
+
+  /* A filter of at least bits bits. */
+  void init(size_t bits) {
+    const size_t bytes = std::bit_ceil(std::max<size_t>((bits + 7) / 8, 1));
+    map.assign(bytes, 0);
+    mask = static_cast<uint64_t>(bytes) * 8 - 1;
+  }
+
+  /* The bit of a hash: the low 13 bits are the buckets' and the files'. */
+  uint64_t pos(uint64_t hval) const { return (hval >> 13) & mask; }
+
+  /* Set the bit of hval. */
+  void add(uint64_t hval) {
+    const uint64_t p = pos(hval);
+    map[p / 8] |= static_cast<uint8_t>(0x80 >> (p % 8));
+  }
+
+  /* Whether the bit of hval is set. */
+  bool has(uint64_t hval) const {
+    const uint64_t p = pos(hval);
+    return 0 != (map[p / 8] & (0x80 >> (p % 8)));
+  }
+};
+
+} // namespace
+
+struct spill_t {
+  rfile_registry_t *reg = nullptr;
+  std::vector<int> id;         /* each bucket's file */
+  std::vector<rfile_t *> file; /* open while writing */
+  std::vector<uint64_t> rows;  /* each bucket's records */
+  uint64_t bytes = 0;
+  bool closed = false;
+  bloom_t bloom;
+  bool has_bloom = false;
+};
+
+int spill_open(rfile_registry_t *reg, const spill_options_t &options,
+               spill_t *&out) {
+  if (options.buckets < 1 || options.buckets > MAX_BUCKETS) {
+    return set_error(SM_ERR_INVALID, "spill: {} buckets, not 1 to {}",
+                     options.buckets, MAX_BUCKETS);
+  }
+  auto *sp = new spill_t;
+  sp->reg = reg;
+  sp->id.assign(options.buckets, 0);
+  sp->file.assign(options.buckets, nullptr);
+  sp->rows.assign(options.buckets, 0);
+  if (options.bloom) {
+    sp->has_bloom = true;
+    sp->bloom.init(options.bloom_bits);
+  }
+  for (int b = 0; b < options.buckets; b++) {
+    if (0 != rfile_new(reg, sp->id[b])) {
+      spill_free(sp);
+      return -1;
+    }
+  }
+  out = sp;
+  return 0;
+}
+
+void spill_free(spill_t *spill) {
+  if (nullptr == spill) {
+    return;
+  }
+  for (size_t b = 0; b < spill->id.size(); b++) {
+    if (nullptr != spill->file[b]) {
+      rfile_close(spill->file[b], true);
+    } else if (0 != spill->id[b]) {
+      rfile_drop(spill->reg, spill->id[b]);
+    }
+  }
+  delete spill;
+}
+
+int spill_buckets(const spill_t *spill) {
+  return static_cast<int>(spill->id.size());
+}
+
+int spill_emplace(spill_t *spill, uint64_t hval, uint32_t len, void *&dest) {
+  if (spill->closed) {
+    return set_error(SM_ERR_INVALID, "spill: the writes are over");
+  }
+  const size_t b = hval % spill->id.size();
+  if (nullptr == spill->file[b] &&
+      0 != rfile_open(spill->reg, spill->id[b], spill->file[b])) {
+    return -1;
+  }
+  if (0 != rfile_emplace(spill->file[b], len, hval, dest)) {
+    return -1;
+  }
+  if (spill->has_bloom) {
+    spill->bloom.add(hval);
+  }
+  spill->rows[b]++;
+  spill->bytes += len;
+  return 0;
+}
+
+int spill_put(spill_t *spill, uint64_t hval, std::string_view record) {
+  void *dest;
+  if (record.size() > RFILE_MAX_RECORD) {
+    return set_error(SM_ERR_INVALID, "spill: a record of {} bytes",
+                     record.size());
+  }
+  if (0 !=
+      spill_emplace(spill, hval, static_cast<uint32_t>(record.size()), dest)) {
+    return -1;
+  }
+  memcpy(dest, record.data(), record.size());
+  return 0;
+}
+
+int spill_close(spill_t *spill) {
+  int rc = 0;
+  for (size_t b = 0; b < spill->file.size(); b++) {
+    if (nullptr != spill->file[b]) {
+      // Every file is closed, and the first error is the one kept.
+      if (0 != rfile_close(spill->file[b], false) && 0 == rc) {
+        rc = -1;
+      }
+      spill->file[b] = nullptr;
+    }
+  }
+  spill->closed = true;
+  return rc;
+}
+
+int spill_rfile_id(const spill_t *spill, int bucket) {
+  return spill->id[bucket];
+}
+
+uint64_t spill_rows(const spill_t *spill, int bucket) {
+  return spill->rows[bucket];
+}
+
+uint64_t spill_rows(const spill_t *spill) {
+  uint64_t n = 0;
+  for (uint64_t r : spill->rows) {
+    n += r;
+  }
+  return n;
+}
+
+uint64_t spill_bytes(const spill_t *spill) { return spill->bytes; }
+
+bool spill_can_ignore(const spill_t *spill, uint64_t hval) {
+  return spill->has_bloom && !spill->bloom.has(hval);
+}
+
+} // namespace sm0

@@ -1,0 +1,176 @@
+/*
+ * Copyright (c) 2026 CK Tan
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * sm0_rfile.h -- row files: temporary files of records, written in
+ * order and read back in order (../../RFILE.md). The design and the
+ * code are those of hop's rfile.c and rfilereg.c (the author's), on
+ * sm0's virtual files.
+ *
+ *   sm0::rfile_options_t opt;
+ *   opt.dir = dir;
+ *   sm0::rfile_registry_t *reg = nullptr;
+ *   sm0::rfile_registry_open(opt, reg);
+ *   int id;
+ *   sm0::rfile_new(reg, id);
+ *   sm0::rfile_t *f = nullptr;
+ *   sm0::rfile_open(reg, id, f);
+ *   void *dest;
+ *   sm0::rfile_emplace(f, len, hval, dest);   // then memcpy len bytes
+ *   sm0::rfilescan_t *scan = nullptr;
+ *   sm0::rfilescan_start(f, scan);
+ *   while (0 == sm0::rfilescan_next(scan, rec, len, hval)) { ... }
+ *   sm0::rfile_close(f, false);
+ *   sm0::rfile_registry_free(reg);            // deletes every file
+ *
+ * A record is bytes and a 64-bit hash the caller gives, which a spill
+ * routes by. A registry owns the files of one user, on one thread: its
+ * virtual fds are one cache (sm_vfd.h), which takes no lock. A call
+ * returns 0, or -1 with the thread's error set; a scan's next returns 1
+ * past the last record. Nothing here throws.
+ */
+#ifndef SM0_RFILE_H
+#define SM0_RFILE_H
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+namespace sm0 {
+
+struct rfile_registry_t;
+struct rfile_t;
+struct rfilescan_t;
+
+/* How a registry makes its files. Only dir has no default. */
+struct rfile_options_t {
+  /* The directory of the files, made when the first file is. */
+  std::string dir;
+  /* A file's name is prefix-pid-registry-id. */
+  std::string prefix = "rfile";
+  /* A write buffer and a read buffer start at this size, in bytes. */
+  size_t buffer_bytes = 256 << 10;
+  /* The real fds the registry's files hold: a file closed for want of
+   * one reopens at its next use. At least 1. */
+  int fd_share = 4;
+};
+
+/*
+ * The longest record, in bytes. A record's header, 16 bytes, and its
+ * padding to 8 are on top of it.
+ */
+constexpr uint32_t RFILE_MAX_RECORD = 1u << 30;
+
+/*
+ * Make a registry. It makes no file and no directory until a file has
+ * bytes to write.
+ *
+ * Errors: SM_ERR_INVALID (no dir, or a share under 1).
+ */
+int rfile_registry_open(const rfile_options_t &options, rfile_registry_t *&out);
+
+/*
+ * Delete every file of the registry, and free it. Every rfile and scan
+ * must be closed first.
+ */
+void rfile_registry_free(rfile_registry_t *reg);
+
+/* The directory of the registry's files. */
+const std::string &rfile_registry_dir(const rfile_registry_t *reg);
+
+/*
+ * Add a file, empty. Its id is 1 or more, and names it as long as the
+ * registry lives. The file on disk is made at its first flush.
+ */
+int rfile_new(rfile_registry_t *reg, int &id);
+
+/*
+ * Delete the file of id, as if it had never had a byte. Nothing may
+ * have it open.
+ */
+void rfile_drop(rfile_registry_t *reg, int id);
+
+/* The bytes of the file of id that are written, not those in a buffer. */
+uint64_t rfile_bytes(const rfile_registry_t *reg, int id);
+
+/*
+ * Open the file of id, to append to it, and to scan it. One handle at a
+ * time writes to a file: a second may be opened to read, or to write
+ * after the first is closed.
+ *
+ * Errors: SM_ERR_INVALID (no such id).
+ */
+int rfile_open(rfile_registry_t *reg, int id, rfile_t *&out);
+
+/* The id of an open file. */
+int rfile_id(const rfile_t *file);
+
+/*
+ * Make room for a record of len bytes, 1 to RFILE_MAX_RECORD, with
+ * the hash hval, and give its place in dest. The caller must copy the
+ * record there before any other call on the file.
+ *
+ * Errors: SM_ERR_INVALID (len), SM_ERR_IO, SM_ERR_DISKFULL, and the
+ * errors of a virtual fd.
+ */
+int rfile_emplace(rfile_t *file, uint32_t len, uint64_t hval, void *&dest);
+
+/* Add a copy of record: emplace, and copy. */
+int rfile_put(rfile_t *file, std::string_view record, uint64_t hval);
+
+/*
+ * Write what the buffer holds. A file is flushed by close, and by a
+ * read of the bytes the buffer holds only if it must be: a scan on the
+ * same handle reads them from the buffer.
+ */
+int rfile_flush(rfile_t *file);
+
+/*
+ * Close the handle, and every scan of it. With dispose false the file
+ * stays, flushed, to be opened again by its id; the call fails if the
+ * flush does, and the handle is closed anyway. With dispose true the
+ * file is deleted, and the call does not fail.
+ */
+int rfile_close(rfile_t *file, bool dispose);
+
+/*
+ * Start a scan at the first record. Any number of scans may run on a
+ * handle, and read what the writer has put so far, and what it puts
+ * after.
+ */
+int rfilescan_start(rfile_t *file, rfilescan_t *&out);
+
+/*
+ * Open the file of id and start a scan of it. The scan owns the
+ * handle: rfilescan_close closes it.
+ */
+int rfilescan_open(rfile_registry_t *reg, int id, rfilescan_t *&out);
+
+/*
+ * The next record: 0 with its bytes, length and hash, good until the
+ * next call on the scan; 1 past the last.
+ *
+ * Errors: SM_ERR_CORRUPT (a bad record, or one cut short), SM_ERR_IO.
+ */
+int rfilescan_next(rfilescan_t *scan, const void *&record, uint32_t &len,
+                   uint64_t &hval);
+
+/* Remember the place of the next record. */
+void rfilescan_mark(rfilescan_t *scan);
+
+/* Go back to the remembered place: the next record is the one marked. */
+int rfilescan_restore(rfilescan_t *scan);
+
+/*
+ * End a scan. One opened by rfilescan_open closes its handle, and with
+ * dispose true deletes the file. One started on a handle is only
+ * freed, and dispose has no meaning.
+ */
+int rfilescan_close(rfilescan_t *scan, bool dispose);
+
+} // namespace sm0
+
+#endif /* SM0_RFILE_H */

@@ -35,6 +35,7 @@ document. Use these and no others in code comments and documents.
 | Statistics | stats | [`STATISTICS.md`](STATISTICS.md) | what ANALYZE records | `sm3/src/analyze/` |
 | Bulk Load | load | [`BULKLOAD.md`](BULKLOAD.md) | loading an empty table from sorted files | `sm1/src/load.cc` |
 | Sort | sort | [`SORT.md`](SORT.md) | records in key order, in memory and in runs on files | `sm0/src/sort.cc` |
+| Row File and Spill | rfile | [`RFILE.md`](RFILE.md) | temporary files of records, and a hash that sends records to them | `sm0/src/rfile.cc`, `sm0/src/spill.cc` |
 | Clustered Table | cluster | [`CLUSTER.md`](CLUSTER.md) | rows stored in primary-key order | `sm3/src/table/table.cc` |
 | Foreign Key | fkey | [`FOREIGNKEY.md`](FOREIGNKEY.md) | a table's references to another | `sm3/src/ddl/ddl.cc` |
 | Logical Decoding | decode | [`LOGICALDECODE.md`](LOGICALDECODE.md) | a design, not built | none |
