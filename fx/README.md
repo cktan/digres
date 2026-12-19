@@ -32,12 +32,12 @@ make format      clang-format include/, src/ and test/
 
 ## Try it in SQL
 
-dg runs fx for two statement shapes. Build the server with fx,
-and turn the path on in a session:
+dg runs fx for two statement shapes. digres links fx in every
+build. Turn the path on in a session:
 
 ```
-DEBUG=1 make -C dg -j4 FX=1        # dg/build/digres-fx
-bash dg/test/fx_scan.sh            # the test
+DEBUG=1 make -C dg -j4             # dg/build/digres
+bash dg/test/fx_scan.sh            # the test; "make -C dg test" runs it
 ```
 
 ```sql

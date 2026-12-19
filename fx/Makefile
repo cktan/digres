@@ -3,7 +3,7 @@
 
 # fx -- the columnar executor: operators on ty's vectors, which digres
 # calls to run a scan, a filter and an aggregation in batches
-# (README.md). dg/Makefile builds its scan, with FX=1.
+# (README.md). dg/Makefile builds its scan, and links this library.
 #
 #   make -j4          libfx.a, and the test binary
 #   make test         build, then run the tests

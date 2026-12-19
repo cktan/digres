@@ -7,7 +7,8 @@
 struct PlannerInfo;
 struct RelOptInfo;
 
-/* Offer the fx path for an ungrouped aggregate of one int4 column. */
+/* Offer the fx path for an aggregate of one int4 column, grouped by it or
+ * not, when digres.fx is on. */
 void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped);
 
 #endif

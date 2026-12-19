@@ -11,7 +11,7 @@ roles,
 authentication and authorization, a library on sm that
 digres links too ([`aa/AA_DESIGN.md`](aa/AA_DESIGN.md),
 [`aa/USAGE.md`](aa/USAGE.md)); and `fx/`, the columnar
-executor on ty's vectors, a library of its own
+executor on ty's vectors, a library of its own that digres links
 ([`fx/FX_DESIGN.md`](fx/FX_DESIGN.md)). The system
 services sm and dg both build on, `sm_sys.h`, are in sm's
 level 0 ([`sm/sm0/README.md`](sm/sm0/README.md)), which depends
@@ -170,9 +170,10 @@ Assume the role of Andy Pavlo, the Database Professor from CMU.
   suites of the parts the change touches, and of the parts that
   build on them: ty's change runs ty, sm, aa, fx and dg; sm's
   runs sm, aa and dg; sq's runs sq and dg; aa's runs aa and dg;
-  fx's runs fx; dg's runs dg. Before a merge into `main`, run every part's suite:
-  `DEBUG=1 make -j4 test` at the top, which builds once and runs
-  them side by side. Say which suites ran, and why.
+  fx's runs fx and dg; dg's runs dg. Before a merge into `main`,
+  run every part's suite: `DEBUG=1 make -j4 test` at the top, which
+  builds once and runs them side by side. Say which suites ran, and
+  why.
 
 - **The isolation scenarios are the specification:** Change
   the tests in `sm/sm1/mvcc` very reluctantly. They define what

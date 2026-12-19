@@ -12,7 +12,7 @@
 # 5. Run the aggregate from concurrent sessions.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-digres=${DIGRES:-$root/dg/build/digres-fx}
+digres=${DIGRES:-$root/dg/build/digres}
 psql=$root/ext/pg18.6/install/bin/psql
 mkdir -p "$root/bench/build/fx-scan"
 work=$(mktemp -d "$root/bench/build/fx-scan/test.XXXXXX")

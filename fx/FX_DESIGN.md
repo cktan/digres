@@ -261,9 +261,10 @@ and keeps the MIT notice ([`../CLAUDE.md`](../CLAUDE.md)).
 
 ## 9. How dg calls fx
 
-`dg/src/backend/access/sm/fx_scan.c` is the first caller. It is
-built only by `make -C dg FX=1`, which makes `digres-fx`, and
-runs only with `SET digres.fx = 'on'`.
+`dg/src/backend/access/sm/fx_scan.c` is the first caller. digres
+links `libfx.a` in every build, and the scan is part of it. The
+scan runs only after `SET digres.fx = 'on'`; the setting is off
+by default.
 
 1. **Plan time.** The planner hook looks at an aggregate over
    one column store table. It accepts `count(*)`, `count(x)`,

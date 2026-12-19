@@ -21,9 +21,7 @@
 #include <math.h>
 
 #include "access/genam.h"
-#ifdef DG_FX
 #include "access/fx_scan.h"
-#endif
 #include "access/sysattr.h"
 #include "access/table.h"
 #include "catalog/pg_aggregate.h"
@@ -3643,9 +3641,7 @@ static void create_ordinary_grouping_paths(
     grouped_rel->fdwroutine->GetForeignUpperPaths(
         root, UPPERREL_GROUP_AGG, input_rel, grouped_rel, extra);
 
-#ifdef DG_FX
   dg_add_fx_path(root, input_rel, grouped_rel);
-#endif
 
   /* Let extensions possibly add some more paths */
   if (tcb->hooks->create_upper_paths_hook)

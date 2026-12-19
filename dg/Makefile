@@ -24,7 +24,6 @@
 #                      sanitizer, and run the statements in test/ with it
 #   make clean         remove build/ and the generated files
 #   make format        clang-format every .c and .h
-#   make FX=1          build digres-fx, whose planner offers the fx scan
 #
 # This Makefile builds the tree alone, as each of sm's levels does
 # (../sm/sm3/Makefile): every object lies under build/, in a tree
@@ -72,6 +71,12 @@ LIBSM_TSAN := $(SM)/build/tsan/libsm.a
 LIBSM_REL := $(SM)/build/release/libsm.a
 # The sm library a link takes: the tsan build overrides it.
 LINK_SM = $(LIBSM)
+# The columnar executor, a library of its own too (../fx), on ty. digres
+# links it in every flavor; it runs no thread of its own, so the thread
+# sanitizer's build takes the plain one, as it does sq's and ty's.
+FX_DIR := ../fx
+LIBFX := $(FX_DIR)/build/libfx.a
+LIBFX_REL := $(FX_DIR)/build/release/libfx.a
 # Roles and privileges, a library of their own too (../aa), on sm; built
 # the same three ways.
 AA := ../aa
@@ -126,6 +131,7 @@ ASSERT := -DNDEBUG
 SERVER := build/digres-release
 LIBSQ := $(LIBSQ_REL)
 LIBTY := $(LIBTY_REL)
+LIBFX := $(LIBFX_REL)
 LINK_SM := $(LIBSM_REL)
 LINK_AA := $(LIBAA_REL)
 else
@@ -186,7 +192,7 @@ SKIP := \
 # Every other .c under src/, sorted, so the link is the same twice; the
 # generated ones are there because "all" generates in a make of its own
 # before this list is read.
-SRCS := $(filter-out $(SKIP) $(B)/access/sm/fx_scan.c,$(sort $(shell find src -name '*.c')))
+SRCS := $(filter-out $(SKIP),$(sort $(shell find src -name '*.c')))
 OBJS := $(SRCS:src/%.c=$(OBJDIR)/%.o)
 
 # A file with no PostgreSQL copyright is new, digres's own or another
@@ -201,32 +207,8 @@ UPSTREAM_NOCOPY := backend/regex/regcomp backend/regex/regexec \
     port/qsort port/qsort_arg backend/utils/sort/qsort_interruptible
 $(UPSTREAM_NOCOPY:%=$(OBJDIR)/%.o): STD += -Wno-sign-compare
 
-ifeq ($(FX),1)
-SERVER := $(SERVER)-fx
-# Only fx's scan and the planner's entry point to it need alternate objects.
-FX_DIR := ../fx
-LIBFX := $(FX_DIR)/build/libfx.a
-FX_SCAN := $(OBJDIR)/fx/backend/access/sm/fx_scan.o
-OBJS += $(FX_SCAN)
-# The planner is compiled again with -DDG_FX, and replaces the usual one.
-OBJS := $(filter-out $(OBJDIR)/backend/optimizer/plan/planner.o,$(OBJS))
-FX_PLANNER := $(OBJDIR)/fx/backend/optimizer/plan/planner.o
-$(FX_PLANNER): CPPFLAGS += -DDG_FX
-OBJS += $(FX_PLANNER)
-$(FX_SCAN): CPPFLAGS += -I$(SM)/include -I$(FX_DIR)/include -I$(TY)/include
-$(FX_SCAN): STD := $(filter-out -w,$(STD)) -Wall
-
-$(OBJDIR)/fx/%.o: src/%.c
-	@mkdir -p $(dir $@)
-	$(CXX) $(STD) $(OPT) $(CPPFLAGS) -MMD -MP -c -o $@ $<
-
-# fx's library, built as the other parts are: DEBUG=1 for the debug build.
-# The rule is before "all", so the default goal is named here.
-.DEFAULT_GOAL := all
-.PHONY: $(LIBFX)
-$(LIBFX):
-	$(MAKE) -C $(FX_DIR) build/libfx.a
-endif
+# The scan that runs an aggregate on fx needs fx's and ty's headers.
+$(OBJDIR)/backend/access/sm/fx_scan.o: CPPFLAGS += -I$(FX_DIR)/include -I$(TY)/include
 
 # The headers gen_node_support.pl reads, in the order it insists on.
 NODE_HEADERS := nodes/nodes.h nodes/primnodes.h nodes/parsenodes.h \
@@ -265,7 +247,7 @@ gen: $(GEN)
 .PHONY: server
 server: $(SERVER)
 
-$(SERVER): $(OBJS) $(LIBSQ) $(LIBTY) $(LINK_SM) $(LINK_AA) $(ROCKSDB_LIB) $(if $(filter 1,$(FX)),$(LIBFX))
+$(SERVER): $(OBJS) $(LIBSQ) $(LIBTY) $(LINK_SM) $(LINK_AA) $(ROCKSDB_LIB) $(LIBFX)
 	@mkdir -p build
 	$(CHECK_GLOBALS)
 	# What it says of the RocksDB it links, for "digres --build"
@@ -275,7 +257,7 @@ $(SERVER): $(OBJS) $(LIBSQ) $(LIBTY) $(LINK_SM) $(LINK_AA) $(ROCKSDB_LIB) $(if $
 	    -DDG_ROCKSDB_BUILD="\"static, $$(cat $(dir $(ROCKSDB_LIB))flags)\"" \
 	    -c -o $(OBJDIR)/rocksdb_build.o src/backend/main/rocksdb_build.cc
 	$(CXX) $(OPT) -o $@ $(OBJDIR)/rocksdb_build.o $(OBJS) \
-	    $(LIBSQ) $(LINK_AA) $(LINK_SM) $(if $(filter 1,$(FX)),$(LIBFX)) $(LIBTY) $(LDLIBS)
+	    $(LIBSQ) $(LINK_AA) $(LINK_SM) $(LIBFX) $(LIBTY) $(LDLIBS)
 
 $(OBJDIR)/%.o: src/%.c
 	@mkdir -p $(dir $@)
@@ -288,7 +270,7 @@ $(OBJDIR)/%.o: src/%.c
 # library that runs threads is instrumented: sm, sm_sys.h's services
 # among it, and RocksDB, built by ../ext. sq, the parser, and ty are not.
 .PHONY: tsan
-tsan: $(LIBSQ) $(LIBTY) $(LIBSM_TSAN) $(LIBAA_TSAN) $(ROCKSDB_TSAN)
+tsan: $(LIBSQ) $(LIBTY) $(LIBFX) $(LIBSM_TSAN) $(LIBAA_TSAN) $(ROCKSDB_TSAN)
 	$(MAKE) gen
 	$(MAKE) server FLAVOR=tsan
 	DIGRES="setarch $$(uname -m) -R build/digres-tsan" test/run.sh
@@ -314,6 +296,7 @@ test:
 	$(MAKE) build/numbin
 	test/server.sh
 	test/colcursor.sh
+	test/fx_scan.sh
 	$(MAKE) build/slt
 	test/slt.sh $(SLT_QUICK)
 	test/pgregress/pgregress.py -j 4 test
@@ -380,7 +363,7 @@ slt-corpus:
 # (../bench.old/DESIGN.md section 2). "digres-release --init" makes a data
 # directory.
 .PHONY: release
-release: $(LIBSQ_REL) $(LIBTY_REL) $(LIBSM_REL) $(LIBAA_REL) $(ROCKSDB_REL)
+release: $(LIBSQ_REL) $(LIBTY_REL) $(LIBFX_REL) $(LIBSM_REL) $(LIBAA_REL) $(ROCKSDB_REL)
 	$(MAKE) gen
 	$(MAKE) server FLAVOR=rel
 
@@ -397,6 +380,14 @@ $(LIBTY):
 	$(MAKE) -C $(TY) build/libty.a
 $(LIBTY_REL):
 	$(MAKE) -C $(TY) build/libty-release.a
+
+# So does fx, plain and for the release build.
+.PHONY: $(LIBFX) $(LIBFX_REL)
+$(LIBFX):
+	$(MAKE) -C $(FX_DIR) build/libfx.a
+$(LIBFX_REL):
+	$(MAKE) -C $(FX_DIR) BUILD=build/release OPTFLAGS="-O3 -DNDEBUG" \
+	    build/release/libfx.a
 
 # So does sm, plain, for the thread sanitizer, and for the release build.
 .PHONY: $(LIBSM) $(LIBSM_TSAN) $(LIBSM_REL)
