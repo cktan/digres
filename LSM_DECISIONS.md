@@ -202,9 +202,16 @@ costs of an entry are RocksDB's own, and would need a patch:
   the internal key again: about 65 an entry. No sm1 caller reads
   the write time.
 
-Together, about 22k of q2's 466k. A patch to a vendored library is
-the user's decision. Recommendation: not now. Each is a candidate
-for an upstream change.
+Measured with both patched, then RocksDB rebuilt from its
+pristine sources: q1 90.2k to 88.5k, q2 464.1k to 437.4k (2.90
+times PostgreSQL), q3 208.2k to 206.0k. The patch as measured is
+an experiment: the bound answer holds only where
+`CheckOutOfBound()` ran at the iterator's position, and the write
+time would have to be computed when its property is asked for.
+
+A patch to a vendored library is the user's decision.
+Recommendation: not now, for 6% of q2. Each is a candidate for an
+upstream change.
 
 ### 4.4 Question for you: keep a scan's RocksDB iterator across transactions
 
