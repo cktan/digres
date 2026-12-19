@@ -25,14 +25,35 @@
 
 namespace {
 
-/* The state of one aggregate while rows go by. */
+/* What one aggregate holds for one group while rows go by. */
+struct cell_t {
+  int64_t count = 0; /* rows counted, or rows with a value */
+  int64_t i = 0;     /* a sum, a min or a max of integers */
+  double d = 0;      /* a min or a max of floats */
+};
+
+/* The state of one aggregate: a cell for each group, or one cell if the
+ * plan has no keys. */
 struct agg_state_t {
   fx_agg_t agg;
   fx_type_t in_type;  /* the column's */
   fx_type_t out_type; /* the result's */
-  int64_t count = 0;  /* rows counted, or rows with a value */
-  int64_t i = 0;      /* a sum, a min or a max of integers */
-  double d = 0;       /* a min or a max of floats */
+  std::vector<cell_t> cells;
+};
+
+/*
+ * The groups of a plan with keys, in the order their keys first appear.
+ * A key is a row of key_w bytes: for each key column a byte that is 1 for
+ * a null, then the value's bytes, which are 0 for a null, so that equal
+ * keys are equal bytes. slots is an open-addressing table of group
+ * numbers plus 1, 0 for empty, with a power of 2 of entries.
+ */
+struct group_table_t {
+  uint32_t key_w = 0;
+  uint32_t n = 0;
+  std::vector<uint8_t> keys;
+  std::vector<uint64_t> hashes;
+  std::vector<uint32_t> slots;
 };
 
 /* One column a plan uses, in the batch being run. */
@@ -51,7 +72,12 @@ struct fx_exec_t {
   fx_source_t src;
   bool failed = false;
   bool source_done = false;
-  bool done = false; /* an aggregate's row has been given */
+  bool done = false; /* every row is in: an aggregate's row is ready */
+  bool grouped = false;
+  uint32_t emit_next = 0; /* the next group to give */
+  group_table_t groups;
+  std::vector<uint32_t> gid; /* a batch's group of each row */
+  std::vector<uint8_t> key_buf;
   ty_prog_t *prog = nullptr;
   ty_run_t *run = nullptr;
   fx_batch_t batch;
@@ -74,16 +100,19 @@ struct fx_exec_t {
 
 namespace {
 
-/* Add the rows of one batch, where m[i] is 0, to an aggregate. */
+/* Add the rows of one batch, where m[i] is 0, to an aggregate: each to
+ * the cell of group gid[i], or to the one cell if gid is nullptr. */
 template <class T>
-int accumulate(agg_state_t &s, uint32_t n, const T *v, const uint8_t *m) {
+int accumulate(agg_state_t &s, uint32_t n, const T *v, const uint8_t *m,
+               const uint32_t *gid) {
   constexpr bool is_float = std::is_floating_point_v<T>;
   for (uint32_t r = 0; r < n; ++r) {
     if (m[r])
       continue;
+    cell_t &c = s.cells[gid ? gid[r] : 0];
     switch (s.agg.kind) {
     case FX_AGG_SUM:
-      if (__builtin_add_overflow(s.i, static_cast<int64_t>(v[r]), &s.i)) {
+      if (__builtin_add_overflow(c.i, static_cast<int64_t>(v[r]), &c.i)) {
         // The sum of integers fits an int8 or it is an error, as in
         // PostgreSQL.
         ty_err_range();
@@ -92,28 +121,28 @@ int accumulate(agg_state_t &s, uint32_t n, const T *v, const uint8_t *m) {
       break;
     case FX_AGG_MIN:
     case FX_AGG_MAX: {
-      const bool first = 0 == s.count;
+      const bool first = 0 == c.count;
       if constexpr (is_float) {
         // ty's smaller and larger are PostgreSQL's transition functions: NaN
         // is above every number, and on a tie the later value wins, so
         // that -0.0 and 0.0 follow the rows' order. A float's order is the
         // same in a double.
-        const double cur = s.d, x = v[r];
-        s.d = first                      ? x
+        const double cur = c.d, x = v[r];
+        c.d = first                      ? x
               : FX_AGG_MIN == s.agg.kind ? ty_fp64_smaller(cur, x)
                                          : ty_fp64_larger(cur, x);
       } else {
-        const int64_t cur = s.i, x = v[r];
+        const int64_t cur = c.i, x = v[r];
         const bool take = FX_AGG_MIN == s.agg.kind ? x < cur : x > cur;
         if (first || take)
-          s.i = x;
+          c.i = x;
       }
       break;
     }
     default:
       break;
     }
-    ++s.count;
+    ++c.count;
   }
   return 0;
 }
@@ -152,20 +181,21 @@ int squeeze_type(fx_type_t type, uint32_t n, uint8_t *flags, void *values) {
   return 0;
 }
 
-/* Add one batch's rows, where m is 0, of a column of type to an aggregate. */
+/* Add one batch's rows, where m is 0, of a column of type to an aggregate;
+ * gid is as for accumulate. */
 int accumulate_type(agg_state_t &s, fx_type_t type, uint32_t n,
-                    const void *values, const uint8_t *m) {
+                    const void *values, const uint8_t *m, const uint32_t *gid) {
   switch (type) {
   case TY_EVAL_I16:
-    return accumulate(s, n, static_cast<const int16_t *>(values), m);
+    return accumulate(s, n, static_cast<const int16_t *>(values), m, gid);
   case TY_EVAL_I32:
-    return accumulate(s, n, static_cast<const int32_t *>(values), m);
+    return accumulate(s, n, static_cast<const int32_t *>(values), m, gid);
   case TY_EVAL_I64:
-    return accumulate(s, n, static_cast<const int64_t *>(values), m);
+    return accumulate(s, n, static_cast<const int64_t *>(values), m, gid);
   case TY_EVAL_F32:
-    return accumulate(s, n, static_cast<const float *>(values), m);
+    return accumulate(s, n, static_cast<const float *>(values), m, gid);
   case TY_EVAL_F64:
-    return accumulate(s, n, static_cast<const double *>(values), m);
+    return accumulate(s, n, static_cast<const double *>(values), m, gid);
   case TY_EVAL_BOOL:
     break;
   }
@@ -292,64 +322,202 @@ int prepare_batch(fx_exec_t &x) {
   return 0;
 }
 
+/* A 64-bit hash of n bytes. */
+uint64_t hash_bytes(const uint8_t *p, uint32_t n) {
+  uint64_t h = 0x9e3779b97f4a7c15ull ^ n;
+  for (; n >= 8; p += 8, n -= 8) {
+    uint64_t w;
+    memcpy(&w, p, 8);
+    h = (h ^ w) * 0xff51afd7ed558ccdull;
+    h ^= h >> 32;
+  }
+  uint64_t w = 0;
+  memcpy(&w, p, n);
+  h = (h ^ w) * 0xc4ceb9fe1a85ec53ull;
+  return h ^ (h >> 29);
+}
+
+/* Double the slots of the group table, and put every group in again. */
+void grow_slots(group_table_t &g) {
+  const size_t cap = g.slots.size() * 2;
+  g.slots.assign(cap, 0);
+  for (uint32_t k = 0; k < g.n; ++k) {
+    size_t i = g.hashes[k] & (cap - 1);
+    while (g.slots[i])
+      i = (i + 1) & (cap - 1);
+    g.slots[i] = k + 1;
+  }
+}
+
+/* The group of the key (key_w bytes) of hash h: found, or made. */
+uint32_t find_group(group_table_t &g, const uint8_t *key, uint64_t h) {
+  size_t mask = g.slots.size() - 1;
+  size_t i = h & mask;
+  for (; g.slots[i]; i = (i + 1) & mask) {
+    const uint32_t k = g.slots[i] - 1;
+    if (g.hashes[k] == h &&
+        0 == memcmp(g.keys.data() + static_cast<size_t>(k) * g.key_w, key,
+                    g.key_w))
+      return k;
+  }
+  const uint32_t k = g.n++;
+  g.keys.insert(g.keys.end(), key, key + g.key_w);
+  g.hashes.push_back(h);
+  g.slots[i] = k + 1;
+  // At most half full, so a probe ends.
+  if (static_cast<size_t>(g.n) * 2 > g.slots.size())
+    grow_slots(g);
+  return k;
+}
+
+/* Put each live row of the batch in its group: x.gid, and a cell in each
+ * aggregate for a new group. */
+void assign_groups(fx_exec_t &x) {
+  const std::vector<int32_t> &kc = x.plan.group_cols;
+  group_table_t &g = x.groups;
+  uint8_t *key = x.key_buf.data();
+  for (uint32_t r = 0; r < x.batch.n; ++r) {
+    if (x.live[r]) {
+      x.gid[r] = 0;
+      continue;
+    }
+    uint32_t off = 0;
+    for (int32_t c : kc) {
+      const uint32_t w = fx_type_width(x.plan.columns[c]);
+      const column_t &col = x.cols[c];
+      // NULLs are rare: a column without flags is the quick case.
+      const bool null = col.flags && (col.flags[r] & TY_VEC_SKIP);
+      key[off] = null;
+      if (null)
+        memset(key + off + 1, 0, w);
+      else
+        memcpy(key + off + 1, static_cast<const uint8_t *>(col.values) + r * w,
+               w);
+      off += 1 + w;
+    }
+    x.gid[r] = find_group(g, key, hash_bytes(key, g.key_w));
+  }
+  for (agg_state_t &s : x.aggs)
+    s.cells.resize(g.n);
+}
+
+/* The bytes the groups take: the check against plan.memory_limit. */
+uint64_t group_bytes(const fx_exec_t &x) {
+  const group_table_t &g = x.groups;
+  return g.keys.capacity() + g.hashes.capacity() * sizeof(uint64_t) +
+         g.slots.capacity() * sizeof(uint32_t) +
+         static_cast<uint64_t>(x.aggs.size()) * g.n * sizeof(cell_t);
+}
+
 /* Add the batch's rows to each aggregate. */
 int aggregate_batch(fx_exec_t &x) {
+  if (x.grouped)
+    assign_groups(x);
+  const uint32_t *gid = x.grouped ? x.gid.data() : nullptr;
   for (agg_state_t &s : x.aggs) {
     if (FX_AGG_COUNT_STAR == s.agg.kind) {
-      s.count += count_live(x.live.data(), x.batch.n);
+      if (!gid) {
+        s.cells[0].count += count_live(x.live.data(), x.batch.n);
+      } else {
+        // A row not live has no cell, perhaps: the group table may be empty.
+        for (uint32_t r = 0; r < x.batch.n; ++r) {
+          if (0 == x.live[r])
+            ++s.cells[gid[r]].count;
+        }
+      }
       continue;
     }
     const uint8_t *m = merge_flags(x, s.agg.col);
     if (FX_AGG_COUNT == s.agg.kind) {
-      s.count += count_live(m, x.batch.n);
+      if (!gid) {
+        s.cells[0].count += count_live(m, x.batch.n);
+      } else {
+        for (uint32_t r = 0; r < x.batch.n; ++r) {
+          if (0 == m[r])
+            ++s.cells[gid[r]].count;
+        }
+      }
       continue;
     }
-    if (0 !=
-        accumulate_type(s, s.in_type, x.batch.n, x.cols[s.agg.col].values, m))
+    if (0 != accumulate_type(s, s.in_type, x.batch.n, x.cols[s.agg.col].values,
+                             m, gid))
       return -1;
   }
+  if (x.grouped && group_bytes(x) > x.plan.memory_limit)
+    return fx_set_error(FX_ERR_LIMIT, "the groups outgrew the memory limit");
   return 0;
+}
+
+/* Write the result of aggregate s for the cell c into out, and its flag. */
+void write_cell(const agg_state_t &s, const cell_t &c, uint8_t *out,
+                uint8_t &flag) {
+  // No row gives a null, but for the counts.
+  const bool is_count =
+      FX_AGG_COUNT_STAR == s.agg.kind || FX_AGG_COUNT == s.agg.kind;
+  flag = !is_count && 0 == c.count ? TY_VEC_NULL : 0;
+  if (is_count) {
+    memcpy(out, &c.count, sizeof(c.count));
+    return;
+  }
+  switch (s.out_type) {
+  case TY_EVAL_I16: {
+    const int16_t v = static_cast<int16_t>(c.i);
+    memcpy(out, &v, sizeof(v));
+    break;
+  }
+  case TY_EVAL_I32: {
+    const int32_t v = static_cast<int32_t>(c.i);
+    memcpy(out, &v, sizeof(v));
+    break;
+  }
+  case TY_EVAL_I64:
+    memcpy(out, &c.i, sizeof(c.i));
+    break;
+  case TY_EVAL_F32: {
+    const float v = static_cast<float>(c.d);
+    memcpy(out, &v, sizeof(v));
+    break;
+  }
+  case TY_EVAL_F64:
+    memcpy(out, &c.d, sizeof(c.d));
+    break;
+  case TY_EVAL_BOOL:
+    break;
+  }
 }
 
 /* Write the aggregates' results as one row into the output buffers. */
 void finish_aggregates(fx_exec_t &x) {
-  for (size_t k = 0; k < x.aggs.size(); ++k) {
-    const agg_state_t &s = x.aggs[k];
-    uint8_t *out = x.out_values[k].data();
-    // No row gives a null, but for the counts.
-    const bool is_count =
-        FX_AGG_COUNT_STAR == s.agg.kind || FX_AGG_COUNT == s.agg.kind;
-    x.out_flags[k][0] = !is_count && 0 == s.count ? TY_VEC_NULL : 0;
-    if (is_count) {
-      memcpy(out, &s.count, sizeof(s.count));
-      continue;
+  for (size_t k = 0; k < x.aggs.size(); ++k)
+    write_cell(x.aggs[k], x.aggs[k].cells[0], x.out_values[k].data(),
+               x.out_flags[k][0]);
+}
+
+/* Write the groups from emit_next on, at most FX_BATCH_MAX, as rows of the
+ * output buffers: the keys, then the aggregates. Return their number. */
+uint32_t emit_groups(fx_exec_t &x) {
+  const group_table_t &g = x.groups;
+  const uint32_t from = x.emit_next;
+  const uint32_t to = std::min<uint64_t>(g.n, uint64_t{from} + FX_BATCH_MAX);
+  const size_t nk = x.plan.group_cols.size();
+  for (uint32_t k = from; k < to; ++k) {
+    const uint32_t j = k - from;
+    const uint8_t *key = g.keys.data() + static_cast<size_t>(k) * g.key_w;
+    for (size_t c = 0; c < nk; ++c) {
+      const uint32_t w = fx_type_width(x.out_types[c]);
+      memcpy(x.out_values[c].data() + static_cast<size_t>(j) * w, key + 1, w);
+      x.out_flags[c][j] = key[0] ? TY_VEC_NULL : 0;
+      key += 1 + w;
     }
-    switch (s.out_type) {
-    case TY_EVAL_I16: {
-      const int16_t v = static_cast<int16_t>(s.i);
-      memcpy(out, &v, sizeof(v));
-      break;
-    }
-    case TY_EVAL_I32: {
-      const int32_t v = static_cast<int32_t>(s.i);
-      memcpy(out, &v, sizeof(v));
-      break;
-    }
-    case TY_EVAL_I64:
-      memcpy(out, &s.i, sizeof(s.i));
-      break;
-    case TY_EVAL_F32: {
-      const float v = static_cast<float>(s.d);
-      memcpy(out, &v, sizeof(v));
-      break;
-    }
-    case TY_EVAL_F64:
-      memcpy(out, &s.d, sizeof(s.d));
-      break;
-    case TY_EVAL_BOOL:
-      break;
+    for (size_t a = 0; a < x.aggs.size(); ++a) {
+      const uint32_t w = fx_type_width(x.aggs[a].out_type);
+      write_cell(x.aggs[a], x.aggs[a].cells[k],
+                 x.out_values[nk + a].data() + static_cast<size_t>(j) * w,
+                 x.out_flags[nk + a][j]);
     }
   }
+  x.emit_next = to;
+  return to - from;
 }
 
 /* Copy the rows that pass into the output buffers, one column a plan's
@@ -395,6 +563,27 @@ int next_aggregate(fx_exec_t &x, fx_result_t &r) {
   x.done = true;
   finish_aggregates(x);
   fill_result(x, 1, r);
+  return 0;
+}
+
+/* Run the pipeline to the end, once, and then give the groups, a batch at a
+ * time. */
+int next_groups(fx_exec_t &x, fx_result_t &r) {
+  while (!x.done) {
+    const int rc = pull_batch(x);
+    if (rc < 0)
+      return -1;
+    if (rc > 0)
+      break;
+    if (0 != prepare_batch(x) || 0 != aggregate_batch(x))
+      return -1;
+  }
+  x.source_done = true;
+  x.done = true;
+  const uint32_t n = emit_groups(x);
+  if (0 == n)
+    return 1;
+  fill_result(x, n, r);
   return 0;
 }
 
@@ -454,6 +643,8 @@ int setup(fx_exec_t &x) {
     x.cols[c].used = true;
   for (int32_t c : plan.out_cols)
     x.cols[c].used = true;
+  for (int32_t c : plan.group_cols)
+    x.cols[c].used = true;
   for (const fx_agg_t &agg : plan.aggs) {
     if (FX_AGG_COUNT_STAR != agg.kind)
       x.cols[agg.col].used = true;
@@ -470,11 +661,25 @@ int setup(fx_exec_t &x) {
     s.agg = agg;
     s.in_type =
         FX_AGG_COUNT_STAR == agg.kind ? TY_EVAL_I64 : plan.columns[agg.col];
-    s.out_type = x.out_types[x.aggs.size()];
+    s.out_type = x.out_types[plan.group_cols.size() + x.aggs.size()];
+    // With no keys the one group is there from the start, so that an empty
+    // input gives its row.
+    if (plan.group_cols.empty())
+      s.cells.resize(1);
     x.aggs.push_back(s);
   }
-  // An aggregate's result is one row; a column's, a batch of them.
-  const uint32_t rows = plan.aggs.empty() ? FX_BATCH_MAX : 1;
+  x.grouped = !plan.group_cols.empty();
+  if (x.grouped) {
+    group_table_t &g = x.groups;
+    for (int32_t c : plan.group_cols)
+      g.key_w += 1 + fx_type_width(plan.columns[c]);
+    g.slots.assign(1024, 0);
+    x.gid.resize(FX_BATCH_MAX);
+    x.key_buf.resize(g.key_w);
+  }
+  // An aggregate's result is one row; a column's or a group's, a batch of
+  // them.
+  const uint32_t rows = plan.aggs.empty() || x.grouped ? FX_BATCH_MAX : 1;
   for (fx_type_t type : x.out_types) {
     x.out_values.emplace_back(static_cast<size_t>(fx_type_width(type)) * rows);
     x.out_flags.emplace_back(rows);
@@ -517,8 +722,9 @@ int fx_next(fx_exec_t *exec, fx_result_t &r) {
   if (nullptr == exec || exec->failed)
     return fx_set_error(FX_ERR_INVALID, "an execution that failed or is gone");
   try {
-    const int rc =
-        exec->aggs.empty() ? next_rows(*exec, r) : next_aggregate(*exec, r);
+    const int rc = exec->grouped        ? next_groups(*exec, r)
+                   : exec->aggs.empty() ? next_rows(*exec, r)
+                                        : next_aggregate(*exec, r);
     if (rc < 0)
       exec->failed = true;
     return rc;

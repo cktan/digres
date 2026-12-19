@@ -67,11 +67,20 @@ int fx_plan_check(const fx_plan_t &plan) {
     if (!column_ok(plan, col))
       return fx_set_error(FX_ERR_INVALID, "the filter reads a missing column");
   }
-  if (!plan.aggs.empty() && !plan.out_cols.empty())
+  const bool aggregating = !plan.aggs.empty() || !plan.group_cols.empty();
+  if (aggregating && !plan.out_cols.empty())
     return fx_set_error(FX_ERR_INVALID,
                         "a plan aggregates or gives columns, not both");
-  if (plan.aggs.empty() && plan.out_cols.empty())
+  if (!aggregating && plan.out_cols.empty())
     return fx_set_error(FX_ERR_INVALID, "a plan gives nothing");
+  for (int32_t col : plan.group_cols) {
+    if (!column_ok(plan, col))
+      return fx_set_error(FX_ERR_INVALID, "a key is a missing column");
+    // A float's key needs a rule for NaN and for -0.0 and 0.0: not yet.
+    if (TY_EVAL_F32 == plan.columns[col] || TY_EVAL_F64 == plan.columns[col])
+      return fx_set_error(FX_ERR_UNSUPPORTED,
+                          "a key of a float is not supported");
+  }
   for (int32_t col : plan.out_cols) {
     if (!column_ok(plan, col))
       return fx_set_error(FX_ERR_INVALID, "an output is a missing column");
@@ -90,6 +99,8 @@ int fx_result_types(const fx_plan_t &plan, std::vector<fx_type_t> &out) {
     if (0 != fx_plan_check(plan))
       return -1;
     std::vector<fx_type_t> types;
+    for (int32_t col : plan.group_cols)
+      types.push_back(plan.columns[col]);
     for (const fx_agg_t &agg : plan.aggs) {
       fx_type_t type;
       if (0 != agg_type(plan, agg, type))

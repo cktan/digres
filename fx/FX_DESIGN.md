@@ -80,12 +80,40 @@ pipeline, `TY_VEC_NOTVALID` out of it.
    row and raises no error of one.
 5. Mark a row `NOTVALID` unless the filter's result is true.
    False and null drop a row.
-6. For aggregates, add each live row to each aggregate. For
-   columns, copy the columns and `tyvec_squeeze` the dropped
-   rows out.
+6. For aggregates, add each live row to each aggregate. With
+   keys, first find the group of each live row (see below).
+   For columns, copy the columns and `tyvec_squeeze` the
+   dropped rows out.
 
 An error in step 4 ends the execution with ty's error of the
 lowest failing row, as PostgreSQL raises the first.
+
+### Groups
+
+A plan with `group_cols` keeps one cell for each group and
+aggregate: the count, the integer sum, min or max, or the
+float min or max. fx reads the whole input before it gives a
+row.
+
+1. Build the key of a live row: for each key column, one byte
+   that is 1 for a null, then the value's bytes (0 for a
+   null). Equal keys are equal bytes, so a null is a group of
+   its own and a key needs no type-specific compare.
+2. Hash the key bytes, and probe an open-addressing table of
+   group numbers. A group is a position in `keys`, so the
+   groups stay in the order their keys first appear.
+3. Add the row to the cells of its group, one aggregate at a
+   time, as the ungrouped plan does with its one cell.
+4. At the end, give the groups `FX_BATCH_MAX` at a time: the
+   keys, then the aggregates.
+5. After each batch, add up the bytes of the keys, the table
+   and the cells. If they pass `plan.memory_limit`, fail with
+   `FX_ERR_LIMIT`.
+
+There is no spill yet. The limit stops a plan from taking the
+server's memory, and no more: the check is after a batch, so a
+batch of new groups may go past it. Keys of floats wait: they
+need a rule for NaN and for -0.0 and 0.0.
 
 ## 5. What is built
 
@@ -94,8 +122,9 @@ lowest failing row, as PostgreSQL raises the first.
 | types | int2, int4, int8, float4, float8, bool |
 | filter | any ty program that returns a bool vector |
 | aggregates | `count(*)`, `count(col)`, `sum` of int2 and int4, `min` and `max` of numbers |
-| output | the columns that pass, in the order asked |
-| refused | `sum` of int8 (a numeric) and floats; `min` and `max` of bool |
+| keys | int2, int4, int8, bool columns, any number; a null is a group; in memory only |
+| output | the columns that pass, in the order asked; or the keys, then the aggregates |
+| refused | `sum` of int8 (a numeric) and floats; `min` and `max` of bool; float keys |
 
 A float's `sum` waits: it must add in PostgreSQL's order and
 raise its overflow. An int8's `sum` is a numeric in
@@ -103,10 +132,11 @@ PostgreSQL, so it waits for ty's decimal.
 
 ## 6. What comes next
 
-1. **Grouped aggregation**, the first operator that keeps
-   state across batches: a hash table on keys of the integer
-   types, and partial states that combine. Spill comes with
-   it: a hash table with no limit must not run in a server.
+1. **Spill for grouped aggregation.** The hash table is in
+   memory and stops at `memory_limit`. Next: partition the
+   groups by hash, write partitions to disk, and combine
+   partial states. A hash table with no limit must not run in
+   a server, so this comes before a join.
 2. **A source on sm for any columns.** Needs an sm call that
    gives projected columns as ty vectors with a delete mask,
    for any column type. sm has one for one int4 column today
@@ -128,15 +158,24 @@ text is what dg's translator writes, and what a worker reads.
   (agg (count) (sum x) (min z)))
 ```
 
+With keys, the clause at the end is a group:
+
+```janet
+(plan [k:i32 x:i32]
+  (group [k] (count) (sum x)))
+```
+
 - `[name:type ...]` lists the source's columns. A type is
   `i16`, `i32`, `i64`, `f32`, `f64` or `bool`. A name is a
   letter or `_`, then letters, digits and `_`; it is not
   `fn`, `let`, `nil`, `true` or `false`.
 - `(filter E)` is optional, at most once. `E` is a ty
   expression of the columns' names.
-- `(agg A ...)` or `(out c ...)` ends the plan; nothing
-  follows. `A` is `(count)`, `(count c)`, `(sum c)`, `(min c)`
-  or `(max c)`. The column's type gives the aggregate's type.
+- `(agg A ...)`, `(group [k ...] A ...)` or `(out c ...)` ends
+  the plan; nothing follows. `A` is `(count)`, `(count c)`,
+  `(sum c)`, `(min c)` or `(max c)`. The column's type gives
+  the aggregate's type. A group has at least one key and may
+  have no aggregate.
 - `;` starts a comment to the end of the line.
 
 How the compiler works:

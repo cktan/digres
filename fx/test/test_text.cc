@@ -91,6 +91,47 @@ TEST_CASE("fx text: an out plan") {
   CHECK(TY_EVAL_BOOL == plan.columns[0]);
 }
 
+// Verify the text of a plan with keys.
+// 1. Compile a group plan with two keys, a filter and two aggregates.
+// 2. Confirm its keys, aggregates and the filter's columns.
+// 3. Compile a group plan with keys alone.
+// 4. Confirm texts with an empty key list, no brackets, and a bad
+//    aggregate fail with their line, column and why.
+TEST_CASE("fx text: a group plan") {
+  // 1.
+  fx_plan_t plan = compile_ok("(plan [k:i16 b:bool v:i32]"
+                              " (filter (cmp.lt.i32.v v (splat.i32 5)))"
+                              " (group [k b] (count) (sum v)))");
+
+  // 2.
+  CHECK(std::vector<int32_t>{0, 1} == plan.group_cols);
+  REQUIRE(2 == plan.aggs.size());
+  CHECK(FX_AGG_COUNT_STAR == plan.aggs[0].kind);
+  CHECK(FX_AGG_SUM == plan.aggs[1].kind);
+  CHECK(2 == plan.aggs[1].col);
+  CHECK(std::vector<int32_t>{2} == plan.filter_cols);
+
+  // 3.
+  plan = compile_ok("(plan [k:i64] (group [k]))");
+  CHECK(std::vector<int32_t>{0} == plan.group_cols);
+  CHECK(plan.aggs.empty());
+
+  // 4.
+  const char *bad[] = {
+      "(plan [k:i32] (group [] (count)))", "(plan [k:i32] (group k (count)))",
+      "(plan [k:i32] (group [k] (avg k)))", "(plan [k:i32] (group [y]))"};
+  const char *msg[] = {"1:15: a group is (group [key ...] aggregate ...)",
+                       "1:15: a group is (group [key ...] aggregate ...)",
+                       "1:27: an aggregate is count, sum, min or max",
+                       "1:23: not a column of the plan"};
+  for (int i = 0; i < 4; ++i) {
+    fx_plan_t out;
+    CHECK(-1 == fx_plan_compile(bad[i], strlen(bad[i]), out));
+    CHECK(FX_ERR_INVALID == fx_errnum());
+    CHECK(std::string(msg[i]) == fx_errmsg());
+  }
+}
+
 // Verify the compiler says where and why a text is not a plan, and leaves
 // the plan it was given alone.
 // 1. Compile texts with a missing end, a bad type, an unknown column, an
@@ -103,7 +144,7 @@ TEST_CASE("fx text: errors") {
   };
   const bad_t bad[] = {
       {"(plan [x:i32] (filter (cmp.lt.i32.v x (splat.i32 1))))",
-       "1:1: a plan ends with (agg ...) or (out ...)"},
+       "1:1: a plan ends with (agg ...), (group ...) or (out ...)"},
       {"(plan [x:i33] (agg (count)))",
        "1:8: a column's type is i16, i32, i64, f32, f64 or bool"},
       {"(plan [x:i32]\n (agg (sum y)))", "2:12: not a column of the plan"},
@@ -113,7 +154,8 @@ TEST_CASE("fx text: errors") {
       {"(plan [x:i32] (agg (count))) (x", "1:30: text after the plan form"},
       {"(plan [x:i32 x:i64] (out x))", "1:14: two columns have one name"},
       {"(plan [fn:i32] (out fn))", "1:8: a column's name is not valid"},
-      {"(plan [x:i32] (out x) (filter x))", "1:23: nothing follows agg or out"},
+      {"(plan [x:i32] (out x) (filter x))",
+       "1:23: nothing follows agg, group or out"},
       {"(plan [x:i32] (filter (cmp.lt.i32 1 2)) (out x))",
        "1:15: the filter reads no column"},
       {"(plan [x:i32] (agg (avg x)))", "1:21: an aggregate is count, sum, min "

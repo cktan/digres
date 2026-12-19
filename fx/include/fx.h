@@ -59,9 +59,10 @@ typedef enum fx_errnum_t {
   FX_ERR_UNSUPPORTED = 3, /* valid, but fx does not run it yet */
   FX_ERR_SOURCE = 4,      /* the source failed: its message is kept */
   FX_ERR_EVAL = 5,        /* a ty error while running: fx_errty() */
+  FX_ERR_LIMIT = 6,       /* the groups outgrew plan.memory_limit */
 
   /* The highest code; move it when one is appended. */
-  FX_ERR_LAST = FX_ERR_EVAL
+  FX_ERR_LAST = FX_ERR_LIMIT
 } fx_errnum_t;
 
 /* The calling thread's last error code, FX_OK if none. */
@@ -151,17 +152,29 @@ typedef struct fx_agg_t {
  *           false or null drops it. A constant is in the text, so a
  *           caller builds the text with the statement's values.
  * filter_cols  the column each parameter of the program reads.
- * aggs      the aggregates, over every row that passes: one row of
- *           results, an aggregate a column, whatever the rows' number.
- *           With none, fx gives the rows themselves:
- * out_cols  the columns to give, in this order.
+ * group_cols  the key columns, of i16, i32, i64 or bool: with them the
+ *           aggregates are of each group, and fx gives a row for each
+ *           distinct key, the keys then the aggregates, in the order the
+ *           keys first appear. A null key is a group of its own. With no
+ *           row in, no row out. With group_cols and no aggs, each key once.
+ * aggs      the aggregates, over every row that passes. With no
+ *           group_cols, one row of results, an aggregate a column,
+ *           whatever the rows' number.
+ * out_cols  with no aggs and no group_cols, fx gives the rows themselves:
+ *           the columns to give, in this order.
+ * memory_limit  the bytes the groups may take. There is no spill yet: a
+ *           plan whose groups outgrow it fails with FX_ERR_LIMIT. The
+ *           limit is checked after each batch, so a batch's new groups
+ *           and a doubling of a table may go past it.
  */
 typedef struct fx_plan_t {
   std::vector<fx_type_t> columns;
   std::string filter;
   std::vector<int32_t> filter_cols;
+  std::vector<int32_t> group_cols;
   std::vector<fx_agg_t> aggs;
   std::vector<int32_t> out_cols;
+  uint64_t memory_limit = 256ull << 20;
 } fx_plan_t;
 
 /*
@@ -207,7 +220,8 @@ int fx_open(const fx_plan_t &plan, const fx_source_t &src, fx_exec_t *&out);
 /*
  * The next batch of results into r: 0 with at least one row; 1 when there
  * are no more; -1 on failure, and then only fx_close is allowed. With
- * aggregates there is one batch of one row, and then 1.
+ * aggregates and no keys there is one batch of one row, and then 1; with
+ * keys, batches of at most FX_BATCH_MAX groups.
  */
 int fx_next(fx_exec_t *exec, fx_result_t &r);
 

@@ -283,11 +283,11 @@ int read_column_ref(const node_t &n, const columns_t &cols, int32_t &out) {
   return 0;
 }
 
-/* Read "(agg (count) (sum x) ...)". */
-int read_aggs(const node_t &n, const columns_t &cols, fx_plan_t &plan) {
-  if (n.kids.size() < 2)
-    return fail_at(n, "an agg has at least one aggregate");
-  for (size_t i = 1; i < n.kids.size(); ++i) {
+/* Read the aggregates of n from kid first on: "(count)", "(count c)",
+ * "(sum c)", "(min c)" and "(max c)". */
+int read_aggs(const node_t &n, size_t first, const columns_t &cols,
+              fx_plan_t &plan) {
+  for (size_t i = first; i < n.kids.size(); ++i) {
     const node_t &a = n.kids[i];
     if (node_t::PAREN != a.kind || a.kids.empty() ||
         node_t::ATOM != a.kids[0].kind)
@@ -318,6 +318,27 @@ int read_aggs(const node_t &n, const columns_t &cols, fx_plan_t &plan) {
   return 0;
 }
 
+/* Read "(agg A ...)". */
+int read_agg_clause(const node_t &n, const columns_t &cols, fx_plan_t &plan) {
+  if (n.kids.size() < 2)
+    return fail_at(n, "an agg has at least one aggregate");
+  return read_aggs(n, 1, cols, plan);
+}
+
+/* Read "(group [k ...] A ...)": the keys, then the aggregates, if any. */
+int read_group(const node_t &n, const columns_t &cols, fx_plan_t &plan) {
+  if (n.kids.size() < 2 || node_t::BRACKET != n.kids[1].kind ||
+      n.kids[1].kids.empty())
+    return fail_at(n, "a group is (group [key ...] aggregate ...)");
+  for (const node_t &k : n.kids[1].kids) {
+    int32_t c;
+    if (0 != read_column_ref(k, cols, c))
+      return -1;
+    plan.group_cols.push_back(c);
+  }
+  return read_aggs(n, 2, cols, plan);
+}
+
 /* Read "(out c ...)". */
 int read_out(const node_t &n, const columns_t &cols, fx_plan_t &plan) {
   if (n.kids.size() < 2)
@@ -344,10 +365,11 @@ int build(const node_t &root, fx_plan_t &plan) {
   for (size_t i = 2; i < root.kids.size(); ++i) {
     const node_t &clause = root.kids[i];
     if (node_t::PAREN != clause.kind || clause.kids.empty())
-      return fail_at(clause,
-                     "a clause is (filter ...), (agg ...) or (out ...)");
+      return fail_at(
+          clause,
+          "a clause is (filter ...), (agg ...), (group ...) or (out ...)");
     if (have_end)
-      return fail_at(clause, "nothing follows agg or out");
+      return fail_at(clause, "nothing follows agg, group or out");
     if (is_atom(clause.kids[0], "filter")) {
       if (have_filter)
         return fail_at(clause, "a plan has one filter");
@@ -356,18 +378,23 @@ int build(const node_t &root, fx_plan_t &plan) {
         return -1;
     } else if (is_atom(clause.kids[0], "agg")) {
       have_end = true;
-      if (0 != read_aggs(clause, cols, plan))
+      if (0 != read_agg_clause(clause, cols, plan))
+        return -1;
+    } else if (is_atom(clause.kids[0], "group")) {
+      have_end = true;
+      if (0 != read_group(clause, cols, plan))
         return -1;
     } else if (is_atom(clause.kids[0], "out")) {
       have_end = true;
       if (0 != read_out(clause, cols, plan))
         return -1;
     } else {
-      return fail_at(clause.kids[0], "a clause is filter, agg or out");
+      return fail_at(clause.kids[0], "a clause is filter, agg, group or out");
     }
   }
   if (!have_end)
-    return fail_at(root, "a plan ends with (agg ...) or (out ...)");
+    return fail_at(root,
+                   "a plan ends with (agg ...), (group ...) or (out ...)");
   return fx_plan_check(plan);
 }
 
