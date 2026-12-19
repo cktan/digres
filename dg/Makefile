@@ -221,11 +221,25 @@ SERVER := $(SERVER)-fx
 # Only fx's scan and the planner's entry point to it need alternate objects.
 FX_DIR := ../fx
 LIBFX := $(FX_DIR)/build/libfx.a
-FX_PLANNER := $(OBJDIR)/fx/backend/optimizer/plan/planner.o
 FX_SCAN := $(OBJDIR)/fx/backend/access/sm/fx_scan.o
-OBJS := $(filter-out $(OBJDIR)/backend/optimizer/plan/planner.o,$(OBJS))
-OBJS += $(FX_PLANNER) $(FX_SCAN)
+OBJS += $(FX_SCAN)
+# One planner object serves both prototypes: a second copy would define
+# planner() twice. With DUCKDB=1 it has a path of its own and both flags,
+# so that make does not take the DuckDB-only object for it.
+OBJS := $(filter-out $(OBJDIR)/backend/optimizer/plan/planner.o \
+    $(DUCKDB_PLANNER),$(OBJS))
+ifeq ($(DUCKDB),1)
+FX_PLANNER := $(OBJDIR)/duckdb-fx/backend/optimizer/plan/planner.o
+$(FX_PLANNER): CPPFLAGS += -DDG_DUCKDB -DDG_FX
+
+$(OBJDIR)/duckdb-fx/%.o: src/%.c
+	@mkdir -p $(dir $@)
+	$(CXX) $(STD) $(OPT) $(CPPFLAGS) -MMD -MP -c -o $@ $<
+else
+FX_PLANNER := $(OBJDIR)/fx/backend/optimizer/plan/planner.o
 $(FX_PLANNER): CPPFLAGS += -DDG_FX
+endif
+OBJS += $(FX_PLANNER)
 $(FX_SCAN): CPPFLAGS += -I$(SM)/include -I$(FX_DIR)/include -I$(TY)/include
 $(FX_SCAN): STD := $(filter-out -w,$(STD)) -Wall
 

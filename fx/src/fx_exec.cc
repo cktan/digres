@@ -21,6 +21,7 @@
 
 #include "fx.h"
 #include "fx_internal.h"
+#include "ty_float.h"
 
 namespace {
 
@@ -73,23 +74,6 @@ struct fx_exec_t {
 
 namespace {
 
-/* Whether a float is NaN, for the integer types too, where it is not. */
-template <class T> bool is_nan(T v) {
-  if constexpr (std::is_floating_point_v<T>)
-    return isnan(v);
-  else
-    return false;
-}
-
-/* The order of min and max: NaN is above every number, as in PostgreSQL. */
-template <class T> bool less(T a, T b) {
-  if (is_nan(a))
-    return false;
-  if (is_nan(b))
-    return true;
-  return a < b;
-}
-
 /* Add the rows of one batch, where m[i] is 0, to an aggregate. */
 template <class T>
 int accumulate(agg_state_t &s, uint32_t n, const T *v, const uint8_t *m) {
@@ -110,11 +94,14 @@ int accumulate(agg_state_t &s, uint32_t n, const T *v, const uint8_t *m) {
     case FX_AGG_MAX: {
       const bool first = 0 == s.count;
       if constexpr (is_float) {
+        // ty's smaller and larger are PostgreSQL's transition functions: NaN
+        // is above every number, and on a tie the later value wins, so
+        // that -0.0 and 0.0 follow the rows' order. A float's order is the
+        // same in a double.
         const double cur = s.d, x = v[r];
-        const bool take =
-            FX_AGG_MIN == s.agg.kind ? less(x, cur) : less(cur, x);
-        if (first || take)
-          s.d = x;
+        s.d = first                      ? x
+              : FX_AGG_MIN == s.agg.kind ? ty_fp64_smaller(cur, x)
+                                         : ty_fp64_larger(cur, x);
       } else {
         const int64_t cur = s.i, x = v[r];
         const bool take = FX_AGG_MIN == s.agg.kind ? x < cur : x > cur;
@@ -243,6 +230,11 @@ const uint8_t *merge_flags(fx_exec_t &x, int32_t c) {
 
 /* Run the filter on the batch, and drop the rows it does not pass. */
 int run_filter(fx_exec_t &x) {
+  // A value that no column gives, such as a constant, carries no mark that a
+  // row is dead, so ty would compute it for the dead rows too. With no row
+  // live there is nothing to keep, and nothing that may fail.
+  if (0 == count_live(x.live.data(), x.batch.n))
+    return 0;
   const size_t np = x.plan.filter_cols.size();
   std::vector<ty_arg_t> args(np);
   for (size_t k = 0; k < np; ++k) {

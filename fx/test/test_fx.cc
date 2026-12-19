@@ -353,3 +353,74 @@ TEST_CASE("fx: result types") {
   plan.aggs.push_back({FX_AGG_SUM, 5});
   CHECK(-1 == fx_result_types(plan, types));
 }
+
+// Verify a filter whose value does not come from a column cannot raise an
+// error for rows that are not visible.
+// 1. Make a filter that rebinds its column to a constant and divides by 0.
+// 2. Run it on a batch whose every row is dead: no error, a count of 0.
+// 3. Run it on a batch with one live row: the error is the statement's.
+TEST_CASE("fx: a constant error and dead rows") {
+  // 1.
+  fx_plan_t plan = agg_plan({TY_EVAL_I32}, {{FX_AGG_COUNT_STAR}});
+  plan.filter = "(fn [x:i32.v] (let [x (splat.i32 1)]"
+                " (cmp.gt.i32.v (div.i32.v x (splat.i32 0)) (splat.i32 0))))";
+  plan.filter_cols = {0};
+
+  // 2.
+  mem_source_t s;
+  s.batches.push_back(batch_of({col_of<int32_t>({4, 6, 8})}, {1, 1, 1}));
+  fx_exec_t *x;
+  fx_result_t r;
+  REQUIRE(0 == fx_open(plan, mem_src(s), x));
+  REQUIRE(0 == fx_next(x, r));
+  CHECK(0 == result_at<int64_t>(r.cols[0], 0));
+  fx_close(x);
+
+  // 3.
+  mem_source_t s2;
+  s2.batches.push_back(batch_of({col_of<int32_t>({4, 6, 8})}, {1, 0, 1}));
+  REQUIRE(0 == fx_open(plan, mem_src(s2), x));
+  CHECK(-1 == fx_next(x, r));
+  CHECK(FX_ERR_EVAL == fx_errnum());
+  CHECK(TY_ERR_DIVZERO == fx_errty());
+  fx_close(x);
+}
+
+// Verify a tie of min or max keeps the later value, as PostgreSQL's
+// transition functions do, so that -0.0 and 0.0 follow row order.
+// 1. Aggregate -0.0 then 0.0 of a double, and of a float.
+// 2. Confirm min and max are 0.0, the second.
+// 3. Aggregate 0.0 then -0.0, and confirm -0.0, the second.
+TEST_CASE("fx: min and max of signed zeros") {
+  fx_exec_t *x;
+  fx_result_t r;
+
+  // 1.
+  mem_source_t s;
+  s.batches.push_back(
+      batch_of({col_of<double>({-0.0, 0.0}), col_of<float>({-0.0f, 0.0f})}));
+  REQUIRE(0 == fx_open(agg_plan({TY_EVAL_F64, TY_EVAL_F32}, {{FX_AGG_MIN, 0},
+                                                             {FX_AGG_MAX, 0},
+                                                             {FX_AGG_MIN, 1},
+                                                             {FX_AGG_MAX, 1}}),
+                       mem_src(s), x));
+  REQUIRE(0 == fx_next(x, r));
+
+  // 2.
+  CHECK_FALSE(std::signbit(result_at<double>(r.cols[0], 0)));
+  CHECK_FALSE(std::signbit(result_at<double>(r.cols[1], 0)));
+  CHECK_FALSE(std::signbit(result_at<float>(r.cols[2], 0)));
+  CHECK_FALSE(std::signbit(result_at<float>(r.cols[3], 0)));
+  fx_close(x);
+
+  // 3.
+  mem_source_t s2;
+  s2.batches.push_back(batch_of({col_of<double>({0.0, -0.0})}));
+  REQUIRE(0 ==
+          fx_open(agg_plan({TY_EVAL_F64}, {{FX_AGG_MIN, 0}, {FX_AGG_MAX, 0}}),
+                  mem_src(s2), x));
+  REQUIRE(0 == fx_next(x, r));
+  CHECK(std::signbit(result_at<double>(r.cols[0], 0)));
+  CHECK(std::signbit(result_at<double>(r.cols[1], 0)));
+  fx_close(x);
+}

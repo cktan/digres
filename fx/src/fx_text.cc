@@ -90,6 +90,10 @@ struct reader_t {
     if (depth > MAX_DEPTH)
       return fail_at(n, "forms nest too deep");
     const char c = text[pos];
+    // A NUL ends an atom (delimiter() uses strchr), so a form that starts at
+    // one would read no byte, and a list would never end.
+    if ('\0' == c)
+      return fail_at(n, "a NUL byte in the text");
     if (')' == c || ']' == c)
       return fail_at(n, "a closing bracket with no opening one");
     if ('(' == c || '[' == c) {

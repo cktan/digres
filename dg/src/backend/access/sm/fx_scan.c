@@ -40,32 +40,38 @@
 
 namespace {
 
-/* An error raised by the source, held until fx has returned. */
-struct source_error_t {
-  bool pg_error = false;
-  std::exception_ptr other;
-};
+  /* An error raised by the source, held until fx has returned. */
+  struct source_error_t {
+    bool pg_error = false;
+    std::exception_ptr other;
+  };
 
-/* The source: sm's batch scan of one int4 column. */
-struct sm_source_t {
-  source_error_t *error; /* the execution's, which outlives the source */
-  std::unique_ptr<sm_int4_scan_t, decltype(&smstore_end_int4_scan)> scan;
-  std::shared_ptr<const void> owner; /* keeps the batch's buffers alive */
-  std::vector<bool> deleted;
-  std::vector<uint8_t> dead;
-};
+  /* The source: sm's batch scan of one int4 column. */
+  struct sm_source_t {
+    source_error_t *error; /* the execution's, which outlives the source */
+    std::unique_ptr<sm_int4_scan_t, decltype(&smstore_end_int4_scan)> scan;
+    std::shared_ptr<const void> owner; /* keeps the batch's buffers alive */
+    std::vector<bool> deleted;
+    std::vector<uint8_t> dead;
+  };
 
-/* What a running node holds: fx's execution and the source's error. */
-struct fx_run_t {
-  fx_exec_t *exec = nullptr;
-  source_error_t error;
-};
+  /*
+   * What one execution of the scan holds: fx's execution and the source's
+   * error. A local owns it, so that it is released as an error unwinds: a
+   * failed portal never calls ExecutorEnd.
+   */
+  struct fx_run_t {
+    fx_exec_t *exec = nullptr;
+    source_error_t error;
+
+    /* Close fx, and with it the sm scan, whichever way the run ends. */
+    ~fx_run_t() { fx_close(exec); }
+  };
 
 } // namespace
 
 struct fx_state_t {
   CustomScanState scan;
-  fx_run_t *run;
   bool done;
 };
 
@@ -160,7 +166,8 @@ static void open_run(CustomScanState *scan, fx_run_t *run) {
       {},
       {}};
   // fx owns the source from this call, and closes it, on failure too.
-  if (0 != fx_open(fx_plan, fx_source_t{fx_sm_next, fx_sm_close, src}, run->exec))
+  if (0 !=
+      fx_open(fx_plan, fx_source_t{fx_sm_next, fx_sm_close, src}, run->exec))
     raise_fx_error(run);
 }
 
@@ -173,13 +180,14 @@ static TupleTableSlot *exec_fx(CustomScanState *scan) {
   if (state->done)
     return NULL;
   state->done = true;
-  state->run = new fx_run_t();
-  open_run(scan, state->run);
+  // The whole execution is in this call: open, read the row, close. The
+  // owner releases it if an error leaves.
+  auto run = std::make_unique<fx_run_t>();
+  open_run(scan, run.get());
 
   fx_result_t result;
-  if (0 != fx_next(state->run->exec, result))
-    raise_fx_error(state->run);
-  // The scan is released here, before the row goes up.
+  if (0 != fx_next(run->exec, result))
+    raise_fx_error(run.get());
   TupleTableSlot *slot = scan->ss.ss_ScanTupleSlot;
   ExecClearTuple(slot);
   for (size_t k = 0; k < result.cols.size(); ++k) {
@@ -189,16 +197,19 @@ static TupleTableSlot *exec_fx(CustomScanState *scan) {
     if (slot->tts_isnull[k])
       continue;
     if (TY_EVAL_I64 == col.type)
-      slot->tts_values[k] = Int64GetDatum(*static_cast<const int64 *>(col.values));
+      slot->tts_values[k] =
+          Int64GetDatum(*static_cast<const int64 *>(col.values));
     else if (TY_EVAL_I32 == col.type)
-      slot->tts_values[k] = Int32GetDatum(*static_cast<const int32 *>(col.values));
+      slot->tts_values[k] =
+          Int32GetDatum(*static_cast<const int32 *>(col.values));
     else
       ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
                       errmsg("fx gave a type the scan does not know")));
   }
   ExecStoreVirtualTuple(slot);
-  fx_close(state->run->exec);
-  state->run->exec = nullptr;
+  // The sm scan is released here, before the row goes up.
+  fx_close(run->exec);
+  run->exec = nullptr;
   if (scan->ss.ps.ps_ProjInfo) {
     scan->ss.ps.ps_ExprContext->ecxt_scantuple = slot;
     return ExecProject(scan->ss.ps.ps_ProjInfo);
@@ -206,25 +217,12 @@ static TupleTableSlot *exec_fx(CustomScanState *scan) {
   return slot;
 }
 
-/* Close what a run still holds, and free it. */
-static void free_run(fx_state_t *state) {
-  if (state->run) {
-    fx_close(state->run->exec);
-    delete state->run;
-    state->run = nullptr;
-  }
-}
-
-/* The end of the node, early or not: release the scan. */
-static void end_fx(CustomScanState *scan) {
-  free_run(reinterpret_cast<fx_state_t *>(scan));
-}
+/* Nothing is held between calls: the run lived in exec_fx. */
+static void end_fx(CustomScanState *) {}
 
 /* A rescan runs the aggregate again. */
 static void rescan_fx(CustomScanState *scan) {
-  auto *state = reinterpret_cast<fx_state_t *>(scan);
-  free_run(state);
-  state->done = false;
+  reinterpret_cast<fx_state_t *>(scan)->done = false;
 }
 
 static const CustomExecMethods exec_methods{
@@ -247,8 +245,8 @@ static const CustomScanMethods scan_methods{"FX colstore aggregate",
                                             create_fx_state};
 
 /* Plan the aggregate as a custom scan over one base relation. */
-static Plan *plan_fx(PlannerInfo *, RelOptInfo *, CustomPath *path,
-                     List *tlist, List *, List *) {
+static Plan *plan_fx(PlannerInfo *, RelOptInfo *, CustomPath *path, List *tlist,
+                     List *, List *) {
   auto *plan = makeNode(CustomScan);
   plan->scan.scanrelid = intVal(lthird(path->custom_private));
   plan->scan.plan.targetlist = tlist;
@@ -282,7 +280,8 @@ static const char *compare_name(Oid proc) {
   return NULL;
 }
 
-/* Whether e is a Var of the relation's int4 column; its number goes to attnum. */
+/* Whether e is a Var of the relation's int4 column; its number goes to attnum.
+ */
 static bool int4_column(Node *e, Index relid, AttrNumber &attnum) {
   if (!IsA(e, Var))
     return false;
@@ -297,8 +296,8 @@ static bool int4_column(Node *e, Index relid, AttrNumber &attnum) {
 }
 
 /* Write the filter clause for the one qual, or leave text alone if none. */
-static bool filter_text(RelOptInfo *input, PlannerInfo *root, AttrNumber &attnum,
-                        std::string &text) {
+static bool filter_text(RelOptInfo *input, PlannerInfo *root,
+                        AttrNumber &attnum, std::string &text) {
   if (NIL == input->baserestrictinfo)
     return true;
   auto *rte = planner_rt_fetch(input->relid, root);
@@ -352,16 +351,16 @@ static bool agg_text(Node *expr, Index relid, AttrNumber &attnum,
     return false;
   }
   if (1 != list_length(agg->args) ||
-      !int4_column(reinterpret_cast<Node *>(linitial_node(TargetEntry, agg->args)->expr),
-                   relid, attnum))
+      !int4_column(
+          reinterpret_cast<Node *>(linitial_node(TargetEntry, agg->args)->expr),
+          relid, attnum))
     return false;
   text += " (" + std::string(name) + " x)";
   return true;
 }
 
 /* Offer the opt-in path for an ungrouped aggregate of one int4 column. */
-void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input,
-                    RelOptInfo *grouped) {
+void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
   const char *mode = GetConfigOption("digres.fx", true, false);
   if (NULL == mode || 0 != strcmp(mode, "on"))
     return;

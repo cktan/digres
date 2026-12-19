@@ -163,3 +163,30 @@ TEST_CASE("fx text: limits and ty's part") {
   CHECK(FX_ERR_INVALID == fx_errnum());
   CHECK(1 == s.closed);
 }
+
+// Verify a NUL byte in a plan's text is refused, and the reader does not
+// loop on it.
+// 1. Compile a plan with a NUL in a list, in the columns, and after the plan.
+// 2. Confirm each fails with FX_ERR_INVALID at the NUL's line and column.
+TEST_CASE("fx text: a NUL byte") {
+  // 1.
+  auto text = [](const char *s, size_t n) { return std::string(s, n); };
+  const std::string texts[] = {
+      text("(plan [x:i32] (agg (count\0 x)))", 31),
+      text("(plan [x:i32\0] (agg (count)))", 29),
+      text("(plan [x:i32] (agg (count)))\0 (x", 32),
+      text("(plan [x:i32] (agg (count)))\0", 29),
+  };
+  const char *expect[] = {
+      "1:26: a NUL byte in the text", "1:13: a NUL byte in the text",
+      "1:29: text after the plan form", "1:29: text after the plan form"};
+
+  // 2.
+  for (size_t i = 0; i < 4; ++i) {
+    fx_plan_t plan;
+    INFO(i);
+    CHECK(-1 == fx_plan_compile(texts[i].data(), texts[i].size(), plan));
+    CHECK(FX_ERR_INVALID == fx_errnum());
+    CHECK(std::string(expect[i]) == fx_errmsg());
+  }
+}
