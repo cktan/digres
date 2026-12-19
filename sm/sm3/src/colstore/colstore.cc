@@ -855,10 +855,9 @@ int col_scan_advance(col_scan_t *c) {
   }
 }
 
-/* The next row of the row groups; see colstore.h. */
-int col_scan_next(col_scan_t *c, uint64_t &id, std::string_view &tuple) {
-  const table_def_t &def = tbl_def(c->table);
-  const size_t ncols = def.columns.size();
+/* The next row of the row groups, as datums; see colstore.h. */
+int col_scan_row(col_scan_t *c, uint64_t &id) {
+  const size_t ncols = tbl_def(c->table).columns.size();
   for (;;) {
     if (!c->open) {
       // The next row group that may hold a row.
@@ -892,14 +891,25 @@ int col_scan_next(col_scan_t *c, uint64_t &id, std::string_view &tuple) {
     if (id < c->id_lo || id > c->id_hi) {
       continue;
     }
-    if (sm2::tup_encode(def.desc, c->values,
-                        std::span<const bool>(c->isnull.get(), ncols),
-                        c->tuple) != 0) {
-      return -1;
-    }
-    tuple = c->tuple;
     return 0;
   }
+}
+
+/* The next row of the row groups, as a tuple; see colstore.h. */
+int col_scan_next(col_scan_t *c, uint64_t &id, std::string_view &tuple) {
+  const table_def_t &def = tbl_def(c->table);
+  int r = col_scan_row(c, id);
+  if (r != 0) {
+    return r;
+  }
+  if (sm2::tup_encode(
+          def.desc, c->values,
+          std::span<const bool>(c->isnull.get(), def.columns.size()),
+          c->tuple) != 0) {
+    return -1;
+  }
+  tuple = c->tuple;
+  return 0;
 }
 
 namespace {

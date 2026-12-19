@@ -1973,6 +1973,15 @@ int tbl_scannxt(scan_t* scan, uint64_t& id, pin_ref_t& ref,
 int tbl_scannxt(scan_t* scan, uint64_t& id, std::string_view& tuple);
 
 /*
+ * tbl_scannxt for a caller that reads the row by ref alone. The pin
+ * of a column store table's row group row holds its datums, not its
+ * bytes: pin_deform copies them, and pin_tuple makes the tuple at its
+ * first call (../COLSTORE.md §12.3). A by-reference datum points into
+ * the row group, and lasts as long as the ref.
+ */
+int tbl_scannxt(scan_t* scan, uint64_t& id, pin_ref_t& ref);
+
+/*
  * Open a cursor over every row of the table, in the order of its
  * key: its primary key's, one sorted run, or with none its _id's
  * (../CLUSTER.md §5). What a sequential scan reads. It seeks no _id

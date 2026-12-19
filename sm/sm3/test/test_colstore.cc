@@ -22,6 +22,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <optional>
 #include <random>
 #include <set>
 #include <string>
@@ -611,6 +612,243 @@ TEST_CASE("a scan gives a row group's row its key, as a delta row's") {
   CHECK(in_rg > 0);
   CHECK(in_delta > 0);
   CHECK(in_rg + in_delta == size_t(rg_n + rg_n / 5 + 10));
+}
+
+namespace {
+
+/*
+ * Make the table w of each kind of datum: int4, int8, float8, bool, a
+ * uuid (by reference, fixed), and text, bytea and text (varlenas); its
+ * oid.
+ */
+uint64_t make_kinds(col_db_t &db) {
+  std::vector<sm3::column_spec_t> cols = {
+      {"a", sm2::type_int4.code, -1, true},
+      {"b", sm2::type_int8.code, -1, false},
+      {"c", sm2::type_float8.code, -1, false},
+      {"d", sm2::type_bool.code, -1, false},
+      {"e", sm2::type_uuid.code, -1, false},
+      {"f", sm2::type_text.code, -1, false},
+      {"g", sm2::type_bytea.code, -1, false},
+      {"h", sm2::type_text.code, -1, false}};
+  uint64_t oid = 0;
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "w", cols, oid, true) == 0);
+  return oid;
+}
+
+/*
+ * Row i of w: f past 126 bytes, a 4-byte header, every third row; h
+ * past 2,048 bytes, annexed, every seventh; one column null every
+ * fifth. Not copied: its datums point into its strings.
+ */
+struct kinds_row_t {
+  static constexpr size_t n = 8;
+  sm2::datum_t d[n];
+  bool null[n] = {};
+  std::string e, f, g, h;
+
+  explicit kinds_row_t(int i)
+      : e(16, static_cast<char>(i)),
+        f(sm2::make_varlena(0 == i % 3 ? std::string(200 + i % 50, 'f')
+                                       : "f" + std::to_string(i))),
+        g(sm2::make_varlena(std::string(1 + i % 9, static_cast<char>(i)))),
+        h(sm2::make_varlena(0 == i % 7 ? std::string(3000, 'h')
+                                       : "h" + std::to_string(i % 11))) {
+    d[0] = sm2::datum_from_int32(i);
+    d[1] = sm2::datum_from_int64(int64_t{i} * -1000003);
+    d[2] = sm2::datum_from_double(i / 3.0);
+    d[3] = sm2::datum_from_bool(0 == i % 2);
+    d[4] = sm2::datum_from_ptr(e.data());
+    d[5] = sm2::datum_from_ptr(f.data());
+    d[6] = sm2::datum_from_ptr(g.data());
+    d[7] = sm2::datum_from_ptr(h.data());
+    if (0 == i % 5) {
+      null[1 + (i / 5) % 7] = true;
+    }
+  }
+  kinds_row_t(const kinds_row_t &) = delete;
+};
+
+/* The bytes of datum d of column k of t, or nullopt if null. */
+std::optional<std::string> datum_of(sm3::table_t *t, size_t k, sm2::datum_t d,
+                                    bool null) {
+  if (null) {
+    return std::nullopt;
+  }
+  const sm2::attribute_t &a = sm3::tbl_def(t).desc.schema[k];
+  std::string_view b;
+  REQUIRE(sm2::datum_bytes(a.type, a.typmod, d, b) == 0);
+  return std::string(b);
+}
+
+} // namespace
+
+// Verify a row group's row read by ref alone, as datums, gives what
+// its tuple gives, for each kind of datum (../COLSTORE.md §12.3).
+// 1. Load R + R/5 rows of w, and insert 10 rows into the delta store.
+// 2. Scan w for the bytes: each row's _id and tuple.
+// 3. Scan w by ref alone: each row has the _id of the first scan, and
+//    pin_tuple gives its tuple, before and after a deform.
+// 4. pin_deform, whole and in two steps, and pin_decode of each
+//    column give the bytes and nulls of the tuple's deform.
+// 5. A deform past the schema fails with SM_ERR_INVALID.
+// 6. Row group rows and delta rows were both read, and a row group's
+//    annexed value: its datum is a pointer, as in the tuple.
+TEST_CASE("a row group's row read by ref gives the datums of its tuple") {
+  col_db_t db;
+  db.begin();
+  uint64_t w = make_kinds(db);
+  db.commit();
+  // 1. Row groups, and delta rows.
+  const int n = rg_n + rg_n / 5;
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, w, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::loader_t *l = nullptr;
+  REQUIRE(sm3::tbl_load_open(t, l) == 0);
+  for (int i = 0; i < n; i++) {
+    kinds_row_t r(i);
+    uint64_t id = 0;
+    REQUIRE_MESSAGE(sm3::tbl_load_add(l, r.d, r.null, id) == 0, sm1::errmsg());
+  }
+  REQUIRE(sm3::tbl_load_close(l) == 0);
+  for (int i = n; i < n + 10; i++) {
+    kinds_row_t r(i);
+    uint64_t id = 0;
+    REQUIRE(sm3::tbl_insert(t, r.d, r.null, id) == 0);
+  }
+  sm3::tbl_close(t);
+  db.commit();
+  REQUIRE(row_groups(db, w) >= 1);
+
+  db.begin();
+  REQUIRE(sm3::tbl_open(db.ss, w, sm1::SM_LOCKMODE_IS, t) == 0);
+  const size_t ncols = kinds_row_t::n;
+  // 2. The bytes.
+  std::vector<std::pair<uint64_t, std::string>> want;
+  sm3::scan_t *scan = nullptr;
+  REQUIRE(sm3::tbl_scan_rows(t, scan) == 0);
+  uint64_t id;
+  std::string_view tuple;
+  while (sm3::tbl_scannxt(scan, id, tuple) == 0) {
+    want.emplace_back(id, std::string(tuple));
+  }
+  sm3::tbl_scanend(scan);
+  REQUIRE(want.size() == size_t(n + 10));
+  // 3. By ref alone.
+  REQUIRE(sm3::tbl_scan_rows(t, scan) == 0);
+  sm3::pin_ref_t ref;
+  size_t at = 0, in_rg = 0, in_delta = 0, annexed = 0;
+  while (sm3::tbl_scannxt(scan, id, ref) == 0) {
+    REQUIRE(at < want.size());
+    CAPTURE(id);
+    CHECK(id == want[at].first);
+    const std::string &bytes = want[at].second;
+    sm2::datum_t td[ncols], pd[ncols], sd[ncols];
+    bool tn[ncols], pn[ncols], sn[ncols];
+    REQUIRE(sm2::tup_deform(sm3::tbl_def(t).desc, bytes, td, tn) == 0);
+    // 4. Whole, before the tuple is made; then in two steps after.
+    REQUIRE(sm3::pin_deform(ref, 0, ncols, pd, pn) == 0);
+    std::string_view pt;
+    REQUIRE(sm3::pin_tuple(ref, pt) == 0);
+    CHECK(pt == bytes);
+    REQUIRE(sm3::pin_deform(ref, 0, 3, sd, sn) == 0);
+    REQUIRE(sm3::pin_deform(ref, 3, ncols, sd, sn) == 0);
+    for (size_t k = 0; k < ncols; k++) {
+      CAPTURE(k);
+      const auto expect = datum_of(t, k, td[k], tn[k]);
+      CHECK(datum_of(t, k, pd[k], pn[k]) == expect);
+      CHECK(datum_of(t, k, sd[k], sn[k]) == expect);
+      sm2::datum_t v;
+      bool vn;
+      REQUIRE(sm3::pin_decode(ref, k, v, vn) == 0);
+      CHECK(datum_of(t, k, v, vn) == expect);
+    }
+    // 5. Past the schema.
+    sm2::datum_t over[ncols + 1];
+    bool over_n[ncols + 1];
+    CHECK(sm3::pin_deform(ref, 0, ncols + 1, over, over_n) == -1);
+    CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+    const bool rg = 0 != sm3::tbl_scan_place(scan).rg_id;
+    (rg ? in_rg : in_delta)++;
+    const auto h = datum_of(t, 7, pd[7], pn[7]);
+    annexed += rg && h && sm2::varlena_is_toast(*h);
+    at++;
+  }
+  sm3::tbl_scanend(scan);
+  sm3::tbl_close(t);
+  db.commit();
+  // 6. Both kinds of row.
+  CHECK(at == want.size());
+  CHECK(in_rg > 0);
+  CHECK(in_delta > 0);
+  CHECK(annexed > 0);
+}
+
+// Verify a ref to a row group's row as datums goes stale as a ref to
+// bytes does.
+// 1. Load R rows of w; in a transaction, set a savepoint and read the
+//    first row by ref alone.
+// 2. Roll back to the savepoint: the ref, if not stale, still gives
+//    the row's datums.
+// 3. release_all_pins: the ref is stale, and the cursor reads on.
+// 4. The next row makes the ref before it stale.
+TEST_CASE("a ref to a row group's datums goes stale as a ref to bytes") {
+  col_db_t db;
+  db.begin();
+  uint64_t w = make_kinds(db);
+  db.commit();
+  // 1. A row group; the first row by ref.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, w, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::loader_t *l = nullptr;
+  REQUIRE(sm3::tbl_load_open(t, l) == 0);
+  for (int i = 0; i < rg_n; i++) {
+    kinds_row_t r(i);
+    uint64_t id = 0;
+    REQUIRE(sm3::tbl_load_add(l, r.d, r.null, id) == 0);
+  }
+  REQUIRE(sm3::tbl_load_close(l) == 0);
+  sm3::tbl_close(t);
+  db.commit();
+  REQUIRE(row_groups(db, w) >= 1);
+  db.begin();
+  REQUIRE(sm3::savepoint(db.ss) == 1);
+  REQUIRE(sm3::tbl_open(db.ss, w, sm1::SM_LOCKMODE_IS, t) == 0);
+  sm3::scan_t *scan = nullptr;
+  REQUIRE(sm3::tbl_scan_rows(t, scan) == 0);
+  uint64_t id;
+  sm3::pin_ref_t ref;
+  REQUIRE(sm3::tbl_scannxt(scan, id, ref) == 0);
+  REQUIRE(sm3::tbl_scan_place(scan).rg_id != 0);
+  sm2::datum_t d[kinds_row_t::n];
+  bool nl[kinds_row_t::n];
+  REQUIRE(sm3::pin_deform(ref, 0, kinds_row_t::n, d, nl) == 0);
+  const auto first = datum_of(t, 5, d[5], nl[5]);
+  // 2. The rollback.
+  REQUIRE(sm3::rollback(db.ss, 1) == 0);
+  if (sm3::pin_deform(ref, 0, kinds_row_t::n, d, nl) == 0) {
+    CHECK(datum_of(t, 5, d[5], nl[5]) == first);
+  } else {
+    CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+  }
+  // 3. release_all_pins.
+  sm3::release_all_pins(db.ss);
+  std::string_view v;
+  CHECK(sm3::pin_tuple(ref, v) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+  CHECK(sm3::pin_deform(ref, 0, kinds_row_t::n, d, nl) == -1);
+  REQUIRE(sm3::tbl_scannxt(scan, id, ref) == 0);
+  REQUIRE(sm3::pin_tuple(ref, v) == 0);
+  // 4. The next row.
+  sm3::pin_ref_t before = ref;
+  REQUIRE(sm3::tbl_scannxt(scan, id, ref) == 0);
+  CHECK(sm3::pin_deform(before, 0, kinds_row_t::n, d, nl) == -1);
+  CHECK(sm3::pin_deform(ref, 0, kinds_row_t::n, d, nl) == 0);
+  sm3::tbl_scanend(scan);
+  sm3::tbl_close(t);
+  db.commit();
 }
 
 // Verify the seal moves the delta store's first rows into a row group,

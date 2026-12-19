@@ -21,8 +21,10 @@
 
 /*
  * A pin: one row's bytes kept in memory, and how far they are
- * deformed. It is on one of its session's lists: free, held by a
- * read or a write, or a cursor's.
+ * deformed; or, for a row of a row group a cursor reads, the row's
+ * datums, its tuple made only if asked (../COLSTORE.md §12.3). It is
+ * on one of its session's lists: free, held by a read or a write, or
+ * a cursor's.
  */
 namespace sm3 {
 struct col_scan_t;
@@ -32,6 +34,13 @@ struct sm3::pin_t {
   sm1::rawpin_t *raw = nullptr; /* a read's row; made with the pin */
   std::string_view row;         /* the row's bytes; empty when free */
   std::string own;              /* a row group's row, which no raw pin holds */
+  /*
+   * A row group's row as datums and null flags, one each a column of
+   * def, which the cursor holds until its next row; nullptr for a row
+   * of bytes. Its tuple is made into own, and row, when asked.
+   */
+  const sm2::datum_t *datums = nullptr;
+  const bool *nulls = nullptr;
   std::shared_ptr<const table_def_t> def; /* the row's layout */
   sm2::tup_reader_t reader;     /* how far it is deformed; begun lazily */
   uint64_t gen = 1;             /* increased on each release */
@@ -165,6 +174,13 @@ void pin_scan_hold(pin_t *pin, scan_t *scan,
 
 /* Point a cursor's pin at row, its next row, or none: refs go stale. */
 void pin_scan_move(pin_t *pin, std::string_view row);
+
+/*
+ * Point a cursor's pin at its next row as datums and nulls, one each a
+ * column of the pin's def, which the cursor keeps until its next row:
+ * refs go stale.
+ */
+void pin_scan_datums(pin_t *pin, const sm2::datum_t *datums, const bool *nulls);
 
 /* Release a held or a cursor's pin to the pool: refs go stale. */
 void pin_release(pin_t *pin);

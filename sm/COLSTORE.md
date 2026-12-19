@@ -1235,12 +1235,12 @@ All access is by scan. A scan takes three things from digres:
   safe ([`sm3/SM3_DESIGN.md`](sm3/SM3_DESIGN.md) §5).
 - **A column of a bound is read,** though the projection does
   not name it: the filter tests it.
-- **A scan hands out one row at a time** through `sm.h`, as an
-  sm2 tuple that sm3 forms from the projected columns' datums,
-  with null for a column not read. The tuple has a 64 KiB
-  limit and holds a pointer for each annexed value. Returning
-  datums directly is in [`NEXT.md`](NEXT.md). The row's name
-  is `(place, _id)` (§8).
+- **A scan hands out one row at a time** through `sm.h`. A
+  cursor read by ref alone gives an RG's row as the projected
+  columns' datums, with null for a column not read (§12.3).
+  Another gives it as an sm2 tuple that sm3 forms from them.
+  The tuple has a 64 KiB limit and holds a pointer for each
+  annexed value. The row's name is `(place, _id)` (§8).
 - **PostgreSQL's table access method has no projection
   argument for a sequential scan.** digres takes the columns
   from the scan's plan: its target list and quals. Its planner
@@ -1387,6 +1387,94 @@ and the bound `x = 10`. A test of a text column, such as `t =
 - **A column that no predicate names is not read.**
 - **A dictionary CG of a numeric column is still expanded** for
   the program, which reads flat values.
+
+### 12.3 A row of an RG as datums
+
+**Status: built** (proposal A below). The tests are in
+`sm3/test/test_colstore.cc`: a row group's row read by ref gives
+the datums of its tuple, and its ref goes stale as a ref to
+bytes does.
+
+**The problem.** A scan forms an sm2 tuple from the datums of
+each row of an RG (`col_scan_next()`, `tup_encode()`). digres
+then decodes the tuple again (`sm_pin_deform()`). The tuple
+exists only to cross `sm.h`. On 2,000,000 rows of
+`../bench/colcursor.sh`'s table, release build, 2026-12-19
+(latency the mean of three 5 s runs of `pgbench`; shares of the
+time from `perf`):
+
+| Query | Latency | `tup_encode` | `rg_read_next` | executor |
+| --- | --: | --: | --: | --: |
+| `count(*)` | 197 ms | 39% | 20% | 25% |
+| `count(*) … where x < 1000001` | 285 ms | 33% | 15% | 35% |
+
+`count(*)` reads no column, but each row is encoded as a tuple
+of nulls.
+
+**The design.** The pin of an RG's row holds the scan's
+datums, not tuple bytes. `sm.h` and digres do not change.
+
+1. `col_scan_next()` stops after `rg_read_next()`. Its datums
+   and null flags stay in the cursor (`col_scan_t::values`,
+   `isnull`).
+2. `tbl_scannxt()` with a ref alone (`sm_row_scannxt()`'s
+   second form) points the pin at them (`pin_scan_datums()`).
+   The pin has a kind: bytes or datums.
+3. `pin_deform()` and `pin_decode()` of a datums pin copy
+   datums out. They parse nothing.
+4. `pin_tuple()` of a datums pin encodes the tuple at its first
+   call, into a string of the pin. Of a sequential scan's rows,
+   digres reads the bytes only for a write by the scan
+   (`scan_tuple()` in `smstore.c`), whose scan reads every
+   column. `entry_from_row()` reads them too, but of an index's
+   entries, not of an RG's rows.
+5. `tbl_scannxt()` with a `tuple` still gives the bytes, with a
+   ref or without. ANALYZE's sample and the index build use
+   them.
+
+**What a datum points to.** A datum by reference points into
+the CG's decoded body (§5.5), not into a tuple. The rule of
+`sm.h` does not change: a value lasts as long as the ref. The
+next `tbl_scannxt()` makes the ref stale. The RG closes only
+in a later call (`rg_read_close()`), after its last row's ref
+is stale.
+
+**Tradeoffs.**
+
+| | A. datums pin (built) | B. digres fills the slot |
+| --- | --- | --- |
+| What changes | sm3's pin and cursor | `smstore_getnext()`, a call in `sm.h` |
+| Columns copied | only those digres deforms | every column read, at each row |
+| `count(*)` | copies nothing | copies the null flags |
+| Risk | a second kind of pin in every pin call | a second slot path in digres |
+
+B follows the tree entries' path (`sm_row_scan_cols()`). It
+copies each row's columns into the slot at once. The slot of A
+stays lazy (`TTSOpsSmRow`).
+
+**Risks, and what the tests found.**
+
+- **The varlena header.** A tuple stores each varlena in its
+  shortest form. A CG can hold a 4-byte header (§5.5). digres's
+  functions read both forms, but `datumIsEqual()` compares the
+  header bytes. The test compares the bytes of each datum, from
+  the pin and from the tuple, headers included, of `int4`,
+  `int8`, `float8`, `bool`, `uuid`, `text` and `bytea`, with a
+  4-byte header and a 1-byte one: they are the same.
+- **An annexed value** is a pointer in the CG, as in the tuple.
+  The test reads one through a datums pin.
+- **A rollback to a savepoint** leaves a column cursor open, so
+  the datums stay. `release_all_pins()`, the cursor's next row
+  and the end of the transaction make the ref stale.
+
+**The gain.** `tup_encode()`, `measure()`, `tup_read()` and
+their copies go. Measured as the table above, on the same day:
+`count(*)` 197 to 116 ms, and the pushed count 285 to 175 ms.
+What is left is `rg_read_next()` and the executor.
+
+**Not in this proposal.** The executor tests again the qual
+that the filter applied exactly (§12, `NEXT.md`). Batches wait
+for a columnar executor (§12).
 
 ---
 

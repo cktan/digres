@@ -3341,9 +3341,15 @@ int tbl_idx_scan_rows(table_t *table, uint64_t index, const sm2::bound_t *lo,
                      "table: no index " + std::to_string(index));
 }
 
-/* The next row, in the cursor's pin; see sm3.h. */
-int tbl_scannxt(scan_t *scan, uint64_t &id, pin_ref_t &ref,
-                std::string_view &tuple) {
+namespace {
+
+/*
+ * The next row, in the cursor's pin, which ref then names: tbl_scannxt's
+ * body. A row group's row is its tuple in tuple if bytes; else its
+ * datums in the pin, and tuple empty (../COLSTORE.md §12.3).
+ */
+int scan_next(scan_t *scan, uint64_t &id, pin_ref_t &ref,
+              std::string_view &tuple, bool bytes) {
   ref = pin_ref_t{};
   if (scan->closed) {
     tuple = {};
@@ -3352,7 +3358,9 @@ int tbl_scannxt(scan_t *scan, uint64_t &id, pin_ref_t &ref,
   int rc = 1;
   // A column store table's row groups, then its delta store's rows.
   if (scan->col) {
-    rc = col_scan_next(scan->col, id, tuple);
+    tuple = {};
+    rc = bytes ? col_scan_next(scan->col, id, tuple)
+               : col_scan_row(scan->col, id);
     if (rc == 1) {
       col_scan_close(scan->col);
       scan->col = nullptr;
@@ -3387,12 +3395,31 @@ int tbl_scannxt(scan_t *scan, uint64_t &id, pin_ref_t &ref,
     scan->col_key.clear();
   }
   // Every ref to the row before goes stale, whatever comes next.
-  pin_scan_move(scan->pin, rc == 0 ? tuple : std::string_view());
+  if (0 == rc && !bytes && nullptr != scan->col) {
+    pin_scan_datums(scan->pin, scan->col->values.data(),
+                    scan->col->isnull.get());
+  } else {
+    pin_scan_move(scan->pin, rc == 0 ? tuple : std::string_view());
+  }
   // An entry handed out with its row unread names no row.
   if (rc == 0 && !(scan->entries && scan->unread[scan->last])) {
     ref = pin_ref_t{scan->pin, scan->pin->gen};
   }
   return rc;
+}
+
+} // namespace
+
+/* The next row, in the cursor's pin, and its bytes; see sm3.h. */
+int tbl_scannxt(scan_t *scan, uint64_t &id, pin_ref_t &ref,
+                std::string_view &tuple) {
+  return scan_next(scan, id, ref, tuple, true);
+}
+
+/* The next row, in the cursor's pin alone; see sm3.h. */
+int tbl_scannxt(scan_t *scan, uint64_t &id, pin_ref_t &ref) {
+  std::string_view tuple;
+  return scan_next(scan, id, ref, tuple, false);
 }
 
 /* Hand out a tree's entries with their rows unread; see sm3.h. */

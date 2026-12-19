@@ -1307,8 +1307,8 @@ sm_row_place_t sm_row_scan_place(const sm_row_scan_t *scan) {
 int sm_row_scannxt(sm_row_scan_t *scan, uint64_t *id, sm_pin_ref_t *ref) {
   return guard(nullptr, [&] {
     sm3::pin_ref_t r;
-    std::string_view v;
-    int rc = sm3::tbl_scannxt(rel_scan_of(scan), *id, r, v);
+    // By ref alone: a row group's row stays datums (../COLSTORE.md §12.3).
+    int rc = sm3::tbl_scannxt(rel_scan_of(scan), *id, r);
     *ref = sm_pin_ref_t{r.pin, r.gen};
     return rc;
   });

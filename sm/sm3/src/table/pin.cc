@@ -55,6 +55,7 @@ void drop(sm3::pin_t *p) {
   // SuperVersion it holds.
   sm1::unpin(p->raw);
   p->row = {};
+  p->datums = nullptr;
   p->reader = {};
   p->gen++;
 }
@@ -103,6 +104,7 @@ pin_t *pin_reread(pin_ref_t &ref) {
   unlink(p->session->pins_held, p);
   // The raw pin keeps the row's iterator; sm1's read replaces the row.
   p->row = {};
+  p->datums = nullptr;
   p->reader = {};
   p->gen++;
   return p;
@@ -117,6 +119,7 @@ void pin_hold(pin_t *p, const std::shared_ptr<const table_def_t> &def,
     p->def = def;
   }
   p->row = row;
+  p->datums = nullptr;
   p->reader = {};
   link(p->session->pins_held, p);
   ref = pin_ref_t{p, p->gen};
@@ -127,6 +130,7 @@ void pin_put(pin_t *p) {
   // No ref was given out for it, but drop what it may hold.
   sm1::unpin(p->raw);
   p->row = {};
+  p->datums = nullptr;
   link(p->session->pins_free, p);
 }
 
@@ -142,6 +146,17 @@ void pin_scan_hold(pin_t *p, scan_t *scan,
 void pin_scan_move(pin_t *p, std::string_view row) {
   // The cursor's iterator holds the bytes; the pin only views them.
   p->row = row;
+  p->datums = nullptr;
+  p->reader = {};
+  p->gen++;
+}
+
+/* Point a cursor's pin at its next row as datums; see pin.h. */
+void pin_scan_datums(pin_t *p, const sm2::datum_t *datums, const bool *nulls) {
+  // The cursor holds the datums; the tuple is made only if asked.
+  p->row = {};
+  p->datums = datums;
+  p->nulls = nulls;
   p->reader = {};
   p->gen++;
 }
@@ -227,6 +242,19 @@ int pin_deform(pin_ref_t ref, size_t from, size_t n,
     return stale();
   }
   pin_t *p = ref.pin;
+  // A row group's row: its datums, copied.
+  if (p->datums) {
+    const size_t ncols = p->def->columns.size();
+    if (n > ncols || datums.size() < n || isnull.size() < n) {
+      return sm1::seterr(sm1::SM_ERR_INVALID,
+                         "pin: deform past the schema, or outputs too short");
+    }
+    for (size_t i = from; i < n; i++) {
+      datums[i] = p->datums[i];
+      isnull[i] = p->nulls[i];
+    }
+    return 0;
+  }
   sm2::tup_reader_t &r = p->reader;
   // Begun on the first deform, so a row nobody deforms is never
   // parsed; begun again for a caller that is behind it.
@@ -243,8 +271,18 @@ int pin_decode(pin_ref_t ref, size_t ordinal, sm2::datum_t &val, bool &isnull) {
   if (!live(ref)) {
     return stale();
   }
-  return sm2::tup_decode(ref.pin->def->desc, ref.pin->row, ordinal, val,
-                         isnull);
+  const pin_t *p = ref.pin;
+  // A row group's row: its datum.
+  if (p->datums) {
+    if (ordinal >= p->def->columns.size()) {
+      return sm1::seterr(sm1::SM_ERR_INVALID,
+                         "pin: decode of an attribute past the schema");
+    }
+    val = p->datums[ordinal];
+    isnull = p->nulls[ordinal];
+    return 0;
+  }
+  return sm2::tup_decode(p->def->desc, p->row, ordinal, val, isnull);
 }
 
 /* The bytes of the row ref pins; see sm3.h. */
@@ -253,7 +291,19 @@ int pin_tuple(pin_ref_t ref, std::string_view &tuple) {
     tuple = {};
     return stale();
   }
-  tuple = ref.pin->row;
+  pin_t *p = ref.pin;
+  // A row group's row: its tuple, made at the first call.
+  if (p->datums && p->row.empty()) {
+    const size_t ncols = p->def->columns.size();
+    if (sm2::tup_encode(p->def->desc,
+                        std::span<const sm2::datum_t>(p->datums, ncols),
+                        std::span<const bool>(p->nulls, ncols), p->own) != 0) {
+      tuple = {};
+      return -1;
+    }
+    p->row = p->own;
+  }
+  tuple = p->row;
   return 0;
 }
 

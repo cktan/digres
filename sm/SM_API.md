@@ -1520,6 +1520,11 @@ Moves to the next row. Returns 0 with it, 1 at the end, or -1.
   names it, for `sm_pin_deform`. `*ref` is zero on 1 or -1. The
   cursor's next call, its close, `sm_release_all_pins` and the
   end of its transaction make the ref stale.
+- In the second form, the pin of a row of a column store table's
+  row group holds the row's datums, not its bytes
+  ([`COLSTORE.md`](COLSTORE.md#123-a-row-of-an-rg-as-datums)
+  §12.3). `sm_pin_deform` copies them, and `sm_pin_tuple` makes
+  the bytes at its first call.
 - On a cursor set by `sm_row_scan_entries`, an entry with its row
   unread leaves `*ref` zero on 0.
 
@@ -2976,9 +2981,11 @@ attribute and is at least `n` long. The call resumes where the
 last deform of the row stopped. If `from` is before that point,
 it starts again at attribute 0 and fills those places too. It
 checks only what it reads. A by-reference value points into the
-row.
+row, or, for a row group's row, into the row group. It lasts as
+long as the ref.
 
-Errors: `SM_ERR_INVALID` (a stale ref).
+Errors: `SM_ERR_INVALID` (a stale ref, or `n` past the column
+count).
 
 ### `sm_pin_decode`
 
@@ -2998,8 +3005,10 @@ Errors: `SM_ERR_INVALID` (a stale ref).
 int sm_pin_tuple(sm_pin_ref_t ref, const void** tuple, size_t* len);
 ```
 
-Gives the bytes of the row `ref` pins. On a stale ref, `*tuple`
-is NULL and `*len` is 0.
+Gives the bytes of the row `ref` pins. For a row group's row the
+pin holds datums: the first call makes the bytes, which last as
+long as the ref. On a stale ref, `*tuple` is NULL and `*len` is
+0.
 
 Errors: `SM_ERR_INVALID` (a stale ref).
 

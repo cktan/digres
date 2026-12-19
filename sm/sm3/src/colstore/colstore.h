@@ -338,9 +338,16 @@ int col_scan_open(table_t *table, std::vector<bool> cols,
 int col_scan_advance(col_scan_t *c);
 
 /*
- * The next row of the row groups: 0 with id and tuple, the row as
- * sm2's tuple, viewing c until its next call; 1 past the last row
- * group; -1.
+ * The next row of the row groups: 0 with id, the row's datums and
+ * null flags in c->values and c->isnull until c's next call, a
+ * datum by reference pointing into the open row group; 1 past the
+ * last row group; -1.
+ */
+int col_scan_row(col_scan_t *c, uint64_t &id);
+
+/*
+ * The next row of the row groups, as col_scan_row, and the row as
+ * sm2's tuple in tuple, viewing c until its next call.
  */
 int col_scan_next(col_scan_t *c, uint64_t &id, std::string_view &tuple);
 
