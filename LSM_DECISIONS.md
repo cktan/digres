@@ -106,12 +106,80 @@ does too.
   (`icursor`) has the same leak today.
 - Effect: q3 262.6k to 215.0k.
 
-## 4. Results
+### 3.4 sm2: a key shorter than a cut key's is whole
+
+- A cut entry's key is the relid, the columns cut to the whole
+  budget, then the row's key (`entry_key()`). So a key shorter
+  than the relid and the budget is never cut, and
+  `idx_scannxt` does not decode the value for its cut flag.
+- `index_scan_t::whole_below` holds that length, set when the
+  cursor opens.
+- Shown to matter: with the flag never read, sm2's
+  `test_index.cc` fails at `CHECK(cut)`.
+- Effect: q1 94.8k to 93.2k, q2 494k to 466.2k.
+
+### 3.5 Rejected: a `Get` for each key of a scattered batch
+
+PERF.md §3 gives a lone `Get` about 6,900 instructions, against
+about 8,400 a key of `MultiGet` on scattered rows. Measured, q3
+went from 215.0k to 218.8k. `MultiGet` stays.
+
+### 3.6 Not done: dropping RocksDB's upper bound from a scan
+
+A scan sets `iterate_upper_bound` at its end key. In the data
+block that holds the bound, RocksDB compares each key with it
+twice: `BlockBasedTableIterator::CheckOutOfBound()`, then `DBIter`,
+as the block iterator answers "unknown" even after its own check.
+That costs about 160 instructions an entry, near 30k of q2.
+
+- sm1 could check its end key itself, for about 25.
+- Rejected: with no bound, `DBIter` skips every deleted key past
+  the end before it stops. After a large DELETE, until compaction,
+  a scan that ends before the deleted keys would walk all of
+  them. The bound is what stops it at the first key past the end.
+
+### 3.7 Not done: patching RocksDB
+
+RocksDB is built as downloaded (`ext/dl`), with no patches. Two
+costs of an entry are RocksDB's own, and would need a patch:
+
+- `BlockBasedTableIterator::UpperBoundCheckResult()` answers
+  `kUnknown` after `CheckOutOfBound()` found the key in bounds, so
+  `DBIter` compares again: about 60 an entry.
+- `DBIter` asks `write_unix_time()` of every value, which parses
+  the internal key again: about 65 an entry. No sm1 caller reads
+  the write time.
+
+Together, about 22k of q2's 466k. A patch to a vendored library is
+the user's decision. Recommendation: not now. Each is a candidate
+for an upstream change.
+
+### 3.8 Question: keep a scan's RocksDB iterator across transactions
+
+A probe makes a RocksDB iterator, seeks it and frees it: about
+13,800 instructions, of which about 5,500 make and free it. q1
+and q3 make one a statement.
+
+- RocksDB allows it: an iterator can be refreshed, and its upper
+  bound changed before a seek. `BlockBasedTableIterator::SeekImpl()`
+  checks the bound again on a reseek "as the iterate_upper_bound
+  might have changed", and RocksDB's tests change it.
+- pgbench runs one statement a transaction, so the iterator would
+  be kept by the session after the transaction ends.
+- The cost: a kept iterator pins its SuperVersion. An idle session
+  holds the memtables flushed since, and the SST files a
+  compaction made obsolete, until its next statement. A large
+  compaction frees no disk while a session sleeps.
+- Kept only to the transaction's end, it costs nothing new, but
+  saves nothing on q1 to q3.
+
+**Recommendation: do not keep it.** About 6% of q1, against disk
+space an idle session holds. Not built.
 
 | Query | PostgreSQL | before | after | ratio before | ratio after |
 | --- | --: | --: | --: | --: | --: |
-| q1 | 62,100 | 106,100 | 94,800 | 1.71 | 1.53 |
-| q2 | 150,800 | 678,000 | 494,000 | 4.50 | 3.28 |
+| q1 | 62,100 | 106,100 | 93,200 | 1.71 | 1.50 |
+| q2 | 150,800 | 678,000 | 466,200 | 4.50 | 3.09 |
 | q3 | 89,100 | 262,300 | 215,000 | 2.94 | 2.41 |
 
 ## 5. Found, not in scope

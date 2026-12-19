@@ -73,6 +73,12 @@ struct sm2::index_scan_t {
   std::string_view entry;
   mutable std::string_view row;
   mutable bool row_made = false;
+  /*
+   * An LSM Index's: an entry key shorter than this is whole, as a cut
+   * key's columns take the whole budget (entry_key()), so its value is
+   * not read for the cut flag.
+   */
+  size_t whole_below = 0;
   /* A tree's: its row's key, in the cursor's copy of its leaf. */
   std::string_view tree_row;
   std::string value; /* a primary key's entry value, made here */
@@ -930,6 +936,7 @@ int idx_scan(index_t *index, const bound_t *lo, const bound_t *hi,
   out = new index_scan_t;
   out->scan = c;
   out->index = index;
+  out->whole_below = relid_len + budget(index, row_cap(index));
   if (widened) {
     *widened = wide;
   }
@@ -1039,14 +1046,18 @@ int idx_scannxt(index_scan_t *scan, uint64_t &id, bool &cut,
     return 0;
   }
   // The value opens with the cut flag, and ends with the row's key.
-  datum_t c;
-  bool c_null;
-  if (tup_decode(scan->index->layout->desc, value, 0, c, c_null) != 0) {
-    return -1;
-  }
-  if (c_null) {
-    return sm1::seterr(sm1::SM_ERR_CORRUPT,
-                       "index: an entry without its cut flag");
+  // A key shorter than a cut key's columns is whole: its flag is not
+  // read.
+  datum_t c = datum_from_bool(false);
+  if (key.size() >= scan->whole_below) {
+    bool c_null;
+    if (tup_decode(scan->index->layout->desc, value, 0, c, c_null) != 0) {
+      return -1;
+    }
+    if (c_null) {
+      return sm1::seterr(sm1::SM_ERR_CORRUPT,
+                         "index: an entry without its cut flag");
+    }
   }
   // The row's key is decoded now only for its _id, a keyless row's:
   // a keyed row's waits for idx_scan_row.

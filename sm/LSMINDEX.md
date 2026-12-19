@@ -484,8 +484,10 @@ An entry is MVCC, so a scan needs no row to decide visibility.
   and the caller reads those columns from the row.
 - `idx_scannxt` hands out the value tuple, for the INCLUDE
   columns. `tbl_idx_value_schema` gives its schema. It decodes
-  the cut flag alone; `idx_scan_row` decodes the row's key at its
-  first ask, as a view into the value. A keyless table's `_id` is
+  the cut flag alone, and only of a key as long as a cut one: a
+  cut key's columns take the whole budget (§2.4), so a shorter key
+  is whole. `idx_scan_row` decodes the row's key at its first ask,
+  as a view into the value. A keyless table's `_id` is
   decoded at once, as `idx_scannxt` returns it.
 - The entry never holds a TOAST pointer (§7.8), so an index-only
   scan never hands one out.
