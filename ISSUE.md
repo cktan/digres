@@ -668,7 +668,15 @@ one of:
 
 ### dg issue 31: large GROUP BY queries fail on fx
 
-**Open (P1).** The planner picks fx for eligible column store
+**Closed 2026-12-19 (P1).** The group table now spills: rows of
+groups that do not fit go to temporary files, and fx runs them
+again a level deeper ([`fx/SPILL_PLAN.md`](fx/SPILL_PLAN.md)).
+The reproduction below returns a row, and `dg/test/fx_scan.sh`
+runs it, with 2.4 million groups against a row store twin.
+
+The text below is the issue as it was found.
+
+The planner picks fx for eligible column store
 queries. The fx group hash table has a 256 MiB limit. The
 tuplestore can spill finished result rows after fx builds the
 hash table. If the hash table would exceed its limit, the query
@@ -687,12 +695,12 @@ FROM limit_col GROUP BY x LIMIT 1;
 Add `HAVING count(*) > 0` before `LIMIT 1` to use the standard
 executor. The query then returns a row.
 
-**What closes it.** Spill the group hash table to disk and
-combine the partial aggregate states. The same query must
-return a row on fx when the groups exceed the memory limit.
-See [the plan for grouped aggregation spill][fx-spill].
+**What closed it.** Spill the rows of groups that do not fit
+the hash table to disk, and aggregate them again a level
+deeper. The same query returns a row on fx when the groups
+exceed the memory limit. See [the spill][fx-spill].
 
-[fx-spill]: fx/FX_DESIGN.md#6-what-comes-next
+[fx-spill]: fx/SPILL_PLAN.md
 
 ## 4. RocksDB: known issues
 

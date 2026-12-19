@@ -16,13 +16,19 @@
 #include <string.h>
 
 #include <algorithm>
+#include <memory>
 #include <new>
 #include <type_traits>
 
 #include "fx.h"
 #include "fx_group.h"
 #include "fx_internal.h"
+#include "fx_spill.h"
 #include "ty_float.h"
+
+/* Check plan, and make an execution over src, level spills deep. */
+static int open_level(const fx_plan_t &plan, const fx_source_t &src, int level,
+                      fx_exec_t *&out);
 
 namespace {
 
@@ -69,8 +75,25 @@ struct fx_exec_t {
   std::vector<std::vector<uint8_t>> out_flags;
   std::vector<fx_type_t> out_types;
 
-  /* Free the program and its run, and close the source. */
+  /* The spill (SPILL_PLAN.md). level is how many spills deep this
+   * execution is: 0 for the plan's own source. The spilled columns are
+   * the keys and the aggregates' columns, each once. */
+  int level = 0;
+  std::vector<int32_t> sp_cols; /* the plan's column of each */
+  std::vector<int32_t> sp_pos;  /* a plan column's place in sp_cols, or -1 */
+  fx_spill_layout_t sp_layout;
+  fx_spill_writer_t sp_writer;
+  bool sp_started = false;
+  std::vector<const void *> sp_values;
+  std::vector<const uint8_t *> sp_flags;
+  std::vector<uint32_t> miss; /* the rows of a batch with no group */
+  bool table_freed = false;
+  uint32_t next_bucket = 0; /* the next file to run a child on */
+  fx_exec_t *child = nullptr;
+
+  /* Free the child, the program and its run, and close the source. */
   ~fx_exec_t() {
+    delete child;
     ty_run_free(run);
     ty_prog_free(prog);
     if (src.close)
@@ -377,6 +400,32 @@ int accumulate_group_type(const fx_exec_t &x, size_t k, uint32_t m) {
   return fx_set_error(FX_ERR_UNSUPPORTED, "an aggregate of a bool");
 }
 
+/* Write the rows miss[0..nmiss) of the batch to their files. Returns 0, or
+ * -1 with the error set: FX_ERR_LIMIT if the plan has no spill, or no level
+ * is left. */
+int spill_misses(fx_exec_t &x, uint32_t nmiss) {
+  if (nullptr == x.plan.spill.create)
+    return fx_set_error(FX_ERR_LIMIT, "the groups outgrew the memory limit");
+  if (x.level >= FX_SPILL_MAX_LEVEL)
+    return fx_set_error(FX_ERR_LIMIT,
+                        "the groups need more levels of spill than fx has");
+  if (!x.sp_started) {
+    x.sp_writer.init(x.plan.spill, x.sp_layout);
+    x.sp_started = true;
+  }
+  for (size_t j = 0; j < x.sp_cols.size(); ++j) {
+    x.sp_values[j] = x.cols[x.sp_cols[j]].values;
+    x.sp_flags[j] = x.cols[x.sp_cols[j]].flags;
+  }
+  for (uint32_t i = 0; i < nmiss; ++i) {
+    const uint32_t idx = x.miss[i];
+    if (0 != x.sp_writer.put(fx_spill_bucket(x.groups.hash(idx)),
+                             x.sp_values.data(), x.sp_flags.data(), x.sel[idx]))
+      return -1;
+  }
+  return 0;
+}
+
 /* Put each live row of the batch in its group, and add it to the group's
  * aggregates. */
 int aggregate_groups(fx_exec_t &x) {
@@ -391,9 +440,29 @@ int aggregate_groups(fx_exec_t &x) {
     const int32_t c = x.plan.group_cols[k];
     x.key_cols[k] = {x.plan.columns[c], x.cols[c].values, x.cols[c].flags};
   }
+  uint32_t nmiss = 0;
   if (0 != x.groups.find_or_create(x.key_cols.data(), x.sel.data(), m,
-                                   x.addr.data()))
+                                   x.addr.data(), x.miss.data(), nmiss))
     return -1;
+  if (nmiss > 0) {
+    // The table is full, and these rows' groups are not in it: they go to
+    // the files, and the others go on.
+    if (0 != spill_misses(x, nmiss))
+      return -1;
+    uint32_t w = 0, mi = 0;
+    for (uint32_t i = 0; i < m; ++i) {
+      if (mi < nmiss && x.miss[mi] == i) {
+        ++mi;
+        continue;
+      }
+      x.sel[w] = x.sel[i];
+      x.addr[w] = x.addr[i];
+      ++w;
+    }
+    m = w;
+    if (0 == m)
+      return 0;
+  }
   for (size_t k = 0; k < x.aggs.size(); ++k) {
     const agg_state_t &s = x.aggs[k];
     if (FX_AGG_COUNT_STAR == s.agg.kind) {
@@ -462,6 +531,8 @@ void finish_aggregates(fx_exec_t &x) {
 uint32_t emit_groups(fx_exec_t &x) {
   const fx_group_table_t &g = x.groups;
   const uint64_t from = x.emit_next;
+  if (from >= g.count())
+    return 0;
   const uint64_t to = std::min<uint64_t>(g.count(), from + FX_BATCH_MAX);
   const size_t nk = x.plan.group_cols.size();
   for (uint64_t k = from; k < to; ++k) {
@@ -529,8 +600,36 @@ int next_aggregate(fx_exec_t &x, fx_result_t &r) {
   return 0;
 }
 
+/* Open a child on the next spill file that has rows: the same plan, over
+ * the rows of the file, a level deeper. Returns 0, 1 if no file is left, or
+ * -1 with the error set. */
+int open_next_child(fx_exec_t &x) {
+  while (x.next_bucket < FX_SPILL_FILES) {
+    const uint32_t b = x.next_bucket++;
+    if (!x.sp_started || !x.sp_writer.has(b))
+      continue;
+    // The child's plan reads the spilled columns, in their order.
+    fx_plan_t cp;
+    cp.columns = x.sp_layout.type;
+    for (int32_t c : x.plan.group_cols)
+      cp.group_cols.push_back(x.sp_pos[c]);
+    for (const fx_agg_t &a : x.plan.aggs)
+      cp.aggs.push_back(
+          {a.kind, FX_AGG_COUNT_STAR == a.kind ? -1 : x.sp_pos[a.col]});
+    cp.memory_limit = x.plan.memory_limit;
+    cp.spill = x.plan.spill;
+    // The child's source owns the file, and drops it.
+    fx_source_t src;
+    if (0 != fx_spill_open_source(x.plan.spill, x.sp_layout,
+                                  x.sp_writer.take(b), src))
+      return -1;
+    return open_level(cp, src, x.level + 1, x.child);
+  }
+  return 1;
+}
+
 /* Run the pipeline to the end, once, and then give the groups, a batch at a
- * time. */
+ * time: the table's, then each spill file's. */
 int next_groups(fx_exec_t &x, fx_result_t &r) {
   while (!x.done) {
     const int rc = pull_batch(x);
@@ -541,13 +640,40 @@ int next_groups(fx_exec_t &x, fx_result_t &r) {
     if (0 != prepare_batch(x) || 0 != aggregate_groups(x))
       return -1;
   }
-  x.source_done = true;
-  x.done = true;
-  const uint32_t n = emit_groups(x);
-  if (0 == n)
-    return 1;
-  fill_result(x, n, r);
-  return 0;
+  if (!x.done) {
+    x.source_done = true;
+    x.done = true;
+    if (x.sp_started) {
+      // A level that holds no group would send every row down a level, and
+      // the next would hold none either.
+      if (0 == x.groups.count())
+        return fx_set_error(FX_ERR_LIMIT, "the memory limit holds no group");
+      if (0 != x.sp_writer.finish())
+        return -1;
+    }
+  }
+  for (;;) {
+    const uint32_t n = emit_groups(x);
+    if (n > 0) {
+      fill_result(x, n, r);
+      return 0;
+    }
+    if (!x.table_freed) {
+      // The table is done: free it, so that a child has the memory.
+      x.groups.release();
+      x.table_freed = true;
+    }
+    if (x.child) {
+      const int rc = fx_next(x.child, r);
+      if (rc <= 0)
+        return rc;
+      fx_close(x.child);
+      x.child = nullptr;
+    }
+    const int rc = open_next_child(x);
+    if (rc != 0)
+      return rc;
+  }
 }
 
 /* Run the pipeline to its next batch that has a row, for a plan of columns. */
@@ -633,9 +759,33 @@ int setup(fx_exec_t &x) {
     for (int32_t c : plan.group_cols)
       key_types.push_back(plan.columns[c]);
     x.groups.init(key_types, x.aggs.size(), plan.memory_limit);
+    // Each level hashes with a seed of its own.
+    x.groups.set_seed(fx_spill_seed(x.level));
     x.sel.resize(FX_BATCH_MAX);
     x.addr.resize(FX_BATCH_MAX);
+    x.miss.resize(FX_BATCH_MAX);
     x.key_cols.resize(key_types.size());
+    if (plan.spill.create) {
+      // A spilled row has the keys and the aggregates' columns, each once.
+      x.sp_pos.assign(plan.columns.size(), -1);
+      std::vector<fx_type_t> types;
+      auto add = [&](int32_t c) {
+        if (x.sp_pos[c] < 0) {
+          x.sp_pos[c] = static_cast<int32_t>(x.sp_cols.size());
+          x.sp_cols.push_back(c);
+          types.push_back(plan.columns[c]);
+        }
+      };
+      for (int32_t c : plan.group_cols)
+        add(c);
+      for (const fx_agg_t &agg : plan.aggs) {
+        if (FX_AGG_COUNT_STAR != agg.kind)
+          add(agg.col);
+      }
+      x.sp_layout.init(types);
+      x.sp_values.resize(types.size());
+      x.sp_flags.resize(types.size());
+    }
   }
   // An aggregate's result is one row; a column's or a group's, a batch of
   // them.
@@ -651,11 +801,17 @@ int setup(fx_exec_t &x) {
 
 /* Check plan, and make an execution over src. */
 int fx_open(const fx_plan_t &plan, const fx_source_t &src, fx_exec_t *&out) {
+  return open_level(plan, src, 0, out);
+}
+
+static int open_level(const fx_plan_t &plan, const fx_source_t &src, int level,
+                      fx_exec_t *&out) {
   fx_exec_t *x = nullptr;
   try {
     // The execution owns the source from here: its destructor closes it.
     x = new fx_exec_t{};
     x->src = src;
+    x->level = level;
     if (0 != fx_plan_check(plan)) {
       delete x;
       return -1;

@@ -42,10 +42,29 @@ public:
   /*
    * Find the group of each of the m rows sel[0..m) of the batch, and make
    * the groups that are new: addr[i] is the row of group of row sel[i].
-   * Returns 0, or -1 with the error set (FX_ERR_LIMIT at the limit).
+   *
+   * At the limit the table is full, and stays full: it makes no group
+   * from then on. A row whose group is not in it gets no addr: its index
+   * i is in miss[0..nmiss), in order. A group is thus wholly in the
+   * table, or has no row in it. Returns 0, or -1 with the error set.
    */
   int find_or_create(const fx_key_col_t *keys, const uint32_t *sel, uint32_t m,
-                     uint8_t **addr);
+                     uint8_t **addr, uint32_t *miss, uint32_t &nmiss);
+
+  /* Whether the table made no group for a row because of the limit. */
+  bool full() const { return m_full; }
+
+  /* The hash of row i of the last find_or_create's sel, seed in. */
+  uint64_t hash(uint32_t i) const { return m_hash[i]; }
+
+  /*
+   * Mix a seed into the hash of every key. Seed 0 is the hash of the
+   * first level. Call it before the first row.
+   */
+  void set_seed(uint64_t seed) { m_seed = seed; }
+
+  /* Free the rows and the entries: the groups are gone. */
+  void release();
 
   /* The number of groups. */
   uint64_t count() const { return m_count; }
@@ -75,6 +94,9 @@ public:
 
 private:
   int resize(uint64_t capacity);
+  bool entries_fit(uint64_t capacity) const;
+  int take_all(const uint32_t *sel, uint32_t m, uint32_t *miss,
+               uint32_t &nmiss);
   uint8_t *new_row();
   void init_row(uint8_t *row, const fx_key_col_t *keys, uint32_t r,
                 uint64_t hash) const;
@@ -89,6 +111,8 @@ private:
   uint32_t m_rows_per_block = 0;
   uint64_t m_block_bytes = 0;
   uint64_t m_limit = 0;
+  uint64_t m_seed = 0;
+  bool m_full = false; /* a group was refused for the limit: it stays so */
 
   std::vector<std::unique_ptr<uint8_t[]>> m_blocks;
   uint32_t m_in_last = 0; /* the rows in the last block */

@@ -60,9 +60,10 @@ typedef enum fx_errnum_t {
   FX_ERR_SOURCE = 4,      /* the source failed: its message is kept */
   FX_ERR_EVAL = 5,        /* a ty error while running: fx_errty() */
   FX_ERR_LIMIT = 6,       /* the groups outgrew plan.memory_limit */
+  FX_ERR_SPILL = 7,       /* a spill file failed: its message is kept */
 
   /* The highest code; move it when one is appended. */
-  FX_ERR_LAST = FX_ERR_LIMIT
+  FX_ERR_LAST = FX_ERR_SPILL
 } fx_errnum_t;
 
 /* The calling thread's last error code, FX_OK if none. */
@@ -126,6 +127,33 @@ typedef struct fx_source_t {
   void *ctx;
 } fx_source_t;
 
+/* ---- the spill ---- */
+
+/*
+ * The files a grouped aggregation writes when its groups do not fit in
+ * memory (SPILL_PLAN.md). fx includes no file code: the caller gives it.
+ * A file is made empty, written in order, rewound once, and read in order
+ * to its end. A callback returns 0, or fails with
+ * fx_set_error(FX_ERR_SPILL, ...) and returns -1. Every callback is set,
+ * or none. ctx must stay valid until fx_close.
+ *
+ * create  make an empty file, and give its id.
+ * write   append len bytes.
+ * rewind  end the writes, and start the reads at the first byte.
+ * read    read up to len bytes, and give their number in got; 0 at the end.
+ * drop    close the file and delete it. fx calls it once for each file it
+ *         made, and never fails it.
+ */
+typedef struct fx_spill_t {
+  int (*create)(void *ctx, int *file) = nullptr;
+  int (*write)(void *ctx, int file, const void *buf, uint32_t len) = nullptr;
+  int (*rewind)(void *ctx, int file) = nullptr;
+  int (*read)(void *ctx, int file, void *buf, uint32_t len,
+              uint32_t *got) = nullptr;
+  void (*drop)(void *ctx, int file) = nullptr;
+  void *ctx = nullptr;
+} fx_spill_t;
+
 /* ---- the plan ---- */
 
 typedef enum fx_agg_kind_t {
@@ -163,8 +191,10 @@ typedef struct fx_agg_t {
  * out_cols  with no aggs and no group_cols, fx gives the rows themselves:
  *           the columns to give, in this order.
  * memory_limit  the bytes the groups may take: their rows and the hash
- *           table. There is no spill yet: a plan whose groups need more
- *           fails with FX_ERR_LIMIT, before the memory is taken.
+ *           table. A plan whose groups need more spills the rows of the
+ *           groups that do not fit, if it has a spill; with none it fails
+ *           with FX_ERR_LIMIT, before the memory is taken.
+ * spill     the files the spill uses, or all nullptr for none.
  */
 typedef struct fx_plan_t {
   std::vector<fx_type_t> columns;
@@ -174,6 +204,7 @@ typedef struct fx_plan_t {
   std::vector<fx_agg_t> aggs;
   std::vector<int32_t> out_cols;
   uint64_t memory_limit = 256ull << 20;
+  fx_spill_t spill = {};
 } fx_plan_t;
 
 /*

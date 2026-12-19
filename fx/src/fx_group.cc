@@ -29,13 +29,17 @@
  *     same batch with the same key finds it and compares
  *
  * What is not kept (FX_DESIGN.md says what is next): radix partitions,
- * spill, the adaptivity that skips lookups, the shortcuts for dictionary
- * and constant keys, clustered aggregates and combining tables of threads.
+ * the adaptivity that skips lookups, the shortcuts for dictionary and
+ * constant keys, clustered aggregates and combining tables of threads.
+ * The spill is not DuckDB's either: at the limit the table is full, makes
+ * no more groups, and gives the rows it has no group for to the caller, who
+ * spills them (SPILL_PLAN.md, from hop's hash aggregation).
  * A null bit of a row is 1 for a null, so that a row with no null has
  * zero bytes there: NULLs are rare.
  */
 #include <string.h>
 
+#include <algorithm>
 #include <new>
 
 #include "fx_group.h"
@@ -141,11 +145,22 @@ void fx_group_table_t::init(const std::vector<fx_type_t> &key_types,
   m_no_match.resize(FX_BATCH_MAX);
 }
 
+/* Whether a table of capacity entries, and the rows, are in the limit. */
+bool fx_group_table_t::entries_fit(uint64_t capacity) const {
+  return m_block_bytes * m_blocks.size() + capacity * 8 <= m_limit;
+}
+
+/* Free the rows and the entries. */
+void fx_group_table_t::release() {
+  std::vector<std::unique_ptr<uint8_t[]>>().swap(m_blocks);
+  std::vector<uint64_t>().swap(m_entries);
+  m_count = 0;
+  m_in_last = 0;
+  m_mask = 0;
+}
+
 /* Make the table of capacity entries, and put the rows in it again. */
 int fx_group_table_t::resize(uint64_t capacity) {
-  const uint64_t blocks = m_block_bytes * m_blocks.size();
-  if (blocks + capacity * 8 > m_limit)
-    return fx_set_error(FX_ERR_LIMIT, "the groups outgrew the memory limit");
   // The old table is not read again: it is freed before the new one.
   std::vector<uint64_t>().swap(m_entries);
   m_entries.assign(capacity, 0);
@@ -163,11 +178,12 @@ int fx_group_table_t::resize(uint64_t capacity) {
   return 0;
 }
 
-/* The place of the next row; nullptr with the error set at the limit. */
+/* The place of the next row; nullptr at the limit, with the table full and
+ * no error set, or nullptr with the error set. */
 uint8_t *fx_group_table_t::new_row() {
   if (m_blocks.empty() || m_in_last == m_rows_per_block) {
     if (bytes() + m_block_bytes > m_limit) {
-      fx_set_error(FX_ERR_LIMIT, "the groups outgrew the memory limit");
+      m_full = true;
       return nullptr;
     }
     std::unique_ptr<uint8_t[]> b(new uint8_t[m_block_bytes]);
@@ -226,6 +242,12 @@ void fx_group_table_t::hash_batch(const fx_key_col_t *keys, const uint32_t *sel,
       break; /* floats are refused by the plan's check */
     }
   }
+  // A level's seed goes through the whole hash: a row that shares bits of
+  // the hash with others at one level does not at the next.
+  if (m_seed) {
+    for (uint32_t i = 0; i < m; ++i)
+      m_hash[i] = mix64(m_hash[i] ^ m_seed);
+  }
 }
 
 /*
@@ -268,22 +290,34 @@ uint32_t fx_group_table_t::match(const fx_key_col_t *keys, const uint32_t *sel,
 
 int fx_group_table_t::find_or_create(const fx_key_col_t *keys,
                                      const uint32_t *sel, uint32_t m,
-                                     uint8_t **addr) {
+                                     uint8_t **addr, uint32_t *miss,
+                                     uint32_t &nmiss) {
+  nmiss = 0;
   if (0 == m)
     return 0;
-  // 1. Make room for the whole batch, as if each row were a new group.
-  uint64_t capacity = m_entries.size();
-  if (0 == capacity)
-    capacity = INITIAL_CAPACITY;
-  while (m_count + m > capacity || m_count + m > resize_threshold(capacity))
-    capacity *= 2;
-  if (capacity != m_entries.size() && 0 != resize(capacity))
-    return -1;
-
+  // 1. Make room for the whole batch, as if each row were a new group. A
+  //    table that cannot grow is full: it makes no group from now on.
+  if (!m_full) {
+    uint64_t capacity = m_entries.size();
+    if (0 == capacity)
+      capacity = INITIAL_CAPACITY;
+    while (m_count + m > capacity || m_count + m > resize_threshold(capacity))
+      capacity *= 2;
+    if (capacity != m_entries.size()) {
+      if (!entries_fit(capacity))
+        m_full = true;
+      else if (0 != resize(capacity))
+        return -1;
+    }
+  }
   // 2. Hash the rows, and find the first place and the salt of each. The
   //    first look at each place is made here, in a loop with no branch,
   //    so that the cache misses of the probe below are in flight together.
   hash_batch(keys, sel, m);
+  // A table that never had an entry has none to probe: it is full, and
+  // every row is a miss.
+  if (m_entries.empty())
+    return take_all(sel, m, miss, nmiss);
   uint64_t occupied = 0;
   for (uint32_t i = 0; i < m; ++i) {
     m_off[i] = m_hash[i] & m_mask;
@@ -300,9 +334,10 @@ int fx_group_table_t::find_or_create(const fx_key_col_t *keys,
                           "the group table did not end a probe");
     uint32_t ne = 0, nc = 0;
 
-    // 3a. Walk each row to an empty place or to one with its salt. An empty
-    //     place takes the salt now, so that a later row of this round with
-    //     the same key finds it and compares.
+    // 3a. Walk each row to an empty place or to one with its salt. At an
+    //     empty place the row makes its group at once, so that a later row
+    //     of this round with the same key finds it and compares. A full
+    //     table makes none: the row is a miss.
     for (uint32_t j = 0; j < remaining; ++j) {
       const uint32_t idx = in ? in[j] : j;
       const uint64_t salt = m_salt[idx];
@@ -312,8 +347,19 @@ int fx_group_table_t::find_or_create(const fx_key_col_t *keys,
           return fx_set_error(FX_ERR_INVALID, "the group table is full");
         const uint64_t e = m_entries[off];
         if (0 == e) {
-          m_entries[off] = salt;
-          m_empty[ne++] = idx;
+          ++ne;
+          uint8_t *row = m_full ? nullptr : new_row();
+          if (nullptr == row) {
+            if (!m_full)
+              return -1;
+            addr[idx] = nullptr;
+            miss[nmiss++] = idx;
+            break;
+          }
+          init_row(row, keys, sel[idx], m_hash[idx]);
+          m_entries[off] =
+              (salt & SALT_MASK) | reinterpret_cast<uintptr_t>(row);
+          addr[idx] = row;
           break;
         }
         if ((e | PTR_MASK) == salt) {
@@ -329,20 +375,7 @@ int fx_group_table_t::find_or_create(const fx_key_col_t *keys,
     if (0 == round && occupied > ne + nc)
       return fx_set_error(FX_ERR_INVALID, "the group table lost an entry");
 
-    // 3b. Make the group of each row that found an empty place, and put
-    //     the row's address in its entry.
-    for (uint32_t j = 0; j < ne; ++j) {
-      const uint32_t idx = m_empty[j];
-      uint8_t *row = new_row();
-      if (nullptr == row)
-        return -1;
-      init_row(row, keys, sel[idx], m_hash[idx]);
-      m_entries[m_off[idx]] =
-          (m_salt[idx] & SALT_MASK) | reinterpret_cast<uintptr_t>(row);
-      addr[idx] = row;
-    }
-
-    // 3c. Compare the rows whose salt matched with the row they found.
+    // 3b. Compare the rows whose salt matched with the row they found.
     uint32_t nm = 0;
     if (nc > 0) {
       for (uint32_t j = 0; j < nc; ++j) {
@@ -353,7 +386,7 @@ int fx_group_table_t::find_or_create(const fx_key_col_t *keys,
       nm = match(keys, sel, m_compare.data(), nc, addr, m_no_match.data());
     }
 
-    // 3d. A row that did not match steps on, and is looked at again.
+    // 3c. A row that did not match steps on, and is looked at again.
     for (uint32_t j = 0; j < nm; ++j) {
       const uint32_t idx = m_no_match[j];
       m_off[idx] = next_slot(m_off[idx], m_salt[idx], m_mask);
@@ -361,6 +394,19 @@ int fx_group_table_t::find_or_create(const fx_key_col_t *keys,
     in = m_no_match.data();
     remaining = nm;
   }
+  // The rows of a miss came in the order of the rounds: put them in the
+  // rows' order, so that a spill file keeps the input's.
+  if (nmiss > 1)
+    std::sort(miss, miss + nmiss);
+  return 0;
+}
+
+/* A full table with no entry has no group: every row is a miss. */
+int fx_group_table_t::take_all(const uint32_t *sel, uint32_t m, uint32_t *miss,
+                               uint32_t &nmiss) {
+  (void)sel;
+  for (uint32_t i = 0; i < m; ++i)
+    miss[nmiss++] = i;
   return 0;
 }
 

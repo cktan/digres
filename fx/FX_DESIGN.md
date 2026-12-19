@@ -101,7 +101,8 @@ DuckDB's `GroupedAggregateHashTable`, from the source in
 A group is a row in a block that never moves:
 
 ```
-[null bits][key values][pad to 8][hash, 8 bytes][a cell for each aggregate]
+[null bits][key values][pad to 8][hash, 8 bytes][a cell for each
+aggregate]
 ```
 
 The table is an array of 64-bit entries. An entry is 0 when it
@@ -138,17 +139,36 @@ rely on it.
 
 Memory: the blocks (256 KB each) and the table count against
 `plan.memory_limit`. fx checks before it takes a block or a
-bigger table, and fails with `FX_ERR_LIMIT`. There is no spill.
-A caller must not call `open()` for a spill: it uses what sm
-gives (`sm_vfd.h`, and the run files of `SORT.md`).
+bigger table. At the limit the table is full, and stays full:
+it makes no more groups.
+
+A plan with a spill (`fx_spill_t`) goes on, as hop's hash
+aggregation does (`SPILL_PLAN.md`):
+
+1. A row whose group is in the table is added as before.
+2. A row whose group is not in the full table goes to one of 16
+   spill files, by bits 32 to 35 of its hash. The row is the
+   key columns and the columns the aggregates read.
+3. When the input ends, fx gives the groups of the table, and
+   frees it.
+4. For each spill file, fx runs the same plan over the rows of
+   the file, one level deeper, with a new hash seed. That level
+   can spill too, to 10 levels.
+
+A group is thus wholly in the table or wholly in one file, in
+input order: the result is the one of a pass with no limit, and
+there is no combine step. A plan with no `fx_spill_t` fails with
+`FX_ERR_LIMIT` at the limit. fx makes no file itself: the caller
+supplies them: dg's `fx_scan.c` uses `BufFile`, which sm's
+virtual files carry.
 
 ### How the table differs from DuckDB's
 
 | Part | fx | DuckDB 2.0.1 |
 | --- | --- | --- |
 | Threads | one table for each execution | a table for each thread, combined |
-| Partitions | none | radix partitions on the hash, by thread |
-| Spill | none: `FX_ERR_LIMIT` | partitions go to disk through its buffer manager |
+| Partitions | none: 16 spill files by hash, past the limit | radix partitions on the hash, by thread |
+| Spill | the rows of groups not in a full table, to files; a level for each file | partial states of partitions, through its buffer manager, combined |
 | Dictionary and constant keys | the dictionary is gathered flat | probes each distinct value once |
 | Many groups | probes always | adaptivity can skip lookups and append |
 | Aggregate states | counts, sums, min, max | any, in the row |
@@ -158,9 +178,10 @@ gives (`sm_vfd.h`, and the run files of `SORT.md`).
 | Equality | bytes, and null equals null | `NOT DISTINCT FROM` |
 | Blocks | 256 KB, never moved | its buffer manager's |
 
-The first three rows are what comes next with spill. The null
-bit differs on purpose: NULLs are rare, so a row without one
-has all zero bytes there.
+The spill follows hop's hash aggregation (the author's), and not
+DuckDB's: a group is never in two places, so no state is
+combined. The null bit differs on purpose: NULLs are rare, so a
+row without one has all zero bytes there.
 
 fx's hash function and the constants of its Murmur finalizer are
 DuckDB's. DuckDB is MIT licensed, and `src/fx_group.cc` carries
@@ -173,7 +194,7 @@ its notice.
 | types | int2, int4, int8, float4, float8, bool |
 | filter | any ty program that returns a bool vector |
 | aggregates | `count(*)`, `count(col)`, `sum` of int2 and int4, `min` and `max` of numbers |
-| keys | int2, int4, int8, bool columns, any number; a null is a group; in memory only, DuckDB's table design |
+| keys | int2, int4, int8, bool columns, any number; a null is a group; DuckDB's table design, with a spill past the memory limit |
 | output | the columns that pass, in the order asked; or the keys, then the aggregates |
 | refused | `sum` of int8 (a numeric) and floats; `min` and `max` of bool; float keys |
 
@@ -183,19 +204,16 @@ PostgreSQL, so it waits for ty's decimal.
 
 ## 6. What comes next
 
-1. **Spill for grouped aggregation.** The hash table is in
-   memory and stops at `memory_limit`. Next: partition the
-   groups by hash, write partitions to disk, and combine
-   partial states. A hash table with no limit must not run in
-   a server, so this comes before a join.
-2. **A source on sm for varlena columns.** `sm_vec_scannxt`
+1. **A source on sm for varlena columns.** `sm_vec_scannxt`
    gives fixed-width columns as ty vectors with a delete mask.
    Text, bytea and numeric need a vector of varlena pointers.
-3. **More of PostgreSQL's plan in dg**: more quals, float
+2. **More of PostgreSQL's plan in dg**: more quals, float
    filters, two keys, `avg`, `sum` of int8 and floats, a scan
    under a join.
-4. **A hash join**, then spill, then sort.
-5. **Varlena columns**: text, bytea, numeric.
+3. **A hash join**, which can reuse the spill files, then sort.
+4. **Varlena columns**: text, bytea, numeric.
+5. **A record file in sm0**, shared with the Sort
+   ([`SPILL_PLAN.md`](SPILL_PLAN.md), "Later").
 
 ## 7. The text of a plan
 

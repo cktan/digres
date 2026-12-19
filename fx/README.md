@@ -26,6 +26,8 @@ make format      clang-format include/, src/ and test/
 | `src/fx_text.cc` | the text of a plan: its reader and its compiler |
 | `src/fx_plan.cc` | the check of a plan's shape, and its result types |
 | `src/fx_exec.cc` | the pipeline: scan, filter, aggregate, output |
+| `src/fx_group.cc` | the hash table of groups (DuckDB's design) |
+| `src/fx_spill.cc` | the spill files of a full table: their writer and reader |
 | `src/fx_error.cc` | the thread's error state |
 | `src/fx_internal.h` | what fx's files share |
 | `test/` | doctest cases on a source in memory |

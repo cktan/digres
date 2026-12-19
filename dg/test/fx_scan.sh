@@ -11,6 +11,7 @@
 # 3. Verify which statements take the fx path and which stay.
 # 4. Verify an uncommitted update, its rollback, and a repeatable read.
 # 5. Run the aggregate from concurrent sessions.
+# 6. Verify groups past fx's memory limit spill to temporary files.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 digres=${DIGRES:-$root/dg/build/digres}
@@ -298,5 +299,36 @@ some_n=$(batches "SELECT count(x) FROM fx_rows WHERE x < 100")
 [[ $none_n -eq 1 ]]
 [[ $beyond_n -eq 1 ]]
 [[ $some_n -le 2 ]]
+
+# 8. Groups past fx's memory limit go to temporary files, and the answer
+#    is the row store twin's (dg issue 31).
+# 1. Make a table of 2.4 million distinct keys: its groups need more
+#    than fx's 256 MB, so fx spills, and the row store twin.
+# 2. Run issue 31's statement with LIMIT 1: it gives a row, and not an
+#    error, and the log shows a temporary file.
+# 3. Run the whole aggregate on both stores: the same groups.
+# 4. Confirm the statement is on fx, and no temporary file is left.
+# 5. Cancel it with a timeout: no temporary file is left either.
+q <<'SQL'
+CREATE TABLE fx_spill (x int) WITH (storage = columnar);
+INSERT INTO fx_spill SELECT i FROM generate_series(1, 2400000) AS src(i);
+CREATE TABLE rs_spill (x int);
+INSERT INTO rs_spill SELECT i FROM generate_series(1, 2400000) AS src(i);
+SQL
+agg='SELECT x, count(*), count(x), sum(x), min(x), max(x) FROM'
+grouped='GROUP BY x'
+rows=$(q -c "SET log_temp_files = 0; $agg fx_spill $grouped LIMIT 1" | grep -c '|')
+[[ $rows -eq 1 ]]
+grep -q 'temporary file' "$work/server.log"
+fx_sum=$(q -c "COPY ($agg fx_spill $grouped) TO STDOUT" | sort | md5sum)
+rs_sum=$(q -c "COPY ($agg rs_spill $grouped) TO STDOUT" | sort | md5sum)
+[[ $fx_sum == "$rs_sum" ]]
+[[ $(explain "$agg fx_spill $grouped") -eq 1 ]]
+# PostgreSQL's temporary files are pgsql_tmp<pid>.<n>; sm keeps its own
+# files in pgsql_tmp/sm.
+leftover() { find "$work/data" -name 'pgsql_tmp[0-9]*' -type f | wc -l; }
+[[ $(leftover) -eq 0 ]]
+q -c "SET statement_timeout = '1500ms'; $agg fx_spill $grouped" > /dev/null || true
+[[ $(leftover) -eq 0 ]]
 
 echo "fx_scan: PASSED ($work)"
