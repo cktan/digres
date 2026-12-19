@@ -261,17 +261,27 @@ names the source file ([`../CLAUDE.md`](../CLAUDE.md)).
 built only by `make -C dg FX=1`, which makes `digres-fx`, and
 runs only with `SET digres.fx = 'on'`.
 
-1. **Plan time.** The planner hook looks at an ungrouped
-   aggregate over one column store table. It accepts
-   `count(*)`, `count(x)`, `sum(x)`, `min(x)` and `max(x)` of
-   one int4 column, and one qual `x <op> constant`. It writes
-   the plan's text and keeps it in a `CustomScan`.
+1. **Plan time.** The planner hook looks at an aggregate over
+   one column store table. It accepts `count(*)`, `count(x)`,
+   `sum(x)`, `min(x)` and `max(x)` of one int4 column, one
+   qual `x <op> constant`, and a `GROUP BY` of that same
+   column. It writes the plan's text, and a map from the
+   columns of the scan to the columns fx gives (fx gives the
+   key, then the aggregates; the target may have them in any
+   order), and keeps both in a `CustomScan`.
 2. **Execute time.** The scan compiles the text, opens an sm
    batch scan of the column as fx's source, and opens fx.
 3. **The source** reads `sm_int4_scannxt` and fills a batch:
    the ty vector, and a dead byte for each deleted row.
-4. **The result** is one row. The scan copies it into the
-   slot, closes fx and so releases the sm scan.
+4. **The result.** Without a key it is one row, which the scan
+   copies into the slot. With a key, fx gives batches of
+   groups, and the scan puts each row in a tuplestore. It
+   gives them from the tuplestore, which goes to disk past
+   `work_mem` through sm's virtual files, as PostgreSQL's
+   temporary files do in digres.
+5. **Close.** The scan closes fx, and so releases the sm scan,
+   before the first row goes up. So the execution is open only
+   inside one call, and an error cannot leave it open.
 
 Errors cross the boundary with care:
 
@@ -284,8 +294,9 @@ Errors cross the boundary with care:
   a SQLSTATE: a range error to 22003, a division by zero to
   22012.
 
-The test is `dg/test/fx_scan.sh`. It runs 30 statements with
-fx off and on and compares them, checks which take the path,
-and checks visibility and concurrent sessions. It was checked
+The test is `dg/test/fx_scan.sh`. It runs 47 statements with
+fx off and on, at a `work_mem` of 64 kB so that the groups
+spill, and compares them. It checks which take the path, and
+checks visibility and concurrent sessions. It was checked
 by changing `>=` to `>` in the scan: the test then failed.
 

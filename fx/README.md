@@ -32,7 +32,7 @@ make format      clang-format include/, src/ and test/
 
 ## Try it in SQL
 
-dg runs fx for one statement shape. Build the server with fx,
+dg runs fx for two statement shapes. Build the server with fx,
 and turn the path on in a session:
 
 ```
@@ -48,11 +48,20 @@ SELECT count(*), sum(x), min(x), max(x) FROM t WHERE x < 20000;
 -- Custom Scan (FX colstore aggregate)
 ```
 
-The statement is an ungrouped `count(*)`, `count(x)`, `sum(x)`,
-`min(x)` or `max(x)`, of one int4 column `x` of a column store
-table, with at most one qual `x <op> constant`. Anything else
-stays on PostgreSQL's executor. The code is
-`dg/src/backend/access/sm/fx_scan.c`
+The statement is an aggregate of `count(*)`, `count(x)`,
+`sum(x)`, `min(x)` or `max(x)` of one int4 column `x` of a column
+store table, with at most one qual `x <op> constant`. It may be
+grouped by that same column:
+
+```sql
+SELECT x, count(*), sum(x) FROM t WHERE x < 20000 GROUP BY x;
+-- Custom Scan (FX colstore aggregate)
+```
+
+Anything else stays on PostgreSQL's executor. The groups are
+kept in a hash table that follows DuckDB's, and the scan puts
+them in a tuplestore, which goes to disk past `work_mem`. The
+code is `dg/src/backend/access/sm/fx_scan.c`
 ([`FX_DESIGN.md`](FX_DESIGN.md#9-how-dg-calls-fx)).
 
 ## Also in this directory

@@ -2,8 +2,9 @@
 # Copyright (c) 2026 CK Tan
 # SPDX-License-Identifier: MIT
 
-# Verify that fx runs ungrouped aggregates of an int4 column of a column
-# store table, and gives the answers of PostgreSQL's executor.
+# Verify that fx runs aggregates of an int4 column of a column store
+# table, grouped by that column or not, and gives the answers of
+# PostgreSQL's executor.
 # 1. Load sealed and delta rows with nulls, deletes and updates.
 # 2. Run a battery of statements with fx off, then on, and compare.
 # 3. Verify which statements take the fx path and which stay.
@@ -101,10 +102,29 @@ SELECT sum(x::bigint) FROM fx_rows;
 SELECT count(*) FILTER (WHERE x > 5) FROM fx_rows;
 SELECT count(DISTINCT x) FROM fx_rows;
 SELECT x, count(*) FROM fx_delta GROUP BY x ORDER BY x;
+SELECT x, count(*), count(x), sum(x), min(x), max(x) FROM fx_rows GROUP BY x ORDER BY x;
+SELECT x, count(*) FROM fx_rows WHERE x < 20000 GROUP BY x ORDER BY x;
+SELECT x, count(*), sum(x) FROM fx_rows WHERE x >= 19999 GROUP BY x ORDER BY x;
+SELECT sum(x), x, count(*) FROM fx_delta GROUP BY x ORDER BY x;
+SELECT count(*) FROM fx_delta GROUP BY x ORDER BY 1;
+SELECT x FROM fx_delta GROUP BY x ORDER BY x;
+SELECT x, count(*), sum(x), min(x), max(x) FROM fx_dict GROUP BY x ORDER BY x;
+SELECT x, count(*) FROM fx_empty GROUP BY x ORDER BY x;
+SELECT x, count(*), count(x), sum(x) FROM fx_nulls GROUP BY x ORDER BY x;
+SELECT x, count(*) FROM fx_rows WHERE x < -5 GROUP BY x ORDER BY x;
+SELECT x, count(*) FROM fx_rows GROUP BY x ORDER BY x LIMIT 3;
+SELECT x, count(*) FROM fx_rows GROUP BY x HAVING count(*) > 1 ORDER BY x;
+SELECT id, count(*) FROM fx_rows WHERE id < 5 GROUP BY id ORDER BY id;
+SELECT x, id, count(*) FROM fx_rows WHERE id < 5 GROUP BY x, id ORDER BY x, id;
+SELECT x, sum(id) FROM fx_rows WHERE x < 5 GROUP BY x ORDER BY x;
+SELECT x + 1, count(*) FROM fx_delta GROUP BY x + 1 ORDER BY 1;
+SELECT DISTINCT x FROM fx_delta ORDER BY x;
 SQL
 
 run_battery() { # mode
-  { echo "SET digres.fx = '$1';"; cat "$work/battery.sql"; } |
+  # A small work_mem, so that the groups of fx_rows spill from the
+  # tuplestore to a file.
+  { echo "SET digres.fx = '$1'; SET work_mem = '64kB';"; cat "$work/battery.sql"; } |
     q -f - > "$work/battery.$1"
 }
 run_battery off
@@ -114,16 +134,24 @@ diff -u "$work/battery.off" "$work/battery.on"
 [[ $(sed -n 2p "$work/battery.on") == 17999 ]]
 [[ $(sed -n 13p "$work/battery.on") == 3 ]]
 [[ $(sed -n 15p "$work/battery.on") == '0|0|||' ]]
+[[ $(q -c "SET digres.fx = 'on'" \
+     -c "SELECT x, count(*) FROM fx_delta GROUP BY x ORDER BY x" |
+     paste -sd,) == '-1|1,1|2,5|1,|1' ]]
 
 # 3. Which statements take the path.
 explain() { # statement
   q -c "SET digres.fx = 'on'" -c "EXPLAIN (COSTS OFF) $1" |
-    grep -cE '^Custom Scan \(FX colstore aggregate\)' || true
+    grep -cE 'Custom Scan \(FX colstore aggregate\)' || true
 }
 for stmt in \
   "SELECT count(*), sum(x) FROM fx_rows WHERE x < 20000" \
   "SELECT min(x), max(x), count(x) FROM fx_delta" \
-  "SELECT count(*) FROM fx_dict WHERE x > -2147483648"; do
+  "SELECT count(*) FROM fx_dict WHERE x > -2147483648" \
+  "SELECT x, count(*), sum(x) FROM fx_rows WHERE x < 20000 GROUP BY x" \
+  "SELECT sum(x), x, count(*) FROM fx_delta GROUP BY x" \
+  "SELECT count(*) FROM fx_delta GROUP BY x" \
+  "SELECT x FROM fx_dict GROUP BY x ORDER BY x" \
+  "SELECT id, count(*) FROM fx_rows GROUP BY id"; do
   [[ $(explain "$stmt") == 1 ]] || { echo "not on fx: $stmt"; exit 1; }
 done
 for stmt in \
@@ -133,7 +161,12 @@ for stmt in \
   "SELECT sum(x::bigint) FROM fx_rows" \
   "SELECT count(DISTINCT x) FROM fx_rows" \
   "SELECT count(*) FROM fx_rows WHERE x < 5 AND id > 2" \
-  "SELECT x, count(*) FROM fx_delta GROUP BY x"; do
+  "SELECT x, id, count(*) FROM fx_rows GROUP BY x, id" \
+  "SELECT x, count(*) FROM fx_rows GROUP BY x HAVING count(*) > 1" \
+  "SELECT x, sum(id) FROM fx_rows GROUP BY x" \
+  "SELECT x + 1, count(*) FROM fx_delta GROUP BY x + 1" \
+  "SELECT x, count(*) FROM fx_row_store GROUP BY x" \
+  "SELECT DISTINCT x FROM fx_delta"; do
   [[ $(explain "$stmt") == 0 ]] || { echo "on fx, and must not be: $stmt"; exit 1; }
 done
 # With the setting off, no statement takes it.
@@ -149,7 +182,9 @@ UPDATE fx_delta SET x = 4 WHERE x = 1;
 DELETE FROM fx_rows WHERE id = 3;
 SELECT count(*), sum(x) FROM fx_delta WHERE x < 5;
 SELECT count(*), sum(x) FROM fx_rows WHERE x < 5;
+SELECT x, count(*) FROM fx_delta GROUP BY x ORDER BY x;
 ROLLBACK;
+SELECT x, count(*) FROM fx_delta GROUP BY x ORDER BY x;
 SELECT count(*), sum(x) FROM fx_delta WHERE x < 5;
 SELECT count(*), sum(x) FROM fx_rows WHERE x < 5;
 BEGIN ISOLATION LEVEL REPEATABLE READ;

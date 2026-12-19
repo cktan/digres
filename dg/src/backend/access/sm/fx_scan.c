@@ -3,17 +3,25 @@
  */
 
 /*
- * fx_scan.c -- run an ungrouped aggregate of one int4 column of a column
- * store table on fx (../../../../../fx/FX_DESIGN.md), the columnar executor.
+ * fx_scan.c -- run an aggregate of one int4 column of a column store
+ * table on fx (../../../../../fx/FX_DESIGN.md), the columnar executor.
  *
  * The planner offers this path when digres.fx is on and the query is
  *
  *   SELECT count(*), count(x), sum(x), min(x), max(x)
  *   FROM t [WHERE x <op> const]
  *
+ * or, with the key the same column,
+ *
+ *   SELECT x, count(*), sum(x), ... FROM t [WHERE x <op> const] GROUP BY x
+ *
  * for one int4 column x. It writes the plan's text for fx and keeps it in
- * the CustomScan. The executor opens an sm batch scan of x as fx's source,
- * and gives the one row fx returns.
+ * the CustomScan, with the map of the scan's columns to fx's. The executor
+ * opens an sm batch scan of x as fx's source and reads fx to its end. The
+ * one row of an ungrouped aggregate is given at once. The rows of groups
+ * are put in a tuplestore, which spills to disk past work_mem, and given
+ * from it: the fx execution is closed before the first row goes up, so an
+ * error cannot leave it open.
  */
 #include "postgres.h"
 
@@ -32,11 +40,14 @@
 #include "nodes/extensible.h"
 #include "nodes/makefuncs.h"
 #include "optimizer/pathnode.h"
+#include "optimizer/optimizer.h"
 #include "parser/parsetree.h"
 #include "utils/fmgroids.h"
+#include "utils/control_block.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
+#include "utils/tuplestore.h"
 
 namespace {
 
@@ -73,6 +84,8 @@ namespace {
 struct fx_state_t {
   CustomScanState scan;
   bool done;
+  Tuplestorestate *rows; /* the groups' rows, once they are made */
+  TupleTableSlot *out;   /* a slot that can hold the tuplestore's rows */
 };
 
 /*
@@ -174,42 +187,40 @@ static void open_run(CustomScanState *scan, fx_run_t *run) {
 /* Nothing opens until the first row is asked for. */
 static void begin_fx(CustomScanState *, EState *, int) {}
 
-/* Return the one row of results. */
-static TupleTableSlot *exec_fx(CustomScanState *scan) {
-  auto *state = reinterpret_cast<fx_state_t *>(scan);
-  if (state->done)
-    return NULL;
-  state->done = true;
-  // The whole execution is in this call: open, read the row, close. The
-  // owner releases it if an error leaves.
-  auto run = std::make_unique<fx_run_t>();
-  open_run(scan, run.get());
-
-  fx_result_t result;
-  if (0 != fx_next(run->exec, result))
-    raise_fx_error(run.get());
-  TupleTableSlot *slot = scan->ss.ss_ScanTupleSlot;
+/* Store row i of result as a virtual tuple in slot: the scan's column k is
+ * fx's column map[k]. */
+static void fill_slot(TupleTableSlot *slot, const fx_result_t &result,
+                      uint32_t i, const List *map) {
   ExecClearTuple(slot);
-  for (size_t k = 0; k < result.cols.size(); ++k) {
-    const fx_out_col_t &col = result.cols[k];
-    slot->tts_isnull[k] = 0 != (col.flags[0] & TY_VEC_NULL);
+  int k = 0;
+  ListCell *lc;
+  foreach (lc, map) {
+    const fx_out_col_t &col = result.cols[lfirst_int(lc)];
+    slot->tts_isnull[k] = 0 != (col.flags[i] & TY_VEC_NULL);
     slot->tts_values[k] = 0;
-    if (slot->tts_isnull[k])
-      continue;
-    if (TY_EVAL_I64 == col.type)
-      slot->tts_values[k] =
-          Int64GetDatum(*static_cast<const int64 *>(col.values));
-    else if (TY_EVAL_I32 == col.type)
-      slot->tts_values[k] =
-          Int32GetDatum(*static_cast<const int32 *>(col.values));
-    else
-      ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-                      errmsg("fx gave a type the scan does not know")));
+    if (!slot->tts_isnull[k]) {
+      if (TY_EVAL_I64 == col.type) {
+        int64 v;
+        memcpy(&v, static_cast<const uint8_t *>(col.values) + i * sizeof(v),
+               sizeof(v));
+        slot->tts_values[k] = Int64GetDatum(v);
+      } else if (TY_EVAL_I32 == col.type) {
+        int32 v;
+        memcpy(&v, static_cast<const uint8_t *>(col.values) + i * sizeof(v),
+               sizeof(v));
+        slot->tts_values[k] = Int32GetDatum(v);
+      } else {
+        ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
+                        errmsg("fx gave a type the scan does not know")));
+      }
+    }
+    k++;
   }
   ExecStoreVirtualTuple(slot);
-  // The sm scan is released here, before the row goes up.
-  fx_close(run->exec);
-  run->exec = nullptr;
+}
+
+/* Project the scan's tuple if the node has a projection. */
+static TupleTableSlot *project_fx(CustomScanState *scan, TupleTableSlot *slot) {
   if (scan->ss.ps.ps_ProjInfo) {
     scan->ss.ps.ps_ExprContext->ecxt_scantuple = slot;
     return ExecProject(scan->ss.ps.ps_ProjInfo);
@@ -217,12 +228,81 @@ static TupleTableSlot *exec_fx(CustomScanState *scan) {
   return slot;
 }
 
-/* Nothing is held between calls: the run lived in exec_fx. */
-static void end_fx(CustomScanState *) {}
+/*
+ * Run fx to its end, and make the node's rows. The whole execution is in
+ * this call: open, read, close. The owner releases it if an error leaves.
+ * An aggregate without keys is one row, left in the slot; with keys, each
+ * group's row goes into a tuplestore.
+ */
+static void run_fx(CustomScanState *scan, fx_state_t *state) {
+  auto *plan = castNode(CustomScan, scan->ss.ps.plan);
+  const List *map =
+      static_cast<const List *>(list_nth(plan->custom_private, 3));
+  const bool grouped = 0 != intVal(list_nth(plan->custom_private, 4));
+  auto run = std::make_unique<fx_run_t>();
+  open_run(scan, run.get());
 
-/* A rescan runs the aggregate again. */
+  TupleTableSlot *slot = scan->ss.ss_ScanTupleSlot;
+  if (grouped)
+    // Random access, so that a rescan can read the rows again.
+    state->rows = tuplestore_begin_heap(true, false, tcb->guc.work_mem);
+  fx_result_t result;
+  int rc;
+  while (0 == (rc = fx_next(run->exec, result))) {
+    CHECK_FOR_INTERRUPTS();
+    for (uint32_t i = 0; i < result.n; ++i) {
+      fill_slot(slot, result, i, map);
+      if (!grouped)
+        break;
+      tuplestore_puttupleslot(state->rows, slot);
+    }
+  }
+  if (rc < 0)
+    raise_fx_error(run.get());
+  // The sm scan is released here, before a row goes up.
+  fx_close(run->exec);
+  run->exec = nullptr;
+}
+
+/* Return the next row: the one of an aggregate, or the next group's. */
+static TupleTableSlot *exec_fx(CustomScanState *scan) {
+  auto *state = reinterpret_cast<fx_state_t *>(scan);
+  TupleTableSlot *slot = scan->ss.ss_ScanTupleSlot;
+  if (!state->done) {
+    state->done = true;
+    run_fx(scan, state);
+    if (NULL == state->rows)
+      return project_fx(scan, slot);
+    // A tuplestore gives minimal tuples: the scan's slot is virtual.
+    state->out = MakeSingleTupleTableSlot(slot->tts_tupleDescriptor,
+                                          &TTSOpsMinimalTuple);
+  } else if (NULL == state->rows) {
+    return NULL;
+  }
+  if (!tuplestore_gettupleslot(state->rows, true, false, state->out))
+    return NULL;
+  return project_fx(scan, state->out);
+}
+
+/* Free the groups' rows, and so their file. */
+static void end_fx(CustomScanState *scan) {
+  auto *state = reinterpret_cast<fx_state_t *>(scan);
+  if (state->out)
+    ExecDropSingleTupleTableSlot(state->out);
+  if (state->rows)
+    tuplestore_end(state->rows);
+  state->out = NULL;
+  state->rows = NULL;
+}
+
+/* A rescan gives the rows again: the groups' rows are kept, an aggregate's
+ * one row is made again. */
 static void rescan_fx(CustomScanState *scan) {
-  reinterpret_cast<fx_state_t *>(scan)->done = false;
+  auto *state = reinterpret_cast<fx_state_t *>(scan);
+  if (state->rows)
+    tuplestore_rescan(state->rows);
+  else
+    state->done = false;
 }
 
 static const CustomExecMethods exec_methods{
@@ -359,7 +439,20 @@ static bool agg_text(Node *expr, Index relid, AttrNumber &attnum,
   return true;
 }
 
-/* Offer the opt-in path for an ungrouped aggregate of one int4 column. */
+/*
+ * Whether the one GROUP BY item of query is the int4 column of relid, the
+ * column the source reads: then set attnum to it.
+ */
+static bool group_key(Query *query, Index relid, AttrNumber &attnum) {
+  if (1 != list_length(query->groupClause))
+    return false;
+  auto *sgc = linitial_node(SortGroupClause, query->groupClause);
+  auto *tle = get_sortgroupclause_tle(sgc, query->targetList);
+  return int4_column(reinterpret_cast<Node *>(tle->expr), relid, attnum);
+}
+
+/* Offer the opt-in path for an aggregate of one int4 column, grouped by it
+ * or not. */
 void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
   const char *mode = GetConfigOption("digres.fx", true, false);
   if (NULL == mode || 0 != strcmp(mode, "on"))
@@ -368,10 +461,12 @@ void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
   Query *query = root->parse;
   if (1 != root->query_level || CMD_SELECT != query->commandType ||
       query->hasRowSecurity || query->hasModifyingCTE || query->hasSubLinks ||
-      query->hasTargetSRFs || query->rowMarks || query->groupClause ||
-      query->groupingSets || query->havingQual ||
+      query->hasTargetSRFs || query->rowMarks || query->groupingSets ||
+      query->havingQual || query->distinctClause || query->hasWindowFuncs ||
       root->hasPseudoConstantQuals || RELOPT_BASEREL != input->reloptkind ||
-      !input->sm_columnar || 1 != list_length(query->rtable) ||
+      !input->sm_columnar ||
+      // GROUP BY adds an entry for its output to the range table.
+      (query->hasGroupRTE ? 2 : 1) != list_length(query->rtable) ||
       list_length(input->baserestrictinfo) > 1 ||
       NIL == grouped->reltarget->exprs)
     return;
@@ -381,15 +476,35 @@ void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
     return;
 
   // The plan's text for fx: a filter of the column, then its aggregates.
+  // With a key, fx gives the key and then the aggregates: map says where
+  // each column of the scan's target comes from.
+  const bool keyed = NIL != query->groupClause;
   AttrNumber attnum = 0;
   std::string text = "(plan [x:i32]";
   if (!filter_text(input, root, attnum, text))
     return;
-  text += " (agg";
+  if (keyed) {
+    if (!group_key(query, input->relid, attnum))
+      return;
+    text += " (group [x]";
+  } else {
+    text += " (agg";
+  }
+  List *map = NIL;
+  int aggs = 0;
   ListCell *lc;
   foreach (lc, grouped->reltarget->exprs) {
-    if (!agg_text(static_cast<Node *>(lfirst(lc)), input->relid, attnum, text))
+    auto *e = static_cast<Node *>(lfirst(lc));
+    if (keyed && !IsA(e, Aggref)) {
+      // A column of the target that is not an aggregate is the key.
+      if (!int4_column(e, input->relid, attnum))
+        return;
+      map = lappend_int(map, 0);
+      continue;
+    }
+    if (!agg_text(e, input->relid, attnum, text))
       return;
+    map = lappend_int(map, (keyed ? 1 : 0) + aggs++);
   }
   text += "))";
   // With no column named, there is nothing to scan.
@@ -400,13 +515,13 @@ void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
   path->path.pathtype = T_CustomScan;
   path->path.parent = grouped;
   path->path.pathtarget = grouped->reltarget;
-  path->path.rows = 1;
+  path->path.rows = keyed ? 200 : 1;
   // Prefer the requested path so the probe can compare implementations.
   path->path.startup_cost = 0;
   path->path.total_cost = 0;
   path->custom_private =
-      list_make3(makeString(pstrdup(text.c_str())), makeInteger(attnum),
-                 makeInteger(input->relid));
+      list_make5(makeString(pstrdup(text.c_str())), makeInteger(attnum),
+                 makeInteger(input->relid), map, makeInteger(keyed));
   path->methods = &path_methods;
   add_path(grouped, &path->path);
 }
