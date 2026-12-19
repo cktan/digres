@@ -31,11 +31,19 @@ PG_TARBALL := dl/postgresql-18.6.tar.bz2
 PG_URL := https://ftp.postgresql.org/pub/source/v18.6/postgresql-18.6.tar.bz2
 ROCKSDB_TARBALL := dl/rocksdb-$(ROCKSDB_VERSION).tar.gz
 ROCKSDB_URL := https://github.com/facebook/rocksdb/archive/refs/tags/v$(ROCKSDB_VERSION).tar.gz
+DUCKDB_MACHINE := $(firstword $(subst -, ,$(shell $(CXX) -dumpmachine)))
+DUCKDB_ARCH_x86_64 := amd64
+DUCKDB_ARCH_aarch64 := arm64
+DUCKDB_ARCH := $(DUCKDB_ARCH_$(DUCKDB_MACHINE))
+DUCKDB_ARCHIVE := duckdb-shared-libs-linux-$(DUCKDB_ARCH).tar.gz
+DUCKDB_TARBALL := dl/duckdb-v$(DUCKDB_VERSION)-shared-libs-linux-$(DUCKDB_ARCH).tar.gz
+DUCKDB_SHA256_amd64 := e25502612fed533a243b61f23a2a574daad030e7e88906222a5f0ab30d06769e
+DUCKDB_SHA256_arm64 := 811e8b4d0226f5e531f583aadc798070ffb33b350e3823be563a2ebeb2c68593
 
 # psql is installed last: when it is there, the whole build is.
 PG_DONE := $(PG18)/install/bin/psql
 
-.PHONY: all pg rocksdb-src rocksdb-release rocksdb-tsan clean
+.PHONY: all pg rocksdb-src rocksdb-release rocksdb-tsan duckdb clean
 
 all: pg rocksdb-release
 
@@ -43,6 +51,20 @@ pg: $(PG_DONE)
 rocksdb-src: $(ROCKSDB_SRC)
 rocksdb-release: $(ROCKSDB_REL)
 rocksdb-tsan: $(ROCKSDB_TSAN)
+duckdb: $(DUCKDB_LIB)
+
+# Verify the release archive before unpacking the shared library.
+$(DUCKDB_TARBALL):
+	@test -n "$(DUCKDB_ARCH)" || { echo "DuckDB release unavailable for $(DUCKDB_MACHINE)"; exit 1; }
+	@mkdir -p dl
+	wget -q -O $@.part https://github.com/duckdb/duckdb/releases/download/v$(DUCKDB_VERSION)/$(DUCKDB_ARCHIVE)
+	mv $@.part $@
+
+$(DUCKDB_LIB): $(DUCKDB_TARBALL)
+	echo "$(DUCKDB_SHA256_$(DUCKDB_ARCH))  $<" | sha256sum -c -
+	mkdir -p $(DUCKDB_DIR)
+	tar -xzf $< -C $(DUCKDB_DIR)
+	touch $@
 
 # A download goes to a .part first, so one cut short is not taken whole.
 $(PG_TARBALL) $(ROCKSDB_TARBALL):
@@ -106,4 +128,4 @@ $(ROCKSDB_DIR)/%/librocksdb.a: $(ROCKSDB_SRC)
 	echo "$(ROCKSDB_FLAGS_$*)" > $(ROCKSDB_DIR)/$*/flags
 
 clean:
-	rm -rf dl pg18.6 rocksdb-* *.log
+	rm -rf dl pg18.6 rocksdb-* duckdb-* *.log

@@ -317,6 +317,7 @@ extern smstore_scan_t *smstore_beginscan_seq(Relation rel, struct Plan *plan,
                                              struct EState *estate);
 extern bool smstore_getnext(smstore_scan_t *scan, TupleTableSlot *slot);
 extern void smstore_endscan(smstore_scan_t *scan);
+extern int64 smstore_count_int4_lt(Relation rel, AttrNumber attnum, int32 bound);
 extern void smstore_scan_seek(smstore_scan_t *scan, uint64 rowno);
 extern bool smstore_scan_row(smstore_scan_t *scan, uint64 rowno,
                              TupleTableSlot *slot);

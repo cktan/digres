@@ -33,6 +33,11 @@ DOCTEST_INC := $(EXT)/doctest
 # in place, and installed into its install/.
 PG18 := $(EXT)/pg18.6
 
+# The FX prototype links this release of DuckDB.
+DUCKDB_VERSION := 2.0.1
+DUCKDB_DIR := $(EXT)/duckdb-$(DUCKDB_VERSION)
+DUCKDB_LIB := $(DUCKDB_DIR)/libduckdb.so
+
 # The rules that hand a missing file to ext/Makefile, in every Makefile
 # but that one. They keep the including Makefile's default goal: one set
 # empty is taken by the next target that file names.
@@ -44,5 +49,7 @@ $(ROCKSDB_REL):
 	$(MAKE) -C $(EXT) rocksdb-release
 $(ROCKSDB_TSAN):
 	$(MAKE) -C $(EXT) rocksdb-tsan
+$(DUCKDB_LIB):
+	$(MAKE) -C $(EXT) duckdb
 .DEFAULT_GOAL := $(ext_goal)
 endif

@@ -4146,6 +4146,39 @@ void smstore_endscan(smstore_scan_t *scan) {
   pfree(scan);
 }
 
+/* Count the exact matches of the prototype's integer predicate. */
+int64 smstore_count_int4_lt(Relation rel, AttrNumber attnum, int32 bound) {
+  // Take the same shared table lock as a sequential read.
+  sm_tbl_t *tbl = open_table(RelationGetRelid(rel), SM_LOCKMODE_IS);
+  if (NULL == tbl)
+    ereport(ERROR, (errcode(ERRCODE_UNDEFINED_TABLE),
+                    errmsg("relation \"%s\" does not exist",
+                           RelationGetRelationName(rel))));
+  sm_pred_t pred{};
+  pred.attnum = attnum - 1;
+  pred.op = SM_OP_LT;
+  pred.value = Int32GetDatum(bound);
+
+  sm_filter_t *filter = nullptr;
+  if (0 != sm_filter_open(tbl, &pred, 1, 0, UINT64_MAX, &filter))
+    sm_error("filter a table");
+  std::unique_ptr<sm_filter_t, decltype(&sm_filter_close)> guard(filter,
+                                                                sm_filter_close);
+  int64 count = 0;
+  sm_batch_t batch;
+  for (;;) {
+    CHECK_FOR_INTERRUPTS();
+    const int rc = sm_filter_next(filter, &batch);
+    if (1 == rc)
+      return count;
+    if (0 != rc)
+      sm_error("filter a table");
+    if (!batch.exact)
+      elog(ERROR, "integer filter returned an inexact batch");
+    count += std::count(batch.match, batch.match + batch.n, uint8_t{1});
+  }
+}
+
 static bool table_def_now(Oid oid, sm_table_def_t &out);
 static bool read_row_at(sm_tbl_t *tbl, const std::string &key, int natts,
                         TupleTableSlot *slot);

@@ -14090,3 +14090,23 @@ measures of the moves into ty, steps 458 to 464.
 - **Test**: "a row cursor with filters drops the rows that fail
   them" (sm3): the 500 delta rows meet no predicate it does not
   give. With the delta test off, it fails.
+
+## Step 480: compare a column store count in DuckDB and digres
+
+- **Planner.** The opt-in build adds a path for one integer
+  column compared with a constant by `<` under `COUNT(*)`.
+  The planner selects a CustomScan for the whole subtree.
+- **Bridge.** The CustomScan gives DuckDB integers from the
+  projected sm row cursor. The table function packs a chunk
+  on the digres session thread. DuckDB runs a fixed prepared
+  filter and count. A third path counts exact sm match bytes.
+- **Check.** The focused test checks all three counts with
+  sealed rows, delta rows, nulls, updates and deletes. It
+  also checks rollback, an older snapshot, concurrent
+  sessions, and fallback for unsupported queries.
+- **Measure.** One client ran prepared counts on 200,000
+  rows with 1,000 matches. Each path ran for five seconds on
+  the release build. Mean latency was 3.64 ms in PostgreSQL's
+  executor, 2.37 ms with sm match bytes, and 9.54 ms in
+  DuckDB. The DuckDB path copies projected rows into chunks.
+  See the [prototype](../fx/DUCKDB_PLAN.md#current-prototype).

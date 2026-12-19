@@ -6,6 +6,9 @@ read it before a design or implementation choice in `../ty/`, in
 sm2's column store, or in digres's scans: a choice that this
 plan would have to undo needs the user's approval first.
 
+The [DuckDB plan](DUCKDB_PLAN.md) evaluates an embedded
+executor for local reads of column store tables.
+
 ## 1. The goal
 
 A query on a column store table runs its scan, its filter, its
