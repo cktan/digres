@@ -9,6 +9,8 @@
 #   make -C ext pg         PostgreSQL alone
 #   make -C ext rocksdb-release, rocksdb-tsan
 #                          one of RocksDB's static libraries
+#   make -C ext duckdb     DuckDB's shared library, for the prototype
+#   make -C ext duckdb-src DuckDB's source, to read: it is not built
 #   make -C ext clean      remove what is built and downloaded
 #
 # pg18.6/ is PostgreSQL 18.6's source tree, built in place with OpenSSL
@@ -22,6 +24,11 @@
 # whose handovers between threads the sanitizer can see. Each is
 # static, with the system's compression libraries.
 #
+# duckdb-VERSION/ is DuckDB's release library and headers.
+# duckdb-src-VERSION/ is the source of the same release, for reading:
+# fx follows the design of DuckDB's executor, and its hash table in
+# particular. Nothing builds it.
+#
 # The downloads are kept in dl/. Each build's output goes to a .log
 # beside it, and its tail is printed when it fails.
 
@@ -31,6 +38,8 @@ PG_TARBALL := dl/postgresql-18.6.tar.bz2
 PG_URL := https://ftp.postgresql.org/pub/source/v18.6/postgresql-18.6.tar.bz2
 ROCKSDB_TARBALL := dl/rocksdb-$(ROCKSDB_VERSION).tar.gz
 ROCKSDB_URL := https://github.com/facebook/rocksdb/archive/refs/tags/v$(ROCKSDB_VERSION).tar.gz
+DUCKDB_SRC_TARBALL := dl/duckdb-src-$(DUCKDB_VERSION).tar.gz
+DUCKDB_SRC_URL := https://github.com/duckdb/duckdb/archive/refs/tags/v$(DUCKDB_VERSION).tar.gz
 DUCKDB_MACHINE := $(firstword $(subst -, ,$(shell $(CXX) -dumpmachine)))
 DUCKDB_ARCH_x86_64 := amd64
 DUCKDB_ARCH_aarch64 := arm64
@@ -43,7 +52,7 @@ DUCKDB_SHA256_arm64 := 811e8b4d0226f5e531f583aadc798070ffb33b350e3823be563a2ebeb
 # psql is installed last: when it is there, the whole build is.
 PG_DONE := $(PG18)/install/bin/psql
 
-.PHONY: all pg rocksdb-src rocksdb-release rocksdb-tsan duckdb clean
+.PHONY: all pg rocksdb-src rocksdb-release rocksdb-tsan duckdb duckdb-src clean
 
 all: pg rocksdb-release
 
@@ -52,6 +61,7 @@ rocksdb-src: $(ROCKSDB_SRC)
 rocksdb-release: $(ROCKSDB_REL)
 rocksdb-tsan: $(ROCKSDB_TSAN)
 duckdb: $(DUCKDB_LIB)
+duckdb-src: $(DUCKDB_SRC)
 
 # Verify the release archive before unpacking the shared library.
 $(DUCKDB_TARBALL):
@@ -64,6 +74,18 @@ $(DUCKDB_LIB): $(DUCKDB_TARBALL)
 	echo "$(DUCKDB_SHA256_$(DUCKDB_ARCH))  $<" | sha256sum -c -
 	mkdir -p $(DUCKDB_DIR)
 	tar -xzf $< -C $(DUCKDB_DIR)
+	touch $@
+
+# The source of DuckDB: a download, then unpacked into a fresh directory.
+$(DUCKDB_SRC_TARBALL):
+	@mkdir -p dl
+	wget -q -O $@.part $(DUCKDB_SRC_URL)
+	mv $@.part $@
+
+$(DUCKDB_SRC): $(DUCKDB_SRC_TARBALL)
+	rm -rf $(DUCKDB_SRC_DIR)
+	mkdir -p $(DUCKDB_SRC_DIR)
+	tar -xzf $< -C $(DUCKDB_SRC_DIR) --strip-components=1
 	touch $@
 
 # A download goes to a .part first, so one cut short is not taken whole.
