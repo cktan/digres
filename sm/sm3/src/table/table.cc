@@ -18,7 +18,9 @@
 #include "pin.h"
 #include "sm0_defer.h"
 #include "sm_sys.h"
+
 #include "ty_vec.h"
+#include <bit>
 
 #include <algorithm>
 #include <cassert>
@@ -3426,24 +3428,57 @@ int tbl_scannxt(scan_t *scan, uint64_t &id, pin_ref_t &ref) {
 
 namespace {
 
-/* Owned arrays for delta rows or a column added after the seal. */
-struct int4_batch_t {
-  std::vector<int32_t> values;
+/*
+ * Owned arrays of one fixed-width column, for delta rows or for a column
+ * added after the seal: n rows of width bytes each, and a flag byte a row
+ * if any is null.
+ */
+struct fixed_batch_t {
+  uint32_t n = 0;
+  std::vector<uint8_t> values;
   std::vector<uint8_t> flags;
 
   /* Expose the values in ty's flat layout. */
   ty_chunk_vec_t view() const {
-    return {static_cast<uint32_t>(values.size()), values.data(), nullptr, 0,
+    return {n, values.data(), nullptr, 0,
             flags.empty() ? nullptr : flags.data()};
   }
 };
 
+// A datum's low bytes are its value, as sm2.h says: the copy below reads
+// them in the order of the machine's bytes.
+static_assert(std::endian::native == std::endian::little);
+
+/*
+ * Make the column's vector of n rows for a row group sealed before the
+ * column was added: its missing value, or null, in every row.
+ */
+int missing_vec(const column_def_t &col, uint32_t n, ty_chunk_vec_t &vec,
+                std::shared_ptr<const void> &owner) {
+  const size_t width = col.type->len;
+  auto block = std::make_shared<fixed_batch_t>();
+  block->n = n;
+  block->values.assign(width * n, 0);
+  if (col.missing) {
+    if (col.missing->size() != width)
+      return sm1::seterr(sm1::SM_ERR_CORRUPT, "invalid missing value");
+    for (uint32_t r = 0; r < n; ++r)
+      memcpy(&block->values[width * r], col.missing->data(), width);
+  } else {
+    block->flags.assign(n, TY_VEC_NULL);
+  }
+  vec = block->view();
+  owner = std::move(block);
+  return 0;
+}
+
 } // namespace
 
 /* Read sealed vectors and pack delta rows; see sm3.h. */
-int tbl_int4_batch_next(scan_t *scan, int32_t attnum, uint32_t max_delta,
-                        ty_chunk_vec_t &vec, std::shared_ptr<const void> &owner,
-                        std::vector<bool> &deleted) {
+int tbl_vec_batch_next(scan_t *scan, std::span<const int32_t> attnums,
+                       uint32_t max_delta, ty_chunk_vec_t *vecs,
+                       std::shared_ptr<const void> *owners,
+                       std::vector<bool> &deleted) {
   if (scan->closed)
     return sm1::seterr(sm1::SM_ERR_SCANCLOSED, "table: cursor is closed");
 
@@ -3465,29 +3500,20 @@ int tbl_int4_batch_next(scan_t *scan, int32_t attnum, uint32_t max_delta,
       col->open = false;
       continue;
     }
-    if (rg.cgs[attnum]) {
-      if (sm2::cg_rows(rg.cgs[attnum]) != n)
-        return sm1::seterr(sm1::SM_ERR_CORRUPT,
-                           "column group and row group have different sizes");
-      // The decoded CG owns the vector independently of the scan.
-      std::shared_ptr<sm2::cg_t> cg(std::exchange(rg.cgs[attnum], nullptr),
-                                    sm2::cg_close);
-      sm2::cg_vec(cg.get(), vec);
-      owner = std::move(cg);
-    } else {
-      const auto &missing = def.columns[attnum].missing;
-      auto block = std::make_shared<int4_batch_t>();
-      int32_t value = 0;
-      if (missing) {
-        if (missing->size() != sizeof(value))
-          return sm1::seterr(sm1::SM_ERR_CORRUPT, "invalid missing int4 value");
-        memcpy(&value, missing->data(), sizeof(value));
-      } else {
-        block->flags.assign(n, TY_VEC_NULL);
+    for (size_t i = 0; i < attnums.size(); ++i) {
+      const int32_t attnum = attnums[i];
+      if (rg.cgs[attnum]) {
+        if (sm2::cg_rows(rg.cgs[attnum]) != n)
+          return sm1::seterr(sm1::SM_ERR_CORRUPT,
+                             "column group and row group have different sizes");
+        // The decoded CG owns the vector independently of the scan.
+        std::shared_ptr<sm2::cg_t> cg(std::exchange(rg.cgs[attnum], nullptr),
+                                      sm2::cg_close);
+        sm2::cg_vec(cg.get(), vecs[i]);
+        owners[i] = std::move(cg);
+      } else if (missing_vec(def.columns[attnum], n, vecs[i], owners[i]) != 0) {
+        return -1;
       }
-      block->values.assign(n, value);
-      vec = block->view();
-      owner = std::move(block);
     }
     if (rg.ndeleted)
       deleted = std::move(rg.deleted);
@@ -3498,9 +3524,15 @@ int tbl_int4_batch_next(scan_t *scan, int32_t attnum, uint32_t max_delta,
     return 0;
   }
 
-  auto block = std::make_shared<int4_batch_t>();
-  block->values.reserve(max_delta);
-  for (uint32_t i = 0; i < max_delta; ++i) {
+  // The delta rows: each row's tuple is decoded once, for every column.
+  std::vector<fixed_batch_t> blocks(attnums.size());
+  std::vector<size_t> widths(attnums.size());
+  for (size_t i = 0; i < attnums.size(); ++i) {
+    widths[i] = def.columns[attnums[i]].type->len;
+    blocks[i].values.reserve(widths[i] * max_delta);
+  }
+  uint32_t rows = 0;
+  for (; rows < max_delta; ++rows) {
     uint64_t id;
     pin_ref_t ref;
     std::string_view tuple;
@@ -3510,20 +3542,31 @@ int tbl_int4_batch_next(scan_t *scan, int32_t attnum, uint32_t max_delta,
         return -1;
       break;
     }
-    sm2::datum_t value;
-    bool isnull;
-    if (0 != sm2::tup_decode(def.desc, tuple, attnum, value, isnull))
-      return -1;
-    block->values.push_back(isnull ? 0 : static_cast<int32_t>(value));
-    if (isnull && block->flags.empty())
-      block->flags.resize(i);
-    if (isnull || !block->flags.empty())
-      block->flags.push_back(isnull ? TY_VEC_NULL : 0);
+    for (size_t i = 0; i < attnums.size(); ++i) {
+      fixed_batch_t &b = blocks[i];
+      sm2::datum_t value;
+      bool isnull;
+      if (0 != sm2::tup_decode(def.desc, tuple, attnums[i], value, isnull))
+        return -1;
+      // The flags come with the first null: the rows before it are valid.
+      if (isnull && b.flags.empty())
+        b.flags.assign(rows, 0);
+      if (isnull || !b.flags.empty())
+        b.flags.push_back(isnull ? TY_VEC_NULL : 0);
+      if (isnull)
+        value = 0;
+      const auto *bytes = reinterpret_cast<const uint8_t *>(&value);
+      b.values.insert(b.values.end(), bytes, bytes + widths[i]);
+    }
   }
-  if (block->values.empty())
+  if (0 == rows)
     return 1;
-  vec = block->view();
-  owner = std::move(block);
+  for (size_t i = 0; i < attnums.size(); ++i) {
+    auto block = std::make_shared<fixed_batch_t>(std::move(blocks[i]));
+    block->n = rows;
+    vecs[i] = block->view();
+    owners[i] = std::move(block);
+  }
   deleted.clear();
   return 0;
 }

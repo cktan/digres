@@ -188,12 +188,12 @@ PostgreSQL, so it waits for ty's decimal.
    groups by hash, write partitions to disk, and combine
    partial states. A hash table with no limit must not run in
    a server, so this comes before a join.
-2. **A source on sm for any columns.** Needs an sm call that
-   gives projected columns as ty vectors with a delete mask,
-   for any column type. sm has one for one int4 column today
-   (`sm_int4_scannxt`).
-3. **More of PostgreSQL's plan in dg**: more types, more
-   quals, several columns, `GROUP BY`, a scan under a join.
+2. **A source on sm for varlena columns.** `sm_vec_scannxt`
+   gives fixed-width columns as ty vectors with a delete mask.
+   Text, bytea and numeric need a vector of varlena pointers.
+3. **More of PostgreSQL's plan in dg**: more quals, float
+   filters, two keys, `avg`, `sum` of int8 and floats, a scan
+   under a join.
 4. **A hash join**, then spill, then sort.
 5. **Varlena columns**: text, bytea, numeric.
 
@@ -268,22 +268,26 @@ store tables, and that has one of the shapes below, always
 runs on fx. Any other statement stays on PostgreSQL's executor.
 
 1. **Plan time.** The planner hook looks at an aggregate over
-   one column store table. It accepts `count(*)`, `count(x)`,
-   `sum(x)`, `min(x)` and `max(x)` of one int4 column, one
-   qual `x <op> constant`, and a `GROUP BY` of that same
-   column. It writes the plan's text, and a map from the
+   one column store table. It accepts `count(*)`, `count(c)`,
+   `sum(c)` of an int2 or int4, `min(c)` and `max(c)` of an
+   int2, int4, int8, float4 or float8, with at most one qual
+   `c <op> constant` on an integer column, and a `GROUP BY` of
+   one int2, int4, int8 or bool column. The columns may be
+   different columns. It writes the plan's text, with a
+   column for each table column it reads, and a map from the
    columns of the scan to the columns fx gives (fx gives the
    key, then the aggregates; the target may have them in any
    order), and keeps both in a `CustomScan`.
 2. **Execute time.** The scan compiles the text, opens an sm
-   batch scan of the column as fx's source, and opens fx. The
-   qual `x <op> constant` goes to sm as a bound, so that sm
+   batch scan of the columns as fx's source, and opens fx. The
+   qual `c <op> constant` goes to sm as a bound, so that sm
    skips each row group whose zonemap holds no row that meets
    it. The bound only prunes: fx still tests each row of a
    batch with the filter. `EXPLAIN ANALYZE` shows the batches
    the source read, as `FX batches read`.
-3. **The source** reads `sm_int4_scannxt` and fills a batch:
-   the ty vector, and a dead byte for each deleted row.
+3. **The source** reads `sm_vec_scannxt` and fills a batch:
+   a ty vector for each column, and a dead byte for each
+   deleted row.
 4. **The result.** Without a key it is one row, which the scan
    copies into the slot. With a key, fx gives batches of
    groups, and the scan puts each row in a tuplestore. It

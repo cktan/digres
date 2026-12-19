@@ -2012,10 +2012,19 @@ int tbl_scan_columns(table_t* table, std::vector<bool> cols,
                      std::vector<col_bound_t> bounds, uint64_t first,
                      uint64_t last, scan_t*& out);
 
-/* Read the next batch from an unfiltered scan of one int4 column. */
-int tbl_int4_batch_next(scan_t* scan, int32_t attnum, uint32_t max_delta,
-                        ty_chunk_vec_t& vec, std::shared_ptr<const void>& owner,
-                        std::vector<bool>& deleted);
+/*
+ * Read the next batch from a scan of fixed-width columns (bool, int2,
+ * int4, int8, float4, float8): a row group of the scan, then up to
+ * max_delta delta rows. The scan was opened to read attnums, and no
+ * attnum is twice in it. vecs[i] and owners[i] are the vector of attnums[i]
+ * and what keeps its buffers alive; deleted has a set bit for each deleted
+ * row of a row group, and is empty if every row is live. Returns 0 with a
+ * batch, 1 at the end, or -1.
+ */
+int tbl_vec_batch_next(scan_t* scan, std::span<const int32_t> attnums,
+                       uint32_t max_delta, ty_chunk_vec_t* vecs,
+                       std::shared_ptr<const void>* owners,
+                       std::vector<bool>& deleted);
 
 /* A filter of a column store table's rows (../COLSTORE.md §12.2). */
 struct col_filter_t;

@@ -69,6 +69,27 @@ DELETE FROM fx_dict WHERE id = 2;
 UPDATE fx_dict SET x = -1001 WHERE id = 3;
 ALTER TABLE fx_dict ADD COLUMN added int DEFAULT -3;
 ALTER TABLE fx_dict ADD COLUMN absent int;
+-- One column of each fixed-width type, with nulls, deleted rows, delta rows,
+-- and floats of the special kinds.
+CREATE TABLE fx_mix (k2 smallint, k4 int, k8 bigint, kb boolean,
+                     v2 smallint, v4 int, v8 bigint, f4 real,
+                     f8 double precision) WITH (storage = columnar);
+INSERT INTO fx_mix
+SELECT CASE WHEN i % 13 = 0 THEN NULL ELSE i % 7 - 3 END,
+       CASE WHEN i % 17 = 0 THEN NULL ELSE i % 11 END,
+       CASE WHEN i % 19 = 0 THEN NULL ELSE (i % 5) * 4000000000 END,
+       CASE WHEN i % 23 = 0 THEN NULL ELSE i % 3 = 0 END,
+       CASE WHEN i % 29 = 0 THEN NULL ELSE i % 1000 - 500 END,
+       CASE WHEN i % 31 = 0 THEN NULL ELSE i - 12000 END,
+       CASE WHEN i % 37 = 0 THEN NULL ELSE i::bigint * 1000000007 END,
+       CASE WHEN i % 41 = 0 THEN NULL ELSE (i % 100) / 8.0 END,
+       CASE WHEN i % 43 = 0 THEN NULL ELSE (i % 100) / 7.0 END
+FROM generate_series(1, 24000) AS src(i);
+DELETE FROM fx_mix WHERE k4 = 3 AND v2 < -400;
+UPDATE fx_mix SET v4 = 0 WHERE k2 = 0 AND k4 = 1;
+INSERT INTO fx_mix (f4, f8) VALUES ('NaN', 'NaN'), ('Infinity', '-Infinity'),
+                                  (-0.0, 0.0);
+INSERT INTO fx_mix VALUES (-3, 10, 4000000000, true, 7, 8, 9, 1.5, 2.5);
 CREATE TABLE fx_row_store (x int);
 INSERT INTO fx_row_store VALUES (NULL), (1);
 SQL
@@ -125,6 +146,26 @@ SELECT x, id, count(*) FROM fx_rows WHERE id < 5 GROUP BY x, id ORDER BY x, id;
 SELECT x, sum(id) FROM fx_rows WHERE x < 5 GROUP BY x ORDER BY x;
 SELECT x + 1, count(*) FROM fx_delta GROUP BY x + 1 ORDER BY 1;
 SELECT DISTINCT x FROM fx_delta ORDER BY x;
+SELECT count(*), count(k2), count(kb), count(f4), sum(v2), sum(v4), min(v8), max(v8), min(f4), max(f4), min(f8), max(f8), min(v2), max(v4) FROM fx_mix;
+SELECT count(*), sum(v4) FROM fx_mix WHERE k8 < 4000000000;
+SELECT count(*), sum(v2) FROM fx_mix WHERE k2 >= 0;
+SELECT count(*), sum(v2) FROM fx_mix WHERE v2 <> 5;
+SELECT count(*) FROM fx_mix WHERE k8 = 8000000000;
+SELECT count(*), min(f4) FROM fx_mix WHERE k8 > 5;
+SELECT count(*) FROM fx_mix WHERE k2 < 100000;
+SELECT count(*) FROM fx_mix WHERE k4 <= -1;
+SELECT k2, count(*), sum(v4), min(f8), max(f4) FROM fx_mix GROUP BY k2 ORDER BY k2;
+SELECT k4, count(*), min(v8), max(v8), sum(v2) FROM fx_mix GROUP BY k4 ORDER BY k4;
+SELECT k8, count(*), min(v2) FROM fx_mix GROUP BY k8 ORDER BY k8;
+SELECT kb, count(*), count(v4), min(f4), max(f8) FROM fx_mix GROUP BY kb ORDER BY kb;
+SELECT k4, count(*), sum(v4) FROM fx_mix WHERE v2 > 0 GROUP BY k4 ORDER BY k4;
+SELECT sum(v4), k2 FROM fx_mix WHERE k4 < 5 GROUP BY k2 ORDER BY k2;
+SELECT min(f4), max(f4), min(f8), max(f8) FROM fx_mix WHERE k4 = 7;
+SELECT k4, min(f4), max(f4) FROM fx_mix WHERE k8 >= 4000000000 GROUP BY k4 ORDER BY k4;
+SELECT sum(v8) FROM fx_mix;
+SELECT f4, count(*) FROM fx_mix GROUP BY f4 ORDER BY f4;
+SELECT count(*) FROM fx_mix WHERE f8 < 1.5;
+SELECT avg(v4) FROM fx_mix;
 SQL
 
 # A small work_mem, so that the groups of fx_rows spill from the tuplestore
@@ -154,20 +195,34 @@ for stmt in \
   "SELECT sum(x), x, count(*) FROM fx_delta GROUP BY x" \
   "SELECT count(*) FROM fx_delta GROUP BY x" \
   "SELECT x FROM fx_dict GROUP BY x ORDER BY x" \
-  "SELECT id, count(*) FROM fx_rows GROUP BY id"; do
+  "SELECT id, count(*) FROM fx_rows GROUP BY id" \
+  "SELECT count(*), sum(id) FROM fx_rows WHERE x < 100" \
+  "SELECT x, sum(id) FROM fx_rows GROUP BY x" \
+  "SELECT count(*), count(k2), count(kb), count(f4), sum(v2), sum(v4), min(v8), max(f8) FROM fx_mix" \
+  "SELECT count(*), sum(v4) FROM fx_mix WHERE k8 < 4000000000" \
+  "SELECT count(*) FROM fx_mix WHERE k2 >= 0" \
+  "SELECT count(*), min(f4) FROM fx_mix WHERE k8 > 5" \
+  "SELECT k2, count(*), sum(v4), min(f8), max(f4) FROM fx_mix GROUP BY k2" \
+  "SELECT k8, count(*), min(v2) FROM fx_mix GROUP BY k8" \
+  "SELECT kb, count(*), min(f4) FROM fx_mix GROUP BY kb" \
+  "SELECT k4, count(*), sum(v4) FROM fx_mix WHERE v2 > 0 GROUP BY k4"; do
   [[ $(explain "$stmt") == 1 ]] || { echo "not on fx: $stmt"; exit 1; }
 done
 for stmt in \
   "SELECT count(*) FROM fx_rows" \
-  "SELECT count(*), sum(id) FROM fx_rows WHERE x < 100" \
   "SELECT count(*) FROM fx_row_store WHERE x < 2" \
   "SELECT sum(x::bigint) FROM fx_rows" \
   "SELECT count(DISTINCT x) FROM fx_rows" \
   "SELECT count(*) FROM fx_rows WHERE x < 5 AND id > 2" \
   "SELECT x, id, count(*) FROM fx_rows GROUP BY x, id" \
   "SELECT x, count(*) FROM fx_rows GROUP BY x HAVING count(*) > 1" \
-  "SELECT x, sum(id) FROM fx_rows GROUP BY x" \
   "SELECT x + 1, count(*) FROM fx_delta GROUP BY x + 1" \
+  "SELECT sum(v8) FROM fx_mix" \
+  "SELECT sum(f8) FROM fx_mix" \
+  "SELECT f4, count(*) FROM fx_mix GROUP BY f4" \
+  "SELECT count(*) FROM fx_mix WHERE f8 < 1.5" \
+  "SELECT count(*) FROM fx_mix WHERE k2 < 100000" \
+  "SELECT avg(v4) FROM fx_mix" \
   "SELECT x, count(*) FROM fx_row_store GROUP BY x" \
   "SELECT DISTINCT x FROM fx_delta"; do
   [[ $(explain "$stmt") == 0 ]] || { echo "on fx, and must not be: $stmt"; exit 1; }

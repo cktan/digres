@@ -13,6 +13,7 @@
 #include "db.h"
 #include "doctest.h"
 #include "sm3.h"
+#include "ty_vec.h"
 
 #include <chrono>
 #include <cmath>
@@ -133,6 +134,14 @@ uint64_t make(col_db_t &db, const char *name, bool column_store) {
   REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, name, cols, oid,
                             column_store) == 0);
   return oid;
+}
+
+/* The next batch of a scan that reads the one column attnum. */
+int next_vec(sm3::scan_t *scan, int32_t attnum, uint32_t max_delta,
+             ty_chunk_vec_t &vec, std::shared_ptr<const void> &owner,
+             std::vector<bool> &deleted) {
+  return sm3::tbl_vec_batch_next(scan, std::span<const int32_t>(&attnum, 1),
+                                 max_delta, &vec, &owner, deleted);
 }
 
 } // namespace
@@ -813,10 +822,8 @@ TEST_CASE("an int4 batch holds its column after scan close") {
   ty_chunk_vec_t sealed{}, delta{};
   std::shared_ptr<const void> sealed_owner, delta_owner;
   std::vector<bool> dead, delta_dead;
-  REQUIRE(sm3::tbl_int4_batch_next(scan, 0, 10, sealed, sealed_owner, dead) ==
-          0);
-  REQUIRE(sm3::tbl_int4_batch_next(scan, 0, 10, delta, delta_owner,
-                                   delta_dead) == 0);
+  REQUIRE(next_vec(scan, 0, 10, sealed, sealed_owner, dead) == 0);
+  REQUIRE(next_vec(scan, 0, 10, delta, delta_owner, delta_dead) == 0);
   sm3::tbl_scanend(scan);
   sm3::tbl_close(t);
   db.commit();
@@ -830,6 +837,218 @@ TEST_CASE("an int4 batch holds its column after scan close") {
   REQUIRE(delta.n == 10);
   CHECK(delta_dead.empty());
   CHECK(static_cast<const int32_t *>(delta.values)[0] == rg_n);
+}
+
+// Verify a batch scan of several fixed-width columns gives each its values
+// and nulls, in the scan's order, row for row, on row groups and on delta
+// rows, and a deleted row's bit.
+// 1. Load row groups and some delta rows of w; delete the first row.
+// 2. Open a scan of d, b, a and c (bool, int8, int4, float8), in that order.
+// 3. For each batch, each live row's four values are those the row was
+//    made with, or null where it was made null.
+// 4. Every row but the deleted one came once, and both kinds of batch came.
+TEST_CASE("a batch scan of several columns keeps their rows together") {
+  col_db_t db;
+  db.begin();
+  const uint64_t w = make_kinds(db);
+  db.commit();
+  // 1. The rows.
+  const int n = rg_n + rg_n / 5;
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, w, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::loader_t *l = nullptr;
+  REQUIRE(sm3::tbl_load_open(t, l) == 0);
+  for (int i = 0; i < n; i++) {
+    kinds_row_t r(i);
+    uint64_t id = 0;
+    REQUIRE_MESSAGE(sm3::tbl_load_add(l, r.d, r.null, id) == 0, sm1::errmsg());
+  }
+  REQUIRE(sm3::tbl_load_close(l) == 0);
+  for (int i = n; i < n + 10; i++) {
+    kinds_row_t r(i);
+    uint64_t id = 0;
+    REQUIRE(sm3::tbl_insert(t, r.d, r.null, id) == 0);
+  }
+  sm3::tbl_close(t);
+  db.commit();
+  const auto [place, id0] = where(db, w, 0);
+  REQUIRE(place.rg_id != 0);
+  db.begin();
+  REQUIRE(sm3::tbl_open(db.ss, w, sm1::SM_LOCKMODE_IX, t) == 0);
+  REQUIRE(sm3::tbl_delete_at(t, place, id0) == 0);
+  sm3::tbl_close(t);
+  db.commit();
+
+  // 2. The scan.
+  db.begin();
+  REQUIRE(sm3::tbl_open(db.ss, w, sm1::SM_LOCKMODE_IS, t) == 0);
+  sm3::scan_t *scan = nullptr;
+  REQUIRE(sm3::tbl_scan_columns(
+              t, {true, true, true, true, false, false, false, false}, {}, 0,
+              UINT64_MAX, scan) == 0);
+  const int32_t cols[4] = {3, 1, 0, 2};
+  std::vector<int> seen(n + 10, 0);
+  size_t rg_batches = 0, delta_batches = 0;
+  for (;;) {
+    ty_chunk_vec_t vecs[4]{};
+    std::shared_ptr<const void> owners[4];
+    std::vector<bool> dead;
+    const int rc = sm3::tbl_vec_batch_next(scan, cols, 100, vecs, owners, dead);
+    REQUIRE(rc >= 0);
+    if (rc == 1)
+      break;
+    (vecs[0].n == static_cast<uint32_t>(rg_n) ||
+             vecs[0].n == static_cast<uint32_t>(n - rg_n)
+         ? rg_batches
+         : delta_batches)++;
+    for (int k = 1; k < 4; ++k)
+      REQUIRE(vecs[k].n == vecs[0].n);
+    // 3. Each live row.
+    auto at = [&](int k, uint32_t r, auto &out) {
+      const uint32_t slot = vecs[k].codes ? vecs[k].codes[r] : r;
+      memcpy(&out,
+             static_cast<const uint8_t *>(vecs[k].values) + slot * sizeof(out),
+             sizeof(out));
+    };
+    auto is_null = [&](int k, uint32_t r) {
+      return vecs[k].flags && (vecs[k].flags[r] & TY_VEC_NULL);
+    };
+    for (uint32_t r = 0; r < vecs[0].n; ++r) {
+      if (!dead.empty() && dead[r])
+        continue;
+      REQUIRE_FALSE(is_null(2, r));
+      int32_t a;
+      at(2, r, a);
+      REQUIRE((a >= 0 && a < n + 10));
+      seen[a]++;
+      // The null pattern of kinds_row_t: every fifth row, one column.
+      const int nulled = 0 == a % 5 ? 1 + (a / 5) % 7 : -1;
+      CHECK(is_null(1, r) == (1 == nulled));
+      CHECK(is_null(3, r) == (2 == nulled));
+      CHECK(is_null(0, r) == (3 == nulled));
+      if (!is_null(1, r)) {
+        int64_t b;
+        at(1, r, b);
+        CHECK(b == int64_t{a} * -1000003);
+      }
+      if (!is_null(3, r)) {
+        double c;
+        at(3, r, c);
+        CHECK(c == a / 3.0);
+      }
+      if (!is_null(0, r)) {
+        uint8_t d;
+        at(0, r, d);
+        CHECK(d == (0 == a % 2 ? 1 : 0));
+      }
+    }
+  }
+  sm3::tbl_scanend(scan);
+  sm3::tbl_close(t);
+  db.commit();
+  // 4. Each row once, but the deleted one.
+  CHECK(seen[0] == 0);
+  for (int i = 1; i < n + 10; ++i)
+    CHECK(seen[i] == 1);
+  CHECK(rg_batches >= 1);
+  CHECK(delta_batches >= 1);
+}
+
+// Verify a batch of delta rows marks a null in its first row.
+// 1. Insert three rows of w into the delta store: the first has b null.
+// 2. Scan b and a: b's first row is flagged null, and the others are not.
+TEST_CASE("a batch of delta rows flags a null in its first row") {
+  col_db_t db;
+  db.begin();
+  const uint64_t w = make_kinds(db);
+  db.commit();
+  // 1. The rows.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, w, sm1::SM_LOCKMODE_IX, t) == 0);
+  for (int i = 0; i < 3; i++) {
+    kinds_row_t r(i);
+    uint64_t id = 0;
+    REQUIRE(sm3::tbl_insert(t, r.d, r.null, id) == 0);
+  }
+  sm3::tbl_close(t);
+  db.commit();
+  // 2. The scan.
+  db.begin();
+  REQUIRE(sm3::tbl_open(db.ss, w, sm1::SM_LOCKMODE_IS, t) == 0);
+  sm3::scan_t *scan = nullptr;
+  REQUIRE(sm3::tbl_scan_columns(
+              t, {true, true, false, false, false, false, false, false}, {}, 0,
+              UINT64_MAX, scan) == 0);
+  const int32_t cols[2] = {1, 0};
+  ty_chunk_vec_t vecs[2]{};
+  std::shared_ptr<const void> owners[2];
+  std::vector<bool> dead;
+  REQUIRE(sm3::tbl_vec_batch_next(scan, cols, 10, vecs, owners, dead) == 0);
+  REQUIRE(vecs[0].n == 3);
+  REQUIRE(vecs[0].flags != nullptr);
+  CHECK((vecs[0].flags[0] & TY_VEC_NULL));
+  CHECK_FALSE((vecs[0].flags[1] & TY_VEC_NULL));
+  CHECK_FALSE((vecs[0].flags[2] & TY_VEC_NULL));
+  CHECK(vecs[1].flags == nullptr);
+  sm3::tbl_scanend(scan);
+  sm3::tbl_close(t);
+  db.commit();
+}
+
+// Verify a batch scan gives a column added after the seal, of any width, as
+// its missing value, or as null, in each row of a row group.
+// 1. Load a row group of c, then add z (int8, missing -7) and y (float8, no
+//    missing value, null allowed).
+// 2. Scan z and y: the row group's vectors hold -7 in each row of z, and
+//    every row of y is null.
+TEST_CASE("a batch scan gives a column added later as its missing value") {
+  col_db_t db;
+  db.begin();
+  const uint64_t c = make(db, "added", true);
+  db.commit();
+  // 1. The row group, and the columns.
+  load_rows(db, c, rg_n);
+  REQUIRE(row_groups(db, c) == 1);
+  const int64_t v = -7;
+  const std::string missing(reinterpret_cast<const char *>(&v), sizeof(v));
+  db.begin();
+  REQUIRE_MESSAGE(sm3::add_column(db.ss, c,
+                                  {"z", sm2::type_int8.code, -1, false},
+                                  std::string_view(missing)) == 0,
+                  sm1::errmsg());
+  REQUIRE_MESSAGE(sm3::add_column(db.ss, c,
+                                  {"y", sm2::type_float8.code, -1, false},
+                                  std::nullopt) == 0,
+                  sm1::errmsg());
+  db.commit();
+  // 2. The scan.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+  sm3::scan_t *scan = nullptr;
+  REQUIRE(sm3::tbl_scan_columns(t, {false, false, true, true}, {}, 0,
+                                UINT64_MAX, scan) == 0);
+  const int32_t cols[2] = {2, 3};
+  ty_chunk_vec_t vecs[2]{};
+  std::shared_ptr<const void> owners[2];
+  std::vector<bool> dead;
+  REQUIRE(sm3::tbl_vec_batch_next(scan, cols, 10, vecs, owners, dead) == 0);
+  REQUIRE(vecs[0].n == static_cast<uint32_t>(rg_n));
+  REQUIRE(vecs[1].n == static_cast<uint32_t>(rg_n));
+  CHECK(vecs[0].flags == nullptr);
+  REQUIRE(vecs[1].flags != nullptr);
+  for (uint32_t r = 0; r < vecs[0].n; ++r) {
+    int64_t z;
+    memcpy(&z, static_cast<const uint8_t *>(vecs[0].values) + r * sizeof(z),
+           sizeof(z));
+    CHECK(z == -7);
+    CHECK((vecs[1].flags[r] & TY_VEC_NULL));
+  }
+  sm3::tbl_scanend(scan);
+  sm3::tbl_close(t);
+  db.commit();
 }
 
 // Verify a bounded int4 batch scan prunes row groups by their zonemaps
@@ -868,7 +1087,7 @@ TEST_CASE("a bounded int4 batch scan prunes row groups and no rows") {
       ty_chunk_vec_t vec{};
       std::shared_ptr<const void> owner;
       std::vector<bool> dead;
-      const int rc = sm3::tbl_int4_batch_next(scan, 0, 100, vec, owner, dead);
+      const int rc = next_vec(scan, 0, 100, vec, owner, dead);
       REQUIRE(rc >= 0);
       if (rc == 1)
         break;

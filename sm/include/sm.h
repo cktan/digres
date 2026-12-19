@@ -701,30 +701,35 @@ int sm_row_scanopen_columns(sm_tbl_t* tbl, const bool* cols, size_t ncols,
                             sm_row_scan_t** out);
 
 struct ty_chunk_vec_t;
-struct sm_int4_scan_t;
+struct sm_vec_scan_t;
 
 /*
- * Open a batch scan of one int4 column at the table's snapshot. Each
- * bound, nbounds of them (see sm_col_bound_t), prunes the row groups
- * whose zonemaps hold no row that meets it, and drops no row: the
- * caller tests each row of the batches. A bound on no live column is
- * SM_ERR_INVALID.
+ * Open a batch scan, at the table's snapshot, of the live columns
+ * attnums[0..nattnums) of a column store table, from 0. Each is of a
+ * fixed-width type (bool, int2, int4, int8, float4 or float8), and none
+ * is twice. Each bound, nbounds of them (see sm_col_bound_t), prunes the
+ * row groups whose zonemaps hold no row that meets it, and drops no row:
+ * the caller tests each row of the batches. A column that is not as above
+ * or a bound on no live column is SM_ERR_INVALID.
  */
-int sm_int4_scanopen(sm_tbl_t* tbl, int32_t attnum,
-                     const sm_col_bound_t* bounds, size_t nbounds,
-                     sm_int4_scan_t** out);
+int sm_vec_scanopen(sm_tbl_t* tbl, const int32_t* attnums, size_t nattnums,
+                    const sm_col_bound_t* bounds, size_t nbounds,
+                    sm_vec_scan_t** out);
 
 /*
- * Give one RG or up to max_delta rows from the delta store. The owner
- * keeps the ty vector's buffers alive after the scan advances or closes.
- * deleted is empty if every row is live. Return 1 at the end or -1.
+ * Give one RG or up to max_delta rows from the delta store: for each
+ * column of the scan, in the order it was opened, its ty vector in vecs[i]
+ * and the owner of its buffers in owners[i], so nattnums of each. The
+ * columns of a batch have the same rows. The owner keeps a vector's
+ * buffers alive after the scan advances or closes. deleted is empty if
+ * every row is live. Return 1 at the end or -1.
  */
-int sm_int4_scannxt(sm_int4_scan_t* scan, uint32_t max_delta,
-                     ty_chunk_vec_t& vec, std::shared_ptr<const void>& owner,
-                     std::vector<bool>& deleted);
+int sm_vec_scannxt(sm_vec_scan_t* scan, uint32_t max_delta,
+                   ty_chunk_vec_t* vecs, std::shared_ptr<const void>* owners,
+                   std::vector<bool>& deleted);
 
 /* Close the scan. Release each batch when its last user is done. */
-void sm_int4_scanclose(sm_int4_scan_t* scan);
+void sm_vec_scanclose(sm_vec_scan_t* scan);
 
 /*
  * Open a cursor over the rows with _id first..last, both included, of

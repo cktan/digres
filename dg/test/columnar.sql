@@ -106,7 +106,7 @@ union all select 'row', count(*), sum(amount), min(code), max(code)
 select 'columnar' as t, count(*) from columnar_t where ref is not null
 union all select 'row', count(*) from columnar_rs where ref is not null;
 explain (verbose, costs off)
-  select sum(amount) from columnar_t where id > 100;
+  select sum(amount), min(code) from columnar_t where id > 100;
 select code from columnar_t where id = 12345;
 update columnar_t set amount = amount + 0 where id = 12345
   returning id, code, amount;

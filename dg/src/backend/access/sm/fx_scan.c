@@ -3,21 +3,24 @@
  */
 
 /*
- * fx_scan.c -- run an aggregate of one int4 column of a column store
- * table on fx (../../../../../fx/FX_DESIGN.md), the columnar executor.
+ * fx_scan.c -- run an aggregate of columns of a column store table on fx
+ * (../../../../../fx/FX_DESIGN.md), the columnar executor.
  *
  * The planner offers this path, and prefers it, when the query is
  *
- *   SELECT count(*), count(x), sum(x), min(x), max(x)
- *   FROM t [WHERE x <op> const]
+ *   SELECT count(*), count(c), sum(c), min(c), max(c), ...
+ *   FROM t [WHERE w <op> const]
  *
- * or, with the key the same column,
+ * or, with a key,
  *
- *   SELECT x, count(*), sum(x), ... FROM t [WHERE x <op> const] GROUP BY x
+ *   SELECT k, count(*), sum(c), ... FROM t [WHERE w <op> const] GROUP BY k
  *
- * for one int4 column x. It writes the plan's text for fx and keeps it in
- * the CustomScan, with the map of the scan's columns to fx's. The executor
- * opens an sm batch scan of x as fx's source and reads fx to its end. The
+ * where k is an int2, int4, int8 or bool column, w an integer column, c
+ * a column of one of those types or float4 or float8 (but sum is of an
+ * int2 or int4 alone), and the columns may differ. It writes the plan's
+ * text for fx and keeps it in the CustomScan, with the map of the scan's
+ * columns to fx's. The executor opens an sm batch scan of the columns the
+ * plan reads as fx's source and reads fx to its end. The
  * one row of an ungrouped aggregate is given at once. The rows of groups
  * are put in a tuplestore, which spills to disk past work_mem, and given
  * from it: the fx execution is closed before the first row goes up, so an
@@ -34,6 +37,7 @@
 #include "access/smstore.h"
 #include "access/stratnum.h"
 #include "catalog/pg_aggregate.h"
+#include "catalog/pg_opfamily_d.h"
 #include "catalog/pg_type_d.h"
 #include "commands/explain.h"
 #include "commands/explain_format.h"
@@ -60,11 +64,13 @@ namespace {
     std::exception_ptr other;
   };
 
-  /* The source: sm's batch scan of one int4 column. */
+  /* The source: sm's batch scan of the plan's columns. */
   struct sm_source_t {
     source_error_t *error; /* the execution's, which outlives the source */
-    std::unique_ptr<sm_int4_scan_t, decltype(&smstore_end_int4_scan)> scan;
-    std::shared_ptr<const void> owner; /* keeps the batch's buffers alive */
+    std::unique_ptr<sm_vec_scan_t, decltype(&smstore_end_vec_scan)> scan;
+    std::vector<ty_chunk_vec_t> vecs; /* a vector for each column */
+    /* What keeps each vector's buffers alive. */
+    std::vector<std::shared_ptr<const void>> owners;
     std::vector<bool> deleted;
     std::vector<uint8_t> dead;
     uint64_t *batches; /* the node's count of the batches read */
@@ -102,22 +108,24 @@ static int fx_sm_next(void *ctx, uint32_t max_n, fx_batch_t &batch) {
   auto *src = static_cast<sm_source_t *>(ctx);
   try {
     pg_try_scope_t scope;
-    ty_chunk_vec_t vec{};
+    const std::vector<ty_chunk_vec_t> &vecs = src->vecs;
     do {
       CHECK_FOR_INTERRUPTS();
       // The batch before is released as the next is read.
-      src->owner.reset();
-      if (!smstore_next_int4_batch(src->scan.get(), max_n, vec, src->owner,
-                                   src->deleted))
+      for (auto &owner : src->owners)
+        owner.reset();
+      if (!smstore_next_vec_batch(src->scan.get(), max_n, src->vecs.data(),
+                                  src->owners.data(), src->deleted))
         return 1;
-    } while (0 == vec.n);
+    } while (0 == vecs[0].n);
     ++*src->batches;
-    batch.n = vec.n;
-    batch.cols[0] = vec;
+    batch.n = vecs[0].n;
+    for (size_t i = 0; i < vecs.size(); ++i)
+      batch.cols[i] = vecs[i];
     batch.dead = nullptr;
     if (!src->deleted.empty()) {
-      src->dead.assign(vec.n, 0);
-      for (uint32_t i = 0; i < vec.n; ++i)
+      src->dead.assign(batch.n, 0);
+      for (uint32_t i = 0; i < batch.n; ++i)
         src->dead[i] = src->deleted[i];
       batch.dead = src->dead.data();
     }
@@ -167,29 +175,55 @@ static void raise_fx_error(fx_run_t *run) {
   ereport(ERROR, (errcode(code), errmsg("fx: %s", fx_errmsg())));
 }
 
-/* Open fx over an sm scan of the column, for this statement's snapshot. */
+/* The datum of the bound's constant v, for a column of type typid. */
+static Datum bound_datum(Oid typid, int64 v) {
+  switch (typid) {
+  case INT2OID:
+    return Int16GetDatum(static_cast<int16>(v));
+  case INT4OID:
+    return Int32GetDatum(static_cast<int32>(v));
+  }
+  return Int64GetDatum(v);
+}
+
+/* Open fx over an sm scan of the plan's columns, for this statement's
+ * snapshot. */
 static void open_run(CustomScanState *scan, fx_run_t *run) {
   auto *plan = castNode(CustomScan, scan->ss.ps.plan);
   const char *text = strVal(linitial(plan->custom_private));
-  const AttrNumber attnum = intVal(lsecond(plan->custom_private));
-  // The qual's strategy and constant, to prune row groups by.
+  std::vector<AttrNumber> attnums;
+  int attnum;
+  foreach_int(attnum, static_cast<const List *>(lsecond(plan->custom_private)))
+      attnums.push_back(attnum);
+  // The qual's column, strategy and constant, to prune row groups by.
   const List *bound = static_cast<List *>(list_nth(plan->custom_private, 5));
-  const int strategy = NIL == bound ? 0 : linitial_int(bound);
-  const int32 value = NIL == bound ? 0 : lsecond_int(bound);
+  AttrNumber bound_attnum = 0;
+  int strategy = 0;
+  Datum value = 0;
+  if (NIL != bound) {
+    Relation rel = scan->ss.ss_currentRelation;
+    bound_attnum = intVal(linitial(bound));
+    strategy = intVal(lsecond(bound));
+    value = bound_datum(
+        TupleDescAttr(RelationGetDescr(rel), bound_attnum - 1)->atttypid,
+        DatumGetInt64(lthird_node(Const, bound)->constvalue));
+  }
 
   fx_plan_t fx_plan;
   if (0 != fx_plan_compile(text, strlen(text), fx_plan))
     ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
                     errmsg("fx plan: %s", fx_errmsg())));
-  auto *src =
-      new sm_source_t{&run->error,
-                      {smstore_begin_int4_scan(scan->ss.ss_currentRelation,
-                                               attnum, strategy, value),
-                       smstore_end_int4_scan},
-                      {},
-                      {},
-                      {},
-                      &reinterpret_cast<fx_state_t *>(scan)->batches};
+  auto *src = new sm_source_t{
+      &run->error,
+      {smstore_begin_vec_scan(scan->ss.ss_currentRelation, attnums.data(),
+                              static_cast<int>(attnums.size()), bound_attnum,
+                              strategy, value),
+       smstore_end_vec_scan},
+      std::vector<ty_chunk_vec_t>(attnums.size()),
+      std::vector<std::shared_ptr<const void>>(attnums.size()),
+      {},
+      {},
+      &reinterpret_cast<fx_state_t *>(scan)->batches};
   // fx owns the source from this call, and closes it, on failure too.
   if (0 !=
       fx_open(fx_plan, fx_source_t{fx_sm_next, fx_sm_close, src}, run->exec))
@@ -198,6 +232,35 @@ static void open_run(CustomScanState *scan, fx_run_t *run) {
 
 /* Nothing opens until the first row is asked for. */
 static void begin_fx(CustomScanState *, EState *, int) {}
+
+/* Row i of an fx column, as a T. */
+template<class T> static T value_at(const fx_out_col_t &col, uint32_t i) {
+  T v;
+  memcpy(&v, static_cast<const uint8_t *>(col.values) + i * sizeof(v),
+         sizeof(v));
+  return v;
+}
+
+/* The datum of row i of an fx column, by its type. */
+static Datum value_datum(const fx_out_col_t &col, uint32_t i) {
+  switch (col.type) {
+  case TY_EVAL_I16:
+    return Int16GetDatum(value_at<int16>(col, i));
+  case TY_EVAL_I32:
+    return Int32GetDatum(value_at<int32>(col, i));
+  case TY_EVAL_I64:
+    return Int64GetDatum(value_at<int64>(col, i));
+  case TY_EVAL_F32:
+    return Float4GetDatum(value_at<float>(col, i));
+  case TY_EVAL_F64:
+    return Float8GetDatum(value_at<double>(col, i));
+  case TY_EVAL_BOOL:
+    return BoolGetDatum(0 != value_at<uint8>(col, i));
+  }
+  ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
+                  errmsg("fx gave a type the scan does not know")));
+  return 0;
+}
 
 /* Store row i of result as a virtual tuple in slot: the scan's column k is
  * fx's column map[k]. */
@@ -210,22 +273,8 @@ static void fill_slot(TupleTableSlot *slot, const fx_result_t &result,
     const fx_out_col_t &col = result.cols[lfirst_int(lc)];
     slot->tts_isnull[k] = 0 != (col.flags[i] & TY_VEC_NULL);
     slot->tts_values[k] = 0;
-    if (!slot->tts_isnull[k]) {
-      if (TY_EVAL_I64 == col.type) {
-        int64 v;
-        memcpy(&v, static_cast<const uint8_t *>(col.values) + i * sizeof(v),
-               sizeof(v));
-        slot->tts_values[k] = Int64GetDatum(v);
-      } else if (TY_EVAL_I32 == col.type) {
-        int32 v;
-        memcpy(&v, static_cast<const uint8_t *>(col.values) + i * sizeof(v),
-               sizeof(v));
-        slot->tts_values[k] = Int32GetDatum(v);
-      } else {
-        ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-                        errmsg("fx gave a type the scan does not know")));
-      }
-    }
+    if (!slot->tts_isnull[k])
+      slot->tts_values[k] = value_datum(col, i);
     k++;
   }
   ExecStoreVirtualTuple(slot);
@@ -362,65 +411,156 @@ static Plan *plan_fx(PlannerInfo *, RelOptInfo *, CustomPath *path, List *tlist,
 static const CustomPathMethods path_methods{"FX colstore aggregate", plan_fx,
                                             NULL};
 
-/* The btree strategy of an int4 comparison that prunes row groups: not
- * "not equal", which prunes none; 0 if none. */
-static int compare_strategy(Oid proc) {
-  switch (proc) {
-  case F_INT4LT:
-    return BTLessStrategyNumber;
-  case F_INT4LE:
-    return BTLessEqualStrategyNumber;
-  case F_INT4EQ:
-    return BTEqualStrategyNumber;
-  case F_INT4GE:
-    return BTGreaterEqualStrategyNumber;
-  case F_INT4GT:
-    return BTGreaterStrategyNumber;
+/* A column the scan reads: its number, and fx's type of it. */
+struct scan_col_t {
+  AttrNumber attnum;
+  fx_type_t type;
+};
+
+/* What the plan's text is made of while the planner reads the query. */
+struct plan_text_t {
+  Index relid;
+  std::vector<scan_col_t> cols; /* the plan's columns, in order */
+  List *bound = NIL;            /* see filter_text */
+
+  /* The plan's name for column attnum: it is added to the plan if new. */
+  std::string use(AttrNumber attnum, fx_type_t type) {
+    for (size_t i = 0; i < cols.size(); ++i) {
+      if (cols[i].attnum == attnum)
+        return "c" + std::to_string(i);
+    }
+    cols.push_back({attnum, type});
+    return "c" + std::to_string(cols.size() - 1);
   }
-  return 0;
+};
+
+/* fx's type of a PostgreSQL type, if it has one. */
+static bool fx_type_of(Oid typid, fx_type_t &type) {
+  switch (typid) {
+  case INT2OID:
+    type = TY_EVAL_I16;
+    return true;
+  case INT4OID:
+    type = TY_EVAL_I32;
+    return true;
+  case INT8OID:
+    type = TY_EVAL_I64;
+    return true;
+  case FLOAT4OID:
+    type = TY_EVAL_F32;
+    return true;
+  case FLOAT8OID:
+    type = TY_EVAL_F64;
+    return true;
+  case BOOLOID:
+    type = TY_EVAL_BOOL;
+    return true;
+  }
+  return false;
 }
 
-/* The name of fx's compare for an int4 comparison, or NULL if none. */
-static const char *compare_name(Oid proc) {
-  switch (proc) {
-  case F_INT4LT:
-    return "lt";
-  case F_INT4LE:
-    return "le";
-  case F_INT4EQ:
-    return "eq";
-  case F_INT4NE:
-    return "ne";
-  case F_INT4GE:
-    return "ge";
-  case F_INT4GT:
-    return "gt";
+/* The name of a type in the plan's text. */
+static const char *type_name(fx_type_t type) {
+  switch (type) {
+  case TY_EVAL_I16:
+    return "i16";
+  case TY_EVAL_I32:
+    return "i32";
+  case TY_EVAL_I64:
+    return "i64";
+  case TY_EVAL_F32:
+    return "f32";
+  case TY_EVAL_F64:
+    return "f64";
+  case TY_EVAL_BOOL:
+    return "bool";
   }
-  return NULL;
+  return "";
 }
 
-/* Whether e is a Var of the relation's int4 column; its number goes to attnum.
- */
-static bool int4_column(Node *e, Index relid, AttrNumber &attnum) {
+/* Whether e is a Var of the relation's column of a type fx has; its number
+ * and type go to attnum and type. */
+static bool column_of(Node *e, Index relid, AttrNumber &attnum,
+                      fx_type_t &type) {
   if (!IsA(e, Var))
     return false;
   auto *var = castNode(Var, e);
   if (var->varno != static_cast<int>(relid) || 0 != var->varlevelsup ||
-      var->varattno <= 0 || INT4OID != var->vartype)
+      var->varattno <= 0 || !fx_type_of(var->vartype, type))
     return false;
-  if (0 != attnum && attnum != var->varattno)
-    return false; // two columns: the source reads one
   attnum = var->varattno;
   return true;
 }
 
 /*
- * Write the filter clause for the one qual, or leave text alone if none.
- * The qual's strategy and constant go to bound, for the scan to prune row
- * groups by: list_make2_int(strategy, value), or NIL for none.
+ * The name fx gives an integer comparison, or NULL if opno is none. The
+ * btree strategy that prunes row groups, or 0 for "not equal", which
+ * prunes none, goes to strategy.
  */
-static bool filter_text(RelOptInfo *input, PlannerInfo *root,
-                        AttrNumber &attnum, std::string &text, List *&bound) {
+static const char *compare_name(Oid opno, int &strategy) {
+  strategy = get_op_opfamily_strategy(opno, INTEGER_BTREE_FAM_OID);
+  switch (strategy) {
+  case BTLessStrategyNumber:
+    return "lt";
+  case BTLessEqualStrategyNumber:
+    return "le";
+  case BTEqualStrategyNumber:
+    return "eq";
+  case BTGreaterEqualStrategyNumber:
+    return "ge";
+  case BTGreaterStrategyNumber:
+    return "gt";
+  }
+  // "Not equal" is in no btree strategy: it is the negator of one.
+  const Oid negator = get_negator(opno);
+  if (InvalidOid != negator &&
+      BTEqualStrategyNumber ==
+          get_op_opfamily_strategy(negator, INTEGER_BTREE_FAM_OID)) {
+    strategy = 0;
+    return "ne";
+  }
+  return NULL;
+}
+
+/* The value of an integer constant, if it is one that fits fx's type. */
+static bool int_constant(const Const *c, fx_type_t type, int64 &v) {
+  if (c->constisnull)
+    return false;
+  switch (c->consttype) {
+  case INT2OID:
+    v = DatumGetInt16(c->constvalue);
+    break;
+  case INT4OID:
+    v = DatumGetInt32(c->constvalue);
+    break;
+  case INT8OID:
+    v = DatumGetInt64(c->constvalue);
+    break;
+  default:
+    return false;
+  }
+  // A constant past the column's range is a different comparison.
+  switch (type) {
+  case TY_EVAL_I16:
+    return v >= PG_INT16_MIN && v <= PG_INT16_MAX;
+  case TY_EVAL_I32:
+    return v >= PG_INT32_MIN && v <= PG_INT32_MAX;
+  case TY_EVAL_I64:
+    return true;
+  default:
+    return false;
+  }
+}
+
+/*
+ * Write the filter clause for the one qual, an integer column against an
+ * integer constant, or leave text alone if none. The qual's column,
+ * strategy and constant go to p.bound, for the scan to prune row groups by:
+ * list_make3(attnum, strategy, a Const of int8), or NIL for none. A float's
+ * constant has no text, so there is no filter on one.
+ */
+static bool filter_text(RelOptInfo *input, PlannerInfo *root, plan_text_t &p,
+                        std::string &text) {
   if (NIL == input->baserestrictinfo)
     return true;
   auto *rte = planner_rt_fetch(input->relid, root);
@@ -429,26 +569,31 @@ static bool filter_text(RelOptInfo *input, PlannerInfo *root,
       rinfo->security_level || !IsA(rinfo->clause, OpExpr))
     return false;
   auto *op = castNode(OpExpr, rinfo->clause);
-  const char *name = compare_name(get_opcode(op->opno));
-  if (NULL == name || 2 != list_length(op->args) ||
-      !int4_column(static_cast<Node *>(linitial(op->args)), input->relid,
-                   attnum) ||
-      !IsA(lsecond(op->args), Const))
+  AttrNumber attnum;
+  fx_type_t type;
+  int64 v;
+  int strategy;
+  const char *name;
+  if (2 != list_length(op->args) ||
+      !column_of(static_cast<Node *>(linitial(op->args)), input->relid, attnum,
+                 type) ||
+      !IsA(lsecond(op->args), Const) ||
+      !int_constant(lsecond_node(Const, op->args), type, v) ||
+      NULL == (name = compare_name(op->opno, strategy)))
     return false;
-  auto *arg = lsecond_node(Const, op->args);
-  if (INT4OID != arg->consttype || arg->constisnull)
-    return false;
-  text += " (filter (cmp." + std::string(name) + ".i32.v x (splat.i32 " +
-          std::to_string(DatumGetInt32(arg->constvalue)) + ")))";
-  const int strategy = compare_strategy(get_opcode(op->opno));
+  const std::string col = p.use(attnum, type);
+  const std::string tn = type_name(type);
+  text += " (filter (cmp." + std::string(name) + "." + tn + ".v " + col +
+          " (splat." + tn + " " + std::to_string(v) + ")))";
   if (0 != strategy)
-    bound = list_make2_int(strategy, DatumGetInt32(arg->constvalue));
+    p.bound = list_make3(makeInteger(attnum), makeInteger(strategy),
+                         makeConst(INT8OID, -1, InvalidOid, sizeof(int64),
+                                   Int64GetDatum(v), false, true));
   return true;
 }
 
 /* Write one aggregate of the target, or say it is not one fx runs. */
-static bool agg_text(Node *expr, Index relid, AttrNumber &attnum,
-                     std::string &text) {
+static bool agg_text(Node *expr, plan_text_t &p, std::string &text) {
   if (!IsA(expr, Aggref))
     return false;
   auto *agg = castNode(Aggref, expr);
@@ -459,46 +604,66 @@ static bool agg_text(Node *expr, Index relid, AttrNumber &attnum,
     text += " (count)";
     return true;
   }
+  // The sum of an int8 is a numeric, and of a float is the float's own
+  // addition in row order: fx has neither.
   const char *name = NULL;
   switch (agg->aggfnoid) {
   case F_COUNT_ANY:
     name = "count";
     break;
+  case F_SUM_INT2:
   case F_SUM_INT4:
     name = "sum";
     break;
+  case F_MIN_INT2:
   case F_MIN_INT4:
+  case F_MIN_INT8:
+  case F_MIN_FLOAT4:
+  case F_MIN_FLOAT8:
     name = "min";
     break;
+  case F_MAX_INT2:
   case F_MAX_INT4:
+  case F_MAX_INT8:
+  case F_MAX_FLOAT4:
+  case F_MAX_FLOAT8:
     name = "max";
     break;
   default:
     return false;
   }
+  AttrNumber attnum;
+  fx_type_t type;
   if (1 != list_length(agg->args) ||
-      !int4_column(
+      !column_of(
           reinterpret_cast<Node *>(linitial_node(TargetEntry, agg->args)->expr),
-          relid, attnum))
+          p.relid, attnum, type))
     return false;
-  text += " (" + std::string(name) + " x)";
+  text += " (" + std::string(name) + " " + p.use(attnum, type) + ")";
   return true;
 }
 
 /*
- * Whether the one GROUP BY item of query is the int4 column of relid, the
- * column the source reads: then set attnum to it.
+ * Whether the one GROUP BY item of query is a column of relid whose type
+ * can be a key: an integer or a bool, as fx has no key of a float. Then set
+ * attnum to it, and name to its name in the plan.
  */
-static bool group_key(Query *query, Index relid, AttrNumber &attnum) {
+static bool group_key(Query *query, plan_text_t &p, AttrNumber &attnum,
+                      std::string &name) {
   if (1 != list_length(query->groupClause))
     return false;
   auto *sgc = linitial_node(SortGroupClause, query->groupClause);
   auto *tle = get_sortgroupclause_tle(sgc, query->targetList);
-  return int4_column(reinterpret_cast<Node *>(tle->expr), relid, attnum);
+  fx_type_t type;
+  if (!column_of(reinterpret_cast<Node *>(tle->expr), p.relid, attnum, type) ||
+      TY_EVAL_F32 == type || TY_EVAL_F64 == type)
+    return false;
+  name = p.use(attnum, type);
+  return true;
 }
 
-/* Offer the opt-in path for an aggregate of one int4 column, grouped by it
- * or not. */
+/* Offer the fx path for an aggregate of columns of a column store table,
+ * grouped by one of them or not. */
 void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
   Query *query = root->parse;
   if (1 != root->query_level || CMD_SELECT != query->commandType ||
@@ -517,21 +682,22 @@ void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
   if (rte->inh || rte->securityQuals || rte->tablesample)
     return;
 
-  // The plan's text for fx: a filter of the column, then its aggregates.
-  // With a key, fx gives the key and then the aggregates: map says where
-  // each column of the scan's target comes from.
+  // The plan's text for fx: a filter, then the aggregates. With a key, fx
+  // gives the key and then the aggregates: map says where each column of the
+  // scan's target comes from.
   const bool keyed = NIL != query->groupClause;
-  AttrNumber attnum = 0;
-  std::string text = "(plan [x:i32]";
-  List *bound = NIL;
-  if (!filter_text(input, root, attnum, text, bound))
+  plan_text_t p{input->relid};
+  std::string clauses;
+  if (!filter_text(input, root, p, clauses))
     return;
+  AttrNumber key_attnum = 0;
   if (keyed) {
-    if (!group_key(query, input->relid, attnum))
+    std::string key;
+    if (!group_key(query, p, key_attnum, key))
       return;
-    text += " (group [x]";
+    clauses += " (group [" + key + "]";
   } else {
-    text += " (agg";
+    clauses += " (agg";
   }
   List *map = NIL;
   int aggs = 0;
@@ -540,19 +706,28 @@ void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
     auto *e = static_cast<Node *>(lfirst(lc));
     if (keyed && !IsA(e, Aggref)) {
       // A column of the target that is not an aggregate is the key.
-      if (!int4_column(e, input->relid, attnum))
+      AttrNumber attnum;
+      fx_type_t type;
+      if (!column_of(e, input->relid, attnum, type) || attnum != key_attnum)
         return;
       map = lappend_int(map, 0);
       continue;
     }
-    if (!agg_text(e, input->relid, attnum, text))
+    if (!agg_text(e, p, clauses))
       return;
     map = lappend_int(map, (keyed ? 1 : 0) + aggs++);
   }
-  text += "))";
   // With no column named, there is nothing to scan.
-  if (0 == attnum)
+  if (p.cols.empty())
     return;
+  std::string text = "(plan [";
+  List *attnums = NIL;
+  for (size_t i = 0; i < p.cols.size(); ++i) {
+    text += (0 == i ? "c" : " c") + std::to_string(i) + ":" +
+            type_name(p.cols[i].type);
+    attnums = lappend_int(attnums, p.cols[i].attnum);
+  }
+  text += "]" + clauses + "))";
 
   auto *path = makeNode(CustomPath);
   path->path.pathtype = T_CustomScan;
@@ -563,9 +738,9 @@ void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
   path->path.startup_cost = 0;
   path->path.total_cost = 0;
   path->custom_private =
-      list_make5(makeString(pstrdup(text.c_str())), makeInteger(attnum),
+      list_make5(makeString(pstrdup(text.c_str())), attnums,
                  makeInteger(input->relid), map, makeInteger(keyed));
-  path->custom_private = lappend(path->custom_private, bound);
+  path->custom_private = lappend(path->custom_private, p.bound);
   path->methods = &path_methods;
   add_path(grouped, &path->path);
 }

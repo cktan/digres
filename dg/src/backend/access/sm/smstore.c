@@ -4164,14 +4164,18 @@ static sm_tbl_t *open_count_table(Relation rel) {
 }
 
 /* Open the projected batch cursor at the active snapshot. */
-sm_int4_scan_t *smstore_begin_int4_scan(Relation rel, AttrNumber attnum,
-                                        int strategy, int32 value) {
-  sm_int4_scan_t *scan = nullptr;
+sm_vec_scan_t *smstore_begin_vec_scan(Relation rel, const AttrNumber *attnums,
+                                      int n, AttrNumber bound_attnum,
+                                      int strategy, Datum value) {
+  sm_vec_scan_t *scan = nullptr;
+  std::vector<int32_t> cols;
   sm_col_bound_t bound = {};
-  sm_datum_t in[1] = {(sm_datum_t)Int32GetDatum(value)};
+  sm_datum_t in[1] = {(sm_datum_t)value};
 
+  for (int i = 0; i < n; i++)
+    cols.push_back(attnums[i] - 1);
   /* A bound only prunes row groups: fx tests each row it is given. */
-  bound.attnum = attnum - 1;
+  bound.attnum = bound_attnum - 1;
   bound.not_null = true;
   switch (strategy) {
   case BTEqualStrategyNumber:
@@ -4192,27 +4196,27 @@ sm_int4_scan_t *smstore_begin_int4_scan(Relation rel, AttrNumber attnum,
     bound.lo = in[0];
     break;
   }
-  if (0 != sm_int4_scanopen(open_count_table(rel), attnum - 1,
-                            0 == strategy ? nullptr : &bound,
-                            0 == strategy ? 0 : 1, &scan))
-    sm_error("open an int4 batch scan");
+  const bool bounded = 0 != bound_attnum && 0 != strategy;
+  if (0 != sm_vec_scanopen(open_count_table(rel), cols.data(), cols.size(),
+                           bounded ? &bound : nullptr, bounded ? 1 : 0, &scan))
+    sm_error("open a batch scan");
   return scan;
 }
 
-/* Read the next ty vector and its owner from sm. */
-bool smstore_next_int4_batch(sm_int4_scan_t *scan, uint32 max_delta,
-                            ty_chunk_vec_t &vec,
-                            std::shared_ptr<const void> &owner,
+/* Read the next batches of the columns from sm. */
+bool smstore_next_vec_batch(sm_vec_scan_t *scan, uint32 max_delta,
+                            ty_chunk_vec_t *vecs,
+                            std::shared_ptr<const void> *owners,
                             std::vector<bool> &deleted) {
-  const int rc = sm_int4_scannxt(scan, std::min(max_delta, TY_CHUNK_ITEM_MAX),
-                                vec, owner, deleted);
+  const int rc = sm_vec_scannxt(scan, std::min(max_delta, TY_CHUNK_ITEM_MAX),
+                                vecs, owners, deleted);
   if (rc < 0)
-    sm_error("read an int4 batch");
+    sm_error("read a batch");
   return 0 == rc;
 }
 
-/* Close the projected batch cursor. */
-void smstore_end_int4_scan(sm_int4_scan_t *scan) { sm_int4_scanclose(scan); }
+/* Close the batch cursor. */
+void smstore_end_vec_scan(sm_vec_scan_t *scan) { sm_vec_scanclose(scan); }
 
 /* Count the exact matches of the prototype's integer predicate. */
 int64 smstore_count_int4_lt(Relation rel, AttrNumber attnum, int32 bound) {

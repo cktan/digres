@@ -1402,29 +1402,36 @@ row.
 
 Errors: `SM_ERR_INVALID` (a bound on no live column).
 
-### `sm_int4_scanopen`, `sm_int4_scannxt`, `sm_int4_scanclose`
+### `sm_vec_scanopen`, `sm_vec_scannxt`, `sm_vec_scanclose`
 
-Open a cursor on one live `int4` column of a column store
-table. It reads at the transaction's snapshot and gives
-sealed row groups before batches of delta rows. Each batch
-gives a `ty_chunk_vec_t`. The delete mask is empty if every
-row is live. The caller skips each row with a set bit.
+Open a cursor on live columns of a column store table. Each
+column has a fixed-width type: `bool`, `int2`, `int4`, `int8`,
+`float4` or `float8`. A column is in the list once. The cursor
+reads at the transaction's snapshot and gives sealed row
+groups before batches of delta rows. Each batch gives a
+`ty_chunk_vec_t` for each column, in the order of the list,
+and all have the same rows. The delete mask is one for the
+batch, and is empty if every row is live. The caller skips
+each row with a set bit.
 
 The caller supplies a positive delta batch limit up to
-`TY_CHUNK_ITEM_MAX`. Each result owns its values through a
-shared pointer. A caller can hold the values across cursor
-advance and close by retaining that owner. The owner holds
-decoded bytes, so releasing it needs no sm session.
-The cursor follows the same transaction rules as a row scan.
+`TY_CHUNK_ITEM_MAX`. Each vector has an owner, a shared
+pointer. A caller can hold the values across cursor advance
+and close by retaining that owner. The owner holds decoded
+bytes, so releasing it needs no sm session. A column added
+after a row group was sealed gives its missing value, or
+null, in each row of the group. The cursor follows the same
+transaction rules as a row scan.
 
-`sm_int4_scanopen` takes bounds, as `sm_row_scanopen_columns`
+`sm_vec_scanopen` takes bounds, as `sm_row_scanopen_columns`
 does, and uses them to prune row groups by their zonemaps. A
 bound drops no row: a batch of a row group it reads has every
 row of the group, and a batch of delta rows is not tested. The
 caller tests each row. A "not equal" bound prunes nothing. Pass
 no bound for every row group.
 
-Errors: `SM_ERR_INVALID` (a bound on no live column).
+Errors: `SM_ERR_INVALID` (a bound on no live column, or a column
+that is dropped, twice in the list, or not of a fixed-width type).
 
 ### `sm_filter_open`, `sm_filter_next`, `sm_filter_close`
 

@@ -238,13 +238,13 @@ union all select 'row', count(*) from columnar_rs where ref is not null;
 (2 rows)
 
 explain (verbose, costs off)
-  select sum(amount) from columnar_t where id > 100;
+  select sum(amount), min(code) from columnar_t where id > 100;
               QUERY PLAN               
 ---------------------------------------
  Aggregate
-   Output: sum(amount)
+   Output: sum(amount), min(code)
    ->  Seq Scan on pg_temp.columnar_t
-         Output: amount
+         Output: amount, code
          Filter: (columnar_t.id > 100)
 (5 rows)
 

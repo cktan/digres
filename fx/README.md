@@ -48,13 +48,15 @@ SELECT count(*), sum(x), min(x), max(x) FROM t WHERE x < 20000;
 -- Custom Scan (FX colstore aggregate)
 ```
 
-The statement is an aggregate of `count(*)`, `count(x)`,
-`sum(x)`, `min(x)` or `max(x)` of one int4 column `x` of a column
-store table, with at most one qual `x <op> constant`. It may be
-grouped by that same column:
+The statement is an aggregate of a column store table:
+`count(*)`, `count(c)`, `sum(c)` of an int2 or int4, `min(c)` or
+`max(c)` of an int2, int4, int8, float4 or float8. It has at most
+one qual `c <op> constant` on an integer column. It may be
+grouped by one int2, int4, int8 or bool column. The columns may
+differ:
 
 ```sql
-SELECT x, count(*), sum(x) FROM t WHERE x < 20000 GROUP BY x;
+SELECT k, count(*), sum(v), max(f) FROM t WHERE w < 20000 GROUP BY k;
 -- Custom Scan (FX colstore aggregate)
 ```
 

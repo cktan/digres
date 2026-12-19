@@ -2773,9 +2773,9 @@ int sm_row_scanopen(sm_tbl_t *tbl, sm_row_scan_t **out) {
   });
 }
 
-struct sm_int4_scan_t {
+struct sm_vec_scan_t {
   sm3::scan_t *cursor = nullptr;
-  int32_t attnum;
+  std::vector<int32_t> attnums;
 };
 
 /*
@@ -2826,23 +2826,37 @@ static int bounds_to_filters(const sm3::table_def_t &def,
   return 0;
 }
 
-/* Open a projected scan without storage predicates; see sm.h. */
-int sm_int4_scanopen(sm_tbl_t *tbl, int32_t attnum,
-                     const sm_col_bound_t *bounds, size_t nbounds,
-                     sm_int4_scan_t **out) {
+/* Open a batch scan of fixed-width columns, pruned by bounds; see sm.h. */
+int sm_vec_scanopen(sm_tbl_t *tbl, const int32_t *attnums, size_t nattnums,
+                    const sm_col_bound_t *bounds, size_t nbounds,
+                    sm_vec_scan_t **out) {
   return guard(tbl->session, [&] {
     const auto &def = sm3::tbl_def(tbl->table);
+    if (!out || !attnums || 0 == nattnums)
+      return null_arg("sm_vec_scanopen", !out ? "out" : "attnums");
     if (nbounds > 0 && !bounds)
-      return null_arg("sm_int4_scanopen", "bounds");
-    if (!out || !def.column_store || attnum < 0 ||
-        static_cast<size_t>(attnum) >= def.columns.size() ||
-        def.columns[attnum].dropped ||
-        def.columns[attnum].type != &sm2::type_int4)
-      return sm1::seterr(SM_ERR_INVALID, "batch scan needs a live int4 column");
+      return null_arg("sm_vec_scanopen", "bounds");
+    if (!def.column_store)
+      return sm1::seterr(SM_ERR_INVALID,
+                         "batch scan needs a column store table");
     std::vector<bool> cols(def.columns.size());
-    cols[attnum] = true;
-    auto scan = std::make_unique<sm_int4_scan_t>();
-    scan->attnum = attnum;
+    for (size_t i = 0; i < nattnums; ++i) {
+      const int32_t a = attnums[i];
+      if (a < 0 || static_cast<size_t>(a) >= def.columns.size() ||
+          def.columns[a].dropped || cols[a] ||
+          (def.columns[a].type != &sm2::type_bool &&
+           def.columns[a].type != &sm2::type_int2 &&
+           def.columns[a].type != &sm2::type_int4 &&
+           def.columns[a].type != &sm2::type_int8 &&
+           def.columns[a].type != &sm2::type_float4 &&
+           def.columns[a].type != &sm2::type_float8))
+        return sm1::seterr(SM_ERR_INVALID,
+                           "batch scan needs distinct live columns of a "
+                           "fixed-width type");
+      cols[a] = true;
+    }
+    auto scan = std::make_unique<sm_vec_scan_t>();
+    scan->attnums.assign(attnums, attnums + nattnums);
     // The bounds prune row groups by their zonemaps and drop no row: the
     // caller tests each row.
     sm3::col_filters_t filters;
@@ -2855,20 +2869,21 @@ int sm_int4_scanopen(sm_tbl_t *tbl, int32_t attnum,
   });
 }
 
-/* Read a batch and transfer its buffer owner; see sm.h. */
-int sm_int4_scannxt(sm_int4_scan_t *scan, uint32_t max_delta,
-                    ty_chunk_vec_t &vec, std::shared_ptr<const void> &owner,
-                    std::vector<bool> &deleted) {
+/* Read a batch and transfer its buffer owners; see sm.h. */
+int sm_vec_scannxt(sm_vec_scan_t *scan, uint32_t max_delta,
+                   ty_chunk_vec_t *vecs, std::shared_ptr<const void> *owners,
+                   std::vector<bool> &deleted) {
   return guard(nullptr, [&] {
-    if (!scan || max_delta == 0 || max_delta > TY_CHUNK_ITEM_MAX)
-      return sm1::seterr(SM_ERR_INVALID, "invalid int4 batch scan or size");
-    return sm3::tbl_int4_batch_next(scan->cursor, scan->attnum, max_delta, vec,
-                                    owner, deleted);
+    if (!scan || !vecs || !owners || max_delta == 0 ||
+        max_delta > TY_CHUNK_ITEM_MAX)
+      return sm1::seterr(SM_ERR_INVALID, "invalid batch scan or size");
+    return sm3::tbl_vec_batch_next(scan->cursor, scan->attnums, max_delta, vecs,
+                                   owners, deleted);
   });
 }
 
-/* Close the projected cursor; see sm.h. */
-void sm_int4_scanclose(sm_int4_scan_t *scan) {
+/* Close the batch cursor; see sm.h. */
+void sm_vec_scanclose(sm_vec_scan_t *scan) {
   if (scan) {
     sm3::tbl_scanend(scan->cursor);
     delete scan;

@@ -320,18 +320,22 @@ extern smstore_scan_t *smstore_beginscan_seq(Relation rel, struct Plan *plan,
                                              struct EState *estate);
 extern bool smstore_getnext(smstore_scan_t *scan, TupleTableSlot *slot);
 extern void smstore_endscan(smstore_scan_t *scan);
-struct sm_int4_scan_t;
+struct sm_vec_scan_t;
 struct ty_chunk_vec_t;
-/* strategy: a btree strategy number, with value its constant, to prune row
- * groups by; 0 for no bound. The scan still hands out every row of a row
- * group it reads. */
-extern sm_int4_scan_t *smstore_begin_int4_scan(Relation rel, AttrNumber attnum,
-                                               int strategy, int32 value);
-extern bool smstore_next_int4_batch(sm_int4_scan_t *scan, uint32 max_delta,
-                                   ty_chunk_vec_t &vec,
-                                   std::shared_ptr<const void> &owner,
+/* A batch scan of columns attnums[0..n), from 1, of a fixed-width type. If
+ * bound_attnum is not 0, the btree strategy and the datum of its constant
+ * prune row groups: the scan still hands out every row of a row group it
+ * reads. */
+extern sm_vec_scan_t *smstore_begin_vec_scan(Relation rel,
+                                             const AttrNumber *attnums, int n,
+                                             AttrNumber bound_attnum,
+                                             int strategy, Datum value);
+/* The next batch: a vector and an owner for each column; false at the end. */
+extern bool smstore_next_vec_batch(sm_vec_scan_t *scan, uint32 max_delta,
+                                   ty_chunk_vec_t *vecs,
+                                   std::shared_ptr<const void> *owners,
                                    std::vector<bool> &deleted);
-extern void smstore_end_int4_scan(sm_int4_scan_t *scan);
+extern void smstore_end_vec_scan(sm_vec_scan_t *scan);
 extern int64 smstore_count_int4_lt(Relation rel, AttrNumber attnum, int32 bound);
 extern void smstore_scan_seek(smstore_scan_t *scan, uint64 rowno);
 extern bool smstore_scan_row(smstore_scan_t *scan, uint64 rowno,
