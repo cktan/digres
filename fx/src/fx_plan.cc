@@ -1,0 +1,106 @@
+/*
+ * Copyright (c) 2026 CK Tan
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * fx_plan.cc -- what a plan means: the check of its shape, and the types
+ * of its results.
+ */
+#include <stdio.h>
+
+#include "fx.h"
+#include "fx_internal.h"
+
+/* Whether col names a column of the plan. */
+static bool column_ok(const fx_plan_t &plan, int32_t col) {
+  return col >= 0 && static_cast<size_t>(col) < plan.columns.size();
+}
+
+/* The type of an aggregate's result, or -1 with fx's error set. */
+static int agg_type(const fx_plan_t &plan, const fx_agg_t &agg,
+                    fx_type_t &out) {
+  if (FX_AGG_COUNT_STAR == agg.kind) {
+    out = TY_EVAL_I64;
+    return 0;
+  }
+  if (!column_ok(plan, agg.col))
+    return fx_set_error(FX_ERR_INVALID, "an aggregate reads a missing column");
+  fx_type_t type = plan.columns[agg.col];
+  switch (agg.kind) {
+  case FX_AGG_COUNT:
+    out = TY_EVAL_I64;
+    return 0;
+  case FX_AGG_SUM:
+    // Of an int8, PostgreSQL's sum is a numeric: not yet. Of a float, it
+    // is the float's own addition, in row order: not yet.
+    if (TY_EVAL_I16 != type && TY_EVAL_I32 != type)
+      return fx_set_error(FX_ERR_UNSUPPORTED,
+                          "sum of this type is not supported");
+    out = TY_EVAL_I64;
+    return 0;
+  case FX_AGG_MIN:
+  case FX_AGG_MAX:
+    if (TY_EVAL_BOOL == type)
+      return fx_set_error(FX_ERR_UNSUPPORTED,
+                          "min and max of a bool are not supported");
+    out = type;
+    return 0;
+  case FX_AGG_COUNT_STAR:
+    break;
+  }
+  return fx_set_error(FX_ERR_INVALID, "an aggregate of an unknown kind");
+}
+
+/* Check a plan's shape. */
+int fx_plan_check(const fx_plan_t &plan) {
+  if (plan.columns.empty())
+    return fx_set_error(FX_ERR_INVALID, "a plan has no column");
+  for (fx_type_t type : plan.columns) {
+    if (0 == fx_type_width(type))
+      return fx_set_error(FX_ERR_INVALID, "a column has an unknown type");
+  }
+  if (plan.filter.empty() != plan.filter_cols.empty())
+    return fx_set_error(FX_ERR_INVALID,
+                        "a filter and its columns come together");
+  for (int32_t col : plan.filter_cols) {
+    if (!column_ok(plan, col))
+      return fx_set_error(FX_ERR_INVALID, "the filter reads a missing column");
+  }
+  if (!plan.aggs.empty() && !plan.out_cols.empty())
+    return fx_set_error(FX_ERR_INVALID,
+                        "a plan aggregates or gives columns, not both");
+  if (plan.aggs.empty() && plan.out_cols.empty())
+    return fx_set_error(FX_ERR_INVALID, "a plan gives nothing");
+  for (int32_t col : plan.out_cols) {
+    if (!column_ok(plan, col))
+      return fx_set_error(FX_ERR_INVALID, "an output is a missing column");
+  }
+  for (const fx_agg_t &agg : plan.aggs) {
+    fx_type_t ignored;
+    if (0 != agg_type(plan, agg, ignored))
+      return -1;
+  }
+  return 0;
+}
+
+/* The type of each column of the results. */
+int fx_result_types(const fx_plan_t &plan, std::vector<fx_type_t> &out) {
+  try {
+    if (0 != fx_plan_check(plan))
+      return -1;
+    std::vector<fx_type_t> types;
+    for (const fx_agg_t &agg : plan.aggs) {
+      fx_type_t type;
+      if (0 != agg_type(plan, agg, type))
+        return -1;
+      types.push_back(type);
+    }
+    for (int32_t col : plan.out_cols)
+      types.push_back(plan.columns[col]);
+    out = std::move(types);
+    return 0;
+  } catch (...) {
+    return fx_set_error(FX_ERR_NOMEM, "out of memory");
+  }
+}

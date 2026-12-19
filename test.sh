@@ -4,7 +4,7 @@
 
 # test.sh -- build every part once, on the debug build, then run their
 # tests side by side, each to a log of its own: ty, sm's levels and rel
-# (sm/sm0 to sm/sm3, sm/rel), sq, aa and dg. "make test" at the top runs
+# (sm/sm0 to sm/sm3, sm/rel), sq, aa, fx and dg. "make test" at the top runs
 # it.
 #
 #   ./test.sh             every part
@@ -24,7 +24,7 @@ cd "$(dirname "$0")" || exit 1
 export DEBUG=1
 sm_parts=(sm/sm0 sm/sm1 sm/sm2 sm/sm3 sm/rel)
 parts=()
-for a in "${@:-ty sm sq aa dg}"; do
+for a in "${@:-ty sm sq aa fx dg}"; do
   for p in $a; do
     if [ "$p" = sm ]; then
       parts+=("${sm_parts[@]}")
@@ -45,7 +45,7 @@ fi
 start=$SECONDS
 
 # 2. Everything built first, so the tests below build nothing.
-for p in ty sm sq aa; do
+for p in ty sm sq aa fx; do
   make -C "$p" -j4 all > "$logs/build.log" 2>&1 || {
     echo "build of $p failed; see $logs/build.log"
     exit 1

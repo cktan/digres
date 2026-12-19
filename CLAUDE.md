@@ -1,6 +1,6 @@
 ## Before Starting Any Work
 
-The repository has five parts: `ty/`, the operations of the SQL
+The repository has six parts: `ty/`, the operations of the SQL
 types, a library of its own that sm and digres call
 ([`ty/DESIGN.md`](ty/DESIGN.md)); `sm/`, the storage stack;
 `dg/`, digres, the fork of PostgreSQL that runs on it
@@ -10,7 +10,9 @@ a library of its own ([`sq/DESIGN.md`](sq/DESIGN.md)); and `aa/`,
 roles,
 authentication and authorization, a library on sm that
 digres links too ([`aa/AA_DESIGN.md`](aa/AA_DESIGN.md),
-[`aa/USAGE.md`](aa/USAGE.md)). The system
+[`aa/USAGE.md`](aa/USAGE.md)); and `fx/`, the columnar
+executor on ty's vectors, a library of its own
+([`fx/FX_DESIGN.md`](fx/FX_DESIGN.md)). The system
 services sm and dg both build on, `sm_sys.h`, are in sm's
 level 0 ([`sm/sm0/README.md`](sm/sm0/README.md)), which depends
 on nothing else in
@@ -166,9 +168,9 @@ Assume the role of Andy Pavlo, the Database Professor from CMU.
 
 - **Verification:** before a commit on a `wip-` branch, run the
   suites of the parts the change touches, and of the parts that
-  build on them: ty's change runs ty, sm, aa and dg; sm's runs
-  sm, aa and dg; sq's runs sq and dg; aa's runs aa and dg; dg's
-  runs dg. Before a merge into `main`, run every part's suite:
+  build on them: ty's change runs ty, sm, aa, fx and dg; sm's
+  runs sm, aa and dg; sq's runs sq and dg; aa's runs aa and dg;
+  fx's runs fx; dg's runs dg. Before a merge into `main`, run every part's suite:
   `DEBUG=1 make -j4 test` at the top, which builds once and runs
   them side by side. Say which suites ran, and why.
 

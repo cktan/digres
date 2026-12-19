@@ -1,0 +1,63 @@
+# fx
+
+The columnar executor: a scan, a filter and an aggregation on
+batches of ty's vectors. It is a library, `build/libfx.a`, with
+its interface in `include/fx.h`. [`FX_DESIGN.md`](FX_DESIGN.md)
+is the design of record. [`FX_PLAN.md`](FX_PLAN.md) is the
+direction.
+
+```
+make -j4         build build/libfx.a and its tests
+make test        build, and run the tests in test/
+make tsan        the tests under the thread sanitizer
+make asan        the tests under the address and UB sanitizers
+make clean       remove build/
+make format      clang-format include/, src/ and test/
+```
+
+`DEBUG=1` builds `-O0 -g`, with `assert()`; without it, `-O3
+-DNDEBUG`, as the other parts do.
+
+## How it is put together
+
+| File | What it holds |
+| --- | --- |
+| `include/fx.h` | the interface: plan, source, execution, result |
+| `src/fx_text.cc` | the text of a plan: its reader and its compiler |
+| `src/fx_plan.cc` | the check of a plan's shape, and its result types |
+| `src/fx_exec.cc` | the pipeline: scan, filter, aggregate, output |
+| `src/fx_error.cc` | the thread's error state |
+| `src/fx_internal.h` | what fx's files share |
+| `test/` | doctest cases on a source in memory |
+
+## Try it in SQL
+
+dg runs fx for one statement shape. Build the server with fx,
+and turn the path on in a session:
+
+```
+DEBUG=1 make -C dg -j4 FX=1        # dg/build/digres-fx
+bash dg/test/fx_scan.sh            # the test
+```
+
+```sql
+CREATE TABLE t (id int, x int) WITH (storage = columnar);
+SET digres.fx = 'on';
+EXPLAIN (COSTS OFF)
+SELECT count(*), sum(x), min(x), max(x) FROM t WHERE x < 20000;
+-- Custom Scan (FX colstore aggregate)
+```
+
+The statement is an ungrouped `count(*)`, `count(x)`, `sum(x)`,
+`min(x)` or `max(x)`, of one int4 column `x` of a column store
+table, with at most one qual `x <op> constant`. Anything else
+stays on PostgreSQL's executor. The code is
+`dg/src/backend/access/sm/fx_scan.c`
+([`FX_DESIGN.md`](FX_DESIGN.md#9-how-dg-calls-fx)).
+
+## Also in this directory
+
+The DuckDB prototype is `duckdb_count.cc`. `dg/Makefile` builds
+it with `DUCKDB=1`; see [`DUCKDB_PLAN.md`](DUCKDB_PLAN.md).
+[`DISTQUERY.md`](DISTQUERY.md) is the plan for remote
+fragments.

@@ -1,0 +1,181 @@
+#!/bin/bash
+# Copyright (c) 2026 CK Tan
+# SPDX-License-Identifier: MIT
+
+# Verify that fx runs ungrouped aggregates of an int4 column of a column
+# store table, and gives the answers of PostgreSQL's executor.
+# 1. Load sealed and delta rows with nulls, deletes and updates.
+# 2. Run a battery of statements with fx off, then on, and compare.
+# 3. Verify which statements take the fx path and which stay.
+# 4. Verify an uncommitted update, its rollback, and a repeatable read.
+# 5. Run the aggregate from concurrent sessions.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+digres=${DIGRES:-$root/dg/build/digres-fx}
+psql=$root/ext/pg18.6/install/bin/psql
+mkdir -p "$root/bench/build/fx-scan"
+work=$(mktemp -d "$root/bench/build/fx-scan/test.XXXXXX")
+socket=$(mktemp -d /tmp/fx-scan.XXXXXX)
+export TMPDIR=$work PGHOST=$socket PGDATABASE=postgres
+export PATH=$root/ext/pg18.6/install/bin:$PATH
+server=
+cleanup() {
+  if [[ -n $server ]]; then
+    kill -TERM "$server" 2>/dev/null || true
+    wait "$server" || true
+  fi
+  rmdir "$socket"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'tail -n 20 "$work"/{init,server,psql}.log 2>/dev/null || true' ERR
+
+"$digres" --init "$work/data" > "$work/init.log" 2>&1
+"$digres" -D "$work/data" -k "$socket" -h '' > "$work/server.log" 2>&1 &
+server=$!
+for _ in $(seq 100); do
+  if grep -q 'ready to accept connections' "$work/server.log"; then break; fi
+  sleep 0.1
+done
+grep -q 'ready to accept connections' "$work/server.log"
+
+q() { "$psql" -XAtq -v ON_ERROR_STOP=1 "$@" 2>> "$work/psql.log"; }
+
+# 1. The data.
+q > /dev/null <<'SQL'
+CREATE TABLE fx_rows (id int, x int) WITH (storage = columnar);
+INSERT INTO fx_rows
+SELECT i, CASE WHEN i % 10 = 0 THEN NULL ELSE i END
+FROM generate_series(1, 24000) AS src(i);
+DELETE FROM fx_rows WHERE id = 1;
+UPDATE fx_rows SET x = 25000 WHERE id = 2;
+INSERT INTO fx_rows VALUES (24001, -1);
+CREATE TABLE fx_delta (x int) WITH (storage = columnar);
+INSERT INTO fx_delta VALUES (NULL), (-1), (1), (1), (5);
+CREATE TABLE fx_empty (x int) WITH (storage = columnar);
+CREATE TABLE fx_nulls (x int) WITH (storage = columnar);
+INSERT INTO fx_nulls SELECT NULL FROM generate_series(1, 3000);
+CREATE TABLE fx_dict (id int, x int) WITH (storage = columnar);
+INSERT INTO fx_dict
+SELECT i, CASE WHEN i % 5 = 0 THEN NULL
+               WHEN i % 2 = 0 THEN -2147483647 ELSE 2147483647 END
+FROM generate_series(1, 24030) AS src(i);
+DELETE FROM fx_dict WHERE id = 2;
+UPDATE fx_dict SET x = -1001 WHERE id = 3;
+ALTER TABLE fx_dict ADD COLUMN added int DEFAULT -3;
+ALTER TABLE fx_dict ADD COLUMN absent int;
+CREATE TABLE fx_row_store (x int);
+INSERT INTO fx_row_store VALUES (NULL), (1);
+SQL
+
+# 2. The battery. Each line is one statement.
+cat > "$work/battery.sql" <<'SQL'
+SELECT count(*), count(x), sum(x), min(x), max(x) FROM fx_rows;
+SELECT count(*) FROM fx_rows WHERE x < 20000;
+SELECT count(*) FROM fx_rows WHERE x <= 19999;
+SELECT count(*) FROM fx_rows WHERE x = 19999;
+SELECT count(*) FROM fx_rows WHERE x <> 19999;
+SELECT count(*) FROM fx_rows WHERE x >= 19999;
+SELECT count(*) FROM fx_rows WHERE x > 19999;
+SELECT count(*), sum(x), min(x), max(x) FROM fx_rows WHERE x < -5;
+SELECT count(x), sum(x) FROM fx_rows WHERE x > 23990;
+SELECT sum(x), max(x) FROM fx_rows WHERE x > -2147483648;
+SELECT min(x), max(x) FROM fx_rows WHERE x < 2147483647;
+SELECT count(*), count(x), sum(x), min(x), max(x) FROM fx_delta;
+SELECT count(*) FROM fx_delta WHERE x < 2;
+SELECT count(*), sum(x) FROM fx_delta WHERE x = 1;
+SELECT count(*), count(x), sum(x), min(x), max(x) FROM fx_empty;
+SELECT count(x), sum(x), min(x), max(x) FROM fx_nulls;
+SELECT count(*) FROM fx_nulls WHERE x < 5;
+SELECT count(*), count(x), sum(x), min(x), max(x) FROM fx_dict;
+SELECT count(*) FROM fx_dict WHERE x < 0;
+SELECT sum(x), count(x) FROM fx_dict WHERE x > 0;
+SELECT count(*), sum(added) FROM fx_dict WHERE added < 0;
+SELECT count(*), sum(absent) FROM fx_dict WHERE absent < 0;
+SELECT count(absent), min(absent) FROM fx_dict;
+SELECT count(*) FROM fx_row_store WHERE x < 2;
+SELECT count(*), sum(id) FROM fx_rows WHERE x < 100;
+SELECT count(*) FROM fx_rows;
+SELECT sum(x::bigint) FROM fx_rows;
+SELECT count(*) FILTER (WHERE x > 5) FROM fx_rows;
+SELECT count(DISTINCT x) FROM fx_rows;
+SELECT x, count(*) FROM fx_delta GROUP BY x ORDER BY x;
+SQL
+
+run_battery() { # mode
+  { echo "SET digres.fx = '$1';"; cat "$work/battery.sql"; } |
+    q -f - > "$work/battery.$1"
+}
+run_battery off
+run_battery on
+diff -u "$work/battery.off" "$work/battery.on"
+# A few answers fixed by hand, so that two wrong paths cannot agree.
+[[ $(sed -n 2p "$work/battery.on") == 17999 ]]
+[[ $(sed -n 13p "$work/battery.on") == 3 ]]
+[[ $(sed -n 15p "$work/battery.on") == '0|0|||' ]]
+
+# 3. Which statements take the path.
+explain() { # statement
+  q -c "SET digres.fx = 'on'" -c "EXPLAIN (COSTS OFF) $1" |
+    grep -cE '^Custom Scan \(FX colstore aggregate\)' || true
+}
+for stmt in \
+  "SELECT count(*), sum(x) FROM fx_rows WHERE x < 20000" \
+  "SELECT min(x), max(x), count(x) FROM fx_delta" \
+  "SELECT count(*) FROM fx_dict WHERE x > -2147483648"; do
+  [[ $(explain "$stmt") == 1 ]] || { echo "not on fx: $stmt"; exit 1; }
+done
+for stmt in \
+  "SELECT count(*) FROM fx_rows" \
+  "SELECT count(*), sum(id) FROM fx_rows WHERE x < 100" \
+  "SELECT count(*) FROM fx_row_store WHERE x < 2" \
+  "SELECT sum(x::bigint) FROM fx_rows" \
+  "SELECT count(DISTINCT x) FROM fx_rows" \
+  "SELECT count(*) FROM fx_rows WHERE x < 5 AND id > 2" \
+  "SELECT x, count(*) FROM fx_delta GROUP BY x"; do
+  [[ $(explain "$stmt") == 0 ]] || { echo "on fx, and must not be: $stmt"; exit 1; }
+done
+# With the setting off, no statement takes it.
+[[ $(q -c "EXPLAIN (COSTS OFF) SELECT count(*) FROM fx_rows WHERE x < 5" |
+     grep -c 'FX colstore') == 0 ]]
+
+# 4. Visibility: the same transaction on both paths.
+vis() { # mode
+  q <<SQL
+SET digres.fx = '$1';
+BEGIN;
+UPDATE fx_delta SET x = 4 WHERE x = 1;
+DELETE FROM fx_rows WHERE id = 3;
+SELECT count(*), sum(x) FROM fx_delta WHERE x < 5;
+SELECT count(*), sum(x) FROM fx_rows WHERE x < 5;
+ROLLBACK;
+SELECT count(*), sum(x) FROM fx_delta WHERE x < 5;
+SELECT count(*), sum(x) FROM fx_rows WHERE x < 5;
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT count(*), sum(x) FROM fx_delta WHERE x < 5;
+\! $psql -Xq -v ON_ERROR_STOP=1 -c 'UPDATE fx_delta SET x = 50 WHERE x = 1'
+SELECT count(*), sum(x) FROM fx_delta WHERE x < 5;
+COMMIT;
+SELECT count(*), sum(x) FROM fx_delta WHERE x < 5;
+UPDATE fx_delta SET x = 1 WHERE x = 50;
+SQL
+}
+vis off > "$work/vis.off"
+vis on > "$work/vis.on"
+diff -u "$work/vis.off" "$work/vis.on"
+
+# 5. Concurrent sessions, with different bounds.
+pids=()
+for bound in -1 0 2 20000; do
+  q -c "SET digres.fx = 'on'" \
+    -c "SELECT count(*), sum(x) FROM fx_rows WHERE x < $bound" \
+    > "$work/concurrent-$bound" &
+  pids+=("$!")
+done
+for pid in "${pids[@]}"; do wait "$pid"; done
+[[ $(cat "$work/concurrent--1") == '0|' ]]
+[[ $(cat "$work/concurrent-0") == '1|-1' ]]
+[[ $(cat "$work/concurrent-20000" | cut -d'|' -f1) == 17999 ]]
+
+echo "fx_scan: PASSED ($work)"

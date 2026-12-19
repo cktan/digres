@@ -1,10 +1,10 @@
 # Copyright (c) 2026 CK Tan
 # SPDX-License-Identifier: MIT
 
-# digres -- five parts, each with a Makefile of its own (README.md): ty/,
+# digres -- six parts, each with a Makefile of its own (README.md): ty/,
 # the operations of the SQL types; sm/, the storage stack; sq/, the SQL
-# parser; aa/, roles and privileges; and dg/, digres, which links the
-# other four. This file builds and tests
+# parser; aa/, roles and privileges; fx/, the columnar executor; and
+# dg/, digres, which links the others (fx not yet). This file builds and tests
 # them together, after ext/: PostgreSQL 18.6 and RocksDB, downloaded and
 # built there the first time (ext/Makefile).
 #
@@ -26,7 +26,7 @@
 
 .NOTPARALLEL:
 
-DIRS := ty sm sq aa dg
+DIRS := ty sm sq aa fx dg
 
 TESTDIRS := $(DIRS:%=test-%)
 CLEANDIRS := $(DIRS:%=clean-%)

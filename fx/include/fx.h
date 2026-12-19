@@ -1,0 +1,220 @@
+/*
+ * Copyright (c) 2026 CK Tan
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * fx.h -- the columnar executor: it runs a scan, a filter and an
+ * aggregation on batches of ty's vectors (FX_DESIGN.md). digres calls it
+ * for a subtree of a plan; a worker can call it on a fragment.
+ *
+ * fx knows no SQL, no PostgreSQL, no table and no sm: a caller gives it
+ *   - a plan, the typed description of a pipeline, and
+ *   - a source, which hands out batches of rows as ty vectors.
+ * fx gives back batches of results, also ty vectors. The plan's filter is
+ * a ty program (ty_eval.h), as its text.
+ *
+ * Conventions, as in ty.h and sm.h:
+ *
+ *   - A function returning int returns 0 on success and -1 on failure;
+ *     fx_errnum() and fx_errmsg() then say why. The error state is per
+ *     thread. No C++ exception leaves fx. fx_next also returns 1 at the
+ *     end of the rows.
+ *   - A call that yields a handle hands it back through its last
+ *     parameter, set only on success.
+ *   - A handle belongs to one thread at a time.
+ *
+ * How a caller runs a plan:
+ *
+ *   fx_plan_t plan;                  // fill it in
+ *   fx_source_t src{next, close, ctx};
+ *   fx_exec_t *exec;
+ *   if (0 != fx_open(plan, src, exec)) ...   // src is fx's from here on
+ *   fx_result_t r;
+ *   while (0 == (rc = fx_next(exec, r))) ...  // use r before the next call
+ *   fx_close(exec);                  // also closes src
+ */
+#ifndef FX_H
+#define FX_H
+
+#include <stdint.h>
+
+#include <string>
+#include <vector>
+
+#include "ty_chunk.h"
+#include "ty_eval.h"
+#include "ty_vec.h"
+
+/* The most rows a batch has: what a source is asked for and fx handles. */
+constexpr uint32_t FX_BATCH_MAX = TY_CHUNK_READ_MAX;
+
+/* ---- errors ---- */
+
+typedef enum fx_errnum_t {
+  FX_OK = 0,
+
+  FX_ERR_INVALID = 1,     /* a plan or an argument that is not valid */
+  FX_ERR_NOMEM = 2,       /* an allocation failed */
+  FX_ERR_UNSUPPORTED = 3, /* valid, but fx does not run it yet */
+  FX_ERR_SOURCE = 4,      /* the source failed: its message is kept */
+  FX_ERR_EVAL = 5,        /* a ty error while running: fx_errty() */
+
+  /* The highest code; move it when one is appended. */
+  FX_ERR_LAST = FX_ERR_EVAL
+} fx_errnum_t;
+
+/* The calling thread's last error code, FX_OK if none. */
+fx_errnum_t fx_errnum(void);
+
+/* The calling thread's last error message; "no error" if none. */
+const char *fx_errmsg(void);
+
+/*
+ * The ty error of an FX_ERR_EVAL, such as TY_ERR_RANGE or TY_ERR_DIVZERO,
+ * and fx_eval_row() the row of the batch that failed; TY_OK and 0 for any
+ * other error. A caller maps the code to its own error, such as a SQLSTATE.
+ */
+ty_errnum_t fx_errty(void);
+uint32_t fx_eval_row(void);
+
+/* The name of code, such as "FX_ERR_INVALID". */
+const char *fx_errname(fx_errnum_t code);
+
+/*
+ * Record code and msg as the calling thread's error, and return -1. A
+ * source calls it before it returns -1, with FX_ERR_SOURCE and its own
+ * message: fx then keeps it as it is.
+ */
+int fx_set_error(fx_errnum_t code, const char *msg);
+
+/* ---- the source ---- */
+
+/* The types of a column: ty_eval.h's, as the C types of their vectors. */
+typedef ty_eval_type_t fx_type_t;
+
+/*
+ * A batch of n rows, at most the max_n asked for. cols has one entry for
+ * each column of the plan, in the plan's order; fx reads the columns the
+ * plan uses and no others, so an entry the plan does not use may be
+ * zero. A column is a ty_chunk_vec_t (ty_chunk.h): flat, or a dictionary
+ * of codes. Its flags are 0 or TY_VEC_NULL, or nullptr for no null.
+ *
+ * dead is nullptr, or n bytes, a row's byte not 0 if the row is not
+ * visible: sm's deleted rows. fx does not read a dead row's values.
+ *
+ * Everything a batch points to stays valid until the next call of the
+ * source's next, or its close.
+ */
+typedef struct fx_batch_t {
+  uint32_t n = 0;
+  std::vector<ty_chunk_vec_t> cols;
+  const uint8_t *dead = nullptr;
+} fx_batch_t;
+
+/*
+ * Where rows come from. next fills batch with the next batch, with n at
+ * least 1, and returns 0; or returns 1 past the last; or fails with
+ * fx_set_error(FX_ERR_SOURCE, ...) and returns -1. batch.cols has the
+ * plan's columns already. close frees the source's state; it may be
+ * nullptr, and fx calls it once.
+ */
+typedef struct fx_source_t {
+  int (*next)(void *ctx, uint32_t max_n, fx_batch_t &batch);
+  void (*close)(void *ctx);
+  void *ctx;
+} fx_source_t;
+
+/* ---- the plan ---- */
+
+typedef enum fx_agg_kind_t {
+  FX_AGG_COUNT_STAR, /* count(*): int64 */
+  FX_AGG_COUNT,      /* count(col): int64 */
+  FX_AGG_SUM, /* sum(col): of i16 and i32, an i64; of f32, f64: the same */
+  FX_AGG_MIN, /* min(col): the column's type; NaN above every number */
+  FX_AGG_MAX  /* max(col) */
+} fx_agg_kind_t;
+
+typedef struct fx_agg_t {
+  fx_agg_kind_t kind;
+  int32_t col = -1; /* a column of the plan; not read by count(*) */
+} fx_agg_t;
+
+/*
+ * A pipeline: scan the source, keep the rows the filter passes, then
+ * either aggregate them or give the columns asked for.
+ *
+ * columns   the source's columns, their types, in order.
+ * filter    a ty program of the source's columns, or empty for none. Its
+ *           parameters are vectors of the types of filter_cols, and its
+ *           result is a bool vector: a row passes if the result is true;
+ *           false or null drops it. A constant is in the text, so a
+ *           caller builds the text with the statement's values.
+ * filter_cols  the column each parameter of the program reads.
+ * aggs      the aggregates, over every row that passes: one row of
+ *           results, an aggregate a column, whatever the rows' number.
+ *           With none, fx gives the rows themselves:
+ * out_cols  the columns to give, in this order.
+ */
+typedef struct fx_plan_t {
+  std::vector<fx_type_t> columns;
+  std::string filter;
+  std::vector<int32_t> filter_cols;
+  std::vector<fx_agg_t> aggs;
+  std::vector<int32_t> out_cols;
+} fx_plan_t;
+
+/*
+ * Compile the text of a plan into out (FX_DESIGN.md section 8):
+ *
+ *   (plan [x:i32 z:f64]                   the source's columns
+ *     (filter (cmp.lt.i32.v x (splat.i32 20000)))
+ *     (agg (count) (sum x) (min z)))      or: (out z x)
+ *
+ * The filter is a ty expression of the columns' names; fx gives ty the
+ * parameters of the columns it reads. Returns 0, or -1 with FX_ERR_INVALID
+ * and "line:col: why"; out is then unchanged. A plan the text makes is the
+ * one fx_plan_t of the same fields would be.
+ */
+int fx_plan_compile(const char *text, size_t len, fx_plan_t &out);
+
+/* ---- running ---- */
+
+typedef struct fx_exec_t fx_exec_t;
+
+/* One column of a result: n values and n flags, 0 or TY_VEC_NULL. */
+typedef struct fx_out_col_t {
+  fx_type_t type;
+  const void *values;
+  const uint8_t *flags;
+} fx_out_col_t;
+
+/* A batch of results, valid until the next fx_next or fx_close. */
+typedef struct fx_result_t {
+  uint32_t n = 0;
+  std::vector<fx_out_col_t> cols;
+} fx_result_t;
+
+/*
+ * Check plan and make an execution of it over src. Whatever the outcome,
+ * src is fx's after the call: on failure it is closed here. A plan fails
+ * as FX_ERR_INVALID if a column, a program or a type does not fit, and
+ * FX_ERR_UNSUPPORTED if it asks for what fx does not run yet, such as the
+ * sum of an int8.
+ */
+int fx_open(const fx_plan_t &plan, const fx_source_t &src, fx_exec_t *&out);
+
+/*
+ * The next batch of results into r: 0 with at least one row; 1 when there
+ * are no more; -1 on failure, and then only fx_close is allowed. With
+ * aggregates there is one batch of one row, and then 1.
+ */
+int fx_next(fx_exec_t *exec, fx_result_t &r);
+
+/* Free an execution and close its source; nullptr is nothing. */
+void fx_close(fx_exec_t *exec);
+
+/* The type of each column a plan's execution gives, in order. */
+int fx_result_types(const fx_plan_t &plan, std::vector<fx_type_t> &out);
+
+#endif /* FX_H */

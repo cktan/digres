@@ -181,6 +181,11 @@ These hold now, so that the steps above stay possible:
   `tyvec_dict_mark`.
 - ty's chunk, which decodes a CG to vectors (`ty_chunk_vec`,
   `../sm/COLDECODE_PLAN.md`): section 7.
+- `fx`'s core (`FX_DESIGN.md`): a plan, a source of batches,
+  and a pipeline of scan, filter and ungrouped aggregation on
+  ty's vectors, with tests. Section 6's stage 1 and part of
+  stage 2 run on it. dg calls it for one statement shape
+  (`FX_DESIGN.md` section 9), over an int4 source on sm.
 - Nothing else of section 6.
 
 ## 10. Open questions

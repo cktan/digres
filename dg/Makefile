@@ -25,6 +25,7 @@
 #   make clean         remove build/ and the generated files
 #   make format        clang-format every .c and .h
 #   make DUCKDB=1      build the opt-in DuckDB count prototype
+#   make FX=1          build digres-fx, whose planner offers the fx scan
 #
 # This Makefile builds the tree alone, as each of sm's levels does
 # (../sm/sm3/Makefile): every object lies under build/, in a tree
@@ -186,7 +187,7 @@ SKIP := \
 # Every other .c under src/, sorted, so the link is the same twice; the
 # generated ones are there because "all" generates in a make of its own
 # before this list is read.
-SRCS := $(filter-out $(SKIP) $(B)/access/sm/duck_count.c,$(sort $(shell find src -name '*.c')))
+SRCS := $(filter-out $(SKIP) $(B)/access/sm/duck_count.c $(B)/access/sm/fx_scan.c,$(sort $(shell find src -name '*.c')))
 OBJS := $(SRCS:src/%.c=$(OBJDIR)/%.o)
 
 # A file with no PostgreSQL copyright is new, digres's own or another
@@ -213,6 +214,31 @@ LDLIBS += $(DUCKDB_LIB) -Wl,-rpath,$(DUCKDB_DIR)
 $(DUCKDB_PLANNER): CPPFLAGS += -DDG_DUCKDB
 $(DUCKDB_COUNT): CPPFLAGS += -I$(SM)/include -I../fx
 $(DUCKDB_COUNT): STD := $(filter-out -w,$(STD)) -Wall
+endif
+
+ifeq ($(FX),1)
+SERVER := $(SERVER)-fx
+# Only fx's scan and the planner's entry point to it need alternate objects.
+FX_DIR := ../fx
+LIBFX := $(FX_DIR)/build/libfx.a
+FX_PLANNER := $(OBJDIR)/fx/backend/optimizer/plan/planner.o
+FX_SCAN := $(OBJDIR)/fx/backend/access/sm/fx_scan.o
+OBJS := $(filter-out $(OBJDIR)/backend/optimizer/plan/planner.o,$(OBJS))
+OBJS += $(FX_PLANNER) $(FX_SCAN)
+$(FX_PLANNER): CPPFLAGS += -DDG_FX
+$(FX_SCAN): CPPFLAGS += -I$(SM)/include -I$(FX_DIR)/include -I$(TY)/include
+$(FX_SCAN): STD := $(filter-out -w,$(STD)) -Wall
+
+$(OBJDIR)/fx/%.o: src/%.c
+	@mkdir -p $(dir $@)
+	$(CXX) $(STD) $(OPT) $(CPPFLAGS) -MMD -MP -c -o $@ $<
+
+# fx's library, built as the other parts are: DEBUG=1 for the debug build.
+# The rule is before "all", so the default goal is named here.
+.DEFAULT_GOAL := all
+.PHONY: $(LIBFX)
+$(LIBFX):
+	$(MAKE) -C $(FX_DIR) build/libfx.a
 endif
 
 # The headers gen_node_support.pl reads, in the order it insists on.
@@ -252,7 +278,7 @@ gen: $(GEN)
 .PHONY: server
 server: $(SERVER)
 
-$(SERVER): $(OBJS) $(LIBSQ) $(LIBTY) $(LINK_SM) $(LINK_AA) $(ROCKSDB_LIB) $(if $(filter 1,$(DUCKDB)),$(DUCKDB_LIB))
+$(SERVER): $(OBJS) $(LIBSQ) $(LIBTY) $(LINK_SM) $(LINK_AA) $(ROCKSDB_LIB) $(if $(filter 1,$(DUCKDB)),$(DUCKDB_LIB)) $(if $(filter 1,$(FX)),$(LIBFX))
 	@mkdir -p build
 	$(CHECK_GLOBALS)
 	# What it says of the RocksDB it links, for "digres --build"
@@ -262,7 +288,7 @@ $(SERVER): $(OBJS) $(LIBSQ) $(LIBTY) $(LINK_SM) $(LINK_AA) $(ROCKSDB_LIB) $(if $
 	    -DDG_ROCKSDB_BUILD="\"static, $$(cat $(dir $(ROCKSDB_LIB))flags)\"" \
 	    -c -o $(OBJDIR)/rocksdb_build.o src/backend/main/rocksdb_build.cc
 	$(CXX) $(OPT) -o $@ $(OBJDIR)/rocksdb_build.o $(OBJS) \
-	    $(LIBSQ) $(LINK_AA) $(LINK_SM) $(LIBTY) $(LDLIBS)
+	    $(LIBSQ) $(LINK_AA) $(LINK_SM) $(if $(filter 1,$(FX)),$(LIBFX)) $(LIBTY) $(LDLIBS)
 
 $(OBJDIR)/%.o: src/%.c
 	@mkdir -p $(dir $@)
