@@ -965,6 +965,28 @@ int pred_bound(const column_def_t &cd, const col_pred_t &p,
 namespace {
 
 /*
+ * The forms terms joined by the form op, a boolean operator of two
+ * operands, as a balanced tree: a chain of a long list is deeper than the
+ * parser allows. terms is not empty.
+ */
+std::string join_balanced(const char *op, std::vector<std::string> terms) {
+  // 1. Join the terms in pairs, and keep an odd one for the next pass.
+  // 2. Repeat until one term is left.
+  while (terms.size() > 1) {
+    std::vector<std::string> up;
+    for (size_t i = 0; i + 1 < terms.size(); i += 2) {
+      up.push_back(std::string("(") + op + " " + terms[i] + " " + terms[i + 1] +
+                   ")");
+    }
+    if (terms.size() % 2) {
+      up.push_back(std::move(terms.back()));
+    }
+    terms = std::move(up);
+  }
+  return std::move(terms[0]);
+}
+
+/*
  * Open a filter by predicates on columns, tbl_filter_open's; with_delta
  * as open_filter's.
  */
@@ -984,7 +1006,9 @@ int open_by_filters(table_t *table, const col_filters_t &filters,
   std::vector<uint64_t> slots;
   std::vector<col_bound_t> bounds, keyed;
   std::vector<delta_pred_t> dpreds;
-  std::string vdecl, sdecl, body;
+  std::string vdecl, sdecl;
+  // The tests of all the predicates, to be joined by and.
+  std::vector<std::string> conj;
   for (size_t att = 0; att < filters.size(); att++) {
     if (filters[att].empty()) {
       continue;
@@ -1064,23 +1088,11 @@ int open_by_filters(table_t *table, const col_filters_t &filters,
         // An empty set is false for every row.
         e = "(cmp.ne." + tn + ".v " + col + " " + col + ")";
         if (!p.in.empty()) {
-          // The terms are joined as a balanced tree: a chain of a
-          // long list is deeper than the parser allows.
           std::vector<std::string> terms;
           for (size_t i = 0; i < p.in.size(); i++) {
             terms.push_back(cmp("eq", p.in[i]));
           }
-          while (terms.size() > 1) {
-            std::vector<std::string> up;
-            for (size_t i = 0; i + 1 < terms.size(); i += 2) {
-              up.push_back("(or.bool.v " + terms[i] + " " + terms[i + 1] + ")");
-            }
-            if (terms.size() % 2) {
-              up.push_back(std::move(terms.back()));
-            }
-            terms = std::move(up);
-          }
-          e = std::move(terms[0]);
+          e = join_balanced("or.bool.v", std::move(terms));
         }
         break;
       case col_op_t::is_null:
@@ -1090,7 +1102,7 @@ int open_by_filters(table_t *table, const col_filters_t &filters,
         e = "(isnotnull." + tn + ".v " + col + ")";
         break;
       }
-      body = body.empty() ? e : "(and.bool.v " + body + " " + e + ")";
+      conj.push_back(std::move(e));
       // The same test, for a delta row, on its datum.
       delta_pred_t dp;
       dp.att = static_cast<int32_t>(att);
@@ -1108,6 +1120,10 @@ int open_by_filters(table_t *table, const col_filters_t &filters,
       dpreds.push_back(std::move(dp));
     }
   }
+  // A long conjunction is a balanced tree too, not a chain.
+  const std::string body = conj.empty()
+                               ? std::string()
+                               : join_balanced("and.bool.v", std::move(conj));
   const std::string program = body.empty() ? std::string()
                                            : "(fn [" + vdecl.substr(1) +
                                                  (sdecl.empty() ? "" : sdecl) +

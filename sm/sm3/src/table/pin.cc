@@ -14,6 +14,8 @@
 
 #include "pin.h"
 
+#include <algorithm>
+
 namespace {
 
 /* Link pin at the head of the list head. */
@@ -157,6 +159,7 @@ void pin_scan_datums(pin_t *p, const sm2::datum_t *datums, const bool *nulls) {
   p->row = {};
   p->datums = datums;
   p->nulls = nulls;
+  p->deformed = 0;
   p->reader = {};
   p->gen++;
 }
@@ -249,10 +252,17 @@ int pin_deform(pin_ref_t ref, size_t from, size_t n,
       return sm1::seterr(sm1::SM_ERR_INVALID,
                          "pin: deform past the schema, or outputs too short");
     }
-    for (size_t i = from; i < n; i++) {
+    // 1. Start at attribute 0 if from is before where the last deform
+    //    stopped, a rewind, as the tuple reader does: the caller's
+    //    arrays are filled before from too.
+    // 2. Else resume where the last deform stopped.
+    // 3. Remember how far the row is deformed now.
+    const bool rewind = from < p->deformed;
+    for (size_t i = rewind ? 0 : p->deformed; i < n; i++) {
       datums[i] = p->datums[i];
       isnull[i] = p->nulls[i];
     }
+    p->deformed = rewind ? n : std::max(p->deformed, n);
     return 0;
   }
   sm2::tup_reader_t &r = p->reader;

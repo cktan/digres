@@ -41,6 +41,7 @@ struct sm3::pin_t {
    */
   const sm2::datum_t *datums = nullptr;
   const bool *nulls = nullptr;
+  size_t deformed = 0; /* how far datums is deformed, as reader.next is */
   std::shared_ptr<const table_def_t> def; /* the row's layout */
   sm2::tup_reader_t reader;     /* how far it is deformed; begun lazily */
   uint64_t gen = 1;             /* increased on each release */

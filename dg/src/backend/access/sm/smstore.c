@@ -3721,7 +3721,10 @@ static int bound_strategy(Form_pg_attribute att, Oid opno, Oid collid) {
  * rel, varno's, against a constant, by the btree operator of the column's
  * type and collation -- <, <=, =, >= or > -- or = ANY of an array, IS NULL
  * or IS NOT NULL.  A qual of another shape gives none.  A bound prunes; the
- * qual still tests each row.  The datums are palloc'd, or the plan's.
+ * qual still tests each row.  A decimal column's bound is always inclusive:
+ * numeric_bound() moves a constant outside the column's range to its end,
+ * and an exclusive bound there would drop the rows at that end.  The datums
+ * are palloc'd, or the plan's.
  */
 static std::vector<sm_col_bound_t> qual_bounds(Relation rel, List *qual,
                                                Index varno) {
@@ -3785,11 +3788,13 @@ static std::vector<sm_col_bound_t> qual_bounds(Relation rel, List *qual,
         b.n_in = 1;
       } else if (BTLessStrategyNumber == s || BTLessEqualStrategyNumber == s) {
         b.has_hi = true;
-        b.hi_incl = BTLessEqualStrategyNumber == s;
+        b.hi_incl =
+            BTLessEqualStrategyNumber == s || is_decimal(form->atttypid);
         b.hi = v;
       } else {
         b.has_lo = true;
-        b.lo_incl = BTGreaterEqualStrategyNumber == s;
+        b.lo_incl =
+            BTGreaterEqualStrategyNumber == s || is_decimal(form->atttypid);
         b.lo = v;
       }
       out.push_back(b);
