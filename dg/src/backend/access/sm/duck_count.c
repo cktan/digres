@@ -23,64 +23,29 @@
 
 struct count_state_t {
   CustomScanState scan;
-  TupleTableSlot *input;
   bool done;
 };
 
-struct count_input_t {
-  smstore_scan_t *scan;
-  TupleTableSlot *slot;
-  AttrNumber attnum;
-};
+/* Execution opens the batch cursor when the result is requested. */
+static void begin_count(CustomScanState *, EState *, int) {}
 
-/* Create a slot for the projected base attribute. */
-static void begin_count(CustomScanState *scan, EState *estate, int) {
-  auto *state = reinterpret_cast<count_state_t *>(scan);
-  state->input = ExecInitExtraTupleSlot(
-      estate, RelationGetDescr(scan->ss.ss_currentRelation), &TTSOpsSmRow);
-}
-
-/* Read a chunk from the session's Column Store cursor. */
-static size_t read_count_input(void *arg, int32_t *values, uint64_t *valid,
-                               size_t capacity) {
+/* Read a ty batch on the digres session's thread. */
+static bool read_count_input(void *arg, uint32_t max_delta,
+                             fx_int4_batch_t &batch) {
   pg_try_scope_t scope;
   CHECK_FOR_INTERRUPTS();
-  auto *input = static_cast<count_input_t *>(arg);
-  size_t n = 0;
-  while (n < capacity && smstore_getnext(input->scan, input->slot)) {
-    bool isnull;
-    Datum value = slot_getattr(input->slot, input->attnum, &isnull);
-    if (isnull) {
-      values[n] = 0;
-      valid[n / 64] &= ~(uint64_t{1} << (n % 64));
-    } else {
-      values[n] = DatumGetInt32(value);
-    }
-    ++n;
-  }
-  return n;
+  return smstore_next_int4_batch(static_cast<sm_int4_scan_t *>(arg), max_delta,
+                                 batch.vec, batch.owner, batch.deleted);
 }
 
 /* Run the fixed DuckDB count against the current statement's snapshot. */
-static int64 duck_count(CustomScanState *scan, Index rti, AttrNumber attnum,
-                        int32 bound) {
-  auto *state = reinterpret_cast<count_state_t *>(scan);
-  Plan source_plan{};
-  Var *var = makeVar(rti, attnum, INT4OID, -1, InvalidOid, 0);
-  source_plan.targetlist = list_make1(
-      makeTargetEntry(reinterpret_cast<Expr *>(var), 1, NULL, false));
-
-  // Open the projected cursor at the active sm snapshot.
-  smstore_scan_t *cursor = smstore_beginscan_seq(
-      scan->ss.ss_currentRelation, &source_plan, rti, scan->ss.ps.state);
-  std::unique_ptr<smstore_scan_t, decltype(&smstore_endscan)> owner(
-      cursor, smstore_endscan);
-  count_input_t input{cursor, state->input, attnum};
+static int64 duck_count(Relation rel, AttrNumber attnum, int32 bound) {
+  // Own the projected cursor for this execution.
+  std::unique_ptr<sm_int4_scan_t, decltype(&smstore_end_int4_scan)> cursor(
+      smstore_begin_int4_scan(rel, attnum), smstore_end_int4_scan);
   try {
     pg_try_scope_t scope;
-    const int64 result = fx_duckdb_count_lt(read_count_input, &input, bound);
-    ExecClearTuple(state->input);
-    return result;
+    return fx_duckdb_count_lt(read_count_input, cursor.get(), bound);
   }
   catch(const pg_error_t &) { pg_re_throw(); }
   catch(const std::exception &err) {
@@ -100,7 +65,7 @@ static TupleTableSlot *exec_count(CustomScanState *scan) {
   bool direct = intVal(lthird(plan->custom_private));
   int64 count =
       direct ? smstore_count_int4_lt(scan->ss.ss_currentRelation, attnum, bound)
-             : duck_count(scan, plan->scan.scanrelid, attnum, bound);
+             : duck_count(scan->ss.ss_currentRelation, attnum, bound);
   TupleTableSlot *slot = scan->ss.ss_ScanTupleSlot;
   ExecClearTuple(slot);
   slot->tts_values[0] = Int64GetDatum(count);

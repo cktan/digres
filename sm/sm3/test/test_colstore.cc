@@ -785,6 +785,53 @@ TEST_CASE("a row group's row read by ref gives the datums of its tuple") {
   CHECK(annexed > 0);
 }
 
+// Verify a borrowed column survives scan advance and close.
+// 1. Load a row group plus ten delta rows.
+// 2. Delete the first sealed row.
+// 3. Retain the sealed vector and read the delta vector.
+// 4. Close the cursor and verify the retained values and delete mask.
+TEST_CASE("an int4 batch holds its column after scan close") {
+  col_db_t db;
+  db.begin();
+  const uint64_t c = make(db, "batch", true);
+  db.commit();
+  load_rows(db, c, rg_n + 10);
+  const auto [place, id] = where(db, c, 0);
+  REQUIRE(place.rg_id != 0);
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  REQUIRE(sm3::tbl_delete_at(t, place, id) == 0);
+  sm3::tbl_close(t);
+  db.commit();
+
+  db.begin();
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+  sm3::scan_t *scan = nullptr;
+  REQUIRE(sm3::tbl_scan_columns(t, {true, false}, {}, 0, UINT64_MAX, scan) ==
+          0);
+  ty_chunk_vec_t sealed{}, delta{};
+  std::shared_ptr<const void> sealed_owner, delta_owner;
+  std::vector<bool> dead, delta_dead;
+  REQUIRE(sm3::tbl_int4_batch_next(scan, 0, 10, sealed, sealed_owner, dead) ==
+          0);
+  REQUIRE(sm3::tbl_int4_batch_next(scan, 0, 10, delta, delta_owner,
+                                   delta_dead) == 0);
+  sm3::tbl_scanend(scan);
+  sm3::tbl_close(t);
+  db.commit();
+
+  REQUIRE(sealed.n == static_cast<uint32_t>(rg_n));
+  REQUIRE(dead.size() == sealed.n);
+  CHECK(dead[0]);
+  CHECK_FALSE(dead[1]);
+  CHECK(static_cast<const int32_t *>(
+            sealed.values)[sealed.codes ? sealed.codes[1] : 1] == 1);
+  REQUIRE(delta.n == 10);
+  CHECK(delta_dead.empty());
+  CHECK(static_cast<const int32_t *>(delta.values)[0] == rg_n);
+}
+
 // Verify a ref to a row group's row as datums goes stale as a ref to
 // bytes does.
 // 1. Load R rows of w; in a transaction, set a savepoint and read the

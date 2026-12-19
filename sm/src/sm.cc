@@ -2773,6 +2773,52 @@ int sm_row_scanopen(sm_tbl_t *tbl, sm_row_scan_t **out) {
   });
 }
 
+struct sm_int4_scan_t {
+  sm3::scan_t *cursor = nullptr;
+  int32_t attnum;
+};
+
+/* Open a projected scan without storage predicates; see sm.h. */
+int sm_int4_scanopen(sm_tbl_t *tbl, int32_t attnum, sm_int4_scan_t **out) {
+  return guard(tbl->session, [&] {
+    const auto &def = sm3::tbl_def(tbl->table);
+    if (!out || !def.column_store || attnum < 0 ||
+        static_cast<size_t>(attnum) >= def.columns.size() ||
+        def.columns[attnum].dropped ||
+        def.columns[attnum].type != &sm2::type_int4)
+      return sm1::seterr(SM_ERR_INVALID, "batch scan needs a live int4 column");
+    std::vector<bool> cols(def.columns.size());
+    cols[attnum] = true;
+    auto scan = std::make_unique<sm_int4_scan_t>();
+    scan->attnum = attnum;
+    if (0 != sm3::tbl_scan_columns(tbl->table, std::move(cols), {}, 0,
+                                   UINT64_MAX, scan->cursor))
+      return -1;
+    *out = scan.release();
+    return 0;
+  });
+}
+
+/* Read a batch and transfer its buffer owner; see sm.h. */
+int sm_int4_scannxt(sm_int4_scan_t *scan, uint32_t max_delta,
+                    ty_chunk_vec_t &vec, std::shared_ptr<const void> &owner,
+                    std::vector<bool> &deleted) {
+  return guard(nullptr, [&] {
+    if (!scan || max_delta == 0 || max_delta > TY_CHUNK_ITEM_MAX)
+      return sm1::seterr(SM_ERR_INVALID, "invalid int4 batch scan or size");
+    return sm3::tbl_int4_batch_next(scan->cursor, scan->attnum, max_delta, vec,
+                                    owner, deleted);
+  });
+}
+
+/* Close the projected cursor; see sm.h. */
+void sm_int4_scanclose(sm_int4_scan_t *scan) {
+  if (scan) {
+    sm3::tbl_scanend(scan->cursor);
+    delete scan;
+  }
+}
+
 /* Open a cursor over a column store table's columns, pruned by bounds. */
 int sm_row_scanopen_columns(sm_tbl_t *tbl, const bool *cols, size_t ncols,
                             const sm_col_bound_t *bounds, size_t nbounds,

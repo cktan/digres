@@ -9,6 +9,7 @@
 # 4. Verify all paths see an uncommitted update and its rollback.
 # 5. Verify that a repeatable read keeps its view across a commit.
 # 6. Count with different bounds from concurrent sessions.
+# 7. Check dictionary codes and missing values in sealed groups.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 digres=${DIGRES:-$root/dg/build/digres-duckdb}
@@ -89,6 +90,24 @@ SELECT count(*) FROM fx_delta WHERE x < 2;
 SELECT count(*) FROM fx_delta WHERE x < 2;
 COMMIT;
 SELECT count(*) FROM fx_delta WHERE x < 2;
+
+CREATE TABLE fx_dict (id int, x int) WITH (storage = columnar);
+INSERT INTO fx_dict
+SELECT i, CASE WHEN i % 5 = 0 THEN NULL
+               WHEN i % 2 = 0 THEN -2147483647 ELSE 2147483647 END
+FROM generate_series(1, 24030) AS src(i);
+DELETE FROM fx_dict WHERE id = 2;
+UPDATE fx_dict SET x = -1001 WHERE id = 3;
+ALTER TABLE fx_dict ADD COLUMN added int DEFAULT -3;
+ALTER TABLE fx_dict ADD COLUMN absent int;
+SET digres.duckdb_count = 'off';
+SELECT count(*) FROM fx_dict WHERE x < 0;
+SELECT count(*) FROM fx_dict WHERE added < 0;
+SELECT count(*) FROM fx_dict WHERE absent < 0;
+SET digres.duckdb_count = 'on';
+SELECT count(*) FROM fx_dict WHERE x < 0;
+SELECT count(*) FROM fx_dict WHERE added < 0;
+SELECT count(*) FROM fx_dict WHERE absent < 0;
 SQL
 
 rg -x '[0-9]+' "$work/actual" > "$work/counts"
@@ -109,6 +128,12 @@ diff -u "$work/counts" - <<'EXPECTED'
 3
 3
 1
+9612
+24029
+0
+9612
+24029
+0
 EXPECTED
 [[ $(rg -c '^Custom Scan \(DuckDB colstore count\)' "$work/actual") == 1 ]]
 [[ $(rg -c '^Custom Scan \(sm colstore count\)' "$work/actual") == 1 ]]

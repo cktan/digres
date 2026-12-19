@@ -29,10 +29,34 @@ ordinary executor. The prototype accepts an ungrouped
 `EXPLAIN` names the selected path.
 
 The adapter binds the integer to a fixed DuckDB statement.
-It copies projected values from an existing sm row cursor
-into DuckDB chunks. The general plan translator and the sm
-column batch source are later work. The prototype runs in
-memory and measures the execution boundary.
+It reads one ty column vector per sealed row group. DuckDB
+borrows the values through the Arrow C Data Interface. A
+batch owner keeps the values alive until DuckDB releases its
+last reference. The adapter packs validity bits and adapts
+dictionary codes and delete masks. sm packs delta tuples into
+ty's flat layout. The prototype runs in memory.
+
+## Code reuse
+
+Write the scan adapter in `fx` against DuckDB's public
+Arrow C API. Link the pinned release so DuckDB runs its own
+operators, scheduler and buffer manager.
+
+For internal vector changes, fork the pinned DuckDB source.
+Adapt its operators in place to preserve their algorithms,
+tests and spill behavior. Keep the upstream copyright and
+license notices in every adapted file. If a helper moves
+into `fx`, keep its notice and name the source file.
+
+## Later phase: ty vectors inside operators
+
+Make ty's format the input, output and intermediate format
+of selected DuckDB operators in a source fork. Start with
+one fixed-width type and follow it through filtering and
+aggregation. Measure against the borrowed input path before
+extending the format through hash joins, sorting and spill.
+The scan interface keeps ownership and selection independent
+of DuckDB so both implementations can use it.
 
 ## 1. Execution boundary
 
@@ -94,10 +118,10 @@ columns. Keep the batch contract independent of DuckDB.
 
 A batch carries column views, null flags, and its live-row
 selection. Keep the decoded group alive while DuckDB borrows
-any view. Start with copies for layouts that need conversion.
-Measure the cost before adding borrowed buffers for aligned
-fixed-width arrays. Build DuckDB's validity mask from ty flags
-and adapt dictionary codes when a batch uses a dictionary.
+any view. Borrow the value buffers for compatible layouts.
+Convert layouts that differ. Build DuckDB's validity mask
+from ty flags and adapt dictionary codes when a batch uses
+a dictionary.
 
 Use bounds to reduce candidates. Count sm match bytes for the
 direct baseline only when the filter is exact and covers the

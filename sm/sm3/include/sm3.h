@@ -2012,6 +2012,11 @@ int tbl_scan_columns(table_t* table, std::vector<bool> cols,
                      std::vector<col_bound_t> bounds, uint64_t first,
                      uint64_t last, scan_t*& out);
 
+/* Read the next batch from an unfiltered scan of one int4 column. */
+int tbl_int4_batch_next(scan_t* scan, int32_t attnum, uint32_t max_delta,
+                        ty_chunk_vec_t& vec, std::shared_ptr<const void>& owner,
+                        std::vector<bool>& deleted);
+
 /* A filter of a column store table's rows (../COLSTORE.md §12.2). */
 struct col_filter_t;
 

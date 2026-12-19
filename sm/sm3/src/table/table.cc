@@ -18,6 +18,7 @@
 #include "pin.h"
 #include "sm0_defer.h"
 #include "sm_sys.h"
+#include "ty_vec.h"
 
 #include <algorithm>
 #include <cassert>
@@ -25,6 +26,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 /*
@@ -3420,6 +3422,110 @@ int tbl_scannxt(scan_t *scan, uint64_t &id, pin_ref_t &ref,
 int tbl_scannxt(scan_t *scan, uint64_t &id, pin_ref_t &ref) {
   std::string_view tuple;
   return scan_next(scan, id, ref, tuple, false);
+}
+
+namespace {
+
+/* Owned arrays for delta rows or a column added after the seal. */
+struct int4_batch_t {
+  std::vector<int32_t> values;
+  std::vector<uint8_t> flags;
+
+  /* Expose the values in ty's flat layout. */
+  ty_chunk_vec_t view() const {
+    return {static_cast<uint32_t>(values.size()), values.data(), nullptr, 0,
+            flags.empty() ? nullptr : flags.data()};
+  }
+};
+
+} // namespace
+
+/* Read sealed vectors and pack delta rows; see sm3.h. */
+int tbl_int4_batch_next(scan_t *scan, int32_t attnum, uint32_t max_delta,
+                        ty_chunk_vec_t &vec, std::shared_ptr<const void> &owner,
+                        std::vector<bool> &deleted) {
+  if (scan->closed)
+    return sm1::seterr(sm1::SM_ERR_SCANCLOSED, "table: cursor is closed");
+
+  const table_def_t &def = *scan->pin->def;
+  while (scan->col) {
+    auto *col = scan->col;
+    const int rc = col_scan_advance(col);
+    if (rc != 0) {
+      if (rc < 0)
+        return -1;
+      col_scan_close(col);
+      scan->col = nullptr;
+      break;
+    }
+    rg_read_t &rg = col->rg;
+    const uint32_t n = sm2::cg_rows(rg.ids);
+    if (rg.ndeleted == n) {
+      rg_read_close(rg);
+      col->open = false;
+      continue;
+    }
+    if (rg.cgs[attnum]) {
+      if (sm2::cg_rows(rg.cgs[attnum]) != n)
+        return sm1::seterr(sm1::SM_ERR_CORRUPT,
+                           "column group and row group have different sizes");
+      // The decoded CG owns the vector independently of the scan.
+      std::shared_ptr<sm2::cg_t> cg(std::exchange(rg.cgs[attnum], nullptr),
+                                    sm2::cg_close);
+      sm2::cg_vec(cg.get(), vec);
+      owner = std::move(cg);
+    } else {
+      const auto &missing = def.columns[attnum].missing;
+      auto block = std::make_shared<int4_batch_t>();
+      int32_t value = 0;
+      if (missing) {
+        if (missing->size() != sizeof(value))
+          return sm1::seterr(sm1::SM_ERR_CORRUPT, "invalid missing int4 value");
+        memcpy(&value, missing->data(), sizeof(value));
+      } else {
+        block->flags.assign(n, TY_VEC_NULL);
+      }
+      block->values.assign(n, value);
+      vec = block->view();
+      owner = std::move(block);
+    }
+    if (rg.ndeleted)
+      deleted = std::move(rg.deleted);
+    else
+      deleted.clear();
+    rg_read_close(rg);
+    col->open = false;
+    return 0;
+  }
+
+  auto block = std::make_shared<int4_batch_t>();
+  block->values.reserve(max_delta);
+  for (uint32_t i = 0; i < max_delta; ++i) {
+    uint64_t id;
+    pin_ref_t ref;
+    std::string_view tuple;
+    const int rc = scan_next(scan, id, ref, tuple, true);
+    if (rc != 0) {
+      if (rc < 0)
+        return -1;
+      break;
+    }
+    sm2::datum_t value;
+    bool isnull;
+    if (0 != sm2::tup_decode(def.desc, tuple, attnum, value, isnull))
+      return -1;
+    block->values.push_back(isnull ? 0 : static_cast<int32_t>(value));
+    if (isnull && block->flags.empty())
+      block->flags.resize(i);
+    if (isnull || !block->flags.empty())
+      block->flags.push_back(isnull ? TY_VEC_NULL : 0);
+  }
+  if (block->values.empty())
+    return 1;
+  vec = block->view();
+  owner = std::move(block);
+  deleted.clear();
+  return 0;
 }
 
 /* Hand out a tree's entries with their rows unread; see sm3.h. */

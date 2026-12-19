@@ -1,50 +1,30 @@
 # REPORT: a columnar executor for the Column Store
 
-This report studies DuckDB's executor, for use on digres's
-column store tables. It also proposes a new interface of sm that
-hands out columns, and vector operations in `ty/`. The date is
-2026-11-21. The sources are DuckDB v2.0.1 and pg_duckdb v1.2.1,
-read at `bench/build/study/` (§12).
+Updated 2026-12-19 against `93f8c785`. The original study of
+DuckDB v2.0.1 and pg_duckdb v1.2.1 is dated 2026-11-21.
+Sections 3 to 6 record that study. The current plan for a
+columnar executor is [`fx/FX_PLAN.md`](fx/FX_PLAN.md).
 
 ---
 
 ## 0. Summary
 
-- **The Column Store saves reads, not work.** A scan reads only
-  the columns a query uses, and skips row groups. Then it makes
-  each row again, and PostgreSQL's executor takes one row at a
-  time. Each value is copied about three times on the way
-  (§2).
-- **DuckDB's executor cannot be taken alone.** Its operators
-  need its `ClientContext`, catalog, planner and buffer
-  manager: 97 of the 229 files of `src/execution` use
-  `ClientContext`. To take the executor is to take DuckDB,
-  676k lines and 372k more of third-party code (§3.4).
-- **DuckDB can be embedded whole.** One instance for the
-  process, one connection a session, and `threads=1` to start,
-  so each query runs on its session's thread. An sm scan is a
-  DuckDB `TableFunction` that fills DuckDB's vectors from the
-  column files, mostly with no copy (§3.3, §8.5).
-- **DuckDB's answers differ from PostgreSQL's** in at least ten
-  ways: `7/2` is 3.5, `sum(int4)` is a 128-bit integer, a float
-  divided by zero is infinity, and more (§5). Each is a wrong
-  answer, which digres's rule forbids. A list of allowed plan
-  nodes, types and functions keeps out what is not proven
-  equal; the rest stays on PostgreSQL's executor.
-- **The sm interface and the vector operations come first.**
-  They serve any columnar executor: DuckDB's, one of our own,
-  or a batch mode in PostgreSQL's. Neither depends on DuckDB
-  (§8, §9).
-
-**Recommendation:** build in this order (§7):
-1. columnar decode in sm2;
-2. the batch scan in `sm.h`;
-3. the vector operations in `ty/`;
-4. a prototype of DuckDB under a CustomScan, for one plan
-   shape: a scan, a filter, a projection and an aggregate, on
-   column store tables only;
-5. a decision from measured results: widen DuckDB's use, or
-   build our own operators.
+- **Columnar decode and filtering are built.** A column group
+  decodes to a ty vector. The storage scan prunes row groups,
+  filters eligible bounds, and passes each matching row in a
+  sealed group to PostgreSQL as datums. PostgreSQL still
+  evaluates the full predicate and aggregates row by row (§2).
+- **The filter API returns matches.** `sm_filter_next` gives
+  row IDs and one match byte per row. A scan that hands column
+  vectors to a SQL executor is still planned (§8).
+- **The planned executor is `fx`.** Keep PostgreSQL's planner
+  and run a columnar subtree under its executor. The first
+  stage runs a local scan, filter and projection. Partial
+  aggregation and remote workers follow (§7).
+- **DuckDB is an alternative from the original study.**
+  Embedding it would bring its operators, scheduler and
+  buffer manager. It would also require a type bridge and
+  checks for PostgreSQL's results and errors (§3, §5).
 
 ---
 
@@ -52,53 +32,86 @@ read at `bench/build/study/` (§12).
 
 | Term | Meaning |
 | --- | --- |
-| RG | row group: at most 10k rows of a column store table, sealed together |
-| CG | column group: the values of one column in one RG; one immutable file |
-| delta store | the table's row store for new rows, before a seal |
-| delete marker | a key that marks one row of an RG deleted |
-| batch | the rows of one part of an RG, or of the delta store, handed out as one vector per column |
-| vector | the values of one column for the rows of a batch, as an array |
-| validity bitmap | one bit a row: 1 if the value is not null |
-| selection vector | an array of row positions in a batch: the rows still in play |
-| morsel | the unit of work of one thread in a parallel scan; here, one RG |
-| offload | running part of a query on DuckDB's executor, not PostgreSQL's |
-| allow list | the plan nodes, types and functions that may be offloaded |
+| RG | row group: up to 10,000 rows in a release build or 1,024 in a debug build, sealed together |
+| CG | column group: the values of one column in one RG, stored in an immutable ty chunk |
+| delta store | the table's row store for rows that have yet to be sealed |
+| delete marker | a key that marks one row of an RG version deleted |
+| annex | a file of long values for one RG version, referenced by its CGs |
+| batch | a set of rows processed together, such as one RG or a block of delta rows |
+| vector | the values of one column in a batch, with flags and dictionary codes where present |
+| validity bitmap | in DuckDB, one bit a row, set for a non-null value |
+| selection vector | an array of row positions still in play |
+| morsel | the unit of work of one thread in a parallel scan |
+| offload | running part of a query on another executor |
+| allow list | the plan nodes, types and functions eligible for offload |
 
 ---
 
 ## 2. The scan today
 
-A scan of `SELECT sum(amount) FROM ev WHERE kind = 'view'` reads
-the CGs of `amount` and `kind`, for each RG that may match:
+A scan of `SELECT sum(amount) FROM ev WHERE kind = 'view'`:
 
-1. `cg_open` decompresses the CG file, and decodes every row's
-   value into a `std::string` of its own
-   (`sm/sm2/src/col/cg.cc:376`, `:641`). Dictionary codes and
-   integer deltas are expanded here.
-2. `rg_read_next` takes the next row whose `_id` is not in the
-   RG's set of deleted `_id`s (a `std::set`), and gives its
-   values as datums (`sm/sm3/src/colstore/colstore.h:130`).
-3. `col_scan_next` forms an sm2 tuple of those values
-   (`colstore.h:176`). This is where a row is limited to 64 KB.
-4. digres calls `sm_row_scannxt` and `sm_pin_deform`, which take
-   the tuple apart into PostgreSQL's slot
-   (`dg/src/backend/access/sm/smstore.c:3891`).
-5. PostgreSQL's executor tests `kind = 'view'` and adds `amount`,
-   one row at a time.
+1. digres takes projected columns and eligible bounds from the
+   plan. It passes them to `sm_row_scanopen_columns`.
+2. sm selects the RG versions visible at the snapshot. It
+   prunes groups with zonemaps and, for equality or `IN`,
+   column filters.
+3. `cg_open` uses `ty_chunk_open` to decode the required CGs.
+   `cg_vec` exposes the flat values or the dictionary and its
+   16-bit codes, with null flags when present.
+4. sm combines the RG's validmap and delete markers into a
+   dead-row bitmap. It applies eligible bounds to the group's
+   values or dictionary codes. It can leave candidates for the
+   executor when the bound is wider or the scan cannot test it.
+5. `col_scan_row` reads the surviving RG rows as datums.
+   `sm_row_scannxt` with a ref alone pins those datums.
+   `sm_pin_deform` copies attributes into the slot on demand.
+6. sm reads delta tuples and tests their eligible bounds as it
+   goes. PostgreSQL applies the full predicate to each row
+   returned and computes the aggregate.
 
-The costs:
+A sequential read of a sealed row now avoids an sm2 tuple
+round trip. A caller can still request tuple bytes through
+the row API. By-reference datums can borrow the decoded CG's
+storage until the row ref goes stale.
+[Scan and pin contracts](sm/COLSTORE.md#12-scans)
 
-- **Three copies of each value:** into the decoded `std::string`,
-  into the tuple, and from the tuple into the slot for a value
-  passed by value.
-- **One allocation a value** that is longer than the small
-  string buffer of `std::string`.
-- **No use of the columnar layout:** no code sees a dictionary,
-  a run of equal values or an array of integers.
+### 2.1 Measured scan costs
+
+The original array decode cut instructions per row by 8–16%
+across five SQL scans over 100,000 rows. These measurements
+precede the move of the chunk reader into ty and the datum
+pin.
+[Array decode measurements](sm/COLDECODE_PLAN.md#10-measured)
+
+On 2026-12-18, one release-build run with 2,000,000 rows
+measured 34.4 ms for `count(*) WHERE x < 1000` and 291.1 ms
+with `x + 0 < 1000`, which prevents pushdown and adds
+expression work. The pushed scan returned 2,000 rows.
+[Filter benchmark](bench/README.md#3-cost-of-one-code-path)
+
+On 2026-12-19, the datum pin cut `count(*)` from 197 to
+116 ms and the pushed count with `x < 1000001` from 285 to
+175 ms. Each result is the mean of three five-second runs
+on the release build with 2,000,000 rows. These times measure
+PostgreSQL's row executor over digres's column store.
+[Datum-pin timings](sm/COLSTORE.md#123-a-row-of-an-rg-as-datums)
+
+### 2.2 Correctness findings
+
+The 2026-12-19 review of `d7b68224` found three scan issues.
+A strict decimal bound outside the column's range can drop a
+matching delta row. A long conjunction can hit the filter
+parser's depth limit. Rewinding a datum-backed pin can leave
+earlier attributes stale. [Check-in review](REVIEW.md)
 
 ---
 
 ## 3. DuckDB's executor
+
+The findings in this section are from the November study.
+The type table compares native representations. Section 8.5
+covers the conversions from the current chunk arrays.
 
 ### 3.1 The data format
 
@@ -283,9 +296,9 @@ the session's thread and passed in.
 
 ## 5. Where DuckDB's answers differ from PostgreSQL's
 
-Each row is a wrong answer if a query that meets it is
-offloaded as it is. The fix column says how the prototype
-handles it.
+Each difference can change the answer or error of an offloaded
+query. The last column records possible fixes to verify in a
+DuckDB prototype.
 
 | Case | PostgreSQL | DuckDB, by default | Fix |
 | --- | --- | --- | --- |
@@ -298,7 +311,7 @@ handles it.
 | text order and equality under ICU | ICU's, by the column's collation | bytes (`memcmp`); its "icu" collator is its own code | offload text tests only for a `C` collation, or pass sm2's sort keys |
 | `bpchar` | trailing blanks ignored | plain VARCHAR | keep out |
 | `timestamptz` and time zones | the session's `TimeZone`, PostgreSQL's zone data | UTC in core; the icu extension's own zone table | keep out, or convert in digres |
-| `x + 1 = 5` | an overflow error when x is the largest int4 | rewritten to `x = 4`: no error (`optimizer/rule/move_constants.cpp`) | turn off that pass, or accept it |
+| `x + 1 = 5` | an overflow error when x is the largest int4 | rewritten to `x = 4`: no error (`optimizer/rule/move_constants.cpp`) | disable the rewrite or keep the expression on PostgreSQL |
 | float to text | PostgreSQL's shortest form, `Infinity`, `NaN` | `fmt` (`common/operator/string_cast.cpp:70-72`), not checked | text output stays in digres |
 | an error's SQLSTATE | kept | `what()` only (`parallel/executor_task.cpp:57-61`) | keep the error in a thread-local (§8.5) |
 
@@ -324,309 +337,188 @@ assumes its own `+`: its rewrite rules match by name
 | C. our own operators | a scan, a filter, a projection and a hash aggregate on batches, on ty's vector operations, under PostgreSQL's executor; joins and sorts stay PostgreSQL's | about 5k–10k lines for the first operators | slower to reach joins, sorts, windows and spill |
 | D. DuckDB's operators alone | fork `src/execution` | 150k lines or more, tied to all of DuckDB | not recommended |
 
-A and C share everything below the executor: the sm batch scan
-(§8) and the vector operations (§9). C keeps one set of
-semantics; A gains years of DuckDB's work on joins, sorts,
-windows and spill, at the cost of §5.
+A and C can both use ty's chunk reader and vector operations
+(§8, §9). A also needs a bridge to DuckDB's vectors and SQL
+semantics. Its operators include joins, sorts, windows and
+spill. The current `fx` plan follows C and places the local
+operators in a library that workers can also run.
 
 ---
 
 ## 7. The recommendation, as steps
 
-1. **Columnar decode in sm2.** `cg_open` decodes into arrays: a
-   fixed-width array, an array of string views over one buffer,
-   or a dictionary's codes and its values. No `std::string` a
-   value. → verify: `sm/sm2/test/test_cg.cc`, the full suites
-   unchanged, and the scan's instructions measured before and
-   after.
-2. **The batch scan in `sm.h`** (§8): open, next batch, hold and
-   release. → verify: sm3 and rel tests that a batch scan gives
-   the same rows as a row scan, under a random workload with
-   updates, deletes, seals and compaction.
-3. **The vector operations in `ty/`** (§9), for the integers,
-   bool, decimal and the compares. → verify: unit tests and
-   Python vectors, as for ty's scalar operations; null and
-   selection rules tested.
-4. **The DuckDB prototype** (option A), for one plan shape: an
-   aggregate over a filter over a scan of a column store table.
-   - DuckDB v2.0.1 linked statically into digres, in its own
-     translation units; one instance; `threads=1`,
-     `async_threads=0`, `temp_directory` under the data
-     directory.
-   - The scan is a `TableFunction` on the batch scan.
-   - ty's operations registered for the operators of §5.
-   - An allow list; anything else stays on PostgreSQL's
-     executor.
-   → verify: `dg/test` with offload on and off gives the same
-   answers; time measured on queries of the TPC-H Q1 and Q6
-   kind, against digres's row path and PostgreSQL.
-5. **The decision**, from step 4's numbers: widen the allow
-   list to joins, sorts and windows (option A), or build our
-   own operators (option C).
+The original recommendations to decode CGs into arrays and add
+vector operations are built. The current plan adds operators
+under PostgreSQL's executor in the order below.
+[Executor plan](fx/FX_PLAN.md#6-the-steps)
 
-Steps 1 to 3 are useful under either option, and come first.
+1. **Translate SQL expressions.** Convert supported quals
+   into ty programs and leave the remaining quals in
+   PostgreSQL. Verify values, nulls and errors against
+   PostgreSQL's evaluation on the same rows.
+2. **Run local scan, filter and projection.** Let `fx` process
+   the visible RGs and merge the delta rows on the primary.
+   Compare rows with the existing scan after updates, deletes,
+   seals and compaction. Then measure a TPC-H Q6-like query.
+3. **Add partial aggregates.** Start with ungrouped `count`,
+   `sum`, `min`, `max` and `avg`, followed by hash grouping.
+   Merge states on the primary. Verify PostgreSQL's results,
+   including decimal scale and overflow, then measure Q1 and
+   Q6.
+4. **Run fragments on remote workers.** Place each RG's CGs
+   on one cache node. Verify that a three-node ring gives the
+   same results as local execution, including after a retry.
+5. **Add hash joins.** Start by sending a small build table to
+   each worker. The distributed query plan describes
+   repartitioning for two large tables.
+   [Distributed query plan](fx/DISTQUERY.md)
 
 ---
 
-## 8. A new sm interface: batches of columns
+## 8. Interfaces for batches of columns
 
-### 8.1 Rules
+### 8.1 The public filter API
 
-- **Neutral.** The batch is plain arrays, so any executor can
-  take it: DuckDB's, our own, or PostgreSQL's in a batch mode.
-  sm does not include DuckDB.
-- **sm's forms, not an executor's.** A date is days since
-  2000-01-01, as sm stores it; an executor converts if it must
-  (§3.1). sm does not change its format for one executor.
-- **What is encoded stays encoded.** A dictionary CG goes out
-  as codes and a dictionary; an executor may test the
-  dictionary once, not each row.
-- **No tuple.** A batch has no limit of 64 KB a row.
-- **A live row is in the selection vector.** A deleted row is
-  left out of the selection; no value is moved.
-- **Pruning is not filtering**, as today: bounds skip RGs, and
-  the executor applies its filters.
-- **One reader, one thread, to start.** The scan runs on its
-  session's thread. Parallel morsels are a later step (§10).
+- `sm_filter_open` takes per-column predicates and an inclusive
+  range of row IDs. It opens a filter at the transaction's view.
+- `sm_filter_next` returns an `sm_batch_t`. It contains the RG
+  ID and version, row IDs, and one match byte per row. RG ID 0
+  identifies a batch of delta rows.
+- `exact = false` means that a candidate still needs a check
+  because its value is in the annex.
+- The arrays last until the next call or `sm_filter_close`.
 
-### 8.2 The interface
+[API](sm/SM_API.md#sm_filter_open-sm_filter_next-sm_filter_close)
 
-```c
-/* The form of one column of a batch. */
-enum sm_vec_kind_t {
-    SM_VEC_FLAT,  /* n values */
-    SM_VEC_DICT,  /* n codes into a dictionary of dict_n values */
-    SM_VEC_CONST, /* one value for every row */
-};
+### 8.2 The internal column arrays
 
-/* A string, binary or text value: the bytes, no varlena header.
-   A string of 12 bytes or less is in line; a longer one has its
-   first 4 bytes in prefix and points at the rest. */
-typedef struct sm_str_t {
-    uint32_t len;
-    union {
-        char inl[12];
-        struct { char prefix[4]; const char* ptr; } ref;
-    };
-} sm_str_t;
+`ty_chunk_vec` and sm2's `cg_vec` expose `ty_chunk_vec_t`.
+A flat array gives one fixed-width value or varlena address
+per row. A dictionary gives its values and `uint16_t` codes.
+The flags are one byte per row and absent if every value is
+non-null. The decoded chunk owns these arrays.
+[Chunk header](ty/include/ty_chunk.h)
 
-/* One column of a batch. */
-typedef struct sm_vec_t {
-    sm_vec_kind_t   kind;
-    const void*     data;   /* FLAT, CONST: the values; DICT: the
-                               dictionary's values */
-    const uint64_t* valid;  /* bit i 1: row i not null; NULL:
-                               no null */
-    const uint16_t* codes;  /* DICT: a code a row */
-    uint32_t        dict_n; /* DICT: the dictionary's values */
-} sm_vec_t;
+The November proposal used `sm_batch_scanopen`, a batch hold,
+a validity bitmap and an inline string type (`sm_str_t`).
+The batch interface remains an executor design decision.
+[Column Store scan design](sm/COLSTORE.md#12-scans)
 
-/* One batch: at most the scan's batch_rows rows, from one RG or
-   from the delta store. */
-typedef struct sm_batch_t {
-    uint64_t        rg_id;  /* 0: the delta store */
-    uint32_t        n;      /* rows in each vector */
-    const uint32_t* sel;    /* the live rows, n_sel of them;
-                               NULL: all n */
-    uint32_t        n_sel;
-    const int64_t*  ids;    /* the _id of each row */
-    const sm_vec_t* cols;   /* one a column asked for, in order */
-} sm_batch_t;
+### 8.3 What a fragment takes
 
-typedef struct sm_batch_scan_t sm_batch_scan_t;
-typedef struct sm_batch_hold_t sm_batch_hold_t;
+1. On the primary, select the RG versions that its snapshot
+   sees, prune them, and collect each version's dead rows.
+2. Pass the CG keys and dead-row bitmap to the fragment.
+3. Open the chunks where the fragment runs. Combine the
+   bitmap with the input flags before evaluation.
+4. Return the matching rows or partial aggregate state.
+5. Scan the delta store on the primary and merge its results.
+   [Fragment execution](fx/FX_PLAN.md#4-how-a-query-runs)
 
-/* Open a batch scan of a column store table at the transaction's
-   view: the columns attnums, the RGs that may meet bounds, then
-   the delta store, in batches of batch_rows rows at most. */
-int sm_batch_scanopen(sm_tbl_t* tbl, const int32_t* attnums,
-                      size_t ncols, const sm_col_bound_t* bounds,
-                      size_t nbounds, uint32_t batch_rows,
-                      sm_batch_scan_t** out);
+### 8.4 Visibility and long values
 
-/* The next batch: 0 with it, 1 at the end, -1. It is valid
-   until the next call, unless held. */
-int sm_batch_scannxt(sm_batch_scan_t* scan, sm_batch_t* out);
-
-/* Keep the memory of the last batch past the next call, until
-   sm_batch_release. Release may run on any thread. */
-sm_batch_hold_t* sm_batch_hold(sm_batch_scan_t* scan);
-void             sm_batch_release(sm_batch_hold_t* hold);
-
-void sm_batch_scanclose(sm_batch_scan_t* scan);
-```
-
-`sm_str_t` has the layout of DuckDB's `string_t` and of the
-"German string" of Umbra and Velox, so DuckDB takes an array of
-them with no copy. Arrow's string view differs only in its last
-8 bytes: a buffer index and an offset, not a pointer.
-
-### 8.3 How a batch is made
-
-1. **Open:** read the RG keys at the transaction's view, and
-   drop the RGs that the bounds rule out, as `col_scan_open`
-   does today.
-2. **For each RG:** read and decode the CGs asked for, and the
-   `_id` CG, in the columnar form of step 1 of §7.
-3. Read the RG's delete markers at the view, as `rg_read_open`
-   does. Make the selection: each position whose `_id` has no
-   marker.
-4. Hand out the RG in batches of `batch_rows`: each vector
-   points into the decoded CG, at an offset. No value is
-   copied.
-5. **The delta store last:** scan its rows at the view, and
-   append each value to a builder a column, up to `batch_rows`
-   rows. A value stored in TOAST is read whole, into the
-   batch's buffer.
-6. A held batch keeps its decoded RG by a reference count. The
-   decoded memory refers to no sm1 state, so its release is
-   safe on any thread.
-
-### 8.4 The cases
-
-| Case | What the batch scan does |
+| Case | Rule for the planned execution path |
 | --- | --- |
-| TOAST | none in a CG (a value is 2,048 bytes at most); a delta store row's TOAST values are read whole into the batch (step 5) |
-| update of an RG row | its marker drops it from the RG's selection, and its new version comes from the delta store: once |
-| update A to B to A, delete and insert again | one version an `_id` at the view, as today's scan |
-| abort, rollback to a savepoint, crash | nothing new: the view is the one `rg_read_open` and the delta scan use |
-| a writer in flight, or prepared (2PC) | its markers and rows follow the same visibility as today |
-| REPEATABLE READ, an old snapshot | the RG keys and markers are read at the transaction's view, as today |
-| READ COMMITTED's re-read of a row | only for a write or a lock: those scans stay on the row path |
-| SERIALIZABLE | refused for a column store table, as today |
-| a seal or RG compaction in flight | the RG keys at the view decide; as today's scan |
-| an open cursor | a batch is held across fetches; files are read as `rg_read_open` reads them: no new case |
-| the statement writes or locks the table | the row path, as today: its scan must read every column |
-| `TRUNCATE`, `DROP`, an `ALTER` that rewrites | the table lock that a scan holds keeps them out, as today |
-| a bulk load and its rollback | the transaction's own RGs are seen by its later statements, as today |
-| a temporary table | the same scan, on the temporary instance |
-| GC watermark, the sweep of files | as today's scan |
-| cancel | the executor checks between batches |
+| An update of a sealed row | The snapshot excludes the marked RG row and can see its replacement in the delta store. |
+| A seal or compaction | The primary chooses the RG versions and dead rows at its snapshot. |
+| READ COMMITTED or REPEATABLE READ | Use the same visibility as the row scan. Access to a column store in SERIALIZABLE is refused. |
+| Writes and row locks | PostgreSQL uses the row path, with all attributes available. |
+| A long value in a sealed RG | A CG holds an annex pointer for a value past 2,048 bytes. Evaluate against the value when a predicate needs its bytes. |
+| A long value in a delta row | Resolve its TOAST value on the primary when needed. |
 
-The batch scan changes no rule of visibility. It makes a
-selection where today's scan skips a row, so the two scans must
-give the same rows. Step 2 of §7 tests exactly that.
+[Annex design](sm/COLSTORE.md#54-long-values-the-annex) ·
+[Visibility rules](sm/COLSTORE.md#91-locks)
 
-### 8.5 Onto DuckDB's `TableFunction`
+### 8.5 A possible DuckDB bridge
 
-- `bind`: sm's types to DuckDB's `LogicalType`; a column of a
-  type not on the allow list keeps the query off DuckDB.
-- `init_global`: `sm_batch_scanopen`, with `batch_rows` 2048,
-  the columns from `column_ids`, and bounds made from the
-  filters. `MaxThreads()` is 1 to start.
-- `function`: `sm_batch_scannxt`, then for each column:
-  - fixed width, with no conversion: `FlatVector::SetData` on
-    the vector's data, and an `AuxiliaryDataHolder` that owns
-    an `sm_batch_hold`;
-  - date, timestamp, decimal, uuid: convert into the chunk's
-    own vector (§3.1);
-  - string: the `sm_str_t` array, the same layout;
-  - dictionary: `Vector::Dictionary` with the codes as its
-    selection;
-  - the live rows: `DataChunk::Slice` by the batch's selection.
-- Filters: take only what the scan can apply exactly with ty's
-  operations; decline the rest with `supports_pushdown_type`,
-  and DuckDB applies them above the scan.
-- Errors: with `threads=1`, the error happens on the session's
-  thread. The scan and ty's functions keep the error, its
-  SQLSTATE included, in a thread-local before they throw.
-  digres raises the kept error when DuckDB's exception reaches
-  the CustomScan.
-- Results: the CustomScan reads the result chunks' flat vectors
-  into its slot, not through `Value`. An aggregate's result is
-  small.
+The November proposal would run a `TableFunction` under a
+CustomScan, using one DuckDB instance per server and one
+connection per session. A prototype would start with
+`threads=1` and `async_threads=0` and set the spill directory
+under the data directory. It would:
+
+- Read the projected columns and expose compatible fixed-width
+  arrays with a buffer owner that keeps each chunk alive.
+- Convert ty's flag bytes to a validity bitmap and widen
+  dictionary codes to DuckDB's selection indices.
+- Make `string_t` headers from varlena addresses and resolve
+  annex pointers before passing their value bytes.
+- Convert date, timestamp, decimal and UUID representations
+  where needed. Apply pushed predicates exactly or leave them
+  to the executor.
+- Preserve SQLSTATE across the bridge and read result vectors
+  into PostgreSQL's slot.
 
 ---
 
 ## 9. Vector operations in `ty/`
 
-Today `ty/` holds scalar operations:
-`ty_int32_add(a, b, &r)` gives `r`, or `TY_ERR_RANGE` on
-overflow (`ty/include/ty_int.h:149`). A columnar executor needs
-the same operations on arrays:
+`ty_vec.h` implements arithmetic on integers and floats,
+comparisons, Boolean operations and null tests. The inputs
+carry flag bytes for null, inactive and failed rows. A
+failure marks its row and records its error. The caller can
+raise the first active row's error with `tyvec_flag_error`.
+The Boolean operations preserve SQL null behavior and can
+discard an error in a short-circuited right operand.
+[Vector operations](ty/DESIGN.md#21-vectors)
 
-```c
-/* out[i] = a[i] + b[i] for each row i of sel, n_sel of them
-   (every row of n when sel is NULL), skipping null rows.
-   0, or -1 with TY_ERR_RANGE and *bad the first row that
-   overflows. */
-int ty_int32_add_vec(const int32_t* a, const int32_t* b,
-                     const uint64_t* valid, const uint32_t* sel,
-                     uint32_t n_sel, uint32_t n, int32_t* out,
-                     uint32_t* bad);
-```
+`tyvec_squeeze` compacts the selected rows. The caller raises
+any active errors before compaction. `tyvec_dict_mark` finds
+the dictionary entries the selected rows use.
+[Vector API](ty/include/ty_vec.h)
 
-The rules:
-
-- **One meaning.** A vector operation gives, for each row, what
-  the scalar one gives. Tests compare the two on every row.
-- **A null row is not computed.** A null row's slot holds any
-  bits, so an operation that can fail must skip it. If not, it
-  can raise an error that no row deserves.
-- **An operation that can fail runs only on the selected
-  rows.** In `SELECT a / b FROM t WHERE b <> 0`, a division
-  over every row of the batch divides by zero on the rows the
-  filter dropped. PostgreSQL raises no error there.
-- **An operation that cannot fail may run on every row**: a
-  compare, a hash, a move. That is faster, and the compiler
-  can vectorize it.
-- **No branch a row for overflow.** Add with wrap-around into
-  `out`, and OR the overflow flags of the rows. Test the flag
-  once a batch; scan for `*bad` only when it is set.
-- **The result of a compare is a selection vector or a
-  bitmap**, so a filter narrows the selection with no copy.
-- **Decimal follows its rule:** `decimal64` with `decimal64`
-  gives `decimal64`, exact, or an error (`dg/DECIMAL.md`).
-
-Under option A, these are the functions digres registers in
-DuckDB for the operators of §5. Under option C, they are the
-executor's own.
+The ty evaluation engine compiles an expression into
+bytecode and runs it on scalars or vectors. The Column Store
+filter uses it. Decimal arithmetic, general text expressions
+and aggregate state are outside the current evaluator.
+[Evaluation engine](ty/EVAL_PLAN.md)
 
 ---
 
 ## 10. Open questions
 
-1. **Parallel morsels.** Can a thread that is not the session's
-   read an RG at the session's snapshot? Reading a CG file is
-   plain bytes, but the delete markers are read through sm1, at
-   the transaction's view. sm1's transaction is used by one
-   thread today. Until this is settled, `threads=1`.
-2. **Text under ICU.** Should a batch also give sm2's sort keys
-   of a text column, so that any executor sorts and groups by
-   bytes? It costs a key a value; it makes DuckDB's `memcmp`
-   order right.
-3. **The size of a batch.** DuckDB's vector is 2048 rows and an
-   RG is 10k; an RG ends in a batch of 1,808 rows. That is
-   harmless, but an executor of our own could take a whole RG.
-4. **DuckDB's optimizer.** Which of its 48 passes stay on, as
-   PostgreSQL's planner has already ordered the joins?
-5. **The dependency.** DuckDB is 1M lines, and its insides
-   change between versions. A prototype pinned to v2.0.1 can
-   tell its cost in upgrades only over time.
+1. **Batch size and ownership.** The first local fragment works
+   on one RG. The executor still needs a contract for passing
+   and retaining vectors across operators.
+2. **Exact predicates.** PostgreSQL rechecks the full qual
+   today. The executor needs to know which filters can consume
+   it entirely, including when an annex holds a value.
+3. **Text under ICU.** sm3 filters dictionary codes using the
+   collation keys from sm2. A remote fragment needs collation
+   support for general text comparisons and sorts.
+   [Collation work](sm/NEXT.md#3-not-blocking)
+4. **Remote work.** The primary supplies visibility and the
+   delta rows. Fragment messages, aggregate states and retry
+   still need an implementation.
+   [Remote fragments](fx/FX_PLAN.md#10-open-questions)
 
 ---
 
 ## 11. Not covered
 
-- A join of a column store table with a row store table:
-  under option A, a row store scan would need its own
-  `TableFunction`, from tuples.
-- Writes through DuckDB: never. Every write stays on
-  PostgreSQL's executor and sm's row path.
-- DuckDB's file formats (Parquet, CSV): out of scope.
+- Joins with row store tables and distributed joins are beyond
+  the first local fragment.
+- The columnar fragment plan covers reads. PostgreSQL and sm
+  perform writes.
+- DuckDB's Parquet and CSV readers are outside this study.
 
 ---
 
 ## 12. Sources
 
-- DuckDB v2.0.1, commit 8d78114e, cloned at
-  `bench/build/study/duckdb`. Paths in §3 and §5 are relative
-  to its root.
-- pg_duckdb v1.2.1, cloned at `bench/build/study/pg_duckdb`. It
-  pins the same DuckDB commit. Paths in §4 are relative to its
-  root.
-- digres: `sm/COLSTORE.md`, `sm/sm2/TYPE.md`, `dg/DECIMAL.md`,
-  `sm/include/sm.h`, `sm/sm2/src/col/cg.cc`,
-  `sm/sm3/src/colstore/colstore.h`,
-  `dg/src/backend/access/sm/smstore.c`, `ty/include/ty_int.h`.
-- No code was built or run for this report.
+- November study: DuckDB v2.0.1, commit `8d78114e`, and
+  pg_duckdb v1.2.1, which pinned the same commit. The study
+  used clones under `bench/build/study/`. Paths in sections
+  3 to 5 refer to those source trees.
+- December update: [Column Store](sm/COLSTORE.md),
+  [sm API](sm/include/sm.h),
+  [digres scan code](dg/src/backend/access/sm/smstore.c),
+  [ty chunk and vector design](ty/DESIGN.md), and the
+  [fragment executor plan](fx/FX_PLAN.md).
+- Test coverage includes [ty vectors](ty/test/test_vec.cc),
+  [chunk decoding](ty/test/test_chunk.cc),
+  [sm3 scans and pins](sm/sm3/test/test_colstore.cc),
+  [the public filter](sm/rel/test/test_filter.rel), and
+  [SQL filter parity](dg/test/columnar_filter.sql).
+- This update used existing test and benchmark records.
+  The DuckDB findings are from the original source study.

@@ -700,6 +700,24 @@ int sm_row_scanopen_columns(sm_tbl_t* tbl, const bool* cols, size_t ncols,
                             const sm_col_bound_t* bounds, size_t nbounds,
                             sm_row_scan_t** out);
 
+struct ty_chunk_vec_t;
+struct sm_int4_scan_t;
+
+/* Open a batch scan of one int4 column at the table's snapshot. */
+int sm_int4_scanopen(sm_tbl_t* tbl, int32_t attnum, sm_int4_scan_t** out);
+
+/*
+ * Give one RG or up to max_delta rows from the delta store. The owner
+ * keeps the ty vector's buffers alive after the scan advances or closes.
+ * deleted is empty if every row is live. Return 1 at the end or -1.
+ */
+int sm_int4_scannxt(sm_int4_scan_t* scan, uint32_t max_delta,
+                     ty_chunk_vec_t& vec, std::shared_ptr<const void>& owner,
+                     std::vector<bool>& deleted);
+
+/* Close the scan. Release each batch when its last user is done. */
+void sm_int4_scanclose(sm_int4_scan_t* scan);
+
 /*
  * Open a cursor over the rows with _id first..last, both included, of
  * a table without a primary key; SM_ERR_INVALID in one with.

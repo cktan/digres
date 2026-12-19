@@ -17,6 +17,7 @@
 /* sm's header first: it includes the C++ library, which must be read
  * before PostgreSQL's macros. */
 #include "sm.h"
+#include "ty_chunk.h"
 
 #include "postgres.h"
 
@@ -4146,14 +4147,43 @@ void smstore_endscan(smstore_scan_t *scan) {
   pfree(scan);
 }
 
-/* Count the exact matches of the prototype's integer predicate. */
-int64 smstore_count_int4_lt(Relation rel, AttrNumber attnum, int32 bound) {
+/* Open the prototype's read source under the shared table lock. */
+static sm_tbl_t *open_count_table(Relation rel) {
   // Take the same shared table lock as a sequential read.
   sm_tbl_t *tbl = open_table(RelationGetRelid(rel), SM_LOCKMODE_IS);
   if (NULL == tbl)
     ereport(ERROR, (errcode(ERRCODE_UNDEFINED_TABLE),
                     errmsg("relation \"%s\" does not exist",
                            RelationGetRelationName(rel))));
+  return tbl;
+}
+
+/* Open the projected batch cursor at the active snapshot. */
+sm_int4_scan_t *smstore_begin_int4_scan(Relation rel, AttrNumber attnum) {
+  sm_int4_scan_t *scan = nullptr;
+  if (0 != sm_int4_scanopen(open_count_table(rel), attnum - 1, &scan))
+    sm_error("open an int4 batch scan");
+  return scan;
+}
+
+/* Read the next ty vector and its owner from sm. */
+bool smstore_next_int4_batch(sm_int4_scan_t *scan, uint32 max_delta,
+                            ty_chunk_vec_t &vec,
+                            std::shared_ptr<const void> &owner,
+                            std::vector<bool> &deleted) {
+  const int rc = sm_int4_scannxt(scan, std::min(max_delta, TY_CHUNK_ITEM_MAX),
+                                vec, owner, deleted);
+  if (rc < 0)
+    sm_error("read an int4 batch");
+  return 0 == rc;
+}
+
+/* Close the projected batch cursor. */
+void smstore_end_int4_scan(sm_int4_scan_t *scan) { sm_int4_scanclose(scan); }
+
+/* Count the exact matches of the prototype's integer predicate. */
+int64 smstore_count_int4_lt(Relation rel, AttrNumber attnum, int32 bound) {
+  sm_tbl_t *tbl = open_count_table(rel);
   sm_pred_t pred{};
   pred.attnum = attnum - 1;
   pred.op = SM_OP_LT;

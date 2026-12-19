@@ -275,7 +275,7 @@ $(OBJDIR)/duckdb/%.o: src/%.c
 
 $(DUCKDB_FX): ../fx/duckdb_count.cc $(DUCKDB_LIB)
 	@mkdir -p $(dir $@)
-	$(CXX) -std=c++20 -Wall $(OPT) -I$(DUCKDB_DIR) -MMD -MP -c -o $@ $<
+	$(CXX) -std=c++20 -Wall $(OPT) -I$(DUCKDB_DIR) -I$(TY)/include -MMD -MP -c -o $@ $<
 endif
 
 # The server again, every object compiled once more for the thread

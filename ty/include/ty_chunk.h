@@ -127,7 +127,7 @@ typedef struct {
  * value means nothing, but can be read: zero bytes, the address of an
  * empty varlena, or a code below dict_n.
  */
-typedef struct {
+typedef struct ty_chunk_vec_t {
   uint32_t n;            /* rows */
   const void *values;    /* flat: one a row; a dictionary: dict_n.
                             A fixed type: its len bytes each, aligned

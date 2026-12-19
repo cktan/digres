@@ -14110,3 +14110,24 @@ measures of the moves into ty, steps 458 to 464.
   executor, 2.37 ms with sm match bytes, and 9.54 ms in
   DuckDB. The DuckDB path copies projected rows into chunks.
   See the [prototype](../fx/DUCKDB_PLAN.md#current-prototype).
+
+## Step 481: feed DuckDB ty column vectors
+
+- **Scan.** An sm batch cursor gives the decoded `int4`
+  column, its delete mask, and an owner for the buffer.
+  It packs delta rows into ty arrays at the same snapshot.
+- **Bridge.** `fx` wraps ty's buffers with the Arrow C API.
+  DuckDB keeps the owner until its last vector reference
+  is released. The adapter packs null bits and applies the
+  delete mask as a selection. It imports dictionary codes
+  and values together.
+- **Check.** The storage test retains a sealed vector across
+  cursor advance and close. The SQL test compares counts for
+  dictionary, delta, and missing values. A build that ignores
+  the delete mask fails the SQL test.
+- **Measure.** The release benchmark of the filtered count
+  used 200,000 rows, 1,000 matches, and one prepared client.
+  Each path ran for five seconds. Mean latency was 3.95 ms
+  in the existing executor, 2.90 ms with sm match bytes,
+  and 2.94 ms in DuckDB. The previous DuckDB row adapter
+  took 9.54 ms in its run of the same workload.

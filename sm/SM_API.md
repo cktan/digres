@@ -1402,6 +1402,21 @@ row.
 
 Errors: `SM_ERR_INVALID` (a bound on no live column).
 
+### `sm_int4_scanopen`, `sm_int4_scannxt`, `sm_int4_scanclose`
+
+Open a cursor on one live `int4` column of a column store
+table. It reads at the transaction's snapshot and gives
+sealed row groups before batches of delta rows. Each batch
+gives a `ty_chunk_vec_t`. The delete mask is empty if every
+row is live. The caller skips each row with a set bit.
+
+The caller supplies a positive delta batch limit up to
+`TY_CHUNK_ITEM_MAX`. Each result owns its values through a
+shared pointer. A caller can hold the values across cursor
+advance and close by retaining that owner. The owner holds
+decoded bytes, so releasing it needs no sm session.
+The cursor follows the same transaction rules as a row scan.
+
 ### `sm_filter_open`, `sm_filter_next`, `sm_filter_close`
 
 ```cpp

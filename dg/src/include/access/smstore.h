@@ -20,6 +20,9 @@
 #ifndef SMSTORE_H
 #define SMSTORE_H
 
+#include <memory>
+#include <vector>
+
 #include "catalog/objectaddress.h"
 #include "access/skey.h"
 #include "access/tableam.h"
@@ -317,6 +320,14 @@ extern smstore_scan_t *smstore_beginscan_seq(Relation rel, struct Plan *plan,
                                              struct EState *estate);
 extern bool smstore_getnext(smstore_scan_t *scan, TupleTableSlot *slot);
 extern void smstore_endscan(smstore_scan_t *scan);
+struct sm_int4_scan_t;
+struct ty_chunk_vec_t;
+extern sm_int4_scan_t *smstore_begin_int4_scan(Relation rel, AttrNumber attnum);
+extern bool smstore_next_int4_batch(sm_int4_scan_t *scan, uint32 max_delta,
+                                   ty_chunk_vec_t &vec,
+                                   std::shared_ptr<const void> &owner,
+                                   std::vector<bool> &deleted);
+extern void smstore_end_int4_scan(sm_int4_scan_t *scan);
 extern int64 smstore_count_int4_lt(Relation rel, AttrNumber attnum, int32 bound);
 extern void smstore_scan_seek(smstore_scan_t *scan, uint64 rowno);
 extern bool smstore_scan_row(smstore_scan_t *scan, uint64 rowno,
