@@ -76,8 +76,10 @@ caller's loader. So it is tested alone.
 | replacement | clock sweep | clock sweep, leaves aging twice as fast |
 | scan protection | ring buffers | the leaves' faster aging |
 
-Row blocks stay in RocksDB's block cache, in its LRU with its
-defaults. Index and filter blocks are not in that cache
+Row blocks stay in RocksDB's block cache, a HyperClockCache with
+its defaults: a hit is a few atomic operations, with no mutex. An
+LRUCache locks a shard's mutex at each lookup and at each release,
+about 470 instructions a hit (§4). Index and filter blocks are not in that cache
 (`cache_index_and_filter_blocks` is off): they stay with the
 table readers.
 

@@ -72,17 +72,22 @@ are the catalog tables psql reads
      **a table's rows in sm's own pages** (2026-11-09), a
      redesign of the row store. It would give parity.
 
-   For lsm indexes, the default, q1 to q3 are 1.41, 2.96 and 2.40
-   times PostgreSQL's latency ([`../PERF.md`](../PERF.md)). What
-   is left for them
-   ([`LSMINDEX.md`](LSMINDEX.md#8-the-kind-of-an-index) §8): one
-   cursor a scan, moved from probe to probe, not one opened a
-   probe (`open_probe()` in
-   `../dg/src/backend/access/sm/smstore.c`), with each probe's
-   range an SIREAD of its own, about 10k a probe; sm2 decoding an
-   entry's value once (`idx_scannxt()` and `entry_row()` in
-   `sm2/src/rel/index.cc`), about 540 an entry; and an entry that
-   is all key, as MyRocks's.
+   For lsm indexes, the default, q1 to q3 are 1.45, 3.08 and 2.34
+   times PostgreSQL's instructions: 90,200, 464,100 and 208,200
+   ([`../LSM_DECISIONS.md`](../LSM_DECISIONS.md) §5, §6). What is
+   left for them
+   ([`LSMINDEX.md`](LSMINDEX.md#8-the-kind-of-an-index) §8):
+   - RocksDB's own cost: about 1,400 instructions an entry's
+     `Next`, against PostgreSQL's 500 for its whole entry, and
+     about 13,800 a probe, to make, seek and free an iterator.
+     Keeping the iterator across transactions is a question
+     (`../QUESTION.md` 9).
+   - one cursor a scan, moved from probe to probe, not one opened
+     a probe (`open_probe()` in
+     `../dg/src/backend/access/sm/smstore.c`), with each probe's
+     range an SIREAD of its own, about 10k a probe of an IN list;
+   - an entry that is all key, as MyRocks's.
+
 5. **A write transaction's two trips through RocksDB's write
    queue** ([`../dg/WORKNOTE.md`](../dg/WORKNOTE.md) step 344).
    **Left: twice PostgreSQL's CPU a transaction.** The waits in

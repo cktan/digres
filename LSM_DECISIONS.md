@@ -33,8 +33,8 @@ Callgrind, by the method of [`ISSUE.md`](ISSUE.md) §2.1.
     row's key and copied it twice, and no index-only scan used it.
   - The key's columns decoded, then rechecked by `texteq`: about
     600, for a `count(*)` that reads no column.
-- **A probe costs about 5,000 more in RocksDB** (make, seek and
-  free an iterator). q1 to q3 make one probe each.
+- **A probe costs about 13,800 in RocksDB** (make, seek and free
+  an iterator, and its snapshot). q1 to q3 make one probe each.
 - **A row of q3 costs about 15,600; PostgreSQL's 2,700.**
   RocksDB's `MultiGet` takes about 9,000 of it. Each
   `sm_tbl_read_keys` call also made a RocksDB iterator, sought the
@@ -118,13 +118,65 @@ does too.
   `test_index.cc` fails at `CHECK(cut)`.
 - Effect: q1 94.8k to 93.2k, q2 494k to 466.2k.
 
-### 3.5 Rejected: a `Get` for each key of a scattered batch
+### 3.5 dg: a cast is found by a binary search
+
+Not an LSM cost, but one PostgreSQL does not pay: dg's
+`get_builtin_cast()` scanned about 230 compiled-in pg_cast rows,
+and the planner asks at each execution (`IsBinaryCoercible()`),
+about 1,800 instructions. PostgreSQL looks it up in a syscache.
+
+- `gen_cat.py` writes pg_cast's rows in order of `castsource`,
+  `casttarget`, with `cat_casts_by_pair()`: a binary search, the
+  generator's existing kind of index (`INDEXES`, as for
+  `pg_amop`).
+- Effect: q1 93.2k to 91.5k, q3 214k to 212.4k. q2 has no cast.
+
+### 3.6 sm1: an unchained scan takes no RocksDB snapshot
+
+`access_scan()` took a RocksDB snapshot for its iterator, and
+released it at the end. A RocksDB iterator made with no snapshot
+already reads at the sequence number of its creation, taken after
+it holds its memtables and files (`DBImpl::NewIteratorImpl()`).
+The snapshot served the iterator alone.
+
+- `GetSnapshot` and `ReleaseSnapshot` each lock RocksDB's DB mutex,
+  one for the whole database: every scan of every session took it
+  twice. Now only a chained scan does, as it also reads old
+  versions by `Get` at the same view.
+- sm1 opens a plain `rocksdb::DB` with default write options, so
+  the last sequence is the last published one.
+- ROWSTORE.md §5.6 said that without the snapshot, other sessions'
+  writes would appear mid-iteration. That holds without a
+  physical view; the iterator's own is one.
+- Effect: q1 91.5k to 90.6k, q3 212.4k to 211.1k.
+
+### 3.7 sm1: the block cache is a HyperClockCache
+
+RocksDB's `LRUCache` locks a shard's mutex at each lookup and
+again at each release. q3 reads about 11 data blocks a statement
+through it: `Lookup`, `Release`, `LRU_Insert`, `GetCharge`, the
+hash and the mutexes, about 3,500 instructions. BUFMGR.md §4 had
+measured about 470 a hit.
+
+- `HyperClockCacheOptions(capacity, 0).MakeSharedCache()`: a hit is
+  a few atomic operations. 0 lets its table size itself
+  (RocksDB's recommended form). The capacity is the same.
+- Eviction is a clock, not LRU. Index and filter blocks are not in
+  the cache, so only data blocks are evicted, as before.
+- No sm code uses an LRU-only call; a test reads `GetUsage()`,
+  which both have.
+- Effect: q3 211.1k to 208.2k, q1 90.6k to 90.2k, q2 465k to
+  464.1k. Under load, no mutex is shared by the sessions' reads.
+
+## 4. Rejected, and not done
+
+### 4.1 Rejected: a `Get` for each key of a scattered batch
 
 PERF.md §3 gives a lone `Get` about 6,900 instructions, against
 about 8,400 a key of `MultiGet` on scattered rows. Measured, q3
 went from 215.0k to 218.8k. `MultiGet` stays.
 
-### 3.6 Not done: dropping RocksDB's upper bound from a scan
+### 4.2 Not done: dropping RocksDB's upper bound from a scan
 
 A scan sets `iterate_upper_bound` at its end key. In the data
 block that holds the bound, RocksDB compares each key with it
@@ -138,7 +190,7 @@ That costs about 160 instructions an entry, near 30k of q2.
   a scan that ends before the deleted keys would walk all of
   them. The bound is what stops it at the first key past the end.
 
-### 3.7 Not done: patching RocksDB
+### 4.3 Not done: patching RocksDB
 
 RocksDB is built as downloaded (`ext/dl`), with no patches. Two
 costs of an entry are RocksDB's own, and would need a patch:
@@ -154,7 +206,7 @@ Together, about 22k of q2's 466k. A patch to a vendored library is
 the user's decision. Recommendation: not now. Each is a candidate
 for an upstream change.
 
-### 3.8 Question: keep a scan's RocksDB iterator across transactions
+### 4.4 Question for you: keep a scan's RocksDB iterator across transactions
 
 A probe makes a RocksDB iterator, seeks it and frees it: about
 13,800 instructions, of which about 5,500 make and free it. q1
@@ -176,13 +228,61 @@ and q3 make one a statement.
 **Recommendation: do not keep it.** About 6% of q1, against disk
 space an idle session holds. Not built.
 
+## 5. Results
+
+Instructions a statement, measured as in §1 after each change.
+
 | Query | PostgreSQL | before | after | ratio before | ratio after |
 | --- | --: | --: | --: | --: | --: |
-| q1 | 62,100 | 106,100 | 93,200 | 1.71 | 1.50 |
-| q2 | 150,800 | 678,000 | 466,200 | 4.50 | 3.09 |
-| q3 | 89,100 | 262,300 | 215,000 | 2.94 | 2.41 |
+| q1 | 62,100 | 106,100 | 90,200 | 1.71 | 1.45 |
+| q2 | 150,800 | 678,000 | 464,100 | 4.50 | 3.08 |
+| q3 | 89,100 | 262,300 | 208,200 | 2.94 | 2.34 |
 
-## 5. Found, not in scope
+| Change | q1 | q2 | q3 |
+| --- | --: | --: | --: |
+| before | 106.1k | 678.0k | 262.3k |
+| 3.1 row key at the first ask | 102.4k | 608.5k | 262.5k |
+| 3.2 no-column entries unread | 94.8k | 493.6k | 262.9k |
+| 3.3 kept batch iterator | 94.8k | 494.0k | 215.0k |
+| 3.4 short keys are whole | 93.2k | 466.2k | 214.0k |
+| 3.5 cast by binary search | 91.5k | 467.0k | 212.4k |
+| 3.6 no snapshot for a scan | 90.6k | 465.0k | 211.1k |
+| 3.7 HyperClockCache | 90.2k | 464.1k | 208.2k |
+
+## 6. Where the gap stands
+
+What is left is mostly RocksDB's own work, which sm1 calls as
+designed. Callgrind, per statement:
+
+- **q2, 183 entries: about 1,400 instructions an entry are
+  RocksDB's `Next`.** PostgreSQL spends about 500 on its whole
+  entry, reading a btree page's items in a loop.
+  - `DBIter`'s walk of internal keys: `FindNextUserEntryInternal`,
+    `IsVisible`, `ParseKey`, `Next`: about 550.
+  - The merging iterator, as the memtable is a second child even
+    when empty: about 210.
+  - The block iterator, its key decode and the bound checks
+    (§4.2): about 450.
+  - `write_unix_time()`, which nothing reads (§4.3): about 75.
+  - sm's and dg's part is now about 500 an entry: `scan_next`
+    about 175, the userkey's copy and compare about 110, the
+    wrappers about 90, dg's slot work about 155.
+- **q1 and q3: a probe costs about 13,800 in RocksDB.** About
+  5,500 make and free the iterator; the rest is the seek, mostly
+  binary searches of the index block through sm1's comparator.
+  PostgreSQL descends a btree of 3 or 4 levels. Only keeping the
+  iterator removes it (§4.4).
+- **q3: a row costs about 11,800; PostgreSQL's about 2,700**
+  (q3 less q1, over its 10 rows).
+  RocksDB's `MultiGet` takes about 9,000: the filter, the index
+  block's binary search (about 12 compares), the data block, and
+  its hash index. A PostgreSQL index entry holds the heap address;
+  an LSM entry holds the row's key, which costs a second search
+  (PERF.md §4).
+- PostgreSQL's own executor and planner cost the same in both
+  systems: about 38,000 a statement in digres.
+
+## 7. Found, not in scope
 
 - **A btree index returns a NULL row for a one-sided integer
   range.** `select count(*) from tb where b > 600` with a btree on
@@ -191,7 +291,7 @@ space an idle session holds. Not built.
   bounds (`smstore_index_beginscan()`), and NULLs sort last. This
   predates this work.
 
-## 6. Tests
+## 8. Tests
 
 - `dg/test/index_count_lsm.sql`: index-only counts by LSM indexes
   against sequential counts. It covers text around 64 bytes, cut
@@ -201,3 +301,18 @@ space an idle session holds. Not built.
 - `sm/sm3/test/test_tree.cc`, "an LSM index's rows read in batches
   keep one iterator, none when ANALYZE found them scattered".
   Shown to fail with the iterator not passed on.
+- `sm/sm2/test/test_index.cc` already fails if the cut flag is
+  never read (shown with the skip of §3.4 forced on).
+- §3.5 and §3.6 change no result: every dg suite and the sm suites
+  cover them. A scan's physical view is RocksDB's guarantee, so no
+  test can tell §3.6 from what it replaced.
+- §3.7: sm1's `test_page.cc` reads the cache's `GetUsage()`; every
+  suite runs on the new cache.
+- **dg's TLS check failed in three full dg runs** ("verify-full
+  with the CA"), and passed each time `test/server.sh` ran alone.
+  Not these changes: in the failed run's
+  `dg/build/test/server/tls`, `verify.err` is dated 12:43:52.96 and
+  `ca.crt` 12:43:54.16, though the test writes the CA first. The
+  clock stepped back about 3 s, so the new certificate was not yet
+  valid. The certificates and the server verified at once when
+  started again by hand.

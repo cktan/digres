@@ -1,5 +1,27 @@
 # Questions
 
+## 9. Keep a scan's RocksDB iterator across transactions? (2026-12-19)
+
+**Branch:** none. The recommended answer builds nothing; the work
+is on `wip-lsmperf`.
+
+**Question.** A probe of an LSM index makes a RocksDB iterator,
+seeks it and frees it: about 13,800 instructions, 5,500 of them to
+make and free it. q1 and q3 of `bench/` make one a statement.
+pgbench runs a statement a transaction, so to save it the session
+would keep the iterator after the transaction ends, and refresh
+it at the next scan.
+
+| Option | Saves | Cost |
+| --- | --- | --- |
+| A. Free it at the scan's end, as now | nothing | nothing |
+| B. Keep it to the transaction's end | only for many scans a transaction | nothing new |
+| C. Keep it in the session, refreshed at the next scan | about 6% of q1 | an idle session pins its SuperVersion: memtables flushed since, and SST files a compaction made obsolete, stay until its next statement |
+
+**Recommendation, not built:** A. Disk a sleeping session holds
+is the known RocksDB hazard, for 6% of q1.
+`LSM_DECISIONS.md` §4.4 has the details.
+
 ## 8. A delete older than the seal: how it hides the delta row (2026-11-22)
 
 **Branch:** `wip-colstore2-1`.

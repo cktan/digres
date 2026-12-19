@@ -922,8 +922,8 @@ Where each is the better, measured or estimated, in instructions:
 
 | | LSM Index | B-tree Index |
 | --- | --- | --- |
-| an entry of a range | 2,820 | about 200 |
-| a probe of a non-unique key | about 30k (`Seek`) | about 3k |
+| an entry of a range | about 2,100, 1,400 of it RocksDB's `Next` | about 200 |
+| a probe of a non-unique key | about 14k in RocksDB (`Seek`) | about 3k |
 | a probe of a unique key | a `Get`, near PostgreSQL's | about 3k |
 | a unique key, at most | 4,096 bytes | about 1.3 KB |
 | an index-only scan | yes: an entry is MVCC | no row read on an all-visible leaf; else reads the row |
