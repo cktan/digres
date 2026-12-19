@@ -459,9 +459,21 @@ reasons: an entry was cut, a bound was cut, or a bound was wider
 than the query's. The recheck is the caller's, against the row,
 which holds the original. sm3 hands out the flags (`cut`,
 `widened`) and compares nothing. digres rechecks every key on
-every row of an LSM Index, so it reads neither flag
-(`keys_met()`, `smstore.c`). Under a non-deterministic collation
-the recheck must compare under the collation (§4.4).
+every row of an LSM Index (`keys_met()`, `smstore.c`). Under a
+non-deterministic collation the recheck must compare under the
+collation (§4.4).
+
+An index-only scan that reads no column, as `count(*)` does,
+reads `cut` alone. It hands out an entry whose key is not cut,
+unread and unchecked, when its bounds hold every key
+(`smstore_index_nocols()`):
+
+- an equality on a text value of at most 64 bytes, in a
+  deterministic collation: the key is the sort key then the
+  bytes (§2.3), so equal keys are equal strings;
+- an equality, or an IN list, on an integer column;
+- a range on an integer column closed at both ends. A range open
+  at one end reaches the column's NULLs, which sort at one end.
 
 ### 5.3 Index-only scans
 
@@ -471,7 +483,10 @@ An entry is MVCC, so a scan needs no row to decide visibility.
   key, or a column whose key keeps no datum (§2.3), returns 1,
   and the caller reads those columns from the row.
 - `idx_scannxt` hands out the value tuple, for the INCLUDE
-  columns. `tbl_idx_value_schema` gives its schema.
+  columns. `tbl_idx_value_schema` gives its schema. It decodes
+  the cut flag alone; `idx_scan_row` decodes the row's key at its
+  first ask, as a view into the value. A keyless table's `_id` is
+  decoded at once, as `idx_scannxt` returns it.
 - The entry never holds a TOAST pointer (§7.8), so an index-only
   scan never hands one out.
 

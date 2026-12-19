@@ -1925,7 +1925,8 @@ int tbl_read_key(table_t *table, std::string_view key, pin_ref_t &ref,
 
 /* Read the rows at keys into pins in one call; see sm3.h. */
 int tbl_read_keys(table_t *table, const std::string_view *keys, size_t n,
-                  pin_ref_t *refs, std::string_view *tuples, int *rc) {
+                  pin_ref_t *refs, std::string_view *tuples, int *rc,
+                  sm1::batch_iter_t *iter) {
   std::vector<pin_t *> pins(n, nullptr);
   std::vector<sm1::rawpin_t *> raws(n, nullptr);
   // Each pin given back, and each ref zero, if the read fails.
@@ -1948,7 +1949,8 @@ int tbl_read_keys(table_t *table, const std::string_view *keys, size_t n,
     }
     raws[i] = pins[i]->raw;
   }
-  if (sm2::rel_read_batch(table->rel, keys, n, raws.data(), tuples, rc) != 0) {
+  if (sm2::rel_read_batch(table->rel, keys, n, raws.data(), tuples, rc, iter) !=
+      0) {
     give_back();
     return -1;
   }
@@ -2914,11 +2916,10 @@ static int still_has(table_t *t, size_t i, std::string_view tuple,
 constexpr size_t tree_batch_max = 64;
 
 /*
- * Below this, the absolute correlation of a tree's leading key with
- * the rows' order says its rows are scattered (../ROWSTORE.md
- * ../ROWSTORE.md §7.2).
+ * Below this, the absolute correlation of an index's leading key with
+ * the rows' order says its rows are scattered (../ROWSTORE.md §7.4).
  */
-constexpr float tree_scattered_below = 0.5f;
+constexpr float scattered_below = 0.5f;
 
 /*
  * Whether the last ANALYZE of t found the rows of its index i
@@ -2926,7 +2927,7 @@ constexpr float tree_scattered_below = 0.5f;
  * with the rows' order, its column's or its expression's, is near 0.
  * False with no statistics, or no correlation.
  */
-static bool tree_scattered(table_t *t, size_t i) {
+static bool index_scattered(table_t *t, size_t i) {
   std::shared_ptr<const stats_t> stats;
   if (0 != cat_get_stats(t->session, t->def->oid, stats) || !stats) {
     return false;
@@ -2941,10 +2942,21 @@ static bool tree_scattered(table_t *t, size_t i) {
                     ? !st.has_index && att == st.position
                     : st.has_index && x.oid == st.index && 0 == st.position;
     if (mine && st.has_correlation) {
-      return std::fabs(st.correlation) < tree_scattered_below;
+      return std::fabs(st.correlation) < scattered_below;
     }
   }
   return false;
+}
+
+/* A batch iterator for tbl_read_keys of index's rows; see sm3.h. */
+sm1::batch_iter_t *tbl_batch_iter_new(table_t *table, uint64_t index) {
+  const table_def_t &def = *table->def;
+  for (size_t i = 0; i < def.indexes.size(); i++) {
+    if (def.indexes[i].oid == index) {
+      return sm1::batch_iter_new(index_scattered(table, i));
+    }
+  }
+  return sm1::batch_iter_new();
 }
 
 /* Entry i's key in the batch, in the cursor's copy of its leaf. */
@@ -3068,7 +3080,7 @@ static int tree_fill(scan_t *scan) {
   if (!scan->iter) {
     // Scattered rows skip the iterator from the first batch: a seek
     // costs more than a MultiGet's key, and buys one row.
-    scan->iter = sm1::batch_iter_new(tree_scattered(t, scan->index));
+    scan->iter = sm1::batch_iter_new(index_scattered(t, scan->index));
   }
   if (0 != sm2::rel_read_batch(t->rel, keys.data(), m, raws.data(),
                                tuples.data(), rcs.data(), scan->iter)) {
@@ -3877,7 +3889,13 @@ int tbl_index_backfill(table_t *table, uint64_t index, std::string_view from,
     bool cut, mine = false;
     std::string_view value;
     while (0 == (more = sm2::idx_scannxt(is, owner, cut, value))) {
-      mine |= sm2::idx_scan_row(is) == row_key;
+      std::string_view row = sm2::idx_scan_row(is);
+      // An empty key is a failed decode, its error set.
+      if (row.empty()) {
+        more = -1;
+        break;
+      }
+      mine |= row == row_key;
     }
     sm2::idx_scanend(is);
     if (more < 0) {

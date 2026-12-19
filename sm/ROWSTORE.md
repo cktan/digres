@@ -1575,7 +1575,7 @@ as an index correlated with the key finds them.
   the iterator and seeks once a scan. So a tree's cursor asks the
   table's statistics first. If the absolute correlation of the
   tree's leading key with the rows' order is below 0.5
-  (`tree_scattered_below`), its iterator is made scattered
+  (`scattered_below`), its iterator is made scattered
   (`batch_iter_new(true)`), and every batch goes to `MultiGet`
   alone. With no statistics, or a stronger correlation, a batch
   tries the steps. Stale statistics cost speed, never a wrong
@@ -1586,12 +1586,14 @@ as an index correlated with the key finds them.
 
 - **sm2**, `rel_read_batch`: puts each key under the table's
   relid, as `rel_read` does one, and passes a kept iterator on.
-- **sm3**, `tbl_read_keys(table, keys, n, refs, tuples, rc)`: a
-  pin for each key, the one its ref holds or one from the pool,
-  put back for each key not seen. It keeps no iterator between
-  calls.
+- **sm3**, `tbl_read_keys(table, keys, n, refs, tuples, rc,
+  iter)`: a pin for each key, the one its ref holds or one from
+  the pool, put back for each key not seen. `iter` is the
+  caller's, kept between calls, from `tbl_batch_iter_new(table,
+  index)`: scattered as §7.4 says for a tree.
 - **sm**, `sm_tbl_read_keys`: the same in the C API, with each
-  key's length and each tuple's.
+  key's length and each tuple's, and a read batch
+  (`sm_tbl_read_batch_new`) for the iterator.
 
 digres's read-ahead is §10.6.
 
@@ -2078,6 +2080,12 @@ Why it is laid out so:
   ahead. 8 is enough keys a call to share a data block's lookups
   among rows next to each other, and few enough that a scan
   stopped early has read little it did not use.
+- **The scan keeps a read batch** (`sm_tbl_read_batch_new()`)
+  from its first batch of two or more, passed to each later one,
+  as a tree's cursor keeps its iterator (§7.3, §7.4). Rows that
+  ANALYZE found scattered are read by `MultiGet` alone, with no
+  RocksDB iterator made. `../bench/` q3 on an LSM index: 262.6k to
+  215.0k instructions a statement.
 - **The row the scan is on** is the buffered row's: its key for
   `scan_key()` and WHERE CURRENT OF (`scan_at()`), its pin in the
   slot. The pins of the rows read ahead are the scan's, released

@@ -1278,6 +1278,133 @@ TEST_CASE("tree: a cursor of rows skips the iterator when ANALYZE found "
   CHECK(!held);
 }
 
+TEST_CASE("tree: an LSM index's rows read in batches keep one iterator, "
+          "none when ANALYZE found them scattered") {
+  // Verify that tbl_read_keys, given the batch iterator of an LSM
+  // index (tbl_batch_iter_new), reads each batch's rows as single reads
+  // give them, keeps its iterator from batch to batch for rows close
+  // in the store, and makes none for rows ANALYZE found scattered
+  // (../ROWSTORE.md §7.3, §7.4).
+  // 1. Make an LSM index on state, and insert 200 rows, 20 of each
+  //    state, each state's rows together.
+  // 2. Read the rows of state s03 through it in batches of 1, 2, 4, 8
+  //    and 5, as digres's read-ahead does, with no statistics: the
+  //    iterator is kept, and each row is the one its key names.
+  // 3. With a correlation of -0.1 recorded for state, read them again:
+  //    no iterator is made, and the rows are the same.
+  trees_t f;
+  uint64_t lsm = 0;
+  std::vector<sm3::index_key_spec_t> state = {{1, false, false, std::nullopt}};
+  REQUIRE(sm3::begin(f.a, sm1::xctlevel_t::read_committed) == 0);
+  sm3::table_t *t = f.table(f.a);
+  char buf[8];
+  for (int i = 0; i < 200; i++) {
+    snprintf(buf, sizeof buf, "s%02d", i / 20);
+    row_t r(i, std::string(buf), "O");
+    uint64_t id;
+    REQUIRE(sm3::tbl_insert(t, r.d(), r.null(), id) == 0);
+  }
+  sm3::tbl_close(t);
+  REQUIRE(sm3::commit(f.a) == 0);
+  REQUIRE(sm3::begin(f.a, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE_MESSAGE(sm3::create_index(f.a, f.jobs, "by_state_lsm", state, {},
+                                    false, lsm) == 0,
+                  sm1::errmsg());
+  REQUIRE(sm3::commit(f.a) == 0);
+  // The builder fills the index, which is usable once built.
+  f.builder(1, 10);
+  REQUIRE_MESSAGE(sm3::builder_wait(f.a, f.jobs, lsm) == 0, sm1::errmsg());
+
+  // The ids of state s03's rows, read in batches; whether the batch
+  // iterator held a RocksDB iterator after the last batch.
+  auto read = [&](bool &held) {
+    REQUIRE(sm3::begin(f.a, sm1::xctlevel_t::read_committed) == 0);
+    sm3::table_t *t = f.table(f.a);
+    std::string v = sm2::make_varlena("s03");
+    sm2::datum_t d[1] = {sm2::datum_from_ptr(v.data())};
+    bool nn[1] = {false};
+    sm2::bound_t b{d, nn, true};
+    sm2::index_scan_t *is = nullptr;
+    REQUIRE_MESSAGE(sm3::tbl_idx_scan(t, lsm, &b, &b, is) == 0,
+                    std::string(sm1::errmsg()));
+    std::vector<std::string> keys;
+    uint64_t owner;
+    bool cut;
+    std::string_view value;
+    while (0 == sm2::idx_scannxt(is, owner, cut, value)) {
+      std::string_view row = sm2::idx_scan_row(is);
+      REQUIRE(!row.empty());
+      keys.emplace_back(row);
+    }
+    sm2::idx_scanend(is);
+    sm1::batch_iter_t *iter = sm3::tbl_batch_iter_new(t, lsm);
+    std::vector<int32_t> got;
+    size_t at = 0;
+    for (size_t n : {1, 2, 4, 8, 5}) {
+      REQUIRE(at + n <= keys.size());
+      std::vector<std::string_view> kv(keys.begin() + at,
+                                       keys.begin() + at + n);
+      std::vector<sm3::pin_ref_t> refs(n);
+      std::vector<std::string_view> tuples(n);
+      std::vector<int> rc(n);
+      REQUIRE_MESSAGE(sm3::tbl_read_keys(t, kv.data(), n, refs.data(),
+                                         tuples.data(), rc.data(), iter) == 0,
+                      sm1::errmsg());
+      for (size_t i = 0; i < n; i++) {
+        REQUIRE(0 == rc[i]);
+        sm2::datum_t x;
+        bool isnull;
+        REQUIRE(sm2::tup_decode(sm3::tbl_def(t).desc, tuples[i], 0, x,
+                                isnull) == 0);
+        got.push_back(sm2::datum_to_int32(x));
+        sm3::pin_ref_t one;
+        std::string_view tuple;
+        REQUIRE(sm3::tbl_read_key(t, kv[i], one, tuple) == 0);
+        CHECK(tuple == tuples[i]);
+        sm3::unpin(one);
+        sm3::unpin(refs[i]);
+      }
+      at += n;
+    }
+    CHECK(at == keys.size());
+    held = sm1::batch_iter_held(iter);
+    sm1::batch_iter_free(iter);
+    sm3::tbl_close(t);
+    REQUIRE(sm3::commit(f.a) == 0);
+    std::sort(got.begin(), got.end());
+    return got;
+  };
+  std::vector<int32_t> want;
+  for (int i = 60; i < 80; i++) {
+    want.push_back(i);
+  }
+  bool held = false;
+  CHECK(want == read(held));
+  CHECK(held);
+  sm3::stats_t st;
+  st.target = 100;
+  st.run_length = 64;
+  st.rows_sampled = 200;
+  st.rowno_limit = 200;
+  st.live_rows = 200;
+  st.heap_disk = 0;
+  st.heap_mem = 0;
+  st.avg_row_bytes = 20;
+  sm3::stat_t s;
+  s.position = 1;
+  s.null_frac = 0.0f;
+  s.width = 4;
+  s.distinct = 10.0f;
+  s.has_correlation = true;
+  s.correlation = -0.1f;
+  st.stats = {s};
+  REQUIRE(sm3::begin(f.a, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE_MESSAGE(sm3::cat_put_stats(f.a, f.jobs, st) == 0, sm1::errmsg());
+  REQUIRE(sm3::commit(f.a) == 0);
+  CHECK(want == read(held));
+  CHECK(!held);
+}
+
 TEST_CASE("tree: a table rewritten keyed anew keeps its trees") {
   // Verify a rewrite into a new store, a primary key added to rows,
   // makes each tree anew and fills it.

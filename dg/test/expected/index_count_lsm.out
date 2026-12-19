@@ -1,0 +1,591 @@
+-- Verify that count(*) over an index-only scan of an LSM index counts the
+-- rows its bounds name, with no column of an entry read where the bounds
+-- hold every key: text equalities around the 64 bytes the scan trusts,
+-- integer equalities, ranges and IN lists, cut entries, and an expression
+-- key, which the scan cannot trust. Also verify that an index scan reads
+-- the right rows, by the row key each entry names, of a table keyed by a
+-- primary key and of one with none. Temporary tables, as the 8 sessions
+-- run.sh starts share one database.
+-- 1. Make a keyless table of short, prefix, long and null text values and
+--    integers, with LSM indexes on text, on varchar, on (int, text) and on
+--    an expression, then delete and update some rows.
+-- 2. Count by each index, as index-only scans.
+-- 3. Count the same by a sequential scan: the two sets must agree.
+-- 4. Make a keyed table, and read rows by its LSM index, then by a
+--    sequential scan: the two must agree.
+-- 5. Read the rows of a key through the index in batches, rows close
+--    in the store then far apart, and through a cursor whose reads
+--    ahead cross a rollback to a savepoint: each gives the rows a
+--    sequential scan gives. A temporary table keeps no statistics, so
+--    ANALYZE's scattered rows are sm3's test (test_tree.cc).
+create temp table il (t text, v varchar(5000), n int, b int8);
+insert into il select 'k' || (i % 7), 'v' || (i % 5), i % 11, i
+  from generate_series(1, 700) i;
+insert into il values ('k1x', 'v1x', 0, 0), ('k', 'v', 0, 0),
+  (null, null, null, null);
+insert into il select repeat('p', 1400) || (i % 3), repeat('p', 1400) || (i % 3),
+  i % 11, i from generate_series(1, 30) i;
+insert into il select repeat('r', 64 + i % 3), 'v', 3, i
+  from generate_series(1, 30) i;
+-- Keys longer than an entry's budget: cut, in the (n, t) index.
+insert into il select repeat('c', 4100) || (i % 2), 'v', 5, i
+  from generate_series(1, 12) i;
+delete from il where t = 'k3' and b < 100;
+update il set t = 'k9' where t = 'k2' and b < 50;
+update il set n = 4 where n = 6 and b < 300;
+create index il_t on il (t);
+create index il_v on il (v);
+create index il_nt on il (n, t);
+create index il_b on il (b);
+create index il_lower on il (lower(t));
+set enable_seqscan = off;
+set enable_bitmapscan = off;
+explain (costs off) select count(*) from il where t = 'k3';
+               QUERY PLAN               
+----------------------------------------
+ Aggregate
+   ->  Index Only Scan using il_t on il
+         Index Cond: (t = 'k3'::text)
+(3 rows)
+
+explain (costs off) select count(*) from il where n = 5;
+               QUERY PLAN                
+-----------------------------------------
+ Aggregate
+   ->  Index Only Scan using il_nt on il
+         Index Cond: (n = 5)
+(3 rows)
+
+select count(*) from il where t = 'k3';
+ count 
+-------
+    86
+(1 row)
+
+select count(*) from il where t = 'k1';
+ count 
+-------
+   100
+(1 row)
+
+select count(*) from il where t = 'k';
+ count 
+-------
+     1
+(1 row)
+
+select count(*) from il where t = 'k1x';
+ count 
+-------
+     1
+(1 row)
+
+select count(*) from il where t = 'k9';
+ count 
+-------
+     7
+(1 row)
+
+select count(*) from il where t = 'zz';
+ count 
+-------
+     0
+(1 row)
+
+select count(*) from il where t = repeat('p', 1400) || '0';
+ count 
+-------
+    10
+(1 row)
+
+select count(*) from il where t = repeat('p', 1400);
+ count 
+-------
+     0
+(1 row)
+
+select count(*) from il where t = repeat('r', 64);
+ count 
+-------
+    10
+(1 row)
+
+select count(*) from il where t = repeat('r', 65);
+ count 
+-------
+    10
+(1 row)
+
+select count(*) from il where t = repeat('r', 66);
+ count 
+-------
+    10
+(1 row)
+
+select count(*) from il where t = repeat('c', 4100) || '1';
+ count 
+-------
+     6
+(1 row)
+
+select count(*) from il where t is null;
+ count 
+-------
+     1
+(1 row)
+
+select count(*) from il where v = 'v2';
+ count 
+-------
+   137
+(1 row)
+
+select count(*) from il where v = 'v';
+ count 
+-------
+    43
+(1 row)
+
+select count(*) from il where n = 5;
+ count 
+-------
+    78
+(1 row)
+
+select count(*) from il where n = 6;
+ count 
+-------
+    37
+(1 row)
+
+select count(*) from il where n = 4;
+ count 
+-------
+    94
+(1 row)
+
+select count(*) from il where n = 3 and t = repeat('r', 65);
+ count 
+-------
+    10
+(1 row)
+
+select count(*) from il where n > 8;
+ count 
+-------
+   127
+(1 row)
+
+select count(*) from il where n >= 2 and n < 5;
+ count 
+-------
+   255
+(1 row)
+
+select count(*) from il where n in (1, 5, 9);
+ count 
+-------
+   208
+(1 row)
+
+select count(*) from il where n = 5::int8;
+ count 
+-------
+    78
+(1 row)
+
+select count(*) from il where b = 7;
+ count 
+-------
+     4
+(1 row)
+
+select count(*) from il where b between 100 and 199;
+ count 
+-------
+   100
+(1 row)
+
+select count(*) from il where b > 600;
+ count 
+-------
+   100
+(1 row)
+
+select count(*) from il where b = 7::int2;
+ count 
+-------
+     4
+(1 row)
+
+select count(*) from il where lower(t) = 'k3';
+ count 
+-------
+    86
+(1 row)
+
+set enable_indexonlyscan = off;
+set enable_indexscan = off;
+set enable_seqscan = on;
+select count(*) from il where t = 'k3';
+ count 
+-------
+    86
+(1 row)
+
+select count(*) from il where t = 'k1';
+ count 
+-------
+   100
+(1 row)
+
+select count(*) from il where t = 'k';
+ count 
+-------
+     1
+(1 row)
+
+select count(*) from il where t = 'k1x';
+ count 
+-------
+     1
+(1 row)
+
+select count(*) from il where t = 'k9';
+ count 
+-------
+     7
+(1 row)
+
+select count(*) from il where t = 'zz';
+ count 
+-------
+     0
+(1 row)
+
+select count(*) from il where t = repeat('p', 1400) || '0';
+ count 
+-------
+    10
+(1 row)
+
+select count(*) from il where t = repeat('p', 1400);
+ count 
+-------
+     0
+(1 row)
+
+select count(*) from il where t = repeat('r', 64);
+ count 
+-------
+    10
+(1 row)
+
+select count(*) from il where t = repeat('r', 65);
+ count 
+-------
+    10
+(1 row)
+
+select count(*) from il where t = repeat('r', 66);
+ count 
+-------
+    10
+(1 row)
+
+select count(*) from il where t = repeat('c', 4100) || '1';
+ count 
+-------
+     6
+(1 row)
+
+select count(*) from il where t is null;
+ count 
+-------
+     1
+(1 row)
+
+select count(*) from il where v = 'v2';
+ count 
+-------
+   137
+(1 row)
+
+select count(*) from il where v = 'v';
+ count 
+-------
+    43
+(1 row)
+
+select count(*) from il where n = 5;
+ count 
+-------
+    78
+(1 row)
+
+select count(*) from il where n = 6;
+ count 
+-------
+    37
+(1 row)
+
+select count(*) from il where n = 4;
+ count 
+-------
+    94
+(1 row)
+
+select count(*) from il where n = 3 and t = repeat('r', 65);
+ count 
+-------
+    10
+(1 row)
+
+select count(*) from il where n > 8;
+ count 
+-------
+   127
+(1 row)
+
+select count(*) from il where n >= 2 and n < 5;
+ count 
+-------
+   255
+(1 row)
+
+select count(*) from il where n in (1, 5, 9);
+ count 
+-------
+   208
+(1 row)
+
+select count(*) from il where n = 5::int8;
+ count 
+-------
+    78
+(1 row)
+
+select count(*) from il where b = 7;
+ count 
+-------
+     4
+(1 row)
+
+select count(*) from il where b between 100 and 199;
+ count 
+-------
+   100
+(1 row)
+
+select count(*) from il where b > 600;
+ count 
+-------
+   100
+(1 row)
+
+select count(*) from il where b = 7::int2;
+ count 
+-------
+     4
+(1 row)
+
+select count(*) from il where lower(t) = 'k3';
+ count 
+-------
+    86
+(1 row)
+
+reset enable_indexonlyscan;
+reset enable_indexscan;
+reset enable_seqscan;
+create temp table ik (id int8 primary key, t text, phone text);
+insert into ik select i, 'k' || (i % 7), 'ph' || i from generate_series(1, 200) i;
+delete from ik where t = 'k3' and id < 50;
+update ik set t = 'k3' where id in (1, 2);
+create index ik_t on ik (t);
+set enable_seqscan = off;
+set enable_bitmapscan = off;
+explain (costs off) select phone from ik where t = 'k3' order by phone;
+              QUERY PLAN              
+--------------------------------------
+ Sort
+   Sort Key: phone
+   ->  Index Scan using ik_t on ik
+         Index Cond: (t = 'k3'::text)
+(4 rows)
+
+select phone from ik where t = 'k3' order by phone;
+ phone 
+-------
+ ph1
+ ph101
+ ph108
+ ph115
+ ph122
+ ph129
+ ph136
+ ph143
+ ph150
+ ph157
+ ph164
+ ph171
+ ph178
+ ph185
+ ph192
+ ph199
+ ph2
+ ph52
+ ph59
+ ph66
+ ph73
+ ph80
+ ph87
+ ph94
+(24 rows)
+
+select sum(b) from il where t = 'k4';
+  sum  
+-------
+ 35050
+(1 row)
+
+set enable_indexscan = off;
+set enable_seqscan = on;
+select phone from ik where t = 'k3' order by phone;
+ phone 
+-------
+ ph1
+ ph101
+ ph108
+ ph115
+ ph122
+ ph129
+ ph136
+ ph143
+ ph150
+ ph157
+ ph164
+ ph171
+ ph178
+ ph185
+ ph192
+ ph199
+ ph2
+ ph52
+ ph59
+ ph66
+ ph73
+ ph80
+ ph87
+ ph94
+(24 rows)
+
+select sum(b) from il where t = 'k4';
+  sum  
+-------
+ 35050
+(1 row)
+
+insert into ik select i, 'many', 'm' || i from generate_series(300, 340) i;
+insert into ik select i, 'many', 'm' || i from generate_series(1000, 1020) i;
+set enable_seqscan = off;
+set enable_indexscan = on;
+select count(*), sum(id), string_agg(phone, ',' order by id) from ik
+  where t = 'many';
+ count |  sum  |                                                                                                                                                                 string_agg                                                                                                                                                                 
+-------+-------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+    62 | 34330 | m300,m301,m302,m303,m304,m305,m306,m307,m308,m309,m310,m311,m312,m313,m314,m315,m316,m317,m318,m319,m320,m321,m322,m323,m324,m325,m326,m327,m328,m329,m330,m331,m332,m333,m334,m335,m336,m337,m338,m339,m340,m1000,m1001,m1002,m1003,m1004,m1005,m1006,m1007,m1008,m1009,m1010,m1011,m1012,m1013,m1014,m1015,m1016,m1017,m1018,m1019,m1020
+(1 row)
+
+begin;
+declare c cursor for select id, phone from ik where t = 'many';
+fetch 5 from c;
+ id  | phone 
+-----+-------
+ 300 | m300
+ 301 | m301
+ 302 | m302
+ 303 | m303
+ 304 | m304
+(5 rows)
+
+savepoint s1;
+insert into ik values (2000, 'many', 'gone');
+fetch 9 from c;
+ id  | phone 
+-----+-------
+ 305 | m305
+ 306 | m306
+ 307 | m307
+ 308 | m308
+ 309 | m309
+ 310 | m310
+ 311 | m311
+ 312 | m312
+ 313 | m313
+(9 rows)
+
+rollback to s1;
+fetch all from c;
+  id  | phone 
+------+-------
+  314 | m314
+  315 | m315
+  316 | m316
+  317 | m317
+  318 | m318
+  319 | m319
+  320 | m320
+  321 | m321
+  322 | m322
+  323 | m323
+  324 | m324
+  325 | m325
+  326 | m326
+  327 | m327
+  328 | m328
+  329 | m329
+  330 | m330
+  331 | m331
+  332 | m332
+  333 | m333
+  334 | m334
+  335 | m335
+  336 | m336
+  337 | m337
+  338 | m338
+  339 | m339
+  340 | m340
+ 1000 | m1000
+ 1001 | m1001
+ 1002 | m1002
+ 1003 | m1003
+ 1004 | m1004
+ 1005 | m1005
+ 1006 | m1006
+ 1007 | m1007
+ 1008 | m1008
+ 1009 | m1009
+ 1010 | m1010
+ 1011 | m1011
+ 1012 | m1012
+ 1013 | m1013
+ 1014 | m1014
+ 1015 | m1015
+ 1016 | m1016
+ 1017 | m1017
+ 1018 | m1018
+ 1019 | m1019
+ 1020 | m1020
+(48 rows)
+
+commit;
+set enable_indexscan = off;
+set enable_seqscan = on;
+select count(*), sum(id), string_agg(phone, ',' order by id) from ik
+  where t = 'many';
+ count |  sum  |                                                                                                                                                                 string_agg                                                                                                                                                                 
+-------+-------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+    62 | 34330 | m300,m301,m302,m303,m304,m305,m306,m307,m308,m309,m310,m311,m312,m313,m314,m315,m316,m317,m318,m319,m320,m321,m322,m323,m324,m325,m326,m327,m328,m329,m330,m331,m332,m333,m334,m335,m336,m337,m338,m339,m340,m1000,m1001,m1002,m1003,m1004,m1005,m1006,m1007,m1008,m1009,m1010,m1011,m1012,m1013,m1014,m1015,m1016,m1017,m1018,m1019,m1020
+(1 row)
+
