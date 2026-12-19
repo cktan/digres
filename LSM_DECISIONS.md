@@ -6,6 +6,25 @@ Work on branch `wip-lsmperf`, from `main` at `cd19ec96`,
 PostgreSQL, and fix what can be fixed. The btree index is out of
 scope.
 
+**Summary.** Instructions a statement, against PostgreSQL's:
+
+| Query | before | now | ratio now | with both open items |
+| --- | --: | --: | --: | --: |
+| q1 | 106.1k (1.71) | 90.2k | 1.45 | about 78k (1.26) |
+| q2 | 678.0k (4.50) | 464.1k | 3.08 | about 428k (2.84) |
+| q3 | 262.3k (2.94) | 208.2k | 2.34 | about 195k (2.19) |
+
+- Built and committed: §3.1 to §3.7.
+- Open, each measured with a prototype that was not committed:
+  - §4.4: keep a scan's RocksDB iterator in the session, let go
+    after 1 s idle (QUESTION.md 9). It needs your approval, as it
+    holds disk.
+  - §4.3: patch RocksDB's iterator. A vendored library's patch
+    is your decision.
+- The rest of the gap is RocksDB's cost of a step and of a
+  `MultiGet` key (§6). Only a different row store changes it.
+- The last column adds the two savings, measured one at a time.
+
 ## 1. Measure
 
 Instructions a statement, the slope of 5,000 and 25,000 prepared
