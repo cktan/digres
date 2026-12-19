@@ -36,10 +36,10 @@ trap 'tail -n 20 "$work"/{init,server,psql}.log 2>/dev/null || true' ERR
 "$digres" -D "$work/data" -k "$socket" -h '' > "$work/server.log" 2>&1 &
 server=$!
 for _ in $(seq 100); do
-  if rg -q 'ready to accept connections' "$work/server.log"; then break; fi
+  if grep -q 'ready to accept connections' "$work/server.log"; then break; fi
   sleep 0.1
 done
-rg -q 'ready to accept connections' "$work/server.log"
+grep -q 'ready to accept connections' "$work/server.log"
 
 "$psql" -XAtq -v ON_ERROR_STOP=1 -h "$socket" -d postgres \
   > "$work/actual" 2> "$work/psql.log" <<'SQL'
@@ -110,7 +110,7 @@ SELECT count(*) FROM fx_dict WHERE added < 0;
 SELECT count(*) FROM fx_dict WHERE absent < 0;
 SQL
 
-rg -x '[0-9]+' "$work/actual" > "$work/counts"
+grep -xE '[0-9]+' "$work/actual" > "$work/counts"
 diff -u "$work/counts" - <<'EXPECTED'
 17999
 3
@@ -135,9 +135,9 @@ diff -u "$work/counts" - <<'EXPECTED'
 24029
 0
 EXPECTED
-[[ $(rg -c '^Custom Scan \(DuckDB colstore count\)' "$work/actual") == 1 ]]
-[[ $(rg -c '^Custom Scan \(sm colstore count\)' "$work/actual") == 1 ]]
-[[ $(rg -c '^Aggregate$' "$work/actual") == 2 ]]
+[[ $(grep -cE '^Custom Scan \(DuckDB colstore count\)' "$work/actual") == 1 ]]
+[[ $(grep -cE '^Custom Scan \(sm colstore count\)' "$work/actual") == 1 ]]
+[[ $(grep -cE '^Aggregate$' "$work/actual") == 2 ]]
 
 pids=()
 for bound in -1 0 2 20000; do

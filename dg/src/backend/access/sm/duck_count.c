@@ -155,8 +155,9 @@ void dg_add_duck_count_path(PlannerInfo *root, RelOptInfo *input,
 
   auto *rte = planner_rt_fetch(input->relid, root);
   auto *rinfo = linitial_node(RestrictInfo, input->baserestrictinfo);
-  if (rte->securityQuals || rte->tablesample || rinfo->security_level ||
-      !IsA(rinfo->clause, OpExpr))
+  // An inheritance parent counts its children too: the scan reads one table.
+  if (rte->inh || rte->securityQuals || rte->tablesample ||
+      rinfo->security_level || !IsA(rinfo->clause, OpExpr))
     return;
   auto *op = castNode(OpExpr, rinfo->clause);
   if (F_INT4LT != get_opcode(op->opno) || 2 != list_length(op->args) ||
