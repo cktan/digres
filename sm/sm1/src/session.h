@@ -417,7 +417,9 @@ struct sm1::scan_t {
   uint64_t id = 0;            /* opening order within the session */
   uint64_t epoch = 0;         /* read epoch held for the cursor's life */
   rocksdb::DB *rdb = nullptr; /* its store's instance */
-  const rocksdb::Snapshot *snap = nullptr; /* the physical view, of rdb */
+  /* A chained cursor's physical view, of rdb; an unchained one's iterator
+   * holds its own. */
+  const rocksdb::Snapshot *snap = nullptr;
   std::unique_ptr<rocksdb::Iterator> it;
   std::string upper; /* owns iterate_upper_bound's bytes */
   rocksdb::Slice upper_slice;

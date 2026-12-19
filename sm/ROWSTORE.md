@@ -920,10 +920,17 @@ against 1.1 µs in key order.
 ### 5.6 A scan
 
 `sm1::scan` opens a RocksDB iterator on the store, sought to
-`skey` and bounded by `ekey`, on a **RocksDB snapshot** taken at
-the cursor's creation. The RocksDB snapshot gives a stable
+`skey` and bounded by `ekey`. The iterator reads at the
+**sequence number of its creation**: RocksDB takes it after the
+iterator holds its memtables and files, so later writes, flushes
+and compactions do not change what it reads. That gives a stable
 physical view. The MVCC snapshot gives the logical view. Both are
 needed.
+
+An unchained cursor takes no RocksDB snapshot: its iterator is its
+only reader, and `GetSnapshot` and `ReleaseSnapshot` each lock the
+DB mutex. A chained cursor takes one, as it also reads old
+versions by `Get` at the same view (§5.7).
 
 ```
 seek target         = skey | (skey_inclusive ? 00×12 : FF×12)
@@ -934,7 +941,7 @@ iterate_upper_bound = ekey | (ekey_inclusive ? FF×12 : 00×12)
 The bounds carry a full tail, as the comparator needs one. No
 real version has an all-`00` or all-`FF` tail.
 
-- **Without the RocksDB snapshot**, other sessions' eager writes
+- **Without the physical view**, other sessions' eager writes
   would appear in mid-iteration, and the iterator's consistency
   would depend on memtable flush timing.
 - **A scan does not see the transaction's own writes made after
@@ -945,7 +952,7 @@ real version has an all-`00` or all-`FF` tail.
 - **A rollback closes a cursor opened after the savepoint.** A
   frozen `seq_hwm` would go on admitting versions the rollback
   undid. Later use fails with `SM_ERR_SCANCLOSED`. A cursor
-  opened before the mark stays: its RocksDB snapshot predates
+  opened before the mark stays: its physical view predates
   every write the rollback undoes, and the `seq` rewind stops a
   reused number from changing what it returns.
 - **A cursor holds a read epoch for its whole life.**
@@ -967,7 +974,7 @@ There is no backward scan, so `auto_prefix_mode` never serves
 one.
 
 **Reposition.** `sm1::scan_seek` seeks the same iterator again,
-and keeps its RocksDB snapshot, MVCC view and upper bound. So a
+and keeps its physical view, MVCC view and upper bound. So a
 probe loop costs one cursor, not one a probe. It moves forward
 only, and refuses two targets:
 
