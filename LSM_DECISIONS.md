@@ -281,6 +281,14 @@ designed. Callgrind, per statement:
   (PERF.md §4).
 - PostgreSQL's own executor and planner cost the same in both
   systems: about 38,000 a statement in digres.
+- Checked again after §3.7: q2 makes exactly one `DBIter::Next`
+  an entry and one seek a statement, so no step is wasted. The
+  store's table options are tuned already (16 KB blocks, a hash
+  index in each data block, the userkey bloom filter). Rejected:
+  `optimize_filters_for_hits`, which drops the last level's filter.
+  It saves about 330 a row of q3, but each lookup of an absent
+  key, as a unique check before an insert does, then reads a data
+  block.
 
 ## 7. Found, not in scope
 
