@@ -14119,3 +14119,17 @@ measures of the moves into ty, steps 458 to 464.
   one-sided integer range (`exact` in `smstore_index_beginscan()`).
   It predates this step, and is recorded in `../LSM_DECISIONS.md`.
 - **Test**: `test/index_count_lsm.sql`.
+
+## Step 481: a cast is found by a binary search
+
+- **Before**: `get_builtin_cast()` searched every pg_cast row in
+  oid order, about 230, for the source and target types. The
+  planner asks at each execution (`IsBinaryCoercible()`): about
+  1,800 instructions a statement of `bench/` q1.
+- **Now**: `gen_cat.py` writes the rows in order of
+  `castsource`, `casttarget` (`INDEXES`), and
+  `cat_casts_by_pair()` searches them, as PostgreSQL's syscache
+  looks up `pg_cast_source_target_index`. The pair is unique, so
+  the row found is the one the old search found.
+- **Measured**: q1 93.2k to 91.5k instructions a statement, q3
+  214k to 212.4k.

@@ -1081,17 +1081,15 @@ Datum get_attoptions(Oid relid, int16 attnum) {
 /*
  * get_builtin_cast - the cast from one type to another, or NULL: every
  * cast is compiled in (catalog/cat_builtin.h), since there is no CREATE
- * CAST.  A few hundred rows, searched in order.
+ * CAST.  A binary search of the rows in order of the two types, as the
+ * planner asks at each statement (IsBinaryCoercible()).
  */
 const cat_cast_t *get_builtin_cast(Oid sourcetypeid, Oid targettypeid) {
   int count;
-  const cat_cast_t *rows = cat_casts(&count);
+  const cat_cast_t *const *rows =
+      cat_casts_by_pair(sourcetypeid, targettypeid, &count);
 
-  for (int i = 0; i < count; i++)
-    if (rows[i].castsource == sourcetypeid &&
-        rows[i].casttarget == targettypeid)
-      return &rows[i];
-  return NULL;
+  return rows == NULL ? NULL : rows[0];
 }
 
 /*
