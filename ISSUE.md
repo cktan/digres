@@ -666,6 +666,34 @@ one of:
   hooks under a lock. Undoes the per-session hooks
   ([`dg/WORKNOTE.md`](dg/WORKNOTE.md) step 222).
 
+### dg issue 31: large GROUP BY queries fail on fx
+
+**Open (P1).** The planner picks fx for eligible column store
+queries. The fx group hash table has a 256 MiB limit. The
+tuplestore can spill finished result rows after fx builds the
+hash table. If the hash table would exceed its limit, the query
+fails with `fx: the groups outgrew the memory limit`.
+
+**Reproduction on `60a38310`.**
+
+```sql
+CREATE TABLE limit_col (x int) WITH (storage = columnar);
+INSERT INTO limit_col SELECT generate_series(1, 1900000);
+SET work_mem = '64MB';
+SELECT x, count(*), count(x), sum(x), min(x), max(x)
+FROM limit_col GROUP BY x LIMIT 1;
+```
+
+Add `HAVING count(*) > 0` before `LIMIT 1` to use the standard
+executor. The query then returns a row.
+
+**What closes it.** Spill the group hash table to disk and
+combine the partial aggregate states. The same query must
+return a row on fx when the groups exceed the memory limit.
+See [the plan for grouped aggregation spill][fx-spill].
+
+[fx-spill]: fx/FX_DESIGN.md#6-what-comes-next
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
