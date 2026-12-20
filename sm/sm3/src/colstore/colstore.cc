@@ -633,8 +633,9 @@ int col_markers(table_t *table, uint64_t rg_id, uint32_t ver,
 }
 
 /* The bytes of the row groups' CGs; see colstore.h. */
-int col_bytes(table_t *table, uint64_t &bytes) {
+int col_bytes(table_t *table, uint64_t &bytes, uint64_t &rows) {
   bytes = 0;
+  rows = 0;
   std::vector<sm1::fileset_t> rgs;
   if (sm1::fileset_list(tbl_session(table)->sm1, tbl_def(table).storeid, rgs) !=
       0) {
@@ -649,6 +650,7 @@ int col_bytes(table_t *table, uint64_t &bytes) {
       bytes += c.size;
     }
     bytes += meta.annex_bytes;
+    rows += meta.rows;
   }
   return 0;
 }

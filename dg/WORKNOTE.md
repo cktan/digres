@@ -14175,3 +14175,23 @@ measures of the moves into ty, steps 458 to 464.
   the row found is the one the old search found.
 - **Measured**: q1 93.2k to 91.5k instructions a statement, q3
   214k to 212.4k.
+
+## Step 484: a column store's rows are estimated by its row groups
+
+- **Before**: `growth()` scaled the rows of the last `ANALYZE` by
+  the table's bytes. A column store's files count compressed and
+  its delta store does not, and old versions and tombstones count
+  too. After 12% more rows, the estimate was 3 times the rows.
+- **Now**: `column_store_rows()` takes the lower of two limits,
+  by the `_id`s drawn since the `ANALYZE` and by the sealed rows
+  and the delta store's bytes, and at least four fifths of the
+  sealed rows ([`STATISTICS.md`](STATISTICS.md#22-a-tables-size-live-bytes-scaled-rows)
+  §2.2). `sm_tbl_size()` gives the sealed rows, and its `raw` no
+  longer counts a column store's compressed files.
+- **The `_id`s limit the whole table, not the delta store
+  alone.** The new version of an updated row is sealed while its
+  old one is still in its row group, so the sealed rows count it
+  twice: 129,000 for at most 112,000.
+- **Left open**: a row store table still reads high after a
+  delete (`../ISSUE.md`, dg issue 38).
+- **Test**: `test/server.sh`, and sm3's `test_colstore.cc`.

@@ -915,11 +915,11 @@ allocation in the reproduction.
 
 ### dg issue 36: a column store's row estimate drifts after writes
 
-**Open (P2).** Measured 2026-12-20 on a release build of
+**Closed 2026-12-20.** Measured that day on a release build of
 2026-12-19. `ANALYZE` counts the rows exactly. After later
-writes, the planner's row estimate is far too high, until the
-next `ANALYZE`. digres has no automatic analyze. Query results
-stay correct, but the planner can choose a bad plan.
+writes, the planner's row estimate was far too high, until the
+next `ANALYZE`. Query results stayed correct, but the planner
+could choose a bad plan.
 
 **Reproduction.** Use a new psql session for each `EXPLAIN`: a
 session keeps an estimate for 10 seconds.
@@ -950,27 +950,27 @@ The row store is the same table with no `WITH` clause.
 | `ANALYZE` | 44,800 | 44,800 | 44,800 |
 
 **Cause.** `growth()` in `dg/src/backend/access/sm/smstore.c`
-scales the analyzed row count by the bytes before compression,
+scaled the analyzed row count by the bytes before compression,
 now over then.
 
-- **The units differ.** For a column store table, `tbl_size()`
-  in `sm/sm3/src/table/table.cc` adds the bytes of the CG files
+- **The units differed.** For a column store table, `tbl_size()`
+  in `sm/sm3/src/table/table.cc` added the bytes of the CG files
   to `raw`. Those bytes are compressed. The delta store's bytes
-  are not, so a new row counts for many sealed rows.
-- **Old versions and tombstones count as growth.** A seal and a
-  delete add bytes to the memtable, and no rows. This part also
-  affects a row store table after a delete.
+  are not, so a new row counted for many sealed rows.
+- **Old versions and tombstones counted as growth.** A seal and
+  a delete add bytes to the memtable, and no rows.
 
-**What closes it.** Take the sealed rows from the RG keys, which
-`col_bytes()` already reads for the size, and use bytes for the
-delta store alone. Two parts need a design first:
+**The fix.** `column_store_rows()` in `smstore.c` no longer
+scales by bytes. It takes the lower of two limits: the rows the
+`ANALYZE` counted and the `_id`s drawn since, and the sealed rows
+and the delta store's bytes over a row's
+([`dg/STATISTICS.md`](dg/STATISTICS.md#22-a-tables-size-live-bytes-scaled-rows)
+§2.2). In the steps above, the inserts are now exact, and the
+deletes give at most 112,000. `server.sh` checks them, an update,
+a rollback, a `TRUNCATE`, and an `ANALYZE` during an insert.
 
-- the rows deleted since the seal, as their markers are not in
-  the RG key;
-- the old versions and tombstones in the delta store's bytes.
-
-A test must check the estimate after each step of the table
-above, for both kinds of table.
+The last column, a row store table after a delete, is dg issue
+38.
 
 ### dg issue 37: ANALYZE undercounts a clustered column's values
 
@@ -1002,6 +1002,23 @@ values there are.
   the RG keys of every RG. No file is read. RGs whose ranges do
   not overlap have distinct counts that add.
 - Raise `sample_rgs`. `ANALYZE` then reads more files.
+
+### dg issue 38: a row store's row estimate rises after a delete
+
+**Open (P3).** Measured 2026-12-20 on a release build of
+2026-12-19, in the steps of dg issue 36. After 10% of the rows
+of a row store table are deleted, the planner's estimate goes up
+from 112,014 to 130,807. After 60% are deleted, it is 224,763
+for 44,800 rows. The next `ANALYZE` corrects it.
+
+**Cause.** `growth()` in `dg/src/backend/access/sm/smstore.c`
+scales the analyzed row count by the table's bytes. A delete
+adds bytes to the memtable, and no rows.
+
+**What closes it.** It needs a design. A table with no primary
+key could limit the rows by the `_id`s drawn since the
+`ANALYZE`, as a column store table does. A table with a primary
+key draws no `_id`.
 
 ## 4. RocksDB: known issues
 

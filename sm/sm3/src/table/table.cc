@@ -3723,22 +3723,23 @@ int tbl_idx_scan(table_t *table, uint64_t index, const sm2::bound_t *lo,
 
 /* The rows' bytes, in files and in memtables; see sm3.h. */
 int tbl_size(table_t *table, uint64_t &disk, uint64_t &mem, bool old,
-             uint64_t *raw) {
+             uint64_t *raw, uint64_t *sealed) {
   if (sm2::relid_size(table->session->sm1, table->def->storeid, heap_relid,
                       disk, mem, old, raw) != 0) {
     return -1;
   }
   // A column store table's row groups are in files, outside RocksDB:
-  // their CGs' bytes count as the heap's (../COLSTORE.md §7).
+  // their CGs' bytes count as the heap's (../COLSTORE.md §7). raw
+  // leaves them out: they are compressed, and compare with no mem.
+  uint64_t cgs = 0, rows = 0;
   if (table->def->column_store) {
-    uint64_t cgs = 0;
-    if (col_bytes(table, cgs) != 0) {
+    if (0 != col_bytes(table, cgs, rows)) {
       return -1;
     }
     disk += cgs;
-    if (raw) {
-      *raw += cgs;
-    }
+  }
+  if (sealed) {
+    *sealed = rows;
   }
   return 0;
 }

@@ -84,6 +84,32 @@ Where it stood before §3 was built.
     ([`../sm/ROWSTORE.md`](../sm/ROWSTORE.md#22-the-row-and-its-index-entries) §2.2), and its bytes scale it still;
   - pages are `⌈now / 8192⌉`, at least 1; `allvisfrac` 1, as
     there is no visibility map.
+- **Analyzed, a column store table**: its pages as above, and
+  its rows by `column_store_rows()`, not by its bytes. Its files
+  are compressed and its delta store is not, and the delta
+  store's bytes hold old versions and tombstones.
+  - `sealed` is the rows of its row groups, from their RG keys
+    (`sm_tbl_size`). A deleted row, and the old version of an
+    updated one, count until their row group is compacted.
+  - The tuples are the lower of two limits: by the `_id`s,
+    `rec.live_rows + N now − N then`; and by the bytes, `sealed +
+    (raw + mem) / rec.avg_row_bytes`, where `raw + mem` is the
+    delta store's.
+  - The first limit holds as an insert draws one `_id` and an
+    update draws none. The second is for `_id`s drawn with no
+    row left: a rollback, a crash, or a `TRUNCATE`. It is high
+    for narrow rows, as `mem` counts each row's key and version
+    too: 9,117 for 3,000 unsealed rows of three `int4` and a
+    short text.
+  - The tuples are at least four fifths of `sealed`, as a row
+    group a fifth dead is compacted. An `ANALYZE` during another
+    session's large insert counts its `_id`s and not its rows,
+    so the first limit is too low after it.
+  - Inserts, updates and seals keep the tuples exact. Deletes
+    leave them high until the next `ANALYZE`, by at most the
+    rows deleted.
+  - They can be low when new rows are much narrower than
+    `rec.avg_row_bytes`, by at most the delta store's rows.
 - **An index** gets the same from its own entry
   (`sm_tbl_idx_size`, `stats_index_t`): its pages from its
   bytes, its tuples its entries scaled as the table's rows

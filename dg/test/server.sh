@@ -2707,6 +2707,96 @@ n=$(grep -o 'rows=[0-9]*' "$work/own.out" | sed -n 1p | cut -d= -f2)
 n=$(grep -o 'rows=[0-9]*' "$work/own.out" | sed -n 2p | cut -d= -f2)
 within "$n" 160000 40 || fail "a size not kept in a transaction that changed it: $n"
 
+# Verify that a column store table's rows are estimated by its sealed rows
+# and its _ids, not by its bytes: compressed files, old versions and
+# tombstones do not read as rows (STATISTICS.md section 2.2).
+# 1. Make tcolrows, a column store table, of 100,000 rows, and analyze it: a
+#    scan is estimated at 100,000.
+# 2. Insert 5,000 rows: 105,000 within 1%.
+# 3. Insert 7,000 more, and wait for a seal to write a row group: 112,000
+#    within 1%.
+# 4. Update a tenth of the rows, and wait for a seal of their new versions,
+#    so that row groups hold both versions: still 112,000 within 1%.
+# 5. Delete a tenth: from the 100,800 rows there are to 112,000.
+# 6. Delete half of them all: from the 44,800 rows there are to 112,000.
+# 7. Truncate it and insert 3,000 rows: from 2,900 to 12,000, by its bytes,
+#    and not by the _ids drawn before. The bytes count each row's key and
+#    version too, 3 times a row this narrow, if the rows are not sealed.
+# 8. Make tcolload of 20,000 rows, and analyze it. Roll back an insert of
+#    50,000, whose _ids stay drawn: 20,000 within 10%.
+# 9. Analyze tcolload while another session's insert of 20,000 rows is open, and
+#    commit the insert: at least 31,000 of the 40,000 rows there are, by the
+#    row groups, though the analyze counted the _ids and not the rows.
+col_rows="select i, i / 1000, (random() * 1000000)::int4, 'v' || i % 500"
+# The row groups' versions written so far: each has one _id file.
+rg_files() {
+  find "$work/data" -path '*/colstore/*' -name '*.id' | wc -l
+}
+between() {
+  [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
+}
+local_psql -v ON_ERROR_STOP=1 -c "create table tcolrows (id int4, c int4, u int4, t text)
+    with (storage = columnar)" \
+  -c "insert into tcolrows $col_rows from generate_series(1, 100000) i" \
+  -c 'analyze tcolrows' > "$work/colrows.out" 2>&1 || fail "make tcolrows"
+n=$(rows_of 'select * from tcolrows')
+[ "$n" = 100000 ] || fail "a column store's rows, analyzed: $n"
+local_psql -c "insert into tcolrows $col_rows from generate_series(100001, 105000) i" \
+  >> "$work/colrows.out" 2>&1
+n=$(rows_of 'select * from tcolrows')
+within "$n" 105000 1 || fail "a column store's rows after an insert: $n"
+# Wait, thirty seconds at most, for more than $1 row groups' versions.
+rg_wait() {
+  for _ in $(seq 300); do
+    [ "$(rg_files)" -gt "$1" ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+sealed=$(rg_files)
+local_psql -c "insert into tcolrows $col_rows from generate_series(105001, 112000) i" \
+  >> "$work/colrows.out" 2>&1
+rg_wait "$sealed" || fail "no seal of tcolrows's inserts"
+n=$(rows_of 'select * from tcolrows')
+within "$n" 112000 1 || fail "a column store's rows after a seal: $n"
+sealed=$(rg_files)
+local_psql -c 'update tcolrows set u = u + 1 where id % 10 = 1' \
+  >> "$work/colrows.out" 2>&1
+rg_wait "$sealed" || fail "no seal of tcolrows's updates"
+n=$(rows_of 'select * from tcolrows')
+within "$n" 112000 1 || fail "a column store's rows after an update: $n"
+local_psql -c 'delete from tcolrows where id % 10 = 0' >> "$work/colrows.out" 2>&1
+n=$(rows_of 'select * from tcolrows')
+between "$n" 100800 112000 || fail "a column store's rows after a delete: $n"
+local_psql -c 'delete from tcolrows where id % 10 < 6' >> "$work/colrows.out" 2>&1
+n=$(rows_of 'select * from tcolrows')
+between "$n" 44800 112000 ||
+  fail "a column store's rows after a large delete: $n"
+local_psql -c 'truncate tcolrows' \
+  -c "insert into tcolrows $col_rows from generate_series(1, 3000) i" \
+  >> "$work/colrows.out" 2>&1
+n=$(rows_of 'select * from tcolrows')
+between "$n" 2900 12000 || fail "a column store's rows after a truncate: $n"
+local_psql -v ON_ERROR_STOP=1 \
+  -c 'create table tcolload (id int4, c int4, u int4, t text)
+    with (storage = columnar)' \
+  -c "insert into tcolload $col_rows from generate_series(1, 20000) i" \
+  -c 'analyze tcolload' -c 'begin' \
+  -c "insert into tcolload $col_rows from generate_series(1, 50000) i" \
+  -c 'rollback' >> "$work/colrows.out" 2>&1 || fail "make tcolload"
+n=$(rows_of 'select * from tcolload')
+within "$n" 20000 10 || fail "a column store's rows after a rollback: $n"
+held_start load
+held_send load "begin; insert into tcolload $col_rows from generate_series(1, 20000) i;
+  select 'loaded';"
+held_wait load loaded || fail "an open insert into tcolload"
+local_psql -c 'analyze tcolload' >> "$work/colrows.out" 2>&1
+held_send load "commit;"
+held_end load
+n=$(rows_of 'select * from tcolload')
+between "$n" 31000 40000 ||
+  fail "a column store's rows analyzed during an insert: $n"
+
 # Verify that a session keeps what a name means while the catalog's
 # epoch holds, and looks it up again once a DDL moves it
 # (SCHEMACACHE.md section 4.1).

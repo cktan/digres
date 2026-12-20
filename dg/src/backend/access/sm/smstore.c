@@ -6744,9 +6744,39 @@ static double growth(sm_tbl_t *tbl, const sm_stats_t &st, double *now) {
 }
 
 /*
+ * The rows of a column store table, by its last analyze st, and its bytes
+ * now, in *now (STATISTICS.md section 2.2).
+ * 1. Take the rows of its row groups, sealed, which count a deleted or an
+ *    updated one until its row group is compacted.
+ * 2. Limit the rows by the _ids: no more are live than the analyze counted
+ *    and the _ids drawn since.  An update draws none.
+ * 3. Limit them by sealed and the delta store's bytes too, as a rollback, a
+ *    crash and a truncate leave _ids drawn and no rows.
+ * 4. Take the lower limit, but no less than four fifths of sealed: a row
+ *    group a fifth dead is compacted.  An analyze during a large insert
+ *    counts its _ids and not its rows, and leaves the first limit too low.
+ */
+static double column_store_rows(sm_tbl_t *tbl, const sm_stats_t &st,
+                                double *now) {
+  uint64_t disk, mem, raw, sealed, n;
+
+  if (sm_tbl_size(tbl, &disk, &mem, &raw, &sealed) != 0)
+    sm_error("size a table");
+  if (sm_tbl_rowno_limit(tbl, &n) != 0)
+    sm_error("read a table's row numbers");
+  *now = disk + mem * compression(st);
+  double rows = st.live_rows + n - st.rowno_limit;
+  /* An analyze that read no row has no row's bytes to divide by. */
+  if (st.avg_row_bytes > 0)
+    rows = std::min(rows, sealed + (double)(raw + mem) / st.avg_row_bytes);
+  return std::max(rows, sealed * 0.8);
+}
+
+/*
  * A table's pages and rows for the planner (STATISTICS.md section 2.2): its
  * bytes now, in 8 KB pages, and the rows the last analyze counted, grown or
- * shrunk with its bytes since.  False for a table never analyzed, or whose
+ * shrunk with its bytes since, or a column store's by its row groups and
+ * _ids.  False for a table never analyzed, or whose
  * heap holds no bytes, new or truncated: the caller plans it as a heap
  * never analyzed.
  */
@@ -6768,11 +6798,13 @@ bool smstore_estimate_size(Oid oid, double *pages, double *tuples) {
     return false;
   std::shared_ptr<const sm_stats_t> st = table_stats(oid);
   if (st != nullptr) {
-    double g = growth(tbl, *st, &now);
+    double rows = sm_tbl_def(tbl)->column_store
+                      ? column_store_rows(tbl, *st, &now)
+                      : st->live_rows * growth(tbl, *st, &now);
 
     if (now > 0) {
       e.found = true;
-      e.tuples = st->live_rows * g;
+      e.tuples = rows;
       e.pages = std::max(1.0, std::ceil(now / BLCKSZ));
     }
   }
