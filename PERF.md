@@ -156,7 +156,7 @@ one run on a regular and one on a btree database:
   q4, and digres is 0.37. InnoDB, a clustered B-tree, is 0.51.
   Parity on q4 is not a target: an OLTP workload runs few
   sequential scans
-  ([`sm/NEXT.md`](sm/NEXT.md#1-next) §1, item 3).
+  ([`sm/NEXT.md`](sm/NEXT.md#4-done-and-dropped) §4, item 3).
 
 ## Result 2: effect of the work on the btree index
 

@@ -24,70 +24,6 @@ digres's ([`../dg/STATISTICS.md`](../dg/STATISTICS.md),
 are the catalog tables psql reads
 ([`../dg/SYSCATALOG.md`](../dg/SYSCATALOG.md#6-status) §6).
 
-3. **A secondary index's scan, within 1.5 times PostgreSQL's**
-   ([`BTREEINDEX.md`](BTREEINDEX.md),
-   [`../PARITY.md`](../PARITY.md), [`../PERF.md`](../PERF.md)).
-   An index scan may cost digres no more than 1.5 times what it
-   costs PostgreSQL; a sequential scan may, as OLTP runs none.
-   The measure is three queries of `../bench/run.sh` on
-   `usertable`, 10,000 rows, with btree indexes. Instructions a
-   statement, the slope of 5,000 and 25,000 prepared statements
-   under `perf stat`, the server pinned
-   ([`../dg/WORKNOTE.md`](../dg/WORKNOTE.md) step 407):
-
-   | Query | What it reads | digres | PostgreSQL | Ratio |
-   | --- | --- | --- | --- | --- |
-   | q1 | 8 entries of the `lastname` index, a count | 66,100 | 62,100 | 1.06 |
-   | q2 | 183 entries of the `state` index, a count | 216,900 | 150,800 | 1.44 |
-   | q3 | 8 rows, found by the `lastname` index | 178,000 | 89,100 | 2.00 |
-
-   The fixed cost of a statement is at parity, so the gap is the
-   cost of an entry and of a row.
-
-   - **q1 passes.** The gap is its 8 entries and one descent.
-   - **q2 passes.** An entry costs about 360 instructions more
-     than PostgreSQL's, half of it the executor. Built:
-     1. **Copy an entry once**: sm3's batch views the cursor's
-        copy of one leaf, and ends with it
-        ([`BTREEINDEX.md`](BTREEINDEX.md) §5.3). q2 245.5k to
-        230.0k.
-     2. **A tree's row key viewed, not copied, and its columns'
-        decodability asked once a batch**: q2 230.0k to 216.9k.
-        Dropped (2026-11-07): **handing out a leaf's entries from
-        the pinned leaf**. PostgreSQL copies each entry too:
-        `_bt_saveitem()` copies an index-only scan's tuple, then
-        unlocks the page. A pin is a latch
-        ([`BUFMGR.md`](BUFMGR.md#13-pins-are-latches) §1.3), so a
-        pin held across calls would make writers wait on the
-        reader. A leaf id kept as a hint, pinned only if in the
-        pool, was measured: q2 0.2% fewer instructions, q1 1.2%
-        and q3 0.3% more. Parity needs a count in sm, one tuple a
-        leaf, which helps `count(*)` alone.
-   - **q3 fails by the cost of a row**: about 13,200 instructions
-     beyond its entry, against PostgreSQL's 3,200. RocksDB's
-     `MultiGet` takes 9,000 of it, and RocksDB's settings are
-     already tuned. With no cost in RocksDB at all, q3 is still
-     1.2 times PostgreSQL. No change is planned. Dropped: **a
-     cache of rows** (2026-11-08), as it targets q3 alone; and
-     **a table's rows in sm's own pages** (2026-11-09), a
-     redesign of the row store. It would give parity.
-
-   For lsm indexes, the default, q1 to q3 are 1.45, 3.08 and 2.34
-   times PostgreSQL's instructions: 90,200, 464,100 and 208,200
-   ([`../LSM_DECISIONS.md`](../LSM_DECISIONS.md) §5, §6). What is
-   left for them
-   ([`LSMINDEX.md`](LSMINDEX.md#8-the-kind-of-an-index) §8):
-   - RocksDB's own cost: about 1,400 instructions an entry's
-     `Next`, against PostgreSQL's 500 for its whole entry, and
-     about 13,800 a probe, to make, seek and free an iterator.
-     Keeping the iterator across transactions is a question
-     (`../QUESTION.md` 9).
-   - one cursor a scan, moved from probe to probe, not one opened
-     a probe (`open_probe()` in
-     `../dg/src/backend/access/sm/smstore.c`), with each probe's
-     range an SIREAD of its own, about 10k a probe of an IN list;
-   - an entry that is all key, as MyRocks's.
-
 5. **A write transaction's two trips through RocksDB's write
    queue** ([`../dg/WORKNOTE.md`](../dg/WORKNOTE.md) step 344).
    **Left: twice PostgreSQL's CPU a transaction.** The waits in
@@ -584,6 +520,34 @@ item points.
    expression or a partial index, a foreign key, an identity
    column's sequence
    ([`ALTERTYPE.md`](../dg/ALTERTYPE.md#8-decided) §8).
+3. **A secondary index's scan, within 1.5 times PostgreSQL's**:
+   dropped (2026-12-20). The gap is the cost of a row. RocksDB's
+   `MultiGet` takes about 9,000 of the 13,200 instructions a row
+   costs beyond its entry, and RocksDB's settings are tuned
+   already. With no cost in RocksDB at all, q3 is still 1.2
+   times PostgreSQL. The user accepted that nothing more can
+   improve it. Measured on `usertable`, 10,000 rows, btree
+   indexes, in instructions a statement
+   ([`../dg/WORKNOTE.md`](../dg/WORKNOTE.md) step 407):
+
+   | Query | digres | PostgreSQL | Ratio |
+   | --- | --- | --- | --- |
+   | q1: 8 entries of `lastname`, a count | 66,100 | 62,100 | 1.06 |
+   | q2: 183 entries of `state`, a count | 216,900 | 150,800 | 1.44 |
+   | q3: 8 rows by the `lastname` index | 178,000 | 89,100 | 2.00 |
+
+   - q1 and q2 pass. Built for q2: one copy of a leaf's entries
+     for a batch, and a tree's row key viewed, not copied.
+   - Dropped earlier: handing out entries from the pinned leaf
+     (2026-11-07), a cache of rows (2026-11-08), and a table's
+     rows in sm's own pages (2026-11-09).
+   - For lsm indexes, the default, q1 to q3 are 1.45, 3.08 and
+     2.34 times PostgreSQL's
+     ([`../LSM_DECISIONS.md`](../LSM_DECISIONS.md) §5, §6). Their
+     leftovers are dropped with the item: RocksDB's own cost of
+     an entry and a probe, one cursor a scan, and an entry that
+     is all key ([`LSMINDEX.md`](LSMINDEX.md#8-the-kind-of-an-index)
+     §8).
 6. **An lsm index's entry as a key alone**: dropped
    (2026-11-04). An entry's value must keep its version's
    flags and xid or `commit_ts`: the compaction filter stamps
