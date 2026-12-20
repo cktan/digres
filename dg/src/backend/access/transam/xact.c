@@ -1385,6 +1385,8 @@ static bool CommitTransactionCommandInternal(void) {
     Assert(s->blockState == TBLOCK_SUBBEGIN);
     StartSubTransaction();
     s->blockState = TBLOCK_SUBINPROGRESS;
+    /* An error if sm's transaction is gone: the block is aborted again. */
+    smstore_rolled_back_to();
   } break;
 
     /*
@@ -1408,6 +1410,8 @@ static bool CommitTransactionCommandInternal(void) {
     Assert(s->blockState == TBLOCK_SUBBEGIN);
     StartSubTransaction();
     s->blockState = TBLOCK_SUBINPROGRESS;
+    /* An error if sm's transaction is gone: the block is aborted again. */
+    smstore_rolled_back_to();
   } break;
   }
 
@@ -2511,6 +2515,9 @@ static void CommitSubTransaction(void) {
     elog(WARNING, "CommitSubTransaction while in %s state",
          TransStateAsString(s->state));
 
+  /* sm releases the savepoint first: one it refuses fails this. */
+  smstore_pre_subcommit();
+
   /* Do the actual "commit", such as it is */
   s->state = TRANS_COMMIT;
 
@@ -2522,7 +2529,7 @@ static void CommitSubTransaction(void) {
   AtSubCommit_Portals(s->subTransactionId, s->parent->subTransactionId,
                       s->parent->nestingLevel, s->parent->curTransactionOwner);
 
-  /* sm keeps the subtransaction's writes, and pg_global's owners. */
+  /* What it opened in sm is its parent's, and so are its owners. */
   smstore_subcommit();
   pg_global_subcommit();
 

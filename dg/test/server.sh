@@ -1454,6 +1454,49 @@ held_send dl_b "rollback;"
 held_end dl_a
 held_end dl_b
 
+# Verify that a savepoint does not hide that sm aborted the transaction: an
+# error that ends the whole of it in sm leaves the block aborted in SQL, so
+# that neither ROLLBACK TO nor RELEASE reports success (dg issue 54).
+# 1. At REPEATABLE READ, update row 3, set savepoints a and b, and update
+#    row 1, which another session has updated since: SQLSTATE 40001.
+# 2. ROLLBACK TO b fails with 40000. RELEASE a is refused with 25P02, as the
+#    block is aborted. ROLLBACK TO a fails too, and COMMIT rolls back.
+# 3. Row 3 is as it was.
+# 4. In the same session, an error that sm does not end the transaction for:
+#    ROLLBACK TO, RELEASE and COMMIT succeed, and keep what came before it.
+local_psql -c 'create table spgone (k int4 primary key, v int4)' \
+  -c 'insert into spgone values (1, 0), (3, 0)' > /dev/null
+local_psql -v VERBOSITY=verbose > "$work/spgone.out" 2>&1 << EOF || true
+begin isolation level repeatable read;
+update spgone set v = 1 where k = 3;
+savepoint a;
+savepoint b;
+\! psql -XAtq -h "$work" -p $port -d postgres -c 'update spgone set v = 9 where k = 1'
+update spgone set v = 1 where k = 1;
+rollback to b;
+release a;
+rollback to a;
+commit;
+select 'row 3 has ' || v from spgone where k = 3;
+begin;
+update spgone set v = 2 where k = 3;
+savepoint a;
+savepoint b;
+select 1 / 0;
+rollback to b;
+release a;
+commit;
+select 'row 3 now has ' || v from spgone where k = 3;
+EOF
+got=$(sed -n -e 's/^\(ERROR:  [0-9A-Z]*\).*/\1/p' \
+  -e '/^\(BEGIN\|UPDATE\|SAVEPOINT\|ROLLBACK\|RELEASE\|COMMIT\|row\)/p' \
+  "$work/spgone.out" | tr '\n' ' ')
+[ "$got" = "BEGIN UPDATE 1 SAVEPOINT SAVEPOINT ERROR:  40001 ERROR:  40000 \
+ERROR:  25P02 ERROR:  40000 ROLLBACK row 3 has 0 \
+BEGIN UPDATE 1 SAVEPOINT SAVEPOINT ERROR:  22012 ROLLBACK RELEASE COMMIT \
+row 3 now has 2 " ] || fail "a savepoint hides an aborted transaction: $got"
+local_psql -c 'drop table spgone' > /dev/null
+
 # Verify that lock_timeout ends a wait in sm for a row's writer or a table's
 # lock, as PostgreSQL's ends a wait for a lock, and no statement that does
 # not wait.

@@ -1710,27 +1710,43 @@ table.
 
 ### dg issue 54: RELEASE can report success after sm aborts
 
-**Open (P2), reproduced on `2d1806e0` with allocation fault
-injection.** `RELEASE SAVEPOINT` can report success after sm
-aborts the transaction. The next `COMMIT` then fails with
-`could not commit: no active transaction`.
+**Closed 2026-12-20 (was P2), reproduced on `9ce3f53d`.** Some
+errors make sm abort the whole transaction: a serialization
+failure, a deadlock. Inside a savepoint, `ROLLBACK TO` and
+`RELEASE SAVEPOINT` then reported success. The next `COMMIT`
+failed with `could not commit: no active transaction`, SQLSTATE
+`XX000`. No data was kept.
 
-**Reproduction.** Insert one row into a column store table
-before a savepoint and one into a different column store
-table after it. Fail the allocation that adds the second
-table's count to the parent during `RELEASE SAVEPOINT`.
-The release reports success. The commit fails, and both
-tables are empty. The same statements commit without the
-injected failure.
+**Reproduction.** At REPEATABLE READ:
 
-**Cause.** [The count merge][seal-count-merge] can allocate a
-map entry. [The sm API guard][seal-count-guard] aborts on
-allocation failure. [The SQL release][seal-count-release]
-discards that error and reports success.
+1. Update one row, then set savepoints `a` and `b`.
+2. Update a row that another session has updated since. It fails
+   with `40001`, and sm aborts the transaction.
+3. `ROLLBACK TO b` and `RELEASE a` both succeeded.
 
-**What closes it.** Surface the error on the release that
-fails and leave SQL and sm in the same transaction state.
-Test with a failed allocation in the count merge.
+**Cause.** `smstore_subabort()` logged a warning when sm could
+not roll back, and SQL's block went on.
+[The SQL release][seal-count-release] discarded sm's error.
+
+**Not the allocation failure first reported.** That report made
+[the count merge][seal-count-merge] fail an allocation, and
+[the sm API guard][seal-count-guard] then aborts the
+transaction. It needs an injected `std::bad_alloc`. When an
+allocation really fails there, the new-handler of `sm1::attach`
+ends the process first
+([`sm/DESIGN.md`](sm/DESIGN.md#5-cross-level-decisions) §5). Both
+were tested.
+
+**The fix.** `ROLLBACK TO` sets sm's savepoint at once, and
+`RELEASE` releases it while the subtransaction can still fail. If
+sm refuses, the statement fails with `40000`, with a hint to run
+the transaction again. The block stays aborted, as it is in sm.
+
+**Tests.** `dg/test/server.sh`: the reproduction, and an ordinary
+error in a savepoint, after which `ROLLBACK TO`, `RELEASE` and
+`COMMIT` succeed. No SQL reaches the error of `RELEASE` now, as
+`ROLLBACK TO` fails first. It was checked once by hand, with the
+check of `ROLLBACK TO` removed.
 
 [seal-count-merge]: sm/sm3/src/catalog/session.cc#L67
 [seal-count-guard]: sm/src/sm.cc#L178

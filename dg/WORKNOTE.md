@@ -14355,3 +14355,21 @@ measures of the moves into ty, steps 458 to 464.
 - **Test**: `sm/sm3/test/test_colstore.cc` for the first two.
   None for the third: no way is known to see a memory context
   from a test.
+
+## Step 494: a savepoint does not outlive sm's transaction
+
+- **Before**: a serialization failure or a deadlock inside a
+  savepoint aborts the whole transaction in sm. `ROLLBACK TO`
+  logged a warning and succeeded, and so did `RELEASE`. The next
+  statement or the `COMMIT` failed with `XX000` (dg issue 54).
+- **Now**: `smstore_rolled_back_to()` sets the new
+  subtransaction's savepoint in sm at once, not at its first call
+  into sm, and raises `40000` if sm refuses it.
+  `smstore_pre_subcommit()` releases a savepoint before the
+  subtransaction commits, and raises the same error.
+- **Differs from PostgreSQL**, which goes on after `ROLLBACK TO`:
+  sm keeps no part of a transaction that it aborts for such an
+  error.
+- **Left on purpose**: the warning of `smstore_subabort()`, which
+  says why sm could not roll back.
+- **Test**: `test/server.sh` (`spgone`).

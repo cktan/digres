@@ -213,6 +213,12 @@ More is to be cut, a piece at a time.
 Where digres behaves otherwise than PostgreSQL, by choice;
 [`ISSUE.md`](../ISSUE.md#3-digres-known-issues) has the bugs.
 
+- **A savepoint does not survive a serialization failure or a
+  deadlock.** sm aborts the whole transaction for either. A
+  `ROLLBACK TO` after it fails with SQLSTATE `40000`, and the
+  block stays aborted: roll back, and run the transaction again.
+  In PostgreSQL the transaction goes on from the savepoint. After
+  any other error it does so here too.
 - **A scan begun inside a savepoint ends at a rollback to
   it.** A FETCH inside a savepoint may begin a scan again, as
   a nested loop's inner index scan begins for each outer row.

@@ -685,14 +685,37 @@ static int subxact_savepoint(void) {
   return depth;
 }
 
-/* The subtransaction commits: its savepoint goes, its writes stay. */
-void smstore_subcommit(void) {
+/*
+ * Raise the error sm left as it set or released a savepoint.  With no
+ * transaction active, sm has aborted it, for an error this block has had
+ * before: the client must run the whole of it again.
+ */
+static void savepoint_error(const char *what) {
+  if (sm_errnum() == SM_ERR_NOTRANS)
+    ereport(ERROR, (errcode(ERRCODE_TRANSACTION_ROLLBACK),
+                    errmsg("could not %s: an earlier error aborted the whole "
+                           "transaction",
+                           what),
+                    errhint("Roll back the transaction, and run it again.")));
+  sm_error(what);
+}
+
+/*
+ * The subtransaction is about to commit: its savepoint goes, and its writes
+ * stay.  This runs while the subtransaction can still fail, so that a
+ * savepoint sm cannot forget, its transaction aborted, fails the RELEASE.
+ */
+void smstore_pre_subcommit(void) {
   int depth = subxact_savepoint();
+
+  if (depth > 0 && sm_forget(session(), depth) != 0)
+    savepoint_error("release a savepoint");
+}
+
+/* The subtransaction commits: what it opened is its parent's now. */
+void smstore_subcommit(void) {
   int level = GetCurrentTransactionNestLevel();
 
-  /* A savepoint sm cannot forget is a transaction it ended: next call says. */
-  if (depth > 0)
-    (void)sm_forget(session(), depth);
   /* The tables the subtransaction opened are its parent's now. */
   for (auto &[oid, handles] : open_tables())
     for (open_table_t &ot : handles)
@@ -758,9 +781,9 @@ void smstore_subabort(void) {
 /*
  * Give each subtransaction open a savepoint in sm, if it has none: it is
  * about to make its first call into sm, and nothing before it has anything
- * of its to undo.
+ * of its to undo.  Returns false if sm refuses one, its error set.
  */
-static void savepoints_begin(sm_session_t *s) {
+static bool savepoints_begin(sm_session_t *s) {
   int level = GetCurrentTransactionNestLevel();
   MemoryContext old;
 
@@ -768,12 +791,27 @@ static void savepoints_begin(sm_session_t *s) {
     int depth = sm_savepoint(s);
 
     if (depth < 0)
-      sm_error("set a savepoint");
+      return false;
     /* As long as the transaction: the subtransaction's end lets it go. */
     old = MemoryContextSwitchTo(TopTransactionContext);
     savepoints = lappend_int(savepoints, depth);
     MemoryContextSwitchTo(old);
   }
+  return true;
+}
+
+/*
+ * ROLLBACK TO has begun its new subtransaction: raise an error if sm's
+ * transaction did not survive, so that the block stays aborted as it is in
+ * sm.  sm aborts the whole transaction for a serialization failure or a
+ * deadlock, and dooms it when it cannot roll back (smstore_subabort()).
+ * 1. If no sm transaction has begun, there is nothing to ask.
+ * 2. Set the savepoint that the first call into sm would set: sm refuses it
+ *    in a transaction that can do no more.
+ */
+void smstore_rolled_back_to(void) {
+  if (sm_xact_open && !savepoints_begin(session()))
+    savepoint_error("roll back to a savepoint");
 }
 
 /* sm's isolation level for PostgreSQL's. */
@@ -807,7 +845,8 @@ static sm_session_t *xact_session(void) {
 
   if (sm_xact_open) {
     statement_begin(s);
-    savepoints_begin(s);
+    if (!savepoints_begin(s))
+      savepoint_error("set a savepoint");
     return s;
   }
   if (sm_begin(s, xact_level(), tcb->guc.XactReadOnly) != 0)
@@ -815,7 +854,8 @@ static sm_session_t *xact_session(void) {
   sm_xact_open = true;
   statement_pending = true;
   statement_begin(s);
-  savepoints_begin(s);
+  if (!savepoints_begin(s))
+    savepoint_error("set a savepoint");
   return s;
 }
 
