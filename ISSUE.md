@@ -2058,7 +2058,7 @@ of 60 and 40 rows seal one row group, where they sealed none.
 
 ### dg issue 64: a stale row group range can halve a distinct estimate
 
-**Open (P3), reproduced on `be1cc966` and `dbcf28c9`.** A row
+**In progress (P3), on `wip-dg-issues-64-72-75`, reproduced on `be1cc966` and `dbcf28c9`.** A row
 group with one live value can hide the counts of disjoint row
 groups when its original range spans them.
 
@@ -2297,7 +2297,7 @@ termination during the load and during a measured round.
 
 ### dg issue 72: ANALYZE drops the floor for columns with only special values
 
-**Open (P3), reproduced on `eb3d18e5`.** The metadata can
+**In progress (P3), on `wip-dg-issues-64-72-75`, reproduced on `eb3d18e5`.** The metadata can
 prove that NaN and infinity are both live. `ANALYZE` can
 still report one distinct value when its sample misses NaN.
 
@@ -2322,7 +2322,7 @@ Test an unsampled group with a live NaN.
 
 ### dg issue 73: a wide fresh range can hide a stronger stale floor
 
-**Open (P3), reproduced on `4a22bb16`.** A fresh range that
+**In progress (P3), on `wip-dg-issues-64-72-75`, reproduced on `4a22bb16`.** A fresh range that
 spans many stale ranges can discard their distinct counts.
 
 **Reproduction.** Load 201 row groups of 100 rows. Put 50
@@ -2345,7 +2345,7 @@ mix test for dg issue 66.
 
 ### dg issue 74: a rejected second prepare clears the first prepare's seal counts
 
-**Open (P3), reproduced on `4a22bb16` through the sm3 API.**
+**In progress (P3), on `wip-dg-issues-64-72-75`, reproduced on `4a22bb16` through the sm3 API.**
 A second prepare on the same session can remove seal counts
 from the transaction it already prepared.
 
@@ -2369,7 +2369,7 @@ second prepare preserves the original transaction's counts.
 
 ### dg issue 75: sm3 tests use system RocksDB headers
 
-**Open (P2), confirmed on `4a22bb16` with a compiler trace.**
+**In progress (P2), on `wip-dg-issues-64-72-75`, confirmed on `4a22bb16` with a compiler trace.**
 The new prepared-transaction test uses system RocksDB headers
 while the test binary links the vendored RocksDB library.
 
