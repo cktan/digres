@@ -1221,7 +1221,7 @@ int access_write(sm1::session_t *s, uint64_t storeid, write_op_t op,
   std::string vval =
       version_value(flags, s->xid, erasing ? rocksdb::Slice() : data);
   rocksdb::Status status =
-      st.rdb->Put(store_write_options(st), st.cf, vkey, vval);
+      st.rdb->Put(xct_write_options(s, st), st.cf, vkey, vval);
   // Fail if the put failed.
   if (!status.ok()) {
     return set_status_error(status, "write version");

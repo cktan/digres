@@ -305,6 +305,7 @@ struct commit_entry_t {
   uint64_t xid = 0;
   uint64_t commit_ts = 0;
   char record[txn_record_size];
+  bool logged = false;            /* it wrote the WAL: its batch syncs */
   bool lead = false;              /* set by a leader: lead the next batch */
   commit_entry_t *next = nullptr; /* the next newer, under commit_mu */
   std::binary_semaphore wake{0};
@@ -484,6 +485,17 @@ struct db_t {
   std::mutex xact_mu;
   std::condition_variable xact_cv;
   int deadlock_ms = 50;
+  /*
+   * The directories of file sets whose entries are durable in their
+   * parents, and each parent's in its own, up to the database's
+   * directory (fileset.cc, ../COLSTORE.md §13): a set's file in one
+   * syncs no parent. A store's directory goes only with the store,
+   * whose storeid is never used again, so none is ever stale.
+   */
+  std::mutex fs_dirs_mu;
+  std::unordered_set<std::string> fs_dirs;
+  /* Told each directory a file set fsyncs. Empty outside tests. */
+  std::function<void(const std::string &dir)> test_on_dir_sync;
   /*
    * The fast path (../LOCKMGR.md §3.2): the strong OID locks (S, SIX, X) held
    * or being asked, by the hash of their key; a weak one takes a

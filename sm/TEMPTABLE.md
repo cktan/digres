@@ -134,11 +134,14 @@ store goes through the pair.
   is lost: the deletes of a rollback are not atomic with
   anything, and a version left behind by a failure is dead
   with its transaction.
-- **The commit needs no change.** Row versions and the commit
-  record were never one write
+- **The commit is the same, but for its sync.** Row versions
+  and the commit record were never one write
   ([`XCTMGR.md`](XCTMGR.md#82-the-procedure) §8.2): the
   versions are in the stores, and the record goes to the
-  database's `CF:txn`, logged and synced.
+  database's `CF:txn`, logged. It is synced only if the
+  transaction also wrote a store that is not temporary
+  ([`XCTMGR.md`](XCTMGR.md#81-what-makes-a-commit) §8.1):
+  nothing in X survives a crash, so a sync keeps nothing.
 
 ### 3.2 Making and dropping one
 

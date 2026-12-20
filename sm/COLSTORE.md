@@ -191,9 +191,12 @@ and an elimination come after a few hundred rows. The 20% and
   move of files would need a rename, which S3 does not have.
   `DROP TABLE` removes the store's directory tree.
 - **A file is durable before anything refers to it.** The writer
-  first records the file set as pending (§13). It then syncs the
-  file (`fdatasync`) and its directories, and then puts the RG
-  key that names it.
+  first records the file set as pending (§13). It then syncs each
+  file (`fdatasync`). The put of the RG key that names the files
+  first syncs their directory, once for the set. A new directory
+  is synced in its parent, up to the database's directory, once
+  for each directory while the database is open. A temporary
+  store syncs nothing: a crash takes its instance.
 - **A file holds no transaction state.** It has no xid and no
   version. Its RG key decides which snapshots see it.
 - **An RG version's long values are in its annex files**,
@@ -303,10 +306,9 @@ sm1 does the whole life of a file:
 
 1. Record the file set as pending: put its key of class `0x06`,
    synced, before its first file is made (§13).
-2. Write the files of a file set, and fsync them and their
-   directory.
-3. Put the file set key in the caller's transaction, with the
-   payload.
+2. Write the files of a file set, and fsync them.
+3. Fsync their directory, once, and put the file set key in the
+   caller's transaction, with the payload.
 4. Erase the pending key when the transaction ends: after its
    commit, or after an abort or a rollback to a savepoint has
    unlinked the files, from the transaction's list (§13).

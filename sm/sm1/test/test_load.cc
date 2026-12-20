@@ -894,3 +894,45 @@ TEST_CASE("two equal keys of a drained stream fail its drain") {
   REQUIRE(sm1::abort(f.s) == 0);
   CHECK_FALSE(has_entries(load_dir(f.s)));
 }
+
+TEST_CASE(
+    "a load's commit syncs the WAL, and one into a temporary store's not") {
+  // Verify a load is a logged write of its transaction, in each form.
+  // 1. Make a store and a temporary store, and commit.
+  // 2. Count the commit's WAL syncs through the test hook.
+  // 3. Load into the store alone, and commit: one sync.
+  // 4. Load into the temporary store alone, and commit: no sync.
+  // 5. Another session reads the store's keys after the commit.
+  for (bool files : {false, true}) {
+    CAPTURE(files);
+    load_fixture_t f(files ? files_options() : sm1::options_t());
+    begin_xct(f.s);
+    uint64_t store = mkstore(f.s);
+    uint64_t temp = 0;
+    REQUIRE_MESSAGE(sm1::mkstore(f.s, temp, true) == 0, sm1::errmsg());
+    commit_xct(f.s);
+
+    int syncs = 0;
+    f.s->db->test_before_sync = [&] {
+      syncs++;
+      return rocksdb::Status::OK();
+    };
+    begin_xct(f.s);
+    REQUIRE_MESSAGE(sm1::load_close(load_two(f.s, store, 500)) == 0,
+                    sm1::errmsg());
+    commit_xct(f.s);
+    CHECK(syncs == 1);
+
+    begin_xct(f.s);
+    REQUIRE_MESSAGE(sm1::load_close(load_two(f.s, temp, 500)) == 0,
+                    sm1::errmsg());
+    commit_xct(f.s);
+    CHECK(syncs == 1);
+    f.s->db->test_before_sync = nullptr;
+
+    sm1::session_t *other = f.open();
+    begin_xct(other);
+    CHECK(keys(other, store) == two_keys(500));
+    commit_xct(other);
+  }
+}

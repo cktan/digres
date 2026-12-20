@@ -247,6 +247,7 @@ void reset(sm1::session_t *s) {
   s->dropped_locked.clear();
   s->dropped_seqs.clear();
   s->temp_touched = false;
+  s->logged = false;
   s->loaded_stores.clear();
   s->temp_seqs_made.clear();
   s->temp_seqs_dropped.clear();
@@ -881,6 +882,8 @@ int enter_queue(sm1::session_t *s, commit_entry_t &e, bool prepared,
   // The COMMITTED record: state, snapshot, commit_ts.
   e.xid = s->xid;
   e.commit_ts = commit_ts;
+  // A prepared transaction wrote no temporary store, so it is logged.
+  e.logged = prepared || s->logged;
   e.record[0] = static_cast<char>(txn_committed);
   uint64_t be = sm0::to_be64(s->snapshot_ts);
   memcpy(e.record + 1, &be, sizeof(be));
@@ -905,7 +908,9 @@ int enter_queue(sm1::session_t *s, commit_entry_t &e, bool prepared,
  * 1. Take the whole queue, under commit_mu: the batch.
  * 2. Write the batch's records in one WriteBatch, unsynced, in
  *    commit_ts order.
- * 3. Sync the WAL, unless durability was traded away.
+ * 3. Sync the WAL, unless durability was traded away, or no
+ *    transaction of the batch wrote the WAL: one that wrote only
+ *    temporary stores keeps nothing a crash would not lose.
  * 4. Enter each commit into the commit cache, so a reader that misses
  *    its xid in the active table finds it (../DBMGR.md §6.6).
  * 5. Under commit_mu, raise visible_ts to one below the queue's first
@@ -928,7 +933,9 @@ void lead_batch(db_t *db, commit_entry_t *self) {
   }
   rocksdb::WriteBatch wb;
   rocksdb::Status st;
+  bool logged = false;
   for (commit_entry_t *e = batch; nullptr != e && st.ok(); e = e->next) {
+    logged = logged || e->logged;
     // Let a test stall or fail a commit's record.
     if (db->test_before_commit) {
       st = db->test_before_commit(e->commit_ts);
@@ -955,8 +962,9 @@ void lead_batch(db_t *db, commit_entry_t *self) {
   }
   // Sync the WAL past the records: the commit point. Until then each
   // xid is in the active table, so no reader takes a record for a
-  // commit.
-  if (db->durability_sync) {
+  // commit. A batch that wrote only temporary stores skips it: a later
+  // sync covers its records, the WAL being one sequence.
+  if (db->durability_sync && logged) {
     // Let a test stall or fail the sync.
     if (db->test_before_sync) {
       st = db->test_before_sync();

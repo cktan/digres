@@ -2010,9 +2010,10 @@ struct fileset_t {
 
 /*
  * Write one file, name, of file set (rg_id, ver) in storeid, and
- * make it durable: the file and its directory fsynced. Before the
- * set's first file, it records the set as pending, synced, unless
- * the store is temporary (../COLSTORE.md §13). A file is written
+ * fsync it. Its name in the directory is synced by the set's
+ * fileset_put, which names it. Before the set's first file, it
+ * records the set as pending, synced (../COLSTORE.md §13). A
+ * temporary store's file is not synced. A file is written
  * once: an existing one is SM_ERR_IO. name is letters, digits, '.'
  * and '_'.
  *
@@ -2055,8 +2056,9 @@ int fileset_read(session_t* session, uint64_t storeid, uint64_t rg_id,
 /*
  * Put the key of file set (rg_id, ver), with payload, once its
  * files are written. It is new: nothing is read. First it syncs and
- * closes each file of the set that fileset_append made, and their
- * directory.
+ * closes each file of the set that fileset_append made, and syncs
+ * the set's directory once if the transaction made any of its
+ * files. A temporary store's are not synced.
  *
  * Errors: SM_ERR_NOTFOUND (store), SM_ERR_INVALID, SM_ERR_NOTRANS,
  * SM_ERR_PREPARED, SM_ERR_READONLY, SM_ERR_IO, SM_ERR_DISKFULL.

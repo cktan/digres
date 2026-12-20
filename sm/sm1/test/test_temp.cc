@@ -474,3 +474,60 @@ TEST_CASE("making and dropping a temporary sequence follow the transaction") {
   CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
   commit_xct(f.s);
 }
+
+TEST_CASE("a commit that wrote only temporary stores does not sync the WAL") {
+  // Verify the commit syncs only when its transaction wrote the WAL.
+  // 1. Make a store and a temporary store, and commit.
+  // 2. Count the commits' WAL syncs through the test hook.
+  // 3. Write the temporary store alone, and commit: no sync.
+  // 4. Write the store alone, and commit: one sync.
+  // 5. Write both, and commit: one more.
+  // 6. Read nothing but write a temporary store and roll it back to a
+  //    savepoint, then commit: no sync.
+  // 7. Read every row back: the commits without a sync committed.
+  temp_fixture_t f;
+  begin_xct(f.s);
+  uint64_t t = mktemp_store(f.s);
+  uint64_t r = mkstore(f.s);
+  commit_xct(f.s);
+
+  int syncs = 0;
+  f.s->db->test_before_sync = [&] {
+    syncs++;
+    return rocksdb::Status::OK();
+  };
+  begin_xct(f.s);
+  put(f.s, t, "a", "1");
+  commit_xct(f.s);
+  CHECK(syncs == 0);
+
+  begin_xct(f.s);
+  put(f.s, r, "a", "1");
+  commit_xct(f.s);
+  CHECK(syncs == 1);
+
+  begin_xct(f.s);
+  put(f.s, t, "b", "1");
+  put(f.s, r, "b", "1");
+  commit_xct(f.s);
+  CHECK(syncs == 2);
+
+  begin_xct(f.s);
+  int depth = sm1::savepoint(f.s);
+  REQUIRE(depth > 0);
+  put(f.s, t, "c", "1");
+  REQUIRE_MESSAGE(sm1::rollback(f.s, depth) == 0, sm1::errmsg());
+  put(f.s, t, "d", "1");
+  commit_xct(f.s);
+  CHECK(syncs == 2);
+  f.s->db->test_before_sync = nullptr;
+
+  begin_xct(f.s);
+  CHECK(get(f.s, t, "a") == "1");
+  CHECK(get(f.s, t, "b") == "1");
+  CHECK(get(f.s, t, "c") == "<none>");
+  CHECK(get(f.s, t, "d") == "1");
+  CHECK(get(f.s, r, "a") == "1");
+  CHECK(get(f.s, r, "b") == "1");
+  commit_xct(f.s);
+}
