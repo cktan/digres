@@ -20,6 +20,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT
 #include "doctest.h"
 #include "doctest_active.h"
+#include "doctest_nosync.h"
 #include "util.h"
 
 #include <string.h>

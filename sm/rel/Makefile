@@ -56,20 +56,28 @@ else
 TESTS := $(filter-out $(DEBUG_ONLY),$(sort $(wildcard test/*.rel)))
 endif
 
-# Each run's databases are in a directory of its own, REL_TMP, which
-# the tests make theirs under: runs side by side, by one user or two,
-# do not meet. It is removed after a run that passes, kept after one
-# that fails, for a look.
+# The tests run REL_JOBS at a time: most of a test's time is waiting for
+# the disk. Each test has a directory of its own, REL_TMP, which it makes
+# its databases under: runs side by side, by one user or two, do not meet.
+# A test's output is printed at once when it ends, so that the outputs do
+# not mix. The directories are removed after a run that passes, kept after
+# one that fails, for a look.
+REL_JOBS ?= 4
 test: $(BIN)
 	@mkdir -p test
-	@REL_TMP=$$(mktemp -d "$${TMPDIR:-/tmp}/sm_rel_test.XXXXXX") && \
-	export REL_TMP && \
-	for t in $(TESTS); do \
-		if [ -f "$$t" ]; then \
-			echo "Running $$t..."; \
-			$(BIN) "$$t" || { echo "kept $$REL_TMP"; exit 1; }; \
-		fi \
-	done && rm -rf "$$REL_TMP"
+	@REL_BASE=$$(mktemp -d "$${TMPDIR:-/tmp}/sm_rel_test.XXXXXX") && \
+	export REL_BASE && \
+	printf '%s\n' $(TESTS) | xargs -P $(REL_JOBS) -I{} sh -c ' \
+		t={}; \
+		[ -f "$$t" ] || exit 0; \
+		d=$$REL_BASE/$$(basename $$t .rel); \
+		mkdir -p $$d; \
+		if REL_TMP=$$d $(BIN) $$t > $$d.log 2>&1; then rc=0; else rc=1; fi; \
+		{ echo "Running $$t..."; cat $$d.log; \
+		  [ $$rc -eq 0 ] || echo "$$t: FAILED; kept $$d"; } > $$d.out; \
+		cat $$d.out; \
+		[ $$rc -eq 0 ] || exit 255' && \
+	rm -rf "$$REL_BASE"
 	@echo "All rel tests passed."
 
 format:

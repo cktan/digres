@@ -293,20 +293,13 @@ tsan: $(LIBSQ) $(LIBTY) $(LIBFX) $(LIBSM_TSAN) $(LIBAA_TSAN) $(ROCKSDB_TSAN)
 .PHONY: test
 test:
 	$(MAKE) all
-	SQ_PARSE="$(CURDIR)/build/digres --parse" $(SQ)/test/run.sh
-	test/run.sh
 	# initdb.sh drops pg_global with sm's driver, to make a data directory
 	# from before digres kept roles.
 	$(MAKE) -C $(SM)/rel
-	test/initdb.sh
 	$(MAKE) build/numbin
-	test/server.sh
-	test/colcursor.sh
-	test/fx_scan.sh
-	test/estimate_drift.sh
 	$(MAKE) build/slt
-	test/slt.sh $(SLT_QUICK)
-	test/pgregress/pgregress.py -j 4 test
+	# The stages share nothing: stages.sh runs them side by side.
+	test/stages.sh $(SQ) $(SLT_QUICK)
 
 # The sqllogictest files make test runs: all but select5.test, whose
 # joins of up to 64 tables take three minutes in this build to plan.

@@ -31,16 +31,31 @@ test: PASSED (ty sm/sm0 sm/sm1 sm/sm2 sm/sm3 sm/rel sq aa dg)
 rel; `./test.sh sm/sm1` one level. A commit on a `wip-`
 branch runs the parts it changes and the parts that build on
 them; a merge into `main` runs them all
-([`CLAUDE.md`](CLAUDE.md)). digres's log ends with these lines:
+([`CLAUDE.md`](CLAUDE.md)). digres's tests run in stages side by
+side (`dg/test/stages.sh`): the `.sql` files, `initdb`,
+`server.sh`, `fx_scan.sh`, the drift check, the sqllogictest
+files, pgregress and sq's parser check. Each stage has a log of
+its own, `dg/build/test/stages/STAGE.log`. A stage that fails has
+its log printed. The log of the dg part ends with these lines:
 
 ```
-run: PASSED (124 files)
-run: PASSED (50 files, alone and in 8 sessions)
-initdb: PASSED
-server: PASSED
-slt: PASSED (65 files on digres, 11076 records, 19 skipped)
-all 231 ok
+sq_parse: PASSED (2 s)
+initdb: PASSED (3 s)
+colcursor: PASSED (6 s)
+slt: PASSED (78 s)
+estimate_drift: PASSED (138 s)
+run: PASSED (213 s)
+fx_scan: PASSED (225 s)
+pgregress: PASSED (269 s)
+server: PASSED (285 s)
 ```
+
+The test binaries of sm's levels and of aa do not sync files
+(`ext/doctest/doctest_nosync.h`): their `fsync()` and
+`fdatasync()` return at once. A power loss is not a thing a
+test can make, and the syncs of a RocksDB create and open were
+more than half of the time of these tests. To sync for real, set
+`TEST_REAL_SYNC=1` in the environment.
 
 One part's alone is `make -j4 test-ty`, `test-sm`, `test-sq`,
 `test-aa` or `test-dg`, on the debug build too. The output is

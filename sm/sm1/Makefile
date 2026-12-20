@@ -179,8 +179,9 @@ test: all scenarios
 # versioned stores and on chained ones (DRIVER.md §7), against the
 # one expected transcript.
 # The scenarios run MVCC_JOBS at a time (mvcc/scenarios.sh): each run of
-# the driver has a home directory of its own.
-MVCC_JOBS ?= 8
+# the driver has a home directory of its own. A step that blocks waits
+# 250 ms in the driver, with the cores idle, so more jobs than cores run.
+MVCC_JOBS ?= 16
 scenarios: $(DRIVER)
 	@mvcc/scenarios.sh $(DRIVER) $(SCRIPT_OUT) $(SCRIPT_GOOD) $(MVCC_JOBS) \
 	    $(SCRIPTS)

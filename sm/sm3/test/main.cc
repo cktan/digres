@@ -11,3 +11,4 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 #include "doctest_active.h"
+#include "doctest_nosync.h"
