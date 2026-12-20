@@ -1590,6 +1590,39 @@ is the fault of dg issue 48 without a rollback.
   delete in each transaction, would then read its delta store
   in a job at each commit.
 
+### dg issue 53: ANALYZE undercounts a skewed column's values
+
+**Open (P3), measured 2026-12-20 on `f241c2e7`.** `ANALYZE` can
+record far too few distinct values for a column where a few
+values are common and many are rare. The planner then expects too
+many rows for a value that is not in the list of common values.
+Query results are correct.
+
+**Reproduction.** Load 3,004,000 rows into a table, with a column
+`floor(exp(ln(1e6) * random()))::int8`, and analyze it at target
+100. Over 5 samples, in sm3:
+
+| Table | Recorded | True |
+| --- | --- | --- |
+| column store | 23,229 to 23,873 | 446,713 |
+| row store, no primary key | 23,304 to 24,177 | 446,713 |
+
+**Cause.** The sample has 30,000 rows, and most rare values are
+not in it. The estimator is PostgreSQL's
+(`compute_scalar_stats()` in `sm/sm3/src/analyze/estimate.cc`),
+so PostgreSQL should have the same error; this was not measured.
+The floor from the RG keys does not help: the ranges of all RGs
+overlap.
+
+**Workaround.** A higher `default_statistics_target` for the
+`ANALYZE`. It samples more rows; its effect was not measured.
+
+**What closes it.** For a column store table, a sketch of each
+column in each RG: 416,576 in a prototype, for 1.5% more disk
+([`sm/COLSKETCH_PLAN.md`](sm/COLSKETCH_PLAN.md)). It is deferred
+until a workload needs it. No fix is designed for a row store
+table.
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
