@@ -1979,7 +1979,7 @@ GID in use leaves the counts of the other transaction.
 
 ### dg issue 62: a prepare can lose the seal counts of a reused GID
 
-**Open (P3), reproduced on `be1cc966` through the sm3 API.**
+**In progress (P3), on `wip-dg-issues-62-64`, reproduced on `be1cc966` through the sm3 API.**
 The transaction that reserves a global transaction ID (GID)
 in sm1 can lose its column store counts in sm3. The winning
 transaction commits. The sealer can miss a full row group.
@@ -2010,7 +2010,7 @@ Test concurrent prepares and reuse during resolution.
 
 ### dg issue 63: a failed prepare keeps counts past savepoint rollback
 
-**Open (P3), reproduced on `be1cc966` through the sm3 API.**
+**In progress (P3), on `wip-dg-issues-62-64`, reproduced on `be1cc966` through the sm3 API.**
 A rejected prepare can leave seal counts for inserts that a
 subsequent savepoint rollback removes.
 
@@ -2037,7 +2037,7 @@ to a savepoint and a later seal.
 
 ### dg issue 64: a stale row group range can halve a distinct estimate
 
-**Open (P3), reproduced on `be1cc966`.** A row group with
+**In progress (P3), on `wip-dg-issues-62-64`, reproduced on `be1cc966`.** A row group with
 one live value can hide the counts of disjoint row groups
 when its original range spans them.
 
