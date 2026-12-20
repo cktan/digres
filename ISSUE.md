@@ -913,6 +913,96 @@ allocation in the reproduction.
 
 [lsm-batch]: dg/src/backend/access/sm/smstore.c
 
+### dg issue 36: a column store's row estimate drifts after writes
+
+**Open (P2).** Measured 2026-12-20 on a release build of
+2026-12-19. `ANALYZE` counts the rows exactly. After later
+writes, the planner's row estimate is far too high, until the
+next `ANALYZE`. digres has no automatic analyze. Query results
+stay correct, but the planner can choose a bad plan.
+
+**Reproduction.** Use a new psql session for each `EXPLAIN`: a
+session keeps an estimate for 10 seconds.
+
+```sql
+CREATE TABLE g WITH (storage = columnar) AS
+SELECT i AS id, i/1000 AS clust, (random()*1000000)::int AS uni,
+       CASE WHEN random() < 0.1 THEN 1
+            ELSE (random()*1000)::int + 2 END AS skew,
+       CASE WHEN random() < 0.25 THEN NULL ELSE i%7 END AS nul,
+       'v'||(i%500) AS txt
+FROM generate_series(1, 100000) i;
+ANALYZE g;
+-- Insert 5,000 more rows with the same SELECT, then:
+EXPLAIN SELECT * FROM g;
+```
+
+Each step follows the one above it, with no `ANALYZE` between.
+The row store is the same table with no `WITH` clause.
+
+| Step | True rows | Column store estimate | Row store estimate |
+| --- | --- | --- | --- |
+| `ANALYZE` | 100,000 | 100,000 | 100,000 |
+| insert 5,000 | 105,000 | 132,578 | 105,007 |
+| insert 7,000 more | 112,000 | 297,434 | 112,014 |
+| delete `id % 10 = 0` | 100,800 | 299,622 | 130,807 |
+| delete `id % 10 < 6` | 44,800 | 980,286 | 224,763 |
+| `ANALYZE` | 44,800 | 44,800 | 44,800 |
+
+**Cause.** `growth()` in `dg/src/backend/access/sm/smstore.c`
+scales the analyzed row count by the bytes before compression,
+now over then.
+
+- **The units differ.** For a column store table, `tbl_size()`
+  in `sm/sm3/src/table/table.cc` adds the bytes of the CG files
+  to `raw`. Those bytes are compressed. The delta store's bytes
+  are not, so a new row counts for many sealed rows.
+- **Old versions and tombstones count as growth.** A seal and a
+  delete add bytes to the memtable, and no rows. This part also
+  affects a row store table after a delete.
+
+**What closes it.** Take the sealed rows from the RG keys, which
+`col_bytes()` already reads for the size, and use bytes for the
+delta store alone. Two parts need a design first:
+
+- the rows deleted since the seal, as their markers are not in
+  the RG key;
+- the old versions and tombstones in the delta store's bytes.
+
+A test must check the estimate after each step of the table
+above, for both kinds of table.
+
+### dg issue 37: ANALYZE undercounts a clustered column's values
+
+**Open (P3).** Measured 2026-12-20 on a release build of
+2026-12-19. On a column store table of more than 100 RGs,
+`ANALYZE` can record too few distinct values for a column whose
+equal values are stored together.
+
+**Reproduction.** Load the table of dg issue 36 with 3,000,000
+rows, about 300 RGs, and analyze it.
+
+| Column `clust` | Recorded or estimated | True |
+| --- | --- | --- |
+| distinct values | 1,004 | 3,001 |
+| rows of `clust = 1500` | 2,982 | 1,000 |
+
+The other columns' distinct counts were right, or, for a column
+of random values, within 21%.
+
+**Cause.** `sample_columnar()` in `sm/sm3/src/analyze/sample.cc`
+reads at most `sample_rgs` (100) RGs. Each RG holds about 10
+values of `clust`, so the sample sees about 1,000. Each value is
+in the sample many times, so the estimator takes them as all the
+values there are.
+
+**What closes it.** Options, not yet chosen:
+
+- Use the distinct count, min and max of each CG, which are in
+  the RG keys of every RG. No file is read. RGs whose ranges do
+  not overlap have distinct counts that add.
+- Raise `sample_rgs`. `ANALYZE` then reads more files.
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
