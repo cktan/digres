@@ -263,6 +263,12 @@ $(OBJDIR)/%.o: src/%.c
 	@mkdir -p $(dir $@)
 	$(CXX) $(STD) $(OPT) $(CPPFLAGS) -MMD -MP -c -o $@ $<
 
+# The server under valgrind, and the statements of test/leaks.sh: the memory a
+# scan of a failed query leaves. It takes minutes and is in no make test.
+.PHONY: leaks
+leaks: all
+	test/leaks.sh
+
 # The server again, every object compiled once more for the thread
 # sanitizer, and the statements in test/ run with it, alone and in
 # sessions, and test/server.sh run on it. The sanitizer cannot map its
@@ -297,6 +303,7 @@ test:
 	test/server.sh
 	test/colcursor.sh
 	test/fx_scan.sh
+	test/estimate_drift.sh
 	$(MAKE) build/slt
 	test/slt.sh $(SLT_QUICK)
 	test/pgregress/pgregress.py -j 4 test

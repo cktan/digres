@@ -2093,6 +2093,11 @@ Why it is laid out so:
   ANALYZE found scattered are read by `MultiGet` alone, with no
   RocksDB iterator made. `../bench/` q3 on an LSM index: 262.6k to
   215.0k instructions a statement.
+- **The batch's owner is dg's session.** `sm_read_batch_free()`
+  is the scan's to call, and a failed query never ends its scan.
+  `smstore.c` lists each batch with its scan's nesting level, and
+  frees the batches left as a transaction or a subtransaction
+  aborts (dg issue 35).
 - **The row the scan is on** is the buffered row's: its key for
   `scan_key()` and WHERE CURRENT OF (`scan_at()`), its pin in the
   slot. The pins of the rows read ahead are the scan's, released

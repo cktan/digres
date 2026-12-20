@@ -14219,5 +14219,33 @@ measures of the moves into ty, steps 458 to 464.
   old one is still in its row group, so the sealed rows count it
   twice: 129,000 for at most 112,000.
 - **Left open**: a row store table still reads high after a
-  delete (`../ISSUE.md`, dg issue 38).
+  delete (`../ISSUE.md`, dg issue 38): closed by step 487.
 - **Test**: `test/server.sh`, and sm3's `test_colstore.cc`.
+
+## Step 486: a failed query's read batch is freed
+
+- **Before**: an index scan that reads rows ahead made a read
+  batch (`sm_tbl_read_batch_new()`), freed in
+  `smstore_endscan()`. A failed query ends no scan, so its batch
+  handle stayed allocated: 40 bytes for each failed query.
+- **Now**: `smstore.c` lists each batch with its scan's nesting
+  level. `smstore_endscan()` frees one and takes it off the list.
+  A transaction's end frees the rest, an aborting subtransaction
+  frees those of its level and above, and a committing one gives
+  them to its parent.
+- **Test**: `make leaks` (`test/leaks.sh`), under valgrind.
+- **Left on purpose**: the cursor of an index scan has the same
+  leak (dg issue 39).
+
+## Step 487: a row store's rows are limited by its _ids
+
+- **Before**: a row store table's estimate scaled the analyzed
+  rows by its bytes, and a delete adds bytes to a memtable: 224,763
+  for 44,800 rows after the deletes of dg issue 36.
+- **Now**: `row_store_rows()` takes the lower of the bytes' rows
+  and the analyzed rows plus the `_id`s drawn since, as
+  `column_store_rows()` does. A table with a primary key draws no
+  `_id` and is not limited.
+- **Test**: `test/estimate_drift.sh`, in `make test`: both kinds of
+  table, with inserts by a bulk load and by `ON CONFLICT DO
+  NOTHING`. Its deletes run in the bulk pass only, for dg issue 40.

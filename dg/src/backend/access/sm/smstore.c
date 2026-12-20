@@ -206,11 +206,23 @@ struct name_entry_t {
 static constexpr int size_cache_age = 10000;
 
 /*
+ * A read batch an index scan made (ra_read()), and the nesting level the scan
+ * began at. The scan frees it as it ends, but a query that fails ends no
+ * scan: the transaction frees what is left (free_read_batches()).
+ */
+struct held_batch_t {
+  sm_read_batch_t *batch;
+  int level;
+};
+
+/*
  * This session's state in sm: the tables its transaction opened, closed as
  * it ends: tcb->smstore.
  */
 struct smstore_state_t {
   open_tables_t open_tables;
+  /* The read batches of the scans not yet ended. */
+  std::vector<held_batch_t> read_batches;
   /* The pg_statistic rows it made, by relation oid << 16 | column. */
   std::unordered_map<uint64_t, statistic_entry_t> statistics;
   /* The estimates it made, by table oid << 32 | index oid, 0 for the heap. */
@@ -442,6 +454,26 @@ template <class F> static int waiting(F f) {
 }
 
 /*
+ * Free the read batches of the scans that began at nesting level or below
+ * the number given: level 0 frees all. A scan of the aborting transaction or
+ * subtransaction is gone with its memory context, and was never ended, so
+ * its batch is no one's: sm let go of the iterator in it as the transaction
+ * ended, and only its handle is left (sm.h).
+ */
+static void free_read_batches(int level) {
+  std::vector<held_batch_t> &held = tcb->smstore->read_batches;
+  size_t kept = 0;
+
+  for (const held_batch_t &h : held) {
+    if (h.level >= level)
+      sm_read_batch_free(h.batch);
+    else
+      held[kept++] = h;
+  }
+  held.resize(kept);
+}
+
+/*
  * Close the tables the aborting subtransaction opened: sm's rollback undid
  * what they did, a truncate's new store among it, and released their locks,
  * so a handle of them is stale.  The next use opens one afresh.  A cursor's
@@ -478,6 +510,8 @@ static void close_tables(void) {
       sm_tbl_close(ot.tbl);
   open_tables().clear();
   tcb->smstore->held_views.clear();
+  /* No scan lives past the transaction: a failed query ended none. */
+  free_read_batches(0);
   savepoints = NIL;
   open_scans.clear();
   /* The kept row's pin goes with the transaction, which releases it. */
@@ -562,6 +596,10 @@ void smstore_subcommit(void) {
   for (held_view_t &h : tcb->smstore->held_views)
     if (h.level >= level)
       h.level = level - 1;
+  /* So are the batches of its scans that live on. */
+  for (held_batch_t &b : tcb->smstore->read_batches)
+    if (b.level >= level)
+      b.level = level - 1;
 }
 
 static sm_tbl_t *held_table(Oid oid, sm_lockmode_t mode);
@@ -600,6 +638,8 @@ void smstore_subabort(void) {
     (void)sm_forget(session(), depth);
   }
   close_subxact_tables();
+  /* Its scans are gone, ended or not. */
+  free_read_batches(GetCurrentTransactionNestLevel());
 }
 
 /*
@@ -3404,6 +3444,8 @@ struct smstore_scan_t {
    */
   bool partial;
   bool ra_done;
+  /* The nesting level the scan began at: its read batch's (held_batch_t). */
+  int level;
   int ra_n;
   int ra_at;
   int ra_batch;
@@ -4142,12 +4184,21 @@ bool smstore_scan_nth(smstore_scan_t *scan, uint64 n, TupleTableSlot *slot) {
   return true;
 }
 
+/* Free a scan's read batch, and forget it: no one else is to free it. */
+static void release_read_batch(sm_read_batch_t *batch) {
+  if (NULL == batch)
+    return;
+  std::erase_if(tcb->smstore->read_batches,
+                [batch](const held_batch_t &h) { return h.batch == batch; });
+  sm_read_batch_free(batch);
+}
+
 /* End a scan; the table stays open until the transaction ends. */
 void smstore_endscan(smstore_scan_t *scan) {
   std::erase(open_scans, scan);
   sm_row_scanclose(scan->cursor);
   sm_idx_scanclose(scan->icursor);
-  sm_read_batch_free(scan->ra_iter);
+  release_read_batch(scan->ra_iter);
   /* The row it read last by rowno is no one's now, nor those read ahead. */
   sm_unpin(&scan->ref);
   for (int i = scan->ra_at; i < scan->ra_n; i++)
@@ -6773,6 +6824,28 @@ static double column_store_rows(sm_tbl_t *tbl, const sm_stats_t &st,
 }
 
 /*
+ * The rows of a row store table, by its last analyze st, and its bytes now,
+ * in *now.
+ * 1. Scale the analyzed rows by the bytes now over the bytes then (growth()).
+ * 2. Limit them by the analyzed rows and the _ids drawn since: a delete adds
+ *    bytes to a memtable and takes no row away, and an _id is drawn for each
+ *    insert.  A table with a primary key draws none, and is not limited, nor
+ *    is a table truncated since, whose _id limit is below the analyze's.
+ */
+static double row_store_rows(sm_tbl_t *tbl, const sm_stats_t &st, double *now) {
+  double rows = st.live_rows * growth(tbl, st, now);
+  uint64_t n;
+
+  if (0 == st.rowno_limit)
+    return rows;
+  if (sm_tbl_rowno_limit(tbl, &n) != 0)
+    sm_error("read a table's row numbers");
+  if (n < st.rowno_limit)
+    return rows;
+  return std::min(rows, st.live_rows + (double)(n - st.rowno_limit));
+}
+
+/*
  * A table's pages and rows for the planner (STATISTICS.md section 2.2): its
  * bytes now, in 8 KB pages, and the rows the last analyze counted, grown or
  * shrunk with its bytes since, or a column store's by its row groups and
@@ -6800,7 +6873,7 @@ bool smstore_estimate_size(Oid oid, double *pages, double *tuples) {
   if (st != nullptr) {
     double rows = sm_tbl_def(tbl)->column_store
                       ? column_store_rows(tbl, *st, &now)
-                      : st->live_rows * growth(tbl, *st, &now);
+                      : row_store_rows(tbl, *st, &now);
 
     if (now > 0) {
       e.found = true;
@@ -9517,6 +9590,7 @@ smstore_scan_t *smstore_index_beginscan(Relation heap, Relation index,
   scan->ra_rows = !form->indisprimary && !scan->tree;
   scan->ra_point = scan->point && scan->narrays > 0;
   scan->ra_batch = 1;
+  scan->level = GetCurrentTransactionNestLevel();
   if (!scan->empty && !scan->ra_point)
     open_probe(scan);
   open_scans.push_back(scan);
@@ -9552,9 +9626,15 @@ static void ra_read(smstore_scan_t *scan, int n) {
   for (int i = 0; i < n; i++)
     keys[i] = scan->ra_key[i];
   /* A batch of one reads by MultiGet alone, and keeps nothing. */
-  if (n > 1 && scan->ra_iter == NULL &&
-      sm_tbl_read_batch_new(scan->tbl, scan->index, &scan->ra_iter) != 0)
-    sm_error("read rows");
+  if (n > 1 && scan->ra_iter == NULL) {
+    std::vector<held_batch_t> &held = tcb->smstore->read_batches;
+
+    /* Room first, so that a batch made is always held and cannot leak. */
+    held.reserve(held.size() + 1);
+    if (sm_tbl_read_batch_new(scan->tbl, scan->index, &scan->ra_iter) != 0)
+      sm_error("read rows");
+    held.push_back({scan->ra_iter, scan->level});
+  }
   if (sm_tbl_read_keys(scan->tbl, keys, scan->ra_klen, (size_t)n, scan->ra_ref,
                        tuples, tuple_lens, scan->ra_rc, scan->ra_iter) != 0)
     sm_error("read rows");

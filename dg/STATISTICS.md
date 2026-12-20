@@ -82,6 +82,10 @@ Where it stood before §3 was built.
     not deletes. A table with a primary key draws no row
     numbers
     ([`../sm/ROWSTORE.md`](../sm/ROWSTORE.md#22-the-row-and-its-index-entries) §2.2), and its bytes scale it still;
+  - those tuples are at most `rec.live_rows + N now − N then`
+    for a table without a primary key, as a delete adds bytes to
+    a memtable and takes no row away (not for a table truncated
+    since, whose `N now` is below `N then`);
   - pages are `⌈now / 8192⌉`, at least 1; `allvisfrac` 1, as
     there is no visibility map.
 - **Analyzed, a column store table**: its pages as above, and

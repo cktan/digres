@@ -97,6 +97,12 @@ The import itself is not built yet
   ([`test/regress/README.md`](test/regress/README.md)). It only
   measures, and is in no `make test`; it takes four minutes.
 
+- **`make -j4 leaks`** runs the server under valgrind and the
+  statements of `test/leaks.sh`: the memory a scan of a failed
+  query leaves behind. It takes minutes, and is in no `make
+  test`. Run it for any change to how a scan, a cursor or a batch
+  is freed.
+
 - **`make -j4 pgregress`** runs the same files as ported to
   digres
   ([`test/pgregress/README.md`](test/pgregress/README.md)): each
