@@ -14329,3 +14329,16 @@ measures of the moves into ty, steps 458 to 464.
   cursor.
 - **Test**: `test/cursor_index_reload.sql`.
 
+## Step 492: the distinct count from the RG keys is a safe floor
+
+- **Before**: the count of a clustered column from the RG keys (dg
+  issue 37) counted NaN and the infinities in every row group, added
+  the whole count of ranges that overlap, and found a column by a walk
+  of each row group's list, for each column (dg issues 49 to 51).
+- **Now**: NaN and the infinities count once; overlapping ranges form
+  a group that counts as its largest range, and the rule of 1 overlap
+  in 20 is gone; a column is found by binary search, and the pass is
+  skipped if the sample takes every row.
+- **Test**: `sm/sm3/test/test_colstore.cc`, with NaN and the
+  infinities, overlapping ranges, and a dropped column.
+

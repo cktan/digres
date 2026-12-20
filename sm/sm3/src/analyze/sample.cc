@@ -349,15 +349,22 @@ constexpr uint64_t sample_rgs = 100;
  * They can when the column is clustered, its row groups' ranges of values
  * apart, as a column that grows with the _id is. No file is read.
  * 1. Take each row group's min, max and distinct count of the column.
- *    Give up, with 0, if one has no min or has a cut min or max: a
- *    long text's, or a column of NaN.
+ *    NaN and the infinities are in the count and not in the range:
+ *    leave them out of it, and note which the row groups have. Give
+ *    up, with 0, if one has no min or has a cut min or max: a long
+ *    text's.
  * 2. Sort the ranges by min, then max.
- * 3. Walk them. A range that starts below the highest max so far
- *    overlaps; one that starts at it touches, and its min is a value
- *    that the range before has too.
- * 4. Give up if over 1 in 20 ranges overlap: the column is not
- *    clustered, and each row group would count a value it shares.
- * 5. The distinct values are the counts' sum, less one for each touch.
+ * 3. Walk them, in groups. A range that starts below the highest max
+ *    of its group overlaps it, and joins it. One that starts at that
+ *    max touches it: it starts a group, and its min is a value that
+ *    the group before has too. One that starts above it just starts a
+ *    group.
+ * 4. A group has at least as many distinct values as its largest range
+ *    has, and no more than their sum: take the largest, which is a floor
+ *    and never counts a value twice. A column that is not clustered is
+ *    one group, and gives the largest row group's count.
+ * 5. The distinct values are the groups' sum, less one for each touch,
+ *    and plus one for each special value the row groups have.
  */
 double rg_distinct_of(const std::vector<sm3::rg_meta_t> &metas,
                       const std::vector<uint64_t> &live, int32_t attnum) {
@@ -367,27 +374,32 @@ double rg_distinct_of(const std::vector<sm3::rg_meta_t> &metas,
   };
   // 1. The ranges.
   std::vector<range_t> ranges;
+  bool nan = false, pos_inf = false, neg_inf = false;
   for (size_t i = 0; i < metas.size(); i++) {
     if (0 == live[i]) {
       continue;
     }
-    const sm3::rg_col_t *col = nullptr;
-    for (const sm3::rg_col_t &c : metas[i].cols) {
-      if (c.attnum == attnum) {
-        col = &c;
-      }
-    }
-    if (nullptr == col) {
+    // The CGs are in attnum order, the _id CG first: look in log time.
+    const std::vector<sm3::rg_col_t> &cols = metas[i].cols;
+    const auto col = std::lower_bound(
+        cols.begin(), cols.end(), attnum,
+        [](const sm3::rg_col_t &c, int32_t a) { return c.attnum < a; });
+    if (cols.end() == col || attnum != col->attnum) {
       return 0;
     }
     const sm2::cg_stats_t &st = col->stats;
-    if (0 == st.distinct) {
+    nan = nan || st.has_nan;
+    pos_inf = pos_inf || st.has_pos_inf;
+    neg_inf = neg_inf || st.has_neg_inf;
+    const uint32_t specials = st.has_nan + st.has_pos_inf + st.has_neg_inf;
+    const uint32_t finite = st.distinct > specials ? st.distinct - specials : 0;
+    if (0 == finite) {
       continue;
     }
     if (st.min.empty() || st.min_cut || st.max_cut) {
       return 0;
     }
-    ranges.push_back({&st.min, &st.max, st.distinct});
+    ranges.push_back({&st.min, &st.max, finite});
   }
   if (ranges.size() < 2) {
     return 0;
@@ -398,25 +410,29 @@ double rg_distinct_of(const std::vector<sm3::rg_meta_t> &metas,
               const int c = a.min->compare(*b.min);
               return 0 != c ? c < 0 : a.max->compare(*b.max) < 0;
             });
-  // 3. The walk.
+  // 3. and 4. The groups.
   const std::string *high = ranges[0].max;
-  double sum = ranges[0].distinct;
-  uint64_t overlaps = 0, touches = 0;
+  uint32_t largest = ranges[0].distinct;
+  double sum = 0;
+  uint64_t touches = 0;
   for (size_t i = 1; i < ranges.size(); i++) {
     const int c = ranges[i].min->compare(*high);
-    overlaps += c < 0;
-    touches += 0 == c;
-    if (ranges[i].max->compare(*high) > 0) {
+    if (c < 0) {
+      largest = std::max(largest, ranges[i].distinct);
+      if (ranges[i].max->compare(*high) > 0) {
+        high = ranges[i].max;
+      }
+    } else {
+      sum += largest;
+      touches += 0 == c;
+      largest = ranges[i].distinct;
       high = ranges[i].max;
     }
-    sum += ranges[i].distinct;
   }
-  // 4. Not clustered.
-  if (overlaps * 20 > ranges.size()) {
-    return 0;
-  }
+  sum += largest;
   // 5. The count.
-  return std::max(1.0, sum - static_cast<double>(touches));
+  return std::max(1.0,
+                  sum - static_cast<double>(touches) + nan + pos_inf + neg_inf);
 }
 
 /*
@@ -462,15 +478,6 @@ int sample_columnar(sm3::table_t *table, uint64_t want, std::mt19937_64 &rng,
     live[i] = metas[i].rows - std::min<uint64_t>(ndead, metas[i].rows);
     rg_live += live[i];
   }
-  // The distinct values the RG keys say, for what a sample of row
-  // groups cannot see (dg issue 37).
-  for (const sm3::column_def_t &col : def.columns) {
-    out.rg_distinct.push_back(
-        col.dropped
-            ? 0
-            : rg_distinct_of(metas, live,
-                             static_cast<int32_t>(out.rg_distinct.size())));
-  }
   // 2. The delta store, whole.
   sm3::sample_t delta;
   reservoir_t dres{delta, want, rng};
@@ -494,6 +501,17 @@ int sample_columnar(sm3::table_t *table, uint64_t want, std::mt19937_64 &rng,
   const uint64_t total = rg_live + delta.rows_read;
   const uint64_t want_delta = total > 0 ? want * delta.rows_read / total : 0;
   const uint64_t want_rg = want - want_delta;
+  // The distinct values the RG keys say, for what a sample of row
+  // groups cannot see (dg issue 37). A sample of every row sees them
+  // all. This comes before the reads, which take the row groups' metas.
+  if (total > want) {
+    for (size_t c = 0; c < def.columns.size(); c++) {
+      out.rg_distinct.push_back(
+          def.columns[c].dropped
+              ? 0
+              : rg_distinct_of(metas, live, static_cast<int32_t>(c)));
+    }
+  }
   // 4. The row groups chosen, and a reservoir of each.
   uint64_t bytes = 0;
   std::vector<uint64_t> pick =

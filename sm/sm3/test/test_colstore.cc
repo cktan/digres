@@ -2776,6 +2776,136 @@ TEST_CASE("ANALYZE counts a clustered column's values from the RG keys") {
 
 namespace {
 
+/*
+ * Load rows into the column store table oid by a bulk load, row i by
+ * row_of(i, values, nulls), then ANALYZE it at target 10 and give the
+ * distinct count of its column at position report as the planner reads
+ * it: a negative one is a fraction of the rows.
+ */
+template <class F>
+double analyzed_distinct(col_db_t &db, uint64_t oid, int rows, F row_of,
+                         int32_t report = 1) {
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, oid, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::loader_t *l = nullptr;
+  REQUIRE(sm3::tbl_load_open(t, l) == 0);
+  for (int i = 0; i < rows; i++) {
+    sm2::datum_t d[4] = {};
+    bool null[4] = {false, false, false, false};
+    row_of(i, d, null);
+    uint64_t id = 0;
+    REQUIRE(sm3::tbl_load_add(l, d, null, id) == 0);
+  }
+  REQUIRE(sm3::tbl_load_close(l) == 0);
+  sm3::tbl_close(t);
+  db.commit();
+  db.begin();
+  REQUIRE(sm3::tbl_open(db.ss, oid, sm1::SM_LOCKMODE_IS, t) == 0);
+  std::mt19937_64 rng(7);
+  REQUIRE_MESSAGE(sm3::analyze_table(t, 10, rng) == 0, sm1::errmsg());
+  sm3::tbl_close(t);
+  db.commit();
+  db.begin();
+  std::shared_ptr<const sm3::stats_t> st;
+  REQUIRE(sm3::cat_get_stats(db.ss, oid, st) == 0);
+  REQUIRE(st != nullptr);
+  double d = 0;
+  for (const sm3::stat_t &stat : st->stats) {
+    if (stat.position == report && !stat.has_index) {
+      d = stat.distinct;
+    }
+  }
+  db.commit();
+  return d < 0 ? -d * rows : d;
+}
+
+} // namespace
+
+// Verify a special value of a float column counts once, not once in each
+// row group, in ANALYZE's distinct count from the RG keys (dg issue 49).
+// 1. Load 100 row groups of 100 rows: in each, one finite value, NaN, +inf
+//    and -inf, 25 rows each. The finite value of a row group is its own.
+// 2. ANALYZE at target 10: the sample is 3,000 of the 10,000 rows.
+// 3. The column has 103 distinct values, not the 400 that the row groups'
+//    counts sum to.
+TEST_CASE("ANALYZE counts NaN and the infinities once") {
+  col_db_t db(100);
+  db.begin();
+  std::vector<sm3::column_spec_t> cols = {
+      {"a", sm2::type_int4.code, -1, true},
+      {"v", sm2::type_float8.code, -1, false}};
+  uint64_t c = 0;
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "special", cols, c, true) ==
+          0);
+  db.commit();
+  const double inf = std::numeric_limits<double>::infinity();
+  const double got =
+      analyzed_distinct(db, c, 10000, [&](int i, sm2::datum_t *d, bool *) {
+        const double v[4] = {static_cast<double>(i / 100), std::nan(""), inf,
+                             -inf};
+        d[0] = sm2::datum_from_int32(i);
+        d[1] = sm2::datum_from_double(v[i % 4]);
+      });
+  CHECK(got == 103.0);
+}
+
+// Verify row groups whose ranges overlap do not add their values, in
+// ANALYZE's distinct count from the RG keys (dg issue 50).
+// 1. Load 100 row groups of 100 rows. In each of the first five, the same
+//    100 values; in each of the other 95, one value of its own, past them.
+// 2. ANALYZE at target 10: the sample is 3,000 of the 10,000 rows.
+// 3. The column has 195 distinct values, not the 595 that the counts sum
+//    to, though 4 overlaps in 100 row groups are under 1 in 20.
+TEST_CASE("ANALYZE does not add the values of overlapping row groups") {
+  col_db_t db(100);
+  db.begin();
+  std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true},
+                                          {"b", sm2::type_int4.code, -1, true}};
+  uint64_t c = 0;
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "overlap", cols, c, true) ==
+          0);
+  db.commit();
+  const double got =
+      analyzed_distinct(db, c, 10000, [](int i, sm2::datum_t *d, bool *) {
+        const int rg = i / 100;
+        d[0] = sm2::datum_from_int32(i);
+        d[1] = sm2::datum_from_int32(rg < 5 ? i % 100 : 1000 + rg);
+      });
+  CHECK(got == 195.0);
+}
+
+// Verify ANALYZE finds a column's CG in the RG keys when a column before
+// it was dropped, so that its position is not its place (dg issue 51).
+// 1. Make a table of three columns, drop the middle one, and load 200
+//    row groups of 100 rows, the last column i / 10: 2,000 values.
+// 2. ANALYZE at target 10: the sample reads 100 of the 200 row groups.
+// 3. The last column has 2,000 distinct values, as its RG keys say, and
+//    not the 1,000 that the sample sees.
+TEST_CASE("ANALYZE finds a column's RG keys after a dropped column") {
+  col_db_t db(100);
+  db.begin();
+  std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true},
+                                          {"x", sm2::type_int4.code, -1, false},
+                                          {"b", sm2::type_int4.code, -1, true}};
+  uint64_t c = 0;
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "dropped", cols, c, true) ==
+          0);
+  REQUIRE_MESSAGE(sm3::drop_column(db.ss, c, "x") == 0, sm1::errmsg());
+  db.commit();
+  const double got = analyzed_distinct(
+      db, c, 20000,
+      [](int i, sm2::datum_t *d, bool *null) {
+        d[0] = sm2::datum_from_int32(i);
+        null[1] = true;
+        d[2] = sm2::datum_from_int32(i / 10);
+      },
+      2);
+  CHECK(got == 2000.0);
+}
+
+namespace {
+
 /* The TOAST chunks of table oid that ss's open transaction sees. */
 size_t toast_chunks(sm3::session_t *ss, sm1::session_t *s, uint64_t oid) {
   std::shared_ptr<const sm3::table_def_t> def = sm3::cat_get_table(ss, oid);

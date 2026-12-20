@@ -1021,10 +1021,9 @@ values there are.
 sorts each column's RG ranges, which it has already read for every
 RG, and sums their distinct counts, less one for each RG that starts
 at the value the one before ends at (`rg_distinct_of()`). It does so
-only if at most 1 RG in 20 overlaps the ranges before it, so a
-column of random values is left to the sample. The sum is a floor
-under the sample's count, passed to `compute_scalar_stats()`; a
-column with a long text, a NaN or no value is left to the sample.
+as a floor under the sample's count, passed to
+`compute_scalar_stats()`; dg issues 49 to 51 refined how. A
+column with a long text or no value is left to the sample.
 No file is read, and nothing is kept. The deleted rows of an RG
 stay in its count until it is compacted, so the sum can be high.
 The table of this issue gave 1,004 distinct values and now gives
@@ -1479,7 +1478,8 @@ one more integer.
 
 ### dg issue 49: ANALYZE counts special values once per row group
 
-**Open (P3), reproduced on `9eb4fc73`.** The planner can use a
+**Closed 2026-12-20 (was P3), reproduced on `9eb4fc73`.**
+The planner can use a
 distinct count higher than the true count for a clustered
 column that contains NaN or infinities.
 
@@ -1498,16 +1498,21 @@ distinct count includes them. [The row group sum][stats-rg]
 sees disjoint finite ranges and counts each special value
 again in each row group.
 
-**What closes it.** Count each special value at most once
-when combining the row groups. Test a column that has both
-finite and special values in the same groups.
+**The fix.** `rg_distinct_of()` takes NaN and the infinities out of
+each row group's count, as they are out of its range, and adds each
+once, if any row group has it. The reproduction now gives 103.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`: 100 row groups, each with
+one finite value, NaN, +infinity and -infinity, give 103, where
+they gave 400.
 
 [stats-special]: ty/src/chunk.cc#L728
 [stats-rg]: sm/sm3/src/analyze/sample.cc#L383
 
 ### dg issue 50: ANALYZE overcounts values in overlapping row groups
 
-**Open (P3), reproduced on `9eb4fc73`.** A few overlapping
+**Closed 2026-12-20 (was P3), reproduced on `9eb4fc73`.**
+A few overlapping
 ranges can inflate the planner's distinct count for a
 clustered column.
 
@@ -1525,14 +1530,20 @@ one overlap per 20 row groups. It adds the whole distinct
 count of every accepted range and subtracts only shared
 endpoints. Four overlaps pass the check in this example.
 
-**What closes it.** Use a conservative count when ranges
-overlap. Test repeated ranges below the overlap threshold.
+**The fix.** Ranges that overlap form a group, and a group counts as
+its largest range: a floor, which never counts a value twice. The
+rule of 1 overlap in 20 is gone. A column that is not clustered is
+one group, with a low floor, and the sample's count stands. The
+reproduction now gives 195.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`: five row groups of the same
+100 values and 95 of one value each give 195, where they gave 595.
 
 [stats-range-walk]: sm/sm3/src/analyze/sample.cc#L401
 
 ### dg issue 51: ANALYZE revisits row group metadata for each column
 
-**Open (P3), found by inspection of `9eb4fc73`.**
+**Closed 2026-12-20 (was P3), found by inspection of `9eb4fc73`.**
 [The distinct count pass][stats-rg-loop] calls
 `rg_distinct_of()` for each column. For each live row group,
 that call walks all column entries to locate the requested
@@ -1541,9 +1552,14 @@ can require about a billion entry checks before sorting
 the ranges. This pass also runs when the sample reads
 every row and `ANALYZE` skips the metadata estimate.
 
-**What closes it.** Collect the ranges in one pass over
-each row group's column entries. Verify the number of
-entry checks on a wide table.
+**The fix.** `rg_distinct_of()` finds a column's CG in an RG's list by
+binary search on its attnum, as the CGs are in attnum order. The pass
+runs only if the sample cannot take every row.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`: a table with a dropped column
+before the last one, where a column's position is not its place in the
+list, still gets its floor (2,000 values, where the sample sees
+1,008). The cost of the walk is not tested.
 
 [stats-rg-loop]: sm/sm3/src/analyze/sample.cc#L465
 
