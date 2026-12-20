@@ -2198,6 +2198,71 @@ Test this separately from the list of most common values.
 
 [sketch-rule-order]: sm/COLANALYZE_PLAN.md#L108
 
+### dg issue 69: the OLTP benchmark reports success after failed rounds
+
+**Open (P3), reproduced on `c079d48e` with stub commands.**
+The OLTP benchmark can report a median from fewer rounds than
+requested and exit successfully. It discards the client error.
+
+**Reproduction.** Run three rounds with stub `pgbench` output
+of 10, 30 and 90 TPS. The driver reports a median of 30. Make
+the second round fail with exit status 2 and no TPS line. The
+driver prints 50, omits the error, and exits with status zero.
+When every round fails, it exits zero with an empty table.
+
+**Cause.** [The workload pipeline][oltp-workload] keeps only
+lines with TPS. Its status comes from `sed`. The surrounding
+`echo` writes a record even without TPS. The report drops that
+record and computes a median from what remains.
+
+**What closes it.** Keep each workload's log and check the
+client's exit status. Report the failed run and require the
+requested number of successful rounds for a complete table.
+
+[oltp-workload]: bench.oltp/run.sh#L87
+
+### dg issue 70: overlapping OLTP runs remove each other's data
+
+**Open (P3), reproduced on `c079d48e` with stub commands.**
+Two runs with different ports still share one work directory.
+The second run deletes the first run's data and logs.
+
+**Reproduction.** Pause the first run while it loads the
+database, after it creates its data directory. Put a marker
+file in that directory. Start another run with a different
+`PORT`. The second run replaces the data directory. The
+marker disappears while the first driver is still running.
+
+**Cause.** [Startup][oltp-workdir] removes `build/run` before
+creating a new workspace. Every invocation uses this path.
+
+**What closes it.** Give each invocation its own workspace
+or reject a concurrent run before removing existing files.
+
+[oltp-workdir]: bench.oltp/run.sh#L23
+
+### dg issue 71: terminating the OLTP benchmark leaves its server running
+
+**Open (P3), reproduced on `c079d48e` with stub commands.**
+Terminating the benchmark driver can leave the server and
+socket directory behind.
+
+**Reproduction.** Pause a run during the load and send
+`SIGTERM` to the benchmark driver. The driver exits. The
+server process is still alive and the socket directory
+still exists.
+
+**Cause.** [The driver][oltp-server] starts a background
+server. It calls `stop()` on the normal path and selected
+errors. It has no signal or exit cleanup for the server
+or its socket directory.
+
+**What closes it.** Stop and wait for the owned server and
+remove its socket directory when the driver exits. Test
+termination during the load and during a measured round.
+
+[oltp-server]: bench.oltp/run.sh#L56
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
