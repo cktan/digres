@@ -2098,6 +2098,12 @@ Why it is laid out so:
   `smstore.c` lists each batch with its scan's nesting level, and
   frees the batches left as a transaction or a subtransaction
   aborts (dg issue 35).
+- **A cursor's owner is dg's session too.** `sm_row_scanclose()`
+  and `sm_idx_scanclose()` are the scan's to call. The next begin
+  frees only sm1's part of a cursor nobody closed. `smstore.c`
+  lists each cursor with its scan's nesting level, and closes the
+  cursors left as a transaction or a subtransaction aborts, before
+  it closes the tables (dg issue 41).
 - **The row the scan is on** is the buffered row's: its key for
   `scan_key()` and WHERE CURRENT OF (`scan_at()`), its pin in the
   slot. The pins of the rows read ahead are the scan's, released

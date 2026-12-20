@@ -1095,7 +1095,7 @@ before the fix (130,807 after the first delete).
 
 ### dg issue 41: an index scan's cursor leaks on error
 
-**Open (P3).** Found 2026-12-20 by the valgrind run of dg
+**Closed 2026-12-20.** Found 2026-12-20 by the valgrind run of dg
 issue 35. A failed query ends no scan. The index scan of
 `sm_idx_scanopen()` allocates a cursor
 (`sm2::idx_scan()`, `sm/sm2/src/index.cc`). Transaction abort
@@ -1106,10 +1106,40 @@ allocated, as the read batch of dg issue 35 did.
 valgrind (`make leaks` in `dg/`). The report lists one block of
 176 bytes, `sm2::idx_scan`, for each failed query.
 
-**What closes it.** Give the cursor an owner that frees it as
-the transaction aborts, as `read_batches` does for the batch.
-Check the cursors of a table's row scan the same way: this run
-did not use one.
+**More than the report said.** The row scans leaked too, and
+more: a cursor of `sm_row_scanopen()`, of `sm_row_scanopen_columns()`
+and of `sm_row_scanopen_with_index()` is 600 bytes (`sm3::scan_t`),
+and an index cursor is 176. A tree index's cursor holds nothing
+of sm1's, and no one frees it. `sm.h` said the next begin frees a
+cursor nobody closed. It frees only sm1's part.
+
+It was also a use after free. A cursor nobody closed has its sm1
+scan freed by the next begin, and sm3 still points at it. A later
+`ROLLBACK TO` of a savepoint then reads the freed scan
+(`sm3::pins_rolled_back()` in valgrind). A cursor's nested loop
+that begins its inner scan inside a savepoint shows it.
+
+**The fix.** `smstore.c` lists each cursor a scan opens, with the
+scan's nesting level, as it does the read batches of dg issue 35.
+`smstore_endscan()` and `open_probe()` take one off as they close
+it. A scan belongs to the level of the portal that runs it, not
+to the level it began at (`scan_level()`): a cursor's inner scan
+begins again at its first row after a rescan, in a savepoint, and
+lives on in the cursor after the savepoint rolls back. The read
+batches of dg issue 35 take the same level. A transaction's end closes the rest, an aborting
+subtransaction closes those of its level and above, and a
+committing one gives them to its parent. A cursor is closed
+before its table. The list costs a push and an erase for each
+scan: 100,000 index lookups of a nested loop took 0.641 s, and
+0.649 s without it. The comment of `sm_row_scanclose()` and
+`sm_idx_scanclose()` now says to close every cursor.
+
+**Tests.** `make leaks` (`test/leaks.sh`) fails a scan of each
+kind: a sequential scan of a row store, a primary key and a column
+store table, and index scans of the primary key, of an LSM index
+and of a tree index, a bitmap scan, an index only scan, and a
+sequential scan in a savepoint that rolls back. The valgrind
+report holds no cursor of a scan. It failed before the fix.
 
 ### dg issue 42: a delete after a seal starts misses delta rows
 
@@ -1145,7 +1175,7 @@ scenario in `sm/sm3/test`, then one in `dg/test`.
 
 ### dg issue 43: rollback can free a live cursor's read batch
 
-**Open (P1), introduced by `b0d8c96b`.** Found by code
+**Closed 2026-12-20 (P1), introduced by `b0d8c96b`.** Found by code
 inspection. Releasing a savepoint moves its cursor to the
 parent transaction. [`smstore_subcommit()`][batch-subcommit]
 moves the batches that already exist, and leaves the scan's
@@ -1156,9 +1186,17 @@ Rollback at that level can free the batch while the cursor
 still holds its pointer. The cursor can then use or free the
 batch after its release.
 
-**What closes it.** Keep the batch's owner in step with the
-cursor for its full lifetime, including lazy allocation after
-savepoint release. Verify that cleanup frees each batch once.
+**The fix.** A scan no longer keeps a nesting level. `scan_level()`
+gives the level of the portal that runs the scan, read as each
+batch or cursor is made. A savepoint that commits gives its
+portals to its parent, so a later batch or cursor is the
+parent's. `smstore_subcommit()` still moves the entries that
+exist.
+
+**Tests.** `make leaks` makes a cursor in a savepoint, releases
+it, and reads it in a savepoint that rolls back, for an LSM
+index scan and a nested loop. valgrind showed an invalid free
+and invalid reads and writes before the fix, and none after.
 
 [batch-subcommit]: dg/src/backend/access/sm/smstore.c#L584
 

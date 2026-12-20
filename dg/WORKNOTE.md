@@ -14249,3 +14249,31 @@ measures of the moves into ty, steps 458 to 464.
 - **Test**: `test/estimate_drift.sh`, in `make test`: both kinds of
   table, with inserts by a bulk load and by `ON CONFLICT DO
   NOTHING`. Its deletes run in the bulk pass only, for dg issue 42.
+
+## Step 488: a failed query's cursors are closed
+
+- **Before**: a scan opens an sm cursor, a row scan's (600 bytes)
+  or an index scan's (176 bytes). A failed query ends no scan, so
+  its cursors stayed allocated, as the read batch of step 486 did.
+  The next begin frees only sm1's part of one.
+- **Now**: `smstore.c` lists each cursor with its scan's nesting
+  level. `smstore_endscan()` and `open_probe()` close one and take
+  it off the list. A transaction's end closes the rest, an
+  aborting subtransaction closes those of its level and above,
+  and a committing one gives them to its parent. A cursor closes
+  before its table does.
+- **The level is the portal's.** A scan of a nested loop's inner
+  side begins again at its first row after a rescan, in whatever
+  savepoint the fetch is in, and the cursor's plan keeps it when
+  the savepoint rolls back. `scan_level()` gives the smaller of the
+  transaction's level and `ActivePortal->createLevel`. The first
+  try used the transaction's level and crashed `server.sh`.
+  The batches of step 486 use it now: they had the same flaw.
+  The level is read as each cursor or batch is made, as a scan
+  kept past a `RELEASE` would have a stale one (dg issue 43).
+- **Cost**: none measured: 100,000 index lookups of a nested loop
+  took 0.641 s, and 0.649 s before.
+- **Test**: `make leaks` fails a scan of each kind and a cursor's
+  nested loop in a savepoint. The report holds no cursor of a
+  scan, and no invalid access.
+

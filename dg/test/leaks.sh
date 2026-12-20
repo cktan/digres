@@ -3,16 +3,25 @@
 # SPDX-License-Identifier: MIT
 
 # Verify that a scan a failed query leaves open leaves no memory behind
-# (dg issue 35): the server runs under valgrind, and its report of the
-# memory definitely lost has no read batch of an LSM index scan in it.
+# (dg issues 35 and 41): the server runs under valgrind, and its report of
+# the memory definitely lost has no read batch of an LSM index scan in it,
+# and no cursor of a scan.
 #
 # 1. Start the server under valgrind.
 # 2. Run an index scan that reads rows ahead, and make it fail, in a
 #    transaction of its own, with a savepoint that rolls back, with one
 #    that commits, and in a cursor fetched inside a subtransaction that
 #    fails.
-# 3. Stop the server, which writes valgrind's report.
-# 4. Confirm the report has no batch_iter_new in it, and no invalid access.
+# 3. Make a scan of each kind fail: a sequential scan of a row store, a
+#    primary key and a column store table; a scan of the primary key, of an
+#    LSM index and of a tree index; a bitmap scan and an index only scan;
+#    and a sequential scan in a savepoint that rolls back; and the inner
+#    scan of a cursor's nested loop, which begins again inside a savepoint
+#    that rolls back, a sequential and an index scan; and a cursor made in
+#    a savepoint that is released, then read in one that rolls back.
+# 4. Stop the server, which writes valgrind's report.
+# 5. Confirm the report has no batch_iter_new and no cursor a scan opened
+#    in it, and no invalid access.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 digres=${DIGRES:-$root/dg/build/digres}
@@ -85,19 +94,114 @@ FETCH 5 FROM c;
 CLOSE c;
 COMMIT;
 SELECT sum(payload) FROM leak_batch WHERE k = 1;
+-- 3. A scan of each kind.
+CREATE TABLE leak_row (id int, k int, payload int);
+INSERT INTO leak_row SELECT i, 1, i FROM generate_series(1, 100) AS i;
+CREATE TABLE leak_col (id int, k int, payload int) WITH (storage = columnar);
+INSERT INTO leak_col SELECT i, 1, i FROM generate_series(1, 100) AS i;
+CREATE TABLE leak_pk (id int PRIMARY KEY, k int, payload int);
+INSERT INTO leak_pk SELECT i, 1, i FROM generate_series(1, 100) AS i;
+CREATE INDEX leak_pk_lsm ON leak_pk USING lsm (k);
+CREATE INDEX leak_pk_tree ON leak_pk USING btree (payload);
+SET enable_indexscan = off;
+SET enable_indexonlyscan = off;
+SET enable_bitmapscan = off;
+SELECT sum(100 / (payload - 10)) FROM leak_row;
+SELECT sum(100 / (payload - 10)) FROM leak_pk;
+SELECT sum(100 / (payload - 10)) FROM leak_col;
+RESET enable_indexscan;
+RESET enable_indexonlyscan;
+RESET enable_bitmapscan;
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+SELECT sum(100 / (payload - 10)) FROM leak_pk WHERE id > 0;
+SELECT sum(100 / (payload - 10)) FROM leak_pk WHERE k = 1;
+SELECT sum(100 / (payload - 10)) FROM leak_pk WHERE payload > 0;
+RESET enable_bitmapscan;
+SET enable_indexscan = off;
+SELECT sum(100 / (payload - 10)) FROM leak_pk WHERE k = 1;
+RESET enable_indexscan;
+SET enable_indexscan = off;
+SET enable_bitmapscan = off;
+SELECT sum(100 / (k - 1)) FROM leak_pk WHERE k = 1;
+RESET ALL;
+BEGIN;
+SAVEPOINT s;
+SELECT sum(100 / (payload - 10)) FROM leak_row;
+ROLLBACK TO s;
+SELECT count(*) FROM leak_row;
+COMMIT;
+-- A cursor's inner scan begins again at its first row after a rescan, in
+-- a savepoint that rolls back, and lives on in the cursor.
+SET enable_hashjoin = off;
+SET enable_mergejoin = off;
+SET enable_material = off;
+BEGIN;
+DECLARE c CURSOR FOR SELECT x.id FROM leak_row x JOIN leak_row y
+  ON x.id = y.id WHERE x.id <= 3;
+FETCH 1 FROM c;
+SAVEPOINT s;
+FETCH 1 FROM c;
+ROLLBACK TO s;
+FETCH 1 FROM c;
+ROLLBACK;
+SET enable_seqscan = off;
+BEGIN;
+DECLARE c CURSOR FOR SELECT x.id, y.payload FROM leak_row x JOIN leak_pk y
+  ON y.k = x.k WHERE x.id <= 3 ORDER BY x.id;
+FETCH 1 FROM c;
+SAVEPOINT s;
+FETCH 50 FROM c;
+ROLLBACK TO s;
+FETCH 1 FROM c;
+CLOSE c;
+COMMIT;
+RESET ALL;
+-- A cursor made in a savepoint that is released belongs to the parent: the
+-- read batch and the cursor it opens after that are not freed by the
+-- rollback of a later savepoint (dg issue 43).
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+BEGIN;
+SAVEPOINT s1;
+DECLARE c CURSOR FOR SELECT payload FROM leak_batch WHERE k = 1 ORDER BY id;
+RELEASE s1;
+SAVEPOINT s2;
+FETCH 40 FROM c;
+ROLLBACK TO s2;
+FETCH 5 FROM c;
+CLOSE c;
+COMMIT;
+BEGIN;
+SAVEPOINT s1;
+DECLARE c CURSOR FOR SELECT x.id, y.payload FROM leak_row x JOIN leak_pk y
+  ON y.k = x.k WHERE x.id <= 3 ORDER BY x.id;
+RELEASE s1;
+SAVEPOINT s2;
+FETCH 50 FROM c;
+ROLLBACK TO s2;
+FETCH 1 FROM c;
+CLOSE c;
+COMMIT;
+RESET ALL;
+SELECT count(*) FROM leak_row;
 SQL
-[[ $(grep -c 'division by zero' "$work/psql.log") -eq 4 ]]
+[[ $(grep -c 'division by zero' "$work/psql.log") -eq 13 ]]
 [[ $(grep -c ' 5050' "$work/psql.log") -ge 5 ]]
 
-# 3.
+# 4.
 kill -TERM "$server"
 wait "$server" || true
 server=
 
-# 4.
+# 5.
 test -s "$work/valgrind.log"
 if grep -q 'batch_iter_new' "$work/valgrind.log"; then
   grep -n 'batch_iter_new' -B3 -A12 "$work/valgrind.log"
+  exit 1
+fi
+if grep -qE 'sm_(idx|row)_scanopen' "$work/valgrind.log"; then
+  grep -nE 'sm_(idx|row)_scanopen' -B3 -A12 "$work/valgrind.log"
   exit 1
 fi
 if grep -qE 'Invalid (read|write|free)' "$work/valgrind.log"; then

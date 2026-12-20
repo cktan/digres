@@ -844,8 +844,9 @@ int sm_row_scan_seek_key(sm_row_scan_t* scan, const void* key, size_t len);
  * Close a cursor; NULL is a no-op.
  * Call it before the session's next begin. The transaction's end
  * only closes the cursor, so a read then fails with
- * SM_ERR_SCANCLOSED; the next begin frees one nobody closed, and a
- * call after that is a double free.
+ * SM_ERR_SCANCLOSED; the next begin frees sm1's part of one nobody
+ * closed, and the rest of it stays allocated, so close every cursor.
+ * A call after that begin is a double free.
  */
 void sm_row_scanclose(sm_row_scan_t* scan);
 
@@ -991,8 +992,9 @@ int sm_idx_scan_row(sm_idx_scan_t* scan, const void** key, size_t* len);
  * Close a cursor; NULL is a no-op.
  * Call it before the session's next begin. The transaction's end
  * only closes the cursor, so a read then fails with
- * SM_ERR_SCANCLOSED; the next begin frees one nobody closed, and a
- * call after that is a double free.
+ * SM_ERR_SCANCLOSED; the next begin frees sm1's part of one nobody
+ * closed, and the rest of it stays allocated, so close every cursor.
+ * A call after that begin is a double free.
  */
 void sm_idx_scanclose(sm_idx_scan_t* scan);
 
