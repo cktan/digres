@@ -2141,7 +2141,7 @@ their round trip, and a chunk with the flags and no counts.
 
 ### dg issue 66: deleting from half the row groups halves a distinct estimate
 
-**Open (P3), reproduced on `dbcf28c9`.** A delete can lower
+**In progress (P3), on `wip-dg-issues-66-67`, reproduced on `dbcf28c9`.** A delete can lower
 the distinct estimate even when every row group keeps its
 only value and the ranges are disjoint.
 
@@ -2165,7 +2165,7 @@ issue 64.
 
 ### dg issue 67: failed prepares accumulate commit callbacks
 
-**Open (P3), reproduced on `dbcf28c9` through the sm3 API.**
+**In progress (P3), on `wip-dg-issues-66-67`, reproduced on `dbcf28c9` through the sm3 API.**
 Each failed prepare that leaves the transaction active can
 add a callback that stays until the transaction ends.
 
