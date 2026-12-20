@@ -1009,6 +1009,55 @@ values there are.
   not overlap have distinct counts that add.
 - Raise `sample_rgs`. `ANALYZE` then reads more files.
 
+### dg issue 38: an FX join aggregate delays statement cancellation
+
+**Open (P2), introduced by `bb9fba53` and reproduced on
+`bbadfd0c`.** One probe batch can produce many batches of
+joined rows. The aggregate reads those batches through
+[`fx_feed_next()`](dg/src/backend/access/sm/fx_scan.c#L387).
+It can process all of them before the storage scan checks for
+an interrupt at the next input batch.
+
+**Reproduction.** Run these statements in psql on a debug
+build. Turn timing on and leave `ON_ERROR_STOP` off.
+
+```sql
+\timing on
+CREATE TABLE fan_a (k int, v int) WITH (storage = columnar);
+CREATE TABLE fan_b (k int, v int) WITH (storage = columnar);
+INSERT INTO fan_a SELECT 1, i FROM generate_series(1, 10000) i;
+INSERT INTO fan_b SELECT 1, i FROM generate_series(1, 10000) i;
+ANALYZE fan_a;
+ANALYZE fan_b;
+EXPLAIN (COSTS OFF)
+SELECT count(*), sum(a.v) FROM fan_a a JOIN fan_b b ON a.k = b.k;
+SET statement_timeout = '100ms';
+SELECT count(*), sum(a.v) FROM fan_a a JOIN fan_b b ON a.k = b.k;
+SELECT count(*), sum(a.v) FROM fan_a a JOIN fan_b b ON a.k = b.k
+HAVING count(*) > 0;
+```
+
+`EXPLAIN` shows `FX colstore join aggregate`. Both queries
+report a timeout. The FX query takes 748 ms. The query with
+`HAVING` uses the standard executor and takes 101 ms.
+
+**What closes it.** Check for interrupts between batches of
+joined rows. Verify that the aggregate can cancel while it
+reads the output of one probe batch.
+
+### dg issue 39: a filtered FX join can leak its storage cursor
+
+**Open (P3), introduced by `bb9fba53`.**
+[`open_side()`](dg/src/backend/access/sm/fx_scan.c#L417) opens
+the storage cursor for a filtered join input. Then it allocates
+an `fx_feed_t`. If that allocation throws, the function exits
+before it passes the cursor to fx or returns a source to its
+caller. The cursor stays open. Found by code inspection.
+
+**What closes it.** Keep the cursor owned until fx takes it.
+Inject an allocation failure after the cursor opens and verify
+that cleanup closes the cursor once.
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
