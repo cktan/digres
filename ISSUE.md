@@ -2083,9 +2083,17 @@ groups too. All 201 ranges now go into the stale list. The
 wide range merges the other ranges again, and `dbcf28c9`
 estimates 100 for the same 201 distinct values.
 
+**Float regression in `8659d7e7`.** Use `float8` and put 49
+zeros, 49 values of 201, and two NaNs in the first group.
+Delete its zeros and one row from each other group. The new
+finite row count retains the first group's range of 0 to 201.
+That range joins all the other stale ranges. At target 10,
+`eb3d18e5` estimates 100 of the 202 distinct live values.
+The sampler on `178a2bcd` skips the wide range and gives 200.
+
 **What closes it.** Preserve the floor from disjoint ranges
 when a stale range spans them, even if all the ranges have
-deletes. Test both versions of the reproduction.
+deletes. Test both the integer and float versions.
 
 **Tests.** `sm/sm3/test/test_colstore.cc`: 201 row groups, the
 first with its rows of 0 deleted, give 200 distinct values at
@@ -2286,6 +2294,157 @@ remove its socket directory when the driver exits. Test
 termination during the load and during a measured round.
 
 [oltp-server]: bench.oltp/run.sh#L56
+
+### dg issue 72: ANALYZE drops the floor for columns with only special values
+
+**Open (P3), reproduced on `eb3d18e5`.** The metadata can
+prove that NaN and infinity are both live. `ANALYZE` can
+still report one distinct value when its sample misses NaN.
+
+**Reproduction.** In sm3, load 300 row groups of 100 rows
+into a column store table. Use `float8` NaN for the second
+group and positive infinity for the others. Analyze at
+target 10 with seed 7. The estimate is one before and after
+deleting the first row of every group. Two values are live.
+The sampler on `178a2bcd` also estimates one.
+
+**Cause.** [The metadata pass][stats-special-only] collects
+the special values. It returns zero before adding them when
+it has fewer than two finite ranges. This column has none.
+After the deletes, each group still proves its special value
+is present because its count of 100 exceeds one dead row.
+
+**What closes it.** Return a floor from the proven special
+values even when there are too few finite ranges to use.
+Test an unsampled group with a live NaN.
+
+[stats-special-only]: sm/sm3/src/analyze/sample.cc#L519
+
+### dg issue 73: a wide fresh range can hide a stronger stale floor
+
+**Open (P3), reproduced on `4a22bb16`.** A fresh range that
+spans many stale ranges can discard their distinct counts.
+
+**Reproduction.** Load 201 row groups of 100 rows. Put 50
+zeros and 50 values of 201 in the first group. Give the other
+groups one value each, from 1 to 200. Delete one row from
+each of the other groups and analyze at target 10. All 202
+distinct values remain. After the deletes, `4a22bb16`
+estimates 101. The sampler on `eb3d18e5` estimates 200.
+
+**Cause.** [The mixed-range pass][stats-drop-stale] drops
+every stale range that overlaps a fresh one. The first group
+has a range from 0 to 201 but only two distinct values. It
+causes the pass to drop all 200 stale single-value ranges.
+
+**What closes it.** Keep the floor from the stale ranges
+when it exceeds the combined estimate. Keep the disjoint
+mix test for dg issue 66.
+
+[stats-drop-stale]: sm/sm3/src/analyze/sample.cc#L408
+
+### dg issue 74: a rejected second prepare clears the first prepare's seal counts
+
+**Open (P3), reproduced on `4a22bb16` through the sm3 API.**
+A second prepare on the same session can remove seal counts
+from the transaction it already prepared.
+
+**Reproduction.** Attach a sealer with a row group size of
+100, insert 100 rows, and prepare the transaction. Call
+prepare again on the same session. It returns `SM_ERR_PREPARED`.
+Commit the original by its GID from another session. The
+transaction commits, but the sealer produces no row group.
+
+**Cause.** [The prepare path][prepare-repeat] keeps the
+shared vector after a successful prepare. The next call
+writes the session's empty stack to that vector before sm1
+rejects the call. The first transaction's callback now has
+no counts to give the sealer.
+
+**What closes it.** Release the session's reference to the
+count vector after prepare succeeds. Test that a rejected
+second prepare preserves the original transaction's counts.
+
+[prepare-repeat]: sm/sm3/src/catalog/session.cc#L805
+
+### dg issue 75: sm3 tests use system RocksDB headers
+
+**Open (P2), confirmed on `4a22bb16` with a compiler trace.**
+The new prepared-transaction test uses system RocksDB headers
+while the test binary links the vendored RocksDB library.
+
+**Cause.** [The test][sm3-rocksdb-test] includes sm1's
+internal `session.h`, which includes RocksDB headers.
+The sm3 compiler command omits `ROCKSDB_INC`. On this
+machine the compiler reads headers from `/usr/include`
+for version 8.9.1 and the target links version 11.13.2.
+Without system RocksDB headers, that include cannot resolve.
+
+**What closes it.** Use the vendored headers for the test,
+or expose the callback count without including sm1 internals.
+
+[sm3-rocksdb-test]: sm/sm3/test/test_colstore.cc#L11
+
+### dg issue 76: one port override makes parallel dg stages collide
+
+**Open (P3), confirmed after `0b1010b9`.** A fixed
+`DG_TEST_PORT` can make `make -C dg test` fail even when
+its stages pass on their own.
+
+**Cause.** [The stage runner][dg-stage-port] starts `server`,
+`run`, `slt`, and `initdb` in parallel with the same environment.
+They use `DG_TEST_PORT` for their TCP listeners. In a local
+smoke test with separate data and socket directories, the
+second server failed with `Address already in use`.
+
+**What closes it.** Make the parallel runner give the
+stages separate ports or run the port-sharing stages serially
+when a fixed port is requested.
+
+[dg-stage-port]: dg/test/stages.sh#L39
+
+### dg issue 77: a standalone rel build can relink against stale sm objects
+
+**Open (P2), reproduced on `4a22bb16`.** A standalone rel
+test build can pair new ty code with an old `libsm.a` after
+the column statistics layout changes.
+
+**Reproduction.** Leave `sm/build/libsm.a` from before
+`8659d7e7`. With the updated sources, run
+`DEBUG=1 make -C sm/rel -j4 test`. It relinks against the
+new libty and the old storage archive. The column store and
+column store byte-limit tests segfault. Rebuild with
+`DEBUG=1 make -C sm -j4 rel` and rerun. The suite passes.
+
+**Cause.** [The rel link target][rel-stale-sm] rebuilds ty
+through its make rule. It uses `libsm.a` as a file dependency
+without asking the storage Makefile to refresh it.
+
+**What closes it.** Make the standalone rel build refresh
+the storage archive before relinking with a changed ty.
+
+[rel-stale-sm]: sm/rel/Makefile#L47
+
+### dg issue 78: the parallel rel recipe splits temporary paths at spaces
+
+**Open (P3), reproduced with the recipe from `0b1010b9`.**
+A space in `TMPDIR` can hide test output and create stray
+directories while the rel target reports success.
+
+**Reproduction.** Run the recipe with `test_basic.rel` and
+a temporary path named `data path`. It reports that all
+tests passed, but `cat` reports missing log fragments. It
+creates separate `data` and `path` directories. With a path
+without spaces, the individual test result is printed.
+
+**Cause.** [The parallel recipe][rel-space-path] quotes the
+path for `mktemp` but leaves it unquoted in later commands
+that create directories and print results.
+
+**What closes it.** Quote every use of the per-test path.
+Verify the logs and the exit status with a space in `TMPDIR`.
+
+[rel-space-path]: sm/rel/Makefile#L73
 
 ## 4. RocksDB: known issues
 
