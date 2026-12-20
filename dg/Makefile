@@ -112,7 +112,7 @@ STD := -x c++ -std=gnu++20 -fno-rtti -ffp-contract=off -fwrapv \
 ASSERT := -DUSE_ASSERT_CHECKING
 
 ifeq ($(FLAVOR),obj)
-OPT ?= -O0 -g
+OPT ?= -O1 -g
 SERVER := build/digres
 # A session is to be a thread: no writable global may be left that is
 # not thread_local (DESIGN.md section 3). The default build's objects are

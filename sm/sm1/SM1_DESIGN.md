@@ -104,7 +104,7 @@ belongs in `../sm0`.
 
 ```
 make -j4              libsm1.a, the tests, the examples, the benchmark
-DEBUG=1 make -j4      the same, -O0 -g, with assert()
+DEBUG=1 make -j4      the same, -O1 -g, with assert()
 make format           clang-format src/, test/, example/, bench/
 ```
 

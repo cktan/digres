@@ -100,7 +100,7 @@ failures through sm1's error state.
 
 ```
 make -j4              libsm2.a and the test binary
-DEBUG=1 make -j4      the same, -O0 -g, with assert()
+DEBUG=1 make -j4      the same, -O1 -g, with assert()
 make format           clang-format src/ and test/
 ```
 

@@ -60,7 +60,7 @@ The import itself is not built yet
 - **Build with `make -j4`**, never plain `make`, from `dg/`.
   It builds `../sq` and `../sm` as needed.
 - **`DEBUG=1 make -j4 test`** runs everything, on the debug
-  build (sm `-O0 -g`, with `assert()`), as tests are run: sq's
+  build (sm `-O1 -g`, with `assert()`), as tests are run: sq's
   parser tests on `build/digres --parse`, the statements in
   `test/` alone and in eight sessions of a server, `initdb`,
   `test/server.sh`, which starts a server and connects with

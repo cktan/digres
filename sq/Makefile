@@ -17,7 +17,7 @@
 # generated, as are the files in build/gen.
 
 CXX ?= g++
-OPT ?= -O0 -g
+OPT ?= -O1 -g
 # The machine built for: ARCH_FLAGS (../arch.mk).
 include ../arch.mk
 LIB_CXXFLAGS := -std=c++20 -Wall -Wextra $(OPT) $(ARCH_FLAGS) -Iinclude -Isrc -Ibuild/gen \
@@ -111,8 +111,8 @@ build/test/%.o: test/%.cc | build/gen/gram.hh
 # digres's release build links (../bench.old/DESIGN.md section 2).
 REL_OBJS := $(LIB_OBJS:build/%=build/rel/%)
 REL_OPT := -O2 -DNDEBUG
-REL_LIB_CXXFLAGS := $(filter-out -O0 -g,$(LIB_CXXFLAGS)) $(REL_OPT)
-REL_GEN_CXXFLAGS := $(filter-out -O0 -g,$(GEN_CXXFLAGS)) $(REL_OPT)
+REL_LIB_CXXFLAGS := $(filter-out -O1 -g,$(LIB_CXXFLAGS)) $(REL_OPT)
+REL_GEN_CXXFLAGS := $(filter-out -O1 -g,$(GEN_CXXFLAGS)) $(REL_OPT)
 
 # The flags each is built with, which sq_build_flags() reports.
 build/src/error.o: LIB_CXXFLAGS += -D'SQ_BUILD_FLAGS="$(strip $(OPT) $(ARCH_FLAGS))"'

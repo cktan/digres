@@ -96,13 +96,19 @@ make clean
 
 | Part | Debug, `DEBUG=1 make -j4` | Release, `make -j4` |
 | --- | --- | --- |
-| dg | `dg/build/digres`, `-O0 -g`, with `Assert()` | `dg/build/digres-release`, `-O2 -DNDEBUG` |
-| sm | `sm/build/libsm.a`, `-O0 -g`, with `assert()` | `sm/build/release/libsm.a`, `-O3 -DNDEBUG` |
-| aa | `aa/build/libaa.a`, `-O0 -g`, with `assert()` | `aa/build/release/libaa.a`, `-O3 -DNDEBUG` |
-| sq | `sq/build/libsq.a`, `-O0 -g`, with `assert()` | `sq/build/libsq-release.a`, `-O2 -DNDEBUG` |
-| ty | `ty/build/libty.a`, `-O0 -g` | `ty/build/libty-release.a`, `-O2 -DNDEBUG` |
+| dg | `dg/build/digres`, `-O1 -g`, with `Assert()` | `dg/build/digres-release`, `-O2 -DNDEBUG` |
+| sm | `sm/build/libsm.a`, `-O1 -g`, with `assert()` | `sm/build/release/libsm.a`, `-O3 -DNDEBUG` |
+| aa | `aa/build/libaa.a`, `-O1 -g`, with `assert()` | `aa/build/release/libaa.a`, `-O3 -DNDEBUG` |
+| sq | `sq/build/libsq.a`, `-O1 -g`, with `assert()` | `sq/build/libsq-release.a`, `-O2 -DNDEBUG` |
+| ty | `ty/build/libty.a`, `-O1 -g` | `ty/build/libty-release.a`, `-O2 -DNDEBUG` |
 | RocksDB 11.13.2 | `ext/`'s, `-O3 -DNDEBUG`, static | the same |
 | For | the tests, and running by hand | the benchmark |
+
+The debug build is `-O1`, not `-O0`: the tests of fx and dg run
+two to ten times faster, and the assertions stay on. In a
+debugger some variables show as optimized out. To step through a
+part, build it with `OPTFLAGS="-O0 -g"` (`OPT="-O0 -g"` for dg
+and sq) on the `make` line.
 
 The TSan build, `dg/build/digres-tsan`, is digres under the
 thread sanitizer, sm and RocksDB instrumented with it: for

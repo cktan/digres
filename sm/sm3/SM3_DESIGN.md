@@ -111,7 +111,7 @@ test/           doctest, as in sm1
 
 ```
 make -j4              libsm3.a and the test binary
-DEBUG=1 make -j4      the same, -O0 -g, with assert()
+DEBUG=1 make -j4      the same, -O1 -g, with assert()
 make format           clang-format src/ and test/
 ```
 

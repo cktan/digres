@@ -109,7 +109,7 @@ const char *sq_errdetail(void);
 const char *sq_errhint(void);
 
 /*
- * The compiler flags the library was built with: "-O0 -g", or
+ * The compiler flags the library was built with: "-O1 -g", or
  * "-O2 -DNDEBUG" for libsq-release.a.
  */
 const char *sq_build_flags(void);

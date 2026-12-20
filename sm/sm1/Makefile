@@ -11,7 +11,7 @@
 #   make format       clang-format src/, test/, example/ and bench/ in place
 #   make clean        remove build/
 #
-# Setting DEBUG=1 in the environment builds -O0 -g instead of
+# Setting DEBUG=1 in the environment builds -O1 -g instead of
 # -O3 -DNDEBUG:
 #
 #   DEBUG=1 make -j4
@@ -25,7 +25,7 @@
 # DEBUG=1: no optimization, the symbols, and assert(); otherwise -O3
 # with NDEBUG, so assert() is compiled out.
 ifeq ($(DEBUG),1)
-OPTFLAGS := -O0 -g
+OPTFLAGS := -O1 -g
 else
 OPTFLAGS := -O3 -DNDEBUG
 endif

@@ -15,7 +15,7 @@ make clean       remove build/
 make format      clang-format include/, src/ and test/
 ```
 
-`DEBUG=1` builds `-O0 -g`, with `assert()`; without it, `-O3
+`DEBUG=1` builds `-O1 -g`, with `assert()`; without it, `-O3
 -DNDEBUG`, as the other parts do.
 
 ## How it is put together
