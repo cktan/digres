@@ -1297,11 +1297,10 @@ them.
 
 ### dg issue 45: an ON CONFLICT insert is not counted to a seal
 
-**Closed 2026-12-20 (was P3).** Found 2026-12-20 on the debug build, while testing
-dg issue 42. The rows that `INSERT ... ON CONFLICT` puts into a
-column store table queue no seal, however many they are. They
-stay in the delta store until a scan that reads a full RG's rows
-queues one. Query results are correct.
+**Closed 2026-12-20 (was P3).** Found on the debug build while
+testing dg issue 42. Rows from `INSERT ... ON CONFLICT` stayed
+in the delta store until a scan read a full row group's rows
+and queued a seal. Query results were correct.
 
 **Reproduction.** On a debug build, where an RG is full at 1,000
 rows:
@@ -1329,11 +1328,17 @@ inserts a row into a column store table, after the row and its
 index entries are in. A row it finds returns earlier and counts
 nothing. The cost is the one `tbl_insert()` already pays.
 
-**Tests.** `sm/sm3/test/test_colstore.cc`: 99 rows inserted by
-`tbl_insert_arbiter()` queue no seal, and the hundredth queues it,
-with no scan. It failed before the fix. `rel` has no `ON CONFLICT`
-command, and dg cannot see a seal without a listing of the data
-directory, so neither has a test.
+**Tests.** In `sm/sm3/test/test_colstore.cc`, 99 rows inserted
+by `tbl_insert_arbiter()` queue no seal. The hundredth queues
+it without a scan. The test failed before the fix. `rel` has
+no `ON CONFLICT` command.
+
+**Coverage gap.** [The dg test for writes older than a seal]
+scans after the insert. That scan can queue the seal even
+without the fix. An end-to-end test can use the same file
+check before it runs any scan on the table.
+
+[The dg test for writes older than a seal]: dg/test/server.sh#L2826
 
 ### dg issue 46: rollback can close a live cursor's table
 
@@ -1410,6 +1415,113 @@ fails in digres.
 **What closes it.** Load an index of sm's again from sm's
 definition, as `RelationBuildSmIndexDesc()` builds it.
 
+### dg issue 48: savepoint rollback can delay a column store seal
+
+**Open (P3), reproduced on `fc5fa384`.** A row inserted with
+`ON CONFLICT` and rolled back to a savepoint can cause the
+sealer to lose count of rows from later plain inserts. A full
+row group can then stay in the delta store until another
+insert or scan queues a seal.
+
+**Reproduction.** Use a row group limit of 100 rows in sm3.
+
+1. Insert one row with `tbl_insert_arbiter()` after a savepoint.
+2. Roll back to the savepoint and commit the transaction.
+3. Commit 99 rows with `tbl_insert()`.
+4. Wait for the sealer to become idle.
+5. Commit one more row with `tbl_insert()`.
+6. Wait for the sealer to become idle and check the row groups.
+
+The parent commit `f5d8e156` seals all 100 rows. On
+`fc5fa384`, there are no sealed groups. A manual seal then
+seals all 100 rows.
+
+**Cause.** [Savepoint rollback][seal-rollback] leaves
+`col_inserts` intact, and [commit][seal-count-commit] sends
+that count to the sealer. The rolled-back row makes 99
+committed rows reach the threshold. The sealer
+[resets the count][seal-count-reset] when it queues the job.
+The job finds too few rows, and the hundredth insert starts
+the count at one.
+
+**What closes it.** Keep the seal count accurate after
+savepoint rollback. Verify that the final plain insert in
+this scenario queues the seal without a scan.
+
+[seal-rollback]: sm/sm3/src/catalog/session.cc#L532
+[seal-count-commit]: sm/sm3/src/catalog/session.cc#L654
+[seal-count-reset]: sm/sm3/src/colstore/sealer.cc#L465
+
+### dg issue 49: ANALYZE counts special values once per row group
+
+**Open (P3), reproduced on `9eb4fc73`.** The planner can use a
+distinct count higher than the true count for a clustered
+column that contains NaN or infinities.
+
+**Reproduction.** Use the debug build with
+`default_statistics_target = 20`. Bulk insert 100,000 rows
+into a column store table with a `double precision` column.
+For each consecutive set of 1,000 rows, repeat one finite
+value, NaN, positive infinity and negative infinity. Use a
+different finite value in each set. Run `ANALYZE`.
+`pg_stats` reports 400 distinct values. `count(DISTINCT v)`
+returns 103.
+
+**Cause.** [The column group writer][stats-special] keeps
+NaN and the infinities out of its minimum and maximum. Its
+distinct count includes them. [The row group sum][stats-rg]
+sees disjoint finite ranges and counts each special value
+again in each row group.
+
+**What closes it.** Count each special value at most once
+when combining the row groups. Test a column that has both
+finite and special values in the same groups.
+
+[stats-special]: ty/src/chunk.cc#L728
+[stats-rg]: sm/sm3/src/analyze/sample.cc#L383
+
+### dg issue 50: ANALYZE overcounts values in overlapping row groups
+
+**Open (P3), reproduced on `9eb4fc73`.** A few overlapping
+ranges can inflate the planner's distinct count for a
+clustered column.
+
+**Reproduction.** Use the debug build with
+`default_statistics_target = 20`. Bulk insert 100,000 rows
+into a column store table with an integer column. Repeat the
+same 100 values in each of the first five sets of 1,000
+rows. Give each of the remaining 95 sets one unique value
+outside the first five sets' range. Run `ANALYZE`.
+`pg_stats` reports 595 distinct values. `count(DISTINCT v)`
+returns 195.
+
+**Cause.** [The range walk][stats-range-walk] accepts up to
+one overlap per 20 row groups. It adds the whole distinct
+count of every accepted range and subtracts only shared
+endpoints. Four overlaps pass the check in this example.
+
+**What closes it.** Use a conservative count when ranges
+overlap. Test repeated ranges below the overlap threshold.
+
+[stats-range-walk]: sm/sm3/src/analyze/sample.cc#L401
+
+### dg issue 51: ANALYZE revisits row group metadata for each column
+
+**Open (P3), found by inspection of `9eb4fc73`.**
+[The distinct count pass][stats-rg-loop] calls
+`rg_distinct_of()` for each column. For each live row group,
+that call walks all column entries to locate the requested
+one. A table with 1,000 columns and 1,000 live row groups
+can require about a billion entry checks before sorting
+the ranges. This pass also runs when the sample reads
+every row and `ANALYZE` skips the metadata estimate.
+
+**What closes it.** Collect the ranges in one pass over
+each row group's column entries. Verify the number of
+entry checks on a wide table.
+
+[stats-rg-loop]: sm/sm3/src/analyze/sample.cc#L465
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
@@ -1463,3 +1575,19 @@ decides.
   flag already. Carried through each RocksDB upgrade.
 - **A fix upstream**: the same deletion, offered to RocksDB.
   The suppression stays until a release has it.
+
+## 5. Review workflow
+
+### A branch-local issue claim is invisible to the preflight
+
+**Open, introduced by `f5d8e156`.** The [preflight] reads issue
+status on `origin/main`, but each developer marks the issue
+in progress on their own branch. Two developers can both
+see the issue as open and start the same work. The later
+fetch can detect a fix after it lands on `origin/main`.
+
+**What closes it.** Put claims where the preflight can read
+them if the mark should prevent two developers from starting
+the same issue.
+
+[preflight]: CLAUDE.md#L149
