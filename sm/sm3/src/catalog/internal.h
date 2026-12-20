@@ -71,6 +71,14 @@ struct col_counts_t {
   std::map<col_ver_t, uint64_t> marks;
 };
 
+struct session_t;
+
+/*
+ * Give the sealer's counts s made at depth d or deeper to depth d - 1,
+ * each added once; the number of map entries it updated.
+ */
+size_t merge_counts(session_t *s, int d);
+
 } // namespace sm3
 
 /*

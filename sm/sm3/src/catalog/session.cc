@@ -58,32 +58,57 @@ void drop_from(sm3::session_t *s, int d) {
   }
 }
 
+} // namespace
+
+namespace sm3 {
+
 /*
- * Give the sealer's counts s made at depth d or deeper to depth d - 1:
- * 1. Add the deepest entry to the one outside it, while that one is
- *    at d - 1 or deeper.
- * 2. With none there to add to, the entry itself moves to d - 1.
+ * Give the sealer's counts s made at depth d or deeper to depth d - 1,
+ * and the number of map entries it updated:
+ * 1. Find the shallowest entry at depth d or deeper. The entries are in
+ *    depth order.
+ * 2. The destination is the entry at d - 1 just before it, if there is
+ *    one. With none, the entry itself moves to d - 1, and is it.
+ * 3. Add each of the other entries to the destination, once, and drop
+ *    them. An entry added to its neighbour, level by level, would add
+ *    what the deeper ones gave it again at each level.
  */
-void merge_counts(sm3::session_t *s, int d) {
-  std::vector<sm3::col_counts_t> &v = s->col_counts;
-  while (!v.empty() && v.back().depth >= d) {
-    if (v.size() == 1 || v[v.size() - 2].depth < d - 1) {
-      v.back().depth = d - 1;
-      return;
-    }
-    sm3::col_counts_t &to = v[v.size() - 2];
-    for (const auto &[oid, n] : v.back().inserts) {
-      sm3::col_delta_t &t = to.inserts[oid];
+size_t merge_counts(session_t *s, int d) {
+  std::vector<col_counts_t> &v = s->col_counts;
+  size_t first = v.size();
+  while (first > 0 && v[first - 1].depth >= d) {
+    first--;
+  }
+  if (first == v.size()) {
+    return 0;
+  }
+  size_t to = first;
+  if (first > 0 && v[first - 1].depth == d - 1) {
+    to = first - 1;
+  } else {
+    v[first].depth = d - 1;
+  }
+  size_t updates = 0;
+  for (size_t i = to + 1; i < v.size(); i++) {
+    for (const auto &[oid, n] : v[i].inserts) {
+      col_delta_t &t = v[to].inserts[oid];
       t.rows += n.rows;
       t.bytes += n.bytes;
       t.total += n.total;
+      updates++;
     }
-    for (const auto &[key, n] : v.back().marks) {
-      to.marks[key] += n;
+    for (const auto &[key, n] : v[i].marks) {
+      v[to].marks[key] += n;
+      updates++;
     }
-    v.pop_back();
   }
+  v.erase(v.begin() + static_cast<std::ptrdiff_t>(to) + 1, v.end());
+  return updates;
 }
+
+} // namespace sm3
+
+namespace {
 
 /* Take the sealer's counts of s's whole transaction, leaving none. */
 sm3::col_counts_t take_counts(sm3::session_t *s) {
@@ -740,8 +765,11 @@ int prepare(session_t *s, std::string_view gid) {
   }
   // Its counts wait for its COMMIT PREPARED (../../COLSTORE.md §10.4).
   if (!s->col_counts.empty()) {
+    // The merge is done before the lock, which the other sessions' prepares
+    // share (dg issue 55).
+    col_counts_t counts = take_counts(s);
     std::lock_guard<std::mutex> g(s->cat->prepared_mu);
-    s->cat->prepared_counts[std::string(gid)] = take_counts(s);
+    s->cat->prepared_counts[std::string(gid)] = std::move(counts);
   }
   // The prepared transaction is the coordinator's now.
   s->in_txn = false;

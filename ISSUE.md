@@ -1754,7 +1754,7 @@ check of `ROLLBACK TO` removed.
 
 ### dg issue 55: deep savepoints repeatedly merge the same seal counts
 
-**Open (P3), found by inspection of `2d1806e0`.**
+**Closed 2026-12-20 (was P3), found by inspection of `2d1806e0`.**
 `merge_counts()` folds each depth into its immediate parent.
 With one distinct table at depth zero and at each of 256
 savepoints, a commit updates 32,896 map entries for 257 input
@@ -1762,9 +1762,21 @@ counts. An outer release can do the same work. A prepare
 holds [the prepared counts mutex][seal-count-prepare]
 during the merge.
 
-**What closes it.** Merge each input into the destination
-depth once. Verify the count and the number of map updates
-with a different table at each depth.
+**The fix.** `merge_counts()` finds the destination once: the
+entry at depth d - 1, or the shallowest entry at depth d or
+deeper, which then moves to d - 1. It adds each other entry to it
+once, and drops them. The cost is the map entries of the inputs,
+and not a sum of the sums at every level. `prepare()` takes the
+counts before it holds the prepared counts mutex, so the lock is
+held to store them only.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`: 257 entries, one for
+each depth and each for a table of its own, merge with 512 map
+updates, where the level-by-level merge made 65,792 (checked by a
+simulation of the old code), and with the same sums. A gap in the
+depths merges to the depth above. The test counts the updates
+through the return value of `merge_counts()`; it measures no
+time.
 
 [seal-count-prepare]: sm/sm3/src/catalog/session.cc#L741
 

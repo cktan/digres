@@ -8,6 +8,7 @@
  * kind in the catalog, what they refuse, and their data.
  */
 
+#include "../src/catalog/internal.h"
 #include "../src/colstore/colstore.h"
 #include "analyze.h"
 #include "db.h"
@@ -2979,6 +2980,64 @@ TEST_CASE("ANALYZE's count from the RG keys leaves out deleted values") {
   const double got =
       analyzed_distinct(db, c, 0, [](int, sm2::datum_t *, bool *) {}, 1);
   CHECK(got == 1.0);
+}
+
+// Verify the seal counts of deep savepoints are added to the depth above
+// once each, not again at every level (dg issue 55).
+// 1. Put an entry for each depth 0 to 256 in a session's count stack, each
+//    for a table of its own with one row, and a delete mark of its own.
+// 2. Merge to depth 1: 512 map entries are updated, one for each insert and
+//    mark of the 256 deeper entries, not the 65,792 that adding each entry
+//    to the next, level by level, takes; one entry is left, at depth 0,
+//    with every table and mark, each counted once.
+// 3. With entries at depths 0, 3 and 4: merging to depth 3 leaves two, the
+//    second the sum of the deeper two, at depth 2.
+TEST_CASE("the seal counts of deep savepoints merge once each") {
+  col_db_t db(100);
+  sm3::session_t *s = db.ss;
+  // 1. The stack.
+  for (int depth = 0; depth <= 256; depth++) {
+    sm3::col_counts_t c;
+    c.depth = depth;
+    c.inserts[1000 + depth] = {1, 10, 20};
+    c.marks[{2000 + static_cast<uint64_t>(depth), 1, 0}] = 1;
+    s->col_counts.push_back(std::move(c));
+  }
+  // 2. One merge.
+  CHECK(sm3::merge_counts(s, 1) == 2 * 256);
+  REQUIRE(s->col_counts.size() == 1);
+  CHECK(s->col_counts[0].depth == 0);
+  CHECK(s->col_counts[0].inserts.size() == 257);
+  CHECK(s->col_counts[0].marks.size() == 257);
+  uint64_t rows = 0, bytes = 0, total = 0, marks = 0;
+  for (const auto &[oid, n] : s->col_counts[0].inserts) {
+    rows += n.rows;
+    bytes += n.bytes;
+    total += n.total;
+  }
+  for (const auto &[key, n] : s->col_counts[0].marks) {
+    marks += n;
+  }
+  CHECK(rows == 257);
+  CHECK(bytes == 2570);
+  CHECK(total == 5140);
+  CHECK(marks == 257);
+  s->col_counts.clear();
+  // 3. A gap.
+  for (int depth : {0, 3, 4}) {
+    sm3::col_counts_t c;
+    c.depth = depth;
+    c.inserts[7] = {1, 10, 20};
+    s->col_counts.push_back(std::move(c));
+  }
+  CHECK(sm3::merge_counts(s, 3) == 1);
+  REQUIRE(s->col_counts.size() == 2);
+  CHECK(s->col_counts[0].depth == 0);
+  CHECK(s->col_counts[0].inserts[7].rows == 1);
+  CHECK(s->col_counts[1].depth == 2);
+  CHECK(s->col_counts[1].inserts[7].rows == 2);
+  CHECK(s->col_counts[1].inserts[7].bytes == 20);
+  s->col_counts.clear();
 }
 
 namespace {
