@@ -14417,3 +14417,17 @@ measures of the moves into ty, steps 458 to 464.
   the others, apart.
 - **Test**: `sm/sm3/test/test_colstore.cc`: a gap-free reuse of a
   gid, a failed prepare and a rollback, a stale range.
+
+## Step 497: the zonemap counts NaN and infinity rows
+
+- **Before**: after one delete in each RG, the floor of the
+  distinct count dropped an RG that had NaN or an infinity: the
+  keys could not say that a finite, or a special, value was still
+  live (dg issue 65).
+- **Now**: a CG's zonemap has the counts of its NaN, infinity and
+  minus infinity rows, behind a flag bit and only when one is not
+  0. The floor keeps a value whose rows are more than the RG's
+  dead rows. A CG of the old build keeps today's rule.
+- **Test**: `sm/sm3/test/test_colstore.cc`, 300 RGs of floats
+  with a delete each; `ty/test/test_chunk.cc`, the counts and
+  their encoding.

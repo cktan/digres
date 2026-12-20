@@ -3071,6 +3071,53 @@ TEST_CASE("ANALYZE's count from the RG keys is not hidden by a stale range") {
   CHECK(got >= 200.0);
 }
 
+// Verify a delete from each row group does not drop the count of a float
+// column that has NaN and the infinities in each (dg issue 65).
+// 1. Load 300 row groups of 100 rows. Row i of a float8 column is, in turn,
+//    the row group's number, NaN, infinity and minus infinity.
+// 2. Delete the first row of each row group: a row of its number.
+// 3. ANALYZE at target 10: the sample reads 100 of the 300 row groups.
+// 4. The column has 303 distinct values, 300 numbers and 3 more: the count
+//    is not the 104 or so that the sample sees.
+TEST_CASE("ANALYZE's count from the RG keys keeps a float after a delete") {
+  col_db_t db(100);
+  db.begin();
+  std::vector<sm3::column_spec_t> cols = {
+      {"a", sm2::type_int4.code, -1, true},
+      {"b", sm2::type_float8.code, -1, true}};
+  uint64_t c = 0;
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "floats", cols, c, true) ==
+          0);
+  db.commit();
+  // 1. The row groups: the load, with no ANALYZE yet.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::loader_t *l = nullptr;
+  REQUIRE(sm3::tbl_load_open(t, l) == 0);
+  const double kinds[3] = {std::nan(""), INFINITY, -INFINITY};
+  for (int i = 0; i < 30000; i++) {
+    const double v = i % 4 == 0 ? i / 100 : kinds[i % 4 - 1];
+    sm2::datum_t d[2] = {sm2::datum_from_int32(i), sm2::datum_from_double(v)};
+    bool null[2] = {false, false};
+    uint64_t id = 0;
+    REQUIRE(sm3::tbl_load_add(l, d, null, id) == 0);
+  }
+  REQUIRE(sm3::tbl_load_close(l) == 0);
+  sm3::tbl_close(t);
+  db.commit();
+  // 2. The deletes: the first row of each row group.
+  const std::vector<rgv_t> rgs = rg_ids(db, c);
+  REQUIRE(rgs.size() == 300);
+  for (const rgv_t &rg : rgs) {
+    delete_in(db, c, rg, 1);
+  }
+  // 3. and 4. ANALYZE; the rows are in, so a load of none.
+  const double got =
+      analyzed_distinct(db, c, 0, [](int, sm2::datum_t *, bool *) {}, 1);
+  CHECK(got >= 303.0);
+}
+
 // Verify the seal counts of deep savepoints are added to the depth above
 // once each, not again at every level (dg issue 55).
 // 1. Put an entry for each depth 0 to 256 in a session's count stack, each

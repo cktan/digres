@@ -498,6 +498,52 @@ TEST_CASE("a chunk's zonemap keeps NaN and infinity in flags") {
   CHECK(st.rows == 2);
 }
 
+// Verify the zonemap counts the rows that are NaN or an infinity, and the
+// counts round trip (dg issue 65).
+// 1. float8 with 2 NaN, 1 infinity, 3 minus infinity and 2 finite rows: the
+//    counts are 2, 1 and 3.
+// 2. They round trip through the encoding of the statistics.
+// 3. A chunk with none writes no counts: the bytes are 12 fewer, and a chunk
+//    that has the flags with no counts, as a chunk of the old build, reads
+//    with counts of 0.
+TEST_CASE("a chunk's zonemap counts the NaN and infinity rows") {
+  // 1. The counts.
+  std::vector<std::string> f = {
+      datum(type_float8, "NaN"),       datum(type_float8, "2.5"),
+      datum(type_float8, "-Infinity"), datum(type_float8, "NaN"),
+      datum(type_float8, "Infinity"),  datum(type_float8, "-Infinity"),
+      datum(type_float8, "-1"),        datum(type_float8, "-Infinity")};
+  ty_chunk_built_t b = round_trip(column(type_float8), values(f));
+  CHECK(b.stats.nan_rows == 2);
+  CHECK(b.stats.pos_inf_rows == 1);
+  CHECK(b.stats.neg_inf_rows == 3);
+  // 2. The encoding.
+  std::string with;
+  REQUIRE(ty_chunk_stats_encode(b.stats, with) == 0);
+  std::string_view in = with;
+  ty_chunk_stats_t st;
+  REQUIRE(ty_chunk_stats_decode(in, st) == 0);
+  CHECK(in.empty());
+  CHECK(st.nan_rows == 2);
+  CHECK(st.pos_inf_rows == 1);
+  CHECK(st.neg_inf_rows == 3);
+  // 3. None, and the old build's.
+  std::vector<std::string> g = {datum(type_float8, "2.5"),
+                                datum(type_float8, "-1")};
+  ty_chunk_built_t none = round_trip(column(type_float8), values(g));
+  CHECK(none.stats.nan_rows == 0);
+  b.stats.nan_rows = b.stats.pos_inf_rows = b.stats.neg_inf_rows = 0;
+  std::string old;
+  REQUIRE(ty_chunk_stats_encode(b.stats, old) == 0);
+  CHECK(old.size() + 12 == with.size());
+  in = old;
+  ty_chunk_stats_t before;
+  REQUIRE(ty_chunk_stats_decode(in, before) == 0);
+  CHECK(in.empty());
+  CHECK(before.has_nan);
+  CHECK(before.nan_rows == 0);
+}
+
 // Verify the pruning test on ranges, equality, IN and nulls.
 // 1. A chunk of int4 10 to 20: ranges inside and outside it.
 // 2. Equality: the exact set rules out a value in range.

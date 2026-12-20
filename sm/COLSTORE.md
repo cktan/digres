@@ -491,6 +491,7 @@ goes row by row.
 | distinct count | `uint32`, exact when the CG is written | nothing prunes by it; `ANALYZE` sums it for a clustered column (§12.1) |
 | `has_nan` | bit; `float4`, `float8` | `x = 'NaN'`, `x <> 'NaN'`, and ranges with finite min and max |
 | `has_pos_inf`, `has_neg_inf` | bits; the types of `has_nan`, and `date`, `timestamp`, `timestamptz`, `interval` | `x = 'infinity'`, and ranges with finite min and max |
+| special row counts | three `uint32`: the rows that are NaN, infinity and minus infinity; written only when one is not 0; 0 under a set flag is a CG of the old build, unknown | nothing prunes by them; `ANALYZE` proves a special value, or a finite one, is live after a delete (§12.1) |
 | `sorted` | bit: the CG is in ascending key order; clear in a CG with an annex pointer | nothing reads it yet |
 | collation version | for each collated column | turns off pruning by value for a CG whose version is not the column's |
 
@@ -1318,13 +1319,14 @@ A scan at a snapshot:
   each of NaN and the infinities that an RG has: they are in an
   RG's count and not in its range. The sum is a floor under the
   sample's. An RG's count is less its dead rows, as each takes at
-  most one value, but one at least, if a live row is not null and
-  it has no special value; a special value counts only from an RG
-  with no dead row. A column that is not clustered is one group,
-  and its floor is low. A column with a long text, or with no
-  value, keeps the sample's count. A sample of every row skips
-  the pass: the row budget covers the rows, and every RG is read,
-  which is at most 100.
+  most one value, but one at least, if it has more rows of a
+  finite value than dead rows; a special value counts from an RG
+  with more rows of it than dead rows, by the counts of its rows
+  (§6.1), or with none dead. A column that is not clustered is
+  one group, and its floor is low. A column with a long text, or
+  with no value, keeps the sample's count. A sample of every row
+  skips the pass: the row budget covers the rows, and every RG is
+  read, which is at most 100.
 
 ### 12.2 The filter
 

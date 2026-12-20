@@ -111,6 +111,15 @@ typedef struct {
   bool has_nan = false;
   bool has_pos_inf = false;
   bool has_neg_inf = false;
+  /*
+   * The rows that are NaN, infinity and minus infinity, as the flags
+   * above say whether there are any. A flag with a count of 0 is a chunk
+   * written before the counts: they are not known. Written only when a
+   * count is not 0.
+   */
+  uint32_t nan_rows = 0;
+  uint32_t pos_inf_rows = 0;
+  uint32_t neg_inf_rows = 0;
   bool sorted = false; /* non-null keys ascend, row by row */
   std::string key_version;
 } ty_chunk_stats_t;

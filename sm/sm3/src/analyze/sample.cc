@@ -407,10 +407,10 @@ double clustered_distinct(std::vector<range_t> &ranges) {
  *    NaN and the infinities are in the count and not in the range:
  *    leave them out of it, and note which the row groups have. A dead
  *    row takes at most one value from the count: take off the row
- *    group's dead rows, but keep one value for a row group with a live
- *    row that is not null, and no special value, and note a special
- *    value only of a row group with no dead row. Give up, with 0, if
- *    one has no min or has a cut min or max: a long text's.
+ *    group's dead rows, but keep one value for a row group with more
+ *    rows of a finite value than dead rows. Note a special value of a
+ *    row group with more rows of it than dead rows. Give up, with 0,
+ *    if one has no min or has a cut min or max: a long text's.
  * 2. Put the ranges of the row groups with no dead row in one list, and
  *    those of the others in another. The range of a row group with a
  *    dead row is stale: it is only as narrow as its rows once were, so
@@ -441,18 +441,29 @@ double rg_distinct_of(const std::vector<sm3::rg_meta_t> &metas,
     }
     const sm2::cg_stats_t &st = col->stats;
     const uint64_t dead = metas[i].rows - live[i];
-    if (0 == dead) {
-      nan = nan || st.has_nan;
-      pos_inf = pos_inf || st.has_pos_inf;
-      neg_inf = neg_inf || st.has_neg_inf;
-    }
+    // A special value is live if the group has more rows of it than
+    // dead rows, or none dead. A count of 0 under its flag is unknown:
+    // a chunk written before the counts (dg issue 65).
+    nan = nan || (st.has_nan && (0 == dead || st.nan_rows > dead));
+    pos_inf =
+        pos_inf || (st.has_pos_inf && (0 == dead || st.pos_inf_rows > dead));
+    neg_inf =
+        neg_inf || (st.has_neg_inf && (0 == dead || st.neg_inf_rows > dead));
     const uint32_t specials = st.has_nan + st.has_pos_inf + st.has_neg_inf;
     const uint64_t counted =
         st.distinct > specials ? st.distinct - specials : 0;
-    // Each dead row takes at most one value. A live row that is not
-    // null, in a group with no special value, has one finite value
-    // (dg issue 59).
-    const bool has_finite = 0 == specials && live[i] > st.nulls;
+    // Each dead row takes at most one value. The group has a finite
+    // value if its finite rows, not null and not special, are more
+    // than its dead rows (dg issues 59 and 65). They are known if
+    // every special value has its count.
+    const bool known = (!st.has_nan || st.nan_rows > 0) &&
+                       (!st.has_pos_inf || st.pos_inf_rows > 0) &&
+                       (!st.has_neg_inf || st.neg_inf_rows > 0);
+    const uint64_t special_rows =
+        uint64_t{st.nan_rows} + st.pos_inf_rows + st.neg_inf_rows;
+    const uint64_t not_finite = st.nulls + special_rows;
+    const bool has_finite = known && metas[i].rows > not_finite &&
+                            metas[i].rows - not_finite > dead;
     const uint32_t finite = counted > dead ? counted - dead : has_finite;
     if (0 == finite) {
       continue;

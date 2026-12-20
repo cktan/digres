@@ -94,6 +94,7 @@ enum : uint8_t {
   st_nan = 0x04,
   st_pos_inf = 0x08,
   st_neg_inf = 0x10,
+  st_special_rows = 0x20, /* the counts of the special rows follow */
   st_sorted = 0x40,
 };
 
@@ -638,10 +639,17 @@ int ty_chunk_stats_encode(const ty_chunk_stats_t &st, std::string &out) try {
   uint8_t f = (st.min_cut ? st_min_cut : 0) | (st.max_cut ? st_max_cut : 0) |
               (st.has_nan ? st_nan : 0) | (st.has_pos_inf ? st_pos_inf : 0) |
               (st.has_neg_inf ? st_neg_inf : 0) | (st.sorted ? st_sorted : 0);
-  out.push_back(static_cast<char>(f));
+  // A chunk with no NaN and no infinity has no counts to write.
+  const bool counts = st.nan_rows || st.pos_inf_rows || st.neg_inf_rows;
+  out.push_back(static_cast<char>(f | (counts ? st_special_rows : 0)));
   put_str(out, st.min);
   put_str(out, st.max);
   put_str(out, st.key_version);
+  if (counts) {
+    put_be32(out, st.nan_rows);
+    put_be32(out, st.pos_inf_rows);
+    put_be32(out, st.neg_inf_rows);
+  }
   return 0;
 } catch (const std::bad_alloc &) {
   return thrown(true);
@@ -665,6 +673,12 @@ int ty_chunk_stats_decode(std::string_view &in, ty_chunk_stats_t &st) try {
   st.sorted = f & st_sorted;
   if (!get_str(in, st.min) || !get_str(in, st.max) ||
       !get_str(in, st.key_version)) {
+    return corrupt("statistics cut short");
+  }
+  st.nan_rows = st.pos_inf_rows = st.neg_inf_rows = 0;
+  if ((f & st_special_rows) &&
+      (!get_u32(in, st.nan_rows) || !get_u32(in, st.pos_inf_rows) ||
+       !get_u32(in, st.neg_inf_rows))) {
     return corrupt("statistics cut short");
   }
   return 0;
@@ -744,10 +758,13 @@ int ty_chunk_build(const ty_chunk_desc_t &desc,
     // NaN and the infinities go to the flags; the rest to min, max.
     if (!desc.nan.empty() && k == desc.nan) {
       st.has_nan = true;
+      st.nan_rows++;
     } else if (!desc.pos_inf.empty() && k == desc.pos_inf) {
       st.has_pos_inf = true;
+      st.pos_inf_rows++;
     } else if (!desc.neg_inf.empty() && k == desc.neg_inf) {
       st.has_neg_inf = true;
+      st.neg_inf_rows++;
     } else {
       // A cut key that ties a min or a max makes it cut: the whole
       // key may be past it.

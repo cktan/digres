@@ -2096,11 +2096,12 @@ still pass.
 
 ### dg issue 65: one delete per row group can drop a float column's count
 
-**In progress (P3), on `wip-dg-issue-65`, measured 2026-12-21 with a prototype on
-`be1cc966`; the code it names is unchanged on `62bf22bd`.**
-After one delete in each row group (RG), `ANALYZE` can record a
-third or less of the distinct values of a `float8` column that
-has NaN or an infinity in each RG. Query results are correct.
+**Closed 2026-12-21 (was P3), measured 2026-12-21 with a
+prototype on `be1cc966`; the code it names is unchanged on
+`62bf22bd`.** After one delete in each row group (RG), `ANALYZE`
+can record a third or less of the distinct values of a `float8`
+column that has NaN or an infinity in each RG. Query results are
+correct.
 
 **Reproduction.** In sm3, load RGs of 10,000 rows into a column
 store table. Give a `float8` column, in turn, the RG's number,
@@ -2122,12 +2123,19 @@ the RG has no special value. A special value is noted only from
 an RG with no dead row. So no RG adds to the floor, and the count
 comes from the sample of 100 RGs.
 
-**What closes it.** Keep one finite value for an RG whose live
-rows include a finite one, and note a special value from an RG
-whose live rows still have it. The RG keys cannot say either
-when an RG has dead rows, so a fix needs more than the keys.
-Test a delete from each RG of the column above. dg issue 64 is a
-fault of the same floor.
+**The fix.** The zonemap of a CG has three counts more: its rows
+that are NaN, infinity and minus infinity (`ty_chunk_stats_t`,
+written only when one is not 0, 12 bytes, behind a spare flag
+bit). A CG of the old build has the flag and no count; it stays
+as it was. `rg_distinct_of()` takes an RG to have a finite value
+when its rows that are not null and not special are more than its
+dead rows, and a special value when its rows of it are more than
+its dead rows. The reproduction gives 303.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`: 300 RGs with NaN and
+the infinities in each, and a delete from each, give 303 distinct
+values, where they gave 103. `ty/test/test_chunk.cc`: the counts,
+their round trip, and a chunk with the flags and no counts.
 
 [stats-special-dead]: sm/sm3/src/analyze/sample.cc#L449
 
