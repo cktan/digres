@@ -144,6 +144,22 @@ are the catalog tables psql reads
     pages with the rows
     ([`BTREEINDEX.md`](BTREEINDEX.md#67-a-bulk-load-builds-the-tree-whole)
     §6.7, [`BTREELOAD_PLAN.md`](BTREELOAD_PLAN.md)).
+12. **`ANALYZE` of a column store table hashes the values it
+    reads** ([`COLANALYZE_PLAN.md`](COLANALYZE_PLAN.md)). Left:
+    all of it. The plan is proposed, and measured in a prototype.
+    It has two parts:
+    1. **Draw the rows first**: a row is decoded into a tuple
+       only if the sample keeps it.
+    2. **A sketch for each column**: every value of the row
+       groups (RGs) read is hashed into a HyperLogLog in memory,
+       4 KB a column.
+       Its count is a floor under the estimate, and is the count
+       when every RG is read.
+    Measured: `ANALYZE` takes 55% to 57% fewer instructions. A
+    skewed column comes to 98% of its true count in 80 RGs, and
+    23% to 51% in 300 to 3,000 RGs, where today gives 2.4% to
+    12% (dg issue 53, [`../ISSUE.md`](../ISSUE.md)). The steps
+    and their tests are the plan's §10.
 Low priority:
 
 1. **Bulk load, the rest of it.** File mode into an empty table
