@@ -369,9 +369,10 @@ int col_markers(table_t *table, uint64_t rg_id, uint32_t ver,
 
 /*
  * The bytes of the CGs of the row groups the transaction sees, their
- * long-value files included, into bytes (§7).
+ * long-value files included, into bytes (§7), and the rows their RG
+ * keys count, deleted ones not compacted away included, into rows.
  */
-int col_bytes(table_t *table, uint64_t &bytes);
+int col_bytes(table_t *table, uint64_t &bytes, uint64_t &rows);
 
 /*
  * Open a cursor over the delta store of a column store table alone,

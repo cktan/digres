@@ -3173,7 +3173,7 @@ types.
 
 ```cpp
 int sm_tbl_size(sm_tbl_t* tbl, uint64_t* disk, uint64_t* mem,
-                uint64_t* raw);
+                uint64_t* raw, uint64_t* sealed = nullptr);
 ```
 
 Gives the bytes of the table's rows, their older versions
@@ -3182,6 +3182,12 @@ compression, which compares with `mem`: a flush moves bytes from
 `mem` to `raw`, and the sum stays near the same
 ([`STATISTICS.md`](STATISTICS.md#92-sizes-and-the-unflushed-rows)
 §9.2).
+
+Of a column store table, `disk` includes the files of its row
+groups. `raw` does not, as those files are compressed: it is the
+delta store's alone. If `sealed` is not `NULL`, `*sealed` is the
+rows of its row groups. A deleted row counts until its row group
+is compacted. It is 0 for a row store table.
 
 ### `sm_tbl_keys_at`
 

@@ -2089,8 +2089,13 @@ int sm_tbl_idx_deform(sm_tbl_t* tbl, uint64_t index, const void* value,
  * store may visit. sm_tbl_size sets *raw, if raw is not NULL, to
  * the heap's bytes in sorted files before compression, which
  * compare with mem: a flush moves bytes from mem to raw, not less.
+ * Of a column store table, raw is its delta store's, as the files of
+ * its row groups are compressed; and sm_tbl_size sets *sealed, if
+ * sealed is not NULL, to the rows of its row groups, a deleted one
+ * included until its row group is compacted: 0 for a row store table.
  */
-int sm_tbl_size(sm_tbl_t* tbl, uint64_t* disk, uint64_t* mem, uint64_t* raw);
+int sm_tbl_size(sm_tbl_t* tbl, uint64_t* disk, uint64_t* mem, uint64_t* raw,
+                uint64_t* sealed = nullptr);
 
 /*
  * The keys at fractions fs[0..n) of the bytes of the table's rows,
