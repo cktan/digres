@@ -688,6 +688,32 @@ syncs its directory once. A temporary store syncs nothing. A
 test in sm1's `test_fileset.cc` checks each directory synced,
 through `test_on_dir_sync`.
 
+### 2.7 The file set directory cache retains dropped stores
+
+**Open (P3), reproduced on `9ce3f53d`.** A database keeps
+directory cache entries for dropped column stores until it
+closes. Repeated store creation and drops grow the cache
+even when the directories are gone.
+
+**Reproduction.** In one open sm1 database, create a store,
+write and commit one file set, then drop the store. Run
+garbage collection and check that the store's directory is
+gone. Repeat with a fresh store. After three cycles,
+`db_t::fs_dirs` has 4, 7, then 10 entries. Only the common
+`colstore` directory remains on disk.
+
+**Cause.** [The file set writer][fs-dir-cache-add] records
+durable directory paths. [The store drop][fs-dir-cache-drop]
+removes the files and directories but leaves their cache
+entries. Each new store gets a new ID.
+
+**What closes it.** Retire each store's directory entries
+when the store goes away. Check that the cache stays
+bounded when one database creates and drops stores.
+
+[fs-dir-cache-add]: sm/sm1/src/fileset.cc#L141
+[fs-dir-cache-drop]: sm/sm1/src/fileset.cc#L314
+
 ## 3. digres: known issues
 
 Moved here from `dg/ISSUE.md`. The numbers are digres's own, and
