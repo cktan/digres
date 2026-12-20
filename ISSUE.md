@@ -1977,6 +1977,90 @@ GID in use leaves the counts of the other transaction.
 [seal-count-publish]: sm/sm3/src/catalog/session.cc#L753
 [seal-count-resolve]: sm/sm3/src/catalog/session.cc#L780
 
+### dg issue 62: a prepare can lose the seal counts of a reused GID
+
+**Open (P3), reproduced on `be1cc966` through the sm3 API.**
+The transaction that reserves a global transaction ID (GID)
+in sm1 can lose its column store counts in sm3. The winning
+transaction commits. The sealer can miss a full row group.
+
+**Reproduction.** Set the row group size to 100. Insert 40
+rows in session A and 100 in session B. Pause A's prepare
+after [it registers its counts][gid-counts] and before it
+calls sm1. Prepare B with the same GID. B succeeds and A
+gets `SM_ERR_EXISTS`. Abort A and commit B by its GID.
+No row group is sealed. On `3fe30591` this seals 100 rows.
+
+Reuse after resolution also fails on both revisions. Prepare
+60 rows with an on-commit callback that
+prepares a second transaction of 40 rows under the same GID.
+Both transactions commit, and no row group is sealed.
+
+**Cause.** sm3 uses the GID as the identity of the counts.
+A session can take the count slot while another session
+reserves the GID in sm1. sm1 also [frees the GID][gid-release]
+before sm3 removes the old transaction's counts.
+
+**What closes it.** Tie the counts to the prepared
+transaction that owns them through reservation and resolution.
+Test concurrent prepares and reuse during resolution.
+
+[gid-counts]: sm/sm3/src/catalog/session.cc#L773
+[gid-release]: sm/sm1/src/xct.cc#L1415
+
+### dg issue 63: a failed prepare keeps counts past savepoint rollback
+
+**Open (P3), reproduced on `be1cc966` through the sm3 API.**
+A rejected prepare can leave seal counts for inserts that a
+subsequent savepoint rollback removes.
+
+**Reproduction.** Set the row group size to 100. Set a
+savepoint, insert 40 rows, then prepare with an empty GID.
+The call returns `SM_ERR_INVALID`. Roll back to the savepoint
+and commit. Commit 60 new rows, let the sealer finish, then
+commit 40 more. No row group is sealed on `be1cc966`.
+On `3fe30591`, the last commit seals all 100 rows.
+
+**Cause.** [The prepare path][prepare-count-restore] merges
+all counts into depth zero. On failure it restores the sum
+at depth zero. Rollback drops counts at the savepoint depth
+and deeper, so the 40 rows still count. The first 60 real
+rows trigger a seal too early and reset the count. The job
+has too few rows to seal, and the next 40 fall below the
+threshold again.
+
+**What closes it.** Preserve the original count stack if
+prepare fails. Test a failed prepare followed by rollback
+to a savepoint and a later seal.
+
+[prepare-count-restore]: sm/sm3/src/catalog/session.cc#L775
+
+### dg issue 64: a stale row group range can halve a distinct estimate
+
+**Open (P3), reproduced on `be1cc966`.** A row group with
+one live value can hide the counts of disjoint row groups
+when its original range spans them.
+
+**Reproduction.** Load 201 row groups of 100 rows. Put 50
+rows of value 0 and 50 of value 201 in the first group.
+Give each of the other groups one value, from 1 to 200.
+Delete the rows of value 0. Analyze at target 10 in sm3.
+Of the 201 distinct live values, `be1cc966` estimates 100
+and `3fe30591` estimates 200.
+
+**Cause.** The fix for dg issue 59 keeps a count of one for
+the first group. [The overlap walk][stats-stale-range] uses
+its original bounds of 0 and 201, so every other range joins
+its group. The floor then comes from the largest individual
+count, which is one. The result comes from the sample of
+100 groups.
+
+**What closes it.** Preserve the counts of disjoint ranges
+when the only range that joins them has stale bounds and a
+floor of one. Keep the regression test for dg issue 59.
+
+[stats-stale-range]: sm/sm3/src/analyze/sample.cc#L406
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
