@@ -1702,9 +1702,13 @@ overlap.
 **Workaround.** A higher `default_statistics_target` for the
 `ANALYZE`. It samples more rows; its effect was not measured.
 
-**What closes it.** For a column store table, a sketch of each
-column in each RG: 416,576 in a prototype, for 1.5% more disk
-([`sm/COLSKETCH_PLAN.md`](sm/COLSKETCH_PLAN.md)). It is deferred
+**What closes it.** For a column store table,
+[`sm/COLANALYZE_PLAN.md`](sm/COLANALYZE_PLAN.md) hashes every
+value of the RGs `ANALYZE` reads, for no disk, and halves the
+cost of `ANALYZE`: 98% of the true count in 80 RGs, and 23% to
+51% in 300 to 3,000 RGs, in a prototype. A sketch of each column
+in each RG gives 416,576 at 300 RGs, for 1.5% more disk
+([`sm/COLSKETCH_PLAN.md`](sm/COLSKETCH_PLAN.md)); it is deferred
 until a workload needs it. No fix is designed for a row store
 table.
 
@@ -2060,6 +2064,43 @@ when the only range that joins them has stale bounds and a
 floor of one. Keep the regression test for dg issue 59.
 
 [stats-stale-range]: sm/sm3/src/analyze/sample.cc#L406
+
+### dg issue 65: one delete per row group can drop a float column's count
+
+**Open (P3), measured 2026-12-21 with a prototype on
+`be1cc966`; the code it names is unchanged on `62bf22bd`.**
+After one delete in each row group (RG), `ANALYZE` can record a
+third or less of the distinct values of a `float8` column that
+has NaN or an infinity in each RG. Query results are correct.
+
+**Reproduction.** In sm3, load RGs of 10,000 rows into a column
+store table. Give a `float8` column, in turn, the RG's number,
+NaN, infinity and minus infinity. Delete the first row of each
+RG. Analyze at target 100:
+
+| RGs | True | Before the delete | After it |
+| --- | --- | --- | --- |
+| 300 | 304 | 303 | 104 |
+| 1,000 | 1,004 | 1,003 | 104 |
+| 3,000 | 3,004 | 3,003 | 103 to 104 |
+
+**Cause.** [The floor from the RG keys][stats-special-dead] takes
+the RG's dead rows off its distinct count. An RG here counts 4:
+its number and the three special values, which leaves 1 when
+they are taken off, and 0 less the dead row. The fix of dg
+issue 59 keeps one value for an RG with a live row, but only if
+the RG has no special value. A special value is noted only from
+an RG with no dead row. So no RG adds to the floor, and the count
+comes from the sample of 100 RGs.
+
+**What closes it.** Keep one finite value for an RG whose live
+rows include a finite one, and note a special value from an RG
+whose live rows still have it. The RG keys cannot say either
+when an RG has dead rows, so a fix needs more than the keys.
+Test a delete from each RG of the column above. dg issue 64 is a
+fault of the same floor.
+
+[stats-special-dead]: sm/sm3/src/analyze/sample.cc#L406
 
 ## 4. RocksDB: known issues
 
