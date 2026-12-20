@@ -14176,7 +14176,33 @@ measures of the moves into ty, steps 458 to 464.
 - **Measured**: q1 93.2k to 91.5k instructions a statement, q3
   214k to 212.4k.
 
-## Step 484: a column store's rows are estimated by its row groups
+## Step 484: an aggregate over a join of two column store tables
+
+- **Before**: `fx_scan.c` took an aggregate over one column store
+  table. A join of two went to PostgreSQL's executor, a row at a
+  time.
+- **Now**: `add_join_path()` takes an aggregate over an inner
+  join of two column store tables on equal integer columns. The
+  scan runs two sm scans, each with its table's qual as an fx
+  execution, fx's join of the two, and fx's aggregate over the
+  join's rows (`../fx/FX_DESIGN.md` §9). The bigger table by the
+  planner's estimate is the probe side. `EXPLAIN` shows
+  `Custom Scan (FX colstore join aggregate)`, `FX probe table`
+  and `FX build table`.
+- **`createplan.c`**: `create_customscan_plan()` keeps the
+  `custom_relids` a provider sets. The path of an aggregate has an
+  upper rel as its parent, which has no relids.
+- **Refactored with it**: `plan_text_t` keeps which columns are
+  the plan's rows, `agg_text()` and `group_key()` take a function
+  that resolves a column, and `open_run()` uses `open_sm_source()`
+  and `open_spill()`.
+- **Left on purpose**: outer, semi and anti joins, three tables,
+  a join in a subquery, and a memory limit from `work_mem`. The
+  join's spill is tested in `fx/test/test_join.cc`, not in dg: a
+  build side past 256 MB takes minutes to load.
+- **Test**: `test/fx_scan.sh`, section 10.
+
+## Step 485: a column store's rows are estimated by its row groups
 
 - **Before**: `growth()` scaled the rows of the last `ANALYZE` by
   the table's bytes. A column store's files count compressed and
