@@ -56,6 +56,11 @@ void drop_from(sm3::session_t *s, int d) {
   while (!s->col_counts.empty() && s->col_counts.back().depth >= d) {
     s->col_counts.pop_back();
   }
+  // The function sm1 keeps for the prepare goes with what it was added
+  // under (dg issue 67).
+  if (s->prepare_held && s->prepare_held_depth >= d) {
+    s->prepare_held.reset();
+  }
 }
 
 } // namespace
@@ -665,6 +670,7 @@ int forget(session_t *s, int depth) {
     c.depth = std::min(c.depth, depth - 1);
   }
   merge_counts(s, depth);
+  s->prepare_held_depth = std::min(s->prepare_held_depth, depth - 1);
   s->depth = depth - 1;
   return 0;
 }
@@ -778,24 +784,33 @@ int prepare(session_t *s, std::string_view gid) {
   // They ride on the transaction as a function that sm1 runs, on
   // whichever call commits it: not under its gid, which another
   // transaction can use (dg issues 61 to 63).
-  // 1. Take the stack of counts, as it is: a failed prepare gives
-  //    it back, and the merge is done by the commit.
-  // 2. Hand sm1 a function that gives the sealer the counts.
+  // 1. With counts, and no function yet, hand sm1 one that gives the
+  //    sealer what the transaction holds. A failed prepare leaves it
+  //    there, so the retry fills it again and adds none (dg issue 67).
+  // 2. Move the stack of counts into it, as it is: a failed prepare
+  //    gives it back, and the commit does the merge.
   // 3. Prepare in sm1.
-  // 4. If it fails, take the stack back. The function stays on
-  //    the transaction, with nothing to give.
-  auto held =
-      std::make_shared<std::vector<col_counts_t>>(std::move(s->col_counts));
-  s->col_counts.clear();
-  const catalog_t *cat = s->cat;
-  if (!held->empty() && sm1::on_commit(s->sm1, [held, cat] {
-                          apply_counts(cat, merged_counts(*held));
-                        }) != 0) {
-    s->col_counts = std::move(*held);
-    return -1;
+  // 4. If it fails, take the stack back.
+  if (!s->col_counts.empty() && !s->prepare_held) {
+    auto held = std::make_shared<std::vector<col_counts_t>>();
+    const catalog_t *cat = s->cat;
+    if (sm1::on_commit(s->sm1, [held, cat] {
+          apply_counts(cat, merged_counts(*held));
+        }) != 0) {
+      return -1;
+    }
+    s->prepare_held = held;
+    s->prepare_held_depth = s->depth;
+  }
+  if (s->prepare_held) {
+    *s->prepare_held = std::move(s->col_counts);
+    s->col_counts.clear();
   }
   if (sm1::prepare(s->sm1, gid) != 0) {
-    s->col_counts = std::move(*held);
+    if (s->prepare_held) {
+      s->col_counts = std::move(*s->prepare_held);
+      s->prepare_held->clear();
+    }
     return -1;
   }
   // The prepared transaction is the coordinator's now.

@@ -1005,22 +1005,23 @@ no rw-edge.
   for the delete markers of §11. At 10k rows or 128 MB the table
   is queued, and both counts start again at 0. A prepared
   transaction's counts go with it, in a function that sm1 runs
-  when its `COMMIT PREPARED` commits it (`sm3::commit_prepared`);
-  `ROLLBACK PREPARED` drops it. A restart loses them, and a scan
-  catches the rows (below). - **A scan that reads 10k rows or
-  more of a delta store, or 128 MB of its tuples, also queues a
-  seal job.** The counts start at 0 when the database opens, so
-  this catches a delta store that grew before a restart. Until
-  then, a delta store can hold up to twice the limit. The scan
-  counts a value in TOAST as its pointer, as reading the value
-  would cost the scan: so a delta store of rows in TOAST waits
-  for the counts of new rows. - **The seal takes no partial RG.**
-  An idle table keeps fewer than 10k rows in its delta store. A
-  scan reads them as rows of a row store table. - **One
-  transaction for each RG.** A job that finds more than one RG's
-  worth of rows seals them one RG at a time, until the delta
-  store is below the limit. So the seal's row locks last for one
-  RG only.
+  when its `COMMIT PREPARED` commits it (`sm3::commit_prepared`),
+  added once to a transaction, though its prepare fail and be
+  tried again; `ROLLBACK PREPARED` drops it. A restart loses
+  them, and a scan catches the rows (below). - **A scan that
+  reads 10k rows or more of a delta store, or 128 MB of its
+  tuples, also queues a seal job.** The counts start at 0 when
+  the database opens, so this catches a delta store that grew
+  before a restart. Until then, a delta store can hold up to
+  twice the limit. The scan counts a value in TOAST as its
+  pointer, as reading the value would cost the scan: so a delta
+  store of rows in TOAST waits for the counts of new rows. -
+  **The seal takes no partial RG.** An idle table keeps fewer
+  than 10k rows in its delta store. A scan reads them as rows of
+  a row store table. - **One transaction for each RG.** A job
+  that finds more than one RG's worth of rows seals them one RG
+  at a time, until the delta store is below the limit. So the
+  seal's row locks last for one RG only.
 
 ---
 
@@ -1311,22 +1312,22 @@ A scan at a snapshot:
   are: 3,000,000 rows of 3,001 values gave 1,004 (dg issue 37).
   The RG keys of every RG give each CG's range and distinct
   count. The RGs with a dead row have a stale range, which can
-  span others': they are a list of their own, and the floor is
-  the greater count of the two lists. Ranges that overlap form a
-  group, which counts as its largest RG does, and never counts a
-  value twice. The groups' counts add, less one where a group
-  starts at the value the one before ends at, and plus one for
-  each of NaN and the infinities that an RG has: they are in an
-  RG's count and not in its range. The sum is a floor under the
-  sample's. An RG's count is less its dead rows, as each takes at
-  most one value, but one at least, if it has more rows of a
-  finite value than dead rows; a special value counts from an RG
-  with more rows of it than dead rows, by the counts of its rows
-  (§6.1), or with none dead. A column that is not clustered is
-  one group, and its floor is low. A column with a long text, or
-  with no value, keeps the sample's count. A sample of every row
-  skips the pass: the row budget covers the rows, and every RG is
-  read, which is at most 100.
+  span others': one that overlaps the range of an RG with none
+  dead is left out, and the rest count with the others. Ranges
+  that overlap form a group, which counts as its largest RG does,
+  and never counts a value twice. The groups' counts add, less
+  one where a group starts at the value the one before ends at,
+  and plus one for each of NaN and the infinities that an RG has:
+  they are in an RG's count and not in its range. The sum is a
+  floor under the sample's. An RG's count is less its dead rows,
+  as each takes at most one value, but one at least, if it has
+  more rows of a finite value than dead rows; a special value
+  counts from an RG with more rows of it than dead rows, by the
+  counts of its rows (§6.1), or with none dead. A column that is
+  not clustered is one group, and its floor is low. A column with
+  a long text, or with no value, keeps the sample's count. A
+  sample of every row skips the pass: the row budget covers the
+  rows, and every RG is read, which is at most 100.
 
 ### 12.2 The filter
 

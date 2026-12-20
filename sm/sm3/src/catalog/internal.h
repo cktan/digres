@@ -291,6 +291,16 @@ struct sm3::session_t {
    * that counted some, the deepest last; counts_here() adds to it.
    */
   std::vector<col_counts_t> col_counts;
+  /*
+   * The counts that the transaction's function for its COMMIT PREPARED
+   * holds, and the savepoint depth it was added to sm1 at: null until
+   * the first prepare that has counts. A failed prepare leaves the function
+   * on the transaction, and the next one fills it again, so the function is
+   * added once (dg issue 67). A rollback to a savepoint drops it, as sm1
+   * does, and so does the next transaction.
+   */
+  std::shared_ptr<std::vector<col_counts_t>> prepare_held;
+  int prepare_held_depth = 0;
   bool in_txn = false;      /* between begin and commit or abort */
   uint64_t snap_seq = 0;    /* cat->seq, noted before the snapshot */
   bool stmt_pinned = false; /* stmt_begin was called: statement snapshots */

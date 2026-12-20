@@ -2141,9 +2141,9 @@ their round trip, and a chunk with the flags and no counts.
 
 ### dg issue 66: deleting from half the row groups halves a distinct estimate
 
-**In progress (P3), on `wip-dg-issues-66-67`, reproduced on `dbcf28c9`.** A delete can lower
-the distinct estimate even when every row group keeps its
-only value and the ranges are disjoint.
+**Closed 2026-12-21 (was P3), reproduced on `dbcf28c9`.** A
+delete can lower the distinct estimate even when every row group
+keeps its only value and the ranges are disjoint.
 
 **Reproduction.** Load 200 row groups of 100 rows each.
 Give each group a different constant value. Delete one row
@@ -2157,17 +2157,23 @@ takes the greater of the fresh and stale counts. Each list
 counts 100. The two lists cover disjoint values, so that
 choice drops the other 100. The sample also sees just 100.
 
-**What closes it.** Let disjoint ranges contribute across
-both lists while preserving the stale range test for dg
-issue 64.
+**The fix.** `rg_distinct_of()` leaves out a stale range that
+overlaps a range of an RG with no dead row, and counts the rest,
+stale and fresh, together. A stale range apart from every fresh
+one has its own values, so it adds to the count. Each range left
+out only drops what the count may lack, so the count is a floor.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`: 200 RGs with a delete
+from every other one give 200 distinct values, where they gave
+100. The tests of dg issues 57, 59 and 64 still pass.
 
 [stats-mixed-ranges]: sm/sm3/src/analyze/sample.cc#L463
 
 ### dg issue 67: failed prepares accumulate commit callbacks
 
-**In progress (P3), on `wip-dg-issues-66-67`, reproduced on `dbcf28c9` through the sm3 API.**
-Each failed prepare that leaves the transaction active can
-add a callback that stays until the transaction ends.
+**Closed 2026-12-21 (was P3), reproduced on `dbcf28c9` through
+the sm3 API.** Each failed prepare that leaves the transaction
+active can add a callback that stays until the transaction ends.
 
 **Reproduction.** Insert one column store row. In the same
 transaction, try to prepare 1,024 times with an empty GID.
@@ -2179,8 +2185,16 @@ callback before calling sm1. On failure it takes back the
 counts, but sm1 still owns the callback and its allocation.
 A retry registers another callback.
 
-**What closes it.** Leave no extra callback after a failed
-prepare. Keep the savepoint and quick resolver tests.
+**The fix.** A session keeps the counts its function holds, and
+the savepoint depth the function was added at (`prepare_held`).
+`prepare()` adds the function once to a transaction; a retry
+fills it again. A rollback past its depth, and the next `begin`,
+drop it with sm1's functions.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`: 50 failed prepares
+leave one function on the transaction, where they left 50. A
+prepare after a rollback to a savepoint that dropped the function
+adds one again, and its counts seal a row group.
 
 [prepare-callback]: sm/sm3/src/catalog/session.cc#L785
 

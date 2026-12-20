@@ -14431,3 +14431,16 @@ measures of the moves into ty, steps 458 to 464.
 - **Test**: `sm/sm3/test/test_colstore.cc`, 300 RGs of floats
   with a delete each; `ty/test/test_chunk.cc`, the counts and
   their encoding.
+
+## Step 498: stale and fresh ranges add up, and a prepare adds one function
+
+- **Before**: the floor took the greater of the stale and the
+  fresh ranges, and dropped the other when their values were
+  apart (dg issue 66). Each failed prepare left another function
+  on the transaction (dg issue 67).
+- **Now**: a stale range that overlaps a fresh one is left out,
+  and the rest count together. A transaction has one function for
+  its prepare, in `prepare_held`; a rollback past it and the next
+  `begin` drop it.
+- **Test**: `sm/sm3/test/test_colstore.cc`, 200 RGs with a delete
+  in every other one, and 50 failed prepares with a rollback.

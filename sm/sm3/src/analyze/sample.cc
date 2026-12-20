@@ -399,6 +399,46 @@ double clustered_distinct(std::vector<range_t> &ranges) {
 }
 
 /*
+ * Move the ranges of stale that overlap none of fresh's to the end of
+ * fresh; the others go (dg issue 66). A range that touches another
+ * overlaps it.
+ * 1. Sort fresh's ranges by min and join those that overlap.
+ * 2. For each stale range, find the first joined range that ends at or
+ *    above its min. It overlaps if that one starts at or below its max.
+ */
+void add_apart(std::vector<range_t> &fresh, const std::vector<range_t> &stale) {
+  struct span_t {
+    const std::string *min, *max;
+  };
+  // 1. The joined ranges of the first list.
+  std::vector<range_t> sorted = fresh;
+  std::sort(sorted.begin(), sorted.end(),
+            [](const range_t &a, const range_t &b) {
+              return a.min->compare(*b.min) < 0;
+            });
+  std::vector<span_t> spans;
+  for (const range_t &r : sorted) {
+    if (!spans.empty() && r.min->compare(*spans.back().max) <= 0) {
+      if (r.max->compare(*spans.back().max) > 0) {
+        spans.back().max = r.max;
+      }
+    } else {
+      spans.push_back({r.min, r.max});
+    }
+  }
+  // 2. The stale ranges that are apart from them.
+  for (const range_t &r : stale) {
+    const auto it = std::lower_bound(spans.begin(), spans.end(), r,
+                                     [](const span_t &a, const range_t &b) {
+                                       return a.max->compare(*b.min) < 0;
+                                     });
+    if (spans.end() == it || it->min->compare(*r.max) > 0) {
+      fresh.push_back(r);
+    }
+  }
+}
+
+/*
  * The distinct values of the column attnum, from the RG keys of the row
  * groups that have live rows (../COLSTORE.md §12.1): 0 if they cannot say.
  * They can when the column is clustered, its row groups' ranges of values
@@ -415,10 +455,13 @@ double clustered_distinct(std::vector<range_t> &ranges) {
  *    those of the others in another. The range of a row group with a
  *    dead row is stale: it is only as narrow as its rows once were, so
  *    it can span the ranges of other row groups, and it would join them
- *    all (dg issue 64).
- * 3. For each list, count the distinct values (clustered_distinct). The
- *    column has at least as many as the greater of the two counts, as
- *    each list is some of its row groups.
+ *    all (dg issue 64). Leave out a stale range that overlaps a range
+ *    of the first list: it says less than what it overlaps. Each of the
+ *    rest is apart from the first list, and gives its own values (dg
+ *    issue 66).
+ * 3. Count the distinct values of the ranges that are left, together
+ *    (clustered_distinct). A row group left out takes only what the
+ *    count may lack, so the count is a floor.
  * 4. The distinct values are that, plus one for each special value the
  *    row groups have.
  */
@@ -476,10 +519,9 @@ double rg_distinct_of(const std::vector<sm3::rg_meta_t> &metas,
   if (fresh.size() + stale.size() < 2) {
     return 0;
   }
-  // 3. and 4. The counts.
-  return std::max(
-      1.0, std::max(clustered_distinct(fresh), clustered_distinct(stale)) +
-               nan + pos_inf + neg_inf);
+  // 3. and 4. The count.
+  add_apart(fresh, stale);
+  return std::max(1.0, clustered_distinct(fresh) + nan + pos_inf + neg_inf);
 }
 
 /*
