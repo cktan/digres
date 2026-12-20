@@ -52,6 +52,11 @@ struct sample_t {
   double live_rows = 0;           /* the estimate of the table's */
   int32_t avg_row_bytes = 0;      /* over the rows read */
   bool whole = false;             /* every _id 1..N was covered */
+  /*
+   * A column store table's distinct values of each column, by position,
+   * as its RG keys say: 0 where they cannot (../COLSTORE.md §12.1).
+   */
+  std::vector<double> rg_distinct;
 };
 
 /*
@@ -92,12 +97,15 @@ std::vector<uint64_t> floyd(uint64_t n, uint64_t k, std::mt19937_64 &rng);
  * comparing values by their key under col. totalrows is the table's
  * estimated live rows. valid is false if the sample had no rows, and
  * out then says nothing; out's index and position are the caller's
- * to set.
+ * to set. distinct_floor, if over 0, is a count of the column's
+ * distinct non-null values that the sample need not have seen: the
+ * result is at least it, less than the rows.
  */
 int compute_scalar_stats(const sm2::key_column_t &col,
                          std::span<const sm2::datum_t> values,
                          std::span<const bool> isnull, int32_t target,
-                         double totalrows, bool &valid, stat_t &out);
+                         double totalrows, bool &valid, stat_t &out,
+                         double distinct_floor = 0);
 
 /*
  * tbl_analyze, with the sample's draws made by rng, in the table's

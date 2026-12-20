@@ -486,7 +486,7 @@ goes row by row.
 | min, max | key bytes; finite values only for the types of `has_nan` and `has_*_inf` | `=`, `<`, `<=`, `>`, `>=`, `BETWEEN`, `IN` |
 | `min_cut`, `max_cut` | bits: min, or max, cut to 32 bytes; a cut min is still a lower bound; a cut max compares as its prefix's successor | keeps a long `text` from making the RG key large |
 | null count | `uint32`; has-null is `> 0`, all-null is `= row count` | `IS NULL`, `IS NOT NULL`, every strict predicate on an all-null CG |
-| distinct count | `uint32`, exact when the CG is written | nothing reads it yet |
+| distinct count | `uint32`, exact when the CG is written | nothing prunes by it; `ANALYZE` sums it for a clustered column (§12.1) |
 | `has_nan` | bit; `float4`, `float8` | `x = 'NaN'`, `x <> 'NaN'`, and ranges with finite min and max |
 | `has_pos_inf`, `has_neg_inf` | bits; the types of `has_nan`, and `date`, `timestamp`, `timestamptz`, `interval` | `x = 'infinity'`, and ranges with finite min and max |
 | `sorted` | bit: the CG is in ascending key order; clear in a CG with an annex pointer | nothing reads it yet |
@@ -1286,6 +1286,7 @@ A scan at a snapshot:
 | --- | --- |
 | row count | exact: the row counts of the RG keys, less their dead rows, the bits of their validmaps and their markers, plus the delta store's count; no file is read |
 | null fraction | from the sample, as for a row store table |
+| distinct counts of a clustered column | from the RG keys: the sum of each RG's distinct count, less one for each RG that starts at the value the one before ends at; a floor under the sample's count; no file is read |
 | the sample, for most common values, histograms and distinct counts | up to 100 RGs at random from the RG keys; from each, a share of the rows wanted in proportion to its live rows, at random places; the delta store read whole, and its share of the rows wanted kept at random, in proportion to its share of the live rows |
 | the size, for `relpages` | the bytes of the delta store and of every CG, from the RG keys; no file is read |
 | the estimators | those of sm3, on the sample, as for a row store table |
@@ -1301,6 +1302,16 @@ A scan at a snapshot:
   places only, and the distinct counts come out low. One
   hundred RGs of 300 rows each spread the sample over the
   table.
+- **A clustered column's values are in the RG keys.** A sample of
+  100 RGs sees a value of a column that grows with the `_id` in
+  each of its rows, and takes the values it saw for all there
+  are: 3,000,000 rows of 3,001 values gave 1,004 (dg issue 37).
+  The RG keys of every RG give each CG's range and distinct count.
+  When the ranges of the RGs are apart (at most 1 RG in 20
+  starts below the highest max before it), the counts add, and
+  the sum is a floor under the sample's. A column that is not
+  clustered, or has a long text, a NaN or no value, keeps the
+  sample's count.
 
 ### 12.2 The filter
 

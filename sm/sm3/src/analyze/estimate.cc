@@ -101,7 +101,8 @@ namespace sm3 {
 int compute_scalar_stats(const sm2::key_column_t &col,
                          std::span<const sm2::datum_t> values,
                          std::span<const bool> isnull, int32_t target,
-                         double totalrows, bool &valid, stat_t &out) {
+                         double totalrows, bool &valid, stat_t &out,
+                         double distinct_floor) {
   valid = false;
   const sm2::type_t *type = col.type;
   const int samplerows = static_cast<int>(values.size());
@@ -234,6 +235,12 @@ int compute_scalar_stats(const sm2::key_column_t &col,
       stadistinct = std::min(std::max(stadistinct, static_cast<double>(d)), N);
       stadistinct = std::floor(stadistinct + 0.5);
     }
+    // A count the sample cannot see, as of a clustered column's
+    // row groups, is a floor. A unique column has the most already.
+    if (distinct_floor > 0 && stadistinct > 0) {
+      const double non_null = totalrows * (1.0 - out.null_frac);
+      stadistinct = std::max(stadistinct, std::min(distinct_floor, non_null));
+    }
     // Over 10% of the rows, it scales with them.
     if (stadistinct > 0.1 * totalrows) {
       stadistinct = -(stadistinct / totalrows);
@@ -244,7 +251,7 @@ int compute_scalar_stats(const sm2::key_column_t &col,
     // and fit; else those significantly more common than the rest.
     int track_cnt = static_cast<int>(track.size());
     if (track_cnt == ndistinct && toowide_cnt == 0 && stadistinct > 0 &&
-        track_cnt <= num_mcv) {
+        stadistinct <= ndistinct && track_cnt <= num_mcv) {
       num_mcv = track_cnt;
     } else {
       num_mcv = std::min(num_mcv, track_cnt);

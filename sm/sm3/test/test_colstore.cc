@@ -2708,6 +2708,72 @@ TEST_CASE("ANALYZE's null fraction counts row groups and the delta") {
   db.commit();
 }
 
+// Verify ANALYZE counts the distinct values of a clustered column
+// from the RG keys, which a sample of row groups cannot see (dg issue
+// 37), and leaves a column that is not clustered to the sample.
+// 1. Load 20,000 rows into 200 row groups of 100 rows, in three tables:
+//    a = i / 10, ten values in each row group, ranges apart: 2,000
+//    values; a = 9 (i / 100) + i % 100 / 10, the same, but a range
+//    starts at the value the one before ends at: 1,801 values.
+//    b = text of i * 7919 % 2000, in each row group: 2,000 values, in
+//    every range.
+// 2. ANALYZE at target 10: the sample is 3,000 rows of 100 row groups,
+//    each value of a seen many times.
+// 3. a has 2,000 distinct values in the first table, 1,801 in the
+//    second, as its RG keys say.
+// 4. b has about 2,000, not the 20,000 that its row groups' counts
+//    sum to: no range of it is apart, and the sample's count stands.
+TEST_CASE("ANALYZE counts a clustered column's values from the RG keys") {
+  col_db_t db(100);
+  auto stats_of = [&](const char *name, auto a_of, auto b_of) {
+    db.begin();
+    uint64_t c = make(db, name, true);
+    db.commit();
+    db.begin();
+    sm3::table_t *t = nullptr;
+    REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+    sm3::loader_t *l = nullptr;
+    REQUIRE(sm3::tbl_load_open(t, l) == 0);
+    for (int i = 0; i < 20000; i++) {
+      row_t r(a_of(i), b_of(i));
+      uint64_t id = 0;
+      REQUIRE(sm3::tbl_load_add(l, r.d, r.null, id) == 0);
+    }
+    REQUIRE(sm3::tbl_load_close(l) == 0);
+    sm3::tbl_close(t);
+    db.commit();
+    REQUIRE(row_groups(db, c) == 200);
+    db.begin();
+    REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+    std::mt19937_64 rng(7);
+    REQUIRE_MESSAGE(sm3::analyze_table(t, 10, rng) == 0, sm1::errmsg());
+    sm3::tbl_close(t);
+    db.commit();
+    db.begin();
+    std::shared_ptr<const sm3::stats_t> st;
+    REQUIRE(sm3::cat_get_stats(db.ss, c, st) == 0);
+    REQUIRE(st != nullptr);
+    REQUIRE(st->stats.size() == 2);
+    std::pair<float, float> distinct{st->stats[0].distinct,
+                                     st->stats[1].distinct};
+    db.commit();
+    return distinct;
+  };
+  auto text_of = [](int i) { return std::to_string(i * 7919 % 2000); };
+  // 1. and 2. The tables.
+  auto apart = stats_of("apart", [](int i) { return i / 10; }, text_of);
+  auto touch = stats_of(
+      "touch", [](int i) { return 9 * (i / 100) + i % 100 / 10; }, text_of);
+  // 3. a.
+  CHECK(apart.first == 2000.0f);
+  CHECK(touch.first == 1801.0f);
+  // 4. b: a negative count is a fraction of the 20,000 rows. Each row
+  // group's 100 values would sum to 20,000, were its ranges counted.
+  const double b = apart.second < 0 ? -apart.second * 20000 : apart.second;
+  CHECK(b > 1500.0);
+  CHECK(b < 2100.0);
+}
+
 namespace {
 
 /* The TOAST chunks of table oid that ss's open transaction sees. */

@@ -114,4 +114,25 @@ check() { # name tail
 check bulk ""
 check delta "ON CONFLICT DO NOTHING"
 
+# Verify ANALYZE counts a clustered column's distinct values from the RG
+# keys: a sample of row groups sees each value many times, and takes the
+# values it saw for all there are (dg issue 37).
+# 1. Make a column store table of 300,000 rows, 300 row groups of a debug
+#    build, and analyze it. clust = id / 20 has 15,001 values of 20 rows,
+#    50 a row group. r is shuffled: 50,000 values of 6 rows.
+# 2. The estimate of the rows of clust = 1500 is within 10 and 40, near
+#    its 20: the sample alone gives 60.
+# 3. The estimate of the rows of r = 1500 is within 3 and 12, near its 6:
+#    no range of r is apart, and the sample's count stands.
+q -c "CREATE TABLE clustered (id int NOT NULL, clust int, r int) WITH (storage = columnar)"
+q -c "INSERT INTO clustered SELECT g, g / 20, ((g::bigint * 7919) % 50000)::int FROM generate_series(1, 300000) g"
+q -c "ANALYZE clustered"
+plan_rows() { # statement
+  q -c "EXPLAIN $1" | sed -n 's/.*rows=\([0-9]*\) .*/\1/p' | head -n 1
+}
+got=$(plan_rows "SELECT * FROM clustered WHERE clust = 1500")
+(( got >= 10 && got <= 40 )) || { echo "clust = 1500: estimate $got, rows 20"; exit 1; }
+got=$(plan_rows "SELECT * FROM clustered WHERE r = 1500")
+(( got >= 3 && got <= 12 )) || { echo "r = 1500: estimate $got, rows 6"; exit 1; }
+
 echo "estimate_drift: PASSED ($work)"

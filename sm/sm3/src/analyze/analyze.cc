@@ -189,8 +189,12 @@ int analyze_table(table_t *table, int32_t target, std::mt19937_64 &rng,
     sm2::key_column_t key{col.type, col.typmod, col.collation, false, false};
     stat_t stat;
     bool valid = false;
+    // A sample of row groups misses the values of a clustered column
+    // (dg issue 37): its RG keys count them.
+    const double floor =
+        !s.whole && c < s.rg_distinct.size() ? s.rg_distinct[c] : 0;
     if (compute_scalar_stats(key, values, std::span(isnull.get(), n), target,
-                             s.live_rows, valid, stat) != 0) {
+                             s.live_rows, valid, stat, floor) != 0) {
       return -1;
     }
     if (valid) {

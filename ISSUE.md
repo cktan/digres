@@ -995,7 +995,7 @@ The last column, a row store table after a delete, is dg issue
 
 ### dg issue 37: ANALYZE undercounts a clustered column's values
 
-**Open (P3).** Measured 2026-12-20 on a release build of
+**Closed 2026-12-20 (was P3).** Measured 2026-12-20 on a release build of
 2026-12-19. On a column store table of more than 100 RGs,
 `ANALYZE` can record too few distinct values for a column whose
 equal values are stored together.
@@ -1017,12 +1017,26 @@ values of `clust`, so the sample sees about 1,000. Each value is
 in the sample many times, so the estimator takes them as all the
 values there are.
 
-**What closes it.** Options, not yet chosen:
+**The fix.** The first option: the RG keys. `sample_columnar()`
+sorts each column's RG ranges, which it has already read for every
+RG, and sums their distinct counts, less one for each RG that starts
+at the value the one before ends at (`rg_distinct_of()`). It does so
+only if at most 1 RG in 20 overlaps the ranges before it, so a
+column of random values is left to the sample. The sum is a floor
+under the sample's count, passed to `compute_scalar_stats()`; a
+column with a long text, a NaN or no value is left to the sample.
+No file is read, and nothing is kept. The deleted rows of an RG
+stay in its count until it is compacted, so the sum can be high.
+The table of this issue gave 1,004 distinct values and now gives
+3,001. The test table's estimate for one value is 19 rows, where
+it was 60 for 20.
 
-- Use the distinct count, min and max of each CG, which are in
-  the RG keys of every RG. No file is read. RGs whose ranges do
-  not overlap have distinct counts that add.
-- Raise `sample_rgs`. `ANALYZE` then reads more files.
+**Tests.** `sm/sm3/test/test_colstore.cc`: 200 RGs with a
+clustered column whose ranges are apart (2,000 values), one whose
+ranges touch (1,801), and a shuffled text column that keeps the
+sample's count. `dg/test/estimate_drift.sh`: the estimate of
+`clust = 1500`, and of a shuffled column. Both fail without the
+fix.
 
 ### dg issue 38: an FX join aggregate delays statement cancellation
 

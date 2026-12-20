@@ -344,11 +344,89 @@ namespace {
 constexpr uint64_t sample_rgs = 100;
 
 /*
+ * The distinct values of the column attnum, from the RG keys of the row
+ * groups that have live rows (../COLSTORE.md §12.1): 0 if they cannot say.
+ * They can when the column is clustered, its row groups' ranges of values
+ * apart, as a column that grows with the _id is. No file is read.
+ * 1. Take each row group's min, max and distinct count of the column.
+ *    Give up, with 0, if one has no min or has a cut min or max: a
+ *    long text's, or a column of NaN.
+ * 2. Sort the ranges by min, then max.
+ * 3. Walk them. A range that starts below the highest max so far
+ *    overlaps; one that starts at it touches, and its min is a value
+ *    that the range before has too.
+ * 4. Give up if over 1 in 20 ranges overlap: the column is not
+ *    clustered, and each row group would count a value it shares.
+ * 5. The distinct values are the counts' sum, less one for each touch.
+ */
+double rg_distinct_of(const std::vector<sm3::rg_meta_t> &metas,
+                      const std::vector<uint64_t> &live, int32_t attnum) {
+  struct range_t {
+    const std::string *min, *max;
+    uint32_t distinct;
+  };
+  // 1. The ranges.
+  std::vector<range_t> ranges;
+  for (size_t i = 0; i < metas.size(); i++) {
+    if (0 == live[i]) {
+      continue;
+    }
+    const sm3::rg_col_t *col = nullptr;
+    for (const sm3::rg_col_t &c : metas[i].cols) {
+      if (c.attnum == attnum) {
+        col = &c;
+      }
+    }
+    if (nullptr == col) {
+      return 0;
+    }
+    const sm2::cg_stats_t &st = col->stats;
+    if (0 == st.distinct) {
+      continue;
+    }
+    if (st.min.empty() || st.min_cut || st.max_cut) {
+      return 0;
+    }
+    ranges.push_back({&st.min, &st.max, st.distinct});
+  }
+  if (ranges.size() < 2) {
+    return 0;
+  }
+  // 2. By min, then max.
+  std::sort(ranges.begin(), ranges.end(),
+            [](const range_t &a, const range_t &b) {
+              const int c = a.min->compare(*b.min);
+              return 0 != c ? c < 0 : a.max->compare(*b.max) < 0;
+            });
+  // 3. The walk.
+  const std::string *high = ranges[0].max;
+  double sum = ranges[0].distinct;
+  uint64_t overlaps = 0, touches = 0;
+  for (size_t i = 1; i < ranges.size(); i++) {
+    const int c = ranges[i].min->compare(*high);
+    overlaps += c < 0;
+    touches += 0 == c;
+    if (ranges[i].max->compare(*high) > 0) {
+      high = ranges[i].max;
+    }
+    sum += ranges[i].distinct;
+  }
+  // 4. Not clustered.
+  if (overlaps * 20 > ranges.size()) {
+    return 0;
+  }
+  // 5. The count.
+  return std::max(1.0, sum - static_cast<double>(touches));
+}
+
+/*
  * Sample a column store table for want rows (../COLSTORE.md §12.1):
  * many row groups, few rows from each, as a row group's rows were
  * inserted together and are alike. The row count is exact.
  * 1. List the row groups the transaction sees, and count each one's
  *    live rows: its rows less its delete markers. No file is read.
+ *    From their RG keys, count each column's distinct values if the
+ *    column is clustered (rg_distinct_of).
  * 2. Read the delta store whole, into a reservoir of want rows. The
  *    sealer keeps it at about a row group's rows.
  * 3. Split want between the row groups and the delta store, by their
@@ -383,6 +461,15 @@ int sample_columnar(sm3::table_t *table, uint64_t want, std::mt19937_64 &rng,
     }
     live[i] = metas[i].rows - std::min<uint64_t>(ndead, metas[i].rows);
     rg_live += live[i];
+  }
+  // The distinct values the RG keys say, for what a sample of row
+  // groups cannot see (dg issue 37).
+  for (const sm3::column_def_t &col : def.columns) {
+    out.rg_distinct.push_back(
+        col.dropped
+            ? 0
+            : rg_distinct_of(metas, live,
+                             static_cast<int32_t>(out.rg_distinct.size())));
   }
   // 2. The delta store, whole.
   sm3::sample_t delta;
