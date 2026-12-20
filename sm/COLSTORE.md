@@ -589,8 +589,10 @@ of the version that it rewrites (§11.2).
   is the bytes of all the CGs and of the delta store, divided
   by 8 KB. `reltuples` is the count of `ANALYZE`: the row counts
   of the RG keys, less their dead rows, plus the delta store's
-  rows. The planner scales it by the table's growth in bytes
-  since then. Neither needs a CG file read.
+  rows. After writes, the planner adds the row counts of the RG
+  keys now and a limit on the delta store's rows
+  ([`../dg/STATISTICS.md`](../dg/STATISTICS.md#22-a-tables-size-live-bytes-scaled-rows)
+  §2.2). Neither needs a CG file read.
 - **The cost of a scan does not see the projection.** A scan of
   2 of 30 columns costs as a scan of all of them. A cost model
   that sees it waits for the columnar executor.

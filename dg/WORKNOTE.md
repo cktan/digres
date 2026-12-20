@@ -14202,3 +14202,50 @@ measures of the moves into ty, steps 458 to 464.
   build side past 256 MB takes minutes to load.
 - **Test**: `test/fx_scan.sh`, section 10.
 
+## Step 485: a column store's rows are estimated by its row groups
+
+- **Before**: `growth()` scaled the rows of the last `ANALYZE` by
+  the table's bytes. A column store's files count compressed and
+  its delta store does not, and old versions and tombstones count
+  too. After 12% more rows, the estimate was 3 times the rows.
+- **Now**: `column_store_rows()` takes the lower of two limits,
+  by the `_id`s drawn since the `ANALYZE` and by the sealed rows
+  and the delta store's bytes, and at least four fifths of the
+  sealed rows ([`STATISTICS.md`](STATISTICS.md#22-a-tables-size-live-bytes-scaled-rows)
+  §2.2). `sm_tbl_size()` gives the sealed rows, and its `raw` no
+  longer counts a column store's compressed files.
+- **The `_id`s limit the whole table, not the delta store
+  alone.** The new version of an updated row is sealed while its
+  old one is still in its row group, so the sealed rows count it
+  twice: 129,000 for at most 112,000.
+- **Left open**: a row store table still reads high after a
+  delete (`../ISSUE.md`, dg issue 40): closed by step 487.
+- **Test**: `test/server.sh`, and sm3's `test_colstore.cc`.
+
+## Step 486: a failed query's read batch is freed
+
+- **Before**: an index scan that reads rows ahead made a read
+  batch (`sm_tbl_read_batch_new()`), freed in
+  `smstore_endscan()`. A failed query ends no scan, so its batch
+  handle stayed allocated: 40 bytes for each failed query.
+- **Now**: `smstore.c` lists each batch with its scan's nesting
+  level. `smstore_endscan()` frees one and takes it off the list.
+  A transaction's end frees the rest, an aborting subtransaction
+  frees those of its level and above, and a committing one gives
+  them to its parent.
+- **Test**: `make leaks` (`test/leaks.sh`), under valgrind.
+- **Left on purpose**: the cursor of an index scan has the same
+  leak (dg issue 41).
+
+## Step 487: a row store's rows are limited by its _ids
+
+- **Before**: a row store table's estimate scaled the analyzed
+  rows by its bytes, and a delete adds bytes to a memtable: 224,763
+  for 44,800 rows after the deletes of dg issue 36.
+- **Now**: `row_store_rows()` takes the lower of the bytes' rows
+  and the analyzed rows plus the `_id`s drawn since, as
+  `column_store_rows()` does. A table with a primary key draws no
+  `_id` and is not limited.
+- **Test**: `test/estimate_drift.sh`, in `make test`: both kinds of
+  table, with inserts by a bulk load and by `ON CONFLICT DO
+  NOTHING`. Its deletes run in the bulk pass only, for dg issue 42.

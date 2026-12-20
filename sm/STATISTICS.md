@@ -1073,6 +1073,11 @@ index. The stack corrects neither part, and does not add them.
   `int8` planned as about 34,000. A file holds the keys of other
   ranges too, so the ratio is the files', not the range's own. An
   analyze records the heap's `raw`, `heap_raw`.
+- **A column store table's `raw` is its delta store's alone.**
+  Its row groups are compressed files, which compare with no
+  memtable byte. So `tbl_size` gives their rows instead, as
+  `sealed`, from the RG keys it reads for `disk`
+  ([`COLSTORE.md`](COLSTORE.md#7-the-size-of-an-rg) §7).
 - **`mem` is counted exactly for a relid** (§3.1). A range that
   is not whole relids, as the bisection of §9.4 asks, still gets
   RocksDB's sample.

@@ -888,8 +888,8 @@ groups, and not to stop at 2,000.
 
 ### dg issue 35: an LSM scan leaks its read batch on error
 
-**Open (P2), introduced by `a5d9d9df` and reproduced on
-`c0256206`.** The read ahead path allocates a batch handle.
+**Closed 2026-12-20 (was P2), introduced by `a5d9d9df` and
+reproduced on `c0256206`.** The read ahead path allocates a batch handle.
 `smstore_endscan()` frees it during executor shutdown. A
 failed portal skips that shutdown. Transaction abort
 releases the RocksDB iterator, and the batch handle stays
@@ -913,19 +913,34 @@ SELECT sum(payload) FROM review_batch WHERE k = 1;
 The debugger trace shows three allocations and two frees.
 The failed scan leaks its handle.
 
-**What closes it.** Give the batch handle an owner that
-releases it when a query fails. Verify one free for each
-allocation in the reproduction.
+**Fix.** `smstore.c` keeps each read batch, with the nesting
+level its scan began at, in a list of the session
+(`read_batches`). `smstore_endscan()` frees the batch and takes
+it off the list. The end of a transaction frees what is left. The
+abort of a subtransaction frees the batches of its level and
+above, and the commit of a subtransaction gives them to its
+parent. PostgreSQL ends the portals of an abort before
+`smstore_abort()`, so no scan is ended after its batch is freed.
+
+**Tests.** dg: `make leaks` (`test/leaks.sh`) runs the server under
+valgrind with the reproduction above, and with the same failure
+in a savepoint that rolls back, one that commits, and a cursor
+fetched in a subtransaction that fails. It fails on the old code
+with the 40 bytes allocated by `sm1::batch_iter_new()` in
+valgrind's report, and passes on the fix. No other layer can
+test this: the leak does not show in a result. sm's handle is
+right: the caller frees it
+([`sm.h`](sm/include/sm.h)).
 
 [lsm-batch]: dg/src/backend/access/sm/smstore.c
 
 ### dg issue 36: a column store's row estimate drifts after writes
 
-**Open (P2).** Measured 2026-12-20 on a release build of
+**Closed 2026-12-20.** Measured that day on a release build of
 2026-12-19. `ANALYZE` counts the rows exactly. After later
-writes, the planner's row estimate is far too high, until the
-next `ANALYZE`. digres has no automatic analyze. Query results
-stay correct, but the planner can choose a bad plan.
+writes, the planner's row estimate was far too high, until the
+next `ANALYZE`. Query results stayed correct, but the planner
+could choose a bad plan.
 
 **Reproduction.** Use a new psql session for each `EXPLAIN`: a
 session keeps an estimate for 10 seconds.
@@ -956,27 +971,27 @@ The row store is the same table with no `WITH` clause.
 | `ANALYZE` | 44,800 | 44,800 | 44,800 |
 
 **Cause.** `growth()` in `dg/src/backend/access/sm/smstore.c`
-scales the analyzed row count by the bytes before compression,
+scaled the analyzed row count by the bytes before compression,
 now over then.
 
-- **The units differ.** For a column store table, `tbl_size()`
-  in `sm/sm3/src/table/table.cc` adds the bytes of the CG files
+- **The units differed.** For a column store table, `tbl_size()`
+  in `sm/sm3/src/table/table.cc` added the bytes of the CG files
   to `raw`. Those bytes are compressed. The delta store's bytes
-  are not, so a new row counts for many sealed rows.
-- **Old versions and tombstones count as growth.** A seal and a
-  delete add bytes to the memtable, and no rows. This part also
-  affects a row store table after a delete.
+  are not, so a new row counted for many sealed rows.
+- **Old versions and tombstones counted as growth.** A seal and
+  a delete add bytes to the memtable, and no rows.
 
-**What closes it.** Take the sealed rows from the RG keys, which
-`col_bytes()` already reads for the size, and use bytes for the
-delta store alone. Two parts need a design first:
+**The fix.** `column_store_rows()` in `smstore.c` no longer
+scales by bytes. It takes the lower of two limits: the rows the
+`ANALYZE` counted and the `_id`s drawn since, and the sealed rows
+and the delta store's bytes over a row's
+([`dg/STATISTICS.md`](dg/STATISTICS.md#22-a-tables-size-live-bytes-scaled-rows)
+§2.2). In the steps above, the inserts are now exact, and the
+deletes give at most 112,000. `server.sh` checks them, an update,
+a rollback, a `TRUNCATE`, and an `ANALYZE` during an insert.
 
-- the rows deleted since the seal, as their markers are not in
-  the RG key;
-- the old versions and tombstones in the delta store's bytes.
-
-A test must check the estimate after each step of the table
-above, for both kinds of table.
+The last column, a row store table after a delete, is dg issue
+40.
 
 ### dg issue 37: ANALYZE undercounts a clustered column's values
 
@@ -1057,6 +1072,76 @@ caller. The cursor stays open. Found by code inspection.
 **What closes it.** Keep the cursor owned until fx takes it.
 Inject an allocation failure after the cursor opens and verify
 that cleanup closes the cursor once.
+
+### dg issue 40: a row store's row estimate rises after a delete
+
+**Closed 2026-12-20.** Measured 2026-12-20 on a release build of
+2026-12-19, in the steps of dg issue 36. After 10% of the rows
+of a row store table are deleted, the planner's estimate goes up
+from 112,014 to 130,807. After 60% are deleted, it is 224,763
+for 44,800 rows. The next `ANALYZE` corrects it.
+
+**Cause.** `growth()` in `dg/src/backend/access/sm/smstore.c`
+scales the analyzed row count by the table's bytes. A delete
+adds bytes to the memtable, and no rows.
+
+**The fix.** `row_store_rows()` in `smstore.c` limits the rows
+by the analyzed rows plus the `_id`s drawn since, as a column
+store table is. A table with a primary key draws no `_id`, and
+keeps the rows its bytes give: it can still read high after a
+delete until the next `ANALYZE`. `dg/test/estimate_drift.sh`
+checks the steps of dg issue 36 for a row store table. It failed
+before the fix (130,807 after the first delete).
+
+### dg issue 41: an index scan's cursor leaks on error
+
+**Open (P3).** Found 2026-12-20 by the valgrind run of dg
+issue 35. A failed query ends no scan. The index scan of
+`sm_idx_scanopen()` allocates a cursor
+(`sm2::idx_scan()`, `sm/sm2/src/index.cc`). Transaction abort
+lets go of the RocksDB iterator, and the cursor's 176 bytes stay
+allocated, as the read batch of dg issue 35 did.
+
+**Reproduction.** Run the statements of dg issue 35 under
+valgrind (`make leaks` in `dg/`). The report lists one block of
+176 bytes, `sm2::idx_scan`, for each failed query.
+
+**What closes it.** Give the cursor an owner that frees it as
+the transaction aborts, as `read_batches` does for the batch.
+Check the cursors of a table's row scan the same way: this run
+did not use one.
+
+### dg issue 42: a delete after a seal starts misses delta rows
+
+**Open (P1).** Found 2026-12-20 on the debug build, while testing
+dg issue 36. A `DELETE` that runs after a scan has asked for a
+seal leaves some rows in a column store table. No error comes at
+the `DELETE`. A later read can fail with `tuple: empty`, and
+`ANALYZE` can fail with `could not analyze a table: tuple: empty`.
+
+**Reproduction.** Fresh table, one session:
+
+```sql
+CREATE TABLE q (id int, v int) WITH (storage = columnar);
+INSERT INTO q SELECT i, i FROM generate_series(1, 100000) i;
+INSERT INTO q SELECT i, i FROM generate_series(100001, 112000) i
+  ON CONFLICT DO NOTHING;   -- 12,000 rows to the delta store
+SELECT count(*) FROM q;     -- 112000; this scan asks for a seal
+DELETE FROM q WHERE id % 10 = 0;
+SELECT count(*) FROM q;     -- 102000, true rows 100800
+```
+
+- Without the `SELECT count(*)` before the `DELETE`, the same
+  statements gave 100,800 at each try, so a race is likely
+  between the seal and the delete.
+- Waiting 30 s after the scan does not repair the table: the count
+  stays 102,000, and the missed deletes are the 1,200 delta rows.
+- A delta store of 5,000 rows does not trigger it: no seal.
+
+**What closes it.** Not found. Look at the seal's job
+(`sm/sm3/src/colstore/sealer.cc`) against a delete of a row that
+the seal moves, and the delete's lock on the RG. This needs a
+scenario in `sm/sm3/test`, then one in `dg/test`.
 
 ## 4. RocksDB: known issues
 

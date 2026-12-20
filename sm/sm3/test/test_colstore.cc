@@ -2087,6 +2087,70 @@ TEST_CASE("the sealer eliminates a row group under half live") {
   sm3::sealer_detach(db.cat);
 }
 
+namespace {
+
+/* The rows tbl_size gives as sealed in table c, and its bytes. */
+uint64_t sealed_rows(col_db_t &db, uint64_t c, uint64_t &disk, uint64_t &raw) {
+  uint64_t mem = 0, sealed = UINT64_MAX;
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+  REQUIRE_MESSAGE(sm3::tbl_size(t, disk, mem, true, &raw, &sealed) == 0,
+                  sm1::errmsg());
+  sm3::tbl_close(t);
+  db.commit();
+  return sealed;
+}
+
+} // namespace
+
+// Verify tbl_size gives the rows of a table's row groups, which the
+// host estimates a column store table's rows by.
+// 1. A row store table has none, whatever its rows.
+// 2. Load 2R + R/2 rows: 2R. The CG files count in disk, not in raw.
+// 3. Insert R/2 rows, and seal: 3R.
+// 4. Delete 30 rows of the first row group: 3R still; compact it:
+//    3R - 30.
+// 5. Roll back a load of R rows: no change.
+// 6. Eliminate the second row group: 2R - 30.
+// 7. TRUNCATE: none.
+TEST_CASE("a table's size gives the rows of its row groups") {
+  col_db_t db;
+  db.begin();
+  uint64_t r = make(db, "r", false);
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  uint64_t disk = 0, raw = 0;
+  // 1. A row store table.
+  insert_rows(db, r, 0, 10);
+  CHECK(sealed_rows(db, r, disk, raw) == 0);
+  // 2. The load.
+  load_rows(db, c, 2 * rg_n + rg_n / 2);
+  CHECK(sealed_rows(db, c, disk, raw) == uint64_t(2 * rg_n));
+  CHECK(disk > raw);
+  // 3. The seal.
+  insert_rows(db, c, 3 * rg_n, 3 * rg_n + rg_n / 2);
+  REQUIRE(seal(db.ss, c));
+  CHECK(sealed_rows(db, c, disk, raw) == uint64_t(3 * rg_n));
+  // 4. The deletes, then the compaction.
+  rgv_t first = rgv(where(db, c, 100).first);
+  delete_rows(db, c, 0, 30);
+  CHECK(sealed_rows(db, c, disk, raw) == uint64_t(3 * rg_n));
+  REQUIRE(compact(db.ss, c, first));
+  CHECK(sealed_rows(db, c, disk, raw) == uint64_t(3 * rg_n - 30));
+  // 5. The load rolled back.
+  load_rows(db, c, rg_n, false);
+  CHECK(sealed_rows(db, c, disk, raw) == uint64_t(3 * rg_n - 30));
+  // 6. The elimination.
+  REQUIRE(eliminate(db.ss, c, rgv(where(db, c, rg_n + 5).first)));
+  CHECK(sealed_rows(db, c, disk, raw) == uint64_t(2 * rg_n - 30));
+  // 7. TRUNCATE.
+  db.begin();
+  REQUIRE_MESSAGE(sm3::truncate_table(db.ss, c) == 0, sm1::errmsg());
+  db.commit();
+  CHECK(sealed_rows(db, c, disk, raw) == 0);
+}
+
 // Verify an update of a row group's rows counts their new versions
 // in the delta store toward the seal (../COLSTORE.md §10.4), with
 // row groups of 100 rows.
