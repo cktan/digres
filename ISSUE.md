@@ -661,6 +661,33 @@ commit record is still written: a later sync covers it, the WAL
 being one sequence. Tests in sm1's `test_temp.cc` and
 `test_load.cc` count the syncs through `test_before_sync`.
 
+### 2.6 A column store's file sets sync directories that need no sync
+
+**Closed 2026-12-20.** Found 2026-12-20 with the same shim: 5
+inserts of 200,000 rows into a column store table made 963
+syncs, 556 of them directory fsyncs. Now they make 637, 230 of
+them directory fsyncs: one for each new directory, and one for
+each set.
+
+**What the code did.**
+
+1. When `make_file()` made a set's directory, it fsynced all four
+   parents, up to the database's directory. Usually only the
+   last level was new: 64 new directories cost 256 fsyncs.
+2. `fileset_write()` fsynced the set's directory after each file.
+   A row group of three files fsynced it three times. Only the
+   set's put needs the names durable, as the key names them.
+3. A temporary store's files and directories were synced too,
+   though a crash discards them.
+
+**What closed it.** The database keeps the directories known
+durable in their parents (`db_t::fs_dirs`). A set's directory
+syncs only the parents of those not known, from the top down
+(`sync_new_dirs()` in `sm/sm1/src/fileset.cc`). The set's put
+syncs its directory once. A temporary store syncs nothing. A
+test in sm1's `test_fileset.cc` checks each directory synced,
+through `test_on_dir_sync`.
+
 ## 3. digres: known issues
 
 Moved here from `dg/ISSUE.md`. The numbers are digres's own, and

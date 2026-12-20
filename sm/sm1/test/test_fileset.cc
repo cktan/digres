@@ -787,3 +787,81 @@ TEST_CASE("an abort, a rollback and a crash unlink files appended to") {
   CHECK(fs::exists(f.path(2, 0, "annex.0")));
   CHECK(f.pending().empty());
 }
+
+// Verify a file set syncs each directory once while the database is
+// open, its own at the put, and a temporary store's none.
+// 1. Record every directory a file set fsyncs.
+// 2. Write and put set (0, 0): the four parents of its directory, from
+//    the top down, then its directory, at the put.
+// 3. Write and put set (64, 0), in the same directory: that directory
+//    alone, at the put.
+// 4. Write and put set (1, 0), in a new directory beside: the store's
+//    directory, the new parent, then the new directory, at the put.
+// 5. Append to and write set (128, 0), in (0, 0)'s directory, and put
+//    it: that directory once.
+// 6. Write and put a set of a temporary store: no sync.
+// 7. Commit, reopen, and read every file back.
+// 8. Write and put set (192, 0) in (0, 0)'s directory: a new open
+//    syncs the four parents again, then the directory.
+TEST_CASE(
+    "a file set syncs each directory once, and a temporary store's none") {
+  fs_fixture_t f;
+  sm1::session_t *s = f.s();
+  std::vector<std::string> synced;
+  auto record = [&](const std::string &dir) { synced.push_back(dir); };
+  s->db->test_on_dir_sync = record;
+  const fs::path base(s->db->rdb->GetName());
+  const fs::path store = base / "colstore" / std::to_string(f.store());
+  const fs::path dir0 = store / "0" / "0", dir1 = store / "1" / "0";
+
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  make_set(s, f.store(), 0, 0, "a");
+  CHECK(synced == std::vector<std::string>{
+                      base.string(), (base / "colstore").string(),
+                      store.string(), (store / "0").string(), dir0.string()});
+
+  synced.clear();
+  make_set(s, f.store(), 64, 0, "b");
+  CHECK(synced == std::vector<std::string>{dir0.string()});
+
+  synced.clear();
+  make_set(s, f.store(), 1, 0, "c");
+  CHECK(synced == std::vector<std::string>{
+                      store.string(), (store / "1").string(), dir1.string()});
+
+  synced.clear();
+  REQUIRE(sm1::fileset_append(s, f.store(), 128, 0, "annex.0", "ab") == 0);
+  REQUIRE(sm1::fileset_write(s, f.store(), 128, 0, "1", "one") == 0);
+  REQUIRE(sm1::fileset_put(s, f.store(), 128, 0, "d") == 0);
+  CHECK(synced == std::vector<std::string>{dir0.string()});
+
+  synced.clear();
+  uint64_t temp = 0;
+  REQUIRE(sm1::mkstore(s, temp, true) == 0);
+  REQUIRE(sm1::fileset_append(s, temp, 0, 0, "annex.0", "ab") == 0);
+  make_set(s, temp, 0, 0, "e");
+  CHECK(synced.empty());
+  REQUIRE(sm1::commit(s) == 0);
+
+  f.reopen();
+  s = f.s();
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  std::string out;
+  for (uint64_t rg : {0, 64, 1}) {
+    REQUIRE(sm1::fileset_read(s, f.store(), rg, 0, "2", 0, UINT64_MAX, out) ==
+            0);
+    CHECK(out == "two");
+  }
+  REQUIRE(sm1::fileset_read(s, f.store(), 128, 0, "annex.0", 0, UINT64_MAX,
+                            out) == 0);
+  CHECK(out == "ab");
+
+  synced.clear();
+  s->db->test_on_dir_sync = record;
+  make_set(s, f.store(), 192, 0, "f");
+  CHECK(synced == std::vector<std::string>{
+                      base.string(), (base / "colstore").string(),
+                      store.string(), (store / "0").string(), dir0.string()});
+  s->db->test_on_dir_sync = nullptr;
+  REQUIRE(sm1::commit(s) == 0);
+}

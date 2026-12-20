@@ -114,7 +114,10 @@ bool write_all(int fd, const char *p, size_t n) {
 }
 
 /* Make dir durable: fsync it, so a file made in it stays. */
-int sync_dir(const fs::path &dir) {
+int sync_dir(db_t *db, const fs::path &dir) {
+  if (db->test_on_dir_sync) {
+    db->test_on_dir_sync(dir.string());
+  }
   int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY);
   if (fd < 0) {
     return set_errno_error(errno, "open a file set directory");
@@ -123,6 +126,48 @@ int sync_dir(const fs::path &dir) {
   int e = errno;
   ::close(fd);
   return r == 0 ? 0 : set_errno_error(e, "fsync a file set directory");
+}
+
+/*
+ * Make dir's entry durable in its parent, and each parent's in its
+ * own, up to the database's directory, four levels up: once for
+ * each, as db->fs_dirs records. Returns 0 or -1.
+ * 1. Walk up from dir while a directory is not in fs_dirs.
+ * 2. From the top down, sync each one's parent, then record it: a
+ *    recorded directory has every one above it durable too.
+ * Two sessions may sync one directory at once; neither records it
+ * before its own sync.
+ */
+int sync_new_dirs(db_t *db, const fs::path &dir) {
+  fs::path chain[4];
+  int n = 0;
+  {
+    std::lock_guard<std::mutex> guard(db->fs_dirs_mu);
+    for (fs::path p = dir; n < 4 && !db->fs_dirs.contains(p.string());
+         p = p.parent_path()) {
+      chain[n++] = p;
+    }
+  }
+  for (int i = n - 1; i >= 0; i--) {
+    if (sync_dir(db, chain[i].parent_path()) != 0) {
+      return -1;
+    }
+    std::lock_guard<std::mutex> guard(db->fs_dirs_mu);
+    db->fs_dirs.insert(chain[i].string());
+  }
+  return 0;
+}
+
+/* Whether the transaction made a file of set (rg_id, ver) of storeid. */
+bool made_files(const sm1::session_t *s, uint64_t storeid, uint64_t rg_id,
+                uint32_t ver) {
+  // A set's files are made one after another: look from the newest.
+  for (auto it = s->fs_pending.rbegin(); it != s->fs_pending.rend(); ++it) {
+    if (it->storeid == storeid && it->rg_id == rg_id && it->ver == ver) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /* The key of pending file set (rg_id, ver): its class, then its userkey. */
@@ -438,9 +483,10 @@ namespace {
  * session's transaction to write, into fd, its directory into dir.
  * Returns 0 or -1.
  * 1. Check the transaction, the version, the name and the store.
- * 2. Make the set's directories; sync each new one in its parent, up
- *    to the database's directory, so the open finds the store's
- *    directory for its pending keys.
+ * 2. Make the set's directories; sync each one not known durable in
+ *    its parent, up to the database's directory, so the open finds
+ *    the store's directory for its pending keys. A temporary store
+ *    syncs none: a crash takes its instance.
  * 3. Record the set as pending, before its first file exists.
  * 4. Create the file, never over one that exists, and list it, so an
  *    abort unlinks it whatever happens next.
@@ -462,18 +508,12 @@ int make_file(sm1::session_t *s, uint64_t storeid, uint64_t rg_id, uint32_t ver,
   // 2. The directories.
   dir = set_dir(st.rdb, storeid, rg_id);
   std::error_code ec;
-  bool made = fs::create_directories(dir, ec);
+  fs::create_directories(dir, ec);
   if (ec) {
     return set_errno_error(ec.value(), "make a file set directory");
   }
-  if (made) {
-    fs::path p = dir;
-    for (int up = 0; up < 4; up++) {
-      p = p.parent_path();
-      if (sync_dir(p) != 0) {
-        return -1;
-      }
-    }
+  if (!st.owner && sync_new_dirs(s->db, dir) != 0) {
+    return -1;
   }
   // 3. Pending.
   if (pending_put(s, st, storeid, rg_id, ver) != 0) {
@@ -490,31 +530,33 @@ int make_file(sm1::session_t *s, uint64_t storeid, uint64_t rg_id, uint32_t ver,
 }
 
 /*
- * Sync and close the files the transaction appended to of file set
- * (rg_id, ver) of store storeid, then their directory, before the
- * set's key is put: the key names them. Returns 0 or -1.
+ * Make the files of file set (rg_id, ver) of store storeid durable
+ * before the set's key is put: the key names them. Returns 0 or -1.
+ * 1. Sync and close each file the transaction appended to.
+ * 2. If the transaction made a file of the set, sync the set's
+ *    directory once, for the names of every file it made.
+ * A temporary store syncs nothing: a crash takes its instance.
  */
 int appends_close(sm1::session_t *s, uint64_t storeid, uint64_t rg_id,
                   uint32_t ver) {
-  bool any = false;
+  const store_t &st = session_store(s, storeid);
+  const bool temp = nullptr != st.owner;
   for (sm1::session_t::fs_append_t &a : s->fs_appends) {
     if (a.storeid != storeid || a.rg_id != rg_id || a.ver != ver || a.fd < 0) {
       continue;
     }
-    bool ok = ::fdatasync(a.fd) == 0;
+    bool ok = temp || 0 == ::fdatasync(a.fd);
     int e = errno;
     ::close(a.fd);
     a.fd = -1;
     if (!ok) {
       return set_errno_error(e, "sync a file set file");
     }
-    any = true;
   }
-  if (!any) {
+  if (!st.cf || temp || !made_files(s, storeid, rg_id, ver)) {
     return 0;
   }
-  const store_t &st = session_store(s, storeid);
-  return st.cf ? sync_dir(set_dir(st.rdb, storeid, rg_id)) : 0;
+  return sync_dir(s->db, set_dir(st.rdb, storeid, rg_id));
 }
 
 } // namespace
@@ -528,16 +570,16 @@ int sm1::fileset_write(sm1::session_t *s, uint64_t storeid, uint64_t rg_id,
   if (make_file(s, storeid, rg_id, ver, name, dir, fd) != 0) {
     return -1;
   }
-  bool ok = write_all(fd, bytes.data(), bytes.size()) && ::fdatasync(fd) == 0;
+  // A temporary store's file needs no sync: a crash takes its instance.
+  const bool temp = nullptr != session_store(s, storeid).owner;
+  bool ok = write_all(fd, bytes.data(), bytes.size()) &&
+            (temp || 0 == ::fdatasync(fd));
   int e = errno;
   ::close(fd);
   if (!ok) {
     return set_errno_error(e, "write a file set file");
   }
-  // The file's name must survive a crash.
-  if (sync_dir(dir) != 0) {
-    return -1;
-  }
+  // The file's name is synced by the set's put, which names it.
   return 0;
 }
 
@@ -791,7 +833,8 @@ int sm1::fileset_put(sm1::session_t *s, uint64_t storeid, uint64_t rg_id,
     return set_error(sm1::SM_ERR_INVALID, "value of {} bytes exceeds {}",
                      payload.size(), sm1::max_datalen);
   }
-  // The files appended to are durable before the key names them.
+  // The set's files and their names are durable before the key names
+  // them.
   if (xct_check_active(s) != 0 || appends_close(s, storeid, rg_id, ver) != 0) {
     return -1;
   }
