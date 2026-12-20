@@ -1143,6 +1143,62 @@ SELECT count(*) FROM q;     -- 102000, true rows 100800
 the seal moves, and the delete's lock on the RG. This needs a
 scenario in `sm/sm3/test`, then one in `dg/test`.
 
+### dg issue 43: rollback can free a live cursor's read batch
+
+**Open (P1), introduced by `b0d8c96b`.** Found by code
+inspection. Releasing a savepoint moves its cursor to the
+parent transaction. [`smstore_subcommit()`][batch-subcommit]
+moves the batches that already exist, and leaves the scan's
+nesting level unchanged.
+
+A batch allocated later inherits the old level from the scan.
+Rollback at that level can free the batch while the cursor
+still holds its pointer. The cursor can then use or free the
+batch after its release.
+
+**What closes it.** Keep the batch's owner in step with the
+cursor for its full lifetime, including lazy allocation after
+savepoint release. Verify that cleanup frees each batch once.
+
+[batch-subcommit]: dg/src/backend/access/sm/smstore.c#L584
+
+### dg issue 44: column store estimates count rolled-back inserts
+
+**Open (P2), reproduced on `795cd735`.** The estimate from
+dg issue 36 still counts aborted inserts into the delta store.
+The inserts advance the `_id` limit and add bytes to the
+memtable. Both limits in [`column_store_rows()`][col-rows]
+can count those writes after rollback.
+
+**Reproduction.** Run these statements on a debug build.
+Run `EXPLAIN` in a new session to get a fresh estimate.
+
+```sql
+CREATE TABLE sealed_base (id int) WITH (storage = columnar);
+INSERT INTO sealed_base SELECT i FROM generate_series(1, 20000) i;
+ANALYZE sealed_base;
+BEGIN;
+INSERT INTO sealed_base SELECT i FROM generate_series(20001, 70000) i
+  ON CONFLICT DO NOTHING;
+ROLLBACK;
+```
+
+```sql
+EXPLAIN SELECT * FROM sealed_base;
+SELECT count(*) FROM sealed_base;
+```
+
+`EXPLAIN` estimates 70,000 rows. `count(*)` returns 20,000.
+With 100 initial rows and 8,000 rolled-back inserts, the
+estimate is 8,100 and the count is 100.
+
+**What closes it.** Check the estimate after rolling back
+delta inserts, for a table with sealed row groups and a table
+with only delta rows. The rollback must leave the estimate
+near the count that `ANALYZE` recorded.
+
+[col-rows]: dg/src/backend/access/sm/smstore.c#L6810
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
