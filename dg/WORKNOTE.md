@@ -14277,26 +14277,14 @@ measures of the moves into ty, steps 458 to 464.
   nested loop in a savepoint. The report holds no cursor of a
   scan, and no invalid access.
 
-## Step 489: a rolled back insert is not a row in the estimate
+## Step 489: a rolled back insert still reads as rows (reverted)
 
-- **Before**: the `_id` limit counts the `_id`s of rolled back
-  inserts, and their bytes stay in memtables and files. A column
-  store table of 20,000 rows read 70,000 after a rolled back
-  insert of 50,000 rows, and a second one added more (dg issue 44).
-- **Now**: each session lists the rows it inserted with their
-  nesting level (`note_inserts()`): a commit clears the list, a
-  subtransaction that commits gives its rows to its parent, and an
-  abort or a subtransaction abort adds its rows to
-  `shmem->phantom_ids`, by table. `ids_grown()` takes that off the
-  `_id`s drawn since the analyze, for a column store table and a
-  row store table. An analyze clears the table's count.
-- **Cost**: a row inserted adds one compare and one add, in the
-  session's own list. The shared map is locked at an abort only.
-- **Left on purpose**: a restart forgets the count. Rolled back
-  rows before it read as rows until the next analyze, as before.
-  A column store table's second limit may catch them first.
-- **Test**: `test/estimate_drift.sh`: a table of sealed row groups,
-  of delta rows, and a row store table, after a rolled back
-  insert twice over, a savepoint rolled back, and a statement
-  that fails at its last row.
+- **Tried**: a list of each row inserted, by table and nesting
+  level in every session, and a shared map of the `_id`s a rollback
+  left, to take off the estimate (dg issue 44).
+- **Reverted**: an abort is rare, and the list adds work to every
+  insert. The estimate stays high after a rollback until the next
+  `ANALYZE`.
+- **Left on purpose**: dg issue 44 stays open as a known limit
+  (P3).
 

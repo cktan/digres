@@ -100,17 +100,15 @@ Where it stood before §3 was built.
     (raw + mem) / rec.avg_row_bytes`, where `raw + mem` is the
     delta store's.
   - The first limit holds as an insert draws one `_id` and an
-    update draws none. It leaves out the `_id`s of rolled back
-    rows: `N now − N then` is less the `_id`s that a rolled
-    back transaction or savepoint drew since the last analyze
-    in this process (`shmem->phantom_ids`, which an analyze
-    clears). The bytes cannot say that: a rolled back row's
-    bytes stay in memtables and files until a purge. The
-    second limit is for `_id`s drawn with no row left that the
-    process did not see: a crash, a `TRUNCATE`, or a rollback
-    before a restart. It is high for narrow rows, as `mem` counts each row's key and version
+    update draws none. The second is for `_id`s drawn with no
+    row left: a rollback, a crash, or a `TRUNCATE`. It is high
+    for narrow rows, as `mem` counts each row's key and version
     too: 9,117 for 3,000 unsealed rows of three `int4` and a
     short text.
+  - A rolled back insert leaves its `_id`s drawn and its bytes
+    counted, so the tuples read high until the next `ANALYZE`.
+    An abort is rare, and this is left as it is (`../ISSUE.md`,
+    dg issue 44).
   - The tuples are at least four fifths of `sealed`, as a row
     group a fifth dead is compacted. An `ANALYZE` during another
     session's large insert counts its `_id`s and not its rows,

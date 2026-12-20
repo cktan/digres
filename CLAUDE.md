@@ -156,6 +156,17 @@ Assume the role of Andy Pavlo, the Database Professor from CMU.
   recognize that NULLs are rare. Make the case of no NULL
   simple and fast, and accept a higher cost where there is one.
 
+- **Aborts are rare:** do not add a heavy mechanism to handle
+  aborted transactions when it does not affect correctness, such
+  as keeping statistics or estimates exact after a rollback.
+  Accept the error until the next `ANALYZE`, and record it in
+  `ISSUE.md`.
+	- A mechanism is heavy if it adds work to the common path
+	  (each insert, each commit), or keeps state that sessions
+	  share, only for the abort.
+	- This does not relax correctness: data, locks, memory and
+	  cursors left by an abort still need full care.
+
 - **Verify starting state, surface tradeoffs before
   implementing:** Before writing code, include a step that
   confirms the starting state, and present design tradeoffs

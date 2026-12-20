@@ -45,11 +45,9 @@
 #define CONTROL_BLOCK_H
 
 #include <atomic>
-#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <unordered_map>
 
 #include "common/file_perm.h"
 #include "datatype/timestamp.h"
@@ -318,13 +316,6 @@ typedef struct shmem_t {
 
   /* session_registry.c: the sessions registered, by pid */
   std::unique_ptr<session_registry_t, session_registry_free_t> session_registry;
-
-  /*
-   * smstore.c: the _ids drawn for rows a rollback left no row, by table
-   * oid, since the table's last analyze; guarded by phantom_ids_mutex
-   */
-  std::mutex phantom_ids_mutex;
-  std::unordered_map<uint32_t, uint64_t> phantom_ids;
 
   /* advisory_lock.c: the advisory locks held, and their waiters */
   std::unique_ptr<advisory_table_t, advisory_table_free_t> advisory;
