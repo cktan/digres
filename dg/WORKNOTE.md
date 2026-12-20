@@ -14288,3 +14288,14 @@ measures of the moves into ty, steps 458 to 464.
 - **Left on purpose**: dg issue 44 stays open as a known limit
   (P3).
 
+## Step 490: a join on fx stops inside a probe batch
+
+- **Before**: an aggregate over a join looked for a cancel only
+  when the scan of a table read its next batch. One probe batch
+  can join to millions of rows, and the statement ran to the end
+  of them first (dg issue 38).
+- **Now**: `fx_feed_next()` in `fx_scan.c` looks for a cancel
+  before each batch of joined rows. `hold_error()` holds the
+  error, as it does for the hooks of the spill; it was
+  `spill_try()`.
+- **Test**: `test/fx_scan.sh`, a join of two tables with one key.

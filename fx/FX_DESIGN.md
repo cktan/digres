@@ -347,7 +347,9 @@ stays on PostgreSQL's executor.
    qual, an fx execution of the qual is over the scan. Then
    `fx_join_open` joins the two, and an `fx_open` aggregate reads
    the join's rows through a small feed that shows one fx result
-   as the next fx source. Closing the aggregate closes all.
+   as the next fx source. Closing the aggregate closes all. The
+   feed looks for a cancel before each batch, as one probe batch
+   can join to very many rows.
 2. **Sides.** The probe side is the table that the planner
    estimates bigger, and the lower table of the `FROM` list if
    the estimates are equal. The estimate is good only after
@@ -384,7 +386,9 @@ compares them: the tables in both orders, a qual on either table,
 a key of either table, two keys, `USING`, a self join, nulls,
 deleted and delta rows. It checks which statements are on the
 join, and which table is the probe side. A join of 180 million
-rows stops at a timeout and leaves no file. It was checked by
+rows stops at a timeout and leaves no file. So does a join
+whose every probe batch gives 200 million rows or more, and it
+stops before the end of the batch. The section was checked by
 using only the first key, and by swapping the sides: the test
 failed each time. A join past fx's limit is not in this test:
 loading the 5 million rows takes minutes in the debug build. The

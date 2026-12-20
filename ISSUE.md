@@ -1026,12 +1026,13 @@ values there are.
 
 ### dg issue 38: an FX join aggregate delays statement cancellation
 
-**Open (P2), introduced by `bb9fba53` and reproduced on
-`bbadfd0c`.** One probe batch can produce many batches of
-joined rows. The aggregate reads those batches through
-[`fx_feed_next()`](dg/src/backend/access/sm/fx_scan.c#L387).
-It can process all of them before the storage scan checks for
-an interrupt at the next input batch.
+**Closed 2026-12-20 (P2), introduced by `bb9fba53` and
+reproduced on `bbadfd0c`.** One probe batch can produce many
+batches of joined rows. The aggregate reads those batches
+through `fx_feed_next()` in
+`dg/src/backend/access/sm/fx_scan.c`. It processed all of them
+before the storage scan checked for an interrupt at the next
+input batch.
 
 **Reproduction.** Run these statements in psql on a debug
 build. Turn timing on and leave `ON_ERROR_STOP` off.
@@ -1053,12 +1054,18 @@ HAVING count(*) > 0;
 ```
 
 `EXPLAIN` shows `FX colstore join aggregate`. Both queries
-report a timeout. The FX query takes 748 ms. The query with
-`HAVING` uses the standard executor and takes 101 ms.
+report a timeout. The FX query took 804 ms and 916 ms in two
+runs. It takes 104 ms and 111 ms with the fix. The query with
+`HAVING` uses the standard executor and takes 108 ms.
 
-**What closes it.** Check for interrupts between batches of
-joined rows. Verify that the aggregate can cancel while it
-reads the output of one probe batch.
+**Fix.** `fx_feed_next()` checks for an interrupt before each
+batch that it gives. The error is held, fx is told that its
+source failed, and the scan raises the error after it closes
+fx, as for an error of the storage scan.
+
+**Test.** `dg/test/fx_scan.sh` joins two tables of 200,000 rows
+that all have one key, with a timeout of 1 second. The join
+must stop in less than 5 seconds. The old code took 15 seconds.
 
 ### dg issue 39: a filtered FX join can leak its storage cursor
 

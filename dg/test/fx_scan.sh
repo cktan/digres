@@ -370,6 +370,9 @@ pg_bits=$(q -c "COPY (SELECT min(x), max(x) FROM fx_float HAVING count(*) > 0) T
 #    and that the joins fx does not run stay on PostgreSQL's executor.
 # 5. Cancel a join of 180 million rows by a timeout: it stops, and no
 #    temporary file is left.
+# 6. Cancel a join whose every probe batch gives 200 million rows or more by
+#    a timeout of 1 second: it stops in 5, and not at the end of the
+#    batch, which takes longer (dg issue 38).
 cat > "$work/join_setup.sql" <<'SQL'
 CREATE TABLE fx_ja (id int, k int, k8 bigint, v int, f real)
   WITH (storage = columnar);
@@ -473,5 +476,14 @@ q -c "INSERT INTO fx_fan SELECT i % 20, i FROM generate_series(1, 60000) AS src(
 q -c "SET statement_timeout = '700ms'; SELECT count(*), sum(a.v) FROM fx_fan a JOIN fx_fan b ON a.k = b.k" > /dev/null || true
 tail -n 1 "$work/psql.log" | grep -q 'statement timeout'
 [[ $(leftover) -eq 0 ]]
+# One key: each row of a batch joins to all 200,000 rows.
+q -c "CREATE TABLE fx_one (k int, v int) WITH (storage = columnar)"
+q -c "INSERT INTO fx_one SELECT 1, i FROM generate_series(1, 200000) AS src(i)"
+[[ $(joined "SELECT count(*), sum(a.v) FROM fx_one a JOIN fx_one b ON a.k = b.k") == 1 ]]
+began=$SECONDS
+q -c "SET statement_timeout = '1s'; SELECT count(*), sum(a.v) FROM fx_one a JOIN fx_one b ON a.k = b.k" > /dev/null || true
+took=$((SECONDS - began))
+tail -n 1 "$work/psql.log" | grep -q 'statement timeout'
+((took < 5)) || { echo "a join's cancel took $took s, for a timeout of 1 s"; exit 1; }
 
 echo "fx_scan: PASSED ($work)"

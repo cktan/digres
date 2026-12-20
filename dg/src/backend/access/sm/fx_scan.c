@@ -161,25 +161,25 @@ static int fx_sm_next(void *ctx, uint32_t max_n, fx_batch_t &batch) {
 }
 
 /*
- * Run f, a hook of the spill. A PostgreSQL error, or any other exception,
- * must not unwind through fx: it is held, and the hook fails, which fails
- * fx's spill.
+ * Run f, the host's part of a call from fx. A PostgreSQL error, or any other
+ * exception, must not unwind through fx: it is held in *error, and the result
+ * is -1, which fails fx's call.
  */
-template<class F> static int spill_try(void *ctx, F f) {
-  auto *sp = static_cast<spill_host_t *>(ctx);
+template<class F> static int hold_error(source_error_t *error, F f) {
   try {
     pg_try_scope_t scope;
     f();
     return 0;
   }
-  catch(const pg_error_t &) { sp->error->pg_error = true; }
-  catch(...) { sp->error->other = std::current_exception(); }
+  catch(const pg_error_t &) { error->pg_error = true; }
+  catch(...) { error->other = std::current_exception(); }
   return -1;
 }
 
 /* The spill's grow: a file is to take bytes; temp_file_limit may refuse. */
 static int fx_spill_grow(void *ctx, uint64_t bytes) {
-  return spill_try(ctx, [bytes] { temp_files_grow(bytes); });
+  return hold_error(static_cast<spill_host_t *>(ctx)->error,
+                    [bytes] { temp_files_grow(bytes); });
 }
 
 /* The spill's gone: a file was deleted; take back its bytes, and log it. It
@@ -194,7 +194,8 @@ static void fx_spill_gone(void *, const char *path, uint64_t bytes) {
 
 /* The spill's check: a cancel or a timeout may stop the plan. */
 static int fx_spill_check_interrupts(void *ctx) {
-  return spill_try(ctx, [] { CHECK_FOR_INTERRUPTS(); });
+  return hold_error(static_cast<spill_host_t *>(ctx)->error,
+                    [] { CHECK_FOR_INTERRUPTS(); });
 }
 
 /* The source's close: fx calls it once, when the execution ends. */
@@ -357,6 +358,7 @@ namespace {
    * join, as batches. It owns that execution.
    */
   struct fx_feed_t {
+    source_error_t *error; /* the run's, which outlives the source */
     fx_exec_t *exec = nullptr;
     fx_join_t *join = nullptr; /* one of the two is set */
     fx_result_t result;        /* the batch given last */
@@ -383,9 +385,12 @@ namespace {
 } // namespace
 
 /* The feed's next: read the next result of the execution, and show it as a
- * batch. fx has set the error if the execution failed. */
+ * batch. fx has set the error if the execution failed. It looks for a cancel
+ * first: one batch read from a table can join to very many results. */
 static int fx_feed_next(void *ctx, uint32_t max_n, fx_batch_t &batch) {
   auto *feed = static_cast<fx_feed_t *>(ctx);
+  if (0 != hold_error(feed->error, [] { CHECK_FOR_INTERRUPTS(); }))
+    return fx_set_error(FX_ERR_SOURCE, "the statement was interrupted");
   const int rc = nullptr != feed->exec ? fx_next(feed->exec, feed->result)
                                        : fx_join_next(feed->join, feed->result);
   if (0 != rc)
@@ -425,7 +430,7 @@ static fx_source_t open_side(fx_run_t *run, uint64 *batches, Relation rel,
     ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
                     errmsg("fx plan: %s", fx_errmsg())));
   sm_source_t *src = open_sm_source(run, batches, rel, attnums, bound);
-  auto feed = std::make_unique<fx_feed_t>();
+  auto feed = std::make_unique<fx_feed_t>(&run->error);
   // fx owns the scan from this call, and closes it, on failure too.
   if (0 !=
       fx_open(side_plan, fx_source_t{fx_sm_next, fx_sm_close, src}, feed->exec))
@@ -501,7 +506,7 @@ static void open_join_run(CustomScanState *scan, fx_run_t *run) {
   join_plan.probe_keys = ints_of(list_of(JP_PROBE_KEYS));
   join_plan.build_keys = ints_of(list_of(JP_BUILD_KEYS));
   join_plan.spill = open_spill(run);
-  auto feed = std::make_unique<fx_feed_t>();
+  auto feed = std::make_unique<fx_feed_t>(&run->error);
   // fx owns both sources from this call, and closes them, on failure too.
   if (0 !=
       fx_join_open(join_plan, build.release(), probe.release(), feed->join))
