@@ -760,7 +760,7 @@ int fs_write(sm1::session_t *s, uint64_t storeid, uint64_t rg_id, uint32_t ver,
   std::string vval = version_value(erase ? version_tombstone : 0, s->xid,
                                    erase ? rocksdb::Slice() : payload);
   rocksdb::Status status =
-      st.rdb->Put(store_write_options(st), st.cf, vkey, vval);
+      st.rdb->Put(xct_write_options(s, st), st.cf, vkey, vval);
   if (!status.ok()) {
     return set_status_error(status, "write a file set key");
   }

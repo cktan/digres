@@ -614,7 +614,7 @@ int chain_write(sm1::session_t *s, uint64_t storeid, write_op_t op,
   }
   batch_put(batch, st, curr_key(key), chain_value(nv, false), bytes);
   // Put the versions eagerly; they are not synced (../ROWSTORE.md §4 step 5).
-  rocksdb::Status status = st.rdb->Write(store_write_options(st), &batch);
+  rocksdb::Status status = st.rdb->Write(xct_write_options(s, st), &batch);
   if (!status.ok()) {
     return set_status_error(status, "write version");
   }

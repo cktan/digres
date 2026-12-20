@@ -305,6 +305,7 @@ struct commit_entry_t {
   uint64_t xid = 0;
   uint64_t commit_ts = 0;
   char record[txn_record_size];
+  bool logged = false;            /* it wrote the WAL: its batch syncs */
   bool lead = false;              /* set by a leader: lead the next batch */
   commit_entry_t *next = nullptr; /* the next newer, under commit_mu */
   std::binary_semaphore wake{0};

@@ -306,7 +306,7 @@ int write_batch(sm1::loader_t *l) {
     }
   }
   // One write, not synced, as any version's put is.
-  rocksdb::Status st = l->st.rdb->Write(store_write_options(l->st), &batch);
+  rocksdb::Status st = l->st.rdb->Write(xct_write_options(l->s, l->st), &batch);
   if (!st.ok()) {
     return set_status_error(st, "load: write the batch");
   }
@@ -337,6 +337,8 @@ int ingest(sm1::loader_t *l) {
   // so the commit record needs nothing more.
   rocksdb::IngestExternalFileOptions opts;
   opts.move_files = true;
+  // The rows are the transaction's: its commit record must be synced.
+  xct_note_write(l->s, l->st);
   rocksdb::Status st = l->st.rdb->IngestExternalFile(l->st.cf, l->files, opts);
   return st.ok() ? 0 : set_status_error(st, "load: ingest the sorted files");
 }

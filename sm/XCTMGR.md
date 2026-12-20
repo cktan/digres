@@ -974,6 +974,14 @@ writing transaction gets one, or a read-only one that prepares.
 of commits for throughput, and the database stays
 crash-consistent. DBMGR.md has the WAL and group sync.
 
+A transaction that wrote only temporary stores also commits
+without a sync. Its rows are in the temporary instance, which
+writes no WAL and does not survive a restart, so a sync keeps
+nothing of it. Its record is written, and a later sync covers
+it. The session's `logged` flag tells the two kinds apart: each
+write of a transaction to a store that is not temporary sets it
+(`xct_write_options()`), as does a bulk load's close.
+
 ### 8.2 The procedure
 
 `commit`, `finish_commit` and `publish_commit` do these steps:
@@ -1001,8 +1009,9 @@ crash-consistent. DBMGR.md has the WAL and group sync.
 10. To lead (`lead_batch`): take the whole queue, the batch.
     Write its records in one `WriteBatch`, unsynced, in
     `commit_ts` order.
-11. Sync the WAL past them, unless `durability_sync` is off. This
-    is the commit point of every commit in the batch.
+11. Sync the WAL past them, unless `durability_sync` is off, or
+    no member of the batch is `logged`. This is the commit point
+    of every commit in the batch.
 12. Move each batch member's `xid` from the active table to the
     commit cache (`enter_cache`), and wake the writers that wait
     for it.
@@ -1029,7 +1038,11 @@ wrote can still hold locks from `sm1::lock_row` and
 **Why this order.**
 
 - The `xid` stays in the active table until the sync is done, so
-  no reader takes an unsynced record for a commit.
+  no reader takes an unsynced record for a commit. A batch that
+  is not `logged` has no sync. A crash may lose its records,
+  but it loses every version they commit too: only the
+  temporary instance holds one. No other session reads those
+  versions, and they take no lock.
 - The record comes before the cache, so the cache never says
   "committed" of something the disk does not.
 - The cache comes before publication, so no snapshot can include
@@ -1649,7 +1662,7 @@ dropped seqids  4-byte count, then 8-byte seqids; only if any
 
 | Case | What happens |
 | --- | --- |
-| a transaction that wrote only a temporary store commits | it has an `xid`, so it commits as any writer; it cannot prepare |
+| a transaction that wrote only a temporary store commits | it has an `xid`, so it commits as any writer, but its batch syncs only if another member wrote a store that is not temporary (§8.1); it cannot prepare |
 | a commit behind a batch being written | it waits in the queue, and is in the next batch |
 | the lease renewal fails at a commit | `SM_ERR_IO`, no record, the transaction aborts |
 | the lease renewal fails at a commit of a prepared transaction | the error is reported, and the transaction stays in doubt |

@@ -137,6 +137,12 @@ struct sm1::session_t {
   std::unordered_set<uint64_t> temp_stores;
   bool temp_touched = false;
   /*
+   * Whether the transaction wrote a store that is not temporary: a
+   * write in the WAL, which only a synced commit keeps
+   * (../XCTMGR.md §8.2). Set by xct_write_options().
+   */
+  bool logged = false;
+  /*
    * The copies of pages it reads, by sm1::keep_page_copy (page.cc):
    * each page's store and key, the frame it was copied from, and the
    * copy, at the frame's version then, shared with the other sessions
@@ -472,6 +478,23 @@ struct sm1::scan_t {
 };
 
 namespace sm1_internal {
+
+/*
+ * Note a write of s's transaction to store: a store that is not
+ * temporary logs it, so the commit must sync (../XCTMGR.md §8.2).
+ */
+inline void xct_note_write(sm1::session_t *s, const store_t &store) {
+  if (nullptr == store.owner) {
+    s->logged = true;
+  }
+}
+
+/* The options of a write of s's transaction to store, noted as above. */
+inline rocksdb::WriteOptions xct_write_options(sm1::session_t *s,
+                                               const store_t &store) {
+  xct_note_write(s, store);
+  return store_write_options(store);
+}
 
 struct version_t;
 

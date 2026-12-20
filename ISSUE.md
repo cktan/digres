@@ -636,6 +636,31 @@ builds the tree from the bottom up, one write a page, into the
 load's files. A unique tree's duplicate is found by the sort,
 with no row read.
 
+### 2.5 A commit that wrote only a temporary store syncs the WAL
+
+**Closed 2026-12-20.** Found 2026-12-20 by counting the
+server's `fdatasync` calls with an `LD_PRELOAD` shim. 200
+inserts into a temporary table, each its own transaction, made
+200 WAL syncs; now they make none.
+
+**What the code did.** A write to a temporary store
+allocates an xid, so the commit goes through the commit queue
+as any writer's. The batch's leader calls `FlushWAL(true)`
+(`lead_batch()` in `sm/sm1/src/xct.cc`). The temporary store's
+rows are in the temporary instance, which writes no WAL and is
+destroyed at the next attach. So the sync keeps nothing that a
+crash would not lose anyway. PostgreSQL does not flush the WAL
+for a transaction that wrote none.
+
+**What closed it.** The session notes each write to a store
+that is not temporary (`xct_write_options()` in
+`sm/sm1/src/session.h`). A batch syncs only if one of its
+transactions made such a write
+([`XCTMGR.md`](sm/XCTMGR.md#81-what-makes-a-commit) §8.1). The
+commit record is still written: a later sync covers it, the WAL
+being one sequence. Tests in sm1's `test_temp.cc` and
+`test_load.cc` count the syncs through `test_before_sync`.
+
 ## 3. digres: known issues
 
 Moved here from `dg/ISSUE.md`. The numbers are digres's own, and
