@@ -114,29 +114,6 @@ are the catalog tables psql reads
    - the floor: the GUC cannot go below the pins' floor;
    - an option in `sm_options_t` that digres's GUC sets, as
      `block_cache_bytes` is set now.
-9. **Smaller btree leaf entries: prefix compression**
-   ([`BTREEINDEX.md`](BTREEINDEX.md#43-entries) §4.3, §12).
-   A leaf entry is its key, its value and 6 bytes of lengths
-   and slot (`sm2/src/tree/page.h`, `entry_size()`). An index on
-   `status` with `'open'` in many rows, keyed by an `int8`
-   primary key: a key of 18 bytes (relid 2, `'open'` 7, the
-   primary key 9), a value of 1, so 25 bytes an entry and about
-   160 entries a 4 KB leaf. About 16 of the 18 key bytes equal
-   those of the entry before. In order:
-   1. **The prefix the whole page shares**, from its low and
-      high keys, stored once: about 10 bytes an entry, 2.5
-      times the entries. A binary search over the slots still
-      works.
-   2. **Less fixed overhead**: lengths of 1 byte, and the cut
-      flag as a bit, not a value: about 6 to 7 bytes an entry.
-   3. **Deduplication**: an equal key stored once a leaf, the
-      row keys after it as small deltas: 1 to 2 bytes a row,
-      10 times the entries or more on a column of few values.
-   Prefix compression alone gains little on keys that are
-   mostly distinct, such as an email, about 20%. Fewer leaves
-   mean fewer pages a range scan reads (item 3) and fewer
-   splits; an insert still writes its whole page. Each step
-   changes the page's format.
 10. **A bulk load builds a B-tree Index from the bottom up.**
     Left: whether `CREATE INDEX` can share the builder, as it
     runs beside writers. Built: a load into an empty table
@@ -575,6 +552,15 @@ item points.
    some ([`BTREEINDEX.md`](BTREEINDEX.md#92-vacuum) §9.2 gives
    the cases and why that is enough). A temporary table's trees
    are still walked.
+9. **Smaller btree leaf entries: prefix compression**: dropped
+   (2026-12-21), by the user's decision. The plan had three
+   steps, each a change of the leaf page's format: the prefix
+   that the whole page shares stored once, lengths of 1 byte,
+   and an equal key stored once a leaf. An entry of an index on
+   a column of few values is about 25 bytes, and the steps were
+   to give 2.5 to 10 times the entries a 4 KB leaf; on keys that
+   are mostly distinct, about 20% more. A leaf entry is in
+   [`BTREEINDEX.md`](BTREEINDEX.md#43-entries) §4.3.
 11. **Types move into sm, with their ADT operations and
     functions**: done (2026-11-24). The operations of bool, the
     integers, the floats, decimal, text, bytea, date and time,
