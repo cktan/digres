@@ -27,6 +27,12 @@
  * error cannot leave it open. Groups past fx's memory limit go to
  * temporary files (sm0 row files, which keep temp_file_limit by a hook) as
  * fx's spill.
+ *
+ * The planner also offers the aggregate over an inner join of two column
+ * store tables on equal integer columns (add_join_path): each table is an sm
+ * scan, with the table's filter as an fx execution if it has one; fx joins the
+ * two, and aggregates the join's rows. The bigger table by the planner's
+ * estimate is the probe side. The scan is a custom scan of no one table.
  */
 #include "postgres.h"
 
@@ -49,6 +55,7 @@
 #include "miscadmin.h"
 #include "nodes/extensible.h"
 #include "nodes/makefuncs.h"
+#include "nodes/nodeFuncs.h"
 #include "optimizer/pathnode.h"
 #include "optimizer/optimizer.h"
 #include "parser/parsetree.h"
@@ -240,36 +247,39 @@ static Datum bound_datum(Oid typid, int64 v) {
   return Int64GetDatum(v);
 }
 
-/* Open fx over an sm scan of the plan's columns, for this statement's
- * snapshot. */
-static void open_run(CustomScanState *scan, fx_run_t *run) {
-  auto *plan = castNode(CustomScan, scan->ss.ps.plan);
-  const char *text = strVal(linitial(plan->custom_private));
-  std::vector<AttrNumber> attnums;
-  int attnum;
-  foreach_int(attnum, static_cast<const List *>(lsecond(plan->custom_private)))
-      attnums.push_back(attnum);
-  // The qual's column, strategy and constant, to prune row groups by.
-  const List *bound = static_cast<List *>(list_nth(plan->custom_private, 5));
-  AttrNumber bound_attnum = 0;
-  int strategy = 0;
-  Datum value = 0;
-  if (NIL != bound) {
-    Relation rel = scan->ss.ss_currentRelation;
-    bound_attnum = intVal(linitial(bound));
-    strategy = intVal(lsecond(bound));
-    value = bound_datum(
-        TupleDescAttr(RelationGetDescr(rel), bound_attnum - 1)->atttypid,
-        DatumGetInt64(lthird_node(Const, bound)->constvalue));
-  }
+/*
+ * The bound of a qual, to prune row groups by, from the plan's private
+ * list: the column, the btree strategy and the value as a datum of the
+ * column's type. A NIL list is no bound, and the column 0.
+ */
+static void read_bound(Relation rel, const List *bound, AttrNumber &attnum,
+                       int &strategy, Datum &value) {
+  attnum = 0;
+  strategy = 0;
+  value = 0;
+  if (NIL == bound)
+    return;
+  attnum = intVal(linitial(bound));
+  strategy = intVal(lsecond(bound));
+  value =
+      bound_datum(TupleDescAttr(RelationGetDescr(rel), attnum - 1)->atttypid,
+                  DatumGetInt64(lthird_node(Const, bound)->constvalue));
+}
 
-  fx_plan_t fx_plan;
-  if (0 != fx_plan_compile(text, strlen(text), fx_plan))
-    ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-                    errmsg("fx plan: %s", fx_errmsg())));
-  auto *src = new sm_source_t{
+/* The source of a table: an sm batch scan of the columns attnums, for this
+ * statement's snapshot, pruned by the bound. The scan counts its batches in
+ * *batches. */
+static sm_source_t *open_sm_source(fx_run_t *run, uint64 *batches, Relation rel,
+                                   const List *attnum_list, const List *bound) {
+  std::vector<AttrNumber> attnums;
+  foreach_int(attnum, attnum_list) attnums.push_back(attnum);
+  AttrNumber bound_attnum;
+  int strategy;
+  Datum value;
+  read_bound(rel, bound, bound_attnum, strategy, value);
+  return new sm_source_t{
       &run->error,
-      {smstore_begin_vec_scan(scan->ss.ss_currentRelation, attnums.data(),
+      {smstore_begin_vec_scan(rel, attnums.data(),
                               static_cast<int>(attnums.size()), bound_attnum,
                               strategy, value),
        smstore_end_vec_scan},
@@ -277,18 +287,237 @@ static void open_run(CustomScanState *scan, fx_run_t *run) {
       std::vector<std::shared_ptr<const void>>(attnums.size()),
       {},
       {},
-      &reinterpret_cast<fx_state_t *>(scan)->batches};
-  // The groups that do not fit memory go to files in the temporary
-  // directory, named as PostgreSQL's, so that a restart removes any left.
+      batches};
+}
+
+/* The spill fx is given: the groups, and the join's rows, that do not fit
+ * memory go to files in the temporary directory, named as PostgreSQL's, so
+ * that a restart removes any left. */
+static fx_spill_t open_spill(fx_run_t *run) {
   char tmp_dir[MAXPGPATH];
   TempTablespacePath(tmp_dir, InvalidOid);
   run->spill.dir = tmp_dir;
-  fx_plan.spill = {run->spill.dir.c_str(), PG_TEMP_FILE_PREFIX,
-                   fx_spill_grow,          fx_spill_gone,
-                   fx_spill_check_interrupts, &run->spill};
+  return {run->spill.dir.c_str(), PG_TEMP_FILE_PREFIX,       fx_spill_grow,
+          fx_spill_gone,          fx_spill_check_interrupts, &run->spill};
+}
+
+/* Open fx over an sm scan of the plan's columns, for this statement's
+ * snapshot. */
+static void open_run(CustomScanState *scan, fx_run_t *run) {
+  auto *plan = castNode(CustomScan, scan->ss.ps.plan);
+  const char *text = strVal(linitial(plan->custom_private));
+  fx_plan_t fx_plan;
+  if (0 != fx_plan_compile(text, strlen(text), fx_plan))
+    ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
+                    errmsg("fx plan: %s", fx_errmsg())));
+  // The qual's column, strategy and constant, to prune row groups by.
+  sm_source_t *src =
+      open_sm_source(run, &reinterpret_cast<fx_state_t *>(scan)->batches,
+                     scan->ss.ss_currentRelation,
+                     static_cast<const List *>(lsecond(plan->custom_private)),
+                     static_cast<List *>(list_nth(plan->custom_private, 5)));
+  fx_plan.spill = open_spill(run);
   // fx owns the source from this call, and closes it, on failure too.
   if (0 !=
       fx_open(fx_plan, fx_source_t{fx_sm_next, fx_sm_close, src}, run->exec))
+    raise_fx_error(run);
+}
+
+/*
+ * Where each part is in the custom_private of a scan of a join (the scan of
+ * one table has its own list: text, columns, relid, map, keyed, bound).
+ * The join is two sm scans, each with the filter of its table as an fx
+ * execution if the table has a filter, then fx's join of the two, then
+ * fx's aggregate of the join's rows. The probe side is the bigger table.
+ */
+enum join_private_t {
+  JP_TEXT,          /* String: the aggregate's plan, over the join's columns */
+  JP_PROBE_ATTNUMS, /* int list: the attributes the probe table's scan reads */
+  JP_BUILD_ATTNUMS, /* the same, of the build table */
+  JP_MAP,           /* int list: the scan's column k is fx's column map[k] */
+  JP_KEYED,         /* Integer: the aggregate has a key */
+  JP_PROBE_BOUND,   /* the bound of the probe table's qual, or NIL */
+  JP_BUILD_BOUND,   /* the same, of the build table */
+  JP_PROBE_TEXT,    /* String: the filter's plan of the probe table, or "" */
+  JP_BUILD_TEXT,    /* the same, of the build table */
+  JP_PROBE_TYPES,   /* int list: the type of each column the probe gives */
+  JP_BUILD_TYPES,   /* the same, of the build table */
+  JP_PROBE_KEYS,    /* int list: the join keys, as columns the probe gives */
+  JP_BUILD_KEYS,    /* the same, of the build table */
+  JP_PROBE_FIRST, /* Integer: the probe table is the lower in the range table */
+  JP_LOWER_RELID, /* Integer: the lower table's index in the range table */
+  JP_UPPER_RELID, /* the same, of the upper table */
+  JP_COUNT
+};
+
+namespace {
+
+  /*
+   * A source that reads the results of another fx execution, a filter or the
+   * join, as batches. It owns that execution.
+   */
+  struct fx_feed_t {
+    fx_exec_t *exec = nullptr;
+    fx_join_t *join = nullptr; /* one of the two is set */
+    fx_result_t result;        /* the batch given last */
+  };
+
+  /* Holds a source until fx takes it, and closes it if an error comes first. */
+  struct source_guard_t {
+    fx_source_t src{};
+
+    /* Close the source if it was not handed to fx. */
+    ~source_guard_t() {
+      if (nullptr != src.close)
+        src.close(src.ctx);
+    }
+
+    /* Hand the source to fx: the guard no longer closes it. */
+    fx_source_t release() {
+      const fx_source_t held = src;
+      src = {};
+      return held;
+    }
+  };
+
+} // namespace
+
+/* The feed's next: read the next result of the execution, and show it as a
+ * batch. fx has set the error if the execution failed. */
+static int fx_feed_next(void *ctx, uint32_t max_n, fx_batch_t &batch) {
+  auto *feed = static_cast<fx_feed_t *>(ctx);
+  const int rc = nullptr != feed->exec ? fx_next(feed->exec, feed->result)
+                                       : fx_join_next(feed->join, feed->result);
+  if (0 != rc)
+    return rc;
+  const fx_result_t &r = feed->result;
+  if (r.n > max_n || r.cols.size() != batch.cols.size())
+    return fx_set_error(FX_ERR_INVALID, "the join's feed does not fit");
+  batch.n = r.n;
+  for (size_t i = 0; i < r.cols.size(); ++i)
+    batch.cols[i] =
+        ty_chunk_vec_t{r.n, r.cols[i].values, nullptr, 0, r.cols[i].flags};
+  batch.dead = nullptr;
+  return 0;
+}
+
+/* The feed's close: fx calls it once. It closes the execution under it. */
+static void fx_feed_close(void *ctx) {
+  auto *feed = static_cast<fx_feed_t *>(ctx);
+  fx_close(feed->exec);
+  fx_join_close(feed->join);
+  delete feed;
+}
+
+/*
+ * The source of one table of a join: an sm scan of its columns. If the table
+ * has a filter, fx runs it over the scan, and the source is that execution's
+ * rows.
+ */
+static fx_source_t open_side(fx_run_t *run, uint64 *batches, Relation rel,
+                             const List *attnums, const List *bound,
+                             const char *text) {
+  if ('\0' == *text)
+    return {fx_sm_next, fx_sm_close,
+            open_sm_source(run, batches, rel, attnums, bound)};
+  fx_plan_t side_plan;
+  if (0 != fx_plan_compile(text, strlen(text), side_plan))
+    ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
+                    errmsg("fx plan: %s", fx_errmsg())));
+  sm_source_t *src = open_sm_source(run, batches, rel, attnums, bound);
+  auto feed = std::make_unique<fx_feed_t>();
+  // fx owns the scan from this call, and closes it, on failure too.
+  if (0 !=
+      fx_open(side_plan, fx_source_t{fx_sm_next, fx_sm_close, src}, feed->exec))
+    raise_fx_error(run);
+  return {fx_feed_next, fx_feed_close, feed.release()};
+}
+
+/* The fx types in a list of the plan's private, as ints. */
+static std::vector<fx_type_t> types_of(const List *l) {
+  std::vector<fx_type_t> v;
+  foreach_int(t, l) v.push_back(static_cast<fx_type_t>(t));
+  return v;
+}
+
+/* The integers of a list of the plan's private. */
+static std::vector<int32_t> ints_of(const List *l) {
+  std::vector<int32_t> v;
+  foreach_int(i, l) v.push_back(i);
+  return v;
+}
+
+/* The places in the range table of the join's probe table and build table:
+ * custom_relids lists the two tables in order, and the plan says which is the
+ * probe. */
+static void join_tables_of(const CustomScan *plan, Index &probe, Index &build) {
+  const int lower = bms_next_member(plan->custom_relids, -1);
+  const int upper = bms_next_member(plan->custom_relids, lower);
+  const bool probe_first =
+      0 != intVal(list_nth(plan->custom_private, JP_PROBE_FIRST));
+  probe = probe_first ? lower : upper;
+  build = probe_first ? upper : lower;
+}
+
+/*
+ * Open fx over a join of two column store tables, for this statement's
+ * snapshot.
+ *
+ * 1. Find the two tables in the range table: custom_relids lists them in
+ *    order.
+ * 2. Open the source of each: an sm scan, and the table's filter if it has
+ *    one.
+ * 3. Open fx's join of the two sources, as the plan says.
+ * 4. Open fx's aggregate over the join's rows.
+ */
+static void open_join_run(CustomScanState *scan, fx_run_t *run) {
+  auto *plan = castNode(CustomScan, scan->ss.ps.plan);
+  const List *priv = plan->custom_private;
+  uint64 *batches = &reinterpret_cast<fx_state_t *>(scan)->batches;
+  auto text_of = [priv](int at) { return strVal(list_nth(priv, at)); };
+  auto list_of = [priv](int at) {
+    return static_cast<const List *>(list_nth(priv, at));
+  };
+
+  // 1.
+  Index probe_rti, build_rti;
+  join_tables_of(plan, probe_rti, build_rti);
+  EState *estate = scan->ss.ps.state;
+  Relation probe_rel = ExecGetRangeTableRelation(estate, probe_rti, false);
+  Relation build_rel = ExecGetRangeTableRelation(estate, build_rti, false);
+
+  // 2. A guard closes the first source if the second fails to open.
+  source_guard_t probe, build;
+  probe.src = open_side(run, batches, probe_rel, list_of(JP_PROBE_ATTNUMS),
+                        list_of(JP_PROBE_BOUND), text_of(JP_PROBE_TEXT));
+  build.src = open_side(run, batches, build_rel, list_of(JP_BUILD_ATTNUMS),
+                        list_of(JP_BUILD_BOUND), text_of(JP_BUILD_TEXT));
+
+  // 3. Inner joins only, for now.
+  fx_join_plan_t join_plan;
+  join_plan.kind = FX_JOIN_INNER;
+  join_plan.probe_columns = types_of(list_of(JP_PROBE_TYPES));
+  join_plan.build_columns = types_of(list_of(JP_BUILD_TYPES));
+  join_plan.probe_keys = ints_of(list_of(JP_PROBE_KEYS));
+  join_plan.build_keys = ints_of(list_of(JP_BUILD_KEYS));
+  join_plan.spill = open_spill(run);
+  auto feed = std::make_unique<fx_feed_t>();
+  // fx owns both sources from this call, and closes them, on failure too.
+  if (0 !=
+      fx_join_open(join_plan, build.release(), probe.release(), feed->join))
+    raise_fx_error(run);
+  fx_source_t joined{fx_feed_next, fx_feed_close, feed.release()};
+
+  // 4.
+  const char *text = text_of(JP_TEXT);
+  fx_plan_t agg_plan;
+  if (0 != fx_plan_compile(text, strlen(text), agg_plan)) {
+    fx_feed_close(joined.ctx);
+    ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
+                    errmsg("fx plan: %s", fx_errmsg())));
+  }
+  agg_plan.spill = join_plan.spill;
+  if (0 != fx_open(agg_plan, joined, run->exec))
     raise_fx_error(run);
 }
 
@@ -364,7 +593,10 @@ static void run_fx(CustomScanState *scan, fx_state_t *state) {
   const bool grouped = 0 != intVal(list_nth(plan->custom_private, 4));
   auto run = std::make_unique<fx_run_t>();
   state->batches = 0;
-  open_run(scan, run.get());
+  if (0 == plan->scan.scanrelid)
+    open_join_run(scan, run.get());
+  else
+    open_run(scan, run.get());
 
   TupleTableSlot *slot = scan->ss.ss_ScanTupleSlot;
   if (grouped)
@@ -419,8 +651,19 @@ static void end_fx(CustomScanState *scan) {
   state->rows = NULL;
 }
 
-/* Show how many batches the scan read: row groups it prunes are not read. */
+/* Show the tables of a join, probe and build, and how many batches the scan
+ * read: row groups it prunes are not read. */
 static void explain_fx(CustomScanState *scan, List *, ExplainState *es) {
+  auto *plan = castNode(CustomScan, scan->ss.ps.plan);
+  if (0 == plan->scan.scanrelid) {
+    Index probe, build;
+    join_tables_of(plan, probe, build);
+    EState *estate = scan->ss.ps.state;
+    ExplainPropertyText("FX probe table",
+                        get_rel_name(exec_rt_fetch(probe, estate)->relid), es);
+    ExplainPropertyText("FX build table",
+                        get_rel_name(exec_rt_fetch(build, estate)->relid), es);
+  }
   if (es->analyze)
     ExplainPropertyUInteger("FX batches read", NULL,
                             reinterpret_cast<fx_state_t *>(scan)->batches, es);
@@ -445,16 +688,29 @@ static const CustomExecMethods exec_methods{
     .ExplainCustomScan = explain_fx,
 };
 
-/* Allocate the node's executor state. */
-static Node *create_fx_state(CustomScan *) {
+/* The same, of an aggregate over a join: only its name differs. */
+static const CustomExecMethods exec_join_methods{
+    .CustomName = "FX colstore join aggregate",
+    .BeginCustomScan = begin_fx,
+    .ExecCustomScan = exec_fx,
+    .EndCustomScan = end_fx,
+    .ReScanCustomScan = rescan_fx,
+    .ExplainCustomScan = explain_fx,
+};
+
+/* Allocate the node's executor state: a scan of a join has no one table. */
+static Node *create_fx_state(CustomScan *cscan) {
   auto *state = static_cast<fx_state_t *>(palloc0(sizeof(fx_state_t)));
   NodeSetTag(&state->scan, T_CustomScanState);
-  state->scan.methods = &exec_methods;
+  state->scan.methods =
+      0 == cscan->scan.scanrelid ? &exec_join_methods : &exec_methods;
   return reinterpret_cast<Node *>(state);
 }
 
 static const CustomScanMethods scan_methods{"FX colstore aggregate",
                                             create_fx_state};
+static const CustomScanMethods scan_join_methods{"FX colstore join aggregate",
+                                                 create_fx_state};
 
 /* Plan the aggregate as a custom scan over one base relation. */
 static Plan *plan_fx(PlannerInfo *, RelOptInfo *, CustomPath *path, List *tlist,
@@ -473,10 +729,36 @@ static Plan *plan_fx(PlannerInfo *, RelOptInfo *, CustomPath *path, List *tlist,
 static const CustomPathMethods path_methods{"FX colstore aggregate", plan_fx,
                                             NULL};
 
-/* A column the scan reads: its number, and fx's type of it. */
+/* Plan the aggregate over a join of two tables as a custom scan of no one
+ * table. */
+static Plan *plan_fx_join(PlannerInfo *, RelOptInfo *, CustomPath *path,
+                          List *tlist, List *, List *) {
+  auto *plan = makeNode(CustomScan);
+  plan->scan.scanrelid = 0;
+  plan->scan.plan.targetlist = tlist;
+  plan->custom_scan_tlist = list_copy(tlist);
+  plan->custom_private = path->custom_private;
+  // The upper path's parent has no relids: the plan names the two tables, and
+  // setrefs.c renumbers them with the range table.
+  plan->custom_relids =
+      bms_add_member(bms_make_singleton(intVal(
+                         list_nth(path->custom_private, JP_LOWER_RELID))),
+                     intVal(list_nth(path->custom_private, JP_UPPER_RELID)));
+  plan->methods = &scan_join_methods;
+  if (NULL == GetCustomScanMethods(scan_join_methods.CustomName, true))
+    RegisterCustomScanMethods(&scan_join_methods);
+  return &plan->scan.plan;
+}
+
+static const CustomPathMethods join_path_methods{"FX colstore join aggregate",
+                                                 plan_fx_join, NULL};
+
+/* A column the scan reads: its number, and fx's type of it. A column that
+ * only a filter reads is not one the plan's rows have (out). */
 struct scan_col_t {
   AttrNumber attnum;
   fx_type_t type;
+  bool out = true;
 };
 
 /* What the plan's text is made of while the planner reads the query. */
@@ -485,14 +767,22 @@ struct plan_text_t {
   std::vector<scan_col_t> cols; /* the plan's columns, in order */
   List *bound = NIL;            /* see filter_text */
 
+  /* The place of column attnum in the plan: it is added if new, and is a
+   * column of the plan's rows too, if out. */
+  size_t use_index(AttrNumber attnum, fx_type_t type, bool out = true) {
+    for (size_t i = 0; i < cols.size(); ++i) {
+      if (cols[i].attnum == attnum) {
+        cols[i].out = cols[i].out || out;
+        return i;
+      }
+    }
+    cols.push_back({attnum, type, out});
+    return cols.size() - 1;
+  }
+
   /* The plan's name for column attnum: it is added to the plan if new. */
   std::string use(AttrNumber attnum, fx_type_t type) {
-    for (size_t i = 0; i < cols.size(); ++i) {
-      if (cols[i].attnum == attnum)
-        return "c" + std::to_string(i);
-    }
-    cols.push_back({attnum, type});
-    return "c" + std::to_string(cols.size() - 1);
+    return "c" + std::to_string(use_index(attnum, type));
   }
 };
 
@@ -643,7 +933,8 @@ static bool filter_text(RelOptInfo *input, PlannerInfo *root, plan_text_t &p,
       !int_constant(lsecond_node(Const, op->args), type, v) ||
       NULL == (name = compare_name(op->opno, strategy)))
     return false;
-  const std::string col = p.use(attnum, type);
+  const std::string col =
+      "c" + std::to_string(p.use_index(attnum, type, false));
   const std::string tn = type_name(type);
   text += " (filter (cmp." + std::string(name) + "." + tn + ".v " + col +
           " (splat." + tn + " " + std::to_string(v) + ")))";
@@ -654,8 +945,13 @@ static bool filter_text(RelOptInfo *input, PlannerInfo *root, plan_text_t &p,
   return true;
 }
 
-/* Write one aggregate of the target, or say it is not one fx runs. */
-static bool agg_text(Node *expr, plan_text_t &p, std::string &text) {
+/*
+ * Write one aggregate of the target, or say it is not one fx runs. resolve
+ * gives the plan's name of a column and its type, or false if the expression
+ * is not a column of the plan's tables.
+ */
+template<class R> static bool agg_text(Node *expr, R &&resolve,
+                                       std::string &text) {
   if (!IsA(expr, Aggref))
     return false;
   auto *agg = castNode(Aggref, expr);
@@ -694,54 +990,380 @@ static bool agg_text(Node *expr, plan_text_t &p, std::string &text) {
   default:
     return false;
   }
-  AttrNumber attnum;
+  std::string column;
   fx_type_t type;
   if (1 != list_length(agg->args) ||
-      !column_of(
+      !resolve(
           reinterpret_cast<Node *>(linitial_node(TargetEntry, agg->args)->expr),
-          p.relid, attnum, type))
+          column, type))
     return false;
-  text += " (" + std::string(name) + " " + p.use(attnum, type) + ")";
+  text += " (" + std::string(name) + " " + column + ")";
   return true;
 }
 
 /*
- * Whether the one GROUP BY item of query is a column of relid whose type
- * can be a key: an integer or a bool, as fx has no key of a float. Then set
- * attnum to it, and name to its name in the plan.
+ * Whether the one GROUP BY item of query is a column of the plan's tables
+ * (resolve, as for agg_text) whose type can be a key: an integer or a bool,
+ * as fx has no key of a float. Then set key to its Var, and name to its name
+ * in the plan.
  */
-static bool group_key(Query *query, plan_text_t &p, AttrNumber &attnum,
-                      std::string &name) {
+template<class R> static bool group_key(Query *query, R &&resolve,
+                                        const Var *&key, std::string &name) {
   if (1 != list_length(query->groupClause))
     return false;
   auto *sgc = linitial_node(SortGroupClause, query->groupClause);
   auto *tle = get_sortgroupclause_tle(sgc, query->targetList);
   fx_type_t type;
-  if (!column_of(reinterpret_cast<Node *>(tle->expr), p.relid, attnum, type) ||
+  if (!resolve(reinterpret_cast<Node *>(tle->expr), name, type) ||
       TY_EVAL_F32 == type || TY_EVAL_F64 == type)
     return false;
-  name = p.use(attnum, type);
+  key = castNode(Var, tle->expr);
   return true;
 }
 
-/* Offer the fx path for an aggregate of columns of a column store table,
- * grouped by one of them or not. */
-void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
+/* Whether the query is one the fx path may take, apart from its tables: a
+ * plain SELECT whose upper rel grouped has aggregates to compute. */
+static bool plain_query(PlannerInfo *root, RelOptInfo *grouped) {
   Query *query = root->parse;
-  if (1 != root->query_level || CMD_SELECT != query->commandType ||
-      query->hasRowSecurity || query->hasModifyingCTE || query->hasSubLinks ||
-      query->hasTargetSRFs || query->rowMarks || query->groupingSets ||
-      query->havingQual || query->distinctClause || query->hasWindowFuncs ||
-      root->hasPseudoConstantQuals || RELOPT_BASEREL != input->reloptkind ||
+  return 1 == root->query_level && CMD_SELECT == query->commandType &&
+         !query->hasRowSecurity && !query->hasModifyingCTE &&
+         !query->hasSubLinks && !query->hasTargetSRFs &&
+         NIL == query->rowMarks && NIL == query->groupingSets &&
+         NULL == query->havingQual && NIL == query->distinctClause &&
+         !query->hasWindowFuncs && !root->hasPseudoConstantQuals &&
+         NIL != grouped->reltarget->exprs;
+}
+
+/* Whether a table is one the fx path may read: a column store table that is
+ * no inheritance parent, with no row security or sampling. */
+static bool plain_table(PlannerInfo *root, RelOptInfo *rel) {
+  if (RELOPT_BASEREL != rel->reloptkind || !rel->sm_columnar)
+    return false;
+  auto *rte = planner_rt_fetch(rel->relid, root);
+  // An inheritance parent counts its children too: the scan reads one table.
+  return !(rte->inh || rte->securityQuals || rte->tablesample);
+}
+
+/* The CustomPath of an aggregate, with the private list the executor reads,
+ * as an upper path of grouped. */
+static void add_fx_path(RelOptInfo *grouped, bool keyed, List *priv,
+                        const CustomPathMethods *methods) {
+  auto *path = makeNode(CustomPath);
+  path->path.pathtype = T_CustomScan;
+  path->path.parent = grouped;
+  path->path.pathtarget = grouped->reltarget;
+  path->path.rows = keyed ? 200 : 1;
+  // Prefer the requested path so the probe can compare implementations.
+  path->path.startup_cost = 0;
+  path->path.total_cost = 0;
+  path->custom_private = priv;
+  path->methods = methods;
+  add_path(grouped, &path->path);
+}
+
+/* The conjuncts of qual, a list of them or an AND, added to out. */
+static void conjuncts_of(Node *qual, List *&out) {
+  if (NULL == qual)
+    return;
+  if (IsA(qual, List) || is_andclause(qual)) {
+    ListCell *lc;
+    foreach (lc, IsA(qual, List) ? castNode(List, qual)
+                                 : castNode(BoolExpr, qual)->args)
+      conjuncts_of(static_cast<Node *>(lfirst(lc)), out);
+    return;
+  }
+  out = lappend(out, qual);
+}
+
+/* Whether item, of a FROM list, is tables joined by inner joins alone. Count
+ * the tables in tables, and put the join conditions in conjuncts. */
+static bool inner_join_of(Node *item, int &tables, List *&conjuncts) {
+  if (IsA(item, RangeTblRef)) {
+    ++tables;
+    return true;
+  }
+  if (!IsA(item, JoinExpr))
+    return false;
+  auto *join = castNode(JoinExpr, item);
+  if (JOIN_INNER != join->jointype)
+    return false;
+  conjuncts_of(join->quals, conjuncts);
+  return inner_join_of(join->larg, tables, conjuncts) &&
+         inner_join_of(join->rarg, tables, conjuncts);
+}
+
+/* Whether the range table has two tables, those of relids, and nothing but
+ * the entries of a join or of GROUP BY. */
+static bool two_tables(Query *query, const Bitmapset *relids) {
+  int tables = 0, rti = 0;
+  ListCell *lc;
+  foreach (lc, query->rtable) {
+    auto *rte = lfirst_node(RangeTblEntry, lc);
+    ++rti;
+    if (RTE_RELATION == rte->rtekind) {
+      if (!bms_is_member(rti, relids))
+        return false;
+      ++tables;
+    } else if (RTE_JOIN != rte->rtekind && RTE_GROUP != rte->rtekind) {
+      return false;
+    }
+  }
+  return 2 == tables;
+}
+
+/* A table of a join, as the plan reads it. */
+struct join_side_t {
+  RelOptInfo *rel;
+  plan_text_t p;
+  std::string filter;       /* the filter's clause of the plan's text, or "" */
+  std::vector<size_t> keys; /* the join keys, as places in p.cols */
+
+  /* The place of the columns the plan's rows have, among those the scan reads:
+   * -1 for a column that only the filter reads. */
+  std::vector<int> out_places() const {
+    std::vector<int> places(p.cols.size(), -1);
+    int n = 0;
+    for (size_t i = 0; i < p.cols.size(); ++i) {
+      if (p.cols[i].out)
+        places[i] = n++;
+    }
+    return places;
+  }
+};
+
+/* The name of a column of a join's plan: the table's, p or b, and the place of
+ * the column among the table's columns. */
+static std::string join_column(int side, size_t i) {
+  return (0 == side ? "p" : "b") + std::to_string(i);
+}
+
+/* The text of the fx plan that gives the rows of a table that has a filter:
+ * the scan's columns, the filter, and the columns the join reads. */
+static std::string side_text(const join_side_t &side) {
+  std::string decl, out;
+  for (size_t i = 0; i < side.p.cols.size(); ++i) {
+    const std::string name = "c" + std::to_string(i);
+    decl += (0 == i ? "" : " ") + name + ":" + type_name(side.p.cols[i].type);
+    if (side.p.cols[i].out)
+      out += " " + name;
+  }
+  return "(plan [" + decl + "]" + side.filter + " (out" + out + "))";
+}
+
+/* The attributes a table's scan reads, as the executor's list. */
+static List *attnums_of(const join_side_t &side) {
+  List *attnums = NIL;
+  for (const scan_col_t &c : side.p.cols)
+    attnums = lappend_int(attnums, c.attnum);
+  return attnums;
+}
+
+/* The types of the columns a table's plan gives, as the executor's list. */
+static List *out_types_of(const join_side_t &side) {
+  List *types = NIL;
+  for (const scan_col_t &c : side.p.cols) {
+    if (c.out)
+      types = lappend_int(types, c.type);
+  }
+  return types;
+}
+
+/*
+ * Offer the fx path for an aggregate of the columns of two column store
+ * tables joined on equal integer columns:
+ *
+ *   SELECT [k,] count(*), sum(c), ...
+ *   FROM a JOIN b ON a.x = b.y [AND ...] [WHERE qual on a, qual on b]
+ *   [GROUP BY k]
+ *
+ * with the same aggregates, quals and key as for one table, the columns of
+ * either table, and inner joins alone. The bigger table, by the planner's
+ * estimate, is the probe side.
+ *
+ * 1. Check the query, and that the two tables are plain column store tables.
+ * 2. Split the conditions of the join and of WHERE into the equalities of a
+ *    column of each table, the keys, and the quals of one table, which the
+ *    planner has moved to the table's restrictions.
+ * 3. Write each table's filter, if it has one.
+ * 4. Write the aggregates over the join's columns: the probe table's, then
+ *    the build table's.
+ */
+static void add_join_path(PlannerInfo *root, RelOptInfo *input,
+                          RelOptInfo *grouped) {
+  Query *query = root->parse;
+  // 1.
+  if (!plain_query(root, grouped) || NIL != root->join_info_list ||
+      NIL != root->placeholder_list || root->hasLateralRTEs ||
+      2 != bms_num_members(input->relids) || !two_tables(query, input->relids))
+    return;
+  const int lower = bms_next_member(input->relids, -1);
+  const int upper = bms_next_member(input->relids, lower);
+  RelOptInfo *lower_rel = find_base_rel(root, lower);
+  RelOptInfo *upper_rel = find_base_rel(root, upper);
+  if (!plain_table(root, lower_rel) || !plain_table(root, upper_rel))
+    return;
+  const bool probe_first = lower_rel->rows >= upper_rel->rows;
+  join_side_t sides[2] = {{probe_first ? lower_rel : upper_rel,
+                           {static_cast<Index>(probe_first ? lower : upper)}},
+                          {probe_first ? upper_rel : lower_rel,
+                           {static_cast<Index>(probe_first ? upper : lower)}}};
+
+  // 2.
+  List *conjuncts = NIL;
+  int tables = 0;
+  ListCell *lc;
+  foreach (lc, query->jointree->fromlist)
+    if (!inner_join_of(static_cast<Node *>(lfirst(lc)), tables, conjuncts))
+      return;
+  conjuncts_of(query->jointree->quals, conjuncts);
+  if (2 != tables)
+    return;
+  std::vector<std::pair<const Var *, const Var *>> keys; /* probe, build */
+  foreach (lc, conjuncts) {
+    auto *clause = static_cast<Node *>(lfirst(lc));
+    if (IsA(clause, OpExpr)) {
+      auto *op = castNode(OpExpr, clause);
+      if (2 == list_length(op->args) && IsA(linitial(op->args), Var) &&
+          IsA(lsecond(op->args), Var) &&
+          BTEqualStrategyNumber ==
+              get_op_opfamily_strategy(op->opno, INTEGER_BTREE_FAM_OID)) {
+        auto *a = castNode(Var, linitial(op->args));
+        auto *b = castNode(Var, lsecond(op->args));
+        const bool ab = a->varno == static_cast<int>(sides[0].p.relid) &&
+                        b->varno == static_cast<int>(sides[1].p.relid);
+        const bool ba = b->varno == static_cast<int>(sides[0].p.relid) &&
+                        a->varno == static_cast<int>(sides[1].p.relid);
+        if (ab || ba) {
+          fx_type_t ta, tb;
+          // Two integer columns of one type: fx has no key of two types.
+          if (0 != a->varlevelsup || 0 != b->varlevelsup || a->varattno <= 0 ||
+              b->varattno <= 0 || !fx_type_of(a->vartype, ta) ||
+              !fx_type_of(b->vartype, tb) || ta != tb || TY_EVAL_F32 == ta ||
+              TY_EVAL_F64 == ta || TY_EVAL_BOOL == ta)
+            return;
+          keys.push_back(ab ? std::make_pair(a, b) : std::make_pair(b, a));
+          continue;
+        }
+      }
+    }
+    // Any other condition is of one table, and the planner has made it a
+    // restriction of that table, which filter_text reads; or it is not.
+    Bitmapset *vars = pull_varnos(root, clause);
+    if (BMS_SINGLETON != bms_membership(vars) ||
+        !bms_is_subset(vars, input->relids))
+      return;
+  }
+  if (keys.empty())
+    return;
+
+  // 3.
+  for (join_side_t &side : sides) {
+    if (!filter_text(side.rel, root, side.p, side.filter))
+      return;
+  }
+  for (const auto &k : keys) {
+    fx_type_t type;
+    fx_type_of(k.first->vartype, type);
+    sides[0].keys.push_back(sides[0].p.use_index(k.first->varattno, type));
+    sides[1].keys.push_back(sides[1].p.use_index(k.second->varattno, type));
+  }
+
+  // 4. A column of the target is of either table.
+  auto resolve = [&](Node *e, std::string &name, fx_type_t &type) {
+    AttrNumber attnum;
+    for (int s = 0; s < 2; ++s) {
+      if (column_of(e, sides[s].p.relid, attnum, type)) {
+        name = join_column(s, sides[s].p.use_index(attnum, type));
+        return true;
+      }
+    }
+    return false;
+  };
+  const bool keyed = NIL != query->groupClause;
+  std::string clauses;
+  const Var *key = nullptr;
+  if (keyed) {
+    std::string key_name;
+    if (!group_key(query, resolve, key, key_name))
+      return;
+    clauses += " (group [" + key_name + "]";
+  } else {
+    clauses += " (agg";
+  }
+  List *map = NIL;
+  int aggs = 0;
+  foreach (lc, grouped->reltarget->exprs) {
+    auto *e = static_cast<Node *>(lfirst(lc));
+    if (keyed && !IsA(e, Aggref)) {
+      // A column of the target that is not an aggregate is the key.
+      if (!IsA(e, Var) || castNode(Var, e)->varno != key->varno ||
+          castNode(Var, e)->varattno != key->varattno ||
+          0 != castNode(Var, e)->varlevelsup)
+        return;
+      map = lappend_int(map, 0);
+      continue;
+    }
+    if (!agg_text(e, resolve, clauses))
+      return;
+    map = lappend_int(map, (keyed ? 1 : 0) + aggs++);
+  }
+
+  // The aggregate's plan reads the join's columns: the probe's, the build's.
+  std::string text = "(plan [";
+  bool first = true;
+  for (int s = 0; s < 2; ++s) {
+    for (size_t i = 0; i < sides[s].p.cols.size(); ++i) {
+      if (!sides[s].p.cols[i].out)
+        continue;
+      text += (first ? "" : " ") + join_column(s, i) + ":" +
+              type_name(sides[s].p.cols[i].type);
+      first = false;
+    }
+  }
+  text += "]" + clauses + "))";
+
+  List *priv = NIL;
+  priv = lappend(priv, makeString(pstrdup(text.c_str()))); /* JP_TEXT */
+  priv = lappend(priv, attnums_of(sides[0])); /* JP_PROBE_ATTNUMS */
+  priv = lappend(priv, attnums_of(sides[1])); /* JP_BUILD_ATTNUMS */
+  priv = lappend(priv, map);                  /* JP_MAP */
+  priv = lappend(priv, makeInteger(keyed));   /* JP_KEYED */
+  priv = lappend(priv, sides[0].p.bound);     /* JP_PROBE_BOUND */
+  priv = lappend(priv, sides[1].p.bound);     /* JP_BUILD_BOUND */
+  for (const join_side_t &side : sides)       /* JP_*_TEXT */
+    priv =
+        lappend(priv, makeString(pstrdup(
+                          side.filter.empty() ? "" : side_text(side).c_str())));
+  priv = lappend(priv, out_types_of(sides[0])); /* JP_PROBE_TYPES */
+  priv = lappend(priv, out_types_of(sides[1])); /* JP_BUILD_TYPES */
+  for (const join_side_t &side : sides) {       /* JP_*_KEYS */
+    List *places = NIL;
+    const std::vector<int> out = side.out_places();
+    for (size_t k : side.keys)
+      places = lappend_int(places, out[k]);
+    priv = lappend(priv, places);
+  }
+  priv = lappend(priv, makeInteger(probe_first)); /* JP_PROBE_FIRST */
+  priv = lappend(priv, makeInteger(lower));       /* JP_LOWER_RELID */
+  priv = lappend(priv, makeInteger(upper));       /* JP_UPPER_RELID */
+  add_fx_path(grouped, keyed, priv, &join_path_methods);
+}
+
+/* Offer the fx path for an aggregate of columns of a column store table,
+ * grouped by one of them or not; or of two tables joined. */
+void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
+  if (RELOPT_JOINREL == input->reloptkind) {
+    add_join_path(root, input, grouped);
+    return;
+  }
+  Query *query = root->parse;
+  if (!plain_query(root, grouped) || RELOPT_BASEREL != input->reloptkind ||
       !input->sm_columnar ||
       // GROUP BY adds an entry for its output to the range table.
       (query->hasGroupRTE ? 2 : 1) != list_length(query->rtable) ||
-      list_length(input->baserestrictinfo) > 1 ||
-      NIL == grouped->reltarget->exprs)
+      list_length(input->baserestrictinfo) > 1)
     return;
-  auto *rte = planner_rt_fetch(input->relid, root);
-  // An inheritance parent counts its children too: the scan reads one table.
-  if (rte->inh || rte->securityQuals || rte->tablesample)
+  if (!plain_table(root, input))
     return;
 
   // The plan's text for fx: a filter, then the aggregates. With a key, fx
@@ -749,15 +1371,22 @@ void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
   // scan's target comes from.
   const bool keyed = NIL != query->groupClause;
   plan_text_t p{input->relid};
+  auto resolve = [&](Node *e, std::string &name, fx_type_t &type) {
+    AttrNumber attnum;
+    if (!column_of(e, p.relid, attnum, type))
+      return false;
+    name = p.use(attnum, type);
+    return true;
+  };
   std::string clauses;
   if (!filter_text(input, root, p, clauses))
     return;
-  AttrNumber key_attnum = 0;
+  const Var *key = nullptr;
   if (keyed) {
-    std::string key;
-    if (!group_key(query, p, key_attnum, key))
+    std::string key_name;
+    if (!group_key(query, resolve, key, key_name))
       return;
-    clauses += " (group [" + key + "]";
+    clauses += " (group [" + key_name + "]";
   } else {
     clauses += " (agg";
   }
@@ -770,12 +1399,12 @@ void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
       // A column of the target that is not an aggregate is the key.
       AttrNumber attnum;
       fx_type_t type;
-      if (!column_of(e, input->relid, attnum, type) || attnum != key_attnum)
+      if (!column_of(e, input->relid, attnum, type) || attnum != key->varattno)
         return;
       map = lappend_int(map, 0);
       continue;
     }
-    if (!agg_text(e, p, clauses))
+    if (!agg_text(e, resolve, clauses))
       return;
     map = lappend_int(map, (keyed ? 1 : 0) + aggs++);
   }
@@ -791,18 +1420,8 @@ void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
   }
   text += "]" + clauses + "))";
 
-  auto *path = makeNode(CustomPath);
-  path->path.pathtype = T_CustomScan;
-  path->path.parent = grouped;
-  path->path.pathtarget = grouped->reltarget;
-  path->path.rows = keyed ? 200 : 1;
-  // Prefer the requested path so the probe can compare implementations.
-  path->path.startup_cost = 0;
-  path->path.total_cost = 0;
-  path->custom_private =
-      list_make5(makeString(pstrdup(text.c_str())), attnums,
-                 makeInteger(input->relid), map, makeInteger(keyed));
-  path->custom_private = lappend(path->custom_private, p.bound);
-  path->methods = &path_methods;
-  add_path(grouped, &path->path);
+  List *priv = list_make5(makeString(pstrdup(text.c_str())), attnums,
+                          makeInteger(input->relid), map, makeInteger(keyed));
+  priv = lappend(priv, p.bound);
+  add_fx_path(grouped, keyed, priv, &path_methods);
 }

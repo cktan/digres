@@ -328,6 +328,39 @@ runs on fx. Any other statement stays on PostgreSQL's executor.
    before the first row goes up. So the execution is open only
    inside one call, and an error cannot leave it open.
 
+A second shape is the same aggregate over an inner join of
+two column store tables, on equal integer columns:
+
+```sql
+SELECT [k,] agg(...) FROM a JOIN b ON a.x = b.y [AND ...]
+[WHERE qual on a, qual on b] [GROUP BY k]
+```
+
+The planner takes it when all of these hold. The `FROM` list is
+two tables and inner joins only. Each condition is an equality
+of one integer column of each table (the key, of one type), or a
+qual of one table, as above. The columns of the aggregates and of
+the key may come from either table. A statement of another shape
+stays on PostgreSQL's executor.
+
+1. **Pipeline.** Each table is an sm scan. If the table has a
+   qual, an fx execution of the qual is over the scan. Then
+   `fx_join_open` joins the two, and an `fx_open` aggregate reads
+   the join's rows through a small feed that shows one fx result
+   as the next fx source. Closing the aggregate closes all.
+2. **Sides.** The probe side is the table that the planner
+   estimates bigger, and the lower table of the `FROM` list if
+   the estimates are equal. The estimate is good only after
+   `ANALYZE`. A wrong choice costs speed, as the build side may
+   spill, and never the answer.
+3. **Memory.** The join and the aggregate each have fx's limit,
+   and the spill hooks of the aggregate.
+4. **EXPLAIN.** The node is `Custom Scan (FX colstore join
+   aggregate)`. It shows `FX probe table` and `FX build table`.
+5. **Plan.** The node has no one table: its `custom_relids` are
+   the two tables, set by the scan itself, and `createplan.c`
+   keeps them.
+
 Errors cross the boundary with care:
 
 - An `ereport(ERROR)` in the source is caught in the source,
@@ -344,4 +377,16 @@ fx off and on, at a `work_mem` of 64 kB so that the groups
 spill, and compares them. It checks which take the path, and
 checks visibility and concurrent sessions. It was checked
 by changing `>=` to `>` in the scan: the test then failed.
+
+A section of the test is for the join. It runs 37 statements on
+the column store tables and on their row store twins, and
+compares them: the tables in both orders, a qual on either table,
+a key of either table, two keys, `USING`, a self join, nulls,
+deleted and delta rows. It checks which statements are on the
+join, and which table is the probe side. A join of 180 million
+rows stops at a timeout and leaves no file. It was checked by
+using only the first key, and by swapping the sides: the test
+failed each time. A join past fx's limit is not in this test:
+loading the 5 million rows takes minutes in the debug build. The
+spill of the join is in `fx/test/test_join.cc`.
 

@@ -194,51 +194,35 @@ files in the page cache):
 - dg's planner: a plan with a join gives the two scans to fx.
 - Keys of floats, text and numerics, with the types.
 
-## 10. Proposal: how dg would call the join
+## 10. How dg calls the join
 
-This is not built. It asks for a decision.
+The decision was option 1: the hook sits above the aggregate, so
+that the whole `join, filter, aggregate` runs on batches
+([`FX_DESIGN.md`](FX_DESIGN.md#9-how-dg-calls-fx) §9 says what
+the code does). A custom join path, with a tuple for each row, is
+for later: it would speed up any statement with a join, but each
+result row becomes a tuple.
 
-Today `dg/src/backend/access/sm/fx_scan.c` takes an aggregate
-over one column store table. The join gives it a second shape,
+What the code does that the proposal did not say:
 
-```sql
-SELECT [k,] agg(...) FROM a JOIN b ON a.x = b.y [WHERE ...]
-[GROUP BY k]
-```
+- The conditions of the join come from the parse tree, not from
+  the planner's join paths. A nested loop with a parameterized
+  inner side removes the join clause from the path, and the
+  planner's equivalence classes absorb the equalities. The
+  parse tree keeps them.
+- A qual of one table is read from the planner's restrictions of
+  that table. The planner may derive one from the join, such as
+  `b.y = 5` from `a.x = b.y` and `a.x = 5`. It is a true qual of
+  the table, and the aggregate is the same with it.
+- The upper path has no relids. The scan names its two tables
+  itself, and `createplan.c` no longer overwrites them.
+- A table with no qual has no fx execution of its own: the join
+  reads the sm scan. A table with a qual has the qual in a plan
+  of its own, and reads its rows.
+- Estimates are good after `ANALYZE` only. Before it, the probe
+  side can be the smaller table, and the join is then slower, not
+  wrong.
 
-where a and b are column store tables, `x` and `y` have the same
-integer or bool type, and each qual is `c <op> constant` on one
-table.
-
-The pipeline is three fx executions that pass batches, with no
-new fx call:
-
-1. A scan of a, and a scan of b, each as an `fx_open` of a plan
-   with the qual as its filter and the needed columns as
-   `out_cols`. Each is a source for the join.
-2. `fx_join_open` on the two, as build and probe.
-3. `fx_open` of the aggregate plan, with the join as its
-   source. A small adapter turns `fx_join_next`'s result into an
-   `fx_batch_t`.
-
-The choices that need a decision:
-
-| Choice | Option 1 | Option 2 |
-| --- | --- | --- |
-| Where the hook sits | The upper-rel hook, as now: it sees an aggregate whose input is a join of two column store scans. | The join-path hook: a custom join path for any join of column store scans, and PostgreSQL's executor runs what is above. |
-| What it buys | The whole `join, filter, aggregate` runs on batches. No row is made for PostgreSQL. | Any statement with a join, but each result row is made as a tuple: the join is faster, the rest is as now. |
-| What it costs | Only the aggregate over a join is faster. The code of the aggregate shapes grows by the join's. | A path with a cost model of its own, so that the planner picks it, and a tuple for each row. |
-| Build side | The smaller table by the planner's row estimate. | The same. The planner's join order is kept. |
-| Memory | One `memory_limit` for each of the three executions, as `work_mem` is shared today. | The join's alone. |
-
-The recommendation is option 1 first: it is the shape that
-columnar storage speeds up, it reuses `fx_scan.c`'s plan text and
-error handling, and it can grow to option 2 later. The build side
-is the table with fewer estimated rows, and a tie takes the
-second table in the `FROM` list.
-
-What waits on the decision: the plan text for a join, the
-planner's test of the shape, the `EXPLAIN` of the join, and the
-dg test (the shape, run on fx and on PostgreSQL's executor, with
-`work_mem` small so that the join spills).
-
+What waits: outer, semi and anti joins (the kinds fx has),
+more than two tables, float or text keys, a join under another
+query level, and a limit from `work_mem`.

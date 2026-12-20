@@ -13,6 +13,7 @@
 # 5. Run the aggregate from concurrent sessions.
 # 6. Verify groups past fx's memory limit spill to temporary files.
 # 9. Verify min and max of a real give back a signaling NaN's bits.
+# 10. Verify aggregates over a join of two column store tables.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 digres=${DIGRES:-$root/dg/build/digres}
@@ -357,5 +358,120 @@ fx_bits=$(q -c "COPY (SELECT min(x), max(x) FROM fx_float) TO STDOUT (FORMAT bin
 pg_bits=$(q -c "COPY (SELECT min(x), max(x) FROM fx_float HAVING count(*) > 0) TO STDOUT (FORMAT binary)" | hex)
 [[ $fx_bits == *'000200000004''7f800001''00000004''7f800001ffff' ]]
 [[ $fx_bits == "$pg_bits" ]]
+
+# 10. An aggregate over an inner join of two column store tables on equal
+#     integer columns runs on fx, and gives the row store twins' answers.
+# 1. Make tables with nulls, deleted and updated rows, delta rows, and
+#    keys of two widths, and their row store twins.
+# 2. Run a battery of joins on both stores: filters on either table, keys
+#    of either, two keys, USING, a self join, the tables in either order.
+# 3. Check a few answers by hand, so that two wrong paths cannot agree.
+# 4. Confirm the joins are on fx, with the bigger table as the probe side,
+#    and that the joins fx does not run stay on PostgreSQL's executor.
+# 5. Cancel a join of 180 million rows by a timeout: it stops, and no
+#    temporary file is left.
+cat > "$work/join_setup.sql" <<'SQL'
+CREATE TABLE fx_ja (id int, k int, k8 bigint, v int, f real)
+  WITH (storage = columnar);
+INSERT INTO fx_ja
+SELECT i, CASE WHEN i % 17 = 0 THEN NULL ELSE i % 60 END,
+       (i % 7) * 5000000000, i % 1000 - 500,
+       CASE WHEN i % 19 = 0 THEN NULL ELSE (i % 100) / 8.0 END
+FROM generate_series(1, 30000) AS src(i);
+DELETE FROM fx_ja WHERE id % 1000 = 5;
+UPDATE fx_ja SET v = 77 WHERE id % 1000 = 6;
+INSERT INTO fx_ja VALUES (30001, 3, 0, 1, 1.5), (30002, NULL, 0, 2, 2.5);
+CREATE TABLE fx_jb (k int, k8 bigint, w bigint, g smallint)
+  WITH (storage = columnar);
+INSERT INTO fx_jb
+SELECT CASE WHEN i % 23 = 0 THEN NULL ELSE i % 45 END, (i % 5) * 5000000000,
+       i * 1000003, i % 4
+FROM generate_series(1, 700) AS src(i);
+DELETE FROM fx_jb WHERE w % 11 = 0;
+INSERT INTO fx_jb VALUES (3, 0, -5, 1), (NULL, 0, -6, NULL);
+CREATE TABLE fx_jc (k int) WITH (storage = columnar);
+CREATE TABLE fx_jd (k smallint, v2 smallint) WITH (storage = columnar);
+INSERT INTO fx_jd SELECT i % 30, i FROM generate_series(1, 90) AS src(i);
+SQL
+q -f "$work/join_setup.sql" > /dev/null
+rowstore < "$work/join_setup.sql" | q -f - > /dev/null
+# The probe side is the table the planner estimates bigger, and that is known
+# only once the tables are analyzed.
+q -c "ANALYZE fx_ja; ANALYZE fx_jb"
+cat > "$work/join_battery.sql" <<'SQL'
+SELECT count(*) FROM fx_jd a JOIN fx_jd b ON a.k = b.k;
+SELECT count(*) FROM fx_ja JOIN fx_jc ON fx_ja.k = fx_jc.k;
+SELECT count(*), count(v), sum(v), min(w), max(w), count(w) FROM fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k;
+SELECT count(*), sum(v), max(w) FROM fx_ja, fx_jb WHERE fx_ja.k = fx_jb.k;
+SELECT count(*), sum(v) FROM fx_ja, fx_jb WHERE fx_jb.k = fx_ja.k AND fx_ja.v < 100;
+SELECT count(*), max(w) FROM fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k WHERE fx_jb.w > 200000000;
+SELECT count(*), sum(v), max(w) FROM fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k WHERE fx_ja.v >= 0 AND fx_jb.g < 3;
+SELECT g, count(*), sum(v), max(w) FROM fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k GROUP BY g ORDER BY g;
+SELECT fx_ja.k, count(*), sum(v), max(w) FROM fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k GROUP BY fx_ja.k ORDER BY 1;
+SELECT fx_jb.k, count(*), min(v), max(f) FROM fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k GROUP BY fx_jb.k ORDER BY 1;
+SELECT fx_ja.k8, count(*), sum(v) FROM fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k AND fx_ja.k8 = fx_jb.k8 GROUP BY fx_ja.k8 ORDER BY 1;
+SELECT count(*), sum(v), sum(g) FROM fx_ja JOIN fx_jb USING (k);
+SELECT count(*), count(f), min(f), max(f) FROM fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k;
+SELECT count(*), sum(v) FROM fx_jc JOIN fx_ja ON fx_ja.k = fx_jc.k;
+SELECT count(*), sum(a.v2), max(b.v2) FROM fx_jd a JOIN fx_jd b ON a.k = b.k;
+SELECT a.k, count(*), sum(b.v2) FROM fx_jd a JOIN fx_jd b ON a.k = b.k WHERE b.v2 < 40 GROUP BY a.k ORDER BY 1;
+SELECT count(*), sum(v) FROM fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k WHERE fx_ja.k = 3;
+SELECT count(*) FROM fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k WHERE fx_jb.k < 10;
+SELECT count(*), sum(v), min(w) FROM fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k WHERE fx_ja.id > 29990;
+SELECT count(*), count(v), sum(v), min(w), max(w), count(w) FROM fx_jb JOIN fx_ja ON fx_ja.k = fx_jb.k;
+SELECT g, count(*), sum(v), max(w) FROM fx_jb, fx_ja WHERE fx_ja.k = fx_jb.k GROUP BY g ORDER BY g;
+SELECT fx_ja.k, count(*), min(v) FROM fx_jb JOIN fx_ja ON fx_ja.k = fx_jb.k WHERE fx_jb.w > 100 GROUP BY fx_ja.k ORDER BY 1;
+SELECT count(*), sum(v) FROM fx_jb JOIN fx_ja ON fx_ja.k = fx_jb.k AND fx_ja.k8 = fx_jb.k8 WHERE fx_ja.v < 10;
+SELECT count(*) FROM fx_ja LEFT JOIN fx_jb ON fx_ja.k = fx_jb.k;
+SELECT count(*) FROM fx_ja FULL JOIN fx_jb ON fx_ja.k = fx_jb.k;
+SELECT count(*) FROM fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k JOIN fx_jd ON fx_jd.k = fx_jb.k;
+SELECT count(*) FROM fx_ja JOIN fx_jd ON fx_ja.k = fx_jd.k;
+SELECT count(*) FROM fx_ja JOIN fx_jb ON fx_ja.k < fx_jb.k;
+SELECT count(*) FROM fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k AND fx_ja.v > fx_jb.g;
+SELECT count(*) FROM fx_ja JOIN fx_jb ON fx_ja.k + 1 = fx_jb.k;
+SELECT count(*) FROM fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k HAVING count(*) > 1;
+SELECT count(*) FROM fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k WHERE fx_ja.v < 5 AND fx_ja.id > 5;
+SELECT count(*) FROM fx_ja, fx_jb;
+SELECT count(*) FROM fx_ja WHERE k IN (SELECT k FROM fx_jb);
+SELECT count(*) FROM fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k WHERE fx_jb.k IS NOT NULL;
+SELECT count(DISTINCT v) FROM fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k;
+SELECT fx_ja.k, count(*), sum(w) FROM fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k GROUP BY fx_ja.k ORDER BY 1;
+SQL
+q -f "$work/join_battery.sql" > "$work/join.on"
+rowstore < "$work/join_battery.sql" | q -f - > "$work/join.off"
+diff -u "$work/join.off" "$work/join.on"
+# The self join of fx_jd: 30 keys of 3 rows each, 9 pairs a key.
+[[ $(sed -n 1p "$work/join.on") == 270 ]]
+# The join of fx_ja and fx_jc, which has no row, is empty.
+[[ $(sed -n 2p "$work/join.on") == 0 ]]
+joined() { # statement: 1 if it is on fx's join, else 0
+  q -c "EXPLAIN (COSTS OFF) $1" | grep -cE 'Custom Scan \(FX colstore join aggregate\)' || true
+}
+for stmt in \
+  "SELECT count(*), sum(v), max(w) FROM fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k" \
+  "SELECT count(*) FROM fx_ja, fx_jb WHERE fx_ja.k = fx_jb.k" \
+  "SELECT g, count(*), sum(v) FROM fx_jb JOIN fx_ja ON fx_ja.k = fx_jb.k GROUP BY g" \
+  "SELECT fx_ja.k, count(*) FROM fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k WHERE fx_jb.w > 5 GROUP BY fx_ja.k" \
+  "SELECT count(*) FROM fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k AND fx_ja.k8 = fx_jb.k8" \
+  "SELECT count(*) FROM fx_ja JOIN fx_jb USING (k)" \
+  "SELECT count(*) FROM fx_jd a JOIN fx_jd b ON a.k = b.k"; do
+  [[ $(joined "$stmt") == 1 ]] || { echo "not on fx's join: $stmt"; exit 1; }
+done
+while IFS= read -r stmt; do
+  [[ $(joined "$stmt") == 0 ]] || { echo "on fx's join, and must not be: $stmt"; exit 1; }
+done < <(sed -n '24,$p' "$work/join_battery.sql")
+[[ $(joined "SELECT count(*) FROM fx_ja JOIN rs_jb ON fx_ja.k = rs_jb.k") == 0 ]]
+# The bigger table is the probe side, whichever way the join is written.
+for stmt in "fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k" "fx_jb JOIN fx_ja ON fx_ja.k = fx_jb.k"; do
+  plan=$(q -c "EXPLAIN (COSTS OFF) SELECT count(*) FROM $stmt")
+  grep -q 'FX probe table: fx_ja' <<< "$plan"
+  grep -q 'FX build table: fx_jb' <<< "$plan"
+done
+# A join of 180 million rows is stopped by a timeout.
+q -c "CREATE TABLE fx_fan (k int, v int) WITH (storage = columnar)"
+q -c "INSERT INTO fx_fan SELECT i % 20, i FROM generate_series(1, 60000) AS src(i)"
+q -c "SET statement_timeout = '700ms'; SELECT count(*), sum(a.v) FROM fx_fan a JOIN fx_fan b ON a.k = b.k" > /dev/null || true
+tail -n 1 "$work/psql.log" | grep -q 'statement timeout'
+[[ $(leftover) -eq 0 ]]
 
 echo "fx_scan: PASSED ($work)"

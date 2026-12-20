@@ -3652,8 +3652,13 @@ static CustomScan *create_customscan_plan(PlannerInfo *root,
    */
   copy_generic_path_info(&cplan->scan.plan, &best_path->path);
 
-  /* Likewise, copy the relids that are represented by this custom scan */
-  cplan->custom_relids = best_path->path.parent->relids;
+  /*
+   * Likewise, copy the relids that are represented by this custom scan,
+   * unless the provider set them: the path of an aggregate over a join is an
+   * upper path, whose parent has no relids (fx_scan.c).
+   */
+  if (NULL == cplan->custom_relids)
+    cplan->custom_relids = best_path->path.parent->relids;
 
   /*
    * Replace any outer-relation variables with nestloop params in the qual
