@@ -292,6 +292,12 @@ batches() {
   q -c "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) $1" |
     sed -n 's/.*FX batches read: //p'
 }
+# A scan queues the seal of the rows, a background job: wait for its row
+# groups, thirty seconds at most, as the checks of server.sh do.
+for _ in $(seq 300); do
+  [[ $(batches "SELECT count(x) FROM fx_rows") -ge 20 ]] && break
+  sleep 0.1
+done
 all_n=$(batches "SELECT count(x) FROM fx_rows")
 none_n=$(batches "SELECT count(x) FROM fx_rows WHERE x < -5")
 beyond_n=$(batches "SELECT count(x) FROM fx_rows WHERE x > 1000000")
