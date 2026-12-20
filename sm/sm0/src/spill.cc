@@ -55,6 +55,7 @@ struct bloom_t {
 } // namespace
 
 struct spill_t {
+  rfile_registry_ptr_t hold; /* the registry lives while the spill does */
   rfile_registry_t *reg = nullptr;
   std::vector<int> id;         /* each bucket's file */
   std::vector<rfile_t *> file; /* open while writing */
@@ -66,12 +67,13 @@ struct spill_t {
 };
 
 int spill_open(rfile_registry_t *reg, const spill_options_t &options,
-               spill_t *&out) {
+               spill_ptr_t &out) {
   if (options.buckets < 1 || options.buckets > MAX_BUCKETS) {
     return set_error(SM_ERR_INVALID, "spill: {} buckets, not 1 to {}",
                      options.buckets, MAX_BUCKETS);
   }
-  auto *sp = new spill_t;
+  spill_ptr_t sp(new spill_t);
+  sp->hold = rfile_registry_ref(reg);
   sp->reg = reg;
   sp->id.assign(options.buckets, 0);
   sp->file.assign(options.buckets, nullptr);
@@ -82,13 +84,14 @@ int spill_open(rfile_registry_t *reg, const spill_options_t &options,
   }
   for (int b = 0; b < options.buckets; b++) {
     if (0 != rfile_new(reg, sp->id[b])) {
-      spill_free(sp);
       return -1;
     }
   }
-  out = sp;
+  out = std::move(sp);
   return 0;
 }
+
+void spill_freer_t::operator()(spill_t *spill) const { spill_free(spill); }
 
 void spill_free(spill_t *spill) {
   if (nullptr == spill) {
@@ -139,6 +142,26 @@ int spill_put(spill_t *spill, uint64_t hval, std::string_view record) {
     return -1;
   }
   memcpy(dest, record.data(), record.size());
+  return 0;
+}
+
+int spill_write(spill_t *spill, uint64_t hval, const void *data, size_t n) {
+  if (spill->closed) {
+    return set_error(SM_ERR_INVALID, "spill: the writes are over");
+  }
+  const size_t b = hval % spill->id.size();
+  if (nullptr == spill->file[b] &&
+      0 != rfile_open(spill->reg, spill->id[b], spill->file[b])) {
+    return -1;
+  }
+  if (0 != rfile_write(spill->file[b], data, n)) {
+    return -1;
+  }
+  if (spill->has_bloom) {
+    spill->bloom.add(hval);
+  }
+  spill->rows[b]++;
+  spill->bytes += n;
   return 0;
 }
 

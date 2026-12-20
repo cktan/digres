@@ -11,7 +11,7 @@
  *
  *   sm0::rfile_options_t opt;
  *   opt.dir = dir;
- *   sm0::rfile_registry_t *reg = nullptr;
+ *   sm0::rfile_registry_ptr_t reg;
  *   sm0::rfile_registry_open(opt, reg);
  *   int id;
  *   sm0::rfile_new(reg, id);
@@ -23,7 +23,8 @@
  *   sm0::rfilescan_start(f, scan);
  *   while (0 == sm0::rfilescan_next(scan, rec, len, hval)) { ... }
  *   sm0::rfile_close(f, false);
- *   sm0::rfile_registry_free(reg);            // deletes every file
+ *                                             // reg goes: every file
+ *                                             // left is deleted
  *
  * A record is bytes and a 64-bit hash the caller gives, which a spill
  * routes by. A registry owns the files of one user, on one thread: its
@@ -36,6 +37,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 
@@ -44,6 +46,23 @@ namespace sm0 {
 struct rfile_registry_t;
 struct rfile_t;
 struct rfilescan_t;
+
+/*
+ * A registry is shared: every open file, scan and spill holds it, so it
+ * lives until the last of them goes, and then deletes every file left.
+ */
+using rfile_registry_ptr_t = std::shared_ptr<rfile_registry_t>;
+
+/*
+ * A host's hook on the bytes the files hold, for a limit on them and a
+ * log of them. grow is called before a file grows by bytes: a nonzero
+ * return refuses, and the write fails with SM_ERR_DISKFULL. gone is
+ * called when a file that was made is deleted, with the bytes grow
+ * allowed it, which is its size unless a write failed. It must not fail. Both
+ * run on the registry's thread.
+ */
+using rfile_grow_fn = int (*)(void *ctx, uint64_t bytes);
+using rfile_gone_fn = void (*)(void *ctx, const char *path, uint64_t bytes);
 
 /* How a registry makes its files. Only dir has no default. */
 struct rfile_options_t {
@@ -64,6 +83,10 @@ struct rfile_options_t {
    * for a raw one, and the record calls are for the other.
    */
   bool raw = false;
+  /* The host's hooks, both optional, and their argument. */
+  rfile_grow_fn grow = nullptr;
+  rfile_gone_fn gone = nullptr;
+  void *hook_ctx = nullptr;
 };
 
 /*
@@ -74,17 +97,13 @@ constexpr uint32_t RFILE_MAX_RECORD = 1u << 30;
 
 /*
  * Make a registry. It makes no file and no directory until a file has
- * bytes to write.
+ * bytes to write. Letting go of the last reference deletes every file of
+ * it, and closes its fds.
  *
  * Errors: SM_ERR_INVALID (no dir, or a share under 1).
  */
-int rfile_registry_open(const rfile_options_t &options, rfile_registry_t *&out);
-
-/*
- * Delete every file of the registry, and free it. Every rfile and scan
- * must be closed first.
- */
-void rfile_registry_free(rfile_registry_t *reg);
+int rfile_registry_open(const rfile_options_t &options,
+                        rfile_registry_ptr_t &out);
 
 /*
  * Close the real fds the registry's files hold. The files stay, and
@@ -92,6 +111,12 @@ void rfile_registry_free(rfile_registry_t *reg);
  * back between uses.
  */
 void rfile_registry_release_fds(rfile_registry_t *reg);
+
+/*
+ * A reference to the registry, for a holder that must keep it alive: a
+ * spill does. reg must be a registry made by rfile_registry_open.
+ */
+rfile_registry_ptr_t rfile_registry_ref(rfile_registry_t *reg);
 
 /* The directory of the registry's files. */
 const std::string &rfile_registry_dir(const rfile_registry_t *reg);
@@ -122,6 +147,16 @@ int rfile_open(rfile_registry_t *reg, int id, rfile_t *&out);
 
 /* The id of an open file. */
 int rfile_id(const rfile_t *file);
+
+/*
+ * RAII for a handle: letting go of it closes it, as rfile_close(file,
+ * false) does: the file stays, flushed, and an error of the flush is lost.
+ * To see the error, or to delete the file, call rfile_close on release().
+ */
+struct rfile_closer_t {
+  void operator()(rfile_t *file) const;
+};
+using rfile_ptr_t = std::unique_ptr<rfile_t, rfile_closer_t>;
 
 /*
  * Make room for a record of len bytes, 1 to RFILE_MAX_RECORD, with
@@ -197,6 +232,13 @@ int rfilescan_peek(rfilescan_t *scan, size_t want, const void *&data,
 
 /* Raw registry: step past the first n of the bytes peek gave. */
 void rfilescan_consume(rfilescan_t *scan, size_t n);
+
+/* RAII for a scan: letting go of it ends it, as rfilescan_close(scan,
+ * false) does. */
+struct rfilescan_closer_t {
+  void operator()(rfilescan_t *scan) const;
+};
+using rfilescan_ptr_t = std::unique_ptr<rfilescan_t, rfilescan_closer_t>;
 
 /* Remember the place of the next record. */
 void rfilescan_mark(rfilescan_t *scan);

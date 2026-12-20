@@ -130,27 +130,33 @@ typedef struct fx_source_t {
 /* ---- the spill ---- */
 
 /*
- * The files a grouped aggregation writes when its groups do not fit in
- * memory (SPILL_PLAN.md). fx includes no file code: the caller gives it.
- * A file is made empty, written in order, rewound once, and read in order
- * to its end. A callback returns 0, or fails with
- * fx_set_error(FX_ERR_SPILL, ...) and returns -1. Every callback is set,
- * or none. ctx must stay valid until fx_close.
+ * Where a grouped aggregation writes the rows of the groups that do not fit
+ * in memory (SPILL_PLAN.md). The files are sm0's row files (sm/RFILE.md),
+ * made by fx in dir, and deleted by fx when the execution ends, as an error
+ * unwinds too. With dir null the plan has no spill, and groups past the
+ * memory limit fail with FX_ERR_LIMIT.
  *
- * create  make an empty file, and give its id.
- * write   append len bytes.
- * rewind  end the writes, and start the reads at the first byte.
- * read    read up to len bytes, and give their number in got; 0 at the end.
- * drop    close the file and delete it. fx calls it once for each file it
- *         made, and never fails it.
+ * dir     the directory of the files, which fx makes if it is not there. It
+ *         and prefix must stay valid until fx_close.
+ * prefix  a name the files start with, "fx_spill" if null.
+ * grow    optional: called before a file grows by bytes. A nonzero return
+ *         refuses, and fx fails with FX_ERR_SPILL, as for a limit on
+ *         temporary files. The caller keeps its own message.
+ * gone    optional: called when a file that was made is deleted, with its
+ *         path and size, for a log. It must not fail.
+ * check   optional: called now and then, as rows go to the files and come
+ *         back, so that the host can stop the plan, for a cancel. A nonzero
+ *         return fails fx with FX_ERR_SPILL.
+ * ctx     the argument of the three.
+ *
+ * fx calls them on the thread that calls fx_next and fx_close.
  */
 typedef struct fx_spill_t {
-  int (*create)(void *ctx, int *file) = nullptr;
-  int (*write)(void *ctx, int file, const void *buf, uint32_t len) = nullptr;
-  int (*rewind)(void *ctx, int file) = nullptr;
-  int (*read)(void *ctx, int file, void *buf, uint32_t len,
-              uint32_t *got) = nullptr;
-  void (*drop)(void *ctx, int file) = nullptr;
+  const char *dir = nullptr;
+  const char *prefix = nullptr;
+  int (*grow)(void *ctx, uint64_t bytes) = nullptr;
+  void (*gone)(void *ctx, const char *path, uint64_t bytes) = nullptr;
+  int (*check)(void *ctx) = nullptr;
   void *ctx = nullptr;
 } fx_spill_t;
 
@@ -194,7 +200,7 @@ typedef struct fx_agg_t {
  *           table. A plan whose groups need more spills the rows of the
  *           groups that do not fit, if it has a spill; with none it fails
  *           with FX_ERR_LIMIT, before the memory is taken.
- * spill     the files the spill uses, or all nullptr for none.
+ * spill     where the spill's files go, or dir nullptr for none.
  */
 typedef struct fx_plan_t {
   std::vector<fx_type_t> columns;

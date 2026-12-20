@@ -11,9 +11,12 @@
  * fit fx.
  */
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <string>
@@ -27,99 +30,85 @@
 
 namespace {
 
-/* Files kept in memory, with the calls counted, and a call that fails. */
+/*
+ * A spill's directory, a real one, and what the host's hooks saw: the
+ * bytes granted, the files that were deleted, and a refusal at a call.
+ */
 struct fake_spill_t {
-  struct file_t {
-    std::vector<uint8_t> bytes;
-    size_t pos = 0;
-    bool live = true;
-  };
-  std::vector<file_t> files;
-  int calls[4] = {}; /* create, write, rewind, read */
-  int drops = 0;
-  int fail_op = -1; /* the op whose fail_at-th call fails */
-  int fail_at = 0;
-  uint32_t chunk = 0; /* a read gives at most this many bytes; 0: any */
+  std::string dir;
+  int grows = 0;   /* the calls of grow */
+  int fail_at = 0; /* the call of grow that is refused; 0: none */
+  uint64_t granted = 0;
+  int checks = 0;  /* the calls of check */
+  int stop_at = 0; /* the call of check that stops the plan; 0: none */
+  std::vector<std::pair<std::string, uint64_t>> gone; /* path and size */
 
-  /* Count a call of op; true if it is the one that fails. */
-  bool fails(int op) {
-    ++calls[op];
-    return op == fail_op && calls[op] == fail_at;
+  /* Make a directory for the files, under TMPDIR. */
+  fake_spill_t() {
+    const char *base = getenv("TMPDIR");
+    std::string pattern =
+        std::string(base != nullptr ? base : "/tmp") + "/fx_spill_XXXXXX";
+    std::vector<char> buf(pattern.begin(), pattern.end());
+    buf.push_back('\0');
+    REQUIRE(mkdtemp(buf.data()) != nullptr);
+    dir = buf.data();
   }
-  /* The number of files not dropped. */
-  int live() const {
-    int n = 0;
-    for (const file_t &f : files)
-      n += f.live;
+  fake_spill_t(const fake_spill_t &) = delete;
+  ~fake_spill_t() { std::filesystem::remove_all(dir); }
+
+  /* The files in the directory: those not deleted. */
+  size_t live() const {
+    size_t n = 0;
+    for (auto &e : std::filesystem::directory_iterator(dir))
+      n += e.is_regular_file();
     return n;
+  }
+  /* The only file in the directory. */
+  std::string only() const {
+    REQUIRE(1 == live());
+    return std::filesystem::directory_iterator(dir)->path().string();
   }
 };
 
-/* The spill's create: a new empty file. */
-int f_create(void *ctx, int *file) {
+/* The host's grow: count the call, and refuse the one that is to fail. */
+int f_grow(void *ctx, uint64_t bytes) {
   auto *s = static_cast<fake_spill_t *>(ctx);
-  if (s->fails(0))
-    return fx_set_error(FX_ERR_SPILL, "create failed");
-  s->files.emplace_back();
-  *file = static_cast<int>(s->files.size()) - 1;
+  ++s->grows;
+  if (s->grows == s->fail_at)
+    return -1;
+  s->granted += bytes;
   return 0;
 }
 
-/* The spill's write: append to the file. */
-int f_write(void *ctx, int file, const void *buf, uint32_t len) {
+/* The host's check: count the call, and stop the plan at the one to fail. */
+int f_check(void *ctx) {
   auto *s = static_cast<fake_spill_t *>(ctx);
-  if (s->fails(1))
-    return fx_set_error(FX_ERR_SPILL, "write failed");
-  auto &f = s->files[file];
-  REQUIRE(f.live);
-  f.bytes.insert(f.bytes.end(), static_cast<const uint8_t *>(buf),
-                 static_cast<const uint8_t *>(buf) + len);
-  return 0;
+  ++s->checks;
+  return s->checks == s->stop_at ? -1 : 0;
 }
 
-/* The spill's rewind: read from the first byte. */
-int f_rewind(void *ctx, int file) {
-  auto *s = static_cast<fake_spill_t *>(ctx);
-  if (s->fails(2))
-    return fx_set_error(FX_ERR_SPILL, "rewind failed");
-  s->files[file].pos = 0;
-  return 0;
-}
-
-/* The spill's read: up to len bytes, in chunks if asked. */
-int f_read(void *ctx, int file, void *buf, uint32_t len, uint32_t *got) {
-  auto *s = static_cast<fake_spill_t *>(ctx);
-  if (s->fails(3))
-    return fx_set_error(FX_ERR_SPILL, "read failed");
-  auto &f = s->files[file];
-  REQUIRE(f.live);
-  size_t n = std::min<size_t>(len, f.bytes.size() - f.pos);
-  if (s->chunk)
-    n = std::min<size_t>(n, s->chunk);
-  memcpy(buf, f.bytes.data() + f.pos, n);
-  f.pos += n;
-  *got = static_cast<uint32_t>(n);
-  return 0;
-}
-
-/* The spill's drop: the file goes, and only once. */
-void f_drop(void *ctx, int file) {
-  auto *s = static_cast<fake_spill_t *>(ctx);
-  REQUIRE(s->files[file].live); /* once */
-  s->files[file].live = false;
-  ++s->drops;
+/* The host's gone: note the file, once. */
+void f_gone(void *ctx, const char *path, uint64_t bytes) {
+  static_cast<fake_spill_t *>(ctx)->gone.emplace_back(path, bytes);
 }
 
 /* The fx_spill_t of a fake. */
 fx_spill_t spill_of(fake_spill_t &f) {
   fx_spill_t sp;
-  sp.create = f_create;
-  sp.write = f_write;
-  sp.rewind = f_rewind;
-  sp.read = f_read;
-  sp.drop = f_drop;
+  sp.dir = f.dir.c_str();
+  sp.grow = f_grow;
+  sp.gone = f_gone;
+  sp.check = f_check;
   sp.ctx = &f;
   return sp;
+}
+
+/* A registry of the fake's spill, with buffers of buffer_bytes. */
+std::shared_ptr<fx_spill_registry_t> registry_of(fake_spill_t &f,
+                                                 uint32_t buffer_bytes) {
+  std::shared_ptr<fx_spill_registry_t> reg;
+  REQUIRE(0 == fx_spill_registry_open(spill_of(f), reg, buffer_bytes));
+  return reg;
 }
 
 /* A batch of the columns. */
@@ -185,12 +174,11 @@ int collect(const fx_plan_t &plan, mem_source_t &src, groups_t &out) {
 // rfile gives its records (hop's rfile1).
 // 1. Write 100 rows of an int4, an int8 and a bool, with nulls, to one
 //    bucket, in a buffer that holds 3 rows.
-// 2. Read the file as a source, in batches of 7, with reads of 10 bytes.
+// 2. Read the file as a source, in batches of 7, with a buffer of 10 bytes.
 // 3. Confirm every value, every null, the order, and the end.
-// 4. Close the source: the file is dropped once.
+// 4. Close the source: the file is deleted, and the host hears of it once.
 TEST_CASE("spill: a file gives back its rows") {
   fake_spill_t fake;
-  fake.chunk = 10;
   fx_spill_layout_t lay;
   lay.init({TY_EVAL_I32, TY_EVAL_I64, TY_EVAL_BOOL});
   CHECK(1 + 4 + 8 + 1 == lay.width);
@@ -209,7 +197,8 @@ TEST_CASE("spill: a file gives back its rows") {
   }
   {
     fx_spill_writer_t w;
-    w.init(spill_of(fake), lay, 3 * lay.width);
+    auto reg = registry_of(fake, 3 * lay.width);
+    REQUIRE(0 == w.init(reg, lay));
     const void *values[3] = {a.data(), b.data(), c.data()};
     const uint8_t *flags[3] = {fa.data(), fb.data(), nullptr};
     for (uint32_t i = 0; i < 100; ++i)
@@ -218,12 +207,11 @@ TEST_CASE("spill: a file gives back its rows") {
     CHECK(w.has(5));
     CHECK(!w.has(4));
     REQUIRE(0 == w.finish());
-    CHECK(1 == fake.calls[0]); /* one file, for one bucket */
+    CHECK(1 == fake.live()); /* one file, for one bucket */
 
     // 2.
     fx_source_t src;
-    REQUIRE(0 == fx_spill_open_source(spill_of(fake), lay, w.take(5), src));
-    CHECK(!w.has(5));
+    REQUIRE(0 == fx_spill_open_source(reg, lay, w.take(5), src));
     uint32_t seen = 0;
     for (;;) {
       fx_batch_t batch;
@@ -251,11 +239,14 @@ TEST_CASE("spill: a file gives back its rows") {
     CHECK(1 == src.next(src.ctx, 7, *std::make_unique<fx_batch_t>()));
 
     // 4.
-    CHECK(0 == fake.drops);
+    CHECK(0 == fake.gone.size());
     src.close(src.ctx);
-    CHECK(1 == fake.drops);
+    CHECK(1 == fake.gone.size());
+    CHECK(0 == fake.live());
+    CHECK(100 * lay.width == fake.gone[0].second);
+    CHECK(100 * lay.width == fake.granted);
   }
-  CHECK(1 == fake.drops); /* the writer gave the file up */
+  CHECK(1 == fake.gone.size()); /* the writer had no file left */
 }
 
 // Verify 16 files written in step keep their own rows in order, as hop's
@@ -263,7 +254,7 @@ TEST_CASE("spill: a file gives back its rows") {
 // 1. Write 4,000 rows, row i to bucket i % 16 or, for some, i % 5.
 // 2. Finish, and read each file.
 // 3. Confirm each file has its rows, in order, and the others' none.
-// 4. Confirm a bucket with no row has no file, and the writer drops the
+// 4. Confirm a bucket with no row has no file, and the writer deletes the
 //    files it was not asked for.
 TEST_CASE("spill: 16 files in step") {
   fake_spill_t fake;
@@ -275,17 +266,18 @@ TEST_CASE("spill: 16 files in step") {
   const void *values[1] = {v.data()};
   const uint8_t *flags[1] = {nullptr};
   {
+    auto reg = registry_of(fake, 64);
     fx_spill_writer_t w;
-    w.init(spill_of(fake), lay, 64);
+    REQUIRE(0 == w.init(reg, lay));
     // 1.
     for (uint32_t i = 0; i < 4000; ++i)
       REQUIRE(0 == w.put(i < 2000 ? i % 16 : i % 5, values, flags, i));
     REQUIRE(0 == w.finish());
-    CHECK(16 == fake.calls[0]);
+    CHECK(16 == fake.live());
     // 2. and 3.
     for (uint32_t b = 0; b < 15; ++b) {
       fx_source_t src;
-      REQUIRE(0 == fx_spill_open_source(spill_of(fake), lay, w.take(b), src));
+      REQUIRE(0 == fx_spill_open_source(reg, lay, w.take(b), src));
       fx_batch_t batch;
       batch.cols.assign(1, ty_chunk_vec_t{});
       int32_t last = -1;
@@ -307,11 +299,12 @@ TEST_CASE("spill: 16 files in step") {
     CHECK(1 == fake.live());
   }
   CHECK(0 == fake.live());
+  CHECK(16 == fake.gone.size());
 }
 
 // Verify a file cut within a row is an error and not a short row.
 // 1. Write 3 rows, and cut the file by one byte.
-// 2. Read: FX_ERR_SPILL.
+// 2. Read: FX_ERR_SPILL, from the file being shorter than it was written.
 TEST_CASE("spill: a file that ends within a row") {
   fake_spill_t fake;
   fx_spill_layout_t lay;
@@ -319,14 +312,16 @@ TEST_CASE("spill: a file that ends within a row") {
   int64_t v[3] = {1, 2, 3};
   const void *values[1] = {v};
   const uint8_t *flags[1] = {nullptr};
+  auto reg = registry_of(fake, 4096);
   fx_spill_writer_t w;
-  w.init(spill_of(fake), lay);
+  REQUIRE(0 == w.init(reg, lay));
   for (uint32_t i = 0; i < 3; ++i)
     REQUIRE(0 == w.put(0, values, flags, i));
   REQUIRE(0 == w.finish());
-  fake.files[0].bytes.pop_back();
+  const std::string path = fake.only();
+  REQUIRE(0 == truncate(path.c_str(), 23));
   fx_source_t src;
-  REQUIRE(0 == fx_spill_open_source(spill_of(fake), lay, w.take(0), src));
+  REQUIRE(0 == fx_spill_open_source(reg, lay, w.take(0), src));
   fx_batch_t batch;
   batch.cols.assign(1, ty_chunk_vec_t{});
   CHECK(-1 == src.next(src.ctx, 100, batch));
@@ -609,7 +604,8 @@ fx_plan_t group_plan() {
 // 2. Run them with a limit of 600 KB and a fake spill: the table holds
 //    1,129 groups, so the files are read in a second level.
 // 3. Confirm the two are equal, and that files were made on two levels.
-// 4. Confirm every file was dropped once, and each source closed once.
+// 4. Confirm every file was deleted once, the bytes the host granted are
+//    those of the files it heard of, and each source closed once.
 TEST_CASE("spill: past the limit, the same groups") {
   const data_t d = make_data(100000, 30000);
   groups_t want, got;
@@ -621,7 +617,6 @@ TEST_CASE("spill: past the limit, the same groups") {
 
   // 2.
   fake_spill_t fake;
-  fake.chunk = 4096;
   fx_plan_t plan = group_plan();
   plan.memory_limit = 600 * 1024;
   plan.spill = spill_of(fake);
@@ -630,10 +625,13 @@ TEST_CASE("spill: past the limit, the same groups") {
 
   // 3.
   CHECK(want == got);
-  CHECK(fake.calls[0] > 32);
+  CHECK(fake.gone.size() > 32);
 
   // 4.
-  CHECK(fake.calls[0] == fake.drops);
+  uint64_t gone_bytes = 0;
+  for (const auto &g : fake.gone)
+    gone_bytes += g.second;
+  CHECK(fake.granted == gone_bytes);
   CHECK(0 == fake.live());
   CHECK(1 == s1.closed);
 }
@@ -655,7 +653,7 @@ TEST_CASE("spill: one level") {
   mem_source_t s1 = source_of(d);
   REQUIRE(0 == collect(plan, s1, got));
   CHECK(want == got);
-  CHECK(16 == fake.calls[0]);
+  CHECK(16 == fake.gone.size());
   CHECK(0 == fake.live());
 }
 
@@ -684,7 +682,7 @@ TEST_CASE("spill: a table that fills in a batch") {
   REQUIRE(0 == collect(plan, s1, got));
   CHECK(5000 == want.size());
   CHECK(want == got);
-  CHECK(fake.calls[0] > 0);
+  CHECK(fake.gone.size() > 0);
 }
 
 // Verify keys that differ only in their high bits, and two keys, spill
@@ -724,44 +722,74 @@ TEST_CASE("spill: keys that differ in high bits, and two keys") {
   REQUIRE(0 == collect(plan, s1, got));
   CHECK(want.size() > 20000);
   CHECK(want == got);
-  CHECK(fake.calls[0] > 0);
+  CHECK(fake.gone.size() > 0);
 }
 
-// Verify a failure of the files ends the plan with FX_ERR_SPILL, and every
-// file is dropped once.
-// 1. For each of create, write, rewind and read, and for the 1st, 3rd and
-//    8th call of it, run a plan that spills with that call failing.
+// Verify a host that refuses a file's growth ends the plan with
+// FX_ERR_SPILL, and every file is deleted.
+// 1. For the 1st, 3rd and 8th call of the host's grow, run a plan that
+//    spills with that call refused.
 // 2. Confirm the plan fails with FX_ERR_SPILL if the call was made, and
 //    that it gives the right groups if the call was never made.
-// 3. Confirm no file is left live after fx_close.
-TEST_CASE("spill: a failing file") {
+// 3. Confirm no file is left after fx_close, and the source is closed.
+TEST_CASE("spill: a host that refuses") {
   const data_t d = make_data(30000, 9000);
   groups_t want;
   mem_source_t s0 = source_of(d);
   REQUIRE(0 == collect(group_plan(), s0, want));
-  for (int op = 0; op < 4; ++op) {
-    for (int at : {1, 3, 8}) {
-      fake_spill_t fake;
-      fake.fail_op = op;
-      fake.fail_at = at;
-      fx_plan_t plan = group_plan();
-      plan.memory_limit = 600 * 1024;
-      plan.spill = spill_of(fake);
-      mem_source_t s = source_of(d);
-      groups_t got;
-      const int rc = collect(plan, s, got);
-      if (1 == at)
-        CHECK(-1 == rc); /* every kind of call is made */
-      if (fake.calls[op] >= at) {
-        CHECK(-1 == rc);
-        CHECK(FX_ERR_SPILL == fx_errnum());
-      } else {
-        CHECK(0 == rc);
-        CHECK(want == got);
-      }
-      CHECK(0 == fake.live());
-      CHECK(1 == s.closed);
+  for (int at : {1, 3, 8}) {
+    fake_spill_t fake;
+    fake.fail_at = at;
+    fx_plan_t plan = group_plan();
+    plan.memory_limit = 600 * 1024;
+    plan.spill = spill_of(fake);
+    mem_source_t s = source_of(d);
+    groups_t got;
+    const int rc = collect(plan, s, got);
+    if (1 == at)
+      CHECK(-1 == rc); /* a plan that spills grows a file */
+    if (fake.grows >= at) {
+      CHECK(-1 == rc);
+      CHECK(FX_ERR_SPILL == fx_errnum());
+    } else {
+      CHECK(0 == rc);
+      CHECK(want == got);
     }
+    CHECK(0 == fake.live());
+    CHECK(1 == s.closed);
+  }
+}
+
+// Verify a host that stops the plan, from its check, ends it with
+// FX_ERR_SPILL, in the writing of the files and in the reading, and every
+// file is deleted.
+// 1. Run a plan that spills with no stop, and count the calls of check.
+// 2. For a call in the first third, and one in the last third, stop there.
+// 3. Confirm FX_ERR_SPILL, no file left, and the source closed.
+TEST_CASE("spill: a host that stops the plan") {
+  const data_t d = make_data(30000, 9000);
+  fx_plan_t plan = group_plan();
+  plan.memory_limit = 600 * 1024;
+  int total;
+  {
+    fake_spill_t fake;
+    plan.spill = spill_of(fake);
+    mem_source_t s = source_of(d);
+    groups_t got;
+    REQUIRE(0 == collect(plan, s, got));
+    total = fake.checks;
+    CHECK(total > 8);
+  }
+  for (int at : {total / 3, total * 5 / 6}) {
+    fake_spill_t fake;
+    fake.stop_at = at;
+    plan.spill = spill_of(fake);
+    mem_source_t s = source_of(d);
+    groups_t got;
+    CHECK(-1 == collect(plan, s, got));
+    CHECK(FX_ERR_SPILL == fx_errnum());
+    CHECK(0 == fake.live());
+    CHECK(1 == s.closed);
   }
 }
 
@@ -795,7 +823,7 @@ TEST_CASE("spill: no file unless the table is full") {
   mem_source_t s = source_of(d);
   groups_t got;
   REQUIRE(0 == collect(plan, s, got));
-  CHECK(0 == fake.calls[0]);
+  CHECK(0 == fake.gone.size());
 
   plan.group_cols.clear();
   plan.memory_limit = 1;
@@ -803,7 +831,7 @@ TEST_CASE("spill: no file unless the table is full") {
   mem_source_t s1 = source_of(d);
   got.clear();
   REQUIRE(0 == collect(plan, s1, got));
-  CHECK(0 == fake.calls[0]);
+  CHECK(0 == fake.gone.size());
 
   const data_t big = make_data(100000, 30000);
   plan = group_plan();
@@ -814,16 +842,22 @@ TEST_CASE("spill: no file unless the table is full") {
   CHECK(FX_ERR_LIMIT == fx_errnum());
 }
 
-// Verify a plan with some of the callbacks only is not valid.
-// 1. Set create only.
+// Verify a spill that names hooks and no directory, or an empty one, is
+// not valid.
+// 1. Set grow only, and then an empty directory.
 // 2. Confirm fx_open fails with FX_ERR_INVALID, and closes the source.
-TEST_CASE("spill: a plan with some callbacks") {
-  fake_spill_t fake;
+TEST_CASE("spill: a plan with hooks and no directory") {
   fx_plan_t plan = group_plan();
-  plan.spill.create = f_create;
+  plan.spill.grow = f_grow;
   mem_source_t s = source_of(make_data(10, 3));
   fx_exec_t *x;
   CHECK(-1 == fx_open(plan, mem_src(s), x));
   CHECK(FX_ERR_INVALID == fx_errnum());
   CHECK(1 == s.closed);
+  plan.spill = {};
+  plan.spill.dir = "";
+  mem_source_t s2 = source_of(make_data(10, 3));
+  CHECK(-1 == fx_open(plan, mem_src(s2), x));
+  CHECK(FX_ERR_INVALID == fx_errnum());
+  CHECK(1 == s2.closed);
 }

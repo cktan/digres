@@ -109,6 +109,10 @@ extern char *FilePathName(File file);
 
 extern void TempTablespacePath(char *path, Oid tablespace);
 
+/* The accounting of a temporary file kept outside fd.c: see fd.c. */
+extern void temp_files_grow(uint64 bytes);
+extern void temp_files_gone(const char *path, uint64 bytes);
+
 /* Operations that allow use of regular stdio --- USE WITH CAUTION */
 extern FILE *AllocateFile(const char *name, const char *mode);
 extern int FreeFile(FILE *file);

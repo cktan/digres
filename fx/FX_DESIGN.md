@@ -18,8 +18,12 @@ count on `libduckdb.so` was removed.
 
 - **ty.** Vectors (`ty_vec.h`), programs (`ty_eval.h`) and the
   chunk's vector (`ty_chunk.h`).
-- **Nothing else.** `fx` includes no PostgreSQL, sm or
-  RocksDB header. A worker links `libfx.a`, ty and zstd.
+- **sm0.** Row files and the spill (`sm0_rfile.h`,
+  `sm0_spill.h`, [`../sm/RFILE.md`](../sm/RFILE.md)), for the
+  files of a spill. sm0 depends on nothing else in the
+  repository.
+- **Nothing else.** `fx` includes no PostgreSQL, sm1 or
+  RocksDB header. A worker links `libfx.a`, ty, sm0 and zstd.
 - **sm's rows reach fx through a source** (section 3). The
   code that reads sm and fills a batch is outside `libfx.a`.
 
@@ -157,10 +161,12 @@ aggregation does (`SPILL_PLAN.md`):
 
 A group is thus wholly in the table or wholly in one file, in
 input order: the result is the one of a pass with no limit, and
-there is no combine step. A plan with no `fx_spill_t` fails with
-`FX_ERR_LIMIT` at the limit. fx makes no file itself: the caller
-supplies them: dg's `fx_scan.c` uses `BufFile`, which sm's
-virtual files carry.
+there is no combine step. A plan with no spill directory fails
+with `FX_ERR_LIMIT` at the limit. The files are sm0's raw row
+files in a directory the caller names. The caller's hooks keep
+its limit on temporary files and look for a cancel: dg's
+`fx_scan.c` gives the hooks of `temp_file_limit`,
+`log_temp_files` and `CHECK_FOR_INTERRUPTS`.
 
 ### How the table differs from DuckDB's
 

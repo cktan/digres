@@ -82,6 +82,9 @@ struct fx_exec_t {
   std::vector<int32_t> sp_cols; /* the plan's column of each */
   std::vector<int32_t> sp_pos;  /* a plan column's place in sp_cols, or -1 */
   fx_spill_layout_t sp_layout;
+  /* The files of this execution and its children: made at the first spill,
+   * and declared before the writer, which uses it, and so outlives it. */
+  std::shared_ptr<fx_spill_registry_t> sp_reg;
   fx_spill_writer_t sp_writer;
   bool sp_started = false;
   std::vector<const void *> sp_values;
@@ -404,15 +407,20 @@ int accumulate_group_type(const fx_exec_t &x, size_t k, uint32_t m) {
  * -1 with the error set: FX_ERR_LIMIT if the plan has no spill, or no level
  * is left. */
 int spill_misses(fx_exec_t &x, uint32_t nmiss) {
-  if (nullptr == x.plan.spill.create)
+  if (nullptr == x.plan.spill.dir)
     return fx_set_error(FX_ERR_LIMIT, "the groups outgrew the memory limit");
   if (x.level >= FX_SPILL_MAX_LEVEL)
     return fx_set_error(FX_ERR_LIMIT,
                         "the groups need more levels of spill than fx has");
   if (!x.sp_started) {
-    x.sp_writer.init(x.plan.spill, x.sp_layout);
+    // The root makes the registry at its first spill, and a child has it.
+    if ((!x.sp_reg && 0 != fx_spill_registry_open(x.plan.spill, x.sp_reg)) ||
+        0 != x.sp_writer.init(x.sp_reg, x.sp_layout))
+      return -1;
     x.sp_started = true;
   }
+  if (0 != fx_spill_check(*x.sp_reg))
+    return -1;
   for (size_t j = 0; j < x.sp_cols.size(); ++j) {
     x.sp_values[j] = x.cols[x.sp_cols[j]].values;
     x.sp_flags[j] = x.cols[x.sp_cols[j]].flags;
@@ -618,12 +626,16 @@ int open_next_child(fx_exec_t &x) {
           {a.kind, FX_AGG_COUNT_STAR == a.kind ? -1 : x.sp_pos[a.col]});
     cp.memory_limit = x.plan.memory_limit;
     cp.spill = x.plan.spill;
-    // The child's source owns the file, and drops it.
+    // The child's source owns the file, and deletes it.
     fx_source_t src;
-    if (0 != fx_spill_open_source(x.plan.spill, x.sp_layout,
-                                  x.sp_writer.take(b), src))
+    if (0 !=
+        fx_spill_open_source(x.sp_reg, x.sp_layout, x.sp_writer.take(b), src))
       return -1;
-    return open_level(cp, src, x.level + 1, x.child);
+    if (0 != open_level(cp, src, x.level + 1, x.child))
+      return -1;
+    // The child shares the files' registry, for the spill it may make.
+    x.child->sp_reg = x.sp_reg;
+    return 0;
   }
   return 1;
 }
@@ -765,7 +777,7 @@ int setup(fx_exec_t &x) {
     x.addr.resize(FX_BATCH_MAX);
     x.miss.resize(FX_BATCH_MAX);
     x.key_cols.resize(key_types.size());
-    if (plan.spill.create) {
+    if (plan.spill.dir) {
       // A spilled row has the keys and the aggregates' columns, each once.
       x.sp_pos.assign(plan.columns.size(), -1);
       std::vector<fx_type_t> types;

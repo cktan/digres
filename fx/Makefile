@@ -33,7 +33,10 @@ CXXFLAGS += -I../ext/doctest
 # ty, whose vectors and programs fx runs; the tests link it.
 include ../ty/ty.mk
 CXXFLAGS += -I$(TY_INC)
-LDLIBS   += $(TY_LIB) -lzstd -lpthread
+# sm0, whose row files and spill hold fx's spilled rows; the tests link it.
+include ../sm/sm0/sm0.mk
+CXXFLAGS += $(SM0_INC:%=-I%)
+LDLIBS   += $(TY_LIB) $(SM0_LIB) -lzstd -lpthread
 
 BUILD := build
 
@@ -65,7 +68,7 @@ $(LIB): $(LIB_OBJS)
 	rm -f $@
 	$(AR) rcs $@ $^
 
-$(TEST_BIN): $(TEST_OBJS) $(LIB) $(TY_LIB)
+$(TEST_BIN): $(TEST_OBJS) $(LIB) $(TY_LIB) $(SM0_LIB)
 	$(CXX) $(CXXFLAGS) -o $@ $(TEST_OBJS) $(LIB) $(LDLIBS)
 
 $(BUILD)/src/%.o: src/%.cc $(FLAGS_FILE)

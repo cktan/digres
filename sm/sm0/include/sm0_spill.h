@@ -11,8 +11,8 @@
  * files.
  *
  *   sm0::spill_options_t opt;
- *   sm0::spill_t *sp = nullptr;
- *   sm0::spill_open(reg, opt, sp);
+ *   sm0::spill_ptr_t sp;
+ *   sm0::spill_open(reg.get(), opt, sp);
  *   void *dest;
  *   sm0::spill_emplace(sp, hval, len, dest);   // then memcpy len bytes
  *   sm0::spill_close(sp);                      // the writes are over
@@ -21,9 +21,11 @@
  *     sm0::rfilescan_open(reg, sm0::spill_rfile_id(sp, b), scan);
  *     ...
  *   }
- *   sm0::spill_free(sp);                       // deletes the files
+ *                                              // sp goes: the files
+ *                                              // go with it
  *
- * A record goes to bucket hval % buckets. To run a bucket again with
+ * A record goes to bucket hval % buckets. A raw registry (sm0_rfile.h)
+ * takes bytes in place of records, with spill_write. To run a bucket again with
  * the same routing, give each level its own hash: spill_rehash mixes a
  * level's seed into the hash, as hop does, so that records that shared
  * a bucket part at the next level.
@@ -38,11 +40,18 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string_view>
 
 namespace sm0 {
 
 struct spill_t;
+
+/* RAII for a spill: letting go of it frees it, which deletes its files. */
+struct spill_freer_t {
+  void operator()(spill_t *spill) const;
+};
+using spill_ptr_t = std::unique_ptr<spill_t, spill_freer_t>;
 
 /* How a spill routes and filters. */
 struct spill_options_t {
@@ -62,9 +71,12 @@ struct spill_options_t {
  * Errors: SM_ERR_INVALID (buckets).
  */
 int spill_open(rfile_registry_t *reg, const spill_options_t &options,
-               spill_t *&out);
+               spill_ptr_t &out);
 
-/* Close every file and delete it, and free the spill. */
+/*
+ * Close every file and delete it, and free the spill. The spill_ptr_t does
+ * it as it goes. The spill holds the registry, which lives until it is gone.
+ */
 void spill_free(spill_t *spill);
 
 /* The number of buckets. */
@@ -80,6 +92,16 @@ int spill_emplace(spill_t *spill, uint64_t hval, uint32_t len, void *&dest);
 
 /* Add a copy of record: emplace, and copy. */
 int spill_put(spill_t *spill, uint64_t hval, std::string_view record);
+
+/*
+ * On a raw registry: add the n bytes of data to the file of the bucket of
+ * hval. The caller frames its records, and the hash is stored nowhere.
+ * Each call counts as a row in spill_rows.
+ *
+ * Errors: SM_ERR_INVALID (a registry that is not raw, or the writes are
+ * over), and rfile's.
+ */
+int spill_write(spill_t *spill, uint64_t hval, const void *data, size_t n);
 
 /*
  * End the writes: flush and close every file, which stays to be read

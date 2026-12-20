@@ -17,8 +17,9 @@ may be copied. The table stays fx's own, which follows DuckDB
 What is taken from hop, and changed to fit fx's batches:
 
 - The bucket routing of `spill.c`, and the write buffer of
-  `rfile.c`, over the callbacks of section 5 and not over
-  `open()`.
+  `rfile.c`. They are now in sm0 (`sm0_spill.h`, `sm0_rfile.h`,
+  [`../sm/RFILE.md`](../sm/RFILE.md)), and fx uses them as they
+  are, in the headerless (raw) mode (section 5).
 - The driver of the levels (`start_subhagg` and `hagg_finalize`):
   emit, free, then a child on each file. Its stack is `fx_next`'s
   child execution, and not an iterator with a stack.
@@ -114,38 +115,44 @@ set, no group is made.
 The in-memory path pays for one test of the flag, and the list
 is empty.
 
-## 5. The spill callbacks
+## 5. The spill files
 
-fx includes no sm header ([`FX_DESIGN.md`](FX_DESIGN.md),
-section 1), so the caller supplies the files, as it supplies the
-source. The plan gets an optional `fx_spill_t`:
+The files are sm0's raw row files, and the 16 files of a level
+are an sm0 spill ([`../sm/RFILE.md`](../sm/RFILE.md)). The plan
+gets an optional `fx_spill_t`, which says where they go:
 
-| Callback | What it does |
+| Field | What it is |
 | --- | --- |
-| `create(ctx, &file)` | make an empty file, give its id |
-| `write(ctx, file, buf, len)` | append bytes |
-| `rewind(ctx, file)` | end the writes, start the reads at 0 |
-| `read(ctx, file, buf, len)` | the bytes read, 0 at the end |
-| `drop(ctx, file)` | close and delete the file |
+| `dir` | the directory of the files; fx makes it if it is not there; null for no spill |
+| `prefix` | a name the files start with |
+| `grow(ctx, bytes)` | optional: called before a file grows; nonzero refuses |
+| `gone(ctx, path, bytes)` | optional: a file was deleted, with its size, for a log |
+| `check(ctx)` | optional: called now and then; nonzero stops the plan |
 
-- A callback returns 0, or -1 after `fx_set_error(FX_ERR_SPILL,
-  ...)`. `FX_ERR_SPILL` is new, and follows `FX_ERR_LIMIT`.
-- fx keeps a buffer of 64 KB for each of the 16 files and
-  writes whole buffers. These 1 MB are not in the limit.
-- fx drops each file it created, once: when the file has been
-  read, and at `fx_close` for all that are left. After a
-  failure the caller may still call `fx_close`.
-- With no `fx_spill_t`, a full table fails with `FX_ERR_LIMIT`,
-  as it does now.
+- A refusal of `grow`, a failure of `check` and any failure of a
+  file give `FX_ERR_SPILL`. `FX_ERR_SPILL` follows
+  `FX_ERR_LIMIT`. The host keeps its own message, as a source
+  does.
+- A file is raw: the row's bytes and no header. The rows are of
+  fixed width, so fx finds a row's end by its layout, and the
+  hash is not stored: a child level hashes the keys again with
+  its seed. The bucket of a row is its hash bits 32 to 35, and
+  fx gives the spill that number as the hash.
+- A file's buffer is 64 KB, for each of the 16 files. These 1 MB
+  are not in the limit. A read buffer is the same.
+- fx deletes each file it made: when a child has read it, and
+  at `fx_close` for all that are left, as an error unwinds too.
+  The files of a plan and its children share one sm0 registry.
+- With no `dir`, a full table fails with `FX_ERR_LIMIT`, as it
+  did before.
 
-The files are PostgreSQL's `BufFile` in dg. `BufFile` is built
-on `fd.c`, which uses sm's virtual files (`sm_vfd.h`), so the
-rule that fx temporary files go through sm holds. It also keeps
-`temp_file_limit` and `log_temp_files`, and it deletes its files
-when a transaction ends in an error. This is a thin adapter in
-`fx_scan.c`. sm does not change: the spill algorithm is the
-executor's, and a record file in sm would have no second user
-([`FX_DESIGN.md`](FX_DESIGN.md) says where fx ends).
+In dg the directory is PostgreSQL's temporary directory
+(`base/pgsql_tmp`). The files are named `pgsql_tmp-<pid>-...`, so
+a restart removes any that a crash left. The hooks keep
+`temp_file_limit` and `log_temp_files` (`temp_files_grow` and
+`temp_files_gone` in `fd.c`), and `check` is
+`CHECK_FOR_INTERRUPTS`. The files go through sm's virtual files
+(`sm_vfd.h`), as before. This is a thin glue in `fx_scan.c`.
 
 ## 6. The levels
 
@@ -163,11 +170,11 @@ level 0, a spill file at each level below.
 4. **Emit.** When the source ends, `fx_next` gives the groups of
    the table, 10,000 in a batch, as now.
 5. **Free.** After the last group is given, free the table, and
-   `rewind` the 16 files. Their writes are over.
+   close the writes of the 16 files.
 6. **Go down.** For each file, in order, open a child execution
    of the same plan over the records of the file, one level
    deeper. `fx_next` gives its results until it ends, then
-   closes it, which drops the file.
+   closes it, which deletes the file.
 7. **The child's plan.** Its columns are the record's columns,
    its keys and aggregates are the same ones with new column
    numbers, and it has no filter. Its memory limit and its
@@ -206,26 +213,28 @@ plan with no keys does not spill: it has one cell.
 | `fx.h` | `fx_spill_t`; a field of `fx_plan_t`; `FX_ERR_SPILL`; the comment of `memory_limit` |
 | `fx_error.cc` | the name of `FX_ERR_SPILL` |
 | `fx_group.{h,cc}` | the `full` flag, the list of rows without a group, the seed |
-| `fx_exec.cc` | write the list; free and rewind; the child; the source of records |
-| `fx_spill.{h,cc}` | the record layout, the 16 buffers, and the reader (new file) |
-| `dg/.../fx_scan.c` | the five callbacks on `BufFile` |
+| `fx_exec.cc` | write the list; free and close; the child; the source of records |
+| `fx_spill.{h,cc}` | the row layout, the writer on an sm0 spill, and the reader |
+| `dg/.../fx_scan.c`, `fd.c` | the directory and the hooks: `temp_file_limit`, `log_temp_files`, interrupts |
+| `fx/Makefile`, `sm/sm0/sm0.mk` | fx links `libsm0.a` |
 | `FX_DESIGN.md` | the table of differences; "What comes next" |
 
 ## 9. Tests
 
-`test/test_spill.cc`, with a fake `fx_spill_t` that keeps files
-in vectors, counts calls, fails the Nth call, and gives short
-reads. The first three are the components of hop's own tests (its
+`test/test_spill.cc`, with a `fx_spill_t` over a real directory
+under `TMPDIR`, whose hooks count calls, refuse the Nth `grow`
+and stop the plan at the Nth `check`. The first three are the
+components of hop's own tests (its
 `unit/rfile*` and `test1/hagg*`), changed to fit; hop's tests of
 its priority queue, its hash table and a merge of files are for
 code fx does not take.
 
 1. **A file gives back its rows** (hop's `rfile1`): 100 rows of
-   three types with nulls, a buffer of 3 rows, reads of 10 bytes,
-   batches of 7; the end; one drop.
+   three types with nulls, a buffer of 3 rows, batches of 7;
+   the end; the file deleted once, and its bytes granted.
 2. **16 files in step** (hop's `rfile3` and `rfile4`): each file
    has its own rows in order; a bucket with no row has no file;
-   the writer drops the files it was not asked for.
+   the writer deletes the files it was not asked for.
 3. **A file that ends within a row** is `FX_ERR_SPILL`.
 4. **A seed splits a bucket:** keys that shared a file at level 0
    spread over the 16 files at level 1.
@@ -239,27 +248,27 @@ code fx does not take.
    no limit, a group given once, and files on two levels.
 8. **One level;** a table that fills in a batch; keys that differ
    in high bits, and two keys (hop's `hagg6`).
-9. **A failing file:** create, write, rewind and read each fail
-   at their 1st, 3rd and 8th call: `FX_ERR_SPILL`, no file left.
+9. **A host that refuses:** `grow` refuses at its 1st, 3rd and
+   8th call: `FX_ERR_SPILL`, no file left. A host that stops
+   the plan from `check`, in the writing and in the reading.
 10. **A limit that holds no group:** `FX_ERR_LIMIT`, no file
     left.
 11. **No file unless the table is full** (hop's `hagg4` and
     `hagg5`); a plan with no spill still fails at the limit; a
-    plan with some callbacks only is invalid.
+    plan with hooks and no directory is invalid.
 12. **dg, `fx_scan.sh`:** the reproduction of dg issue 31 returns
     a row; 2.4 million groups equal the row store twin's, byte
-    for byte; the log shows the 16 temporary files; none is left
-    after the query, nor after a timeout.
+    for byte; the log shows the temporary files, as for
+    PostgreSQL's; none is left after the query, after a timeout,
+    nor after a stop by `temp_file_limit`.
 
-Not tested: the level limit of 10 (it needs about 16^10 groups),
-and a cancel at a chosen point of the spill.
+Not tested: the level limit of 10 (it needs about 16^10 groups).
 
 ## 10. Later
 
-A record file in sm0, shared with the Sort, on `sm_vfd`: see
-hop's `rfile.c` for its shape. It is not done: dg's `BufFile`
-keeps `temp_file_limit` and the cleanup after an abort, and the
-Sort is the only user in sm.
+The Sort and fx now share sm0's row files. A hash join would
+use the same spill with its bloom filter (`spill_can_ignore`).
+fx has no join.
 
 ## 11. Open points
 

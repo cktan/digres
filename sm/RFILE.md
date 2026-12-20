@@ -119,6 +119,27 @@ is `SM_ERR_INVALID`, and so is a byte call on the other. A raw
 file costs no bytes past the caller's own, so a user that keeps
 many small records, as the Sort does, pays no header for each.
 
+### 1.6 Ownership and hooks
+
+A registry is a `shared_ptr`. Every open file, scan and spill
+holds one, so the registry lives until the last of them is
+gone, and then deletes every file left. A handle and a spill
+close themselves when a `unique_ptr` lets them go: `rfile_ptr_t`,
+`rfilescan_ptr_t` and `spill_ptr_t`. The close of a handle keeps
+the file, and loses an error of its flush. To see the error, or
+to delete the file, call `rfile_close` or `rfilescan_close` on
+`release()`.
+
+A host may hook the bytes of the files, for a limit and a log:
+
+1. `grow(ctx, bytes)` is called before a file grows. A nonzero
+   return refuses, and the write fails with `SM_ERR_DISKFULL`.
+2. `gone(ctx, path, bytes)` is called when a file that was made
+   is deleted, with the bytes `grow` allowed it. It must not
+   fail.
+
+dg uses them for `temp_file_limit` and `log_temp_files`.
+
 `rfile_registry_release_fds` closes the real fds of the files
 and keeps the files. A user that holds many registries gives its
 fds back between uses.
@@ -184,7 +205,7 @@ handle anyway.
 - The Sort uses a raw registry for its runs, and not the
   records of rfile: see [`SORT.md`](SORT.md). A record header
   would add 16 bytes and padding to each of its records.
-- fx does not use them yet. fx's spill in dg goes through
-  PostgreSQL's `BufFile`, which keeps `temp_file_limit` and the
-  clean-up on abort. Using sm0 row files there needs the same two
-  things from the host.
+- Interrupts. rfile and spill never look for one: a call is
+  short, and a host that must stop a plan does it between calls
+  (fx has a `check` hook for this). The Sort checks in its own
+  code.

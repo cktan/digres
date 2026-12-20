@@ -6,11 +6,12 @@
 /*
  * fx_spill.h -- the rows of a grouped aggregation that do not fit the
  * table: written to 16 files by their hash, and read back as a source
- * (SPILL_PLAN.md). The files are the caller's (fx_spill_t in fx.h).
+ * (SPILL_PLAN.md). The files are sm0's raw row files (sm/RFILE.md), and
+ * the files of a level are an sm0 spill.
  *
  * The bucket routing and the write buffer of a file are the design of
  * hop's spill.c and rfile.c (github.com/cktan/hop), which its author
- * owns, changed to call back for a file and to write fixed-width rows.
+ * owns, now in sm0, and used here for fixed-width rows with no header.
  */
 #ifndef FX_SPILL_H
 #define FX_SPILL_H
@@ -19,6 +20,8 @@
 #include <vector>
 
 #include "fx_internal.h"
+#include "sm0_rfile.h"
+#include "sm0_spill.h"
 
 /* The files of a level. */
 constexpr uint32_t FX_SPILL_FILES = 16;
@@ -55,22 +58,36 @@ struct fx_spill_layout_t {
 };
 
 /*
- * The writer of a level: a file for each of the 16 buckets, made at the
- * first row that goes to it, and a buffer for each.
+ * The registry of the row files of one execution and its children, which
+ * share it: the last one to let go frees it, and with it every file left.
+ * The sm0 registry is itself shared; this adds the plan's spill, for the
+ * host's check.
+ */
+struct fx_spill_registry_t {
+  sm0::rfile_registry_ptr_t reg;
+  fx_spill_t cfg;
+};
+
+/*
+ * Make a registry for the plan's spill, with buffers of buffer_bytes. Returns
+ * 0, or -1 with the error set.
+ */
+int fx_spill_registry_open(const fx_spill_t &cfg,
+                           std::shared_ptr<fx_spill_registry_t> &out,
+                           uint32_t buffer_bytes = FX_SPILL_BUFFER);
+
+/* Call the host's check, if it has one. Returns 0, or -1 with the error set. */
+int fx_spill_check(const fx_spill_registry_t &reg);
+
+/*
+ * The writer of a level: an sm0 spill of 16 files, one for each bucket, made
+ * at the first row that goes to it.
  */
 class fx_spill_writer_t {
 public:
-  fx_spill_writer_t() {
-    for (int &f : m_file)
-      f = -1;
-  }
-
-  /* Drop the files the writer still has. */
-  ~fx_spill_writer_t();
-
-  /* Use the callbacks and the layout, with buffers of buffer_bytes. */
-  void init(const fx_spill_t &cb, const fx_spill_layout_t &layout,
-            uint32_t buffer_bytes = FX_SPILL_BUFFER);
+  /* Use the registry and the layout. Returns 0, or -1 with the error set. */
+  int init(const std::shared_ptr<fx_spill_registry_t> &reg,
+           const fx_spill_layout_t &layout);
 
   /*
    * Add row r of the columns to the file of bucket: values[c] and flags[c]
@@ -79,38 +96,32 @@ public:
   int put(uint32_t bucket, const void *const *values,
           const uint8_t *const *flags, uint32_t r);
 
-  /* Write the buffers, and rewind every file. Returns 0, or -1. */
+  /* End the writes, and flush every file. Returns 0, or -1. */
   int finish();
 
   /* The rows put, in all the files. */
-  uint64_t rows() const { return m_rows; }
+  uint64_t rows() const;
 
-  /* Whether the bucket has a file. */
-  bool has(uint32_t bucket) const { return m_made[bucket]; }
+  /* Whether the bucket has a file, with rows. */
+  bool has(uint32_t bucket) const;
 
-  /* The file of a bucket, given up so that the writer does not drop it:
-   * -1 if the bucket has none. */
-  int take(uint32_t bucket);
+  /* The id of the file of a bucket, for fx_spill_open_source: -1 if none. */
+  int take(uint32_t bucket) const;
 
 private:
-  int flush(uint32_t bucket);
-
-  fx_spill_t m_cb;
+  std::shared_ptr<fx_spill_registry_t> m_reg;
   fx_spill_layout_t m_layout;
-  uint32_t m_buffer_bytes = 0;
-  int m_file[FX_SPILL_FILES];
-  bool m_made[FX_SPILL_FILES] = {};
-  std::vector<uint8_t> m_buf[FX_SPILL_FILES];
-  uint32_t m_used[FX_SPILL_FILES] = {};
-  uint64_t m_rows = 0;
+  sm0::spill_ptr_t m_spill;   /* its files go with it */
+  std::vector<uint8_t> m_row; /* the row being made */
 };
 
 /*
  * A source of the rows of a spill file, up to its end. The source owns the
- * file: its close drops it, once. Returns 0, or -1 with the error set, in
- * which case the file is dropped too.
+ * file: its close deletes it. Returns 0, or -1 with the error set, in which
+ * case the file is deleted too.
  */
-int fx_spill_open_source(const fx_spill_t &cb, const fx_spill_layout_t &layout,
-                         int file, fx_source_t &out);
+int fx_spill_open_source(const std::shared_ptr<fx_spill_registry_t> &reg,
+                         const fx_spill_layout_t &layout, int file,
+                         fx_source_t &out);
 
 #endif /* FX_SPILL_H */

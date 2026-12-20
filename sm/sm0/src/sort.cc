@@ -359,13 +359,13 @@ struct sm0::sort_t {
   bool done = false;          /* the input has ended */
   size_t next = 0;            /* the item sort_next gives next */
 
-  sm0::rfile_registry_t *reg = nullptr; /* made at the first spill */
-  std::vector<run_t> runs;              /* a file each, oldest first */
-  std::unique_ptr<merge_t> merge;       /* the last pass, read by sort_next */
-  bool merge_started = false;           /* sort_next has given a record */
-  bool have_last = false;               /* last_key holds a key */
-  std::string last_key;                 /* under unique, the last key seen */
-  uint64_t compares = 0;                /* sort_compares gives it */
+  sm0::rfile_registry_ptr_t reg;  /* made at the first spill */
+  std::vector<run_t> runs;        /* a file each, oldest first */
+  std::unique_ptr<merge_t> merge; /* the last pass, read by sort_next */
+  bool merge_started = false;     /* sort_next has given a record */
+  bool have_last = false;         /* last_key holds a key */
+  std::string last_key;           /* under unique, the last key seen */
+  uint64_t compares = 0;          /* sort_compares gives it */
 };
 
 namespace {
@@ -453,7 +453,7 @@ int order_items(sort_t *sort, bool checks) {
 
 /* Add an empty run, open to write; its place in sort->runs, in at. */
 int new_run(sort_t *sort, size_t &at) {
-  if (nullptr == sort->reg) {
+  if (!sort->reg) {
     sm0::rfile_options_t opt;
     // The directory is the caller's to name; the first spill makes it.
     opt.dir = sort->options.dir;
@@ -468,11 +468,11 @@ int new_run(sort_t *sort, size_t &at) {
     }
   }
   run_t run;
-  if (0 != sm0::rfile_new(sort->reg, run.id)) {
+  if (0 != sm0::rfile_new(sort->reg.get(), run.id)) {
     return -1;
   }
-  if (0 != sm0::rfile_open(sort->reg, run.id, run.file)) {
-    sm0::rfile_drop(sort->reg, run.id);
+  if (0 != sm0::rfile_open(sort->reg.get(), run.id, run.file)) {
+    sm0::rfile_drop(sort->reg.get(), run.id);
     return -1;
   }
   at = sort->runs.size();
@@ -524,7 +524,7 @@ int spill(sort_t *sort, bool checks) {
   sort->first_key = {};
   sort->prefix = 0;
   // A run needs no fd until the merge: a load has many sorts.
-  sm0::rfile_registry_release_fds(sort->reg);
+  sm0::rfile_registry_release_fds(sort->reg.get());
   return 0;
 }
 
@@ -647,7 +647,8 @@ int merge_open(sort_t *sort, size_t first, size_t count,
     reader_t &r = m->readers[i];
     r.run = first + i;
     r.left = sort->runs[r.run].records;
-    if (0 != sm0::rfilescan_open(sort->reg, sort->runs[r.run].id, r.scan)) {
+    if (0 !=
+        sm0::rfilescan_open(sort->reg.get(), sort->runs[r.run].id, r.scan)) {
       return -1;
     }
     const char *record = nullptr;
@@ -866,7 +867,8 @@ void sm0::sort_free(sort_t *sort) {
       sm0::rfile_close(run.file, true);
     }
   }
-  // Deletes every run file left, and closes every fd.
-  sm0::rfile_registry_free(sort->reg);
+  // Letting go of the registry deletes every run file left, and closes
+  // every fd.
+  sort->reg.reset();
   delete sort;
 }

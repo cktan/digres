@@ -309,6 +309,8 @@ some_n=$(batches "SELECT count(x) FROM fx_rows WHERE x < 100")
 # 3. Run the whole aggregate on both stores: the same groups.
 # 4. Confirm the statement is on fx, and no temporary file is left.
 # 5. Cancel it with a timeout: no temporary file is left either.
+# 6. Run it with temp_file_limit of 1 MB: the limit stops it with its
+#    own error, and no temporary file is left.
 q <<'SQL'
 CREATE TABLE fx_spill (x int) WITH (storage = columnar);
 INSERT INTO fx_spill SELECT i FROM generate_series(1, 2400000) AS src(i);
@@ -324,11 +326,19 @@ fx_sum=$(q -c "COPY ($agg fx_spill $grouped) TO STDOUT" | sort | md5sum)
 rs_sum=$(q -c "COPY ($agg rs_spill $grouped) TO STDOUT" | sort | md5sum)
 [[ $fx_sum == "$rs_sum" ]]
 [[ $(explain "$agg fx_spill $grouped") -eq 1 ]]
-# PostgreSQL's temporary files are pgsql_tmp<pid>.<n>; sm keeps its own
-# files in pgsql_tmp/sm.
-leftover() { find "$work/data" -name 'pgsql_tmp[0-9]*' -type f | wc -l; }
+# fx's spill files are sm0's row files, named pgsql_tmp-<pid>-..., in the
+# directory of PostgreSQL's temporary files; sm keeps its own files in
+# pgsql_tmp/sm.
+leftover() { find "$work/data" -name 'pgsql_tmp-*' -type f | wc -l; }
 [[ $(leftover) -eq 0 ]]
+# The log has a line for each file, as PostgreSQL's temporary files do: the
+# aggregate makes 16 on its first level, and more below.
+[[ $(grep -c 'temporary file: path' "$work/server.log") -ge 16 ]]
 q -c "SET statement_timeout = '1500ms'; $agg fx_spill $grouped" > /dev/null || true
+[[ $(leftover) -eq 0 ]]
+# q keeps the errors of psql in psql.log.
+q -c "SET temp_file_limit = '1MB'; $agg fx_spill $grouped" > /dev/null || true
+tail -n 1 "$work/psql.log" | grep -q 'exceeds "temp_file_limit"'
 [[ $(leftover) -eq 0 ]]
 
 echo "fx_scan: PASSED ($work)"

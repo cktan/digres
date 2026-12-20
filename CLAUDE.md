@@ -12,6 +12,7 @@ authentication and authorization, a library on sm that
 digres links too ([`aa/AA_DESIGN.md`](aa/AA_DESIGN.md),
 [`aa/USAGE.md`](aa/USAGE.md)); and `fx/`, the columnar
 executor on ty's vectors, a library of its own that digres links
+and that uses sm's level 0 for its spill files
 ([`fx/FX_DESIGN.md`](fx/FX_DESIGN.md)). The system
 services sm and dg both build on, `sm_sys.h`, are in sm's
 level 0 ([`sm/sm0/README.md`](sm/sm0/README.md)), which depends

@@ -257,7 +257,7 @@ $(SERVER): $(OBJS) $(LIBSQ) $(LIBTY) $(LINK_SM) $(LINK_AA) $(ROCKSDB_LIB) $(LIBF
 	    -DDG_ROCKSDB_BUILD="\"static, $$(cat $(dir $(ROCKSDB_LIB))flags)\"" \
 	    -c -o $(OBJDIR)/rocksdb_build.o src/backend/main/rocksdb_build.cc
 	$(CXX) $(OPT) -o $@ $(OBJDIR)/rocksdb_build.o $(OBJS) \
-	    $(LIBSQ) $(LINK_AA) $(LINK_SM) $(LIBFX) $(LIBTY) $(LDLIBS)
+	    $(LIBSQ) $(LINK_AA) $(LIBFX) $(LINK_SM) $(LIBTY) $(LDLIBS)
 
 $(OBJDIR)/%.o: src/%.c
 	@mkdir -p $(dir $@)

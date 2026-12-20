@@ -920,6 +920,33 @@ static void ReportTemporaryFileUsage(const char *path, off_t size) {
 }
 
 /*
+ * Account for bytes a temporary file kept outside fd.c is about to take: an
+ * fx spill file, which sm0 writes itself. It counts them in
+ * temporary_files_size, as FileWriteV does for a file of fd.c, and throws
+ * the error of temp_file_limit if they overrun it.
+ */
+void temp_files_grow(uint64 bytes) {
+  if (tcb->guc.temp_file_limit >= 0 &&
+      temporary_files_size + bytes >
+          (uint64)tcb->guc.temp_file_limit * (uint64)1024)
+    ereport(ERROR,
+            (errcode(ERRCODE_CONFIGURATION_LIMIT_EXCEEDED),
+             errmsg("temporary file size exceeds \"temp_file_limit\" (%dkB)",
+                    tcb->guc.temp_file_limit)));
+  temporary_files_size += bytes;
+}
+
+/*
+ * Account for a temporary file kept outside fd.c that was deleted: it takes
+ * back its bytes, and reports its size as a file of fd.c does.
+ */
+void temp_files_gone(const char *path, uint64 bytes) {
+  temporary_files_size -= bytes < temporary_files_size ? bytes
+                                                       : temporary_files_size;
+  ReportTemporaryFileUsage(path, (off_t)bytes);
+}
+
+/*
  * Called to register a temporary file for automatic close.
  * ResourceOwnerEnlarge(CurrentResourceOwner) must have been called
  * before the file was opened.

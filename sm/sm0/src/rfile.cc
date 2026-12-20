@@ -69,13 +69,18 @@ struct bytes_t {
 struct rfile_entry_t {
   std::string path;
   sm_vfd_t vfd = 0;
-  uint64_t bytes = 0; /* written to the file */
-  bool made = false;  /* the file is on disk */
-  bool live = false;  /* the id is in use */
-  bool open = false;  /* a handle holds it */
+  uint64_t bytes = 0;   /* written to the file */
+  uint64_t granted = 0; /* what the host's grow allowed, written or not */
+  bool made = false;    /* the file is on disk */
+  bool live = false;    /* the id is in use */
+  bool open = false;    /* a handle holds it */
 };
 
-struct rfile_registry_t {
+struct rfile_registry_t : std::enable_shared_from_this<rfile_registry_t> {
+  /* Delete every file, and close every fd: no handle is left, as each holds
+   * the registry. */
+  ~rfile_registry_t();
+
   rfile_options_t options;
   sm_vfd_cache_t *cache = nullptr; /* made with the first file */
   uint64_t number = 0;
@@ -84,6 +89,7 @@ struct rfile_registry_t {
 };
 
 struct rfile_t {
+  rfile_registry_ptr_t hold; /* keeps the registry while the handle is open */
   rfile_registry_t *reg = nullptr;
   int id = 0;
   bool raw = false; /* the registry's, for the fast paths */
@@ -151,6 +157,13 @@ void drop_entry(rfile_registry_t *reg, int id) {
   if (e.made) {
     sm_vfd_close(reg->cache, e.vfd);
     unlink(e.path.c_str());
+    // The host's account of the file ends with it.
+    if (nullptr != reg->options.gone) {
+      // What the host granted: a write that failed leaves it more than the
+      // file holds, and it must take back all.
+      reg->options.gone(reg->options.hook_ctx, e.path.c_str(),
+                        nullptr != reg->options.grow ? e.granted : e.bytes);
+    }
   }
   e = rfile_entry_t{};
 }
@@ -161,6 +174,12 @@ int write_at_end(rfile_registry_t *reg, int id, const char *data, size_t n) {
     return -1;
   }
   rfile_entry_t &e = reg->entries[id];
+  // The host may refuse the growth, for a limit on its temporary files.
+  if (nullptr != reg->options.grow &&
+      0 != reg->options.grow(reg->options.hook_ctx, n)) {
+    return set_error(SM_ERR_DISKFULL, "rfile: the host refused {} bytes", n);
+  }
+  e.granted += n;
   while (n > 0) {
     struct iovec iov = {const_cast<char *>(data), n};
     ssize_t wrote =
@@ -269,38 +288,38 @@ void free_scan(rfilescan_t *s) {
 } // namespace
 
 int rfile_registry_open(const rfile_options_t &options,
-                        rfile_registry_t *&out) {
+                        rfile_registry_ptr_t &out) {
   if (options.dir.empty() || options.fd_share < 1 ||
       0 == options.buffer_bytes) {
     return set_error(SM_ERR_INVALID, "rfile: a registry needs a directory, "
                                      "a buffer and a share of fds");
   }
-  auto *reg = new rfile_registry_t;
+  auto reg = std::make_shared<rfile_registry_t>();
   reg->options = options;
   reg->number = registry_numbers.fetch_add(1);
   reg->entries.emplace_back(); /* id 0 is no file */
-  out = reg;
+  out = std::move(reg);
   return 0;
 }
 
-void rfile_registry_free(rfile_registry_t *reg) {
-  if (nullptr == reg) {
-    return;
-  }
-  for (size_t id = 1; id < reg->entries.size(); id++) {
-    drop_entry(reg, static_cast<int>(id));
+rfile_registry_t::~rfile_registry_t() {
+  for (size_t id = 1; id < entries.size(); id++) {
+    drop_entry(this, static_cast<int>(id));
   }
   // The cache closes whatever fds are left.
-  if (nullptr != reg->cache) {
-    sm_vfd_cache_free(reg->cache);
+  if (nullptr != cache) {
+    sm_vfd_cache_free(cache);
   }
-  delete reg;
 }
 
 void rfile_registry_release_fds(rfile_registry_t *reg) {
   if (nullptr != reg->cache) {
     sm_vfd_close_all(reg->cache);
   }
+}
+
+rfile_registry_ptr_t rfile_registry_ref(rfile_registry_t *reg) {
+  return reg->shared_from_this();
 }
 
 const std::string &rfile_registry_dir(const rfile_registry_t *reg) {
@@ -331,6 +350,7 @@ int rfile_open(rfile_registry_t *reg, int id, rfile_t *&out) {
     return set_error(SM_ERR_INVALID, "rfile: no file {}", id);
   }
   auto *f = new rfile_t;
+  f->hold = reg->shared_from_this();
   f->reg = reg;
   f->id = id;
   f->raw = reg->options.raw;
@@ -426,6 +446,8 @@ int rfile_close(rfile_t *file, bool dispose) {
   if (nullptr == file) {
     return 0;
   }
+  // The handle held the registry: keep it until the file is dropped.
+  rfile_registry_ptr_t hold = file->hold;
   rfile_registry_t *reg = file->reg;
   const int id = file->id;
   int rc = 0;
@@ -562,6 +584,14 @@ int rfilescan_restore(rfilescan_t *scan) {
   }
   scan->bot = scan->mark - scan->pos;
   return 0;
+}
+
+void rfile_closer_t::operator()(rfile_t *file) const {
+  rfile_close(file, false);
+}
+
+void rfilescan_closer_t::operator()(rfilescan_t *scan) const {
+  rfilescan_close(scan, false);
 }
 
 int rfilescan_close(rfilescan_t *scan, bool dispose) {

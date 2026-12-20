@@ -12,6 +12,7 @@
 #include <new>
 
 #include "fx_spill.h"
+#include "sm0.h"
 
 void fx_spill_layout_t::init(const std::vector<fx_type_t> &types) {
   type = types;
@@ -24,45 +25,54 @@ void fx_spill_layout_t::init(const std::vector<fx_type_t> &types) {
   width = o;
 }
 
-void fx_spill_writer_t::init(const fx_spill_t &cb,
-                             const fx_spill_layout_t &layout,
-                             uint32_t buffer_bytes) {
-  m_cb = cb;
+/* Fail with sm0's message: the error of an sm0 call that returned -1. */
+static int sm0_failed() { return fx_set_error(FX_ERR_SPILL, sm0::errmsg()); }
+
+int fx_spill_check(const fx_spill_registry_t &reg) {
+  const fx_spill_t &sp = reg.cfg;
+  if (nullptr != sp.check && 0 != sp.check(sp.ctx))
+    return fx_set_error(FX_ERR_SPILL, "the host stopped the spill");
+  return 0;
+}
+
+int fx_spill_registry_open(const fx_spill_t &cfg,
+                           std::shared_ptr<fx_spill_registry_t> &out,
+                           uint32_t buffer_bytes) {
+  auto r = std::make_shared<fx_spill_registry_t>();
+  r->cfg = cfg;
+  sm0::rfile_options_t opt;
+  opt.dir = cfg.dir;
+  if (nullptr != cfg.prefix)
+    opt.prefix = cfg.prefix;
+  else
+    opt.prefix = "fx_spill";
+  opt.buffer_bytes = buffer_bytes;
+  // The rows are fixed-width: fx frames them, and a file has no header.
+  opt.raw = true;
+  opt.grow = cfg.grow;
+  opt.gone = cfg.gone;
+  opt.hook_ctx = cfg.ctx;
+  if (0 != sm0::rfile_registry_open(opt, r->reg))
+    return sm0_failed();
+  out = std::move(r);
+  return 0;
+}
+
+int fx_spill_writer_t::init(const std::shared_ptr<fx_spill_registry_t> &reg,
+                            const fx_spill_layout_t &layout) {
+  m_reg = reg;
   m_layout = layout;
-  // A buffer holds whole rows, and at least one.
-  m_buffer_bytes = buffer_bytes / layout.width * layout.width;
-  if (0 == m_buffer_bytes)
-    m_buffer_bytes = layout.width;
-}
-
-fx_spill_writer_t::~fx_spill_writer_t() {
-  for (uint32_t b = 0; b < FX_SPILL_FILES; ++b) {
-    if (m_made[b])
-      m_cb.drop(m_cb.ctx, m_file[b]);
-  }
-}
-
-/* Write the buffer of a bucket, and empty it. */
-int fx_spill_writer_t::flush(uint32_t bucket) {
-  if (0 == m_used[bucket])
-    return 0;
-  const uint32_t n = m_used[bucket];
-  m_used[bucket] = 0;
-  return m_cb.write(m_cb.ctx, m_file[bucket], m_buf[bucket].data(), n);
+  m_row.resize(layout.width);
+  sm0::spill_options_t opt;
+  opt.buckets = FX_SPILL_FILES;
+  if (0 != sm0::spill_open(reg->reg.get(), opt, m_spill))
+    return sm0_failed();
+  return 0;
 }
 
 int fx_spill_writer_t::put(uint32_t bucket, const void *const *values,
                            const uint8_t *const *flags, uint32_t r) {
-  if (!m_made[bucket]) {
-    // The file is made at its first row: a plan that fits makes none.
-    if (0 != m_cb.create(m_cb.ctx, &m_file[bucket]))
-      return -1;
-    m_made[bucket] = true;
-    m_buf[bucket].resize(m_buffer_bytes);
-  }
-  if (m_used[bucket] + m_layout.width > m_buffer_bytes && 0 != flush(bucket))
-    return -1;
-  uint8_t *row = m_buf[bucket].data() + m_used[bucket];
+  uint8_t *row = m_row.data();
   memset(row, 0, m_layout.width);
   for (size_t c = 0; c < m_layout.type.size(); ++c) {
     if (flags[c] && (flags[c][r] & TY_VEC_SKIP)) {
@@ -74,73 +84,47 @@ int fx_spill_writer_t::put(uint32_t bucket, const void *const *values,
            static_cast<const uint8_t *>(values[c]) + static_cast<size_t>(r) * w,
            w);
   }
-  m_used[bucket] += m_layout.width;
-  ++m_rows;
+  // The bucket is the hash: the spill routes by hash % 16.
+  if (0 != sm0::spill_write(m_spill.get(), bucket, row, m_layout.width))
+    return sm0_failed();
   return 0;
 }
 
 int fx_spill_writer_t::finish() {
-  for (uint32_t b = 0; b < FX_SPILL_FILES; ++b) {
-    if (!m_made[b])
-      continue;
-    if (0 != flush(b) || 0 != m_cb.rewind(m_cb.ctx, m_file[b]))
-      return -1;
-    std::vector<uint8_t>().swap(m_buf[b]);
-  }
+  if (0 != sm0::spill_close(m_spill.get()))
+    return sm0_failed();
   return 0;
 }
 
-int fx_spill_writer_t::take(uint32_t bucket) {
-  if (!m_made[bucket])
-    return -1;
-  m_made[bucket] = false;
-  return m_file[bucket];
+uint64_t fx_spill_writer_t::rows() const {
+  return !m_spill ? 0 : sm0::spill_rows(m_spill.get());
+}
+
+bool fx_spill_writer_t::has(uint32_t bucket) const {
+  return m_spill &&
+         sm0::spill_rows(m_spill.get(), static_cast<int>(bucket)) > 0;
+}
+
+int fx_spill_writer_t::take(uint32_t bucket) const {
+  return has(bucket)
+             ? sm0::spill_rfile_id(m_spill.get(), static_cast<int>(bucket))
+             : -1;
 }
 
 namespace {
 
-/* A spill file being read as a source: a buffer of its rows' bytes, and the
- * columns of the batch given. */
+/* A spill file being read as a source: a scan of its rows, and the columns of
+ * the batch given. */
 struct reader_t {
-  fx_spill_t cb;
+  std::shared_ptr<fx_spill_registry_t> reg; /* outlives the scan */
   fx_spill_layout_t layout;
-  int file = -1;
-  bool at_end = false;
-  std::vector<uint8_t> buf;
-  size_t pos = 0, end = 0;
+  sm0::rfilescan_t *scan = nullptr;
   std::vector<std::vector<uint8_t>> values;
   std::vector<std::vector<uint8_t>> flags;
-};
 
-/* Have at least one row in the buffer; 1 at the end of the file, -1 with
- * the error set. */
-int fill(reader_t &rd) {
-  if (rd.end - rd.pos >= rd.layout.width)
-    return 0;
-  if (rd.at_end) {
-    if (rd.end != rd.pos)
-      return fx_set_error(FX_ERR_SPILL, "a spill file ends within a row");
-    return 1;
-  }
-  // Move the bytes left to the front, and read after them.
-  memmove(rd.buf.data(), rd.buf.data() + rd.pos, rd.end - rd.pos);
-  rd.end -= rd.pos;
-  rd.pos = 0;
-  while (rd.end - rd.pos < rd.layout.width) {
-    uint32_t got = 0;
-    if (0 != rd.cb.read(rd.cb.ctx, rd.file, rd.buf.data() + rd.end,
-                        static_cast<uint32_t>(rd.buf.size() - rd.end), &got))
-      return -1;
-    if (0 == got) {
-      rd.at_end = true;
-      if (rd.end != rd.pos)
-        return fx_set_error(FX_ERR_SPILL, "a spill file ends within a row");
-      return 1;
-    }
-    rd.end += got;
-  }
-  return 0;
-}
+  /* Close the scan, and delete the file. */
+  ~reader_t() { sm0::rfilescan_close(scan, true); }
+};
 
 /* The source's next: up to max_n rows of the file, as flat columns. */
 int reader_next(void *ctx, uint32_t max_n, fx_batch_t &batch) {
@@ -150,13 +134,18 @@ int reader_next(void *ctx, uint32_t max_n, fx_batch_t &batch) {
   bool any_null = false;
   if (max_n > FX_BATCH_MAX)
     max_n = FX_BATCH_MAX;
+  if (0 != fx_spill_check(*rd.reg))
+    return -1;
   while (n < max_n) {
-    const int rc = fill(rd);
-    if (rc < 0)
-      return -1;
-    if (rc > 0)
+    const void *data;
+    size_t avail;
+    if (0 != sm0::rfilescan_peek(rd.scan, rd.layout.width, data, avail))
+      return sm0_failed();
+    if (0 == avail)
       break;
-    const uint8_t *row = rd.buf.data() + rd.pos;
+    if (avail < rd.layout.width)
+      return fx_set_error(FX_ERR_SPILL, "a spill file ends within a row");
+    const uint8_t *row = static_cast<const uint8_t *>(data);
     for (size_t c = 0; c < nc; ++c) {
       const uint32_t w = fx_type_width(rd.layout.type[c]);
       const bool null = (row[c >> 3] >> (c & 7)) & 1;
@@ -165,7 +154,7 @@ int reader_next(void *ctx, uint32_t max_n, fx_batch_t &batch) {
       memcpy(rd.values[c].data() + static_cast<size_t>(n) * w,
              row + rd.layout.off[c], w);
     }
-    rd.pos += rd.layout.width;
+    sm0::rfilescan_consume(rd.scan, rd.layout.width);
     ++n;
   }
   if (0 == n)
@@ -181,35 +170,33 @@ int reader_next(void *ctx, uint32_t max_n, fx_batch_t &batch) {
   return 0;
 }
 
-/* The source's close: drop the file, and free the reader. */
-void reader_close(void *ctx) {
-  reader_t *rd = static_cast<reader_t *>(ctx);
-  rd->cb.drop(rd->cb.ctx, rd->file);
-  delete rd;
-}
+/* The source's close: delete the file, and free the reader. */
+void reader_close(void *ctx) { delete static_cast<reader_t *>(ctx); }
 
 } // namespace
 
-int fx_spill_open_source(const fx_spill_t &cb, const fx_spill_layout_t &layout,
-                         int file, fx_source_t &out) {
-  reader_t *rd = nullptr;
+int fx_spill_open_source(const std::shared_ptr<fx_spill_registry_t> &reg,
+                         const fx_spill_layout_t &layout, int file,
+                         fx_source_t &out) {
+  std::unique_ptr<reader_t> rd;
   try {
-    rd = new reader_t;
-    rd->cb = cb;
+    rd = std::make_unique<reader_t>();
+    rd->reg = reg;
     rd->layout = layout;
-    rd->file = file;
-    rd->buf.resize(static_cast<size_t>(FX_SPILL_BUFFER) + layout.width);
     for (fx_type_t t : layout.type) {
       rd->values.emplace_back(static_cast<size_t>(fx_type_width(t)) *
                               FX_BATCH_MAX);
       rd->flags.emplace_back(FX_BATCH_MAX);
     }
   } catch (const std::bad_alloc &) {
-    // The file is the source's from this call, even if it was not made.
-    cb.drop(cb.ctx, file);
-    delete rd;
+    // The file is the source's from this call, and goes with it.
+    sm0::rfile_drop(reg->reg.get(), file);
     return fx_set_error(FX_ERR_NOMEM, "out of memory");
   }
-  out = {reader_next, reader_close, rd};
+  if (0 != sm0::rfilescan_open(reg->reg.get(), file, rd->scan)) {
+    sm0::rfile_drop(reg->reg.get(), file);
+    return sm0_failed();
+  }
+  out = {reader_next, reader_close, rd.release()};
   return 0;
 }

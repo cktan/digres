@@ -25,7 +25,8 @@
  * are put in a tuplestore, which spills to disk past work_mem, and given
  * from it: the fx execution is closed before the first row goes up, so an
  * error cannot leave it open. Groups past fx's memory limit go to
- * temporary files (BufFile) as fx's spill.
+ * temporary files (sm0 row files, which keep temp_file_limit by a hook) as
+ * fx's spill.
  */
 #include "postgres.h"
 
@@ -51,7 +52,8 @@
 #include "optimizer/pathnode.h"
 #include "optimizer/optimizer.h"
 #include "parser/parsetree.h"
-#include "storage/buffile.h"
+#include "common/file_utils.h"
+#include "storage/fd.h"
 #include "utils/fmgroids.h"
 #include "utils/control_block.h"
 #include "utils/lsyscache.h"
@@ -79,25 +81,26 @@ namespace {
   };
 
   /*
-   * The files of fx's spill (fx/SPILL_PLAN.md): a PostgreSQL temporary
-   * file each, a BufFile, which sm's virtual files (fd.c) carry and which
-   * keeps temp_file_limit and cleans up as a transaction aborts. A file's
-   * id is its place here. An error of a file is held, as a source's is.
+   * What the host gives fx's spill (fx/SPILL_PLAN.md): the directory of its
+   * files, which are sm0's row files, and hooks that keep temp_file_limit
+   * and log_temp_files, as for a temporary file of fd.c, and that look for
+   * a cancel. An error of a hook is held, as a source's is.
    */
-  struct spill_files_t {
+  struct spill_host_t {
     source_error_t *error; /* the execution's, which outlives the files */
-    std::vector<BufFile *> files;
+    std::string dir;       /* where the files go */
   };
 
   /*
    * What one execution of the scan holds: fx's execution, the source's
-   * error and the spill's files. A local owns it, so that it is released
-   * as an error unwinds: a failed portal never calls ExecutorEnd.
+   * error and the spill's host. A local owns it, so that fx closes, and
+   * deletes the spill's files, as an error unwinds: a failed portal never
+   * calls ExecutorEnd.
    */
   struct fx_run_t {
     fx_exec_t *exec = nullptr;
     source_error_t error;
-    spill_files_t spill{&error, {}};
+    spill_host_t spill{&error, {}};
 
     /* Close fx, and with it the sm scan, whichever way the run ends. */
     ~fx_run_t() { fx_close(exec); }
@@ -151,66 +154,40 @@ static int fx_sm_next(void *ctx, uint32_t max_n, fx_batch_t &batch) {
 }
 
 /*
- * Run f, a call of a spill file. A PostgreSQL error, or any other exception,
- * must not unwind through fx: it is held, and fx is told the spill failed.
+ * Run f, a hook of the spill. A PostgreSQL error, or any other exception,
+ * must not unwind through fx: it is held, and the hook fails, which fails
+ * fx's spill.
  */
 template<class F> static int spill_try(void *ctx, F f) {
-  auto *sp = static_cast<spill_files_t *>(ctx);
+  auto *sp = static_cast<spill_host_t *>(ctx);
   try {
     pg_try_scope_t scope;
-    CHECK_FOR_INTERRUPTS();
-    f(*sp);
+    f();
     return 0;
   }
   catch(const pg_error_t &) { sp->error->pg_error = true; }
   catch(...) { sp->error->other = std::current_exception(); }
-  return fx_set_error(FX_ERR_SPILL, "a spill file failed");
+  return -1;
 }
 
-/* The spill's create: a temporary file, inside the transaction alone. */
-static int fx_spill_create(void *ctx, int *file) {
-  return spill_try(ctx, [file](spill_files_t &sp) {
-    // false: the file goes at the end of the transaction, whatever else.
-    BufFile *bf = BufFileCreateTemp(false);
-    sp.files.push_back(bf);
-    *file = static_cast<int>(sp.files.size()) - 1;
-  });
+/* The spill's grow: a file is to take bytes; temp_file_limit may refuse. */
+static int fx_spill_grow(void *ctx, uint64_t bytes) {
+  return spill_try(ctx, [bytes] { temp_files_grow(bytes); });
 }
 
-/* The spill's write: append len bytes. */
-static int fx_spill_write(void *ctx, int file, const void *buf, uint32_t len) {
-  return spill_try(ctx, [=](spill_files_t &sp) {
-    BufFileWrite(sp.files[file], buf, len);
-  });
-}
-
-/* The spill's rewind: end the writes, read from the first byte. */
-static int fx_spill_rewind(void *ctx, int file) {
-  return spill_try(ctx, [=](spill_files_t &sp) {
-    if (0 != BufFileSeek(sp.files[file], 0, 0, SEEK_SET))
-      ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-                      errmsg("fx: could not rewind a spill file")));
-  });
-}
-
-/* The spill's read: up to len bytes, 0 at the end. */
-static int fx_spill_read(void *ctx, int file, void *buf, uint32_t len,
-                         uint32_t *got) {
-  return spill_try(ctx, [=](spill_files_t &sp) {
-    *got = static_cast<uint32_t>(BufFileRead(sp.files[file], buf, len));
-  });
-}
-
-/* The spill's drop: close and delete the file. It must not fail: fx calls
- * it as an error unwinds. */
-static void fx_spill_drop(void *ctx, int file) {
-  auto *sp = static_cast<spill_files_t *>(ctx);
+/* The spill's gone: a file was deleted; take back its bytes, and log it. It
+ * must not fail: fx calls it as an error unwinds. */
+static void fx_spill_gone(void *, const char *path, uint64_t bytes) {
   try {
     pg_try_scope_t scope;
-    BufFileClose(sp->files[file]);
+    temp_files_gone(path, bytes);
   }
   catch(...) {}
-  sp->files[file] = nullptr;
+}
+
+/* The spill's check: a cancel or a timeout may stop the plan. */
+static int fx_spill_check_interrupts(void *ctx) {
+  return spill_try(ctx, [] { CHECK_FOR_INTERRUPTS(); });
 }
 
 /* The source's close: fx calls it once, when the execution ends. */
@@ -301,9 +278,14 @@ static void open_run(CustomScanState *scan, fx_run_t *run) {
       {},
       {},
       &reinterpret_cast<fx_state_t *>(scan)->batches};
-  // The groups that do not fit memory go to files.
-  fx_plan.spill = {fx_spill_create, fx_spill_write, fx_spill_rewind,
-                   fx_spill_read,   fx_spill_drop,  &run->spill};
+  // The groups that do not fit memory go to files in the temporary
+  // directory, named as PostgreSQL's, so that a restart removes any left.
+  char tmp_dir[MAXPGPATH];
+  TempTablespacePath(tmp_dir, InvalidOid);
+  run->spill.dir = tmp_dir;
+  fx_plan.spill = {run->spill.dir.c_str(), PG_TEMP_FILE_PREFIX,
+                   fx_spill_grow,          fx_spill_gone,
+                   fx_spill_check_interrupts, &run->spill};
   // fx owns the source from this call, and closes it, on failure too.
   if (0 !=
       fx_open(fx_plan, fx_source_t{fx_sm_next, fx_sm_close, src}, run->exec))
