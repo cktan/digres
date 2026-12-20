@@ -114,4 +114,49 @@ check() { # name tail
 check bulk ""
 check delta "ON CONFLICT DO NOTHING"
 
+# The estimate after rolled back inserts (dg issue 44): the ids they drew and
+# the bytes they wrote are not rows.
+# 1. Make a column store table of sealed row groups, a column store table of
+#    delta rows only, and a row store table, and analyze each.
+# 2. In a transaction that rolls back, insert 50,000 rows into each, once and
+#    again: the estimate stays near the rows analyzed.
+# 3. Insert 5,000 rows in a transaction, 30,000 more in a savepoint that rolls
+#    back, and commit: the estimate is near 5,000 over the rows analyzed.
+# 4. Insert rows by a statement that fails at its last row: the estimate has
+#    not grown.
+check_rollback() {
+  local sealed=rb_sealed delta=rb_delta row=rb_row t
+  # 1.
+  q -c "CREATE TABLE $sealed (id int) WITH (storage = columnar)"
+  q -c "INSERT INTO $sealed SELECT i FROM generate_series(1, 20000) i"
+  q -c "CREATE TABLE $delta (id int) WITH (storage = columnar)"
+  q -c "INSERT INTO $delta SELECT i FROM generate_series(1, 100) i ON CONFLICT DO NOTHING"
+  q -c "CREATE TABLE $row (id int)"
+  q -c "INSERT INTO $row SELECT i FROM generate_series(1, 20000) i"
+  q -c "ANALYZE $sealed" -c "ANALYZE $delta" -c "ANALYZE $row"
+  # 2.
+  for t in $sealed $delta $row; do
+    q -c "BEGIN" -c "INSERT INTO $t SELECT i FROM generate_series(100001, 150000) i ON CONFLICT DO NOTHING" -c "ROLLBACK"
+    q -c "BEGIN" -c "INSERT INTO $t SELECT i FROM generate_series(100001, 150000) i" -c "ROLLBACK"
+  done
+  expect_near $sealed 20000 "after rolled back inserts"
+  expect_near $delta 100 "after rolled back inserts"
+  expect_near $row 20000 "after rolled back inserts"
+  # 3.
+  for t in $sealed $row; do
+    q -c "BEGIN" -c "INSERT INTO $t SELECT i FROM generate_series(200001, 205000) i ON CONFLICT DO NOTHING" \
+      -c "SAVEPOINT s" -c "INSERT INTO $t SELECT i FROM generate_series(300001, 330000) i ON CONFLICT DO NOTHING" \
+      -c "ROLLBACK TO s" -c "COMMIT"
+  done
+  expect_near $sealed 25000 "after a savepoint rolled back"
+  expect_near $row 25000 "after a savepoint rolled back"
+  # 4. A failure at the last row: the divisor is 0 there, and not before.
+  for t in $sealed $row; do
+    q -c "INSERT INTO $t SELECT i / (440000 - i) FROM generate_series(400001, 440000) i" > /dev/null 2>&1 || true
+  done
+  expect_near $sealed 25000 "after a failed insert"
+  expect_near $row 25000 "after a failed insert"
+}
+check_rollback
+
 echo "estimate_drift: PASSED ($work)"

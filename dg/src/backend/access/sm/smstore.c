@@ -26,6 +26,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 
@@ -230,6 +231,17 @@ struct held_cursor_t {
 };
 
 /*
+ * Rows the transaction inserted into a table, and the nesting level they
+ * were inserted at.  A transaction or a subtransaction that aborts leaves
+ * the _ids they drew with no row (note_inserts()).
+ */
+struct held_insert_t {
+  Oid oid;
+  uint64_t n;
+  int level;
+};
+
+/*
  * This session's state in sm: the tables its transaction opened, closed as
  * it ends: tcb->smstore.
  */
@@ -239,6 +251,8 @@ struct smstore_state_t {
   std::vector<held_batch_t> read_batches;
   /* The cursors of the scans not yet ended. */
   std::vector<held_cursor_t> cursors;
+  /* The rows the transaction inserted, which an abort takes back. */
+  std::vector<held_insert_t> inserts;
   /* The pg_statistic rows it made, by relation oid << 16 | column. */
   std::unordered_map<uint64_t, statistic_entry_t> statistics;
   /* The estimates it made, by table oid << 32 | index oid, 0 for the heap. */
@@ -470,6 +484,66 @@ template <class F> static int waiting(F f) {
 }
 
 /*
+ * The _ids drawn for rows that were rolled back, by table oid, since the
+ * table's last analyze: the _id limit counts them, and no row is left
+ * (smstore_estimate_size()).  The whole process shares them
+ * (shmem->phantom_ids), as every session sees the table's estimate, and a
+ * restart forgets them, as a table's _id limit is the one of its last
+ * analyze then.
+ */
+
+/* The _ids drawn for rolled back rows of table oid since its last analyze. */
+static uint64_t phantom_ids_of(Oid oid) {
+  std::lock_guard<std::mutex> guard(shmem->phantom_ids_mutex);
+  auto it = shmem->phantom_ids.find(oid);
+
+  return it == shmem->phantom_ids.end() ? 0 : it->second;
+}
+
+/* An analyze of table oid counted every _id drawn so far: forget them. */
+static void phantom_ids_reset(Oid oid) {
+  std::lock_guard<std::mutex> guard(shmem->phantom_ids_mutex);
+
+  shmem->phantom_ids.erase(oid);
+}
+
+/*
+ * Note n rows inserted into table oid at the current nesting level.  The
+ * last note is the likeliest to match, a statement inserting row by row.
+ */
+static void note_inserts(Oid oid, uint64_t n) {
+  std::vector<held_insert_t> &held = tcb->smstore->inserts;
+  int level = GetCurrentTransactionNestLevel();
+
+  if (!held.empty() && held.back().oid == oid && held.back().level == level)
+    held.back().n += n;
+  else
+    held.push_back({oid, n, level});
+}
+
+/*
+ * Take back the rows inserted at nesting level or below the number given:
+ * level 0 takes back all.  They are rolled back, and their _ids are
+ * phantoms (shmem->phantom_ids).
+ */
+static void rollback_inserts(int level) {
+  std::vector<held_insert_t> &held = tcb->smstore->inserts;
+  size_t kept = 0;
+
+  if (held.empty())
+    return;
+  std::lock_guard<std::mutex> guard(shmem->phantom_ids_mutex);
+
+  for (const held_insert_t &h : held) {
+    if (h.level < level)
+      held[kept++] = h;
+    else
+      shmem->phantom_ids[h.oid] += h.n;
+  }
+  held.resize(kept);
+}
+
+/*
  * Free the read batches of the scans that began at nesting level or below
  * the number given: level 0 frees all. A scan of the aborting transaction or
  * subtransaction is gone with its memory context, and was never ended, so
@@ -575,6 +649,8 @@ void smstore_commit(void) {
   sm_xact_open = false;
   made.swap(tcb->smstore->made_indexes);
   if (sm_commit(session()) == 0) {
+    /* Its rows are rows: none is a phantom. */
+    tcb->smstore->inserts.clear();
     /* Their builds begin now: smstore_wait_indexes() waits for them. */
     for (made_index_t &m : made)
       tcb->smstore->built_after_commit.push_back(std::move(m));
@@ -595,6 +671,8 @@ void smstore_commit(void) {
 
 /* Abort the sm transaction, if one has begun, as the PostgreSQL one does. */
 void smstore_abort(void) {
+  /* A commit that failed left its rows here, with no sm transaction open. */
+  rollback_inserts(0);
   if (!sm_xact_open)
     return;
   close_tables();
@@ -643,6 +721,9 @@ void smstore_subcommit(void) {
   for (held_cursor_t &c : tcb->smstore->cursors)
     if (c.level >= level)
       c.level = level - 1;
+  for (held_insert_t &i : tcb->smstore->inserts)
+    if (i.level >= level)
+      i.level = level - 1;
 }
 
 static sm_tbl_t *held_table(Oid oid, sm_lockmode_t mode);
@@ -684,6 +765,8 @@ void smstore_subabort(void) {
   free_cursors(GetCurrentTransactionNestLevel());
   close_subxact_tables();
   free_read_batches(GetCurrentTransactionNestLevel());
+  /* Its rows are gone: their _ids are phantoms. */
+  rollback_inserts(GetCurrentTransactionNestLevel());
 }
 
 /*
@@ -3178,6 +3261,7 @@ void smstore_insert(Relation rel, TupleTableSlot *slot) {
       duplicate_write(rel, slot);
     sm_error("insert a row");
   }
+  note_inserts(RelationGetRelid(rel), 1);
   slot->tts_rowno = rowno;
 }
 
@@ -3222,6 +3306,8 @@ bool smstore_insert_arbiter(Relation rel, TupleTableSlot *slot, List *arbiters,
       duplicate_write(rel, slot);
     sm_error("insert a row");
   }
+  if (0 == rc)
+    note_inserts(RelationGetRelid(rel), 1);
   if (rc == 1) {
     /* Its key, from the row found, copied: the row goes with found. */
     TupleTableSlot *other =
@@ -3313,6 +3399,7 @@ void smstore_load(Relation rel, TupleTableSlot **slots, int n) {
                                  &rowno);
         }) != 0)
       load_error(rel, slot, "load a row");
+    note_inserts(oid, 1);
     slot->tts_rowno = rowno;
     slot->tts_tableOid = oid;
   }
@@ -6898,19 +6985,36 @@ static double growth(sm_tbl_t *tbl, const sm_stats_t &st, double *now) {
 }
 
 /*
+ * The _ids a table drew since its last analyze st, n being its _id limit
+ * now, that have a row or may have: less the ones a rollback left with none
+ * (shmem->phantom_ids).  Negative if the table was truncated since.
+ */
+static double ids_grown(Oid oid, uint64_t n, const sm_stats_t &st) {
+  double grown, phantom;
+
+  if (n < st.rowno_limit)
+    return (double)n - (double)st.rowno_limit;
+  grown = (double)(n - st.rowno_limit);
+  phantom = (double)phantom_ids_of(oid);
+  return grown > phantom ? grown - phantom : 0;
+}
+
+/*
  * The rows of a column store table, by its last analyze st, and its bytes
  * now, in *now (STATISTICS.md section 2.2).
  * 1. Take the rows of its row groups, sealed, which count a deleted or an
  *    updated one until its row group is compacted.
  * 2. Limit the rows by the _ids: no more are live than the analyze counted
- *    and the _ids drawn since.  An update draws none.
- * 3. Limit them by sealed and the delta store's bytes too, as a rollback, a
- *    crash and a truncate leave _ids drawn and no rows.
+ *    and the _ids drawn since, less those of rolled back rows
+ *    (ids_grown()).  An update draws none.
+ * 3. Limit them by sealed and the delta store's bytes too, as a crash, and
+ *    a truncate, leave _ids drawn and no rows.  The bytes of rolled back
+ *    rows stay in memtables and files, and do not limit them.
  * 4. Take the lower limit, but no less than four fifths of sealed: a row
  *    group a fifth dead is compacted.  An analyze during a large insert
  *    counts its _ids and not its rows, and leaves the first limit too low.
  */
-static double column_store_rows(sm_tbl_t *tbl, const sm_stats_t &st,
+static double column_store_rows(Oid oid, sm_tbl_t *tbl, const sm_stats_t &st,
                                 double *now) {
   uint64_t disk, mem, raw, sealed, n;
 
@@ -6919,7 +7023,7 @@ static double column_store_rows(sm_tbl_t *tbl, const sm_stats_t &st,
   if (sm_tbl_rowno_limit(tbl, &n) != 0)
     sm_error("read a table's row numbers");
   *now = disk + mem * compression(st);
-  double rows = st.live_rows + n - st.rowno_limit;
+  double rows = st.live_rows + ids_grown(oid, n, st);
   /* An analyze that read no row has no row's bytes to divide by. */
   if (st.avg_row_bytes > 0)
     rows = std::min(rows, sealed + (double)(raw + mem) / st.avg_row_bytes);
@@ -6935,7 +7039,8 @@ static double column_store_rows(sm_tbl_t *tbl, const sm_stats_t &st,
  *    insert.  A table with a primary key draws none, and is not limited, nor
  *    is a table truncated since, whose _id limit is below the analyze's.
  */
-static double row_store_rows(sm_tbl_t *tbl, const sm_stats_t &st, double *now) {
+static double row_store_rows(Oid oid, sm_tbl_t *tbl, const sm_stats_t &st,
+                             double *now) {
   double rows = st.live_rows * growth(tbl, st, now);
   uint64_t n;
 
@@ -6945,7 +7050,7 @@ static double row_store_rows(sm_tbl_t *tbl, const sm_stats_t &st, double *now) {
     sm_error("read a table's row numbers");
   if (n < st.rowno_limit)
     return rows;
-  return std::min(rows, st.live_rows + (double)(n - st.rowno_limit));
+  return std::min(rows, st.live_rows + ids_grown(oid, n, st));
 }
 
 /*
@@ -6975,8 +7080,8 @@ bool smstore_estimate_size(Oid oid, double *pages, double *tuples) {
   std::shared_ptr<const sm_stats_t> st = table_stats(oid);
   if (st != nullptr) {
     double rows = sm_tbl_def(tbl)->column_store
-                      ? column_store_rows(tbl, *st, &now)
-                      : row_store_rows(tbl, *st, &now);
+                      ? column_store_rows(oid, tbl, *st, &now)
+                      : row_store_rows(oid, tbl, *st, &now);
 
     if (now > 0) {
       e.found = true;
@@ -7439,6 +7544,8 @@ static void analyze_table(Oid oid, const char *name, bool verbose,
   }
   if (rc != 0)
     sm_error("analyze a table");
+  /* The analyze counted the _ids drawn so far, a phantom among them. */
+  phantom_ids_reset(oid);
   /* Plans of the table are made again, with its new statistics. */
   CacheInvalidateRelcache(rel);
   relation_close(rel, NoLock);

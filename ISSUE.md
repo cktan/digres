@@ -1227,7 +1227,7 @@ and invalid reads and writes before the fix, and none after.
 
 ### dg issue 44: column store estimates count rolled-back inserts
 
-**Open (P2), reproduced on `795cd735`.** The estimate from
+**Closed 2026-12-20 (P2), reproduced on `795cd735`.** The estimate from
 dg issue 36 still counts aborted inserts into the delta store.
 The inserts advance the `_id` limit and add bytes to the
 memtable. Both limits in [`column_store_rows()`][col-rows]
@@ -1255,10 +1255,27 @@ SELECT count(*) FROM sealed_base;
 With 100 initial rows and 8,000 rolled-back inserts, the
 estimate is 8,100 and the count is 100.
 
-**What closes it.** Check the estimate after rolling back
-delta inserts, for a table with sealed row groups and a table
-with only delta rows. The rollback must leave the estimate
-near the count that `ANALYZE` recorded.
+**More than the report said.** A row store table was the same: the
+`_id`s of its rolled back inserts, and their bytes, raised its
+estimate. A second rolled back insert raised it again.
+
+**The fix.** A rolled back insert draws `_id`s and leaves no row,
+and the bytes it wrote stay in memtables and in files until a
+purge, so the bytes cannot say. Each session lists the rows it
+inserted, by table and nesting level (`note_inserts()` in
+`smstore.c`). An abort, or a subtransaction abort, adds the rows
+of its level and above to `shmem->phantom_ids`, and an analyze
+clears a table's count. `ids_grown()` takes the count off the
+`_id`s drawn since the analyze. A restart forgets the count: the
+rolled back rows before it read as rows until the next analyze.
+A row inserted adds one compare and one add to the session's own
+list.
+
+**Tests.** `dg/test/estimate_drift.sh`, in `make test`: a table of
+sealed row groups, a table of delta rows, and a row store table,
+after a rolled back insert twice, a savepoint that rolls back,
+and a statement that fails at its last row. It failed before
+the fix (120,000 for 20,000 rows).
 
 [col-rows]: dg/src/backend/access/sm/smstore.c#L6810
 
