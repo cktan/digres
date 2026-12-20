@@ -1785,7 +1785,8 @@ int sm_idx_scan_row(sm_idx_scan_t* scan, const void** key, size_t* len);
 
 Gives the row key of the row of the entry `sm_idx_scannxt` last
 returned, for `sm_tbl_read_key`. The key is valid until the next
-call on the cursor.
+call on the cursor. An LSM Index's entry decodes it at the first
+ask; an entry it cannot decode fails with `SM_ERR_CORRUPT`.
 
 ### `sm_idx_scanclose`
 
@@ -2901,7 +2902,8 @@ Errors: `SM_ERR_MOVED`.
 ```cpp
 int sm_tbl_read_keys(sm_tbl_t* tbl, const void* const* keys,
                      const size_t* lens, size_t n, sm_pin_ref_t* refs,
-                     const void** tuples, size_t* tuple_lens, int* rc);
+                     const void** tuples, size_t* tuple_lens, int* rc,
+                     sm_read_batch_t* batch = nullptr);
 ```
 
 Reads the rows at `n` row keys in one call, each into a pin as
@@ -2911,6 +2913,25 @@ Reads the rows at `n` row keys in one call, each into a pin as
 with `rc[i]` 0. If there is none, `rc[i]` is 1, `refs[i]` is zero
 and `tuples[i]` is NULL. On -1, each ref is zero and each tuple
 NULL.
+
+`batch`, if given, is what the call keeps for the next call of
+the same scan: a RocksDB iterator, for rows close in the store
+([`ROWSTORE.md`](ROWSTORE.md) §7.3, §7.4).
+
+### `sm_tbl_read_batch_new`, `sm_read_batch_free`
+
+```cpp
+int sm_tbl_read_batch_new(sm_tbl_t* tbl, uint64_t index,
+                          sm_read_batch_t** out);
+void sm_read_batch_free(sm_read_batch_t* batch);
+```
+
+Makes a read batch for a scan that reads the rows of `index`'s
+entries in batches, by `sm_tbl_read_keys`. It is scattered if the
+last ANALYZE found the index's rows far apart in the store: every
+batch is then read by `MultiGet` alone. The caller frees it with
+`sm_read_batch_free`. One left unfreed at the transaction's end
+holds no RocksDB files.
 
 ### `sm_tbl_read_key`
 

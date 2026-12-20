@@ -65,7 +65,20 @@ struct sm2::index_scan_t {
   std::string_view key; /* the last entry's sm1 key, sm1's to keep */
   bool cut = false;     /* the last entry's cut flag */
   uint64_t id = 0;      /* the last entry's row's _id, 0 if keyed */
-  std::string row;      /* its row's key, where made here */
+  /*
+   * An LSM Index's: the last entry's value, sm1's to keep, and its
+   * row's key, a view into it, decoded at the first ask
+   * (idx_scan_row): an index-only scan of a keyed table never asks.
+   */
+  std::string_view entry;
+  mutable std::string_view row;
+  mutable bool row_made = false;
+  /*
+   * An LSM Index's: an entry key shorter than this is whole, as a cut
+   * key's columns take the whole budget (entry_key()), so its value is
+   * not read for the cut flag.
+   */
+  size_t whole_below = 0;
   /* A tree's: its row's key, in the cursor's copy of its leaf. */
   std::string_view tree_row;
   std::string value; /* a primary key's entry value, made here */
@@ -609,17 +622,13 @@ static int unique_key(index_t *index, std::span<const datum_t> key,
 }
 
 /*
- * The key of the row an entry names, and its _id, a keyless row's
- * from its key or 0 for a keyed row, from the entry's sm1 key k and
- * its value: a primary key's entry is the row, at its key.
+ * The key of the row an LSM Index's entry names, a view into the
+ * entry's value, and its _id, a keyless row's from its key or 0 for
+ * a keyed row's.
  */
-static int entry_row(const index_t *index, std::string_view k,
-                     std::string_view value, uint64_t &id, std::string &row) {
+static int entry_row_view(const index_t *index, std::string_view value,
+                          uint64_t &id, std::string_view &row) {
   id = 0;
-  if (index->rel != nullptr) {
-    row.assign(k.substr(relid_len));
-    return 0;
-  }
   datum_t d;
   bool isnull;
   if (tup_decode(index->layout->desc, value, index->layout->value.size() - 1, d,
@@ -630,11 +639,31 @@ static int entry_row(const index_t *index, std::string_view k,
   if (datum_bytes(&type_bytea, -1, d, v) != 0) {
     return -1;
   }
-  row.assign(varlena_payload(v));
+  row = varlena_payload(v);
   std::string_view r = row;
   if (!index->keyed && !get_be(r, id)) {
     return sm1::seterr(sm1::SM_ERR_CORRUPT, "index: a row key without its _id");
   }
+  return 0;
+}
+
+/*
+ * The key of the row an entry names, and its _id, a keyless row's
+ * from its key or 0 for a keyed row, from the entry's sm1 key k and
+ * its value: a primary key's entry is the row, at its key.
+ */
+static int entry_row(const index_t *index, std::string_view k,
+                     std::string_view value, uint64_t &id, std::string &row) {
+  if (index->rel != nullptr) {
+    id = 0;
+    row.assign(k.substr(relid_len));
+    return 0;
+  }
+  std::string_view r;
+  if (entry_row_view(index, value, id, r) != 0) {
+    return -1;
+  }
+  row.assign(r);
   return 0;
 }
 
@@ -907,6 +936,7 @@ int idx_scan(index_t *index, const bound_t *lo, const bound_t *hi,
   out = new index_scan_t;
   out->scan = c;
   out->index = index;
+  out->whole_below = relid_len + budget(index, row_cap(index));
   if (widened) {
     *widened = wide;
   }
@@ -1016,17 +1046,26 @@ int idx_scannxt(index_scan_t *scan, uint64_t &id, bool &cut,
     return 0;
   }
   // The value opens with the cut flag, and ends with the row's key.
-  datum_t c;
-  bool c_null;
-  if (tup_decode(scan->index->layout->desc, value, 0, c, c_null) != 0) {
-    return -1;
+  // A key shorter than a cut key's columns is whole: its flag is not
+  // read.
+  datum_t c = datum_from_bool(false);
+  if (key.size() >= scan->whole_below) {
+    bool c_null;
+    if (tup_decode(scan->index->layout->desc, value, 0, c, c_null) != 0) {
+      return -1;
+    }
+    if (c_null) {
+      return sm1::seterr(sm1::SM_ERR_CORRUPT,
+                         "index: an entry without its cut flag");
+    }
   }
-  if (c_null) {
-    return sm1::seterr(sm1::SM_ERR_CORRUPT,
-                       "index: an entry without its cut flag");
-  }
-  scan->value.assign(value);
-  if (entry_row(scan->index, key, scan->value, scan->id, scan->row) != 0) {
+  // The row's key is decoded now only for its _id, a keyless row's:
+  // a keyed row's waits for idx_scan_row.
+  scan->entry = value;
+  scan->id = 0;
+  scan->row_made = !scan->index->keyed;
+  if (scan->row_made &&
+      entry_row_view(scan->index, value, scan->id, scan->row) != 0) {
     return -1;
   }
   id = scan->id;
@@ -1121,6 +1160,13 @@ std::string_view idx_scan_row(const index_scan_t *scan) {
   }
   if (scan->cursor) {
     return scan->tree_row;
+  }
+  if (!scan->row_made) {
+    uint64_t id;
+    if (entry_row_view(ix, scan->entry, id, scan->row) != 0) {
+      return {};
+    }
+    scan->row_made = true;
   }
   return scan->row;
 }

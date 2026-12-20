@@ -1852,11 +1852,22 @@ int tbl_read_key(table_t* table, std::string_view key, pin_ref_t& ref,
  * tbl_read_key of n keys in one call (../ROWSTORE.md): key i's row
  * into a pin, refs[i] and tuples[i], rc[i] 0, or rc[i] 1 with refs[i]
  * zero if there is none. A ref that holds a pin is read into again,
- * as tbl_read's is. Returns 0, or -1 on an error, every ref then
- * zero.
+ * as tbl_read's is. iter, if given, is the caller's batch iterator,
+ * kept from one call to the next (tbl_batch_iter_new). Returns 0, or
+ * -1 on an error, every ref then zero.
  */
 int tbl_read_keys(table_t* table, const std::string_view* keys, size_t n,
-                  pin_ref_t* refs, std::string_view* tuples, int* rc);
+                  pin_ref_t* refs, std::string_view* tuples, int* rc,
+                  sm1::batch_iter_t* iter = nullptr);
+
+/*
+ * A batch iterator for tbl_read_keys to keep from one call to the
+ * next, as a scan of index reads its entries' rows in batches
+ * (../ROWSTORE.md §7.3): scattered if the last ANALYZE found the
+ * index's rows far apart in the store (§7.4). The caller frees it
+ * (sm1::batch_iter_free).
+ */
+sm1::batch_iter_t* tbl_batch_iter_new(table_t* table, uint64_t index);
 
 /*
  * Read the newest committed version of the row with _id id, as

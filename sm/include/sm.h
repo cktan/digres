@@ -1864,16 +1864,34 @@ int sm_tbl_read(sm_tbl_t* tbl, uint64_t id, const void** tuple,
 int sm_tbl_read_latest(sm_tbl_t* tbl, uint64_t id, const void** tuple,
                        size_t* len);
 
+/* What sm_tbl_read_keys keeps between calls (sm_tbl_read_batch_new). */
+typedef struct sm_read_batch_t sm_read_batch_t;
+
 /*
  * Read the rows at n keys, as index entries name them, each into a
  * pin as sm_tbl_read_key does, in one call (../ROWSTORE.md): key
  * i's row in refs[i], tuples[i] and tuple_lens[i], rc[i] 0, or rc[i]
- * 1 with refs[i] zero if there is none. Returns 0, or -1 on an
+ * 1 with refs[i] zero if there is none. batch, if given, is the
+ * scan's, kept from one call to the next. Returns 0, or -1 on an
  * error, every ref then zero.
  */
 int sm_tbl_read_keys(sm_tbl_t* tbl, const void* const* keys,
                      const size_t* lens, size_t n, sm_pin_ref_t* refs,
-                     const void** tuples, size_t* tuple_lens, int* rc);
+                     const void** tuples, size_t* tuple_lens, int* rc,
+                     sm_read_batch_t* batch = nullptr);
+
+/*
+ * A read batch: what sm_tbl_read_keys keeps from one call to the next
+ * of a scan that reads index's rows in batches (../ROWSTORE.md §7.3),
+ * passed to each. *out is NULL on failure. The caller frees it with
+ * sm_read_batch_free, before the session closes; one left unfreed at
+ * the transaction's end holds no RocksDB files.
+ */
+int sm_tbl_read_batch_new(sm_tbl_t* tbl, uint64_t index,
+                          sm_read_batch_t** out);
+
+/* Free a read batch; NULL is a no-op. */
+void sm_read_batch_free(sm_read_batch_t* batch);
 
 /*
  * Read the row at key, as an index entry names it (sm_idx_scan_row),

@@ -14132,3 +14132,46 @@ measures of the moves into ty, steps 458 to 464.
   in the existing executor, 2.90 ms with sm match bytes,
   and 2.94 ms in DuckDB. The previous DuckDB row adapter
   took 9.54 ms in its run of the same workload.
+
+## Step 482: an LSM index's scan reads less of each entry
+
+- **Before**: an index-only scan of an LSM index decoded each
+  entry's key columns and rechecked every key, even for a
+  `count(*)`, which reads no column. The read-ahead of a scan
+  that reads rows made a RocksDB iterator at each batch of two
+  or more, which missed on scattered rows and fell back to
+  `MultiGet`.
+- **Now**: a scan that reads no column hands out an entry whose
+  key is not cut, unread, when its bounds hold every key
+  (`smstore_index_nocols()`, `whole_exact`). That is an equality
+  on a short text value, an equality or IN list on an integer
+  column, or an integer range closed at both ends. A range open
+  at one end reaches the NULLs, so it is still checked.
+- **`text_eq` is now `whole_exact`**, as it holds integer keys of
+  an LSM index too. A tree's scan is unchanged.
+- **The read-ahead keeps a read batch** (`ra_iter`,
+  `sm_tbl_read_batch_new()`) from its first batch of two or more,
+  as a tree's cursor does (`../sm/ROWSTORE.md` §7.3). The batch
+  sizes stay 1, 2, 4, 8.
+- **Measured** (`bench/` q1 to q3, LSM indexes, instructions a
+  statement): q1 102.4k to 94.8k, q2 608.5k to 493.6k, q3 262.6k
+  to 215.0k. sm2 decoding an entry's row key only when asked
+  gave q1 106.1k to 102.4k and q2 678k to 608.5k.
+- **Left on purpose**: a btree scan returns a NULL row for a
+  one-sided integer range (`exact` in `smstore_index_beginscan()`).
+  It predates this step, and is recorded in `../LSM_DECISIONS.md`.
+- **Test**: `test/index_count_lsm.sql`.
+
+## Step 483: a cast is found by a binary search
+
+- **Before**: `get_builtin_cast()` searched every pg_cast row in
+  oid order, about 230, for the source and target types. The
+  planner asks at each execution (`IsBinaryCoercible()`): about
+  1,800 instructions a statement of `bench/` q1.
+- **Now**: `gen_cat.py` writes the rows in order of
+  `castsource`, `casttarget` (`INDEXES`), and
+  `cat_casts_by_pair()` searches them, as PostgreSQL's syscache
+  looks up `pg_cast_source_target_index`. The pair is unique, so
+  the row found is the one the old search found.
+- **Measured**: q1 93.2k to 91.5k instructions a statement, q3
+  214k to 212.4k.

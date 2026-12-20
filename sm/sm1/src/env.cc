@@ -353,8 +353,11 @@ sm1::env_t *attach(const char *homedir, const sm1::env_options_t *opt) {
       std::max({budget / 4 / bufpool_frame_bytes, bufpool_min_frames,
                 sessions * bufpool_session_frames}));
   // The one block cache every instance of the environment reads
-  // through, made before the first of them opens.
-  env->block_cache = rocksdb::NewLRUCache(budget - budget / 4);
+  // through, made before the first of them opens. A HyperClockCache:
+  // a hit takes no mutex, where an LRUCache's lookup and release each
+  // lock a shard's (../BUFMGR.md §1.2). Its table sizes itself (0).
+  env->block_cache =
+      rocksdb::HyperClockCacheOptions(budget - budget / 4, 0).MakeSharedCache();
 
   // Open the root db. It must exist: attach creates nothing.
   std::string rootpath = root_path(env->homedir);

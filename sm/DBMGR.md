@@ -209,7 +209,7 @@ PostgreSQL's, between `initdb` and starting a server.
 1. Install the out-of-memory new-handler, unless the process has
    one (§8.3).
 2. Divide `block_cache_bytes`: a quarter to the buffer pool, the
-   rest to one LRU block cache (BUFMGR.md).
+   rest to one block cache, a HyperClockCache (BUFMGR.md).
 3. Open the root db, and check its format version.
 4. Decide how new logs are written (§8.4).
 5. Destroy every numbered directory of `base` that no `"D"` row

@@ -103,6 +103,9 @@ TEXT_ROWS = {"pg_cast", "pg_collation", "pg_language", "pg_operator",
 # indexes on them. An index on one oid is a direct index where the
 # catalog's oids are (direct()).
 INDEXES = {
+    "pg_cast": {
+        "pair": ["castsource", "casttarget"],
+    },
     "pg_amop": {
         "operator": ["amopopr"],
         "strategy": ["amopfamily", "amoplefttype", "amoprighttype",

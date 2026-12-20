@@ -1,5 +1,39 @@
 # Questions
 
+## 9. Keep a scan's RocksDB iterator across transactions? (2026-12-19)
+
+**Branch:** none. The recommended answer builds nothing; the work
+is on `wip-lsmperf`.
+
+**Question.** A probe of an LSM index makes a RocksDB iterator,
+seeks it and frees it. q1 and q3 of `bench/` make one a
+statement. pgbench runs a statement a transaction, so to save it
+the session would keep the iterator after the transaction ends,
+and refresh it at the next scan.
+
+Measured with a prototype, not committed: the session kept the
+last unchained scan's iterator, and the next scan on the same
+column family took it, refreshed it, set its upper bound and
+sought. Instructions a statement:
+
+| Query | Now | Iterator kept | PostgreSQL | Ratio, kept |
+| --- | --- | --- | --- | --- |
+| q1 | 90.2k | 79.9k | 62.1k | 1.29 |
+| q2 | 464.1k | 454.7k | 150.8k | 3.02 |
+| q3 | 208.2k | 197.5k | 89.1k | 2.22 |
+
+| Option | Saves | Cost |
+| --- | --- | --- |
+| A. Free it at the scan's end, as now | nothing | nothing |
+| B. Keep it to the transaction's end | only for many scans a transaction | nothing new |
+| C. Keep it in the session, refreshed at the next scan | about 10,300 a probe: 11% of q1, 5% of q3 | an idle session pins its SuperVersion: memtables flushed since, and SST files a compaction made obsolete, stay until its next statement |
+| D. As C, and let go of it when the session has been idle 1 s | as C, for a busy session | obsolete files stay up to 1 s past a session's last statement; dg needs an idle timer that calls sm |
+
+**Recommendation, not built:** D, once you approve the cost. It
+holds disk for a bounded time, which CLAUDE.md says to ask about
+first. Until then A stays. `LSM_DECISIONS.md` §4.4 has the
+details.
+
 ## 8. A delete older than the seal: how it hides the delta row (2026-11-22)
 
 **Branch:** `wip-colstore2-1`.

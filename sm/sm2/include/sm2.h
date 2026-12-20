@@ -1447,7 +1447,9 @@ int idx_scannxt(index_scan_t* scan, uint64_t& id, bool& cut,
 
 /*
  * The key of the row of the entry idx_scannxt last returned, valid
- * until the next call on the cursor.
+ * until the next call on the cursor. An LSM Index's entry gives it
+ * at the first ask: an entry it cannot decode gives an empty key,
+ * with the error set (SM_ERR_CORRUPT).
  */
 std::string_view idx_scan_row(const index_scan_t* scan);
 

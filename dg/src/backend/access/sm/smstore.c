@@ -3293,12 +3293,14 @@ struct smstore_scan_t {
    */
   bool recheck;
   /*
-   * Which keys are an equality on a short text value, in a column of a
-   * deterministic collation: the scan's bounds hold such a key of every
-   * entry whose key is whole (smstore_index_nocols()).
+   * Which keys the scan's bounds hold of every entry whose key is whole
+   * (smstore_index_nocols()): an equality on a short text value, in a
+   * column of a deterministic collation; and on an LSM Index, an
+   * equality, an IN list or a range closed at both ends on an integer
+   * column, whose key encodes its value exactly.
    */
-  bool *text_eq;
-  /* Every key is bounded or text_eq, on a tree, with no recheck. */
+  bool *whole_exact;
+  /* Every key is bounded or whole_exact, with no recheck. */
   bool nocols_ok;
   /* The executor reads no column of an entry, so none is decoded. */
   bool nocols;
@@ -3346,6 +3348,8 @@ struct smstore_scan_t {
   bool cur;
   bool cur_pinned;
   uint64_t cur_rowno;
+  /* An LSM Index's: whether the last entry's key was cut. */
+  bool cur_cut;
   /*
    * A primary key scan with an equality on each of the key's columns: the
    * one row they name, read at the scan's start into ref, with no cursor;
@@ -3408,6 +3412,11 @@ struct smstore_scan_t {
   size_t ra_klen[read_batch_max];
   size_t ra_kcap[read_batch_max];
   sm_pin_ref_t ra_ref[read_batch_max];
+  /*
+   * What the reads ahead keep from one batch to the next, made at the
+   * first batch of two or more (../sm/ROWSTORE.md section 7.3).
+   */
+  sm_read_batch_t *ra_iter;
   int ra_rc[read_batch_max];
   const char *cur_key;
   size_t cur_klen;
@@ -4138,6 +4147,7 @@ void smstore_endscan(smstore_scan_t *scan) {
   std::erase(open_scans, scan);
   sm_row_scanclose(scan->cursor);
   sm_idx_scanclose(scan->icursor);
+  sm_read_batch_free(scan->ra_iter);
   /* The row it read last by rowno is no one's now, nor those read ahead. */
   sm_unpin(&scan->ref);
   for (int i = scan->ra_at; i < scan->ra_n; i++)
@@ -9207,7 +9217,7 @@ smstore_scan_t *smstore_index_beginscan(Relation heap, Relation index,
   sm_datum_t *hi_vals = (sm_datum_t *)palloc0(ncols * sizeof(sm_datum_t));
   bool *nulls = (bool *)palloc0(ncols * sizeof(bool));
   bool *bounded = (bool *)palloc0(Max(nkeys, 1) * sizeof(bool));
-  bool *text_eq = (bool *)palloc0(Max(nkeys, 1) * sizeof(bool));
+  bool *whole_exact = (bool *)palloc0(Max(nkeys, 1) * sizeof(bool));
   sm_bound_t lo = {lo_vals, nulls, 0, true};
   sm_bound_t hi = {hi_vals, nulls, 0, true};
   int neq = 0; /* the leading columns an equality gives one value */
@@ -9284,6 +9294,8 @@ smstore_scan_t *smstore_index_beginscan(Relation heap, Relation index,
     bool numeric_col = is_decimal(att->atttypid);
     /* Whether a key bounding this column holds of every row read. */
     bool exact = (form->indisprimary || tree) && int_type(coltype);
+    /* An LSM Index's integer key holds of every entry whose key is whole. */
+    bool lsm_int = !(form->indisprimary || tree) && int_type(coltype);
 
     for (int i = 0; i < nkeys; i++) {
       ScanKey key = &keys[i];
@@ -9322,14 +9334,15 @@ smstore_scan_t *smstore_index_beginscan(Relation heap, Relation index,
        * the tree (../sm/BTREEINDEX.md section 3), and the entries it
        * reaches are not all equal to it.
        */
-      text_eq[eq - keys] =
-          (TEXTOID == coltype || VARCHAROID == coltype) &&
-          BTEqualStrategyNumber == eq->sk_strategy &&
-          (InvalidOid == eq->sk_subtype || coltype == eq->sk_subtype) &&
-          get_collation_isdeterministic(index->rd_indcollation[c]) &&
-          VARSIZE_ANY_EXHDR(pg_detoast_datum_packed(
-              (struct varlena *)DatumGetPointer(eq->sk_argument))) <=
-              text_eq_max;
+      whole_exact[eq - keys] =
+          lsm_int ||
+          ((TEXTOID == coltype || VARCHAROID == coltype) &&
+           BTEqualStrategyNumber == eq->sk_strategy &&
+           (InvalidOid == eq->sk_subtype || coltype == eq->sk_subtype) &&
+           get_collation_isdeterministic(index->rd_indcollation[c]) &&
+           VARSIZE_ANY_EXHDR(pg_detoast_datum_packed(
+               (struct varlena *)DatumGetPointer(eq->sk_argument))) <=
+               text_eq_max);
       /* A numeric's bounds may differ: no later column narrows them. */
       if (numeric_col && lo_vals[c] != hi_vals[c]) {
         lo.inclusive = hi.inclusive = true;
@@ -9392,6 +9405,7 @@ smstore_scan_t *smstore_index_beginscan(Relation heap, Relation index,
       hi_vals[c] = scan->arr_hi[a][0];
       lo.n = hi.n = c + 1;
       bounded[k] = exact;
+      whole_exact[k] = lsm_int;
       /* A numeric's bounds may differ: no later column narrows them. */
       if (numeric_col && spread) {
         lo.inclusive = hi.inclusive = true;
@@ -9419,6 +9433,13 @@ smstore_scan_t *smstore_index_beginscan(Relation heap, Relation index,
                      last->sk_strategy == BTLessEqualStrategyNumber;
       bounded[last - keys] = exact;
     }
+    /*
+     * A range open at one end reaches the column's nulls, which sort at
+     * one end of the index: only a range closed at both ends holds of
+     * every entry it reaches.
+     */
+    if (first != NULL && last != NULL)
+      whole_exact[first - keys] = whole_exact[last - keys] = lsm_int;
     break;
   }
 
@@ -9428,7 +9449,7 @@ smstore_scan_t *smstore_index_beginscan(Relation heap, Relation index,
   scan->keys = keys;
   scan->nkeys = nkeys;
   scan->bounded = bounded;
-  scan->text_eq = text_eq;
+  scan->whole_exact = whole_exact;
   scan->index = RelationGetRelid(index);
   scan->tree = tree;
   scan->form = form;
@@ -9447,9 +9468,13 @@ smstore_scan_t *smstore_index_beginscan(Relation heap, Relation index,
     if (!bounded[i])
       scan->nchecked++;
   }
-  scan->nocols_ok = tree && !scan->recheck;
+  /*
+   * A tree's entries and an LSM Index's: a primary key's scan reads rows,
+   * and hands out none unread.
+   */
+  scan->nocols_ok = !form->indisprimary && !scan->recheck;
   for (int i = 0; i < nkeys; i++)
-    scan->nocols_ok = scan->nocols_ok && (bounded[i] || text_eq[i]);
+    scan->nocols_ok = scan->nocols_ok && (bounded[i] || whole_exact[i]);
   /* An equality on each of the primary key's columns: a read by key. */
   scan->point = form->indisprimary && ncols == neq;
   /*
@@ -9494,8 +9519,12 @@ static void ra_read(smstore_scan_t *scan, int n) {
 
   for (int i = 0; i < n; i++)
     keys[i] = scan->ra_key[i];
-  if (sm_tbl_read_keys(scan->tbl, keys, scan->ra_klen, (size_t)n,
-                       scan->ra_ref, tuples, tuple_lens, scan->ra_rc) != 0)
+  /* A batch of one reads by MultiGet alone, and keeps nothing. */
+  if (n > 1 && scan->ra_iter == NULL &&
+      sm_tbl_read_batch_new(scan->tbl, scan->index, &scan->ra_iter) != 0)
+    sm_error("read rows");
+  if (sm_tbl_read_keys(scan->tbl, keys, scan->ra_klen, (size_t)n, scan->ra_ref,
+                       tuples, tuple_lens, scan->ra_rc, scan->ra_iter) != 0)
     sm_error("read rows");
   scan->ra_n = n;
   scan->ra_at = 0;
@@ -9674,6 +9703,7 @@ static pg_noinline bool next_entry(smstore_scan_t *scan) {
     /* Its row is pinned once read (next_read_row(), entry_from_row()). */
     scan->cur = true;
     scan->cur_pinned = false;
+    scan->cur_cut = cut;
     return true;
   case 1:
     return false;
@@ -9827,10 +9857,13 @@ bool smstore_index_getentry(smstore_scan_t *scan, TupleTableSlot *slot) {
     ExecClearTuple(slot);
     /*
      * Nothing of a whole entry is read: the bounds hold its keys, and the
-     * plan wants no column (smstore_index_nocols()).
+     * plan wants no column (smstore_index_nocols()).  A tree's entry, or an
+     * LSM Index's, which sm returns only if the transaction sees it.
      */
-    if (scan->nocols && scan->entries_only && scan->cursor != NULL &&
-        sm_row_scan_plain(scan->cursor)) {
+    if (scan->nocols &&
+        (scan->icursor != NULL ? !scan->cur_cut
+                               : scan->entries_only && scan->cursor != NULL &&
+                                     sm_row_scan_plain(scan->cursor))) {
       memset(slot->tts_isnull, true,
              slot->tts_tupleDescriptor->natts * sizeof(bool));
       ExecStoreVirtualTuple(slot);

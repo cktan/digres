@@ -766,15 +766,14 @@ sm1::scan_t *access_scan(sm1::session_t *s, uint64_t storeid,
     ssi_range_open(c.get(), storeid, skey, sklen, skey_inclusive, ekey, eklen,
                    ekey_inclusive);
   }
-  // Count the cursor as a reader for its whole life (../GC.md §1),
-  // then take the RocksDB snapshot: its physical view (../ROWSTORE.md §5.6).
+  // Count the cursor as a reader for its whole life (../GC.md §1).
+  // Its physical view is the iterator's own: RocksDB reads it at the
+  // sequence number of its creation (../ROWSTORE.md §5.6), so no
+  // RocksDB snapshot is taken, and the DB mutex is not locked.
   c->epoch = db_read_enter(s->db);
   c->rdb = st.rdb;
-  c->snap = st.rdb->GetSnapshot();
 
-  // Read at the cursor's snapshot.
   rocksdb::ReadOptions ro;
-  ro.snapshot = c->snap;
   ro.auto_prefix_mode = true; // a scan crosses userkeys (../ROWSTORE.md §5.6)
   // Bound the iterator at ekey, carrying a full tail; with none, at
   // the end of the versioned keys (../ROWSTORE.md §3.2).
@@ -1700,7 +1699,8 @@ void sm1_internal::scan_release(sm1::scan_t *scan) {
   // snapshot and bound.
   scan->it.reset();
   scan->got.Reset();
-  // Release the RocksDB snapshot.
+  // Release a chained cursor's RocksDB snapshot; an unchained one
+  // has none, and RocksDB ignores a null.
   scan->rdb->ReleaseSnapshot(scan->snap);
   // Stop holding back the CF:txn sweep.
   db_read_leave(scan->session->db, scan->epoch);

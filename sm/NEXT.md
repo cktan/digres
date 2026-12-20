@@ -72,17 +72,22 @@ are the catalog tables psql reads
      **a table's rows in sm's own pages** (2026-11-09), a
      redesign of the row store. It would give parity.
 
-   For lsm indexes, the default, q1 to q3 are 1.41, 2.96 and 2.40
-   times PostgreSQL's latency ([`../PERF.md`](../PERF.md)). What
-   is left for them
-   ([`LSMINDEX.md`](LSMINDEX.md#8-the-kind-of-an-index) §8): one
-   cursor a scan, moved from probe to probe, not one opened a
-   probe (`open_probe()` in
-   `../dg/src/backend/access/sm/smstore.c`), with each probe's
-   range an SIREAD of its own, about 10k a probe; sm2 decoding an
-   entry's value once (`idx_scannxt()` and `entry_row()` in
-   `sm2/src/rel/index.cc`), about 540 an entry; and an entry that
-   is all key, as MyRocks's.
+   For lsm indexes, the default, q1 to q3 are 1.45, 3.08 and 2.34
+   times PostgreSQL's instructions: 90,200, 464,100 and 208,200
+   ([`../LSM_DECISIONS.md`](../LSM_DECISIONS.md) §5, §6). What is
+   left for them
+   ([`LSMINDEX.md`](LSMINDEX.md#8-the-kind-of-an-index) §8):
+   - RocksDB's own cost: about 1,400 instructions an entry's
+     `Next`, against PostgreSQL's 500 for its whole entry, and
+     about 13,800 a probe, to make, seek and free an iterator.
+     Keeping the iterator across transactions is a question
+     (`../QUESTION.md` 9).
+   - one cursor a scan, moved from probe to probe, not one opened
+     a probe (`open_probe()` in
+     `../dg/src/backend/access/sm/smstore.c`), with each probe's
+     range an SIREAD of its own, about 10k a probe of an IN list;
+   - an entry that is all key, as MyRocks's.
+
 5. **A write transaction's two trips through RocksDB's write
    queue** ([`../dg/WORKNOTE.md`](../dg/WORKNOTE.md) step 344).
    **Left: twice PostgreSQL's CPU a transaction.** The waits in
@@ -430,6 +435,13 @@ Owed, and blocking nothing above:
 
 ## 3. Not blocking
 
+- **Consider an LSM Index read through a tree in memory**
+  ([`MEMTREE_PLAN.md`](MEMTREE_PLAN.md)). The LSM entries stay
+  the only copy on disk, so a write stays one small entry. A
+  B-link tree in the buffer pool, never written out and built
+  again from the entries at a restart, serves the reads at a
+  tree's cost. To decide first: the memory budget, and a
+  measure of the tree's q1 to q3 at 1 and 16 clients.
 - **Move collation into ty.** A collation is part of how text
   compares, and ty has the C collation alone
   ([`../ty/DESIGN.md`](../ty/DESIGN.md) section 16). ICU is in

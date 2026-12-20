@@ -1459,7 +1459,12 @@ int sm_idx_scan_row(sm_idx_scan_t *scan, const void **key, size_t *len) {
     if (!scan || !key || !len) {
       return null_arg("sm_idx_scan_row", !scan ? "scan" : !key ? "key" : "len");
     }
-    view_out(sm2::idx_scan_row(idx_scan_of(scan)), key, len);
+    // A row's key is never empty: an empty one is a failed decode.
+    std::string_view row = sm2::idx_scan_row(idx_scan_of(scan));
+    if (row.empty()) {
+      return -1;
+    }
+    view_out(row, key, len);
     return 0;
   });
 }
@@ -2378,7 +2383,7 @@ int sm_tbl_read_key(sm_tbl_t *tbl, const void *key, size_t len,
 /* Read the rows at keys into pins in one call; see sm.h. */
 int sm_tbl_read_keys(sm_tbl_t *tbl, const void *const *keys, const size_t *lens,
                      size_t n, sm_pin_ref_t *refs, const void **tuples,
-                     size_t *tuple_lens, int *rc) {
+                     size_t *tuple_lens, int *rc, sm_read_batch_t *batch) {
   return guard(tbl->session, [&] {
     if (n > 0 && (!keys || !lens || !refs || !tuples || !tuple_lens || !rc)) {
       return null_arg("sm_tbl_read_keys", "an array");
@@ -2391,7 +2396,8 @@ int sm_tbl_read_keys(sm_tbl_t *tbl, const void *const *keys, const size_t *lens,
       r[i] = pin_ref_of(refs[i]);
     }
     int ret =
-        sm3::tbl_read_keys(tbl->table, kv.data(), n, r.data(), v.data(), rc);
+        sm3::tbl_read_keys(tbl->table, kv.data(), n, r.data(), v.data(), rc,
+                           reinterpret_cast<sm1::batch_iter_t *>(batch));
     // Each ref is set either way: a pin, or none.
     for (size_t i = 0; i < n; i++) {
       refs[i] = sm_pin_ref_t{r[i].pin, r[i].gen};
@@ -2404,6 +2410,25 @@ int sm_tbl_read_keys(sm_tbl_t *tbl, const void *const *keys, const size_t *lens,
     }
     return ret;
   });
+}
+
+/* A read batch for sm_tbl_read_keys of index's rows; see sm.h. */
+int sm_tbl_read_batch_new(sm_tbl_t *tbl, uint64_t index,
+                          sm_read_batch_t **out) {
+  return guard(tbl->session, [&] {
+    if (!out) {
+      return null_arg("sm_tbl_read_batch_new", "out");
+    }
+    *out = nullptr;
+    *out = reinterpret_cast<sm_read_batch_t *>(
+        sm3::tbl_batch_iter_new(tbl->table, index));
+    return 0;
+  });
+}
+
+/* Free a read batch. */
+void sm_read_batch_free(sm_read_batch_t *batch) {
+  sm1::batch_iter_free(reinterpret_cast<sm1::batch_iter_t *>(batch));
 }
 
 /* Read the newest committed version of a row into a pin. */
