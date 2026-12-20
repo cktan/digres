@@ -1861,14 +1861,95 @@ context first, and allocates the `pg_index` form in it. Deleting
 the context, as `RelationDestroyRelation()` does, frees the form,
 and so does the reload, which destroys the temporary descriptor.
 
-**Tests.** None measures it. SQL cannot read a memory context,
-and 400 reloads of one index, with and without the change, grew
-the cache by the same 7 KB: a reload runs once for an index a
-cursor holds open. `dg/test/cursor_index_reload.sql` still
-passes. The fix is by reading the code.
+**Tests.** `pg_get_backend_memory_contexts()` reports memory
+totals per context. For a one-column index, its `index info`
+context used 680 bytes before the fix and 760 after it.
+An earlier check of 400 reload attempts measured 7 KB of
+cache growth in both builds. `dg/test/cursor_index_reload.sql`
+passes.
 
 [index-form-alloc]: dg/src/backend/utils/cache/relcache.c#L1823
 [index-form-free]: dg/src/backend/utils/cache/relcache.c#L2870
+
+### dg issue 59: one delete per row group can halve a distinct estimate
+
+**Open (P3), reproduced on `e5709675`.** A delete can make
+`ANALYZE` ignore a row group's distinct count even when
+every live row still has the same value.
+
+**Reproduction.** In the debug build, bulk load integers
+from 0 to 199,999 as `id`, with `v = id / 1000`, into an
+empty column store table. Delete rows where `id % 1000 = 0`.
+Set `default_statistics_target` to 10 and run `ANALYZE`.
+There are still 200 distinct values. `pg_stats` reports 100
+on `e5709675` and 200 on `f241c2e7`.
+
+**Cause.** [The dead-row deduction][stats-single-live] takes
+one from each group's distinct count and skips the group
+when the count reaches zero. In this case each group has
+one finite value, no nulls and 999 live rows. Its original
+count of one still holds. Without the metadata floor, the
+sample counts only the 100 groups it reads.
+
+**What closes it.** Keep the value for a single-value group
+when its metadata guarantees a live row with that value.
+Test a delete from every group without changing any group's
+set of live values.
+
+[stats-single-live]: sm/sm3/src/analyze/sample.cc#L393
+
+### dg issue 60: ROLLBACK TO can exhaust unused storage savepoints
+
+**Open (P3), reproduced on `a9bf520f`.** Rolling back to a
+savepoint that never used sm can fail because the rollback
+now creates storage savepoints for the entire SQL stack.
+
+**Reproduction.** Begin a transaction and insert one row.
+Set 257 nested savepoints without running another statement
+that calls sm. Roll back to the deepest one. On `a9bf520f`,
+this fails with `XX000` and reports that the savepoint stack
+is full at 256. It succeeds on `b016b058`. A rollback to the
+first savepoint still lets the insert commit.
+
+**Cause.** [The ROLLBACK TO check][savepoint-eager] calls
+`savepoints_begin()` to detect an ended storage transaction.
+It also creates marks for levels that never used storage.
+
+**What closes it.** Check whether the sm transaction can
+continue while keeping storage savepoint creation lazy.
+Test a rollback beyond sm's depth limit in a stack that
+used no storage after its first savepoint.
+
+[savepoint-eager]: dg/src/backend/access/sm/smstore.c#L812
+
+### dg issue 61: COMMIT PREPARED can miss a transaction's seal counts
+
+**Open (P3), reproduced on `a9bf520f` with a controlled
+interleaving.** A resolver can commit a prepared transaction
+before sm3 registers its seal counts. Its rows commit, and
+the sealer misses the counts.
+
+**Reproduction.** Prepare a transaction that inserted one
+full row group's worth of rows. Pause the preparing session
+after it merges its seal counts, just before it takes
+`prepared_mu`. From another session, list the prepared
+transactions and commit that GID. Then let prepare finish.
+The sealer creates no row group. The count map still holds
+an entry for the already resolved GID.
+
+**Cause.** [Prepare][seal-count-publish] makes the GID visible
+in sm1 before registering the counts in sm3.
+[Commit prepared][seal-count-resolve] can find no counts
+and return. Earlier code had a race between publishing
+the GID and taking the mutex. The merge now runs within
+that window.
+
+**What closes it.** Coordinate publishing and resolving the
+GID with registration of its counts. Test a resolver that
+acts as soon as the GID appears in the list.
+
+[seal-count-publish]: sm/sm3/src/catalog/session.cc#L753
+[seal-count-resolve]: sm/sm3/src/catalog/session.cc#L780
 
 ## 4. RocksDB: known issues
 
