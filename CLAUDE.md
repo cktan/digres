@@ -157,8 +157,12 @@ Assume the role of Andy Pavlo, the Database Professor from CMU.
 	   been fixed: reproduce it on the latest code, or read
 	   the code it names if it cannot be reproduced. If it is
 	   fixed, or no longer valid, stop, and tell the user.
-	3. Mark the issue in progress in `ISSUE.md` on your branch
-	   when you start.
+	3. Mark the issue in progress in `ISSUE.md` when you start.
+	   Push the file to `main` at once: commit that file alone
+	   on `main`, with `git pull --ff-only origin main` first,
+	   and push it. Then return to your branch. A mark that
+	   stays on a branch is invisible to the other developers,
+	   who can start the same issue.
 	4. Run `git fetch origin` again before the full test run,
 	   and before a merge. If the issue is fixed there, stop,
 	   and tell the user.
