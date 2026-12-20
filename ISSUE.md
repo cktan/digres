@@ -1325,7 +1325,7 @@ and invalid reads and writes before the fix, and none after.
 
 ### dg issue 44: column store estimates count rolled-back inserts
 
-**Accepted (P3), reproduced on `795cd735`.** The estimate from
+**Won't fix (P3), reproduced on `795cd735`.** The estimate from
 dg issue 36 still counts aborted inserts into the delta store.
 The inserts advance the `_id` limit and add bytes to the
 memtable. Both limits in [`column_store_rows()`][col-rows]
