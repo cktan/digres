@@ -2854,6 +2854,37 @@ n=$(local_psql -c "select count(id), sum(v),
 local_psql -v ON_ERROR_STOP=1 -c 'analyze tseal' > "$work/seal_analyze.out" 2>&1 ||
   fail "analyze after a delete older than the seal"
 
+# Verify that a row rolled back to a savepoint does not count toward the seal,
+# and that ON CONFLICT's rows do, so the row that fills a row group queues its
+# seal with no scan of the table (dg issues 45 and 48).
+# 1. Make tsealsp, a column store table. Insert a row after a savepoint, roll
+#    back to it, and commit.
+# 2. Insert a full row group's rows but one, and give a seal a second to run,
+#    if one was queued too early.
+# 3. Insert one more, and wait for tsealsp's first row group. Nothing has
+#    scanned the table, as a scan queues the seal too.
+# 4. Every row is there.
+colstore_dirs > "$work/sealsp_dirs.before"
+local_psql -v ON_ERROR_STOP=1 \
+  -c 'create table tsealsp (id int4) with (storage = columnar)' \
+  -c 'begin' -c 'savepoint a' \
+  -c 'insert into tsealsp values (0) on conflict do nothing' \
+  -c 'rollback to a' -c 'commit' \
+  -c "insert into tsealsp select generate_series(1, $seal_base + 99)
+    on conflict do nothing" > "$work/sealsp.out" 2>&1 || fail "make tsealsp"
+sleep 1
+local_psql -c "insert into tsealsp values ($seal_base + 100)
+    on conflict do nothing" >> "$work/sealsp.out" 2>&1
+# As above: thirty seconds for a directory that was not there.
+for _ in $(seq 300); do
+  colstore_dirs | comm -13 "$work/sealsp_dirs.before" - | grep -q . && break
+  sleep 0.1
+done
+colstore_dirs | comm -13 "$work/sealsp_dirs.before" - | grep -q . ||
+  fail "no seal of tsealsp without a scan"
+n=$(local_psql -c 'select count(*), min(id) from tsealsp' 2>&1)
+[ "$n" = "$((seal_base + 100))|1" ] || fail "tsealsp's rows: $n"
+
 # Verify that a session keeps what a name means while the catalog's
 # epoch holds, and looks it up again once a DDL moves it
 # (SCHEMACACHE.md section 4.1).

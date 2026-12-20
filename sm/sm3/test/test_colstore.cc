@@ -5631,6 +5631,155 @@ TEST_CASE("an arbiter insert queues the seal at a row group's bytes") {
   sm3::sealer_detach(db.cat);
 }
 
+// Verify a row rolled back to a savepoint does not count toward the
+// seal, so the row that fills a row group queues it, with no scan
+// (../COLSTORE.md §10.4; dg issue 48), with row groups of 100 rows.
+// 1. Attach a sealer. In a transaction, insert a row, and one more by
+//    tbl_insert_arbiter after a savepoint; roll back to it. Commit, or
+//    prepare and COMMIT PREPARED: one row.
+// 2. Commit 98 rows: 99 are no row group.
+// 3. Commit one more: the 100 rows are sealed.
+TEST_CASE("a row rolled back to a savepoint does not count to the seal") {
+  for (bool prepared : {false, true}) {
+    CAPTURE(prepared);
+    col_db_t db(100);
+    db.begin();
+    uint64_t c = make(db, "c", true);
+    db.commit();
+    attach_sealer(db);
+    // 1. A row kept, and a row rolled back.
+    sm3::session_t *ss2 = nullptr;
+    REQUIRE(sm3::session_open(db.cat, db.open(), ss2) == 0);
+    REQUIRE(sm3::begin(ss2, sm1::xctlevel_t::read_committed) == 0);
+    sm3::table_t *t = nullptr;
+    REQUIRE(sm3::tbl_open(ss2, c, sm1::SM_LOCKMODE_IX, t) == 0);
+    row_t r(0, "kept"), gone(1000, "gone");
+    uint64_t id = 0;
+    REQUIRE(sm3::tbl_insert(t, r.d, r.null, id) == 0);
+    int mark = sm3::savepoint(ss2);
+    REQUIRE(mark > 0);
+    REQUIRE_MESSAGE(sm3::tbl_insert_arbiter(t, gone.d, gone.null, {}, id) == 0,
+                    sm1::errmsg());
+    REQUIRE_MESSAGE(sm3::rollback(ss2, mark) == 0, sm1::errmsg());
+    sm3::tbl_close(t);
+    if (prepared) {
+      REQUIRE_MESSAGE(sm3::prepare(ss2, "g") == 0, sm1::errmsg());
+      REQUIRE_MESSAGE(sm3::commit_prepared(db.ss, "g") == 0, sm1::errmsg());
+    } else {
+      REQUIRE_MESSAGE(sm3::commit(ss2) == 0, sm1::errmsg());
+    }
+    // 2. Not yet.
+    insert_rows(db, c, 1, 99);
+    sm3::sealer_wait_idle(db.cat);
+    CHECK(row_groups(db, c) == 0);
+    // 3. Now, with no scan between.
+    insert_rows(db, c, 99, 100);
+    sm3::sealer_wait_idle(db.cat);
+    CHECK(row_groups(db, c) == 1);
+    CHECK(rg_rows(db, c) == 100);
+    sm3::sealer_detach(db.cat);
+    sm3::session_close(ss2);
+  }
+}
+
+// Verify a savepoint forgotten keeps its rows' count, and gives it to
+// the savepoint outside it, whose rollback drops it, with row groups
+// of 100 rows.
+// 1. Attach a sealer. Insert 10 rows; under savepoint 1, 20 more; under
+//    savepoint 2, 30 more. Forget 2, and roll back to 1: 10 rows.
+// 2. Insert 15 under savepoint 1, still set, and forget it: 25 rows.
+// 3. Insert 5 under a savepoint the commit finds set: 30 rows.
+// 4. Commit 69 rows: 99 are no row group.
+// 5. Commit one more: the 100 rows are sealed.
+TEST_CASE("a savepoint's rows count to the seal as its release says") {
+  col_db_t db(100);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  attach_sealer(db);
+  int next = 0;
+  db.begin();
+  auto insert = [&](int n) {
+    sm3::table_t *t = nullptr;
+    REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+    for (int i = 0; i < n; i++) {
+      row_t r(next++, "s");
+      uint64_t id = 0;
+      REQUIRE(sm3::tbl_insert(t, r.d, r.null, id) == 0);
+    }
+    sm3::tbl_close(t);
+  };
+  // 1. Forgotten inside, rolled back outside.
+  insert(10);
+  REQUIRE(sm3::savepoint(db.ss) == 1);
+  insert(20);
+  REQUIRE(sm3::savepoint(db.ss) == 2);
+  insert(30);
+  REQUIRE(sm3::forget(db.ss, 2) == 0);
+  REQUIRE_MESSAGE(sm3::rollback(db.ss, 1) == 0, sm1::errmsg());
+  // 2. Forgotten, with rows outside it.
+  insert(15);
+  REQUIRE(sm3::forget(db.ss, 1) == 0);
+  // 3. Still set at the commit.
+  REQUIRE(sm3::savepoint(db.ss) == 1);
+  insert(5);
+  db.commit();
+  // 4. Not yet.
+  insert_rows(db, c, 1000, 1069);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, c) == 0);
+  // 5. Now.
+  insert_rows(db, c, 1069, 1070);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, c) == 1);
+  CHECK(rg_rows(db, c) == 100);
+  sm3::sealer_detach(db.cat);
+}
+
+// Verify a delete rolled back to a savepoint does not count toward RG
+// compaction (../COLSTORE.md §11.1), with row groups of 100 rows.
+// 1. Attach a sealer; load 100 rows: one row group.
+// 2. Delete 10 rows under a savepoint, roll back to it, and commit.
+// 3. Delete 19 rows: not yet a fifth; the version stays.
+// 4. Delete one more: the row group is compacted, with no scan after.
+TEST_CASE("a delete rolled back to a savepoint does not count to RG "
+          "compaction") {
+  col_db_t db(100);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. The row group.
+  attach_sealer(db);
+  load_rows(db, c, 100);
+  std::vector<rgv_t> rgs = rg_ids(db, c);
+  REQUIRE(rgs.size() == 1);
+  // 2. Ten deletes undone.
+  std::vector<std::pair<sm3::place_t, uint64_t>> names;
+  for (int a = 0; a < 10; a++) {
+    names.push_back(where(db, c, a));
+  }
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  REQUIRE(sm3::savepoint(db.ss) == 1);
+  for (auto [rg, id] : names) {
+    REQUIRE_MESSAGE(sm3::tbl_delete_at(t, rg, id) == 0, sm1::errmsg());
+  }
+  REQUIRE_MESSAGE(sm3::rollback(db.ss, 1) == 0, sm1::errmsg());
+  sm3::tbl_close(t);
+  db.commit();
+  // 3. Not yet.
+  delete_rows(db, c, 0, 19);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(rg_ids(db, c) == rgs);
+  // 4. Now.
+  delete_rows(db, c, 19, 20);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(rg_ids(db, c) != rgs);
+  CHECK(rg_rows(db, c) == 80);
+  sm3::sealer_detach(db.cat);
+}
+
 // Verify a row group full at its bytes is compacted, not eliminated,
 // while half of its own rows live, and eliminated under half
 // (../COLSTORE.md §11.3).

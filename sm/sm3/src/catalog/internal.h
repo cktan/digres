@@ -59,6 +59,18 @@ struct col_delta_t {
 /* A version of a row group of a table: (table oid, rg_id, ver). */
 using col_ver_t = std::tuple<uint64_t, uint64_t, uint32_t>;
 
+/*
+ * What a transaction counted at one savepoint depth, for the sealer at
+ * its commit (../COLSTORE.md §10.4, §11.1): the rows it put into each
+ * column store table's delta store, and their bytes, by table oid; and
+ * the delete markers it put on each row group's version.
+ */
+struct col_counts_t {
+  int depth = 0;
+  std::unordered_map<uint64_t, col_delta_t> inserts;
+  std::map<col_ver_t, uint64_t> marks;
+};
+
 } // namespace sm3
 
 /*
@@ -177,12 +189,8 @@ struct sm3::catalog_t {
    * COMMIT PREPARED (../../COLSTORE.md §10.4). In memory: a restart
    * loses them, and a scan catches what they miss.
    */
-  struct prepared_counts_t {
-    std::unordered_map<uint64_t, col_delta_t> inserts;
-    std::map<col_ver_t, uint64_t> marks;
-  };
   std::mutex prepared_mu;
-  std::unordered_map<std::string, prepared_counts_t> prepared_counts;
+  std::unordered_map<std::string, sm3::col_counts_t> prepared_counts;
 
   /* Close every collation the catalog holds. */
   ~catalog_t() {
@@ -279,17 +287,10 @@ struct sm3::session_t {
    */
   std::vector<uint64_t> drop_nsps;
   /*
-   * The rows the transaction put into each column store table's delta
-   * store, and their bytes, by table oid, for the seal's counts at its
-   * commit (../COLSTORE.md §10.4).
+   * The transaction's counts for the sealer, one entry for each depth
+   * that counted some, the deepest last; counts_here() adds to it.
    */
-  std::unordered_map<uint64_t, col_delta_t> col_inserts;
-  /*
-   * The delete markers the transaction put on each row group's
-   * version, by (table oid, rg_id, ver), for RG compaction's counts at
-   * its commit (../COLSTORE.md §11.1).
-   */
-  std::map<col_ver_t, uint64_t> col_marks;
+  std::vector<col_counts_t> col_counts;
   bool in_txn = false;      /* between begin and commit or abort */
   uint64_t snap_seq = 0;    /* cat->seq, noted before the snapshot */
   bool stmt_pinned = false; /* stmt_begin was called: statement snapshots */
@@ -334,6 +335,14 @@ struct sm3::session_t {
 };
 
 namespace sm3 {
+
+/* The counts of s's transaction at its present savepoint depth. */
+inline col_counts_t &counts_here(session_t *s) {
+  if (s->col_counts.empty() || s->col_counts.back().depth != s->depth) {
+    s->col_counts.push_back({s->depth, {}, {}});
+  }
+  return s->col_counts.back();
+}
 
 /*
  * Run f in a session and a transaction of its own, with the error as

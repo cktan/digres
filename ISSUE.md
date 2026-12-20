@@ -1333,12 +1333,8 @@ by `tbl_insert_arbiter()` queue no seal. The hundredth queues
 it without a scan. The test failed before the fix. `rel` has
 no `ON CONFLICT` command.
 
-**Coverage gap.** [The dg test for writes older than a seal]
-scans after the insert. That scan can queue the seal even
-without the fix. An end-to-end test can use the same file
-check before it runs any scan on the table.
-
-[The dg test for writes older than a seal]: dg/test/server.sh#L2826
+`dg/test/server.sh` has the end-to-end test: `ON CONFLICT` rows
+fill a row group, and it is sealed with no scan of the table.
 
 ### dg issue 46: rollback can close a live cursor's table
 
@@ -1428,7 +1424,8 @@ without the fix with the error above.
 
 ### dg issue 48: savepoint rollback can delay a column store seal
 
-**Open (P3), reproduced on `fc5fa384`.** A row inserted with
+**Closed 2026-12-20 (was P3).** Reproduced on `fc5fa384` and
+`f6c5ad39`. A row inserted with
 `ON CONFLICT` and rolled back to a savepoint can cause the
 sealer to lose count of rows from later plain inserts. A full
 row group can then stay in the delta store until another
@@ -1455,9 +1452,26 @@ committed rows reach the threshold. The sealer
 The job finds too few rows, and the hundredth insert starts
 the count at one.
 
-**What closes it.** Keep the seal count accurate after
-savepoint rollback. Verify that the final plain insert in
-this scenario queues the seal without a scan.
+A plain insert had the same fault, and so did the delete
+markers that queue RG compaction.
+
+**The fix.** The session keeps its counts by savepoint depth,
+as it keeps its DDL (`counts_here()`, `merge_counts()` in
+`sm/sm3/src/catalog`). A rollback drops the counts made since
+the savepoint. A release gives them to the depth outside it.
+A savepoint itself does no work, and a counted row compares
+one more integer.
+
+**Tests.** Each fails without the fix.
+
+- `sm/sm3/test/test_colstore.cc`: a row rolled back, with
+  `COMMIT` and with `COMMIT PREPARED`; nested savepoints, some
+  released; and delete markers rolled back.
+- `sm/rel/test/test_colstore_savepoint.rel`: the same for a
+  plain insert and for delete markers.
+- `dg/test/server.sh`: `ON CONFLICT` rows after a rolled back
+  one queue the seal with no scan.
+- `sm/sm1/mvcc` has no test, as sm1 knows no row groups.
 
 [seal-rollback]: sm/sm3/src/catalog/session.cc#L532
 [seal-count-commit]: sm/sm3/src/catalog/session.cc#L654
@@ -1532,6 +1546,33 @@ each row group's column entries. Verify the number of
 entry checks on a wide table.
 
 [stats-rg-loop]: sm/sm3/src/analyze/sample.cc#L465
+
+### dg issue 52: a DELETE in the delta store can delay a seal
+
+**Open (P3), reproduced 2026-12-20.** The count toward
+a seal never goes down when a transaction deletes a row of the
+delta store. The sealer can then start a seal too early, find
+too few rows, and start its count again at 0. A full row group
+stays in the delta store until a scan of it, or until about a
+row group's worth of new rows. Query results are correct. This
+is the fault of dg issue 48 without a rollback.
+
+**Reproduction.** Use a row group limit of 100 rows in sm3.
+
+1. Commit one row, then delete it and commit.
+2. Commit 99 rows. The count is 100, and the seal's job finds
+   99 rows.
+3. Commit one more row, and wait for the sealer to become idle.
+   100 rows are live, and there is no row group.
+
+**What closes it.** Options, not yet chosen:
+
+- Subtract a deleted delta row from the count. The delete must
+  then know the row's bytes.
+- Start the count at the rows the job found, not at 0. A table
+  that stays just under a full row group, with an insert and a
+  delete in each transaction, would then read its delta store
+  in a job at each commit.
 
 ## 4. RocksDB: known issues
 

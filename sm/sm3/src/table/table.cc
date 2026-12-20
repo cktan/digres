@@ -244,7 +244,7 @@ int count_delta(sm3::table_t *t, std::span<const sm2::datum_t> values,
   if (sm3::row_bytes(*t->def, values, isnull, n, total) != 0) {
     return -1;
   }
-  sm3::col_delta_t &d = t->session->col_inserts[t->def->oid];
+  sm3::col_delta_t &d = sm3::counts_here(t->session).inserts[t->def->oid];
   d.rows++;
   d.bytes += n;
   d.total += total;
@@ -1559,7 +1559,7 @@ int tbl_load_close(loader_t *l) {
   // The rows past the last row group go into the delta store, under
   // their _ids, for a later seal (../COLSTORE.md §9.2).
   if (l->rg) {
-    col_delta_t &d = l->table->session->col_inserts[l->table->def->oid];
+    col_delta_t &d = counts_here(l->table->session).inserts[l->table->def->oid];
     d.rows += l->rg->ids.size();
     d.bytes += l->rg->bytes;
     d.total += l->rg->bytes + l->rg->annexed;
@@ -2183,7 +2183,8 @@ static int mark_deleted(table_t *table, place_t place, uint64_t id) {
       return -1;
     }
     // Counted at the commit, for RG compaction (§11.1).
-    table->session->col_marks[{table->def->oid, place.rg_id, place.ver}]++;
+    counts_here(table->session)
+        .marks[{table->def->oid, place.rg_id, place.ver}]++;
     return 0;
   }
   if (sm1::errnum() != sm1::SM_ERR_DUPKEY) {
@@ -2448,7 +2449,7 @@ static int eliminate(table_t *table, uint64_t rg_id, uint32_t ver, bool &done) {
       },
       done);
   if (rc == 0 && done) {
-    col_delta_t &d = table->session->col_inserts[table->def->oid];
+    col_delta_t &d = counts_here(table->session).inserts[table->def->oid];
     d.rows += n.rows;
     d.bytes += n.bytes;
     d.total += n.total;
@@ -4203,7 +4204,7 @@ static int copy_rows(table_t *from, table_t *to, const column_conv_t *conv) {
   }
   // The rows past the last row group, for a later seal.
   if (rg) {
-    col_delta_t &d = to->session->col_inserts[to->def->oid];
+    col_delta_t &d = counts_here(to->session).inserts[to->def->oid];
     d.rows += rg->ids.size();
     d.bytes += rg->bytes;
     d.total += rg->bytes + rg->annexed;

@@ -1,0 +1,87 @@
+# test_colstore_savepoint.rel -- a savepoint's rollback takes its rows
+# and delete markers out of the counts that queue the sealer's jobs
+# (../../COLSTORE.md §10.4, §11.1; dg issue 48), on row groups of 100
+# rows. No step scans the table between a commit and its check, as a
+# scan queues the jobs too.
+#
+# 1. A row inserted under a savepoint and rolled back, with one kept.
+# 2. 98 rows more: 99 are no row group.
+# 3. One more: the 100 rows are sealed.
+# 4. Ten deletes under a savepoint, rolled back; then 19 deletes: not
+#    yet a fifth, and the version stays.
+# 5. One more: the row group is compacted into its next version.
+
+(def test-dir (string (or (os/getenv "REL_TMP") "/tmp")
+                      "/sm_rel_test_colstore_savepoint"))
+(rm-rf test-dir)
+(env-init test-dir)
+(env-attach test-dir)
+(db-create "cpdb")
+(db-open "cpdb")
+(set-rg-rows 100)
+
+(begin :rc)
+    (table-create cp (columns (a :int4) (b :text)) :column-store)
+(commit)
+
+# The versions of cp's row groups, once the sealer is idle.
+(defn rgs-now []
+  (seal-wait)
+  (begin :rc)
+  (def r (row-groups cp))
+  (commit)
+  r)
+
+# Insert the rows from .. to - 1, in one transaction; their _ids.
+(defn add-rows [from to]
+  (begin :rc)
+  (def ids (map (fn [i] (insert cp [i "s"])) (range from to)))
+  (commit)
+  ids)
+
+# 1. One kept, one rolled back.
+(begin :rc)
+    (def first-id (insert cp [0 "s"]))
+    (def sp (savepoint))
+        (insert cp [1000 "gone"])
+    (rollback sp)
+(commit)
+
+# 2. Not yet.
+(def ids (array first-id ;(add-rows 1 99)))
+(assert-eq (length (rgs-now)) 0 "99 rows are no row group")
+
+# 3. Now.
+(array/push ids ;(add-rows 99 100))
+(def rgs (rgs-now))
+(assert-eq (length rgs) 1 "the row that fills it queues the seal")
+(assert-eq ((rgs 0) :rows) 100 "every row")
+
+# Delete the rows from .. to - 1 by their places p, in the transaction.
+(defn del-rows [p from to]
+  (for i from to
+    (delete-at cp (get p (get ids i)) (get ids i))))
+
+# 4. Ten undone, then 19.
+(begin :rc)
+    (def p (places cp))
+    (def sp (savepoint))
+        (del-rows p 0 10)
+    (rollback sp)
+(commit)
+(begin :rc)
+    (del-rows p 0 19)
+(commit)
+(assert-eq (((rgs-now) 0) :ver) 0 "19 dead rows are not a fifth")
+
+# 5. The twentieth.
+(begin :rc)
+    (del-rows p 19 20)
+(commit)
+(def rgs (rgs-now))
+(assert-eq [((rgs 0) :ver) ((rgs 0) :rows)] [1 80] "compacted")
+
+(db-close)
+(env-detach :force true)
+(rm-rf test-dir)
+(print "test_colstore_savepoint.rel: PASSED")

@@ -997,7 +997,9 @@ no rw-edge.
   rows of its delta store and their bytes (§7), an update's new
   version of a row of an RG among them: each transaction counts
   its own, and hands them to the sealer at its commit, so a seal
-  never starts before the rows it is to take are committed. At
+  never starts before the rows it is to take are committed. A
+  rollback to a savepoint drops what was counted since it, and so
+  for the delete markers of §11. At
   10k rows or 128 MB the table is queued, and both counts start
   again at 0. A prepared transaction's counts wait,
   by its gid, for its `COMMIT PREPARED` (`sm3::commit_prepared`);

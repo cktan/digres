@@ -53,6 +53,47 @@ void drop_from(sm3::session_t *s, int d) {
   while (!s->views.empty() && s->views.back().depth >= d) {
     s->views.pop_back();
   }
+  while (!s->col_counts.empty() && s->col_counts.back().depth >= d) {
+    s->col_counts.pop_back();
+  }
+}
+
+/*
+ * Give the sealer's counts s made at depth d or deeper to depth d - 1:
+ * 1. Add the deepest entry to the one outside it, while that one is
+ *    at d - 1 or deeper.
+ * 2. With none there to add to, the entry itself moves to d - 1.
+ */
+void merge_counts(sm3::session_t *s, int d) {
+  std::vector<sm3::col_counts_t> &v = s->col_counts;
+  while (!v.empty() && v.back().depth >= d) {
+    if (v.size() == 1 || v[v.size() - 2].depth < d - 1) {
+      v.back().depth = d - 1;
+      return;
+    }
+    sm3::col_counts_t &to = v[v.size() - 2];
+    for (const auto &[oid, n] : v.back().inserts) {
+      sm3::col_delta_t &t = to.inserts[oid];
+      t.rows += n.rows;
+      t.bytes += n.bytes;
+      t.total += n.total;
+    }
+    for (const auto &[key, n] : v.back().marks) {
+      to.marks[key] += n;
+    }
+    v.pop_back();
+  }
+}
+
+/* Take the sealer's counts of s's whole transaction, leaving none. */
+sm3::col_counts_t take_counts(sm3::session_t *s) {
+  merge_counts(s, 1);
+  sm3::col_counts_t out;
+  if (!s->col_counts.empty()) {
+    out = std::move(s->col_counts.back());
+    s->col_counts.clear();
+  }
+  return out;
 }
 
 /* Whether def reads the relation oid. */
@@ -430,8 +471,6 @@ int begin(session_t *s, sm1::xctlevel_t level, bool read_only) {
     drop_doomed(s);
   }
   s->drop_nsps.clear();
-  s->col_inserts.clear();
-  s->col_marks.clear();
   s->level = level;
   s->depth = 0;
   s->snap_seq = seq;
@@ -528,7 +567,10 @@ int savepoint(session_t *s) {
   return d;
 }
 
-/* Roll back to depth, dropping the DDL made since, as sm1 does. */
+/*
+ * Roll back to depth, dropping the DDL made since, as sm1 does, and
+ * the sealer's counts.
+ */
 int rollback(session_t *s, int depth) {
   if (sm1::rollback(s->sm1, depth) != 0) {
     return -1;
@@ -542,9 +584,9 @@ int rollback(session_t *s, int depth) {
 }
 
 /*
- * Forget the savepoint at depth, keeping its DDL: those changes now
- * belong to the depth outside it, so a later mark that reuses the
- * depth cannot roll them back.
+ * Forget the savepoint at depth, keeping its DDL and the sealer's
+ * counts: those now belong to the depth outside it, so a later mark
+ * that reuses the depth cannot roll them back.
  */
 int forget(session_t *s, int depth) {
   if (sm1::forget(s->sm1, depth) != 0) {
@@ -577,6 +619,7 @@ int forget(session_t *s, int depth) {
   for (view_change_t &c : s->views) {
     c.depth = std::min(c.depth, depth - 1);
   }
+  merge_counts(s, depth);
   s->depth = depth - 1;
   return 0;
 }
@@ -655,10 +698,7 @@ int commit(session_t *s) {
   // Taken first: a failed commit, and the sweep's own, clear it.
   std::vector<uint64_t> nsps = std::move(s->drop_nsps);
   s->drop_nsps.clear();
-  std::unordered_map<uint64_t, col_delta_t> inserts = std::move(s->col_inserts);
-  s->col_inserts.clear();
-  std::map<col_ver_t, uint64_t> marks = std::move(s->col_marks);
-  s->col_marks.clear();
+  const col_counts_t counts = take_counts(s);
   if (commit_txn(s) != 0) {
     return -1;
   }
@@ -670,10 +710,10 @@ int commit(session_t *s) {
     sm0::log_msg(sm1::loglevel_t::warn, "drop after commit: {}", sm1::errmsg());
   }
   // The rows are committed: they count toward each table's seal.
-  for (const auto &[oid, d] : inserts) {
+  for (const auto &[oid, d] : counts.inserts) {
     sealer_count(s->cat, oid, d);
   }
-  for (const auto &[key, n] : marks) {
+  for (const auto &[key, n] : counts.marks) {
     const auto &[oid, rg_id, ver] = key;
     sealer_count_marks(s->cat, oid, rg_id, ver, n);
   }
@@ -699,14 +739,10 @@ int prepare(session_t *s, std::string_view gid) {
     return -1;
   }
   // Its counts wait for its COMMIT PREPARED (../../COLSTORE.md §10.4).
-  if (!s->col_inserts.empty() || !s->col_marks.empty()) {
+  if (!s->col_counts.empty()) {
     std::lock_guard<std::mutex> g(s->cat->prepared_mu);
-    catalog_t::prepared_counts_t &c = s->cat->prepared_counts[std::string(gid)];
-    c.inserts = std::move(s->col_inserts);
-    c.marks = std::move(s->col_marks);
+    s->cat->prepared_counts[std::string(gid)] = take_counts(s);
   }
-  s->col_inserts.clear();
-  s->col_marks.clear();
   // The prepared transaction is the coordinator's now.
   s->in_txn = false;
   return 0;
@@ -718,7 +754,7 @@ int commit_prepared(session_t *s, std::string_view gid) {
     return -1;
   }
   // Its rows are committed: they count toward each table's seal.
-  catalog_t::prepared_counts_t c;
+  col_counts_t c;
   {
     std::lock_guard<std::mutex> g(s->cat->prepared_mu);
     auto it = s->cat->prepared_counts.find(std::string(gid));
@@ -751,8 +787,6 @@ int abort_prepared(session_t *s, std::string_view gid) {
 /* Abort, dropping the overlay. */
 int abort(session_t *s) {
   s->drop_nsps.clear();
-  s->col_inserts.clear();
-  s->col_marks.clear();
   close_tree_scans(s);
   release_all_pins(s);
   drop_from(s, 0);
