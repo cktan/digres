@@ -1,7 +1,7 @@
 # digres
 
-**Postgres reimagined, with a different process model and a
-key-value storage engine.**
+**Postgres reimagined, with a different process model, a
+key-value storage engine and a column store.**
 
 digres runs PostgreSQL 18's planner and executor on sm, its
 own storage engine, which keeps its data in RocksDB for now. It
@@ -12,9 +12,9 @@ A table is a row store or a column store. A row store table,
 the default, is a RocksDB column family. A row's key is its
 primary key in an order-preserving encoding, and its value is
 the tuple. A column store table keeps its rows column by column,
-in immutable files. PostgreSQL has no column store. The column
-store's full benefit needs a vector-aware executor, which is
-still to be built.
+in immutable files. PostgreSQL has no column store. Simple
+aggregates of a column store table run on fx, a columnar
+executor. Other queries on it run on PostgreSQL's executor.
 
 **digres is a work in progress, and much remains to be done.**
 It is not ready for production. It has no PL/pgSQL, no
@@ -87,11 +87,19 @@ of what is above them, and everything under them, is new.
     ignores `PRIMARY KEY`, `UNIQUE`, foreign keys and `CREATE
     INDEX` on it, with a warning. It refuses `SERIALIZABLE`
     and `TABLESAMPLE` on it.
-- **The column store needs a vector-aware executor for its
-  full benefit.** The scan builds a tuple for each row it
-  returns. PostgreSQL's executor evaluates the full
-  predicate one row at a time. A vector-aware executor for
-  batches of column values is planned.
+- **A columnar executor for the column store**, `fx/`: it works
+  on batches of column values, not on one tuple at a time
+  ([`fx/FX_DESIGN.md`](fx/FX_DESIGN.md)).
+  - It runs `count`, `sum`, `min` and `max` of number columns in
+    one column store table. The query can have one comparison of
+    an integer column with a constant, and one `GROUP BY` column.
+    [`fx/README.md`](fx/README.md) has the exact types.
+  - There is no setting: a query of this shape always runs on
+    fx. `EXPLAIN` shows it as `FX colstore aggregate`.
+  - Groups past the memory limit spill to temporary files.
+  - Any other query on a column store table stays on
+    PostgreSQL's executor, which takes one tuple at a time.
+  - fx also has a hash join, which digres does not call yet.
 
 ## Get started
 
@@ -114,7 +122,9 @@ of what is above them, and everything under them, is new.
  dg/  digres: one process, one thread per session
         parse ──────────────► sq/  the SQL parser
         plan, execute            (PostgreSQL 18's planner and
-                                  executor, unchanged)
+                                  executor)
+        column store
+        aggregates ─────────► fx/  the columnar executor
         roles, privileges ──► aa/  on sm
         tables, indexes ────► sm/include/sm.h, from
         │                     dg/src/backend/access/sm/
@@ -132,10 +142,11 @@ of what is above them, and everything under them, is new.
 ```
 
 - **digres keeps PostgreSQL's planner and executor** and
-  replaces what is under them: a table is an sm store (one
-  RocksDB column family), a row is an sm2 tuple, and a scan is
-  an sm cursor. sm owns the catalog; digres makes PostgreSQL's
-  catalog tables from it on demand
+  replaces what is under them: a row store table is an sm store
+  (one RocksDB column family), a row is an sm2 tuple, and a scan
+  is an sm cursor. A planner hook gives fx the column store
+  aggregates that it can run. sm owns the catalog; digres makes
+  PostgreSQL's catalog tables from it on demand
   ([`dg/SYSCATALOG.md`](dg/SYSCATALOG.md)).
 - **Each level owns its notions**: sm1 owns row versions,
   transactions and visibility; sm2 owns columns, types and
@@ -156,6 +167,7 @@ The repository holds digres and the libraries it links:
 | [`sq/`](sq/) | the SQL parser: PostgreSQL 18's SQL in, a tree of nodes out, as a library with one API, `sq/include/sq.h`. It is built from nothing outside `sq/` |
 | [`aa/`](aa/) | roles, authentication and authorization, a library on sm that digres links |
 | [`ty/`](ty/) | the operations of the SQL types, a library of its own that sm and digres call. It is built from nothing outside `ty/` |
+| [`fx/`](fx/) | the columnar executor: a scan, a filter, an aggregation and a hash join on batches of `ty/`'s vectors. A library of its own that digres links; it uses sm's level 0 for its spill files |
 | [`bench/`](bench/) | digres against PostgreSQL 18, query by query |
 
 ## Design documents
@@ -174,6 +186,7 @@ read [`sm/CODE.md`](sm/CODE.md) for `sm/`, `aa/` and `ty/`, or
 | [`sm/PGFORK.md`](sm/PGFORK.md#10-digres-how-the-fork-is-to-be-made) | how the fork of PostgreSQL is made |
 | [`aa/AA_DESIGN.md`](aa/AA_DESIGN.md), [`aa/USAGE.md`](aa/USAGE.md) | roles, authentication and authorization |
 | [`ty/DESIGN.md`](ty/DESIGN.md) | the operations of the SQL types, and how they get memory |
+| [`fx/FX_DESIGN.md`](fx/FX_DESIGN.md), [`fx/FX_PLAN.md`](fx/FX_PLAN.md) | the columnar executor: its design, and its direction |
 | [`dg/WORKNOTE.md`](dg/WORKNOTE.md) | every step taken in digres, and why |
 
 ## License

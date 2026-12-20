@@ -156,8 +156,9 @@ layer. It moves the operations of the SQL types into a library,
   - **Limits.** A value longer than 2,048 bytes goes to the
     annex, up to 1 GiB. The scan tuple has a 64 KiB limit and
     holds a pointer for each annexed value.
-  - **Executor.** PG's executor still takes one row at a time.
-    A vector-aware executor is not built yet.
+  - **Executor.** Simple aggregates run on fx, a columnar
+    executor ([`fx/README.md`](fx/README.md)). Any other query
+    runs on PG's executor, which takes one row at a time.
 - **PG's storage layers are removed.** PG's buffer manager,
   `smgr`, free-space map, visibility map, TOAST tables, and
   `xlog.c` are removed. `sm` stores a long value out of line, as
