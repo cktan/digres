@@ -1315,6 +1315,27 @@ counts each row
 table, and not for a row it finds. Test it in sm3 and `rel`: the
 inserts alone queue the seal, with no scan.
 
+### dg issue 46: rollback can close a live cursor's table
+
+**Open (P1), found by code inspection at `8f41103a`.** The
+fixes for dg issues 41 and 43 track a cursor at its portal's
+nesting level. [`open_table()`][cursor-table-open] still tracks
+a table handle at the level where it opens.
+
+The cursor and its table handle can belong to different
+levels. When rollback keeps the cursor at the parent level,
+[`close_subxact_tables()`][cursor-table-close] can close the
+table handle at the level that rolled back. The cursor still
+references that handle.
+
+**What closes it.** Keep the table handle valid for the full
+lifetime of each cursor that uses it. Extend the savepoint
+coverage in `dg/test/leaks.sh` to check the table handle's
+lifetime along with the cursor's.
+
+[cursor-table-open]: dg/src/backend/access/sm/smstore.c#L2731
+[cursor-table-close]: dg/src/backend/access/sm/smstore.c#L522
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
