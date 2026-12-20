@@ -14400,3 +14400,20 @@ measures of the moves into ty, steps 458 to 464.
   transaction that can do no more, and which sets no savepoint.
   `savepoints_begin()` raises its own error again.
 - **Test**: `test/server.sh` (`spdeep`).
+
+## Step 496: a prepared transaction's counts go with it
+
+- **Before**: the seal counts of a prepared transaction were in a
+  map by its gid. A second transaction that reused the gid, or
+  took it as the first one resolved, lost its counts (dg issue
+  62); a failed prepare put them back merged, past a rollback to
+  a savepoint (dg issue 63). A row group with a dead row, whose
+  range is stale, joined every range it spanned in the floor of
+  the distinct count (dg issue 64).
+- **Now**: `prepare()` hands sm1 a function with
+  `sm1::on_commit()`, which holds the counts; sm1 runs it at
+  `COMMIT PREPARED`. A failed prepare gives the stack back. The
+  floor walks the ranges of the row groups with no dead row, and
+  the others, apart.
+- **Test**: `sm/sm3/test/test_colstore.cc`: a gap-free reuse of a
+  gid, a failed prepare and a rollback, a stale range.

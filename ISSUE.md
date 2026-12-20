@@ -1983,10 +1983,11 @@ GID in use leaves the counts of the other transaction.
 
 ### dg issue 62: a prepare can lose the seal counts of a reused GID
 
-**In progress (P3), on `wip-dg-issues-62-64`, reproduced on `be1cc966` through the sm3 API.**
-The transaction that reserves a global transaction ID (GID)
-in sm1 can lose its column store counts in sm3. The winning
-transaction commits. The sealer can miss a full row group.
+**Closed 2026-12-21 (was P3), reproduced on `be1cc966` through
+the sm3 API.** The transaction that reserves a global transaction
+ID (GID) in sm1 can lose its column store counts in sm3. The
+winning transaction commits. The sealer can miss a full row
+group.
 
 **Reproduction.** Set the row group size to 100. Insert 40
 rows in session A and 100 in session B. Pause A's prepare
@@ -2005,18 +2006,28 @@ A session can take the count slot while another session
 reserves the GID in sm1. sm1 also [frees the GID][gid-release]
 before sm3 removes the old transaction's counts.
 
-**What closes it.** Tie the counts to the prepared
-transaction that owns them through reservation and resolution.
-Test concurrent prepares and reuse during resolution.
+**The fix.** `prepare()` no longer keeps the counts under the
+GID. It hands sm1 a function with `sm1::on_commit()`, which holds
+the counts. sm1 keeps the function with the prepared transaction,
+and runs it when `COMMIT PREPARED` commits that transaction,
+whatever the GID is by then. An abort drops it with the
+transaction. The map by GID, and its mutex, are gone from the
+catalog. The sm1 API is as it was.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`: a transaction that
+prepares a second one under the same GID as it commits seals its
+row group from the 60 and the 40 rows, where it sealed none. A
+quick resolver, and a prepare that fails on a GID in use, pass as
+for dg issue 61.
 
 [gid-counts]: sm/sm3/src/catalog/session.cc#L773
 [gid-release]: sm/sm1/src/xct.cc#L1415
 
 ### dg issue 63: a failed prepare keeps counts past savepoint rollback
 
-**In progress (P3), on `wip-dg-issues-62-64`, reproduced on `be1cc966` through the sm3 API.**
-A rejected prepare can leave seal counts for inserts that a
-subsequent savepoint rollback removes.
+**Closed 2026-12-21 (was P3), reproduced on `be1cc966` through
+the sm3 API.** A rejected prepare can leave seal counts for
+inserts that a subsequent savepoint rollback removes.
 
 **Reproduction.** Set the row group size to 100. Set a
 savepoint, insert 40 rows, then prepare with an empty GID.
@@ -2033,17 +2044,22 @@ rows trigger a seal too early and reset the count. The job
 has too few rows to seal, and the next 40 fall below the
 threshold again.
 
-**What closes it.** Preserve the original count stack if
-prepare fails. Test a failed prepare followed by rollback
-to a savepoint and a later seal.
+**The fix.** `prepare()` takes the stack of counts as it is, and
+puts it back if `sm1::prepare()` fails. It merges the stack when
+the transaction commits, so a rollback to a savepoint after the
+failure drops the counts it should.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`: a failed prepare with
+an empty GID, a rollback to the savepoint and two later inserts
+of 60 and 40 rows seal one row group, where they sealed none.
 
 [prepare-count-restore]: sm/sm3/src/catalog/session.cc#L775
 
 ### dg issue 64: a stale row group range can halve a distinct estimate
 
-**In progress (P3), on `wip-dg-issues-62-64`, reproduced on `be1cc966`.** A row group with
-one live value can hide the counts of disjoint row groups
-when its original range spans them.
+**Closed 2026-12-21 (was P3), reproduced on `be1cc966`.** A row
+group with one live value can hide the counts of disjoint row
+groups when its original range spans them.
 
 **Reproduction.** Load 201 row groups of 100 rows. Put 50
 rows of value 0 and 50 of value 201 in the first group.
@@ -2059,9 +2075,17 @@ its group. The floor then comes from the largest individual
 count, which is one. The result comes from the sample of
 100 groups.
 
-**What closes it.** Preserve the counts of disjoint ranges
-when the only range that joins them has stale bounds and a
-floor of one. Keep the regression test for dg issue 59.
+**The fix.** `rg_distinct_of()` walks the ranges of the row
+groups with no dead row and those of the others as two lists, and
+takes the greater count as the floor. A row group with a dead row
+has a stale range, which can span others: it no longer joins
+them. Each list is some of the row groups, so each count is a
+floor.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`: 201 row groups, the
+first with its rows of 0 deleted, give 200 distinct values at
+least, where they gave 100. The tests of dg issues 57 and 59
+still pass.
 
 [stats-stale-range]: sm/sm3/src/analyze/sample.cc#L406
 

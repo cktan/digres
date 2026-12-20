@@ -343,6 +343,61 @@ namespace {
 /* The most row groups a sample of a column store table reads. */
 constexpr uint64_t sample_rgs = 100;
 
+/* A row group's range of values of a column, and its distinct count. */
+struct range_t {
+  const std::string *min, *max;
+  uint32_t distinct;
+};
+
+/*
+ * The distinct values that row groups' ranges say a column has, at least:
+ * 0 for none.
+ * 1. Sort the ranges by min, then max.
+ * 2. Walk them, in groups. A range that starts below the highest max
+ *    of its group overlaps it, and joins it. One that starts at that
+ *    max touches it: it starts a group, and its min is a value that
+ *    the group before has too. One that starts above it just starts a
+ *    group.
+ * 3. A group has at least as many distinct values as its largest range
+ *    has, and no more than their sum: take the largest, which is a floor
+ *    and never counts a value twice. A column that is not clustered is
+ *    one group, and gives the largest row group's count.
+ * 4. The distinct values are the groups' sum, less one for each touch.
+ */
+double clustered_distinct(std::vector<range_t> &ranges) {
+  if (ranges.empty()) {
+    return 0;
+  }
+  // 1. By min, then max.
+  std::sort(ranges.begin(), ranges.end(),
+            [](const range_t &a, const range_t &b) {
+              const int c = a.min->compare(*b.min);
+              return 0 != c ? c < 0 : a.max->compare(*b.max) < 0;
+            });
+  // 2. and 3. The groups.
+  const std::string *high = ranges[0].max;
+  uint32_t largest = ranges[0].distinct;
+  double sum = 0;
+  uint64_t touches = 0;
+  for (size_t i = 1; i < ranges.size(); i++) {
+    const int c = ranges[i].min->compare(*high);
+    if (c < 0) {
+      largest = std::max(largest, ranges[i].distinct);
+      if (ranges[i].max->compare(*high) > 0) {
+        high = ranges[i].max;
+      }
+    } else {
+      sum += largest;
+      touches += 0 == c;
+      largest = ranges[i].distinct;
+      high = ranges[i].max;
+    }
+  }
+  sum += largest;
+  // 4. The count.
+  return sum - static_cast<double>(touches);
+}
+
 /*
  * The distinct values of the column attnum, from the RG keys of the row
  * groups that have live rows (../COLSTORE.md §12.1): 0 if they cannot say.
@@ -356,27 +411,21 @@ constexpr uint64_t sample_rgs = 100;
  *    row that is not null, and no special value, and note a special
  *    value only of a row group with no dead row. Give up, with 0, if
  *    one has no min or has a cut min or max: a long text's.
- * 2. Sort the ranges by min, then max.
- * 3. Walk them, in groups. A range that starts below the highest max
- *    of its group overlaps it, and joins it. One that starts at that
- *    max touches it: it starts a group, and its min is a value that
- *    the group before has too. One that starts above it just starts a
- *    group.
- * 4. A group has at least as many distinct values as its largest range
- *    has, and no more than their sum: take the largest, which is a floor
- *    and never counts a value twice. A column that is not clustered is
- *    one group, and gives the largest row group's count.
- * 5. The distinct values are the groups' sum, less one for each touch,
- *    and plus one for each special value the row groups have.
+ * 2. Put the ranges of the row groups with no dead row in one list, and
+ *    those of the others in another. The range of a row group with a
+ *    dead row is stale: it is only as narrow as its rows once were, so
+ *    it can span the ranges of other row groups, and it would join them
+ *    all (dg issue 64).
+ * 3. For each list, count the distinct values (clustered_distinct). The
+ *    column has at least as many as the greater of the two counts, as
+ *    each list is some of its row groups.
+ * 4. The distinct values are that, plus one for each special value the
+ *    row groups have.
  */
 double rg_distinct_of(const std::vector<sm3::rg_meta_t> &metas,
                       const std::vector<uint64_t> &live, int32_t attnum) {
-  struct range_t {
-    const std::string *min, *max;
-    uint32_t distinct;
-  };
-  // 1. The ranges.
-  std::vector<range_t> ranges;
+  // 1. The ranges, in two lists.
+  std::vector<range_t> fresh, stale;
   bool nan = false, pos_inf = false, neg_inf = false;
   for (size_t i = 0; i < metas.size(); i++) {
     if (0 == live[i]) {
@@ -411,40 +460,15 @@ double rg_distinct_of(const std::vector<sm3::rg_meta_t> &metas,
     if (st.min.empty() || st.min_cut || st.max_cut) {
       return 0;
     }
-    ranges.push_back({&st.min, &st.max, finite});
+    (0 == dead ? fresh : stale).push_back({&st.min, &st.max, finite});
   }
-  if (ranges.size() < 2) {
+  if (fresh.size() + stale.size() < 2) {
     return 0;
   }
-  // 2. By min, then max.
-  std::sort(ranges.begin(), ranges.end(),
-            [](const range_t &a, const range_t &b) {
-              const int c = a.min->compare(*b.min);
-              return 0 != c ? c < 0 : a.max->compare(*b.max) < 0;
-            });
-  // 3. and 4. The groups.
-  const std::string *high = ranges[0].max;
-  uint32_t largest = ranges[0].distinct;
-  double sum = 0;
-  uint64_t touches = 0;
-  for (size_t i = 1; i < ranges.size(); i++) {
-    const int c = ranges[i].min->compare(*high);
-    if (c < 0) {
-      largest = std::max(largest, ranges[i].distinct);
-      if (ranges[i].max->compare(*high) > 0) {
-        high = ranges[i].max;
-      }
-    } else {
-      sum += largest;
-      touches += 0 == c;
-      largest = ranges[i].distinct;
-      high = ranges[i].max;
-    }
-  }
-  sum += largest;
-  // 5. The count.
-  return std::max(1.0,
-                  sum - static_cast<double>(touches) + nan + pos_inf + neg_inf);
+  // 3. and 4. The counts.
+  return std::max(
+      1.0, std::max(clustered_distinct(fresh), clustered_distinct(stale)) +
+               nan + pos_inf + neg_inf);
 }
 
 /*

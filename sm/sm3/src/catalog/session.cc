@@ -73,8 +73,7 @@ namespace sm3 {
  *    them. An entry added to its neighbour, level by level, would add
  *    what the deeper ones gave it again at each level.
  */
-size_t merge_counts(session_t *s, int d) {
-  std::vector<col_counts_t> &v = s->col_counts;
+size_t merge_counts(std::vector<col_counts_t> &v, int d) {
   size_t first = v.size();
   while (first > 0 && v[first - 1].depth >= d) {
     first--;
@@ -106,19 +105,40 @@ size_t merge_counts(session_t *s, int d) {
   return updates;
 }
 
+/* merge_counts on the stack of counts of s. */
+size_t merge_counts(session_t *s, int d) {
+  return merge_counts(s->col_counts, d);
+}
+
 } // namespace sm3
 
 namespace {
 
-/* Take the sealer's counts of s's whole transaction, leaving none. */
-sm3::col_counts_t take_counts(sm3::session_t *s) {
-  merge_counts(s, 1);
+/* The counts of a whole transaction's stack v, merged; v is left empty. */
+sm3::col_counts_t merged_counts(std::vector<sm3::col_counts_t> &v) {
+  sm3::merge_counts(v, 1);
   sm3::col_counts_t out;
-  if (!s->col_counts.empty()) {
-    out = std::move(s->col_counts.back());
-    s->col_counts.clear();
+  if (!v.empty()) {
+    out = std::move(v.back());
+    v.clear();
   }
   return out;
+}
+
+/* Take the sealer's counts of s's whole transaction, leaving none. */
+sm3::col_counts_t take_counts(sm3::session_t *s) {
+  return merged_counts(s->col_counts);
+}
+
+/* Give the sealer of cat the counts of a transaction that committed. */
+void apply_counts(const sm3::catalog_t *cat, const sm3::col_counts_t &c) {
+  for (const auto &[oid, d] : c.inserts) {
+    sm3::sealer_count(cat, oid, d);
+  }
+  for (const auto &[key, n] : c.marks) {
+    const auto &[oid, rg_id, ver] = key;
+    sm3::sealer_count_marks(cat, oid, rg_id, ver, n);
+  }
 }
 
 /* Whether def reads the relation oid. */
@@ -735,13 +755,7 @@ int commit(session_t *s) {
     sm0::log_msg(sm1::loglevel_t::warn, "drop after commit: {}", sm1::errmsg());
   }
   // The rows are committed: they count toward each table's seal.
-  for (const auto &[oid, d] : counts.inserts) {
-    sealer_count(s->cat, oid, d);
-  }
-  for (const auto &[key, n] : counts.marks) {
-    const auto &[oid, rg_id, ver] = key;
-    sealer_count_marks(s->cat, oid, rg_id, ver, n);
-  }
+  apply_counts(s->cat, counts);
   // The drop is durable; a sequence it missed is dropped now.
   if (!nsps.empty()) {
     reap_after_commit(s, nsps);
@@ -761,32 +775,27 @@ int prepare(session_t *s, std::string_view gid) {
   close_tree_scans(s);
   release_all_pins(s);
   // Its counts wait for its COMMIT PREPARED (../../COLSTORE.md §10.4).
-  // They are in place before sm1 lists the gid: a resolver that commits
-  // it at once finds them (dg issue 61). The merge is done before the
-  // lock, which the other sessions' prepares share (dg issue 55).
-  // 1. Take the counts of the whole transaction, merged.
-  // 2. Put them under the gid, unless the gid has an entry already: its
-  //    prepare fails with SM_ERR_EXISTS, and must leave that entry.
+  // They ride on the transaction as a function that sm1 runs, on
+  // whichever call commits it: not under its gid, which another
+  // transaction can use (dg issues 61 to 63).
+  // 1. Take the stack of counts, as it is: a failed prepare gives
+  //    it back, and the merge is done by the commit.
+  // 2. Hand sm1 a function that gives the sealer the counts.
   // 3. Prepare in sm1.
-  // 4. If it fails, take the counts back: the transaction is not
-  //    prepared, and its abort drops them.
-  const std::string key(gid);
-  bool put = false;
-  if (!s->col_counts.empty()) {
-    col_counts_t counts = take_counts(s);
-    std::lock_guard<std::mutex> g(s->cat->prepared_mu);
-    put = s->cat->prepared_counts.try_emplace(key, std::move(counts)).second;
-    if (!put) {
-      s->col_counts.push_back(std::move(counts));
-    }
+  // 4. If it fails, take the stack back. The function stays on
+  //    the transaction, with nothing to give.
+  auto held =
+      std::make_shared<std::vector<col_counts_t>>(std::move(s->col_counts));
+  s->col_counts.clear();
+  const catalog_t *cat = s->cat;
+  if (!held->empty() && sm1::on_commit(s->sm1, [held, cat] {
+                          apply_counts(cat, merged_counts(*held));
+                        }) != 0) {
+    s->col_counts = std::move(*held);
+    return -1;
   }
   if (sm1::prepare(s->sm1, gid) != 0) {
-    if (put) {
-      std::lock_guard<std::mutex> g(s->cat->prepared_mu);
-      auto it = s->cat->prepared_counts.find(key);
-      s->col_counts.push_back(std::move(it->second));
-      s->cat->prepared_counts.erase(it);
-    }
+    s->col_counts = std::move(*held);
     return -1;
   }
   // The prepared transaction is the coordinator's now.
@@ -794,40 +803,17 @@ int prepare(session_t *s, std::string_view gid) {
   return 0;
 }
 
-/* Commit the prepared transaction gid; see sm3.h. */
+/*
+ * Commit the prepared transaction gid; see sm3.h. Its counts go to the
+ * sealer in the function it carries, which sm1 runs after the commit.
+ */
 int commit_prepared(session_t *s, std::string_view gid) {
-  if (sm1::commit_prepared(s->sm1, gid) != 0) {
-    return -1;
-  }
-  // Its rows are committed: they count toward each table's seal.
-  col_counts_t c;
-  {
-    std::lock_guard<std::mutex> g(s->cat->prepared_mu);
-    auto it = s->cat->prepared_counts.find(std::string(gid));
-    if (it == s->cat->prepared_counts.end()) {
-      return 0;
-    }
-    c = std::move(it->second);
-    s->cat->prepared_counts.erase(it);
-  }
-  for (const auto &[oid, d] : c.inserts) {
-    sealer_count(s->cat, oid, d);
-  }
-  for (const auto &[key, n] : c.marks) {
-    const auto &[oid, rg_id, ver] = key;
-    sealer_count_marks(s->cat, oid, rg_id, ver, n);
-  }
-  return 0;
+  return sm1::commit_prepared(s->sm1, gid);
 }
 
-/* Abort the prepared transaction gid; see sm3.h. */
+/* Abort the prepared transaction gid; its counts go with it. */
 int abort_prepared(session_t *s, std::string_view gid) {
-  if (sm1::abort_prepared(s->sm1, gid) != 0) {
-    return -1;
-  }
-  std::lock_guard<std::mutex> g(s->cat->prepared_mu);
-  s->cat->prepared_counts.erase(std::string(gid));
-  return 0;
+  return sm1::abort_prepared(s->sm1, gid);
 }
 
 /* Abort, dropping the overlay. */

@@ -78,6 +78,7 @@ struct session_t;
  * each added once; the number of map entries it updated.
  */
 size_t merge_counts(session_t *s, int d);
+size_t merge_counts(std::vector<col_counts_t> &v, int d);
 
 } // namespace sm3
 
@@ -190,15 +191,6 @@ struct sm3::catalog_t {
   /* The bytes in all of a full row group; 0 is rg_default_total_bytes
      (cat_set_rg_total_bytes). */
   std::atomic<uint64_t> rg_total_bytes{0};
-
-  /*
-   * The delta rows and delete markers of each prepared transaction,
-   * by its gid, counted toward the seal and RG compaction at its
-   * COMMIT PREPARED (../../COLSTORE.md §10.4). In memory: a restart
-   * loses them, and a scan catches what they miss.
-   */
-  std::mutex prepared_mu;
-  std::unordered_map<std::string, sm3::col_counts_t> prepared_counts;
 
   /* Close every collation the catalog holds. */
   ~catalog_t() {
