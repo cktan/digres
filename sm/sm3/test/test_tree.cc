@@ -787,6 +787,9 @@ TEST_CASE("tree: scans agree with the rows under writers moving them") {
   //    or now and then abort.
   // 3. Two readers, at repeatable read, scan the tree for a state and
   //    the whole table, at one snapshot: the ids agree, each once.
+  //    Each reads 300 times, and goes on until the writers have
+  //    committed 20 times, a minute at most: a fast build must not
+  //    end the reads before the writers have moved rows.
   // 4. At the end, and after vacuum, the same at a new snapshot.
   trees_t f;
   REQUIRE(sm3::begin(f.a, sm1::xctlevel_t::read_committed) == 0);
@@ -890,7 +893,12 @@ TEST_CASE("tree: scans agree with the rows under writers moving them") {
         return;
       }
       std::mt19937_64 rng(r + 99);
-      for (int round = 0; round < 300; round++) {
+      auto deadline =
+          std::chrono::steady_clock::now() + std::chrono::seconds(60);
+      for (int round = 0;
+           round < 300 || (commits.load() <= 20 &&
+                           std::chrono::steady_clock::now() < deadline);
+           round++) {
         if (sm3::begin(s, sm1::xctlevel_t::repeatable_read) != 0) {
           errors++;
           break;
@@ -923,7 +931,7 @@ TEST_CASE("tree: scans agree with the rows under writers moving them") {
   CHECK(0 == disagree.load());
   MESSAGE("writers' commits: " << commits.load());
   CHECK(commits.load() > 20);
-  CHECK(600 == scans.load());
+  CHECK(600 <= scans.load());
   REQUIRE(sm3::begin(f.a, sm1::xctlevel_t::repeatable_read) == 0);
   t = f.table(f.a);
   for (int i = 0; i < 10; i++) {
