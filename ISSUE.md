@@ -695,12 +695,70 @@ FROM limit_col GROUP BY x LIMIT 1;
 Add `HAVING count(*) > 0` before `LIMIT 1` to use the standard
 executor. The query then returns a row.
 
+**Mixed-column reproduction on `9a493ce7`.** This commit
+added fx plans for queries that group by one column and
+aggregate another. Use the table from the first reproduction.
+
+```sql
+ALTER TABLE limit_col ADD COLUMN v int DEFAULT 1;
+SELECT x, count(*), count(v), sum(v), min(v), max(v)
+FROM limit_col GROUP BY x LIMIT 1;
+```
+
+Before the spill fix, this query failed with the same error.
+Adding `HAVING count(*) > 0` gave one row on the standard
+executor.
+
 **What closed it.** Spill the rows of groups that do not fit
 the hash table to disk, and aggregate them again a level
-deeper. The same query returns a row on fx when the groups
+deeper. The original query returns a row on fx when the groups
 exceed the memory limit. See [the spill][fx-spill].
 
 [fx-spill]: fx/SPILL_PLAN.md
+
+### dg issue 32: fx MIN and MAX of real quiet a signaling NaN
+
+**Open (P3).** Since `9a493ce7`, fx runs MIN and MAX of
+`real` columns. The accumulator widens each value to
+`double` and narrows the result to `real`. This conversion
+changes the signaling NaN bits from `7f800001` to `7fc00001`.
+Binary `COPY` exposes the change.
+
+**Reproduction on `9a493ce7`.**
+
+1. Write a binary COPY file with one `real` signaling NaN.
+
+   ```python
+   import struct
+
+   with open("snan.bin", "wb") as f:
+       f.write(b"PGCOPY\n\xff\r\n\0")
+       f.write(struct.pack("!ii", 0, 0))
+       f.write(struct.pack("!hiI", 1, 4, 0x7f800001))
+       f.write(struct.pack("!h", -1))
+   ```
+
+2. Load the file into a column store table in psql.
+
+   ```sql
+   CREATE TABLE fx_float (x real) WITH (storage = columnar);
+   \copy fx_float FROM 'snan.bin' WITH (FORMAT binary)
+   ```
+
+3. Export the two aggregate results in binary.
+
+   ```sql
+   COPY (SELECT min(x), max(x) FROM fx_float)
+   TO STDOUT (FORMAT binary);
+   ```
+
+4. Check the two four-byte values. FX returns `7fc00001` for
+   both. Add `HAVING count(*) > 0` inside the query to use the
+   standard executor. It returns `7f800001` for both.
+
+**What closes it.** Preserve the selected input's `real`
+bits through aggregation. Check both results with binary
+`COPY`.
 
 ## 4. RocksDB: known issues
 
