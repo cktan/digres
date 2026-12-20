@@ -1819,7 +1819,18 @@ static Relation RelationBuildSmIndexDesc(Oid indexoid, Oid table,
     populate_compact_attribute(relation->rd_att, i);
   }
 
-  /* Its pg_index form, with the table's column of each of its own. */
+  /* Its access method's data, in a context of its own, as an index's is. */
+  relation->rd_indexcxt = AllocSetContextCreate(
+      CacheMemoryContext, "index info", ALLOCSET_SMALL_SIZES);
+  MemoryContextCopyAndSetIdentifier(relation->rd_indexcxt,
+                                    RelationGetRelationName(relation));
+
+  /*
+   * Its pg_index form, with the table's column of each of its own, in that
+   * context: it has no rd_indextuple to own the form, and deleting the
+   * context frees it (dg issue 58).
+   */
+  MemoryContextSwitchTo(relation->rd_indexcxt);
   index = (Form_pg_index)palloc0(offsetof(FormData_pg_index, indkey) +
                                  (offsetof(int2vector, values) + ix->ncolumns * sizeof(int16)));
   index->indexrelid = indexoid;
@@ -1841,11 +1852,6 @@ static Relation RelationBuildSmIndexDesc(Oid indexoid, Oid table,
   relation->rd_indextuple = NULL;
   MemoryContextSwitchTo(oldcxt);
 
-  /* Its access method's data, in a context of its own, as an index's is. */
-  relation->rd_indexcxt = AllocSetContextCreate(
-      CacheMemoryContext, "index info", ALLOCSET_SMALL_SIZES);
-  MemoryContextCopyAndSetIdentifier(relation->rd_indexcxt,
-                                    RelationGetRelationName(relation));
   /* sm's access method, not nbtree's: it has no handler to call. */
   relation->rd_amhandler = InvalidOid;
   oldcxt = MemoryContextSwitchTo(relation->rd_indexcxt);

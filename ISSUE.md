@@ -1728,9 +1728,9 @@ with a different table at each depth.
 
 ### dg issue 56: a larger ANALYZE sample can undercount clustered values
 
-**Open (P3), reproduced on `f241c2e7`.** A row budget that
-can hold the whole table can disable the metadata estimate
-while the sampler still reads only 100 row groups.
+**Closed 2026-12-20 (was P3), reproduced on `f241c2e7`.** A row
+budget that can hold the whole table can disable the metadata
+estimate while the sampler still reads only 100 row groups.
 
 **Reproduction.** On the debug build, load 200,000 rows
 into an empty column store table. Set column `v` to
@@ -1744,17 +1744,21 @@ when the budget covers the live rows. The row group draw
 still caps the sample at 100 groups, so it misses half
 the values in this table.
 
-**What closes it.** Skip the metadata pass only when the
-selected groups and the delta sample cover all live rows.
-Test a row budget above the total with more than 100
-row groups.
+**The fix.** The pass is skipped only if the row budget covers
+the live rows and every row group is read, which is at most 100:
+`total > want || rgs.size() > sample_rgs`, where it was `total >
+want`. The reproduction gives 200.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`: 200 row groups of 100
+rows, analyzed at target 70, give 2,000 distinct values, where
+they gave 1,000.
 
 [stats-budget]: sm/sm3/src/analyze/sample.cc#L501
 
 ### dg issue 57: ANALYZE can count deleted values in overlapping ranges
 
-**Open (P3), reproduced on `f241c2e7`.** The new overlap
-rule can raise the distinct estimate for an unclustered
+**Closed 2026-12-20 (was P3), reproduced on `f241c2e7`.** The new
+overlap rule can raise the distinct estimate for an unclustered
 column using values that every row group has lost.
 
 **Reproduction.** In the debug build, load 120 row groups
@@ -1770,19 +1774,24 @@ largest row group's distinct count as a floor. That count
 still includes dead rows, even after their markers fold.
 The old overlap check left these ranges to the sample.
 
-**What closes it.** Discount dead rows before using row
-group counts as a lower bound. Test when deletes remove
-all rare values while every group stays below the
-compaction threshold.
+**The fix.** An RG's count is less its dead rows: each takes at
+most one value, so what is left is a lower bound. A special value
+is noted only from an RG with no dead rows. The reproduction
+gives 1.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`: 120 row groups with a
+tenth of their rows deleted, all the values but 0, give 1, where
+they gave 11.
 
 [stats-overlap-dead]: sm/sm3/src/analyze/sample.cc#L413
 
 ### dg issue 58: an index reload leaves its temporary form allocated
 
-**Open (P3), found by inspection of `43adcc75`.** Reloading
-an index held by a cursor leaves one temporary `pg_index`
-form allocated until the session ends. The SQL regression
-`dg/test/cursor_index_reload.sql` exercises this reload.
+**Closed 2026-12-20 (was P3), found by inspection of
+`43adcc75`.** Reloading an index held by a cursor leaves one
+temporary `pg_index` form allocated until the session ends. The
+SQL regression `dg/test/cursor_index_reload.sql` exercises this
+reload.
 
 **Cause.** [The sm index descriptor builder][index-form-alloc]
 allocates `rd_index` directly in `CacheMemoryContext` and sets
@@ -1793,10 +1802,16 @@ destroys the temporary descriptor.
 The separate form is outside both. The same ownership
 gap affects ordinary sm index cleanup.
 
-**What closes it.** Give the standalone form an owner that
-releases it when the descriptor goes away. Verify that the
-reload frees the temporary form and keeps the open cursor's
-form valid.
+**The fix.** `RelationBuildSmIndexDesc()` makes the index's own
+context first, and allocates the `pg_index` form in it. Deleting
+the context, as `RelationDestroyRelation()` does, frees the form,
+and so does the reload, which destroys the temporary descriptor.
+
+**Tests.** None measures it. SQL cannot read a memory context,
+and 400 reloads of one index, with and without the change, grew
+the cache by the same 7 KB: a reload runs once for an index a
+cursor holds open. `dg/test/cursor_index_reload.sql` still
+passes. The fix is by reading the code.
 
 [index-form-alloc]: dg/src/backend/utils/cache/relcache.c#L1823
 [index-form-free]: dg/src/backend/utils/cache/relcache.c#L2870

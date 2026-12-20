@@ -2778,32 +2778,34 @@ namespace {
 
 /*
  * Load rows into the column store table oid by a bulk load, row i by
- * row_of(i, values, nulls), then ANALYZE it at target 10 and give the
- * distinct count of its column at position report as the planner reads
- * it: a negative one is a fraction of the rows.
+ * row_of(i, values, nulls), if rows is over 0, then ANALYZE it at target
+ * and give the distinct count of its column at position report as the
+ * planner reads it: a negative one is a fraction of the live rows.
  */
 template <class F>
 double analyzed_distinct(col_db_t &db, uint64_t oid, int rows, F row_of,
-                         int32_t report = 1) {
-  db.begin();
+                         int32_t report = 1, int32_t target = 10) {
   sm3::table_t *t = nullptr;
-  REQUIRE(sm3::tbl_open(db.ss, oid, sm1::SM_LOCKMODE_IX, t) == 0);
-  sm3::loader_t *l = nullptr;
-  REQUIRE(sm3::tbl_load_open(t, l) == 0);
-  for (int i = 0; i < rows; i++) {
-    sm2::datum_t d[4] = {};
-    bool null[4] = {false, false, false, false};
-    row_of(i, d, null);
-    uint64_t id = 0;
-    REQUIRE(sm3::tbl_load_add(l, d, null, id) == 0);
+  if (rows > 0) {
+    db.begin();
+    REQUIRE(sm3::tbl_open(db.ss, oid, sm1::SM_LOCKMODE_IX, t) == 0);
+    sm3::loader_t *l = nullptr;
+    REQUIRE(sm3::tbl_load_open(t, l) == 0);
+    for (int i = 0; i < rows; i++) {
+      sm2::datum_t d[4] = {};
+      bool null[4] = {false, false, false, false};
+      row_of(i, d, null);
+      uint64_t id = 0;
+      REQUIRE(sm3::tbl_load_add(l, d, null, id) == 0);
+    }
+    REQUIRE(sm3::tbl_load_close(l) == 0);
+    sm3::tbl_close(t);
+    db.commit();
   }
-  REQUIRE(sm3::tbl_load_close(l) == 0);
-  sm3::tbl_close(t);
-  db.commit();
   db.begin();
   REQUIRE(sm3::tbl_open(db.ss, oid, sm1::SM_LOCKMODE_IS, t) == 0);
   std::mt19937_64 rng(7);
-  REQUIRE_MESSAGE(sm3::analyze_table(t, 10, rng) == 0, sm1::errmsg());
+  REQUIRE_MESSAGE(sm3::analyze_table(t, target, rng) == 0, sm1::errmsg());
   sm3::tbl_close(t);
   db.commit();
   db.begin();
@@ -2816,8 +2818,9 @@ double analyzed_distinct(col_db_t &db, uint64_t oid, int rows, F row_of,
       d = stat.distinct;
     }
   }
+  const double live = st->live_rows;
   db.commit();
-  return d < 0 ? -d * rows : d;
+  return d < 0 ? -d * live : d;
 }
 
 } // namespace
@@ -2902,6 +2905,80 @@ TEST_CASE("ANALYZE finds a column's RG keys after a dropped column") {
       },
       2);
   CHECK(got == 2000.0);
+}
+
+// Verify a row budget that covers the table does not skip the distinct
+// count from the RG keys while the sample reads only 100 row groups (dg
+// issue 56).
+// 1. Load 200 row groups of 100 rows, the second column i / 10: 2,000
+//    values, ten in each row group.
+// 2. ANALYZE at target 70: 21,000 rows are wanted, more than the 20,000
+//    there are, but the sample reads 100 of the 200 row groups.
+// 3. The column has 2,000 distinct values, not the 1,000 that the sample
+//    sees.
+TEST_CASE("ANALYZE of a row budget over the table counts every row group") {
+  col_db_t db(100);
+  db.begin();
+  std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true},
+                                          {"b", sm2::type_int4.code, -1, true}};
+  uint64_t c = 0;
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "budget", cols, c, true) ==
+          0);
+  db.commit();
+  const double got = analyzed_distinct(
+      db, c, 20000,
+      [](int i, sm2::datum_t *d, bool *) {
+        d[0] = sm2::datum_from_int32(i);
+        d[1] = sm2::datum_from_int32(i / 10);
+      },
+      1, 70);
+  CHECK(got == 2000.0);
+}
+
+// Verify the distinct count from the RG keys leaves out the values of
+// deleted rows (dg issue 57).
+// 1. Load 120 row groups of 100 rows: in each, ten rows of the values 1
+//    to 10, then ninety rows of 0.
+// 2. Delete the ten rows of each row group that are not 0: a tenth is dead,
+//    under the fifth at which a row group is compacted.
+// 3. ANALYZE at target 10: the sample is 3,000 of the 10,800 live rows.
+// 4. The column has 1 distinct value, not the 11 that the row groups'
+//    counts say, as they still count the deleted values.
+TEST_CASE("ANALYZE's count from the RG keys leaves out deleted values") {
+  col_db_t db(100);
+  db.begin();
+  std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true},
+                                          {"b", sm2::type_int4.code, -1, true}};
+  uint64_t c = 0;
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "deleted", cols, c, true) ==
+          0);
+  db.commit();
+  // 1. The row groups: the load, with no ANALYZE yet.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::loader_t *l = nullptr;
+  REQUIRE(sm3::tbl_load_open(t, l) == 0);
+  for (int i = 0; i < 12000; i++) {
+    sm2::datum_t d[2] = {sm2::datum_from_int32(i),
+                         sm2::datum_from_int32(i % 100 < 10 ? i % 100 + 1 : 0)};
+    bool null[2] = {false, false};
+    uint64_t id = 0;
+    REQUIRE(sm3::tbl_load_add(l, d, null, id) == 0);
+  }
+  REQUIRE(sm3::tbl_load_close(l) == 0);
+  sm3::tbl_close(t);
+  db.commit();
+  // 2. The deletes, ten from each row group, the first rows loaded.
+  const std::vector<rgv_t> rgs = rg_ids(db, c);
+  REQUIRE(rgs.size() == 120);
+  for (const rgv_t &rg : rgs) {
+    delete_in(db, c, rg, 10);
+  }
+  // 3. and 4. ANALYZE; the rows are in, so a load of none.
+  const double got =
+      analyzed_distinct(db, c, 0, [](int, sm2::datum_t *, bool *) {}, 1);
+  CHECK(got == 1.0);
 }
 
 namespace {

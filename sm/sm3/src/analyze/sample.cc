@@ -350,9 +350,11 @@ constexpr uint64_t sample_rgs = 100;
  * apart, as a column that grows with the _id is. No file is read.
  * 1. Take each row group's min, max and distinct count of the column.
  *    NaN and the infinities are in the count and not in the range:
- *    leave them out of it, and note which the row groups have. Give
- *    up, with 0, if one has no min or has a cut min or max: a long
- *    text's.
+ *    leave them out of it, and note which the row groups have. A dead
+ *    row takes at most one value from the count: take off the row
+ *    group's dead rows, and note a special value only of a row group
+ *    with none. Give up, with 0, if one has no min or has a cut min or
+ *    max: a long text's.
  * 2. Sort the ranges by min, then max.
  * 3. Walk them, in groups. A range that starts below the highest max
  *    of its group overlaps it, and joins it. One that starts at that
@@ -388,11 +390,16 @@ double rg_distinct_of(const std::vector<sm3::rg_meta_t> &metas,
       return 0;
     }
     const sm2::cg_stats_t &st = col->stats;
-    nan = nan || st.has_nan;
-    pos_inf = pos_inf || st.has_pos_inf;
-    neg_inf = neg_inf || st.has_neg_inf;
+    const uint64_t dead = metas[i].rows - live[i];
+    if (0 == dead) {
+      nan = nan || st.has_nan;
+      pos_inf = pos_inf || st.has_pos_inf;
+      neg_inf = neg_inf || st.has_neg_inf;
+    }
     const uint32_t specials = st.has_nan + st.has_pos_inf + st.has_neg_inf;
-    const uint32_t finite = st.distinct > specials ? st.distinct - specials : 0;
+    const uint64_t counted =
+        st.distinct > specials ? st.distinct - specials : 0;
+    const uint32_t finite = counted > dead ? counted - dead : 0;
     if (0 == finite) {
       continue;
     }
@@ -503,8 +510,10 @@ int sample_columnar(sm3::table_t *table, uint64_t want, std::mt19937_64 &rng,
   const uint64_t want_rg = want - want_delta;
   // The distinct values the RG keys say, for what a sample of row
   // groups cannot see (dg issue 37). A sample of every row sees them
-  // all. This comes before the reads, which take the row groups' metas.
-  if (total > want) {
+  // all: the budget covers the rows and every row group is read (dg
+  // issue 56). This comes before the reads, which take the row groups'
+  // metas.
+  if (total > want || rgs.size() > sample_rgs) {
     for (size_t c = 0; c < def.columns.size(); c++) {
       out.rg_distinct.push_back(
           def.columns[c].dropped

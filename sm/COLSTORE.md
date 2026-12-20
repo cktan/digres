@@ -1310,16 +1310,19 @@ A scan at a snapshot:
   100 RGs sees a value of a column that grows with the `_id` in
   each of its rows, and takes the values it saw for all there
   are: 3,000,000 rows of 3,001 values gave 1,004 (dg issue 37).
-  The RG keys of every RG give each CG's range and distinct count.
-  Ranges that overlap form a group, which counts as its largest
-  RG does, and never counts a value twice. The groups' counts add,
-  less one where a group starts at the value the one before ends
-  at, and plus one for each of NaN and the infinities that an RG
-  has: they are in an RG's count and not in its range. The sum is
-  a floor under the sample's. A column that is not clustered is
-  one group, and its floor is low. A column with a long text, or
-  with no value, keeps the sample's count. A sample of every row
-  skips the pass.
+  The RG keys of every RG give each CG's range and distinct
+  count. Ranges that overlap form a group, which counts as its
+  largest RG does, and never counts a value twice. The groups'
+  counts add, less one where a group starts at the value the one
+  before ends at, and plus one for each of NaN and the infinities
+  that an RG has: they are in an RG's count and not in its range.
+  The sum is a floor under the sample's. An RG's count is less
+  its dead rows, as each takes at most one value, and a special
+  value counts only from an RG with none. A column that is not
+  clustered is one group, and its floor is low. A column with a
+  long text, or with no value, keeps the sample's count. A sample
+  of every row skips the pass: the row budget covers the rows,
+  and every RG is read, which is at most 100.
 
 ### 12.2 The filter
 

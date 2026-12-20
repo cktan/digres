@@ -14342,3 +14342,16 @@ measures of the moves into ty, steps 458 to 464.
 - **Test**: `sm/sm3/test/test_colstore.cc`, with NaN and the
   infinities, overlapping ranges, and a dropped column.
 
+## Step 493: the distinct floor leaves out dead rows, and a reload frees its form
+
+- **Before**: the floor of step 492 was skipped whenever the row
+  budget covered the table, though the sample read 100 row groups
+  (dg issue 56); counted the values of deleted rows (dg issue
+  57); and the sm index form lived outside the index's context,
+  so a reload left one allocated (dg issue 58).
+- **Now**: the pass is skipped only if every row group is read
+  and the budget covers the rows; an RG's count is less its dead
+  rows; the form is in `rd_indexcxt`, which cleanup deletes.
+- **Test**: `sm/sm3/test/test_colstore.cc` for the first two.
+  None for the third: no way is known to see a memory context
+  from a test.
