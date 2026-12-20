@@ -1283,7 +1283,7 @@ them.
 
 ### dg issue 45: an ON CONFLICT insert is not counted to a seal
 
-**Open (P3).** Found 2026-12-20 on the debug build, while testing
+**Closed 2026-12-20 (was P3).** Found 2026-12-20 on the debug build, while testing
 dg issue 42. The rows that `INSERT ... ON CONFLICT` puts into a
 column store table queue no seal, however many they are. They
 stay in the delta store until a scan that reads a full RG's rows
@@ -1310,10 +1310,16 @@ insert calls, does not. Both are in
 counts each row
 ([`COLSTORE.md`](sm/COLSTORE.md#104-when-the-seal-runs) §10.4).
 
-**What closes it.** Call `count_delta()` in
-`tbl_insert_arbiter()` for a row it inserts in a column store
-table, and not for a row it finds. Test it in sm3 and `rel`: the
-inserts alone queue the seal, with no scan.
+**The fix.** `tbl_insert_arbiter()` calls `count_delta()` when it
+inserts a row into a column store table, after the row and its
+index entries are in. A row it finds returns earlier and counts
+nothing. The cost is the one `tbl_insert()` already pays.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`: 99 rows inserted by
+`tbl_insert_arbiter()` queue no seal, and the hundredth queues it,
+with no scan. It failed before the fix. `rel` has no `ON CONFLICT`
+command, and dg cannot see a seal without a listing of the data
+directory, so neither has a test.
 
 ### dg issue 46: rollback can close a live cursor's table
 

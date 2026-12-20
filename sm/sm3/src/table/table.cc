@@ -1107,6 +1107,11 @@ look:
     }
   }
   id = r;
+  // The row is in: the delta grows toward its seal, as an insert's does
+  // (§10.4). A row found, which returned above, adds nothing.
+  if (def.column_store) {
+    return count_delta(table, values, isnull);
+  }
   return 0;
 }
 

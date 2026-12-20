@@ -5527,6 +5527,44 @@ TEST_CASE("a commit seals at a row group's bytes; a load writes them") {
   CHECK(scan_rows(db, d).size() == 250);
 }
 
+// Verify an insert that takes the arbiter path queues the seal as a
+// plain insert does, with no scan (../COLSTORE.md §10.4; dg issue 45).
+// 1. Row groups full at 100 rows' bytes; attach a sealer; commit 99
+//    rows of 1,000 bytes by tbl_insert_arbiter: no row group.
+// 2. Commit one more the same way: the table is queued and sealed,
+//    100 rows, and no scan has run.
+TEST_CASE("an arbiter insert queues the seal at a row group's bytes") {
+  col_db_t db;
+  REQUIRE(sm3::cat_set_rg_bytes(db.cat, 100 * wide_bytes(1000)) == 0);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  attach_sealer(db);
+  auto arbiter_insert = [&](int from, int to) {
+    db.begin();
+    sm3::table_t *t = nullptr;
+    REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+    for (int i = from; i < to; i++) {
+      row_t r(i, std::string(1000, 'a' + i % 26));
+      uint64_t id = 0;
+      REQUIRE_MESSAGE(0 == sm3::tbl_insert_arbiter(t, r.d, r.null, {}, id),
+                      sm1::errmsg());
+    }
+    sm3::tbl_close(t);
+    db.commit();
+  };
+  // 1. Not yet.
+  arbiter_insert(0, 99);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, c) == 0);
+  // 2. Now, with no scan between.
+  arbiter_insert(99, 100);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, c) == 1);
+  CHECK(rg_rows(db, c) == 100);
+  sm3::sealer_detach(db.cat);
+}
+
 // Verify a row group full at its bytes is compacted, not eliminated,
 // while half of its own rows live, and eliminated under half
 // (../COLSTORE.md §11.3).
