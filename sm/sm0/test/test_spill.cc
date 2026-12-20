@@ -20,10 +20,42 @@
 
 #include <filesystem>
 #include <map>
+#include <new>
 #include <random>
 #include <set>
 #include <string>
 #include <vector>
+
+namespace {
+
+/*
+ * Allocations until the next one fails, for a test of the spill's cleanup:
+ * -1 for none. The test program's operator new counts down here, and
+ * throws std::bad_alloc at 0, once.
+ */
+thread_local long fail_in = -1;
+
+} // namespace
+
+/* The program's operator new: as the default, but it fails when armed. */
+void *operator new(std::size_t n) {
+  if (0 == fail_in) {
+    fail_in = -1;
+    throw std::bad_alloc();
+  }
+  if (fail_in > 0) {
+    --fail_in;
+  }
+  void *p = malloc(0 == n ? 1 : n);
+  if (nullptr == p) {
+    throw std::bad_alloc();
+  }
+  return p;
+}
+
+/* The program's operator delete, to match. */
+void operator delete(void *p) noexcept { free(p); }
+void operator delete(void *p, std::size_t) noexcept { free(p); }
 
 namespace {
 
@@ -352,4 +384,85 @@ TEST_CASE("spill: raw bytes, by hash") {
   CHECK(SM_ERR_INVALID == sm0::errnum());
   sp.reset();
   rec.reset();
+}
+
+// Verify a spill that fails to allocate, at any point, is cleaned up: no
+// crash, and no file or registry entry left.
+// 1. For each n from 0, let the nth allocation fail, from the open of a
+//    spill of 16 buckets with a filter, and 40 puts after it.
+// 2. Catch the failure, and let the spill and the registry go.
+// 3. Confirm the directory is empty each time, until a run has no failure.
+TEST_CASE("spill: an allocation failure at any point") {
+  dir_t dir;
+  bool failed = true;
+  int fails = 0;
+  for (long n = 0; failed && n < 400; n++) {
+    failed = false;
+    {
+      auto reg = make_registry(dir.path);
+      sm0::spill_ptr_t sp;
+      sm0::spill_options_t opt;
+      opt.buckets = 16;
+      opt.bloom = true;
+      opt.bloom_bits = 1u << 12;
+      fail_in = n;
+      try {
+        if (0 == sm0::spill_open(reg.get(), opt, sp)) {
+          for (int i = 0; i < 40; i++) {
+            sm0::spill_put(sp.get(), hash_of(i), rec_of(i));
+          }
+        }
+      } catch (const std::bad_alloc &) {
+        failed = true;
+        fails++;
+      }
+      fail_in = -1;
+    }
+    CHECK(0 == dir.files());
+  }
+  CHECK(fails > 10);
+  CHECK(!failed);
+}
+
+namespace {
+
+/* A host that grants nothing, and counts the asks. */
+int refusing_grow(void *ctx, uint64_t) {
+  ++*static_cast<int *>(ctx);
+  return -1;
+}
+
+} // namespace
+
+// Verify spill_close stops at the first failure: a host that refuses a
+// growth is asked once, and the files after it are discarded.
+// 1. Open a raw registry whose host refuses every growth, and a spill of 8
+//    buckets, and write a row to each, which the buffers hold.
+// 2. Close the spill: it fails with SM_ERR_DISKFULL.
+// 3. Confirm the host was asked once, and then, with the spill freed and
+//    the registry gone, no file is left.
+TEST_CASE("spill: close stops at the first refusal") {
+  dir_t dir;
+  int asks = 0;
+  sm0::rfile_options_t ropt;
+  ropt.dir = dir.path;
+  ropt.raw = true;
+  ropt.grow = refusing_grow;
+  ropt.hook_ctx = &asks;
+  sm0::rfile_registry_ptr_t reg;
+  REQUIRE(0 == sm0::rfile_registry_open(ropt, reg));
+  sm0::spill_options_t opt;
+  opt.buckets = 8;
+  sm0::spill_ptr_t sp;
+  REQUIRE(0 == sm0::spill_open(reg.get(), opt, sp));
+  for (uint64_t b = 0; b < 8; b++) {
+    REQUIRE(0 == sm0::spill_write(sp.get(), b, "0123456789", 10));
+  }
+  CHECK(0 == asks);
+  CHECK(-1 == sm0::spill_close(sp.get()));
+  CHECK(SM_ERR_DISKFULL == sm0::errnum());
+  CHECK(1 == asks);
+  sp.reset();
+  reg.reset();
+  CHECK(0 == dir.files());
 }

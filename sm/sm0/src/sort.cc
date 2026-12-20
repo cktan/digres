@@ -322,10 +322,12 @@ struct run_t {
 struct reader_t {
   size_t run;                       /* the run's place in sort_t::runs */
   uint64_t left = 0;                /* the records not yet stepped to */
+  uint64_t unchecked = 0;           /* the bytes read since the last look */
   sm0::rfilescan_t *scan = nullptr; /* closed at the last record */
 
   reader_t() = default;
-  reader_t(reader_t &&o) noexcept : run(o.run), left(o.left), scan(o.scan) {
+  reader_t(reader_t &&o) noexcept
+      : run(o.run), left(o.left), unchecked(o.unchecked), scan(o.scan) {
     o.scan = nullptr;
   }
   reader_t(const reader_t &) = delete;
@@ -543,9 +545,14 @@ int step_reader(sort_t *sort, reader_t &r, const char *&record) {
     run.id = 0;
     return 1;
   }
-  // A host's stop function is dear: look once in a while.
-  if (0 == r.left % interrupt_interval && 0 != check_interrupt()) {
-    return -1;
+  // A host's stop function is dear: look once for each buffer's worth of
+  // bytes read, as a read of the file would, and not for each record. A run
+  // of few records, or one of big records, is looked at as often.
+  if (r.unchecked >= sort->options.buffer_bytes) {
+    r.unchecked = 0;
+    if (0 != check_interrupt()) {
+      return -1;
+    }
   }
   const void *data;
   size_t avail;
@@ -568,6 +575,7 @@ int step_reader(sort_t *sort, reader_t &r, const char *&record) {
   }
   record = static_cast<const char *>(data);
   sm0::rfilescan_consume(r.scan, size);
+  r.unchecked += size;
   r.left--;
   return 0;
 }

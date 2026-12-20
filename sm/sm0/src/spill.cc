@@ -57,9 +57,17 @@ struct bloom_t {
 struct spill_t {
   rfile_registry_ptr_t hold; /* the registry lives while the spill does */
   rfile_registry_t *reg = nullptr;
-  std::vector<int> id;         /* each bucket's file */
-  std::vector<rfile_t *> file; /* open while writing */
-  std::vector<uint64_t> rows;  /* each bucket's records */
+  /*
+   * The buckets, in one vector: one allocation that may fail, so that a
+   * spill that is part made is whole as far as it goes, and spill_free
+   * can walk it.
+   */
+  struct bucket_t {
+    int id = 0;              /* its file in the registry; 0 for none */
+    rfile_t *file = nullptr; /* open while writing */
+    uint64_t rows = 0;       /* its records */
+  };
+  std::vector<bucket_t> bucket;
   uint64_t bytes = 0;
   bool closed = false;
   bloom_t bloom;
@@ -75,15 +83,13 @@ int spill_open(rfile_registry_t *reg, const spill_options_t &options,
   spill_ptr_t sp(new spill_t);
   sp->hold = rfile_registry_ref(reg);
   sp->reg = reg;
-  sp->id.assign(options.buckets, 0);
-  sp->file.assign(options.buckets, nullptr);
-  sp->rows.assign(options.buckets, 0);
+  sp->bucket.assign(options.buckets, spill_t::bucket_t{});
   if (options.bloom) {
     sp->has_bloom = true;
     sp->bloom.init(options.bloom_bits);
   }
   for (int b = 0; b < options.buckets; b++) {
-    if (0 != rfile_new(reg, sp->id[b])) {
+    if (0 != rfile_new(reg, sp->bucket[b].id)) {
       return -1;
     }
   }
@@ -97,36 +103,35 @@ void spill_free(spill_t *spill) {
   if (nullptr == spill) {
     return;
   }
-  for (size_t b = 0; b < spill->id.size(); b++) {
-    if (nullptr != spill->file[b]) {
-      rfile_close(spill->file[b], true);
-    } else if (0 != spill->id[b]) {
-      rfile_drop(spill->reg, spill->id[b]);
+  for (spill_t::bucket_t &bk : spill->bucket) {
+    if (nullptr != bk.file) {
+      rfile_close(bk.file, true);
+    } else if (0 != bk.id) {
+      rfile_drop(spill->reg, bk.id);
     }
   }
   delete spill;
 }
 
 int spill_buckets(const spill_t *spill) {
-  return static_cast<int>(spill->id.size());
+  return static_cast<int>(spill->bucket.size());
 }
 
 int spill_emplace(spill_t *spill, uint64_t hval, uint32_t len, void *&dest) {
   if (spill->closed) {
     return set_error(SM_ERR_INVALID, "spill: the writes are over");
   }
-  const size_t b = hval % spill->id.size();
-  if (nullptr == spill->file[b] &&
-      0 != rfile_open(spill->reg, spill->id[b], spill->file[b])) {
+  spill_t::bucket_t &bk = spill->bucket[hval % spill->bucket.size()];
+  if (nullptr == bk.file && 0 != rfile_open(spill->reg, bk.id, bk.file)) {
     return -1;
   }
-  if (0 != rfile_emplace(spill->file[b], len, hval, dest)) {
+  if (0 != rfile_emplace(bk.file, len, hval, dest)) {
     return -1;
   }
   if (spill->has_bloom) {
     spill->bloom.add(hval);
   }
-  spill->rows[b]++;
+  bk.rows++;
   spill->bytes += len;
   return 0;
 }
@@ -149,49 +154,54 @@ int spill_write(spill_t *spill, uint64_t hval, const void *data, size_t n) {
   if (spill->closed) {
     return set_error(SM_ERR_INVALID, "spill: the writes are over");
   }
-  const size_t b = hval % spill->id.size();
-  if (nullptr == spill->file[b] &&
-      0 != rfile_open(spill->reg, spill->id[b], spill->file[b])) {
+  spill_t::bucket_t &bk = spill->bucket[hval % spill->bucket.size()];
+  if (nullptr == bk.file && 0 != rfile_open(spill->reg, bk.id, bk.file)) {
     return -1;
   }
-  if (0 != rfile_write(spill->file[b], data, n)) {
+  if (0 != rfile_write(bk.file, data, n)) {
     return -1;
   }
   if (spill->has_bloom) {
     spill->bloom.add(hval);
   }
-  spill->rows[b]++;
+  bk.rows++;
   spill->bytes += n;
   return 0;
 }
 
 int spill_close(spill_t *spill) {
   int rc = 0;
-  for (size_t b = 0; b < spill->file.size(); b++) {
-    if (nullptr != spill->file[b]) {
-      // Every file is closed, and the first error is the one kept.
-      if (0 != rfile_close(spill->file[b], false) && 0 == rc) {
-        rc = -1;
-      }
-      spill->file[b] = nullptr;
+  for (spill_t::bucket_t &bk : spill->bucket) {
+    if (nullptr == bk.file) {
+      continue;
     }
+    if (0 != rc) {
+      // The first failure ends it: a host that refuses a file's growth
+      // would be asked again, and an error of its own for each. The rest
+      // are discarded, buffers unwritten, and the files deleted.
+      rfile_close(bk.file, true);
+      bk.id = 0;
+    } else if (0 != rfile_close(bk.file, false)) {
+      rc = -1;
+    }
+    bk.file = nullptr;
   }
   spill->closed = true;
   return rc;
 }
 
 int spill_rfile_id(const spill_t *spill, int bucket) {
-  return spill->id[bucket];
+  return spill->bucket[bucket].id;
 }
 
 uint64_t spill_rows(const spill_t *spill, int bucket) {
-  return spill->rows[bucket];
+  return spill->bucket[bucket].rows;
 }
 
 uint64_t spill_rows(const spill_t *spill) {
   uint64_t n = 0;
-  for (uint64_t r : spill->rows) {
-    n += r;
+  for (const spill_t::bucket_t &bk : spill->bucket) {
+    n += bk.rows;
   }
   return n;
 }

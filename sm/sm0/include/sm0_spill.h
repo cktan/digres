@@ -105,7 +105,10 @@ int spill_write(spill_t *spill, uint64_t hval, const void *data, size_t n);
 
 /*
  * End the writes: flush and close every file, which stays to be read
- * by its id. It may be called again.
+ * by its id. It may be called again. At the first failure the call stops
+ * writing: the files after it are discarded, with their buffers, and
+ * deleted, so that a host that refuses a growth is asked once. The spill
+ * is then good for spill_free alone.
  */
 int spill_close(spill_t *spill);
 

@@ -117,7 +117,10 @@ For each batch:
 
 1. List the live rows. Make room: if the groups plus the rows
    could pass 1/1.5 of the entries, double the table first, and
-   put the rows in again from their stored hashes.
+   put the rows in again from their stored hashes. If the limit
+   has no room for that table and one block of rows, take the
+   largest table that fits. The table then makes a group only
+   while it is under 1/1.5 of its entries, and is full after.
 2. Hash each key column in a loop of its own: a Murmur
    finalizer of the value, a fixed hash for a null, and the
    columns combined in order. Compute the first place and the

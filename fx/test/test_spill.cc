@@ -381,8 +381,10 @@ TEST_CASE("spill: a seed splits a bucket") {
 
 // Verify a full table stays full, and keeps its groups whole.
 // 1. Make 2,000 groups: the table is not full.
-// 2. Feed 4,000 keys, 1,000 of them known: the table goes full at the
-//    batch, the known keys find their rows, the others miss, in order.
+// 2. Feed 4,000 keys, 1,000 of them known: the limit has no room for a
+//    table of the batch, so the table takes new groups to its threshold of
+//    2,730 (4,096 entries over the load factor), and goes full. The known
+//    keys find their rows, the others miss, in order.
 // 3. Feed known keys and unknown ones again: no group is made, and a key
 //    that missed misses again, with the same hash.
 TEST_CASE("spill: a full table stays full") {
@@ -418,27 +420,29 @@ TEST_CASE("spill: a full table stays full") {
     keys[i] = 1000 + i;
   feed(keys, nmiss);
   CHECK(t.full());
-  CHECK(2000 == t.count());
-  CHECK(3000 == nmiss); /* keys 2000..4999 */
+  CHECK(2730 == t.count());
+  CHECK(2270 == nmiss); /* keys 2730..4999 */
   for (uint32_t j = 0; j < nmiss; ++j) {
-    CHECK(j + 1000 == miss[j]);
+    CHECK(j + 1730 == miss[j]);
     hash_of[keys[miss[j]]] = t.hash(miss[j]);
   }
   for (int i = 0; i < 1000; ++i)
     CHECK(row[1000 + i] == addr[i]);
+  for (int i = 1000; i < 1730; ++i)
+    row[1000 + i] = addr[i]; /* the groups made: keys 2000..2729 */
 
   // 3.
   keys = {5, 4999, 1999, 2000, 3500, 0};
   feed(keys, nmiss);
-  CHECK(2000 == t.count());
-  CHECK(3 == nmiss);
+  CHECK(2730 == t.count());
+  CHECK(2 == nmiss);
   CHECK(1 == miss[0]);
-  CHECK(3 == miss[1]);
-  CHECK(4 == miss[2]);
+  CHECK(4 == miss[1]);
   CHECK(hash_of[4999] == t.hash(1));
   CHECK(hash_of[3500] == t.hash(4));
   CHECK(row[5] == addr[0]);
   CHECK(row[1999] == addr[2]);
+  CHECK(row[2000] == addr[3]);
   CHECK(row[0] == addr[5]);
 }
 
@@ -725,6 +729,35 @@ TEST_CASE("spill: keys that differ in high bits, and two keys") {
   CHECK(fake.gone.size() > 0);
 }
 
+// Verify a table whose limit cannot take the room for a whole batch of new
+// groups still takes the groups that fit, whatever the batch size.
+// 1. Run 20,000 rows of one key, in batches of 10,000, with no limit, and
+//    with limits from 300 KB, where a block of rows and the smallest table
+//    leave no room for the table of a batch of new groups.
+// 2. Run 26,000 rows of 6,000 keys the same way.
+// 3. Confirm each limited run gives the groups of the run with no limit,
+//    and no file is left.
+TEST_CASE("spill: a limit with no room for a batch of new groups") {
+  for (uint32_t nkeys : {1u, 6000u}) {
+    const data_t d = make_data(nkeys == 1 ? 20000 : 26000, nkeys);
+    groups_t want;
+    mem_source_t s0 = source_of(d);
+    REQUIRE(0 == collect(group_plan(), s0, want));
+    for (uint64_t kb : {300, 320, 400, 600}) {
+      fake_spill_t fake;
+      fx_plan_t plan = group_plan();
+      plan.memory_limit = kb * 1024;
+      plan.spill = spill_of(fake);
+      mem_source_t s = source_of(d);
+      groups_t got;
+      INFO("keys ", nkeys, ", limit ", kb, " KB");
+      CHECK(0 == collect(plan, s, got));
+      CHECK(want == got);
+      CHECK(0 == fake.live());
+    }
+  }
+}
+
 // Verify a host that refuses a file's growth ends the plan with
 // FX_ERR_SPILL, and every file is deleted.
 // 1. For the 1st, 3rd and 8th call of the host's grow, run a plan that
@@ -732,12 +765,14 @@ TEST_CASE("spill: keys that differ in high bits, and two keys") {
 // 2. Confirm the plan fails with FX_ERR_SPILL if the call was made, and
 //    that it gives the right groups if the call was never made.
 // 3. Confirm no file is left after fx_close, and the source is closed.
+// 4. Confirm the host was not asked again after its refusal: a host that
+//    raises an error for each refusal would run out of room for them.
 TEST_CASE("spill: a host that refuses") {
   const data_t d = make_data(30000, 9000);
   groups_t want;
   mem_source_t s0 = source_of(d);
   REQUIRE(0 == collect(group_plan(), s0, want));
-  for (int at : {1, 3, 8}) {
+  for (int at : {1, 3, 8, 16, 17, 24, 40}) {
     fake_spill_t fake;
     fake.fail_at = at;
     fx_plan_t plan = group_plan();
@@ -751,6 +786,7 @@ TEST_CASE("spill: a host that refuses") {
     if (fake.grows >= at) {
       CHECK(-1 == rc);
       CHECK(FX_ERR_SPILL == fx_errnum());
+      CHECK(at == fake.grows);
     } else {
       CHECK(0 == rc);
       CHECK(want == got);

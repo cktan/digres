@@ -227,8 +227,9 @@ hold none between spills.
 ### 1.11 Interrupts
 
 The Sort looks for an interrupt every 4,096 records put, at each
-read of a run, and, under unique, at each split of 4,096 items or
-more. An interrupt in the thread's wait mask fails the call with
+buffer's worth of bytes read from a run, and, under unique, at
+each split of 4,096 items or more. A run of few records is
+looked at as often as one of many. An interrupt in the thread's wait mask fails the call with
 `SM_ERR_INTERRUPTED`. Without unique, a cancel waits for
 `std::sort`'s run to end: about a second at a budget of 256 MB.
 

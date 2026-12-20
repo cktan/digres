@@ -267,11 +267,11 @@ still ends a COPY.
 
 ### Small Sort runs skip interrupt checks
 
-**Open (P2), introduced by `b71190a7`.** The Sort checks for
-an interrupt when the number of unread records in a run is a
-multiple of 4,096. A run with fewer records can reach EOF
-without checking, even when the merge reads more bytes.
-See [the merge reader](sm/sm0/src/sort.cc).
+**Closed 2026-12-20 (was P2), introduced by `b71190a7`.** The
+Sort checked for an interrupt when the number of unread records
+in a run was a multiple of 4,096. A run with fewer records
+could reach EOF without checking, even when the merge read more
+bytes. See [the merge reader](sm/sm0/src/sort.cc).
 
 **Reproduction on `b71190a7` and `83e33a34`.**
 
@@ -285,23 +285,30 @@ See [the merge reader](sm/sm0/src/sort.cc).
    records and reaches EOF. On `9a493ce7`, the next call
    returned `SM_ERR_INTERRUPTED`.
 
-**What closes it.** Check for interrupts during merge reads
-of small runs. A regression test must cover an interrupt
-after the merge has started.
+**Fix.** The merge reader counts the bytes it has consumed from
+a run, and looks for an interrupt once for each buffer's worth
+([`SORT.md`](sm/SORT.md#111-interrupts) §1.11).
+
+**Tests.** sm0: "an interrupt stops the merge of a small run"
+is the reproduction above, and fails on the old reader.
 
 ### Spill cleanup can crash during allocation failure
 
-**Open (P2), found by inspection of `83e33a34`.**
-`spill_open()` creates the bucket ID vector before the file
-vector. If allocation of the file vector fails, the RAII
-deleter calls `spill_free()`. The loop uses the ID vector's
-size to index the empty file vector. This can crash the
-process before the caller handles the allocation failure.
-See [spill construction and cleanup](sm/sm0/src/spill.cc).
+**Closed 2026-12-20 (was P2), found by inspection of
+`83e33a34`.** `spill_open()` created the bucket ID vector
+before the file vector. If allocation of the file vector
+failed, the RAII deleter called `spill_free()`. The loop used
+the ID vector's size to index the empty file vector. This could
+crash the process before the caller handled the allocation
+failure. See [spill construction and cleanup](sm/sm0/src/spill.cc).
 
-**What closes it.** Make cleanup safe at every stage of
-construction. Verify that an allocation failure leaves the
-registry and its files in a consistent state.
+**Fix.** A spill keeps its buckets in one vector of
+`{id, file, rows}`, so one allocation can fail and
+`spill_free()` walks what exists.
+
+**Tests.** sm0: "spill: an allocation failure at any point"
+fails each allocation of an open and 40 puts in turn, and
+checks that no file is left. On the old code it aborts.
 
 ## 2. Costs to profile
 
@@ -800,8 +807,8 @@ bits through aggregation. Check both results with binary
 
 ### dg issue 33: FX spill can panic while closing files
 
-**Open (P1), partially fixed by `83e33a34`.** The original
-code called `BufFileClose()` during abort cleanup. This could
+**Closed 2026-12-20 (was P1), partially fixed by `83e33a34`.**
+The original code called `BufFileClose()` during abort cleanup. This could
 flush dirty files and stack errors. The row file cleanup now
 discards dirty buffers on abort.
 
@@ -814,17 +821,24 @@ to call the hook after its first refusal. The risk of
 `PANIC` is from code inspection.
 See [the spill callbacks](dg/src/backend/access/sm/fx_scan.c).
 
-**What closes it.** Stop flushing at the first failure.
-Discard the remaining buffers during abort cleanup. Release
-every spill file and preserve the original error.
+**Fix.** `spill_close()` stops writing at the first failure:
+it discards the later files with their buffers and deletes
+them, so a host that refuses a growth is asked once, and one
+held error stays on the error stack
+([`RFILE.md`](sm/RFILE.md#2-spill) §2).
+
+**Tests.** sm0: "spill: close stops at the first refusal". fx:
+"spill: a host that refuses" refuses at 7 different calls, and
+checks the host is never asked after the refusal (on the old
+code it was asked 16 times).
 
 ### dg issue 34: FX spill replay can reject groups that fit
 
-**Open (P2), reproduced on `b71190a7` and `83e33a34`.** The
-FX group table reserves entries as if each row had a new key.
-This reservation can leave too little room for one group.
-Spill replay reads up to 10,000 rows per batch and can
-report `the memory limit holds no group`.
+**Closed 2026-12-20 (was P2), reproduced on `b71190a7` and
+`83e33a34`.** The FX group table reserved entries as if each
+row had a new key. This reservation could leave too little room
+for one group. Spill replay reads up to 10,000 rows per batch
+and could report `the memory limit holds no group`.
 See [the group table](fx/src/fx_group.cc).
 
 **Reproduction.** Set the FX group memory limit to 320 KiB
@@ -835,9 +849,18 @@ replay, send 6,000 distinct keys first, followed by 20,000
 copies of a new key. Use batches of 1,000 for the source.
 The plan fails during replay.
 
-**What closes it.** Size the table so that a group that fits
-can be inserted. The result must be independent of the
-source and spill batch sizes.
+**Fix.** When the limit has no room for a table of the whole
+batch and one block of rows, the table takes the largest one
+that fits, and makes a group only while it is under its load
+threshold ([`FX_DESIGN.md`](fx/FX_DESIGN.md)). `entries_fit()`
+reserves one block of rows, as the old check did not, so the
+table never leaves no room for a group.
+
+**Tests.** fx: "spill: a limit with no room for a batch of new
+groups" runs 1 and 6,000 keys under limits of 300 to 600 KB and
+compares each with the run with no limit; "a full table stays
+full" now expects the table to fill to its threshold of 2,730
+groups, and not to stop at 2,000.
 
 ## 4. RocksDB: known issues
 

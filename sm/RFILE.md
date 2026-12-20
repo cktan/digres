@@ -157,7 +157,10 @@ bucket `hval % buckets`.
    handle opens at its first record.
 3. `spill_close` flushes and closes every handle, and no record
    may be added after. The files stay, to be read by
-   `spill_rfile_id` and `rfilescan_open`.
+   `spill_rfile_id` and `rfilescan_open`. At the first failure
+   it stops writing: it discards the later files with their
+   buffers, so a host that refuses a growth is asked once. Then
+   only `spill_free` is good.
 4. `spill_free` deletes the files.
 
 ### 2.1 Levels

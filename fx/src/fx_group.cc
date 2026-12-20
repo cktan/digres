@@ -145,9 +145,12 @@ void fx_group_table_t::init(const std::vector<fx_type_t> &key_types,
   m_no_match.resize(FX_BATCH_MAX);
 }
 
-/* Whether a table of capacity entries, and the rows, are in the limit. */
+/* Whether a table of capacity entries, and the rows, are in the limit: at
+ * least one block of rows, so that a table is never made that can hold no
+ * group. */
 bool fx_group_table_t::entries_fit(uint64_t capacity) const {
-  return m_block_bytes * m_blocks.size() + capacity * 8 <= m_limit;
+  const uint64_t blocks = m_blocks.empty() ? 1 : m_blocks.size();
+  return m_block_bytes * blocks + capacity * 8 <= m_limit;
 }
 
 /* Free the rows and the entries. */
@@ -295,16 +298,22 @@ int fx_group_table_t::find_or_create(const fx_key_col_t *keys,
   nmiss = 0;
   if (0 == m)
     return 0;
-  // 1. Make room for the whole batch, as if each row were a new group. A
-  //    table that cannot grow is full: it makes no group from now on.
+  // 1. Make room for the whole batch, as if each row were a new group. If
+  //    the limit has no room for that table, take the largest one that
+  //    fits: a group is then made only while the table is under its load
+  //    threshold. A table that cannot hold even the smallest is full.
   if (!m_full) {
-    uint64_t capacity = m_entries.size();
-    if (0 == capacity)
-      capacity = INITIAL_CAPACITY;
+    const uint64_t have = m_entries.size();
+    uint64_t capacity = 0 == have ? INITIAL_CAPACITY : have;
     while (m_count + m > capacity || m_count + m > resize_threshold(capacity))
       capacity *= 2;
-    if (capacity != m_entries.size()) {
-      if (!entries_fit(capacity))
+    if (capacity != have) {
+      const uint64_t least = 0 == have ? INITIAL_CAPACITY : have;
+      while (capacity > least && !entries_fit(capacity))
+        capacity /= 2;
+      if (capacity == have) {
+        // The table stays as it is, and may take groups until its threshold.
+      } else if (!entries_fit(capacity))
         m_full = true;
       else if (0 != resize(capacity))
         return -1;
@@ -318,6 +327,9 @@ int fx_group_table_t::find_or_create(const fx_key_col_t *keys,
   // every row is a miss.
   if (m_entries.empty())
     return take_all(sel, m, miss, nmiss);
+  // The groups the table takes before its load threshold: a batch that fits
+  // the room never reaches it; one that does not fill the limit's table.
+  const uint64_t room = resize_threshold(m_entries.size());
   uint64_t occupied = 0;
   for (uint32_t i = 0; i < m; ++i) {
     m_off[i] = m_hash[i] & m_mask;
@@ -348,6 +360,8 @@ int fx_group_table_t::find_or_create(const fx_key_col_t *keys,
         const uint64_t e = m_entries[off];
         if (0 == e) {
           ++ne;
+          if (m_count >= room)
+            m_full = true; /* the table is at its threshold, and cannot grow */
           uint8_t *row = m_full ? nullptr : new_row();
           if (nullptr == row) {
             if (!m_full)
