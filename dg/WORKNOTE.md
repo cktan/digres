@@ -14316,3 +14316,16 @@ measures of the moves into ty, steps 458 to 464.
   36,000 of a select by primary key. A scan's probes and rows
   add nothing.
 - **Test**: `test/cursor_table.sql`, and `make leaks`.
+
+## Step 491: an open index of sm's is refreshed from sm
+
+- **Before**: a DDL that forgot a table's definition made the next
+  statement reload an index a cursor held open. The reload read the
+  index's `pg_class` row, which digres does not have, and failed:
+  "relation cannot be opened" (dg issue 47).
+- **Now**: `RelationReloadIndexInfo()` builds the index again from
+  sm's definition, copies into the open entry what can change, and
+  frees the new descriptor. The entry stays where it is for the
+  cursor.
+- **Test**: `test/cursor_index_reload.sql`.
+

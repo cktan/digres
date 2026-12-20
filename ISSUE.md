@@ -1390,7 +1390,7 @@ scan reads by, and it closes as the last such scan ends.
 
 ### dg issue 47: a DDL makes an index a cursor reads unusable
 
-**Open (P2), reproduced on `6c632c39`.** A cursor reads a table
+**Closed 2026-12-20 (was P2), reproduced on `6c632c39`.** A cursor reads a table
 by an index. A DDL in the same transaction then changes what
 digres caches of the table, as a foreign key made to it does.
 The next statement that opens the index can fail:
@@ -1412,8 +1412,19 @@ does not drop its entry but loads it again in place.
 of `pg_class` for that, through `ScanPgRelation()`, which always
 fails in digres.
 
-**What closes it.** Load an index of sm's again from sm's
-definition, as `RelationBuildSmIndexDesc()` builds it.
+**The fix.** `RelationReloadIndexInfo()` refreshes an index of sm's
+in place, from sm's definition. It builds the descriptor again
+with `RelationBuildSmIndexDesc()`, copies into the open entry its
+`pg_class` form, its sm version and the flags of its `pg_index`
+form, and frees the new one. The entry's columns and access
+method data stay where they are, as a cursor may use them. An
+index that sm no longer has is an error, as for a table.
+
+**Tests.** `dg/test/cursor_index_reload.sql`: a cursor on an index,
+`ALTER TABLE ... ADD FOREIGN KEY` on a table with rows, in a
+transaction and in a savepoint that rolls back; the cursor reads
+the rest, and a second cursor reads by the same index. It fails
+without the fix with the error above.
 
 ### dg issue 48: savepoint rollback can delay a column store seal
 

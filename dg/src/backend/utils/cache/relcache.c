@@ -2695,6 +2695,36 @@ static void RelationReloadIndexInfo(Relation relation) {
   }
 
   /*
+   * An index of sm's has no pg_class row to read.  Refresh it from sm's
+   * definition, in place: a cursor may hold it open.
+   * 1. Build the descriptor again from sm's definition of the index.
+   * 2. Copy into the entry what can change: its pg_class form, its sm
+   *    version and the flags of its pg_index form.
+   * 3. Free the new descriptor.
+   */
+  if (RelationGetRelid(relation) >= FirstNormalObjectId) {
+    Oid table = smstore_index_table(RelationGetRelid(relation));
+    Relation fresh =
+        OidIsValid(table)
+            ? RelationBuildSmIndexDesc(RelationGetRelid(relation), table, false)
+            : NULL;
+
+    if (fresh == NULL)
+      elog(ERROR, "index %u is gone from sm while in use",
+           RelationGetRelid(relation));
+    memcpy(relation->rd_rel, fresh->rd_rel, CLASS_TUPLE_SIZE);
+    relation->rd_smversion = fresh->rd_smversion;
+    relation->rd_index->indisunique = fresh->rd_index->indisunique;
+    relation->rd_index->indisprimary = fresh->rd_index->indisprimary;
+    relation->rd_index->indisvalid = fresh->rd_index->indisvalid;
+    relation->rd_index->indisready = fresh->rd_index->indisready;
+    relation->rd_index->indislive = fresh->rd_index->indislive;
+    RelationDestroyRelation(fresh, false);
+    relation->rd_isvalid = true;
+    return;
+  }
+
+  /*
    * Read the pg_class row
    *
    * Don't try to use an indexscan of pg_class_oid_index to reload the info
