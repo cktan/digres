@@ -2091,7 +2091,7 @@ still pass.
 
 ### dg issue 65: one delete per row group can drop a float column's count
 
-**Open (P3), measured 2026-12-21 with a prototype on
+**In progress (P3), on `wip-dg-issue-65`, measured 2026-12-21 with a prototype on
 `be1cc966`; the code it names is unchanged on `62bf22bd`.**
 After one delete in each row group (RG), `ANALYZE` can record a
 third or less of the distinct values of a `float8` column that
