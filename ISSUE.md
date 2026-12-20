@@ -1168,6 +1168,40 @@ section 13. dg: `server.sh`, at REPEATABLE READ, and
 too. All but `s13`, which needs the new call, failed on the old
 code.
 
+### dg issue 45: an ON CONFLICT insert is not counted to a seal
+
+**Open (P3).** Found 2026-12-20 on the debug build, while testing
+dg issue 42. The rows that `INSERT ... ON CONFLICT` puts into a
+column store table queue no seal, however many they are. They
+stay in the delta store until a scan that reads a full RG's rows
+queues one. Query results are correct.
+
+**Reproduction.** On a debug build, where an RG is full at 1,000
+rows:
+
+```sql
+CREATE TABLE t (id int, v int) WITH (storage = columnar);
+INSERT INTO t SELECT i, 0 FROM generate_series(1, 900) i
+  ON CONFLICT DO NOTHING;
+INSERT INTO t SELECT i, 0 FROM generate_series(901, 1100) i
+  ON CONFLICT DO NOTHING;
+-- No CG file is written in 5 seconds.
+SELECT count(*) FROM t;
+-- The first CG file is there in less than a second.
+```
+
+**Cause.** `tbl_insert()` counts the row toward the seal with
+`count_delta()`. `tbl_insert_arbiter()`, which an `ON CONFLICT`
+insert calls, does not. Both are in
+`sm/sm3/src/table/table.cc`. The design says that the insert path
+counts each row
+([`COLSTORE.md`](sm/COLSTORE.md#104-when-the-seal-runs) §10.4).
+
+**What closes it.** Call `count_delta()` in
+`tbl_insert_arbiter()` for a row it inserts in a column store
+table, and not for a row it finds. Test it in sm3 and `rel`: the
+inserts alone queue the seal, with no scan.
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
