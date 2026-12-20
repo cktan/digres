@@ -267,11 +267,11 @@ still ends a COPY.
 
 ### Small Sort runs skip interrupt checks
 
-**Closed 2026-12-20 (was P2), introduced by `b71190a7`.** The
-Sort checked for an interrupt when the number of unread records
-in a run was a multiple of 4,096. A run with fewer records
-could reach EOF without checking, even when the merge read more
-bytes. See [the merge reader](sm/sm0/src/sort.cc).
+**Open (P2), partially fixed by `c0256206`.** After
+`b71190a7`, the Sort checked for an interrupt when the number
+of unread records in a run was a multiple of 4,096. A shorter
+run could reach EOF without checking, even when the merge
+read more bytes. See [the merge reader](sm/sm0/src/sort.cc).
 
 **Reproduction on `b71190a7` and `83e33a34`.**
 
@@ -285,12 +285,24 @@ bytes. See [the merge reader](sm/sm0/src/sort.cc).
    records and reaches EOF. On `9a493ce7`, the next call
    returned `SM_ERR_INTERRUPTED`.
 
-**Fix.** The merge reader counts the bytes it has consumed from
-a run, and looks for an interrupt once for each buffer's worth
-([`SORT.md`](sm/SORT.md#111-interrupts) §1.11).
+**Partial fix.** The merge reader now checks after it has
+consumed a buffer's worth of bytes. The sm0 test
+"an interrupt stops the merge of a small run" passes.
 
-**Tests.** sm0: "an interrupt stops the merge of a small run"
-is the reproduction above, and fails on the old reader.
+**Mixed-size reproduction on `c0256206`.**
+
+1. Spill one run with keys `a` and `b` and a 32-byte read
+   buffer. Give `a` a 1-byte value and `b` a 128-byte value.
+2. Start the merge.
+3. Read `a`.
+4. Enable an interrupt in the thread's wait mask.
+5. Raise that interrupt on the calling thread.
+6. Read the next record. The merge reads and returns `b`.
+   On `9a493ce7`, this call returned `SM_ERR_INTERRUPTED`.
+
+**What closes it.** Check for an interrupt before a merge
+read needs more bytes. The mixed-size run must stop before
+it returns `b`.
 
 ### Spill cleanup can crash during allocation failure
 
@@ -867,6 +879,39 @@ groups" runs 1 and 6,000 keys under limits of 300 to 600 KB and
 compares each with the run with no limit; "a full table stays
 full" now expects the table to fill to its threshold of 2,730
 groups, and not to stop at 2,000.
+
+### dg issue 35: an LSM scan leaks its read batch on error
+
+**Open (P2), introduced by `a5d9d9df` and reproduced on
+`c0256206`.** The read ahead path allocates a batch handle.
+`smstore_endscan()` frees it during executor shutdown. A
+failed portal skips that shutdown. Transaction abort
+releases the RocksDB iterator, and the batch handle stays
+allocated. See [the read ahead path][lsm-batch].
+
+**Reproduction.** Run these statements in psql with
+`ON_ERROR_STOP` off so the final scan runs after the error.
+
+```sql
+CREATE TABLE review_batch (id int PRIMARY KEY, k int, payload int);
+INSERT INTO review_batch
+SELECT i, 1, i FROM generate_series(1, 100) AS i;
+CREATE INDEX review_batch_k ON review_batch (k);
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+SELECT sum(payload) FROM review_batch WHERE k = 1;
+SELECT sum(100 / (payload - 10)) FROM review_batch WHERE k = 1;
+SELECT sum(payload) FROM review_batch WHERE k = 1;
+```
+
+The debugger trace shows three allocations and two frees.
+The failed scan leaks its handle.
+
+**What closes it.** Give the batch handle an owner that
+releases it when a query fails. Verify one free for each
+allocation in the reproduction.
+
+[lsm-batch]: dg/src/backend/access/sm/smstore.c
 
 ## 4. RocksDB: known issues
 
