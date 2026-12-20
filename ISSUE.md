@@ -267,11 +267,12 @@ still ends a COPY.
 
 ### Small Sort runs skip interrupt checks
 
-**Open (P2), partially fixed by `c0256206`.** After
-`b71190a7`, the Sort checked for an interrupt when the number
-of unread records in a run was a multiple of 4,096. A shorter
-run could reach EOF without checking, even when the merge
-read more bytes. See [the merge reader](sm/sm0/src/sort.cc).
+**Closed 2026-12-20 (was P2), introduced by `b71190a7`, and
+fixed in part by `c0256206`.** After `b71190a7`, the Sort
+checked for an interrupt when the number of unread records in
+a run was a multiple of 4,096. A shorter run could reach EOF
+without checking, even when the merge read more bytes. See
+[the merge reader](sm/sm0/src/sort.cc).
 
 **Reproduction on `b71190a7` and `83e33a34`.**
 
@@ -300,9 +301,14 @@ consumed a buffer's worth of bytes. The sm0 test
 6. Read the next record. The merge reads and returns `b`.
    On `9a493ce7`, this call returned `SM_ERR_INTERRUPTED`.
 
-**What closes it.** Check for an interrupt before a merge
-read needs more bytes. The mixed-size run must stop before
-it returns `b`.
+**Fix.** The merge reader also checks before it reads a record
+that is not all in the buffer. That read takes more bytes from
+the file than a buffer holds ([`SORT.md`](sm/SORT.md#111-interrupts)
+§1.11).
+
+**Tests.** sm0: "an interrupt stops the merge before a big record
+is read" is the mixed-size reproduction, and fails on the reader
+of `c0256206`.
 
 ### Spill cleanup can crash during allocation failure
 

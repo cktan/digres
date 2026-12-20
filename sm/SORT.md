@@ -228,10 +228,14 @@ hold none between spills.
 
 The Sort looks for an interrupt every 4,096 records put, at each
 buffer's worth of bytes read from a run, and, under unique, at
-each split of 4,096 items or more. A run of few records is
-looked at as often as one of many. An interrupt in the thread's wait mask fails the call with
-`SM_ERR_INTERRUPTED`. Without unique, a cancel waits for
-`std::sort`'s run to end: about a second at a budget of 256 MB.
+each split of 4,096 items or more. It also looks before it reads
+a record that is not all in the buffer: such a read takes more
+bytes from the run's file than a buffer holds. A run of few
+records is looked at as often as one of many, and a run of mixed
+sizes as often as one of equal sizes. An interrupt in the
+thread's wait mask fails the call with `SM_ERR_INTERRUPTED`.
+Without unique, a cancel waits for `std::sort`'s run to end:
+about a second at a budget of 256 MB.
 
 ### 1.12 Cleanup
 

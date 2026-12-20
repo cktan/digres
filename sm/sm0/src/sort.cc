@@ -533,9 +533,12 @@ int spill(sort_t *sort, bool checks) {
 /*
  * Step reader r to its next record: 0 with it in record, good until
  * the next step; 1 past the last, the run's file deleted then.
- * 1. Peek enough bytes for the record's length, and read it.
- * 2. Peek the whole record, which grows the buffer for a big one.
- * 3. A file that ends before the record is an error.
+ * 1. Look for an interrupt if a buffer's worth of bytes was read since the
+ *    last look.
+ * 2. Peek enough bytes for the record's length, and read it.
+ * 3. Look for an interrupt, and peek the whole record, if it is not all in
+ *    the buffer: the buffer grows for a big one.
+ * 4. A file that ends before the record is an error.
  */
 int step_reader(sort_t *sort, reader_t &r, const char *&record) {
   run_t &run = sort->runs[r.run];
@@ -566,6 +569,12 @@ int step_reader(sort_t *sort, reader_t &r, const char *&record) {
   }
   size_t size = (get_varint(start, length) - start) + length;
   if (avail < size) {
+    // The record is not all in the buffer: this read takes more bytes from
+    // the file than a buffer holds, when the record is big, so look first.
+    r.unchecked = 0;
+    if (0 != check_interrupt()) {
+      return -1;
+    }
     if (0 != sm0::rfilescan_peek(r.scan, size, data, avail)) {
       return -1;
     }

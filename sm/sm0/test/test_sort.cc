@@ -844,6 +844,39 @@ TEST_CASE("an interrupt stops the merge of a small run") {
   CHECK(dir.files() == 0);
 }
 
+TEST_CASE("an interrupt stops the merge before a big record is read") {
+  // Verify a run of a small record then a big one is read with a look for
+  // an interrupt before the big record: the big one is read with more bytes
+  // than the buffer holds, and the bytes of the small one are few.
+  // 1. Spill one run of the keys "a", with a 1-byte value, and "b", with a
+  //    128-byte value, with a buffer of 32 bytes; read "a".
+  // 2. Interrupt the thread.
+  // 3. Reading on fails with SM_ERR_INTERRUPTED, and gives no "b".
+  constexpr uint32_t bit = 1u << 7;
+  run_dir_t dir;
+  sm0::sort_options_t opt = options(dir.path, 1 << 20, false);
+  opt.buffer_bytes = 32;
+  opt.manual_spill = true;
+  sm0::sort_t *s = nullptr;
+  REQUIRE(sm0::sort_open(opt, s) == 0);
+  REQUIRE(sm0::sort_put(s, "a", "x") == 0);
+  REQUIRE(sm0::sort_put(s, "b", std::string(128, 'y')) == 0);
+  REQUIRE(sm0::sort_spill(s) == 0);
+  REQUIRE(sm0::sort_done(s) == 0);
+  std::string_view k, v;
+  REQUIRE(sm0::sort_next(s, k, v) == 0);
+  CHECK(k == "a");
+  uint32_t mask = sm_wait_mask();
+  sm_set_wait_mask(bit);
+  sm_interrupt_self(bit);
+  CHECK(sm0::sort_next(s, k, v) == -1);
+  CHECK(sm0::errnum() == SM_ERR_INTERRUPTED);
+  CHECK(sm_take(bit) == bit);
+  sm_set_wait_mask(mask);
+  sm0::sort_free(s);
+  CHECK(dir.files() == 0);
+}
+
 TEST_CASE("a unique sort stops at the first equal pair") {
   // Verify the sort exits on a duplicate without finishing.
   // 1. Every key equal: one compare.
