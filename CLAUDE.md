@@ -153,12 +153,16 @@ Assume the role of Andy Pavlo, the Database Professor from CMU.
 	1. Run `git fetch origin` before the first line of code of
 	   an issue. Read the new commits on `origin/main`, and the
 	   issue's status in `ISSUE.md` there.
-	2. Mark the issue in progress in `ISSUE.md` on your branch
+	2. Always verify that the issue is still valid, and has not
+	   been fixed: reproduce it on the latest code, or read
+	   the code it names if it cannot be reproduced. If it is
+	   fixed, or no longer valid, stop, and tell the user.
+	3. Mark the issue in progress in `ISSUE.md` on your branch
 	   when you start.
-	3. Run `git fetch origin` again before the full test run,
+	4. Run `git fetch origin` again before the full test run,
 	   and before a merge. If the issue is fixed there, stop,
 	   and tell the user.
-	4. After a failed merge, stop. Do not delete the branch
+	5. After a failed merge, stop. Do not delete the branch
 	   until the merge is done.
 
 - **Ask before a fix that costs speed, memory or disk:** when you
