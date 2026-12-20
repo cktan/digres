@@ -773,9 +773,9 @@ an RG, at the place its snapshot sees (`mark_deleted` in
   whose snapshot is older than the seal of the row reads the row
   in the delta store, live, and deletes it by its marker in
   version 0, which its snapshot cannot see. So it puts a tombstone
-  of its own over the seal's (`sm2::rel_hide_sealed`): an empty
-  version, which an insert may put over a sealed tombstone, and
-  its erase. Another transaction sees a plain tombstone over the
+  of its own over the seal's (`sm2::rel_hide_sealed`), in one
+  write, as a statement may change a row only once. Another
+  transaction sees a plain tombstone over the
   seal's, and the marker in version 0. An update needs none: its
   new version at the delta key hides the old one.
 - **An update of a row in an RG writes two keys in one
@@ -1603,11 +1603,12 @@ yet are in [`NEXT.md`](NEXT.md).
 
 ### 15.1 mvcc: the rules of sm1
 
-The scenarios `s01` to `s12` in `sm1/mvcc/in`. Each runs twice,
+The scenarios `s01` to `s13` in `sm1/mvcc/in`. Each runs twice,
 on versioned and on chained stores, as every scenario does. The
 driver has the verbs `seal <row>`, an erase with a sealed
-tombstone, `sealput <row> <value>`, a live sealed version, and
-`movein <row> <value>`, a moved-in version. The sessions that
+tombstone, `sealput <row> <value>`, a live sealed version,
+`movein <row> <value>`, a moved-in version, and `hide <row>`, a
+tombstone over the seal's. The sessions that
 seal run at READ COMMITTED.
 
 | Scenario | Expected |
@@ -1624,6 +1625,7 @@ seal run at READ COMMITTED.
 | `s10`: a moved-in version, over a sealed tombstone and where no version is | a reader sees it; an RR writer older than it writes over it; an insert is `dupkey` |
 | `s11`: a moved-in version over a change committed after the writer's snapshot | `conflict`, for a write and for a row lock |
 | `s12`: an RC writer waits on a moved-in version in flight | `BLOCK`, then `ok` over it |
+| `s13`: a statement older than the seal hides the row, in one write | `ok`; the statement still reads the row, and the next does not; a second change is `selfmodified`; over a live row, `dupkey` |
 
 The Column Store's notions above sm1, such as RGs, scans and
 pruning, cannot be expressed here. §15.3 and §15.4 test them.
@@ -1747,7 +1749,8 @@ CG refuses a pointer that is not an annex pointer with its key.
     by `_id` of a row an elimination moves back meanwhile
     (`col_write_hook`) is written there, not lost; a writer
     older than an elimination of a row out of line writes it with
-    no conflict;
+    no conflict; a statement older than the seal deletes a row
+    the seal took, at READ COMMITTED and at REPEATABLE READ;
     a writer of a row that a newer version dropped fails, at each
     level; an older writer's update, out of line, over a moved-in
     row hides the row; a writer of a row deleted before an
@@ -1800,7 +1803,8 @@ two of them; the elimination of version 3, with an older writer's
 update by name (`update-at`) and the cleanup that waits for it; a
 `FOR SHARE` holder, which stops elimination and not RG compaction;
 `SM_ERR_CONFLICT` and `SM_ERR_UPDATED` for a row changed since; a
-prepared delete across a restart; a delete older than the seal.
+prepared delete across a restart; a delete older than the seal,
+in a statement too.
 `rel/test/test_colstore_bytes.rel` gives RGs full at 100 wide
 rows' bytes (`set-rg-bytes`): too few bytes seal nothing; a
 commit that makes them enough queues the seal; the rows past a
@@ -1846,6 +1850,10 @@ eliminate its RGs while the statements that follow write them; a
 REPEATABLE READ transaction across them. The jobs run when they
 run, alone and in 8 sessions at once; every result is the same
 whenever they do.
+`dg/test/server.sh`: a `DELETE` and an `UPDATE` at REPEATABLE
+READ, older than the seal of their rows, change every row.
+`dg/test/estimate_drift.sh` deletes rows while the sealer may be
+taking them.
 
 ### 15.5 Layers with no test
 

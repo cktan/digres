@@ -422,7 +422,8 @@ int chain_write(sm1::session_t *s, uint64_t storeid, write_op_t op,
   std::unique_lock<std::mutex> latch(lock_latch(s->db, storeid, key));
   const bool inserting = op == WRITE_INSERT || op == WRITE_INSERT_NEW ||
                          op == WRITE_INSERT_SEALED ||
-                         op == WRITE_INSERT_MOVED_IN;
+                         op == WRITE_INSERT_MOVED_IN ||
+                         op == WRITE_INSERT_TOMBSTONE;
   const bool erasing =
       op == WRITE_DELETE || op == WRITE_MOVE || op == WRITE_SEAL;
   std::unique_ptr<checked_t> cp;
@@ -553,12 +554,13 @@ int chain_write(sm1::session_t *s, uint64_t storeid, write_op_t op,
     return -1;
   }
   chain_version_t nv;
-  nv.flags = op == WRITE_INSERT_SEALED     ? version_sealed
-             : op == WRITE_INSERT_MOVED_IN ? version_sealed | version_moved_in
-             : !erasing                    ? 0
-             : op == WRITE_MOVE            ? version_tombstone | version_moved
-             : op == WRITE_SEAL            ? version_tombstone | version_sealed
-                                           : version_tombstone;
+  nv.flags = op == WRITE_INSERT_SEALED      ? version_sealed
+             : op == WRITE_INSERT_MOVED_IN  ? version_sealed | version_moved_in
+             : op == WRITE_INSERT_TOMBSTONE ? version_tombstone
+             : !erasing                     ? 0
+             : op == WRITE_MOVE             ? version_tombstone | version_moved
+             : op == WRITE_SEAL             ? version_tombstone | version_sealed
+                                            : version_tombstone;
   // KS passes over it (../LOCKMGR.md §1.13).
   if (sm1::SM_LOCKMODE_NKU == mode) {
     nv.flags |= version_key_kept;
@@ -1750,6 +1752,12 @@ int sm1::chain_insert_sealed(sm1::session_t *session, uint64_t storeid,
 int sm1::chain_insert_moved_in(sm1::session_t *session, uint64_t storeid,
                                std::string_view key, std::string_view data) {
   return write_chained(session, WRITE_INSERT_MOVED_IN, storeid, key, data);
+}
+
+/* Insert a chained tombstone where no row is live; see sm1.h. */
+int sm1::chain_insert_tombstone(sm1::session_t *session, uint64_t storeid,
+                                std::string_view key) {
+  return write_chained(session, WRITE_INSERT_TOMBSTONE, storeid, key, "");
 }
 
 /* Read a chained key's newest committed version; see sm1.h. */

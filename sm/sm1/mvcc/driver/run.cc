@@ -143,6 +143,13 @@ int row_insert_moved_in(sm1::session_t *s, uint64_t store, std::string_view key,
                    : sm1::insert_moved_in(s, store, key, data);
 }
 
+/* sm1::insert_tombstone, or sm1::chain_insert_tombstone in chained mode. */
+int row_insert_tombstone(sm1::session_t *s, uint64_t store,
+                         std::string_view key) {
+  return g_chained ? sm1::chain_insert_tombstone(s, store, key)
+                   : sm1::insert_tombstone(s, store, key);
+}
+
 /* sm1::scan, or sm1::chain_scan in chained mode. */
 int row_scan(sm1::session_t *s, uint64_t store, const char *skey, size_t sklen,
              int skey_inclusive, const char *ekey, size_t eklen,
@@ -296,6 +303,12 @@ std::string execute(worker_t *w, const item_t &it) {
     // movein <row> <value>: the insert of a moved-in version, a row
     // a move of sm's own takes into this key (sm1::insert_moved_in).
     int rc = row_insert_moved_in(w->sess, w->store, a[0], a[1]);
+    return 0 == rc ? "ok" : error_name();
+  }
+  if (it.verb == "hide") {
+    // hide <row>: a tombstone over the seal's, which hides the row a
+    // snapshot older than the seal reads (sm1::insert_tombstone).
+    int rc = row_insert_tombstone(w->sess, w->store, a[0]);
     return 0 == rc ? "ok" : error_name();
   }
   if (it.verb == "update-where") {

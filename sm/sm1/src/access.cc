@@ -1077,7 +1077,8 @@ int access_write(sm1::session_t *s, uint64_t storeid, write_op_t op,
   uint32_t own_seq;
   const bool inserting = op == WRITE_INSERT || op == WRITE_INSERT_NEW ||
                          op == WRITE_INSERT_SEALED ||
-                         op == WRITE_INSERT_MOVED_IN;
+                         op == WRITE_INSERT_MOVED_IN ||
+                         op == WRITE_INSERT_TOMBSTONE;
   const bool erasing =
       op == WRITE_DELETE || op == WRITE_MOVE || op == WRITE_SEAL;
   for (;;) {
@@ -1201,7 +1202,8 @@ int access_write(sm1::session_t *s, uint64_t storeid, write_op_t op,
   uint8_t flags = op == WRITE_INSERT_SEALED ? version_sealed
                   : op == WRITE_INSERT_MOVED_IN
                       ? version_sealed | version_moved_in
-                  : !erasing         ? 0
+                  : op == WRITE_INSERT_TOMBSTONE ? version_tombstone
+                  : !erasing                     ? 0
                   : op == WRITE_MOVE ? version_tombstone | version_moved
                   : op == WRITE_SEAL ? version_tombstone | version_sealed
                                      : version_tombstone;
@@ -1474,6 +1476,13 @@ bool sm1::wrote_over_moved_in(sm1::session_t *session) {
   bool over = session->over_moved_in;
   session->over_moved_in = false;
   return over;
+}
+
+/* Insert a tombstone where no row is live; see sm1.h. */
+int sm1::insert_tombstone(sm1::session_t *session, uint64_t storeid,
+                          std::string_view key) {
+  return write_row(session, WRITE_INSERT_TOMBSTONE, storeid, key.data(),
+                   key.size(), "", 0);
 }
 
 /* Insert a version a move of sm's own moves in; see sm1.h. */

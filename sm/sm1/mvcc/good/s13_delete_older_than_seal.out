@@ -1,0 +1,38 @@
+# s13 -- REPEATABLE READ: a statement older than the seal of a row
+# hides the row from its transaction, in one write.
+#
+# S seals R1 after T1's statement took its snapshot, so T1 still
+# reads R1. T1 deletes the row where the seal put it, and then puts
+# a tombstone over the seal's (COLSTORE.md §9). The write is R1's
+# one change in the statement: a second one is `selfmodified`. The
+# statement still reads R1, as it sees none of its own changes, and
+# the next statement does not. Over the live row R2 the write is
+# `dupkey`, as an insert is.
+
+
+== pairing RR/RR == T1=RR S=RC
+@1 T1 begin -> ok
+@2 T1 stmt -> ok
+@3 T1 read R1 -> 0
+@3 check last T1 0 -> satisfied
+@4 S begin -> ok
+@5 S seal R1 -> ok
+@6 S commit -> ok
+@7 T1 delete R1 -> sealed
+@7 check last T1 sealed -> satisfied
+@8 T1 hide R1 -> ok
+@8 check last T1 ok -> satisfied
+@9 T1 read R1 -> 0
+@9 check last T1 0 -> satisfied
+@10 T1 delete R1 -> selfmodified
+@10 check last T1 selfmodified -> satisfied
+@11 T1 hide R2 -> dupkey
+@11 check last T1 dupkey -> satisfied
+@12 T1 stmt -> ok
+@13 T1 read R1 -> -
+@13 check last T1 - -> satisfied
+@14 T1 scan R1 R2 -> {R2}
+@15 T1 commit -> ok
+@16 check committed S T1 -> satisfied
+@16 check row R1 - -> satisfied
+@16 check row R2 0 -> satisfied

@@ -823,10 +823,9 @@ int rel_movein_at(rel_t* rel, uint64_t id, std::span<const datum_t> datums,
 /*
  * Put a tombstone of the transaction's own over the seal's tombstone
  * at key, for its own reads: the Column Store's delete of a row
- * whose snapshot is older than the seal (../COLSTORE.md §9). An
- * empty version goes in over the seal's tombstone, as an insert
- * does, and is erased at once, as a delete is; neither touches a
- * datum out of line, nor is seen by another transaction.
+ * whose snapshot is older than the seal (../COLSTORE.md §9). It goes
+ * in as an insert does, in one write (sm1::insert_tombstone), and
+ * touches no datum out of line.
  */
 int rel_hide_sealed(rel_t* rel, std::string_view key);
 

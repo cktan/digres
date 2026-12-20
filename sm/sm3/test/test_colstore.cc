@@ -4143,6 +4143,58 @@ TEST_CASE("a writer older than the seal no longer sees the row it deleted") {
   sm3::session_close(ss3);
 }
 
+// Verify a delete whose statement's snapshot is older than the seal of
+// its row goes through in that statement, at READ COMMITTED and at
+// REPEATABLE READ: it is the row's one change in the statement, and
+// leaves nothing in the delta store (dg issue 42).
+// 1. Row groups of 100 rows; insert 100 rows one at a time: all in
+//    the delta store. W begins a statement, and counts 100.
+// 2. The seal: one row group of the 100 rows.
+// 3. W deletes a = 5 by its _id; the statement counts 100 still, and
+//    its second delete of the row is SM_ERR_SELFMODIFIED.
+// 4. W's next statement counts 99, without a = 5.
+// 5. W commits: 99 rows, each read whole, without a = 5.
+TEST_CASE("a statement older than the seal deletes a row the seal took") {
+  for (sm1::xctlevel_t level :
+       {sm1::xctlevel_t::read_committed, sm1::xctlevel_t::repeatable_read}) {
+    CAPTURE(static_cast<int>(level));
+    col_db_t db(100);
+    db.begin();
+    uint64_t c = make(db, "c", true);
+    db.commit();
+    // 1. The rows; W.
+    insert_rows(db, c, 0, 100);
+    uint64_t id5 = where(db, c, 5).second;
+    sm3::session_t *w = nullptr, *ss3 = nullptr;
+    REQUIRE(sm3::session_open(db.cat, db.open(), w) == 0);
+    REQUIRE(sm3::session_open(db.cat, db.open(), ss3) == 0);
+    REQUIRE(sm3::begin(w, level) == 0);
+    REQUIRE(sm3::stmt_begin(w) == 0);
+    CHECK(count_in(w, c) == 100);
+    // 2. The seal.
+    REQUIRE(seal(ss3, c));
+    // 3. W's delete.
+    sm3::table_t *t = nullptr;
+    REQUIRE(sm3::tbl_open(w, c, sm1::SM_LOCKMODE_IX, t) == 0);
+    CHECK_MESSAGE(sm3::tbl_delete(t, id5) == 0, sm1::errmsg());
+    CHECK(count_in(w, c) == 100);
+    CHECK(sm3::tbl_delete(t, id5) == -1);
+    CHECK(sm1::errnum() == sm1::SM_ERR_SELFMODIFIED);
+    sm3::tbl_close(t);
+    // 4. The next statement.
+    REQUIRE(sm3::stmt_begin(w) == 0);
+    CHECK(count_in(w, c) == 99);
+    CHECK_FALSE(sees(w, c, 5));
+    // 5. Committed.
+    REQUIRE_MESSAGE(sm3::commit(w) == 0, sm1::errmsg());
+    auto rows = scan_rows(db, c);
+    CHECK(rows.size() == 99);
+    CHECK(rows.count(5) == 0);
+    sm3::session_close(w);
+    sm3::session_close(ss3);
+  }
+}
+
 // Verify a writer of a row that a newer version dropped, deleted or
 // updated since its snapshot, fails as over another's marker: at
 // REPEATABLE READ with SM_ERR_CONFLICT, at READ COMMITTED with

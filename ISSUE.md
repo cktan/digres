@@ -1062,16 +1062,23 @@ reads the output of one probe batch.
 
 ### dg issue 39: a filtered FX join can leak its storage cursor
 
-**Open (P3), introduced by `bb9fba53`.**
+**Closed 2026-12-20, not a bug (was P3).** Found by code
+inspection of `bb9fba53`.
 [`open_side()`](dg/src/backend/access/sm/fx_scan.c#L417) opens
 the storage cursor for a filtered join input. Then it allocates
-an `fx_feed_t`. If that allocation throws, the function exits
-before it passes the cursor to fx or returns a source to its
-caller. The cursor stays open. Found by code inspection.
+an `fx_feed_t`, before fx takes the cursor. The issue said that a
+failure of that allocation leaks the cursor.
 
-**What closes it.** Keep the cursor owned until fx takes it.
-Inject an allocation failure after the cursor opens and verify
-that cleanup closes the cursor once.
+**Why it cannot happen.** Only an allocation can fail between the
+two calls, and running out of memory aborts the process by design
+([`DESIGN.md`](sm/DESIGN.md#5-cross-level-decisions) §5). The
+new-handler of `sm1::attach` runs inside `operator new`, so no
+exception is thrown and no session is left to hold a cursor.
+
+**Checked** under gdb on the debug build: the allocation was made
+to ask for 2^62 bytes. The server logged `*** FATAL *** out of
+memory` and aborted in `oom_handler()`, called from that
+allocation.
 
 ### dg issue 40: a row store's row estimate rises after a delete
 
@@ -1143,11 +1150,11 @@ report holds no cursor of a scan. It failed before the fix.
 
 ### dg issue 42: a delete after a seal starts misses delta rows
 
-**Open (P1).** Found 2026-12-20 on the debug build, while testing
-dg issue 36. A `DELETE` that runs after a scan has asked for a
-seal leaves some rows in a column store table. No error comes at
-the `DELETE`. A later read can fail with `tuple: empty`, and
-`ANALYZE` can fail with `could not analyze a table: tuple: empty`.
+**Closed 2026-12-20 (was P1).** Found on the debug build, while
+testing dg issue 36. A `DELETE` whose snapshot was older than a
+seal left the rows that the seal took in the table. No error came
+at the `DELETE`. A later read could fail with `tuple: empty`, and
+`ANALYZE` with `could not analyze a table: tuple: empty`.
 
 **Reproduction.** Fresh table, one session:
 
@@ -1156,22 +1163,40 @@ CREATE TABLE q (id int, v int) WITH (storage = columnar);
 INSERT INTO q SELECT i, i FROM generate_series(1, 100000) i;
 INSERT INTO q SELECT i, i FROM generate_series(100001, 112000) i
   ON CONFLICT DO NOTHING;   -- 12,000 rows to the delta store
-SELECT count(*) FROM q;     -- 112000; this scan asks for a seal
-DELETE FROM q WHERE id % 10 = 0;
-SELECT count(*) FROM q;     -- 102000, true rows 100800
+SELECT count(*) FROM q;
+DELETE FROM q WHERE id % 10 = 0;   -- DELETE 10000, not 11200
+SELECT count(*) FROM q;            -- 102000, true rows 100800
 ```
 
-- Without the `SELECT count(*)` before the `DELETE`, the same
-  statements gave 100,800 at each try, so a race is likely
-  between the seal and the delete.
-- Waiting 30 s after the scan does not repair the table: the count
-  stays 102,000, and the missed deletes are the 1,200 delta rows.
-- A delta store of 5,000 rows does not trigger it: no seal.
+**Cause.** The insert or the scan queues a seal, which commits
+while the `DELETE` runs. The delete of a row the seal took did
+this, all in one statement:
 
-**What closes it.** Not found. Look at the seal's job
-(`sm/sm3/src/colstore/sealer.cc`) against a delete of a row that
-the seal moves, and the delete's lock on the RG. This needs a
-scenario in `sm/sm3/test`, then one in `dg/test`.
+1. It put the delete marker in the row's RG.
+2. It put an empty version over the seal's tombstone, so that it
+   could erase it and hide the old delta row from its own
+   transaction (`sm2::rel_hide_sealed()`).
+3. It erased the empty version. sm1 refused with
+   `SM_ERR_SELFMODIFIED`, as the statement had changed the row in
+   step 2.
+
+digres passes over a row that says `SM_ERR_SELFMODIFIED`, as
+PostgreSQL does. So the row was not counted, and the empty
+version stayed, live, in place of the row. The tests of sm3 and
+`rel` ran the delete with no statement begun, where sm1 does not
+refuse.
+
+**Fix.** `rel_hide_sealed()` makes one write, a tombstone over
+the seal's (`sm1::insert_tombstone()`,
+[`COLSTORE.md`](sm/COLSTORE.md#9-writes) §9). No empty version
+is made.
+
+**Tests.** mvcc: `s13`. sm3: "a statement older than the seal
+deletes a row the seal took". rel: `test_colstore_jobs.rel`,
+section 13. dg: `server.sh`, at REPEATABLE READ, and
+`estimate_drift.sh`, whose deletes now run over the delta store
+too. All but `s13`, which needs the new call, failed on the old
+code.
 
 ### dg issue 43: rollback can free a live cursor's read batch
 
@@ -1236,6 +1261,40 @@ with only delta rows. The rollback must leave the estimate
 near the count that `ANALYZE` recorded.
 
 [col-rows]: dg/src/backend/access/sm/smstore.c#L6810
+
+### dg issue 45: an ON CONFLICT insert is not counted to a seal
+
+**Open (P3).** Found 2026-12-20 on the debug build, while testing
+dg issue 42. The rows that `INSERT ... ON CONFLICT` puts into a
+column store table queue no seal, however many they are. They
+stay in the delta store until a scan that reads a full RG's rows
+queues one. Query results are correct.
+
+**Reproduction.** On a debug build, where an RG is full at 1,000
+rows:
+
+```sql
+CREATE TABLE t (id int, v int) WITH (storage = columnar);
+INSERT INTO t SELECT i, 0 FROM generate_series(1, 900) i
+  ON CONFLICT DO NOTHING;
+INSERT INTO t SELECT i, 0 FROM generate_series(901, 1100) i
+  ON CONFLICT DO NOTHING;
+-- No CG file is written in 5 seconds.
+SELECT count(*) FROM t;
+-- The first CG file is there in less than a second.
+```
+
+**Cause.** `tbl_insert()` counts the row toward the seal with
+`count_delta()`. `tbl_insert_arbiter()`, which an `ON CONFLICT`
+insert calls, does not. Both are in
+`sm/sm3/src/table/table.cc`. The design says that the insert path
+counts each row
+([`COLSTORE.md`](sm/COLSTORE.md#104-when-the-seal-runs) §10.4).
+
+**What closes it.** Call `count_delta()` in
+`tbl_insert_arbiter()` for a row it inserts in a column store
+table, and not for a row it finds. Test it in sm3 and `rel`: the
+inserts alone queue the seal, with no scan.
 
 ## 4. RocksDB: known issues
 

@@ -14248,7 +14248,7 @@ measures of the moves into ty, steps 458 to 464.
   `_id` and is not limited.
 - **Test**: `test/estimate_drift.sh`, in `make test`: both kinds of
   table, with inserts by a bulk load and by `ON CONFLICT DO
-  NOTHING`. Its deletes run in the bulk pass only, for dg issue 42.
+  NOTHING`.
 
 ## Step 488: a failed query's cursors are closed
 
@@ -14276,4 +14276,3 @@ measures of the moves into ty, steps 458 to 464.
 - **Test**: `make leaks` fails a scan of each kind and a cursor's
   nested loop in a savepoint. The report holds no cursor of a
   scan, and no invalid access.
-
