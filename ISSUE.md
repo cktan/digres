@@ -1062,16 +1062,23 @@ reads the output of one probe batch.
 
 ### dg issue 39: a filtered FX join can leak its storage cursor
 
-**Open (P3), introduced by `bb9fba53`.**
+**Closed 2026-12-20, not a bug (was P3).** Found by code
+inspection of `bb9fba53`.
 [`open_side()`](dg/src/backend/access/sm/fx_scan.c#L417) opens
 the storage cursor for a filtered join input. Then it allocates
-an `fx_feed_t`. If that allocation throws, the function exits
-before it passes the cursor to fx or returns a source to its
-caller. The cursor stays open. Found by code inspection.
+an `fx_feed_t`, before fx takes the cursor. The issue said that a
+failure of that allocation leaks the cursor.
 
-**What closes it.** Keep the cursor owned until fx takes it.
-Inject an allocation failure after the cursor opens and verify
-that cleanup closes the cursor once.
+**Why it cannot happen.** Only an allocation can fail between the
+two calls, and running out of memory aborts the process by design
+([`DESIGN.md`](sm/DESIGN.md#5-cross-level-decisions) §5). The
+new-handler of `sm1::attach` runs inside `operator new`, so no
+exception is thrown and no session is left to hold a cursor.
+
+**Checked** under gdb on the debug build: the allocation was made
+to ask for 2^62 bytes. The server logged `*** FATAL *** out of
+memory` and aborted in `oom_handler()`, called from that
+allocation.
 
 ### dg issue 40: a row store's row estimate rises after a delete
 
