@@ -1472,9 +1472,16 @@ one more integer.
   one queue the seal with no scan.
 - `sm/sm1/mvcc` has no test, as sm1 knows no row groups.
 
+**Coverage gap.** [The SQL test][seal-savepoint-sql] waits
+one second before the final insert. An early job that starts
+after that insert can seal a full row group and pass the
+test. The file check also accepts a new row group directory
+from any table. The sm3 and `rel` tests wait for the sealer.
+
 [seal-rollback]: sm/sm3/src/catalog/session.cc#L532
 [seal-count-commit]: sm/sm3/src/catalog/session.cc#L654
 [seal-count-reset]: sm/sm3/src/colstore/sealer.cc#L465
+[seal-savepoint-sql]: dg/test/server.sh#L2867
 
 ### dg issue 49: ANALYZE counts special values once per row group
 
@@ -1622,6 +1629,125 @@ column in each RG: 416,576 in a prototype, for 1.5% more disk
 ([`sm/COLSKETCH_PLAN.md`](sm/COLSKETCH_PLAN.md)). It is deferred
 until a workload needs it. No fix is designed for a row store
 table.
+
+### dg issue 54: RELEASE can report success after sm aborts
+
+**Open (P2), reproduced on `2d1806e0` with allocation fault
+injection.** `RELEASE SAVEPOINT` can report success after sm
+aborts the transaction. The next `COMMIT` then fails with
+`could not commit: no active transaction`.
+
+**Reproduction.** Insert one row into a column store table
+before a savepoint and one into a different column store
+table after it. Fail the allocation that adds the second
+table's count to the parent during `RELEASE SAVEPOINT`.
+The release reports success. The commit fails, and both
+tables are empty. The same statements commit without the
+injected failure.
+
+**Cause.** [The count merge][seal-count-merge] can allocate a
+map entry. [The sm API guard][seal-count-guard] aborts on
+allocation failure. [The SQL release][seal-count-release]
+discards that error and reports success.
+
+**What closes it.** Surface the error on the release that
+fails and leave SQL and sm in the same transaction state.
+Test with a failed allocation in the count merge.
+
+[seal-count-merge]: sm/sm3/src/catalog/session.cc#L67
+[seal-count-guard]: sm/src/sm.cc#L178
+[seal-count-release]: dg/src/backend/access/sm/smstore.c#L689
+
+### dg issue 55: deep savepoints repeatedly merge the same seal counts
+
+**Open (P3), found by inspection of `2d1806e0`.**
+`merge_counts()` folds each depth into its immediate parent.
+With one distinct table at depth zero and at each of 256
+savepoints, a commit updates 32,896 map entries for 257 input
+counts. An outer release can do the same work. A prepare
+holds [the prepared counts mutex][seal-count-prepare]
+during the merge.
+
+**What closes it.** Merge each input into the destination
+depth once. Verify the count and the number of map updates
+with a different table at each depth.
+
+[seal-count-prepare]: sm/sm3/src/catalog/session.cc#L741
+
+### dg issue 56: a larger ANALYZE sample can undercount clustered values
+
+**Open (P3), reproduced on `f241c2e7`.** A row budget that
+can hold the whole table can disable the metadata estimate
+while the sampler still reads only 100 row groups.
+
+**Reproduction.** On the debug build, load 200,000 rows
+into an empty column store table. Set column `v` to
+`g / 1000` for integer `g` from 0 through 199,999. Set
+`default_statistics_target` to 1000 and run `ANALYZE`.
+The table has 200 distinct values. `pg_stats` reports 100
+on `f241c2e7` and 200 on its parent `2d1806e0`.
+
+**Cause.** [The metadata pass][stats-budget] skips the count
+when the budget covers the live rows. The row group draw
+still caps the sample at 100 groups, so it misses half
+the values in this table.
+
+**What closes it.** Skip the metadata pass only when the
+selected groups and the delta sample cover all live rows.
+Test a row budget above the total with more than 100
+row groups.
+
+[stats-budget]: sm/sm3/src/analyze/sample.cc#L501
+
+### dg issue 57: ANALYZE can count deleted values in overlapping ranges
+
+**Open (P3), reproduced on `f241c2e7`.** The new overlap
+rule can raise the distinct estimate for an unclustered
+column using values that every row group has lost.
+
+**Reproduction.** In the debug build, load 120 row groups
+of 1,000 rows each. In each group, put one row for each
+value from 1 to 100, and 900 rows of value 0. Delete all
+the nonzero rows. Set `default_statistics_target` to 10
+and run `ANALYZE`. One distinct value remains.
+`pg_stats` reports 101 on `f241c2e7` and 1 on its parent
+`2d1806e0`.
+
+**Cause.** [The overlap walk][stats-overlap-dead] uses the
+largest row group's distinct count as a floor. That count
+still includes dead rows, even after their markers fold.
+The old overlap check left these ranges to the sample.
+
+**What closes it.** Discount dead rows before using row
+group counts as a lower bound. Test when deletes remove
+all rare values while every group stays below the
+compaction threshold.
+
+[stats-overlap-dead]: sm/sm3/src/analyze/sample.cc#L413
+
+### dg issue 58: an index reload leaves its temporary form allocated
+
+**Open (P3), found by inspection of `43adcc75`.** Reloading
+an index held by a cursor leaves one temporary `pg_index`
+form allocated until the session ends. The SQL regression
+`dg/test/cursor_index_reload.sql` exercises this reload.
+
+**Cause.** [The sm index descriptor builder][index-form-alloc]
+allocates `rd_index` directly in `CacheMemoryContext` and sets
+`rd_indextuple` to null. The reload copies the flags and
+destroys the temporary descriptor.
+[The descriptor cleanup][index-form-free] frees
+`rd_indextuple` when it exists and deletes `rd_indexcxt`.
+The separate form is outside both. The same ownership
+gap affects ordinary sm index cleanup.
+
+**What closes it.** Give the standalone form an owner that
+releases it when the descriptor goes away. Verify that the
+reload frees the temporary form and keeps the open cursor's
+form valid.
+
+[index-form-alloc]: dg/src/backend/utils/cache/relcache.c#L1823
+[index-form-free]: dg/src/backend/utils/cache/relcache.c#L2870
 
 ## 4. RocksDB: known issues
 
