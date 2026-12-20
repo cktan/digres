@@ -760,16 +760,34 @@ int prepare(session_t *s, std::string_view gid) {
   // it succeeds.
   close_tree_scans(s);
   release_all_pins(s);
-  if (sm1::prepare(s->sm1, gid) != 0) {
-    return -1;
-  }
   // Its counts wait for its COMMIT PREPARED (../../COLSTORE.md §10.4).
+  // They are in place before sm1 lists the gid: a resolver that commits
+  // it at once finds them (dg issue 61). The merge is done before the
+  // lock, which the other sessions' prepares share (dg issue 55).
+  // 1. Take the counts of the whole transaction, merged.
+  // 2. Put them under the gid, unless the gid has an entry already: its
+  //    prepare fails with SM_ERR_EXISTS, and must leave that entry.
+  // 3. Prepare in sm1.
+  // 4. If it fails, take the counts back: the transaction is not
+  //    prepared, and its abort drops them.
+  const std::string key(gid);
+  bool put = false;
   if (!s->col_counts.empty()) {
-    // The merge is done before the lock, which the other sessions' prepares
-    // share (dg issue 55).
     col_counts_t counts = take_counts(s);
     std::lock_guard<std::mutex> g(s->cat->prepared_mu);
-    s->cat->prepared_counts[std::string(gid)] = std::move(counts);
+    put = s->cat->prepared_counts.try_emplace(key, std::move(counts)).second;
+    if (!put) {
+      s->col_counts.push_back(std::move(counts));
+    }
+  }
+  if (sm1::prepare(s->sm1, gid) != 0) {
+    if (put) {
+      std::lock_guard<std::mutex> g(s->cat->prepared_mu);
+      auto it = s->cat->prepared_counts.find(key);
+      s->col_counts.push_back(std::move(it->second));
+      s->cat->prepared_counts.erase(it);
+    }
+    return -1;
   }
   // The prepared transaction is the coordinator's now.
   s->in_txn = false;

@@ -16,6 +16,7 @@
 #include "sm3.h"
 #include "ty_vec.h"
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -2982,6 +2983,50 @@ TEST_CASE("ANALYZE's count from the RG keys leaves out deleted values") {
   CHECK(got == 1.0);
 }
 
+// Verify a delete that leaves a row group's value alive does not drop it
+// from the distinct count from the RG keys (dg issue 59).
+// 1. Load 200 row groups of 100 rows, each of its own value of b: b = i / 100.
+// 2. Delete one row of each row group: it has 99 live rows of the one value.
+// 3. ANALYZE at target 10: the sample reads 100 of the 200 row groups.
+// 4. The column has 200 distinct values, as the row groups' keys say, not the
+//    100 or so that the sample sees.
+TEST_CASE("ANALYZE's count from the RG keys keeps a value a delete leaves") {
+  col_db_t db(100);
+  db.begin();
+  std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true},
+                                          {"b", sm2::type_int4.code, -1, true}};
+  uint64_t c = 0;
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "one_left", cols, c,
+                            true) == 0);
+  db.commit();
+  // 1. The row groups: the load, with no ANALYZE yet.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::loader_t *l = nullptr;
+  REQUIRE(sm3::tbl_load_open(t, l) == 0);
+  for (int i = 0; i < 20000; i++) {
+    sm2::datum_t d[2] = {sm2::datum_from_int32(i),
+                         sm2::datum_from_int32(i / 100)};
+    bool null[2] = {false, false};
+    uint64_t id = 0;
+    REQUIRE(sm3::tbl_load_add(l, d, null, id) == 0);
+  }
+  REQUIRE(sm3::tbl_load_close(l) == 0);
+  sm3::tbl_close(t);
+  db.commit();
+  // 2. The deletes, one from each row group.
+  const std::vector<rgv_t> rgs = rg_ids(db, c);
+  REQUIRE(rgs.size() == 200);
+  for (const rgv_t &rg : rgs) {
+    delete_in(db, c, rg, 1);
+  }
+  // 3. and 4. ANALYZE; the rows are in, so a load of none.
+  const double got =
+      analyzed_distinct(db, c, 0, [](int, sm2::datum_t *, bool *) {}, 1);
+  CHECK(got == 200.0);
+}
+
 // Verify the seal counts of deep savepoints are added to the depth above
 // once each, not again at every level (dg issue 55).
 // 1. Put an entry for each depth 0 to 256 in a session's count stack, each
@@ -3331,6 +3376,144 @@ TEST_CASE("a prepared transaction's rows count at COMMIT PREPARED") {
   CHECK(rg_ids(db, c) == after);
   CHECK(scan_rows(db, c).size() == 80);
   sm3::sealer_detach(db.cat);
+  sm3::session_close(ss2);
+}
+
+// Verify a resolver that commits a prepared transaction as soon as its
+// gid is listed finds its seal counts (dg issue 61).
+// 1. Attach a sealer. A resolver thread lists the prepared transactions
+//    in a loop, and commits each at once.
+// 2. Insert 100 rows, a row group's worth, and prepare, thirty times. A
+//    deep stack of savepoint counts, of tables that are not there, makes
+//    the merge of the counts long, to widen the window a late
+//    registration had.
+// 3. Every transaction is resolved, none has counts left, and the 3,000
+//    rows are in row groups: each one's counts were there at its COMMIT
+//    PREPARED.
+TEST_CASE("a prepared transaction's counts are there when it is listed") {
+  col_db_t db(100);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  sm1::env_t *env = db.env();
+  // 1. The sealer and the resolver.
+  REQUIRE(sm3::sealer_attach(db.cat, [env]() -> sm1::session_t * {
+            sm1::session_t *s = nullptr;
+            return sm1::opendb(env, "db", s) == 0 ? s : nullptr;
+          }) == 0);
+  constexpr int rounds = 30;
+  std::atomic<int> resolved{0};
+  std::atomic<bool> stop{false};
+  std::thread resolver([&] {
+    sm1::session_t *s3 = db.open();
+    sm3::session_t *ss3 = nullptr;
+    REQUIRE(sm3::session_open(db.cat, s3, ss3) == 0);
+    while (!stop.load()) {
+      std::vector<sm1::prepared_t> list;
+      if (sm1::list_prepared(s3, list) != 0) {
+        continue;
+      }
+      for (const sm1::prepared_t &p : list) {
+        if (sm3::commit_prepared(ss3, p.gid) == 0) {
+          resolved++;
+        }
+      }
+    }
+    sm3::session_close(ss3);
+  });
+  sm1::session_t *s2 = db.open();
+  sm3::session_t *ss2 = nullptr;
+  REQUIRE(sm3::session_open(db.cat, s2, ss2) == 0);
+  // 2. The prepares.
+  for (int k = 0; k < rounds; k++) {
+    REQUIRE_MESSAGE(sm3::begin(ss2, sm1::xctlevel_t::read_committed) == 0,
+                    sm1::errmsg());
+    sm3::table_t *t = nullptr;
+    REQUIRE(sm3::tbl_open(ss2, c, sm1::SM_LOCKMODE_IX, t) == 0);
+    for (int i = 0; i < 100; i++) {
+      row_t r(k * 100 + i, "p");
+      uint64_t id = 0;
+      REQUIRE(sm3::tbl_insert(t, r.d, r.null, id) == 0);
+    }
+    sm3::tbl_close(t);
+    for (int d = 1; d <= 100000; d++) {
+      sm3::col_counts_t n;
+      n.depth = d;
+      n.inserts[(uint64_t(1) << 40) + d] = {1, 10, 20};
+      ss2->col_counts.push_back(std::move(n));
+    }
+    REQUIRE_MESSAGE(sm3::prepare(ss2, "r" + std::to_string(k)) == 0,
+                    sm1::errmsg());
+    while (resolved.load() <= k) {
+      std::this_thread::yield();
+    }
+  }
+  stop = true;
+  resolver.join();
+  // 3. The counts.
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(resolved.load() == rounds);
+  {
+    std::lock_guard<std::mutex> g(db.cat->prepared_mu);
+    CHECK(db.cat->prepared_counts.empty());
+  }
+  CHECK(rg_rows(db, c) == 100 * rounds);
+  sm3::sealer_detach(db.cat);
+  sm3::session_close(ss2);
+}
+
+// Verify a prepare that fails leaves the counts of the gid's other
+// transaction, and its own to its abort.
+// 1. Attach a sealer. Insert 60 rows in one session and prepare as "dup".
+// 2. In another, insert 40 rows and prepare as "dup": it fails, the gid is
+//    in use. Abort it.
+// 3. COMMIT PREPARED "dup": its 60 counted, and not the 40 of the failed.
+//    Insert 40 more: the 100 are a row group's worth, and are sealed.
+TEST_CASE("a prepare that fails leaves the counts of a prepared gid") {
+  col_db_t db(100);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  sm1::env_t *env = db.env();
+  REQUIRE(sm3::sealer_attach(db.cat, [env]() -> sm1::session_t * {
+            sm1::session_t *s = nullptr;
+            return sm1::opendb(env, "db", s) == 0 ? s : nullptr;
+          }) == 0);
+  auto insert = [&](sm3::session_t *ss, int from, int to) {
+    REQUIRE(sm3::begin(ss, sm1::xctlevel_t::read_committed) == 0);
+    sm3::table_t *t = nullptr;
+    REQUIRE(sm3::tbl_open(ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+    for (int i = from; i < to; i++) {
+      row_t r(i, "p");
+      uint64_t id = 0;
+      REQUIRE(sm3::tbl_insert(t, r.d, r.null, id) == 0);
+    }
+    sm3::tbl_close(t);
+  };
+  sm3::session_t *ss2 = nullptr, *ss3 = nullptr;
+  REQUIRE(sm3::session_open(db.cat, db.open(), ss2) == 0);
+  REQUIRE(sm3::session_open(db.cat, db.open(), ss3) == 0);
+  // 1. The first.
+  insert(ss2, 0, 60);
+  REQUIRE_MESSAGE(sm3::prepare(ss2, "dup") == 0, sm1::errmsg());
+  // 2. The second.
+  insert(ss3, 60, 100);
+  CHECK(sm3::prepare(ss3, "dup") == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_EXISTS);
+  CHECK(sm3::abort(ss3) == 0);
+  // 3. The counts.
+  REQUIRE_MESSAGE(sm3::commit_prepared(db.ss, "dup") == 0, sm1::errmsg());
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, c) == 0);
+  insert_rows(db, c, 100, 140);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, c) == 1);
+  {
+    std::lock_guard<std::mutex> g(db.cat->prepared_mu);
+    CHECK(db.cat->prepared_counts.empty());
+  }
+  sm3::sealer_detach(db.cat);
+  sm3::session_close(ss3);
   sm3::session_close(ss2);
 }
 

@@ -14373,3 +14373,18 @@ measures of the moves into ty, steps 458 to 464.
 - **Left on purpose**: the warning of `smstore_subabort()`, which
   says why sm could not roll back.
 - **Test**: `test/server.sh` (`spgone`).
+
+## Step 495: a delete keeps a value, and a prepare registers its counts first
+
+- **Before**: the dead-row deduction of step 493 dropped a row
+  group's one value when one row of it was deleted (dg issue 59).
+  The merge of seal counts that dg issue 55 moved before the lock
+  ran after sm1 listed the gid, so a quick resolver found no
+  counts (dg issue 61).
+- **Now**: a row group with a live row that is not null, and no
+  special value, keeps one value at least. `prepare()` puts its
+  counts under the gid before `sm1::prepare()`, and takes them
+  back if that fails.
+- **Test**: `sm/sm3/test/test_colstore.cc`, a quick resolver
+  thread, a prepare that fails, and 200 row groups with one
+  delete each.

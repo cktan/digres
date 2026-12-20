@@ -995,33 +995,32 @@ no rw-edge.
   second (§11.4). It has its own thread, not one of the reapers'
   pool: a seal writes and fsyncs an RG's files, which would delay
   the passes of the btree and row reapers.
-- **The insert path counts, for each table, in memory,** the
-  rows of its delta store and their bytes (§7), an update's new
+- **The insert path counts, for each table, in memory,** the rows
+  of its delta store and their bytes (§7), an update's new
   version of a row of an RG among them: each transaction counts
   its own, and hands them to the sealer at its commit, so a seal
   never starts before the rows it is to take are committed. A
   rollback to a savepoint drops what was counted since it, and so
-  for the delete markers of §11. At
-  10k rows or 128 MB the table is queued, and both counts start
-  again at 0. A prepared transaction's counts wait,
-  by its gid, for its `COMMIT PREPARED` (`sm3::commit_prepared`);
-  `ROLLBACK PREPARED` drops them. A restart loses them, and a
-  scan catches the rows (below).
-- **A scan that reads 10k rows or more of a delta store, or
-  128 MB of its tuples, also queues a seal job.** The counts
-  start at 0 when the database opens, so this catches a delta
-  store that grew before a restart. Until then, a delta store
-  can hold up to twice the limit. The scan counts a value in
-  TOAST as its pointer, as reading the value would cost the
-  scan: so a delta store of rows in TOAST waits for the counts
-  of new rows.
-- **The seal takes no partial RG.** An idle table keeps fewer
-  than 10k rows in its delta store. A scan reads them as rows
-  of a row store table.
-- **One transaction for each RG.** A job that finds more than
-  one RG's worth of rows seals them one RG at a time, until the
-  delta store is below the limit. So the seal's row locks last
-  for one RG only.
+  for the delete markers of §11. At 10k rows or 128 MB the table
+  is queued, and both counts start again at 0. A prepared
+  transaction's counts wait, by its gid, for its `COMMIT
+  PREPARED` (`sm3::commit_prepared`); `ROLLBACK PREPARED` drops
+  them. They are under the gid before sm1 lists it, so a resolver
+  that is quick finds them. A restart loses them, and a scan
+  catches the rows (below). - **A scan that reads 10k rows or
+  more of a delta store, or 128 MB of its tuples, also queues a
+  seal job.** The counts start at 0 when the database opens, so
+  this catches a delta store that grew before a restart. Until
+  then, a delta store can hold up to twice the limit. The scan
+  counts a value in TOAST as its pointer, as reading the value
+  would cost the scan: so a delta store of rows in TOAST waits
+  for the counts of new rows. - **The seal takes no partial RG.**
+  An idle table keeps fewer than 10k rows in its delta store. A
+  scan reads them as rows of a row store table. - **One
+  transaction for each RG.** A job that finds more than one RG's
+  worth of rows seals them one RG at a time, until the delta
+  store is below the limit. So the seal's row locks last for one
+  RG only.
 
 ---
 
@@ -1317,12 +1316,13 @@ A scan at a snapshot:
   before ends at, and plus one for each of NaN and the infinities
   that an RG has: they are in an RG's count and not in its range.
   The sum is a floor under the sample's. An RG's count is less
-  its dead rows, as each takes at most one value, and a special
-  value counts only from an RG with none. A column that is not
-  clustered is one group, and its floor is low. A column with a
-  long text, or with no value, keeps the sample's count. A sample
-  of every row skips the pass: the row budget covers the rows,
-  and every RG is read, which is at most 100.
+  its dead rows, as each takes at most one value, but one at
+  least, if a live row is not null and it has no special value; a
+  special value counts only from an RG with no dead row. A column
+  that is not clustered is one group, and its floor is low. A
+  column with a long text, or with no value, keeps the sample's
+  count. A sample of every row skips the pass: the row budget
+  covers the rows, and every RG is read, which is at most 100.
 
 ### 12.2 The filter
 

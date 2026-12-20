@@ -1873,9 +1873,9 @@ passes.
 
 ### dg issue 59: one delete per row group can halve a distinct estimate
 
-**Open (P3), reproduced on `e5709675`.** A delete can make
-`ANALYZE` ignore a row group's distinct count even when
-every live row still has the same value.
+**Closed 2026-12-21 (was P3), reproduced on `e5709675`.** A
+delete can make `ANALYZE` ignore a row group's distinct count
+even when every live row still has the same value.
 
 **Reproduction.** In the debug build, bulk load integers
 from 0 to 199,999 as `id`, with `v = id / 1000`, into an
@@ -1891,10 +1891,14 @@ one finite value, no nulls and 999 live rows. Its original
 count of one still holds. Without the metadata floor, the
 sample counts only the 100 groups it reads.
 
-**What closes it.** Keep the value for a single-value group
-when its metadata guarantees a live row with that value.
-Test a delete from every group without changing any group's
-set of live values.
+**The fix.** A row group's count is less its dead rows, but never
+below one when a live row is not null and the group has no
+special value: that row has a finite value, and the count of one
+still holds.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`: 200 row groups of 100
+rows, each of its own value, with one row deleted from each, give
+200 distinct values, where they gave 100.
 
 [stats-single-live]: sm/sm3/src/analyze/sample.cc#L393
 
@@ -1924,10 +1928,10 @@ used no storage after its first savepoint.
 
 ### dg issue 61: COMMIT PREPARED can miss a transaction's seal counts
 
-**Open (P3), reproduced on `a9bf520f` with a controlled
-interleaving.** A resolver can commit a prepared transaction
-before sm3 registers its seal counts. Its rows commit, and
-the sealer misses the counts.
+**Closed 2026-12-21 (was P3), reproduced on `a9bf520f` with a
+controlled interleaving.** A resolver can commit a prepared
+transaction before sm3 registers its seal counts. Its rows
+commit, and the sealer misses the counts.
 
 **Reproduction.** Prepare a transaction that inserted one
 full row group's worth of rows. Pause the preparing session
@@ -1944,9 +1948,23 @@ and return. Earlier code had a race between publishing
 the GID and taking the mutex. The merge now runs within
 that window.
 
-**What closes it.** Coordinate publishing and resolving the
-GID with registration of its counts. Test a resolver that
-acts as soon as the GID appears in the list.
+**The fix.** `prepare()` merges the counts and puts them under
+the GID before `sm1::prepare()` lists it, so a resolver that
+commits the GID at once finds them. It puts none if the GID has
+an entry already: that prepare fails with `SM_ERR_EXISTS` and
+leaves the entry. If `sm1::prepare()` fails, it takes the counts
+back, as the transaction is not prepared. The cost is one lookup
+more, in a prepare that fails; a prepare that works does the same
+work as before. Two sessions that prepare the same GID at once
+are not covered: the coordinator gives each transaction its own
+GID.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`: a resolver thread
+commits each GID as soon as it is listed, with 100,000 counts to
+merge in each prepare, to widen the window. Before the fix, no
+row group was sealed and the map kept entries; now all 3,000
+rows are sealed and none stays. A prepare that fails on a
+GID in use leaves the counts of the other transaction.
 
 [seal-count-publish]: sm/sm3/src/catalog/session.cc#L753
 [seal-count-resolve]: sm/sm3/src/catalog/session.cc#L780

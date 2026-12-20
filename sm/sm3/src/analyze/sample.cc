@@ -352,9 +352,10 @@ constexpr uint64_t sample_rgs = 100;
  *    NaN and the infinities are in the count and not in the range:
  *    leave them out of it, and note which the row groups have. A dead
  *    row takes at most one value from the count: take off the row
- *    group's dead rows, and note a special value only of a row group
- *    with none. Give up, with 0, if one has no min or has a cut min or
- *    max: a long text's.
+ *    group's dead rows, but keep one value for a row group with a live
+ *    row that is not null, and no special value, and note a special
+ *    value only of a row group with no dead row. Give up, with 0, if
+ *    one has no min or has a cut min or max: a long text's.
  * 2. Sort the ranges by min, then max.
  * 3. Walk them, in groups. A range that starts below the highest max
  *    of its group overlaps it, and joins it. One that starts at that
@@ -399,7 +400,11 @@ double rg_distinct_of(const std::vector<sm3::rg_meta_t> &metas,
     const uint32_t specials = st.has_nan + st.has_pos_inf + st.has_neg_inf;
     const uint64_t counted =
         st.distinct > specials ? st.distinct - specials : 0;
-    const uint32_t finite = counted > dead ? counted - dead : 0;
+    // Each dead row takes at most one value. A live row that is not
+    // null, in a group with no special value, has one finite value
+    // (dg issue 59).
+    const bool has_finite = 0 == specials && live[i] > st.nulls;
+    const uint32_t finite = counted > dead ? counted - dead : has_finite;
     if (0 == finite) {
       continue;
     }
