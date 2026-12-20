@@ -12,12 +12,12 @@
 #   make format       clang-format include/, src/ and test/ in place
 #   make clean        remove build/
 #
-# Setting DEBUG=1 in the environment builds -O0 -g instead of
+# Setting DEBUG=1 in the environment builds -O1 -g instead of
 # -O3 -DNDEBUG, as ty's and sm's parts do. The flags are recorded in
 # build/flags, so changing them rebuilds everything.
 
 ifeq ($(DEBUG),1)
-OPTFLAGS := -O0 -g
+OPTFLAGS := -O1 -g
 else
 OPTFLAGS := -O3 -DNDEBUG
 endif

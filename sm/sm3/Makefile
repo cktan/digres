@@ -13,14 +13,14 @@
 # libraries, each built through its own Makefile when it is
 # missing or out of date.
 #
-# Setting DEBUG=1 in the environment builds -O0 -g instead of
+# Setting DEBUG=1 in the environment builds -O1 -g instead of
 # -O3 -DNDEBUG,
 # and the flags are recorded in build/flags, as in sm1 and sm2.
 
 # DEBUG=1: no optimization, the symbols, and assert(); otherwise -O3
 # with NDEBUG, so assert() is compiled out.
 ifeq ($(DEBUG),1)
-OPTFLAGS := -O0 -g
+OPTFLAGS := -O1 -g
 else
 OPTFLAGS := -O3 -DNDEBUG
 endif

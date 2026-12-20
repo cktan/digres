@@ -32,7 +32,7 @@ TESTDIRS := $(DIRS:%=test-%)
 CLEANDIRS := $(DIRS:%=clean-%)
 FORMATDIRS := $(filter-out format-dg,$(DIRS:%=format-%))
 
-# digres builds sq, sm and aa first, as it links them: -O0 -g with
+# digres builds sq, sm and aa first, as it links them: -O1 -g with
 # assertions for the tests, or optimized for the benchmark; both on
 # ext/'s RocksDB.
 all: ext

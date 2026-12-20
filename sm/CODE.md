@@ -73,7 +73,7 @@ two differ, [`CLAUDE.md`](../CLAUDE.md) wins.
   builds every level, then `build/libsm.a`, the one archive
   of every level's objects and the wrapper's that dg links.
 - **`DEBUG=1 make -j4 test` in `sm/`** runs every level's tests
-  in order, then the `rel` suite, on the debug build (`-O0 -g`,
+  in order, then the `rel` suite, on the debug build (`-O1 -g`,
   with `assert()`), as [`CLAUDE.md`](../CLAUDE.md) requires. It
   passes when every doctest line reads `0 failed`, sm1's line
   reads `scenarios: 122 scripts match, versioned and chained` (or

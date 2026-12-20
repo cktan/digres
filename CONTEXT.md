@@ -150,7 +150,7 @@ clients, and is not tested.
   [`BUILDING.md`](BUILDING.md) says. The release build is
   `make -C dg release -j4`.
 - The first machine's shell exports `DEBUG=1`, which makes a
-  plain `make` build `-O0`. If the new one does too, use
+  plain `make` build `-O1`. If the new one does too, use
   `env -u DEBUG` for a benchmark build.
 - [`bench/run.sh`](bench/run.sh) times q0 to q4. It needs both
   servers running, with `DG_PORT` and `PG_PORT` set. It drops and

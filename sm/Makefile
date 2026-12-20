@@ -28,9 +28,9 @@ LEVELS := sm0 sm1 sm2 sm3
 
 CC       ?= gcc
 CXX      ?= g++
-# As the levels': DEBUG=1, -O0 -g; otherwise -O3 -DNDEBUG.
+# As the levels': DEBUG=1, -O1 -g; otherwise -O3 -DNDEBUG.
 ifeq ($(DEBUG),1)
-OPTFLAGS ?= -O0 -g
+OPTFLAGS ?= -O1 -g
 else
 OPTFLAGS ?= -O3 -DNDEBUG
 endif

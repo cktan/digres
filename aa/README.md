@@ -19,7 +19,7 @@ make clean       remove build/
 make format      clang-format include/, src/ and test/
 ```
 
-`DEBUG=1` builds `-O0 -g`, with `assert()`; without it, `-O3
+`DEBUG=1` builds `-O1 -g`, with `assert()`; without it, `-O3
 -DNDEBUG`, as sm's levels do. `BUILD` names where the objects
 go, and the tests link sm's library from the same place under
 `../sm`: `BUILD=build/tsan` links `../sm/build/tsan/libsm.a`,

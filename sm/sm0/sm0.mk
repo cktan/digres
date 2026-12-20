@@ -8,7 +8,7 @@
 #   include ../sm/sm0/sm0.mk
 #
 # The library is built by sm0/Makefile, which says whether it is up to
-# date: DEBUG=1 builds -O0, as the other parts do. The rule is the one of
+# date: DEBUG=1 builds -O1, as the other parts do. The rule is the one of
 # ../../ty/ty.mk, and for the same reasons.
 
 SM0 := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))

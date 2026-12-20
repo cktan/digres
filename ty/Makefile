@@ -13,13 +13,13 @@
 #
 # The library is build/libty.a, from src/ and include/. It is built
 # from nothing outside this directory. Setting DEBUG=1 in the
-# environment builds -O0 -g, as sm's levels do; otherwise -O3
+# environment builds -O1 -g, as sm's levels do; otherwise -O3
 # -DNDEBUG. The flags are recorded in build/flags, so changing them
 # rebuilds everything. include/ty.h and ty_error.h are aligned by
 # hand and are not formatted.
 
 ifeq ($(DEBUG),1)
-OPTFLAGS := -O0 -g
+OPTFLAGS := -O1 -g
 else
 OPTFLAGS := -O3 -DNDEBUG
 endif

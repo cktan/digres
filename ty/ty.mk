@@ -8,7 +8,7 @@
 #   include ../../ty/ty.mk
 #
 # The library is built by ty/Makefile, which says whether it is up to
-# date: DEBUG=1 builds -O0, as the other parts do.
+# date: DEBUG=1 builds -O1, as the other parts do.
 
 TY := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 TY_INC := $(TY)/include

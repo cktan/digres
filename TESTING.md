@@ -39,15 +39,15 @@ its own, `dg/build/test/stages/STAGE.log`. A stage that fails has
 its log printed. The log of the dg part ends with these lines:
 
 ```
-sq_parse: PASSED (2 s)
-initdb: PASSED (3 s)
+sq_parse: PASSED (4 s)
 colcursor: PASSED (6 s)
-slt: PASSED (78 s)
-estimate_drift: PASSED (138 s)
-run: PASSED (213 s)
-fx_scan: PASSED (225 s)
-pgregress: PASSED (269 s)
-server: PASSED (285 s)
+initdb: PASSED (8 s)
+slt: PASSED (71 s)
+estimate_drift: PASSED (76 s)
+run: PASSED (130 s)
+fx_scan: PASSED (167 s)
+pgregress: PASSED (178 s)
+server: PASSED (192 s)
 ```
 
 The test binaries of sm's levels and of aa do not sync files
