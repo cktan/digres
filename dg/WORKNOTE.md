@@ -14299,3 +14299,20 @@ measures of the moves into ty, steps 458 to 464.
   error, as it does for the hooks of the spill; it was
   `spill_try()`.
 - **Test**: `test/fx_scan.sh`, a join of two tables with one key.
+
+## Step 491: a cursor's table handle stays open while it is read
+
+- **Before**: a foreign key's DDL, and the rollback of a
+  savepoint after one, closed a table handle that a cursor's scan
+  still read by. The next fetch could crash the server (dg issue
+  46).
+- **Now**: `smstore.c` lists each scan with its handle and its
+  portal's level (`hold_table()`, `release_table()`).
+  `close_table()` retires a handle that a scan reads by, and it
+  closes as the last such scan ends. An aborting subtransaction
+  forgets the scans of its level and above. A committing one
+  gives them to its parent. A transaction's end forgets all.
+- **Cost**: one list entry for each scan: 139 instructions of the
+  36,000 of a select by primary key. A scan's probes and rows
+  add nothing.
+- **Test**: `test/cursor_table.sql`, and `make leaks`.

@@ -19,9 +19,13 @@
 #    scan of a cursor's nested loop, which begins again inside a savepoint
 #    that rolls back, a sequential and an index scan; and a cursor made in
 #    a savepoint that is released, then read in one that rolls back.
-# 4. Stop the server, which writes valgrind's report.
-# 5. Confirm the report has no batch_iter_new and no cursor a scan opened
-#    in it, and no invalid access.
+# 4. Read on in a cursor whose table handle was closed for every other use
+#    (dg issue 46): by a foreign key's DDL, also in a savepoint that rolls
+#    back; by the rollback of the savepoint its scan opened the table in;
+#    and make such a cursor fail in a savepoint.
+# 5. Stop the server, which writes valgrind's report.
+# 6. Confirm the report has no batch_iter_new, no cursor a scan opened and
+#    no table handle in it, and no invalid access.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 digres=${DIGRES:-$root/dg/build/digres}
@@ -185,16 +189,64 @@ CLOSE c;
 COMMIT;
 RESET ALL;
 SELECT count(*) FROM leak_row;
+-- 4. Each cursor reads its last 3 rows from the handle it began with.
+CREATE TABLE leak_par (id int PRIMARY KEY, k int, payload int);
+INSERT INTO leak_par SELECT i, 1, i FROM generate_series(1, 100) AS i;
+CREATE INDEX leak_par_k ON leak_par (k);
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+BEGIN;
+DECLARE c CURSOR FOR SELECT payload AS kept FROM leak_par WHERE k = 1;
+FETCH 2 FROM c;
+CREATE TABLE leak_child1 (p int REFERENCES leak_par);
+MOVE 95 IN c;
+FETCH ALL FROM c;
+COMMIT;
+BEGIN;
+DECLARE c CURSOR FOR SELECT payload AS kept FROM leak_par WHERE k = 1;
+SAVEPOINT s;
+CREATE TABLE leak_child2 (p int REFERENCES leak_par);
+FETCH 2 FROM c;
+ROLLBACK TO s;
+SELECT count(*) FROM leak_par WHERE id < 3;
+MOVE 95 IN c;
+FETCH ALL FROM c;
+CLOSE c;
+COMMIT;
+CREATE TEMP TABLE leak_tmp (id int PRIMARY KEY, payload int);
+INSERT INTO leak_tmp SELECT i, i FROM generate_series(1, 100) AS i;
+BEGIN;
+DECLARE c CURSOR FOR SELECT payload AS kept FROM leak_tmp
+  WHERE id = ANY ((SELECT array_agg(i) FROM generate_series(1, 100) i)::int[]);
+SAVEPOINT s;
+CREATE TEMP TABLE leak_child4 (p int REFERENCES leak_tmp);
+FETCH 2 FROM c;
+ROLLBACK TO s;
+MOVE 95 IN c;
+FETCH ALL FROM c;
+COMMIT;
+BEGIN;
+DECLARE c CURSOR FOR SELECT 100 / (payload - 50) FROM leak_par WHERE k = 1;
+FETCH 2 FROM c;
+SAVEPOINT s;
+CREATE TABLE leak_child3 (p int REFERENCES leak_par);
+MOVE 95 IN c;
+ROLLBACK TO s;
+SELECT count(*) FROM leak_par WHERE id < 3;
+COMMIT;
+RESET ALL;
 SQL
-[[ $(grep -c 'division by zero' "$work/psql.log") -eq 13 ]]
+[[ $(grep -c 'division by zero' "$work/psql.log") -eq 14 ]]
 [[ $(grep -c ' 5050' "$work/psql.log") -ge 5 ]]
+# The three cursors of step 4 that read to their end: rows 98 and 99 of each.
+[[ $(grep -cE '^ +(98|99)$' "$work/psql.log") -eq 6 ]]
 
-# 4.
+# 5.
 kill -TERM "$server"
 wait "$server" || true
 server=
 
-# 5.
+# 6.
 test -s "$work/valgrind.log"
 if grep -q 'batch_iter_new' "$work/valgrind.log"; then
   grep -n 'batch_iter_new' -B3 -A12 "$work/valgrind.log"
@@ -206,6 +258,10 @@ if grep -qE 'sm_(idx|row)_scanopen' "$work/valgrind.log"; then
 fi
 if grep -qE 'Invalid (read|write|free)' "$work/valgrind.log"; then
   grep -nE 'Invalid (read|write|free)' -A12 "$work/valgrind.log"
+  exit 1
+fi
+if grep -q 'sm_tbl_open' "$work/valgrind.log"; then
+  grep -n 'sm_tbl_open' -B3 -A12 "$work/valgrind.log"
   exit 1
 fi
 

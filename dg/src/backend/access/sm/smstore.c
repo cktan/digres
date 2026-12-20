@@ -230,11 +230,29 @@ struct held_cursor_t {
 };
 
 /*
+ * A scan not yet ended, the table handle it reads by, and the nesting level
+ * of the portal that runs it (scan_level()).  The scan is an address only,
+ * never followed: a query that fails frees its scans and ends none.
+ */
+struct held_scan_t {
+  const smstore_scan_t *scan;
+  sm_tbl_t *tbl;
+  int level;
+};
+
+/*
  * This session's state in sm: the tables its transaction opened, closed as
  * it ends: tcb->smstore.
  */
 struct smstore_state_t {
   open_tables_t open_tables;
+  /* The scans not yet ended, the last one begun last. */
+  std::vector<held_scan_t> scans;
+  /*
+   * The handles no longer in open_tables that a scan still reads by: each
+   * is closed as its last scan ends (close_table()).
+   */
+  std::vector<sm_tbl_t *> retired_tables;
   /* The read batches of the scans not yet ended. */
   std::vector<held_batch_t> read_batches;
   /* The cursors of the scans not yet ended. */
@@ -512,12 +530,58 @@ static void free_cursors(int level) {
   held.resize(kept);
 }
 
+/* Whether a scan not yet ended reads by the handle tbl. */
+static bool table_in_use(const sm_tbl_t *tbl) {
+  for (const held_scan_t &h : tcb->smstore->scans)
+    if (h.tbl == tbl)
+      return true;
+  return false;
+}
+
+/*
+ * Close a handle taken off open_tables, or if a scan still reads by it,
+ * retire it: it is closed as the last such scan ends.  A cursor lives on
+ * past a DDL that forgets its table (forget_table()), and past the rollback
+ * of the savepoint that its scan opened the table in.  The table's lock is
+ * the cursor's own, taken as it was planned, so what the handle reads stays.
+ */
+static void close_table(sm_tbl_t *tbl) {
+  if (table_in_use(tbl))
+    tcb->smstore->retired_tables.push_back(tbl);
+  else
+    sm_tbl_close(tbl);
+}
+
+/* Close the retired handles that no scan reads by now. */
+static void close_retired_tables(void) {
+  std::vector<sm_tbl_t *> &retired = tcb->smstore->retired_tables;
+  size_t kept = 0;
+
+  for (sm_tbl_t *tbl : retired) {
+    if (table_in_use(tbl))
+      retired[kept++] = tbl;
+    else
+      sm_tbl_close(tbl);
+  }
+  retired.resize(kept);
+}
+
+/*
+ * Forget the scans of nesting level or below the number given: level 0
+ * forgets all.  They are gone, ended or not, as their cursors are
+ * (free_cursors()), so a retired handle only they read by is closed.
+ */
+static void forget_scans(int level) {
+  std::erase_if(tcb->smstore->scans,
+                [level](const held_scan_t &h) { return h.level >= level; });
+  close_retired_tables();
+}
+
 /*
  * Close the tables the aborting subtransaction opened: sm's rollback undid
  * what they did, a truncate's new store among it, and released their locks,
- * so a handle of them is stale.  The next use opens one afresh.  A cursor's
- * scans began with its plan, in the cursor's level, so a handle they read by
- * is not closed here.
+ * so a handle of them is stale.  The next use opens one afresh.  A handle
+ * that an outer cursor's scan opened here is kept for it (close_table()).
  */
 static void close_subxact_tables(void) {
   int level = GetCurrentTransactionNestLevel();
@@ -528,7 +592,7 @@ static void close_subxact_tables(void) {
 
     for (size_t i = 0; i < handles.size();) {
       if (handles[i].level >= level) {
-        sm_tbl_close(handles[i].tbl);
+        close_table(handles[i].tbl);
         handles.erase(handles.begin() + i);
       } else
         i++;
@@ -546,6 +610,7 @@ static void close_subxact_tables(void) {
 static void close_tables(void) {
   /* No scan lives past the transaction: a failed query ended none. */
   free_cursors(0);
+  forget_scans(0);
   for (auto &[oid, handles] : open_tables())
     for (open_table_t &ot : handles)
       sm_tbl_close(ot.tbl);
@@ -636,13 +701,16 @@ void smstore_subcommit(void) {
   for (held_view_t &h : tcb->smstore->held_views)
     if (h.level >= level)
       h.level = level - 1;
-  /* So are the batches and cursors of its scans that live on. */
+  /* So are its scans that live on, with their batches and cursors. */
   for (held_batch_t &b : tcb->smstore->read_batches)
     if (b.level >= level)
       b.level = level - 1;
   for (held_cursor_t &c : tcb->smstore->cursors)
     if (c.level >= level)
       c.level = level - 1;
+  for (held_scan_t &h : tcb->smstore->scans)
+    if (h.level >= level)
+      h.level = level - 1;
 }
 
 static sm_tbl_t *held_table(Oid oid, sm_lockmode_t mode);
@@ -682,6 +750,7 @@ void smstore_subabort(void) {
   }
   /* Its scans are gone, ended or not: their cursors close before tables. */
   free_cursors(GetCurrentTransactionNestLevel());
+  forget_scans(GetCurrentTransactionNestLevel());
   close_subxact_tables();
   free_read_batches(GetCurrentTransactionNestLevel());
 }
@@ -3770,6 +3839,30 @@ static void release_cursor(void *handle, bool index) {
     sm_row_scanclose((sm_row_scan_t *)handle);
 }
 
+/* The scan reads by the handle tbl until it ends (release_table()). */
+static void hold_table(smstore_scan_t *scan, sm_tbl_t *tbl) {
+  scan->tbl = tbl;
+  tcb->smstore->scans.push_back({scan, tbl, scan_level()});
+}
+
+/*
+ * The scan ends: forget it, and close its handle if that was retired and no
+ * other scan reads by it.  The last one begun is the likeliest, and a scan
+ * that a failed query left may have had the same address, so look from the
+ * back.
+ */
+static void release_table(const smstore_scan_t *scan) {
+  std::vector<held_scan_t> &scans = tcb->smstore->scans;
+
+  for (size_t i = scans.size(); i > 0; i--)
+    if (scans[i - 1].scan == scan) {
+      scans.erase(scans.begin() + (i - 1));
+      break;
+    }
+  if (!tcb->smstore->retired_tables.empty())
+    close_retired_tables();
+}
+
 /*
  * Begin a scan of every row of rel, a table in sm, each row deformed as it
  * is read: in rowno order, for a scan that moves to a rowno
@@ -3785,7 +3878,7 @@ smstore_scan_t *smstore_beginscan(Relation rel, bool by_rowno) {
                     errmsg("relation \"%s\" does not exist",
                            RelationGetRelationName(rel))));
   scan = (smstore_scan_t *)palloc0(sizeof(smstore_scan_t));
-  scan->tbl = tbl;
+  hold_table(scan, tbl);
   scan->relid = RelationGetRelid(rel);
   reserve_cursor();
   if ((by_rowno ? sm_row_scanopen_idrange(tbl, 0, UINT64_MAX, &scan->cursor)
@@ -4037,7 +4130,7 @@ smstore_scan_t *smstore_beginscan_seq(Relation rel, Plan *plan, Index scanrelid,
   std::vector<sm_col_bound_t> bounds = qual_bounds(rel, plan->qual, scanrelid);
   smstore_scan_t *scan = (smstore_scan_t *)palloc0(sizeof(smstore_scan_t));
 
-  scan->tbl = tbl;
+  hold_table(scan, tbl);
   scan->relid = RelationGetRelid(rel);
   /* Partial only if a column goes unread. */
   scan->partial = some && std::find(cols.get(), cols.get() + natts, false) !=
@@ -4296,7 +4389,10 @@ static void release_read_batch(sm_read_batch_t *batch) {
   sm_read_batch_free(batch);
 }
 
-/* End a scan; the table stays open until the transaction ends. */
+/*
+ * End a scan; its table stays open until the transaction ends, unless the
+ * handle was retired (close_table()).
+ */
 void smstore_endscan(smstore_scan_t *scan) {
   std::erase(open_scans, scan);
   release_cursor(scan->cursor, false);
@@ -4313,6 +4409,8 @@ void smstore_endscan(smstore_scan_t *scan) {
     pfree(scan->slot_end);
   if (scan->point_key)
     pfree(scan->point_key);
+  /* After what it read by the handle: a retired one may close here. */
+  release_table(scan);
   pfree(scan);
 }
 
@@ -4985,8 +5083,9 @@ static void forget_table(Oid relid) {
 
   if (it == open_tables().end())
     return;
+  /* A foreign key's DDL forgets a table that a cursor may be reading. */
   for (open_table_t &ot : it->second)
-    sm_tbl_close(ot.tbl);
+    close_table(ot.tbl);
   open_tables().erase(it);
 }
 
@@ -9656,7 +9755,7 @@ smstore_scan_t *smstore_index_beginscan(Relation heap, Relation index,
     break;
   }
 
-  scan->tbl = tbl;
+  hold_table(scan, tbl);
   scan->instr = instr;
   scan->relid = RelationGetRelid(heap);
   scan->keys = keys;

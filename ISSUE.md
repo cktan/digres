@@ -1323,24 +1323,78 @@ directory, so neither has a test.
 
 ### dg issue 46: rollback can close a live cursor's table
 
-**Open (P1), found by code inspection at `8f41103a`.** The
-fixes for dg issues 41 and 43 track a cursor at its portal's
-nesting level. [`open_table()`][cursor-table-open] still tracks
-a table handle at the level where it opens.
+**Closed 2026-12-20 (P1).** Found by code inspection at
+`8f41103a`, and reproduced on `6c632c39`: the server crashes,
+with every session in it. `smstore.c` closed a table handle that
+a cursor's scan still read by.
 
-The cursor and its table handle can belong to different
-levels. When rollback keeps the cursor at the parent level,
-[`close_subxact_tables()`][cursor-table-close] can close the
-table handle at the level that rolled back. The cursor still
-references that handle.
+**Reproduction.** Sequential and bitmap scans are off. The
+cursor's keys are known only at its first fetch, so its scan
+opens the table there.
 
-**What closes it.** Keep the table handle valid for the full
-lifetime of each cursor that uses it. Extend the savepoint
-coverage in `dg/test/leaks.sh` to check the table handle's
-lifetime along with the cursor's.
+```sql
+CREATE TEMP TABLE ct (id int PRIMARY KEY, v int);
+INSERT INTO ct SELECT i, i FROM generate_series(1, 300) i;
+BEGIN;
+DECLARE c CURSOR FOR SELECT v FROM ct WHERE id = ANY (
+  (SELECT array_agg(i) FROM generate_series(1, 100) i)::int[]);
+SAVEPOINT s;
+CREATE TEMP TABLE child (p int REFERENCES ct);
+FETCH 2 FROM c;
+ROLLBACK TO s;
+FETCH 200 FROM c;  -- the server crashes
+```
 
-[cursor-table-open]: dg/src/backend/access/sm/smstore.c#L2731
-[cursor-table-close]: dg/src/backend/access/sm/smstore.c#L522
+**Cause.** Two paths closed the handle:
+
+1. A rollback, as above. `DECLARE` opens the table at the
+   cursor's own level, but the foreign key's DDL forgets the
+   table's definition and closes that handle
+   (`forget_table()`). The fetch opens the table again at the
+   savepoint's level, and the rollback closes that handle
+   (`close_subxact_tables()`).
+2. The DDL alone, with no rollback, where the scan had opened
+   the table before it. A foreign key made or dropped does this
+   to the referenced table, and `DROP TABLE ... CASCADE` to the
+   referencing one.
+
+sm frees a closed handle at once for a temporary table, and for
+one made in the same transaction. It parks any other, and frees
+its indexes if the next open finds another definition.
+
+**Fix.** `smstore.c` lists each scan with the handle it reads by
+and its portal's level. `close_table()` keeps a handle that a
+scan reads by, and it closes as the last such scan ends.
+
+**Tests.** `dg/test/cursor_table.sql`, in `make test`, and
+`dg/test/leaks.sh`, under valgrind. Both failed on the old code.
+
+### dg issue 47: a DDL makes an index a cursor reads unusable
+
+**Open (P2), reproduced on `6c632c39`.** A cursor reads a table
+by an index. A DDL in the same transaction then changes what
+digres caches of the table, as a foreign key made to it does.
+The next statement that opens the index can fail:
+
+```sql
+BEGIN;
+DECLARE c CURSOR FOR SELECT v FROM ct WHERE k = 1;
+FETCH 2 FROM c;
+ALTER TABLE kid ADD FOREIGN KEY (p) REFERENCES ct;
+-- ERROR:  relation 16387 cannot be opened: digres has no
+-- catalog tables
+```
+
+The error aborts the transaction. No wrong answer was seen.
+
+**Cause.** The cursor holds the index open, so the relation cache
+does not drop its entry but loads it again in place.
+`RelationReloadIndexInfo()` in `relcache.c` reads the index's row
+of `pg_class` for that, through `ScanPgRelation()`, which always
+fails in digres.
+
+**What closes it.** Load an index of sm's again from sm's
+definition, as `RelationBuildSmIndexDesc()` builds it.
 
 ## 4. RocksDB: known issues
 
