@@ -1381,6 +1381,19 @@ int insert_moved_in(session_t* session, uint64_t storeid,
                     std::string_view key, std::string_view data);
 
 /*
+ * sm1::insert of a plain tombstone: where no row is live, over a
+ * sealed tombstone too, with sm1::insert's checks. The Column Store
+ * puts one over a seal's tombstone, for a transaction whose snapshot
+ * is older than the seal and still reads the row under it
+ * (../COLSTORE.md §9). It is one write, so a statement that began
+ * before it may make it (sm1::stmt_begin); an insert and an erase
+ * would be two changes of a row by one statement. A reader sees it,
+ * and a later write meets it, as sm1::erase's tombstone.
+ */
+int insert_tombstone(session_t* session, uint64_t storeid,
+                     std::string_view key);
+
+/*
  * Read one key.
  *
  * Returns 0 if the key exists, and data then views the value.
@@ -1636,6 +1649,9 @@ bool wrote_over_moved_in(session_t* session);
 /* sm1::insert_moved_in, of a chained key. */
 int chain_insert_moved_in(session_t* session, uint64_t storeid,
                           std::string_view key, std::string_view data);
+/* sm1::insert_tombstone, of a chained key. */
+int chain_insert_tombstone(session_t* session, uint64_t storeid,
+                           std::string_view key);
 /* sm1::read, of a chained key; with pin, the row read into it. */
 int chain_read(session_t* session, uint64_t storeid,
                std::string_view key, rawpin_t* pin,

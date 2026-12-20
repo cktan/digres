@@ -551,6 +551,7 @@ and the older moved-marker form.
 | s10 | Seal a row and move it back into the delta store. Move in a row with no prior version as well. | Reads see the moved-in versions at their snapshots. The older writer can update the unchanged row. | `in/s10_moved_in_version.t` |
 | s11 | T2 changes a row after T1 and T3 start their snapshots. Then the row is sealed and moved back. | T1's write and T3's lock both get CONFLICT from T2's change. | `in/s11_moved_in_conflicts.t` |
 | s12 | A READ COMMITTED writer meets a moved-in version in flight. | The writer waits and then checks the commit beneath the move. The write succeeds. | `in/s12_rc_waits_for_moved_in.t` |
+| s13 | `T1(RR): stmt, r(R1)` ‖ `S: seal(R1) c` ‖ `T1: hide(R1)`, `r(R1)`, `d(R1)`, then `stmt, r(R1)` | The hide is OK. The statement still reads R1, and a second change is SELFMODIFIED. The next statement does not read R1. | `in/s13_delete_older_than_seal.t` |
 
 ## 7f. Family K — key-share and no-key-update locks
 

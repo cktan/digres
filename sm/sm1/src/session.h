@@ -489,7 +489,8 @@ struct view_t {
  * WRITE_SEAL a delete whose tombstone is sealed (sm1::erase_sealed);
  * WRITE_INSERT_SEALED an insert of a sealed version
  * (sm1::insert_sealed); WRITE_INSERT_MOVED_IN an insert of a
- * moved-in version (sm1::insert_moved_in).
+ * moved-in version (sm1::insert_moved_in); WRITE_INSERT_TOMBSTONE an
+ * insert of a plain tombstone (sm1::insert_tombstone).
  */
 enum write_op_t {
   WRITE_INSERT,
@@ -499,7 +500,8 @@ enum write_op_t {
   WRITE_MOVE,
   WRITE_SEAL,
   WRITE_INSERT_SEALED,
-  WRITE_INSERT_MOVED_IN
+  WRITE_INSERT_MOVED_IN,
+  WRITE_INSERT_TOMBSTONE
 };
 
 /* Fail with NOTRANS unless session has an active transaction. */

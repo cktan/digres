@@ -1839,6 +1839,17 @@ conflict. A write that passes goes on over it as over any live
 version, and `sm1::read_latest` returns it. Errors as
 `sm1::insert`'s.
 
+### int sm1::insert_tombstone(sm1::session_t* session, uint64_t storeid, std::string_view key)
+
+`sm1::insert` of a plain tombstone: where no row is live, over a
+sealed tombstone too, with `sm1::insert`'s checks. The Column
+Store puts one over a seal's tombstone, for a transaction whose
+snapshot is older than the seal and still reads the row under it
+([`../COLSTORE.md`](../COLSTORE.md) §9). It is one write, so the
+running statement changes the row once. A reader sees it, and a
+later write meets it, as `sm1::erase`'s tombstone. Errors as
+`sm1::insert`'s.
+
 ### bool sm1::wrote_over_moved_in(sm1::session_t* session)
 
 Whether a write of the session that succeeded, of any store, since
@@ -2193,7 +2204,8 @@ Each call is the call of its name without `chain_`, with the
 same checks, conflicts, waits and errors (`sm1::insert`,
 `sm1::insert_new`, `sm1::update`, `sm1::erase`,
 `sm1::erase_moved`, `sm1::erase_sealed`, `sm1::insert_sealed`,
-`sm1::insert_moved_in`, `sm1::read`, `sm1::read_latest`,
+`sm1::insert_moved_in`, `sm1::insert_tombstone`, `sm1::read`,
+`sm1::read_latest`,
 `sm1::lock_row` and `sm1::trylock_row`), and
 `SM_ERR_INVALID` besides on a store that is not chained. An
 abort leaves its versions for readers to pass and GC to
@@ -2224,6 +2236,8 @@ int chain_insert_sealed(session_t* session, uint64_t storeid,
                         std::string_view key, std::string_view data);
 int chain_insert_moved_in(session_t* session, uint64_t storeid,
                           std::string_view key, std::string_view data);
+int chain_insert_tombstone(session_t* session, uint64_t storeid,
+                           std::string_view key);
 int chain_read(session_t* session, uint64_t storeid,
                std::string_view key, rawpin_t* pin,
                std::string_view& data);

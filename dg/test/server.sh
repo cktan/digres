@@ -2797,6 +2797,63 @@ n=$(rows_of 'select * from tcolload')
 between "$n" 31000 40000 ||
   fail "a column store's rows analyzed during an insert: $n"
 
+# Verify that a DELETE and an UPDATE older than the seal of their rows change
+# every row they name, and leave no other in the delta store (dg issue 42).
+# 1. Make tseal, a column store table, with rows just under a full row group,
+#    all in the delta store.
+# 2. A held REPEATABLE READ transaction counts them: its snapshot.
+# 3. Insert 200 rows more, and scan them all in another session, which queues
+#    the seal. Wait for tseal's first row group, which takes the rows of the
+#    snapshot.
+# 4. The held transaction deletes a tenth of its rows, and updates another: each
+#    statement reports every row, and its count is less the rows deleted.
+# 5. It commits: a new session reads every column of the rows left, none of
+#    them deleted, and the table can be analyzed.
+seal_base=9900
+[ "$(local_psql -c 'show debug_assertions')" = on ] && seal_base=900
+tenth=$((seal_base / 10))
+colstore_dirs() {
+  find "$work/data" -path '*/colstore/*' -name '*.id' |
+    sed 's|\(/colstore/[0-9]*\)/.*|\1|' | sort -u
+}
+colstore_dirs > "$work/seal_dirs.before"
+local_psql -v ON_ERROR_STOP=1 \
+  -c 'create table tseal (id int4, v int4) with (storage = columnar)' \
+  -c "insert into tseal select i, 0 from generate_series(1, $seal_base) i
+    on conflict do nothing" > "$work/seal_make.out" 2>&1 || fail "make tseal"
+held_start seal
+held_send seal "begin isolation level repeatable read;
+  select 'before ' || count(*) from tseal;"
+held_wait seal "before $seal_base" || fail "tseal's rows before its seal"
+local_psql -c "insert into tseal
+    select i, 0 from generate_series($seal_base + 1, $seal_base + 200) i
+    on conflict do nothing" -c 'select count(*) from tseal' \
+  >> "$work/seal_make.out" 2>&1
+# A directory of row groups that was not there is tseal's: thirty seconds.
+for _ in $(seq 300); do
+  colstore_dirs | comm -13 "$work/seal_dirs.before" - | grep -q . && break
+  sleep 0.1
+done
+colstore_dirs | comm -13 "$work/seal_dirs.before" - | grep -q . ||
+  fail "no seal of tseal"
+held_send seal "delete from tseal where id % 10 = 0;
+  select 'deleted ' || count(*) from tseal;
+  update tseal set v = 1 where id % 10 = 1;
+  select 'updated ' || count(*) || ' ' || sum(v) from tseal;
+  commit;"
+held_end seal
+for line in "DELETE $tenth" "deleted $((seal_base - tenth))" \
+  "UPDATE $tenth" "updated $((seal_base - tenth)) $tenth"; do
+  grep -qxF -- "$line" "$work/seal.out" ||
+    fail "a write older than the seal: no '$line'"
+done
+n=$(local_psql -c "select count(id), sum(v),
+    count(*) filter (where id % 10 = 0 and id <= $seal_base) from tseal" 2>&1)
+[ "$n" = "$((seal_base + 200 - tenth))|$tenth|0" ] ||
+  fail "rows after a write older than the seal: $n"
+local_psql -v ON_ERROR_STOP=1 -c 'analyze tseal' > "$work/seal_analyze.out" 2>&1 ||
+  fail "analyze after a delete older than the seal"
+
 # Verify that a session keeps what a name means while the catalog's
 # epoch holds, and looks it up again once a DDL moves it
 # (SCHEMACACHE.md section 4.1).

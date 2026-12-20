@@ -29,6 +29,9 @@
 #     since and folded is SM_ERR_UPDATED, and the retry by _id goes.
 # 12. A REPEATABLE READ delete by _id alone of a row deleted since
 #     its snapshot is SM_ERR_CONFLICT.
+# 13. A statement older than the seal of a row deletes it by its
+#     _id (dg issue 42): the next statement counts one row less, and
+#     so does a new transaction.
 
 (def test-dir (string (or (os/getenv "REL_TMP") "/tmp")
                       "/sm_rel_test_colstore_jobs"))
@@ -338,6 +341,38 @@
 (abort)
 (session-use default)
 (session-close s2)
+
+# 13. A delete in a statement older than the seal.
+(begin :rc)
+    (table-create ct (columns (a :int4) (b :text)) :column-store)
+(commit)
+(begin :rc)
+    (def tids (seq [i :range [0 999]] (insert ct [i "t"])))
+(commit)
+(session-open s2 "cjdb")
+(session-use s2)
+(begin :rc)
+    (stmt-begin)
+    (assert-eq (scan-count ct) 999 "the statement's snapshot, before the seal")
+(session-use default)
+(begin :rc)
+    (insert ct [999 "t"])
+(commit)
+(seal-wait)
+(begin :rc)
+    (assert-eq (> (rg-of ct (get tids 5)) 0) true "the rows are sealed")
+(commit)
+(session-use s2)
+    (delete ct (get tids 5))
+    (stmt-begin)
+    (assert-eq (scan-count ct) 999 "1,000 rows less the one deleted")
+(commit)
+(session-use default)
+(session-close s2)
+(begin :rr)
+    (assert-eq (scan-count ct) 999 "the delete went to the row group")
+    (assert-nil (rg-of ct (get tids 5)))
+(commit)
 
 (db-close)
 (env-detach :force true)

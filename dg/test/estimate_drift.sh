@@ -99,22 +99,17 @@ check() { # name tail
   expect_near $c 112000 "after 12,000 inserts"
   expect_near $r 112000 "after 12,000 inserts"
   # 4. A delete is not seen until the next analyze, but it does not make
-  # the estimate grow: it stays below the rows inserted. The ON CONFLICT
-  # pass leaves out the deletes, for dg issue 42.
-  local rows=112000
-  if [[ -z $tail ]]; then
-    q -c "DELETE FROM $c WHERE id % 10 = 0" -c "DELETE FROM $r WHERE id % 10 = 0"
-    expect_below $c 114500 "after a delete of a tenth"
-    expect_below $r 114500 "after a delete of a tenth"
-    q -c "DELETE FROM $c WHERE id % 10 < 6" -c "DELETE FROM $r WHERE id % 10 < 6"
-    expect_below $c 114500 "after a delete of six tenths"
-    expect_below $r 114500 "after a delete of six tenths"
-    rows=44800
-  fi
+  # the estimate grow: it stays below the rows inserted.
+  q -c "DELETE FROM $c WHERE id % 10 = 0" -c "DELETE FROM $r WHERE id % 10 = 0"
+  expect_below $c 114500 "after a delete of a tenth"
+  expect_below $r 114500 "after a delete of a tenth"
+  q -c "DELETE FROM $c WHERE id % 10 < 6" -c "DELETE FROM $r WHERE id % 10 < 6"
+  expect_below $c 114500 "after a delete of six tenths"
+  expect_below $r 114500 "after a delete of six tenths"
   # 5.
   q -c "ANALYZE $c" -c "ANALYZE $r"
-  expect_near $c $rows "after the last analyze"
-  expect_near $r $rows "after the last analyze"
+  expect_near $c 44800 "after the last analyze"
+  expect_near $r 44800 "after the last analyze"
 }
 check bulk ""
 check delta "ON CONFLICT DO NOTHING"
