@@ -2057,7 +2057,7 @@ of 60 and 40 rows seal one row group, where they sealed none.
 
 ### dg issue 64: a stale row group range can halve a distinct estimate
 
-**Closed 2026-12-21 (was P3), reproduced on `be1cc966`.** A row
+**Open (P3), reproduced on `be1cc966` and `dbcf28c9`.** A row
 group with one live value can hide the counts of disjoint row
 groups when its original range spans them.
 
@@ -2075,19 +2075,23 @@ its group. The floor then comes from the largest individual
 count, which is one. The result comes from the sample of
 100 groups.
 
-**The fix.** `rg_distinct_of()` walks the ranges of the row
-groups with no dead row and those of the others as two lists, and
-takes the greater count as the floor. A row group with a dead row
-has a stale range, which can span others: it no longer joins
-them. Each list is some of the row groups, so each count is a
-floor.
+**Partial fix.** `5bda594f` counts row groups with and without
+deletes in separate lists. This gives 200 on the original
+reproduction. Delete one row from each of the other 200 row
+groups too. All 201 ranges now go into the stale list. The
+wide range merges the other ranges again, and `dbcf28c9`
+estimates 100 for the same 201 distinct values.
+
+**What closes it.** Preserve the floor from disjoint ranges
+when a stale range spans them, even if all the ranges have
+deletes. Test both versions of the reproduction.
 
 **Tests.** `sm/sm3/test/test_colstore.cc`: 201 row groups, the
 first with its rows of 0 deleted, give 200 distinct values at
 least, where they gave 100. The tests of dg issues 57 and 59
 still pass.
 
-[stats-stale-range]: sm/sm3/src/analyze/sample.cc#L406
+[stats-stale-range]: sm/sm3/src/analyze/sample.cc#L375
 
 ### dg issue 65: one delete per row group can drop a float column's count
 
@@ -2124,7 +2128,75 @@ when an RG has dead rows, so a fix needs more than the keys.
 Test a delete from each RG of the column above. dg issue 64 is a
 fault of the same floor.
 
-[stats-special-dead]: sm/sm3/src/analyze/sample.cc#L406
+[stats-special-dead]: sm/sm3/src/analyze/sample.cc#L449
+
+### dg issue 66: deleting from half the row groups halves a distinct estimate
+
+**Open (P3), reproduced on `dbcf28c9`.** A delete can lower
+the distinct estimate even when every row group keeps its
+only value and the ranges are disjoint.
+
+**Reproduction.** Load 200 row groups of 100 rows each.
+Give each group a different constant value. Delete one row
+from every other group and analyze at target 10. The value
+set still has 200 members. The estimate falls from 200 to
+100 on `dbcf28c9`. The sampler on `bd3dcf7c` gives 200
+before and after the deletes.
+
+**Cause.** [The metadata estimator][stats-mixed-ranges]
+takes the greater of the fresh and stale counts. Each list
+counts 100. The two lists cover disjoint values, so that
+choice drops the other 100. The sample also sees just 100.
+
+**What closes it.** Let disjoint ranges contribute across
+both lists while preserving the stale range test for dg
+issue 64.
+
+[stats-mixed-ranges]: sm/sm3/src/analyze/sample.cc#L463
+
+### dg issue 67: failed prepares accumulate commit callbacks
+
+**Open (P3), reproduced on `dbcf28c9` through the sm3 API.**
+Each failed prepare that leaves the transaction active can
+add a callback that stays until the transaction ends.
+
+**Reproduction.** Insert one column store row. In the same
+transaction, try to prepare 1,024 times with an empty GID.
+Every attempt returns `SM_ERR_INVALID`. The pending commit
+callback count grows from zero to 1,024. Commit runs them all.
+
+**Cause.** [The prepare path][prepare-callback] registers a
+callback before calling sm1. On failure it takes back the
+counts, but sm1 still owns the callback and its allocation.
+A retry registers another callback.
+
+**What closes it.** Leave no extra callback after a failed
+prepare. Keep the savepoint and quick resolver tests.
+
+[prepare-callback]: sm/sm3/src/catalog/session.cc#L785
+
+### dg issue 68: the proposed ANALYZE estimator can ignore a full sketch
+
+**Open (P3), design finding in `b44b04a8`.** The proposed
+estimator can report a column as unique even when the sketch
+has read every value and shows repeats.
+
+**Reproduction.** In the debug build, load 100 row groups of
+1,000 rows, with two rows per integer value. Analyze at
+target 1 with seed 7. The sampler reads every group but keeps
+only 300 rows. The current estimator reports 100,000 distinct
+values on `dbcf28c9`. The table has 50,000.
+
+**Cause.** [The plan's count rules][sketch-rule-order] infer
+uniqueness from a sample with no repeats before they consider
+the sketch from a full read. This leaves the same error even
+if the sketch counts about 50,000 values.
+
+**What closes it.** Let the sketch from a full read determine
+the distinct estimate even when the sample sees no repeats.
+Test this separately from the list of most common values.
+
+[sketch-rule-order]: sm/COLANALYZE_PLAN.md#L108
 
 ## 4. RocksDB: known issues
 
@@ -2184,14 +2256,13 @@ decides.
 
 ### A branch-local issue claim is invisible to the preflight
 
-**Open, introduced by `f5d8e156`.** The [preflight] reads issue
-status on `origin/main`, but each developer marks the issue
-in progress on their own branch. Two developers can both
-see the issue as open and start the same work. The later
-fetch can detect a fix after it lands on `origin/main`.
+**Closed by `621fe630`, introduced by `f5d8e156`.** The
+[preflight] read issue status on `origin/main` while each
+developer marked the issue in progress on their own branch.
+Two developers could both start the same work.
 
-**What closes it.** Put claims where the preflight can read
-them if the mark should prevent two developers from starting
-the same issue.
+**The fix.** `CLAUDE.md` now says to push the claim to
+`origin/main` before starting work. The preflight can read
+the published claim.
 
 [preflight]: CLAUDE.md#L149
