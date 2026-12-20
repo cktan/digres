@@ -265,6 +265,44 @@ again. dg (`test/copy_alarm.sh`): a COPY under a 1 ms connection
 check loads every row once, in each index; `statement_timeout`
 still ends a COPY.
 
+### Small Sort runs skip interrupt checks
+
+**Open (P2), introduced by `b71190a7`.** The Sort checks for
+an interrupt when the number of unread records in a run is a
+multiple of 4,096. A run with fewer records can reach EOF
+without checking, even when the merge reads more bytes.
+See [the merge reader](sm/sm0/src/sort.cc).
+
+**Reproduction on `b71190a7` and `83e33a34`.**
+
+1. Spill a run of 26 records with 128-byte values and a
+   32-byte read buffer.
+2. Start the merge.
+3. Read its first record.
+4. Enable an interrupt in the thread's wait mask.
+5. Raise that interrupt on the calling thread.
+6. Continue reading. The merge returns all 25 remaining
+   records and reaches EOF. On `9a493ce7`, the next call
+   returned `SM_ERR_INTERRUPTED`.
+
+**What closes it.** Check for interrupts during merge reads
+of small runs. A regression test must cover an interrupt
+after the merge has started.
+
+### Spill cleanup can crash during allocation failure
+
+**Open (P2), found by inspection of `83e33a34`.**
+`spill_open()` creates the bucket ID vector before the file
+vector. If allocation of the file vector fails, the RAII
+deleter calls `spill_free()`. The loop uses the ID vector's
+size to index the empty file vector. This can crash the
+process before the caller handles the allocation failure.
+See [spill construction and cleanup](sm/sm0/src/spill.cc).
+
+**What closes it.** Make cleanup safe at every stage of
+construction. Verify that an allocation failure leaves the
+registry and its files in a consistent state.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/privcheck.sh`, not by a review.
@@ -718,9 +756,9 @@ exceed the memory limit. See [the spill][fx-spill].
 
 ### dg issue 32: fx MIN and MAX of real quiet a signaling NaN
 
-**Open (P3).** Since `9a493ce7`, fx runs MIN and MAX of
-`real` columns. The accumulator widens each value to
-`double` and narrows the result to `real`. This conversion
+**Open (P3), reviewed at `83e33a34`.** Since `9a493ce7`, fx
+runs MIN and MAX of `real` columns. The accumulator widens
+each value to `double` and narrows the result to `real`. This
 changes the signaling NaN bits from `7f800001` to `7fc00001`.
 Binary `COPY` exposes the change.
 
@@ -759,6 +797,47 @@ Binary `COPY` exposes the change.
 **What closes it.** Preserve the selected input's `real`
 bits through aggregation. Check both results with binary
 `COPY`.
+
+### dg issue 33: FX spill can panic while closing files
+
+**Open (P1), partially fixed by `83e33a34`.** The original
+code called `BufFileClose()` during abort cleanup. This could
+flush dirty files and stack errors. The row file cleanup now
+discards dirty buffers on abort.
+
+At the end of input, `spill_close()` still flushes later
+files after a write refusal. The digres growth hook catches
+the PostgreSQL error and leaves its frame on the error
+stack. Repeated refusals can exhaust the stack and raise
+`PANIC`. A mock hook confirmed that finalization continues
+to call the hook after its first refusal. The risk of
+`PANIC` is from code inspection.
+See [the spill callbacks](dg/src/backend/access/sm/fx_scan.c).
+
+**What closes it.** Stop flushing at the first failure.
+Discard the remaining buffers during abort cleanup. Release
+every spill file and preserve the original error.
+
+### dg issue 34: FX spill replay can reject groups that fit
+
+**Open (P2), reproduced on `b71190a7` and `83e33a34`.** The
+FX group table reserves entries as if each row had a new key.
+This reservation can leave too little room for one group.
+Spill replay reads up to 10,000 rows per batch and can
+report `the memory limit holds no group`.
+See [the group table](fx/src/fx_group.cc).
+
+**Reproduction.** Set the FX group memory limit to 320 KiB
+and enable spill. Aggregate 20,000 rows of one integer key
+with `count(*)`. The plan returns one group in batches of
+1,000 and fails in batches of 10,000. To exercise spill
+replay, send 6,000 distinct keys first, followed by 20,000
+copies of a new key. Use batches of 1,000 for the source.
+The plan fails during replay.
+
+**What closes it.** Size the table so that a group that fits
+can be inserted. The result must be independent of the
+source and spill batch sizes.
 
 ## 4. RocksDB: known issues
 
