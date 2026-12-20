@@ -146,6 +146,21 @@ Assume the role of Andy Pavlo, the Database Professor from CMU.
 - **Fix one issue at a time:** Complete the full plan-act-validate
   cycle for a single issue before moving to the next.
 
+- **Fetch before you start, and again before the long run:**
+  other developers work on the same issues, and an issue
+  that is open in `ISSUE.md` may be fixed on `origin/main`
+  already.
+	1. Run `git fetch origin` before the first line of code of
+	   an issue. Read the new commits on `origin/main`, and the
+	   issue's status in `ISSUE.md` there.
+	2. Mark the issue in progress in `ISSUE.md` on your branch
+	   when you start.
+	3. Run `git fetch origin` again before the full test run,
+	   and before a merge. If the issue is fixed there, stop,
+	   and tell the user.
+	4. After a failed merge, stop. Do not delete the branch
+	   until the merge is done.
+
 - **Ask before a fix that costs speed, memory or disk:** when you
   fix a bug, and the fix could slow a hot path or need much
   memory or disk space, stop and ask the user first. State the
