@@ -1737,10 +1737,11 @@ ends the process first
 ([`sm/DESIGN.md`](sm/DESIGN.md#5-cross-level-decisions) §5). Both
 were tested.
 
-**The fix.** `ROLLBACK TO` sets sm's savepoint at once, and
-`RELEASE` releases it while the subtransaction can still fail. If
-sm refuses, the statement fails with `40000`, with a hint to run
-the transaction again. The block stays aborted, as it is in sm.
+**The fix.** `ROLLBACK TO` asks sm whether the transaction can go
+on, and `RELEASE` releases sm's savepoint while the
+subtransaction can still fail. If sm refuses, the statement fails
+with `40000`, with a hint to run the transaction again. The block
+stays aborted, as it is in sm.
 
 **Tests.** `dg/test/server.sh`: the reproduction, and an ordinary
 error in a savepoint, after which `ROLLBACK TO`, `RELEASE` and
@@ -1904,27 +1905,34 @@ rows, each of its own value, with one row deleted from each, give
 
 ### dg issue 60: ROLLBACK TO can exhaust unused storage savepoints
 
-**Open (P3), reproduced on `a9bf520f`.** Rolling back to a
-savepoint that never used sm can fail because the rollback
-now creates storage savepoints for the entire SQL stack.
+**Closed 2026-12-21 (was P3), reproduced on `a9bf520f`.**
+Rolling back to a savepoint that never used sm could fail,
+because the rollback created storage savepoints for the entire
+SQL stack. The fix of dg issue 54 (a savepoint that outlives
+sm's transaction) caused it.
 
 **Reproduction.** Begin a transaction and insert one row.
 Set 257 nested savepoints without running another statement
 that calls sm. Roll back to the deepest one. On `a9bf520f`,
-this fails with `XX000` and reports that the savepoint stack
-is full at 256. It succeeds on `b016b058`. A rollback to the
-first savepoint still lets the insert commit.
+this failed with `XX000` and reported that the savepoint stack
+was full at 256. It succeeded on `b016b058`. A rollback to the
+first savepoint still let the insert commit.
 
-**Cause.** [The ROLLBACK TO check][savepoint-eager] calls
+**Cause.** [The ROLLBACK TO check][savepoint-eager] called
 `savepoints_begin()` to detect an ended storage transaction.
-It also creates marks for levels that never used storage.
+It also created marks for levels that never used storage.
 
-**What closes it.** Check whether the sm transaction can
-continue while keeping storage savepoint creation lazy.
-Test a rollback beyond sm's depth limit in a stack that
-used no storage after its first savepoint.
+**The fix.** The check calls `sm_stmt_advance()`. sm refuses it
+in a transaction that has ended or is doomed, and it sets no
+savepoint and takes no snapshot. A subtransaction gets its
+savepoint at its first call into sm, as before dg issue 54.
 
-[savepoint-eager]: dg/src/backend/access/sm/smstore.c#L812
+**Tests.** `dg/test/server.sh` (`spdeep`): `ROLLBACK TO` the
+deepest of 257 savepoints, with none of them in sm, and again
+with sm's stack full. The test of dg issue 54 (`spgone`) still
+passes.
+
+[savepoint-eager]: dg/src/backend/access/sm/smstore.c#L813
 
 ### dg issue 61: COMMIT PREPARED can miss a transaction's seal counts
 

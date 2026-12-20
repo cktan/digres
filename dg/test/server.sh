@@ -1497,6 +1497,29 @@ BEGIN UPDATE 1 SAVEPOINT SAVEPOINT ERROR:  22012 ROLLBACK RELEASE COMMIT \
 row 3 now has 2 " ] || fail "a savepoint hides an aborted transaction: $got"
 local_psql -c 'drop table spgone' > /dev/null
 
+# Verify that ROLLBACK TO takes no savepoint in sm, which holds 256: it
+# succeeds in a deeper stack, whether sm holds none of it or is full.
+# 1. Insert row 1, and set 257 savepoints with no other statement.
+# 2. ROLLBACK TO the deepest succeeds.
+# 3. An insert there fails: it needs a savepoint in sm for each level.
+# 4. ROLLBACK TO the deepest succeeds again, with sm's stack full.
+# 5. ROLLBACK TO the first, insert row 2, and COMMIT: both rows are there.
+local_psql -c 'create table spdeep (k int4)' > /dev/null
+{
+  echo 'begin; insert into spdeep values (1);'
+  for i in $(seq 257); do echo "savepoint p$i;"; done
+  echo 'rollback to p257; insert into spdeep values (9);'
+  echo 'rollback to p257; rollback to p1;'
+  echo 'insert into spdeep values (2); commit;'
+  echo "select 'rows ' || string_agg(k::text, ' ' order by k) from spdeep;"
+} | local_psql > "$work/spdeep.out" 2>&1 || true
+got=$(grep '^\(BEGIN\|INSERT\|ROLLBACK\|COMMIT\|ERROR\|rows\)' \
+  "$work/spdeep.out" | tr '\n' ' ')
+[ "$got" = "BEGIN INSERT 0 1 ROLLBACK ERROR:  could not set a savepoint: \
+savepoint stack is full at 256 ROLLBACK ROLLBACK INSERT 0 1 COMMIT \
+rows 1 2 " ] || fail "ROLLBACK TO in a deep stack of savepoints: $got"
+local_psql -c 'drop table spdeep' > /dev/null
+
 # Verify that lock_timeout ends a wait in sm for a row's writer or a table's
 # lock, as PostgreSQL's ends a wait for a lock, and no statement that does
 # not wait.

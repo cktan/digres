@@ -781,9 +781,9 @@ void smstore_subabort(void) {
 /*
  * Give each subtransaction open a savepoint in sm, if it has none: it is
  * about to make its first call into sm, and nothing before it has anything
- * of its to undo.  Returns false if sm refuses one, its error set.
+ * of its to undo.
  */
-static bool savepoints_begin(sm_session_t *s) {
+static void savepoints_begin(sm_session_t *s) {
   int level = GetCurrentTransactionNestLevel();
   MemoryContext old;
 
@@ -791,13 +791,12 @@ static bool savepoints_begin(sm_session_t *s) {
     int depth = sm_savepoint(s);
 
     if (depth < 0)
-      return false;
+      savepoint_error("set a savepoint");
     /* As long as the transaction: the subtransaction's end lets it go. */
     old = MemoryContextSwitchTo(TopTransactionContext);
     savepoints = lappend_int(savepoints, depth);
     MemoryContextSwitchTo(old);
   }
-  return true;
 }
 
 /*
@@ -806,11 +805,13 @@ static bool savepoints_begin(sm_session_t *s) {
  * sm.  sm aborts the whole transaction for a serialization failure or a
  * deadlock, and dooms it when it cannot roll back (smstore_subabort()).
  * 1. If no sm transaction has begun, there is nothing to ask.
- * 2. Set the savepoint that the first call into sm would set: sm refuses it
- *    in a transaction that can do no more.
+ * 2. Advance sm's statement, which sm refuses in a transaction that can do
+ *    no more.  It changes nothing else: no statement runs now, and the next
+ *    one begins its own.  It sets no savepoint: a subtransaction gets one at
+ *    its first call into sm, and sm holds a limited number.
  */
 void smstore_rolled_back_to(void) {
-  if (sm_xact_open && !savepoints_begin(session()))
+  if (sm_xact_open && sm_stmt_advance(session()) != 0)
     savepoint_error("roll back to a savepoint");
 }
 
@@ -845,8 +846,7 @@ static sm_session_t *xact_session(void) {
 
   if (sm_xact_open) {
     statement_begin(s);
-    if (!savepoints_begin(s))
-      savepoint_error("set a savepoint");
+    savepoints_begin(s);
     return s;
   }
   if (sm_begin(s, xact_level(), tcb->guc.XactReadOnly) != 0)
@@ -854,8 +854,7 @@ static sm_session_t *xact_session(void) {
   sm_xact_open = true;
   statement_pending = true;
   statement_begin(s);
-  if (!savepoints_begin(s))
-    savepoint_error("set a savepoint");
+  savepoints_begin(s);
   return s;
 }
 

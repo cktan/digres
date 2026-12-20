@@ -14388,3 +14388,15 @@ measures of the moves into ty, steps 458 to 464.
 - **Test**: `sm/sm3/test/test_colstore.cc`, a quick resolver
   thread, a prepare that fails, and 200 row groups with one
   delete each.
+
+## Step 496: ROLLBACK TO sets no savepoint in sm
+
+- **Before**: `smstore_rolled_back_to()` (step 494) set a
+  savepoint in sm for every open subtransaction, to learn whether
+  sm's transaction had survived. sm holds 256, so a `ROLLBACK TO`
+  in a deeper stack failed, though no level used sm (dg issue
+  60).
+- **Now**: it calls `sm_stmt_advance()`, which sm refuses in a
+  transaction that can do no more, and which sets no savepoint.
+  `savepoints_begin()` raises its own error again.
+- **Test**: `test/server.sh` (`spdeep`).
