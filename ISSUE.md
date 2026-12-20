@@ -1677,7 +1677,8 @@ is the fault of dg issue 48 without a rollback.
 
 ### dg issue 53: ANALYZE undercounts a skewed column's values
 
-**Open (P3), measured 2026-12-20 on `f241c2e7`.** `ANALYZE` can
+**In progress (P3), on `wip-colanalyze` (`sm/NEXT.md` item 12),
+measured 2026-12-20 on `f241c2e7`.** `ANALYZE` can
 record far too few distinct values for a column where a few
 values are common and many are rare. The planner then expects too
 many rows for a value that is not in the list of common values.
@@ -2177,7 +2178,8 @@ prepare. Keep the savepoint and quick resolver tests.
 
 ### dg issue 68: the proposed ANALYZE estimator can ignore a full sketch
 
-**Open (P3), design finding in `b44b04a8`.** The proposed
+**In progress (P3), on `wip-colanalyze` (`sm/NEXT.md` item
+12), design finding in `b44b04a8`.** The proposed
 estimator can report a column as unique even when the sketch
 has read every value and shows repeats.
 

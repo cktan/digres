@@ -122,8 +122,9 @@ are the catalog tables psql reads
     ([`BTREEINDEX.md`](BTREEINDEX.md#67-a-bulk-load-builds-the-tree-whole)
     §6.7, [`BTREELOAD_PLAN.md`](BTREELOAD_PLAN.md)).
 12. **`ANALYZE` of a column store table hashes the values it
-    reads** ([`COLANALYZE_PLAN.md`](COLANALYZE_PLAN.md)). Left:
-    all of it. The plan is proposed, and measured in a prototype.
+    reads** ([`COLANALYZE_PLAN.md`](COLANALYZE_PLAN.md)). In
+    progress, on `wip-colanalyze`. Left: all of it. The plan is
+    proposed, and measured in a prototype.
     It has two parts:
     1. **Draw the rows first**: a row is decoded into a tuple
        only if the sample keeps it.
