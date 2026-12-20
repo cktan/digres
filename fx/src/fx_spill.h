@@ -55,6 +55,13 @@ struct fx_spill_layout_t {
 
   /* Make the layout of the columns of types. */
   void init(const std::vector<fx_type_t> &types);
+
+  /*
+   * Write row r of the columns into dest, width bytes: values[c] and
+   * flags[c] (or nullptr) are column c's.
+   */
+  void pack(const void *const *values, const uint8_t *const *flags, uint32_t r,
+            uint8_t *dest) const;
 };
 
 /*
@@ -96,6 +103,12 @@ public:
   int put(uint32_t bucket, const void *const *values,
           const uint8_t *const *flags, uint32_t r);
 
+  /*
+   * Add a row that is already in the layout's bytes, the layout's width of
+   * them at row, to the file of bucket. Returns 0, or -1 with the error set.
+   */
+  int put_row(uint32_t bucket, const uint8_t *row);
+
   /* End the writes, and flush every file. Returns 0, or -1. */
   int finish();
 
@@ -104,6 +117,9 @@ public:
 
   /* Whether the bucket has a file, with rows. */
   bool has(uint32_t bucket) const;
+
+  /* The rows put to the bucket. */
+  uint64_t rows_in(uint32_t bucket) const;
 
   /* The id of the file of a bucket, for fx_spill_open_source: -1 if none. */
   int take(uint32_t bucket) const;

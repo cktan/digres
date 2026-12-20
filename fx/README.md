@@ -1,9 +1,9 @@
 # fx
 
-The columnar executor: a scan, a filter and an aggregation on
-batches of ty's vectors. It is a library, `build/libfx.a`, with
-its interface in `include/fx.h`. [`FX_DESIGN.md`](FX_DESIGN.md)
-is the design of record. [`FX_PLAN.md`](FX_PLAN.md) is the
+The columnar executor: a scan, a filter, an aggregation and a
+hash join on batches of ty's vectors. It is a library,
+`build/libfx.a`, with its interface in `include/fx.h`.
+[`FX_DESIGN.md`](FX_DESIGN.md) is the design of record. [`FX_PLAN.md`](FX_PLAN.md) is the
 direction.
 
 ```
@@ -27,7 +27,8 @@ make format      clang-format include/, src/ and test/
 | `src/fx_plan.cc` | the check of a plan's shape, and its result types |
 | `src/fx_exec.cc` | the pipeline: scan, filter, aggregate, output |
 | `src/fx_group.cc` | the hash table of groups (DuckDB's design) |
-| `src/fx_spill.cc` | the spill files of a full table, on sm0's spill: their writer and reader |
+| `src/fx_join.cc` | the hash join of two sources, with a spill ([`JOIN_PLAN.md`](JOIN_PLAN.md)) |
+| `src/fx_spill.cc` | the spill files of a full table or a join, on sm0's spill: their writer and reader |
 | `src/fx_error.cc` | the thread's error state |
 | `src/fx_internal.h` | what fx's files share |
 | `test/` | doctest cases on a source in memory |

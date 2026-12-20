@@ -25,6 +25,22 @@ void fx_spill_layout_t::init(const std::vector<fx_type_t> &types) {
   width = o;
 }
 
+void fx_spill_layout_t::pack(const void *const *values,
+                             const uint8_t *const *flags, uint32_t r,
+                             uint8_t *dest) const {
+  memset(dest, 0, width);
+  for (size_t c = 0; c < type.size(); ++c) {
+    if (flags[c] && (flags[c][r] & TY_VEC_SKIP)) {
+      dest[c >> 3] |= static_cast<uint8_t>(1u << (c & 7));
+      continue;
+    }
+    const uint32_t w = fx_type_width(type[c]);
+    memcpy(dest + off[c],
+           static_cast<const uint8_t *>(values[c]) + static_cast<size_t>(r) * w,
+           w);
+  }
+}
+
 /* Fail with sm0's message: the error of an sm0 call that returned -1. */
 static int sm0_failed() { return fx_set_error(FX_ERR_SPILL, sm0::errmsg()); }
 
@@ -73,18 +89,14 @@ int fx_spill_writer_t::init(const std::shared_ptr<fx_spill_registry_t> &reg,
 int fx_spill_writer_t::put(uint32_t bucket, const void *const *values,
                            const uint8_t *const *flags, uint32_t r) {
   uint8_t *row = m_row.data();
-  memset(row, 0, m_layout.width);
-  for (size_t c = 0; c < m_layout.type.size(); ++c) {
-    if (flags[c] && (flags[c][r] & TY_VEC_SKIP)) {
-      row[c >> 3] |= static_cast<uint8_t>(1u << (c & 7));
-      continue;
-    }
-    const uint32_t w = fx_type_width(m_layout.type[c]);
-    memcpy(row + m_layout.off[c],
-           static_cast<const uint8_t *>(values[c]) + static_cast<size_t>(r) * w,
-           w);
-  }
+  m_layout.pack(values, flags, r, row);
   // The bucket is the hash: the spill routes by hash % 16.
+  if (0 != sm0::spill_write(m_spill.get(), bucket, row, m_layout.width))
+    return sm0_failed();
+  return 0;
+}
+
+int fx_spill_writer_t::put_row(uint32_t bucket, const uint8_t *row) {
   if (0 != sm0::spill_write(m_spill.get(), bucket, row, m_layout.width))
     return sm0_failed();
   return 0;
@@ -98,6 +110,11 @@ int fx_spill_writer_t::finish() {
 
 uint64_t fx_spill_writer_t::rows() const {
   return !m_spill ? 0 : sm0::spill_rows(m_spill.get());
+}
+
+uint64_t fx_spill_writer_t::rows_in(uint32_t bucket) const {
+  return !m_spill ? 0
+                  : sm0::spill_rows(m_spill.get(), static_cast<int>(bucket));
 }
 
 bool fx_spill_writer_t::has(uint32_t bucket) const {

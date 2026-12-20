@@ -1,0 +1,631 @@
+/*
+ * Copyright (c) 2026 CK Tan
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * test_join.cc -- the hash join (JOIN_PLAN.md): each kind against a plain
+ * loop over both sides, in memory and past the limit, with nulls, repeated
+ * keys, empty sides, two keys, and a host that refuses or stops.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <algorithm>
+#include <string>
+#include <vector>
+
+#include "doctest.h"
+#include "fake_spill.h"
+#include "fx.h"
+#include "mem_source.h"
+
+namespace {
+
+/* A deterministic stream of numbers. */
+struct rng_t {
+  uint64_t s;
+  explicit rng_t(uint64_t seed) : s(seed) {}
+  /* The next number of the stream. */
+  uint64_t next() {
+    s ^= s << 13;
+    s ^= s >> 7;
+    s ^= s << 17;
+    return s;
+  }
+};
+
+/* One side of a join: a key of an int4, a second key of an int2, and an
+ * int8 value, with nulls in the first key and the value. */
+struct data_t {
+  std::vector<int32_t> k;
+  std::vector<int16_t> k2;
+  std::vector<int64_t> v;
+  std::vector<uint32_t> knull, vnull;
+};
+
+/* n rows of nkeys distinct keys: every 53rd key and every 7th value null. */
+data_t make_data(uint32_t n, uint32_t nkeys, uint64_t seed) {
+  rng_t rng(seed);
+  data_t d;
+  for (uint32_t r = 0; r < n; ++r) {
+    d.k.push_back(static_cast<int32_t>(rng.next() % nkeys));
+    d.k2.push_back(static_cast<int16_t>(rng.next() % 3));
+    d.v.push_back(static_cast<int64_t>(rng.next() % 100000));
+    if (0 == r % 53)
+      d.knull.push_back(r);
+    if (0 == r % 7)
+      d.vnull.push_back(r);
+  }
+  return d;
+}
+
+const std::vector<fx_type_t> TYPES3 = {TY_EVAL_I32, TY_EVAL_I16, TY_EVAL_I64};
+
+/* A source of the data, in batches of batch rows. */
+mem_source_t source_of(const data_t &d, uint32_t batch) {
+  mem_source_t s;
+  const uint32_t n = static_cast<uint32_t>(d.k.size());
+  for (uint32_t from = 0; from < n; from += batch) {
+    const uint32_t to = std::min(n, from + batch);
+    auto cut = [&](const std::vector<uint32_t> &nulls) {
+      std::vector<uint32_t> v;
+      for (uint32_t r : nulls) {
+        if (r >= from && r < to)
+          v.push_back(r - from);
+      }
+      return v;
+    };
+    mem_batch_t b;
+    b.n = to - from;
+    b.cols.push_back(
+        col_of(std::vector<int32_t>(d.k.begin() + from, d.k.begin() + to),
+               cut(d.knull)));
+    b.cols.push_back(
+        col_of(std::vector<int16_t>(d.k2.begin() + from, d.k2.begin() + to)));
+    b.cols.push_back(
+        col_of(std::vector<int64_t>(d.v.begin() + from, d.v.begin() + to),
+               cut(d.vnull)));
+    s.batches.push_back(std::move(b));
+  }
+  return s;
+}
+
+/* The bytes of one value of a result: a flag, 0 or 1, and the value. */
+void put_value(std::string &out, bool null, const void *value, uint32_t w) {
+  out.push_back(null ? 1 : 0);
+  if (null)
+    out.append(w, '\0');
+  else
+    out.append(static_cast<const char *>(value), w);
+}
+
+/* Row r of the data as the bytes of a result, or all nulls if r < 0. */
+std::string encode(const data_t &d, int64_t r) {
+  std::string out;
+  const bool none = r < 0;
+  auto has = [&](const std::vector<uint32_t> &nulls) {
+    return none || std::find(nulls.begin(), nulls.end(), r) != nulls.end();
+  };
+  const int32_t k = none ? 0 : d.k[r];
+  const int16_t k2 = none ? 0 : d.k2[r];
+  const int64_t v = none ? 0 : d.v[r];
+  put_value(out, has(d.knull), &k, 4);
+  put_value(out, none, &k2, 2);
+  put_value(out, has(d.vnull), &v, 8);
+  return out;
+}
+
+/* What a join must give, by the plain loop: the rows as bytes, sorted. */
+std::vector<std::string> expect(const data_t &p, const data_t &b,
+                                fx_join_kind_t kind, int nkeys) {
+  std::vector<std::string> out;
+  auto is_null = [](const data_t &d, size_t r) {
+    return std::find(d.knull.begin(), d.knull.end(), r) != d.knull.end();
+  };
+  std::vector<bool> hit(b.k.size(), false);
+  const bool semi_anti = FX_JOIN_SEMI == kind || FX_JOIN_ANTI == kind;
+  for (size_t i = 0; i < p.k.size(); ++i) {
+    bool matched = false;
+    for (size_t j = 0; j < b.k.size(); ++j) {
+      if (is_null(p, i) || is_null(b, j) || p.k[i] != b.k[j])
+        continue;
+      if (2 == nkeys && p.k2[i] != b.k2[j])
+        continue;
+      matched = true;
+      hit[j] = true;
+      if (!semi_anti)
+        out.push_back(encode(p, i) + encode(b, j));
+    }
+    if (FX_JOIN_SEMI == kind && matched)
+      out.push_back(encode(p, i));
+    if (FX_JOIN_ANTI == kind && !matched)
+      out.push_back(encode(p, i));
+    if (!matched && (FX_JOIN_LEFT == kind || FX_JOIN_FULL == kind))
+      out.push_back(encode(p, i) + encode(b, -1));
+  }
+  if (FX_JOIN_RIGHT == kind || FX_JOIN_FULL == kind) {
+    for (size_t j = 0; j < b.k.size(); ++j) {
+      if (!hit[j])
+        out.push_back(encode(p, -1) + encode(b, j));
+    }
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+/* The plan of a join of the two sides on one key or two. */
+fx_join_plan_t plan_of(fx_join_kind_t kind, int nkeys) {
+  fx_join_plan_t p;
+  p.kind = kind;
+  p.probe_columns = TYPES3;
+  p.build_columns = TYPES3;
+  p.probe_keys = {0};
+  p.build_keys = {0};
+  if (2 == nkeys) {
+    p.probe_keys.push_back(1);
+    p.build_keys.push_back(1);
+  }
+  return p;
+}
+
+/*
+ * Run a join to its end: the rows, as bytes, sorted, in out, and the
+ * number of results in batches. Returns 0, or -1 with fx's error as it was.
+ */
+int run(const fx_join_plan_t &plan, mem_source_t &build, mem_source_t &probe,
+        std::vector<std::string> &out, int *batches = nullptr) {
+  fx_join_t *j = nullptr;
+  if (0 != fx_join_open(plan, mem_src(build), mem_src(probe), j))
+    return -1;
+  std::vector<fx_type_t> types;
+  REQUIRE(0 == fx_join_result_types(plan, types));
+  fx_result_t r;
+  int rc;
+  int nb = 0;
+  while (0 == (rc = fx_join_next(j, r))) {
+    ++nb;
+    CHECK(r.n <= FX_BATCH_MAX);
+    for (uint32_t i = 0; i < r.n; ++i) {
+      std::string row;
+      for (size_t c = 0; c < r.cols.size(); ++c) {
+        const uint32_t w = types[c] == TY_EVAL_I16   ? 2
+                           : types[c] == TY_EVAL_I32 ? 4
+                           : types[c] == TY_EVAL_I64 ? 8
+                                                     : 1;
+        put_value(row, 0 != r.cols[c].flags[i],
+                  static_cast<const char *>(r.cols[c].values) + i * w, w);
+      }
+      out.push_back(std::move(row));
+    }
+  }
+  fx_join_close(j);
+  if (batches)
+    *batches = nb;
+  if (rc < 0)
+    return -1;
+  std::sort(out.begin(), out.end());
+  return 0;
+}
+
+const fx_join_kind_t KINDS[] = {FX_JOIN_INNER, FX_JOIN_LEFT, FX_JOIN_RIGHT,
+                                FX_JOIN_FULL,  FX_JOIN_SEMI, FX_JOIN_ANTI};
+
+} // namespace
+
+// Verify each kind of join gives what a plain loop over both sides gives.
+// 1. Make two sides with nulls in the key, repeated keys, and a second key.
+// 2. For each kind, on one key and on two, run the join in memory, in
+//    batches of 700 and 311 rows.
+// 3. Confirm the rows are those of the loop, and each source was closed
+//    once.
+TEST_CASE("join: each kind, in memory") {
+  const data_t p = make_data(3000, 1500, 11), b = make_data(2000, 2000, 29);
+  for (fx_join_kind_t kind : KINDS) {
+    for (int nkeys : {1, 2}) {
+      INFO("kind ", kind, ", keys ", nkeys);
+      mem_source_t sp = source_of(p, 700), sb = source_of(b, 311);
+      std::vector<std::string> got;
+      REQUIRE(0 == run(plan_of(kind, nkeys), sb, sp, got));
+      const std::vector<std::string> want = expect(p, b, kind, nkeys);
+      CHECK(want.size() > 100);
+      CHECK(want == got);
+      CHECK(1 == sp.closed);
+      CHECK(1 == sb.closed);
+    }
+  }
+}
+
+// Verify each kind gives the same rows past the memory limit, where whole
+// partitions go to files and are joined again.
+// 1. Run each kind with limits that hold a part of the build side, and
+//    one that holds almost none, so that a round splits again.
+// 2. Confirm the rows are those of the loop.
+// 3. Confirm files were made, each one was deleted, and the host's bytes
+//    are those of the files it heard of.
+TEST_CASE("join: each kind, past the limit") {
+  const data_t p = make_data(3000, 1500, 11), b = make_data(2000, 2000, 29);
+  for (uint64_t limit : {60000, 25000, 9000}) {
+    for (fx_join_kind_t kind : KINDS) {
+      INFO("kind ", kind, ", limit ", limit);
+      fake_spill_t fake;
+      fx_join_plan_t plan = plan_of(kind, 1);
+      plan.memory_limit = limit;
+      plan.spill = spill_of(fake);
+      mem_source_t sp = source_of(p, 700), sb = source_of(b, 311);
+      std::vector<std::string> got;
+      REQUIRE(0 == run(plan, sb, sp, got));
+      CHECK(expect(p, b, kind, 1) == got);
+      CHECK(fake.grows > 0);
+      CHECK(0 == fake.live());
+      uint64_t gone_bytes = 0;
+      for (auto &g : fake.gone)
+        gone_bytes += g.second;
+      CHECK(fake.granted == gone_bytes);
+      CHECK(1 == sp.closed);
+      CHECK(1 == sb.closed);
+    }
+  }
+}
+
+// Verify a join on two keys, and one with a dictionary column and dead rows,
+// past the limit.
+// 1. Run a full join on two keys with a spill.
+// 2. Run a join whose probe key is a dictionary, and whose build side has
+//    dead rows, with a spill, against the loop on the live rows.
+TEST_CASE("join: two keys, a dictionary and dead rows") {
+  const data_t p = make_data(2500, 900, 5), b = make_data(1800, 900, 6);
+  fake_spill_t fake;
+  fx_join_plan_t plan = plan_of(FX_JOIN_FULL, 2);
+  plan.memory_limit = 20000;
+  plan.spill = spill_of(fake);
+  mem_source_t sp = source_of(p, 500), sb = source_of(b, 500);
+  std::vector<std::string> got;
+  REQUIRE(0 == run(plan, sb, sp, got));
+  CHECK(expect(p, b, FX_JOIN_FULL, 2) == got);
+  CHECK(0 == fake.live());
+
+  // 2.
+  data_t live = b; /* the build rows that are not dead: every 4th is */
+  mem_source_t sb2 = source_of(b, 600);
+  size_t row = 0;
+  for (mem_batch_t &mb : sb2.batches) {
+    mb.dead.assign(mb.n, 0);
+    for (uint32_t i = 0; i < mb.n; ++i, ++row)
+      mb.dead[i] = 0 == row % 4;
+  }
+  live.k.clear();
+  live.k2.clear();
+  live.v.clear();
+  live.knull.clear();
+  live.vnull.clear();
+  for (size_t r = 0; r < b.k.size(); ++r) {
+    if (0 == r % 4)
+      continue;
+    const uint32_t at = static_cast<uint32_t>(live.k.size());
+    live.k.push_back(b.k[r]);
+    live.k2.push_back(b.k2[r]);
+    live.v.push_back(b.v[r]);
+    if (std::find(b.knull.begin(), b.knull.end(), r) != b.knull.end())
+      live.knull.push_back(at);
+    if (std::find(b.vnull.begin(), b.vnull.end(), r) != b.vnull.end())
+      live.vnull.push_back(at);
+  }
+  // The probe's key column as a dictionary of the 900 keys, with no nulls
+  // in it or in the value, in batches of 1,000.
+  data_t pd = p;
+  pd.knull.clear();
+  pd.vnull.clear();
+  mem_source_t sp2;
+  std::vector<int32_t> dict(900);
+  for (int i = 0; i < 900; ++i)
+    dict[i] = i;
+  for (uint32_t from = 0; from < pd.k.size(); from += 1000) {
+    const uint32_t to = std::min<uint32_t>(pd.k.size(), from + 1000);
+    mem_batch_t mb;
+    mb.n = to - from;
+    mb.cols.push_back(dict_of(
+        dict, std::vector<uint16_t>(pd.k.begin() + from, pd.k.begin() + to)));
+    mb.cols.push_back(
+        col_of(std::vector<int16_t>(pd.k2.begin() + from, pd.k2.begin() + to)));
+    mb.cols.push_back(
+        col_of(std::vector<int64_t>(pd.v.begin() + from, pd.v.begin() + to)));
+    sp2.batches.push_back(std::move(mb));
+  }
+  fake_spill_t fake2;
+  fx_join_plan_t plan2 = plan_of(FX_JOIN_LEFT, 1);
+  plan2.memory_limit = 15000;
+  plan2.spill = spill_of(fake2);
+  std::vector<std::string> got2;
+  REQUIRE(0 == run(plan2, sb2, sp2, got2));
+  CHECK(expect(pd, live, FX_JOIN_LEFT, 1) == got2);
+  CHECK(0 == fake2.live());
+}
+
+// Verify a repeated key gives more rows than a result takes, over more than
+// one batch, and that semi and anti give a row once.
+// 1. Join one probe row to 20,005 build rows of the same key.
+// 2. Confirm 20,005 rows came, in 3 batches or more, and 3 times as many
+//    for a probe of 3 rows of that key.
+// 3. Confirm semi gives the probe row once, and anti gives none.
+TEST_CASE("join: a key that repeats") {
+  data_t b;
+  const int NB = 2 * FX_BATCH_MAX + 5;
+  for (int i = 0; i < NB; ++i) {
+    b.k.push_back(7);
+    b.k2.push_back(0);
+    b.v.push_back(i);
+  }
+  data_t p;
+  for (int i = 0; i < 3; ++i) {
+    p.k.push_back(7);
+    p.k2.push_back(0);
+    p.v.push_back(100 + i);
+  }
+  data_t p1;
+  p1.k = {7};
+  p1.k2 = {0};
+  p1.v = {1};
+  {
+    mem_source_t sp = source_of(p1, 10), sb = source_of(b, 1000);
+    std::vector<std::string> got;
+    int nb = 0;
+    REQUIRE(0 == run(plan_of(FX_JOIN_INNER, 1), sb, sp, got, &nb));
+    CHECK(NB == got.size());
+    CHECK(nb >= 3);
+  }
+  {
+    mem_source_t sp = source_of(p, 10), sb = source_of(b, 1000);
+    std::vector<std::string> got;
+    REQUIRE(0 == run(plan_of(FX_JOIN_INNER, 1), sb, sp, got));
+    CHECK(3 * NB == got.size());
+    CHECK(expect(p, b, FX_JOIN_INNER, 1) == got);
+  }
+  {
+    mem_source_t sp = source_of(p, 10), sb = source_of(b, 1000);
+    std::vector<std::string> got;
+    REQUIRE(0 == run(plan_of(FX_JOIN_SEMI, 1), sb, sp, got));
+    CHECK(3 == got.size());
+  }
+  {
+    mem_source_t sp = source_of(p, 10), sb = source_of(b, 1000);
+    std::vector<std::string> got;
+    REQUIRE(0 == run(plan_of(FX_JOIN_ANTI, 1), sb, sp, got));
+    CHECK(got.empty());
+  }
+}
+
+// Verify a side with no rows gives what each kind says.
+// 1. For each kind run with an empty build side, then an empty probe side,
+//    then both empty, in memory and with a spill.
+// 2. Confirm the rows are those of the loop.
+TEST_CASE("join: an empty side") {
+  const data_t full = make_data(500, 100, 3);
+  const data_t none;
+  for (fx_join_kind_t kind : KINDS) {
+    for (int which = 0; which < 3; ++which) {
+      INFO("kind ", kind, ", empty ", which);
+      const data_t &pp = 0 == which ? full : none;
+      const data_t &b = 1 == which ? full : none;
+      fake_spill_t fake;
+      fx_join_plan_t plan = plan_of(kind, 1);
+      plan.spill = spill_of(fake);
+      mem_source_t sp = source_of(pp, 200), sb = source_of(b, 200);
+      std::vector<std::string> got;
+      REQUIRE(0 == run(plan, sb, sp, got));
+      CHECK(expect(pp, b, kind, 1) == got);
+      CHECK(0 == fake.live());
+    }
+  }
+}
+
+// Verify a key that does not split fails with the limit, and a build side
+// of it that fits does not.
+// 1. Join 3,000 build rows of one key under a limit of 20,000, with a spill.
+// 2. Confirm FX_ERR_LIMIT after 2 levels of files and not 10, no file left,
+//    and both sources closed.
+// 3. Run it again with no spill, and with a limit that holds the rows.
+TEST_CASE("join: a hot key") {
+  data_t b;
+  for (int i = 0; i < 3000; ++i) {
+    b.k.push_back(7);
+    b.k2.push_back(0);
+    b.v.push_back(i);
+  }
+  data_t p;
+  p.k = {7, 8};
+  p.k2 = {0, 0};
+  p.v = {1, 2};
+  {
+    fake_spill_t fake;
+    fx_join_plan_t plan = plan_of(FX_JOIN_INNER, 1);
+    plan.memory_limit = 20000;
+    plan.spill = spill_of(fake);
+    mem_source_t sp = source_of(p, 10), sb = source_of(b, 500);
+    std::vector<std::string> got;
+    CHECK(-1 == run(plan, sb, sp, got));
+    CHECK(FX_ERR_LIMIT == fx_errnum());
+    CHECK(fake.gone.size() <= 8); /* it stops at the 2nd level, not the 10th */
+    CHECK(0 == fake.live());
+    CHECK(1 == sp.closed);
+    CHECK(1 == sb.closed);
+  }
+  {
+    fx_join_plan_t plan = plan_of(FX_JOIN_INNER, 1);
+    plan.memory_limit = 20000;
+    mem_source_t sp = source_of(p, 10), sb = source_of(b, 500);
+    std::vector<std::string> got;
+    CHECK(-1 == run(plan, sb, sp, got));
+    CHECK(FX_ERR_LIMIT == fx_errnum());
+  }
+  {
+    fx_join_plan_t plan = plan_of(FX_JOIN_INNER, 1);
+    plan.memory_limit = 1 << 20;
+    mem_source_t sp = source_of(p, 10), sb = source_of(b, 500);
+    std::vector<std::string> got;
+    REQUIRE(0 == run(plan, sb, sp, got));
+    CHECK(3000 == got.size());
+  }
+}
+
+// Verify a host that refuses a file's growth, or stops the join, ends it
+// with FX_ERR_SPILL, and every file is deleted.
+// 1. For the 1st, 4th and 9th call of grow, run a join that spills with
+//    that call refused, then with the 3rd, and 20th call of check stopping.
+// 2. Confirm the join fails with FX_ERR_SPILL if the call was made, and
+//    gives the right rows if it was not.
+// 3. Confirm no file is left, both sources closed once, and the host was
+//    not asked again after a refusal.
+TEST_CASE("join: a host that refuses or stops") {
+  const data_t p = make_data(3000, 1500, 11), b = make_data(2000, 2000, 29);
+  const std::vector<std::string> want = expect(p, b, FX_JOIN_FULL, 1);
+  for (int mode = 0; mode < 2; ++mode) {
+    for (int at : {1, 4, 9, 3, 20}) {
+      fake_spill_t fake;
+      if (0 == mode)
+        fake.fail_at = at;
+      else
+        fake.stop_at = at;
+      fx_join_plan_t plan = plan_of(FX_JOIN_FULL, 1);
+      plan.memory_limit = 25000;
+      plan.spill = spill_of(fake);
+      mem_source_t sp = source_of(p, 700), sb = source_of(b, 311);
+      std::vector<std::string> got;
+      const int rc = run(plan, sb, sp, got);
+      const int made = 0 == mode ? fake.grows : fake.checks;
+      if (made >= at) {
+        CHECK(-1 == rc);
+        CHECK(FX_ERR_SPILL == fx_errnum());
+        if (0 == mode)
+          CHECK(at == fake.grows);
+      } else {
+        CHECK(0 == rc);
+        CHECK(want == got);
+      }
+      CHECK(0 == fake.live());
+      CHECK(1 == sp.closed);
+      CHECK(1 == sb.closed);
+    }
+  }
+}
+
+// Verify a plan that does not fit is refused, and both sources are closed.
+// 1. Give keys of different types, a float key, no keys, a key that is
+//    not a column, and a spill with hooks and no directory.
+// 2. Confirm each fails with its code and closes both sources.
+TEST_CASE("join: a plan that is refused") {
+  struct bad_t {
+    fx_join_plan_t plan;
+    fx_errnum_t code;
+  };
+  std::vector<bad_t> bad;
+  {
+    fx_join_plan_t p = plan_of(FX_JOIN_INNER, 1);
+    p.build_keys = {1};
+    bad.push_back({p, FX_ERR_INVALID}); /* i32 against i16 */
+  }
+  {
+    fx_join_plan_t p = plan_of(FX_JOIN_INNER, 1);
+    p.probe_columns[0] = p.build_columns[0] = TY_EVAL_F64;
+    bad.push_back({p, FX_ERR_UNSUPPORTED});
+  }
+  {
+    fx_join_plan_t p = plan_of(FX_JOIN_INNER, 1);
+    p.probe_keys.clear();
+    p.build_keys.clear();
+    bad.push_back({p, FX_ERR_INVALID});
+  }
+  {
+    fx_join_plan_t p = plan_of(FX_JOIN_INNER, 1);
+    p.probe_keys = {9};
+    bad.push_back({p, FX_ERR_INVALID});
+  }
+  {
+    fx_join_plan_t p = plan_of(FX_JOIN_INNER, 1);
+    p.spill.grow = f_grow;
+    bad.push_back({p, FX_ERR_INVALID});
+  }
+  for (const bad_t &b : bad) {
+    mem_source_t sp, sb;
+    fx_join_t *j = nullptr;
+    CHECK(-1 == fx_join_open(b.plan, mem_src(sb), mem_src(sp), j));
+    CHECK(b.code == fx_errnum());
+    CHECK(1 == sp.closed);
+    CHECK(1 == sb.closed);
+  }
+}
+
+// Verify a source that fails fails the join, on either side, and closes
+// both.
+// 1. Make the build source fail at its 2nd batch, then the probe source.
+// 2. Confirm FX_ERR_SOURCE, both closed, and no file left.
+TEST_CASE("join: a source that fails") {
+  const data_t p = make_data(2000, 500, 1), b = make_data(1500, 500, 2);
+  for (int side = 0; side < 2; ++side) {
+    fake_spill_t fake;
+    fx_join_plan_t plan = plan_of(FX_JOIN_INNER, 1);
+    plan.memory_limit = 20000;
+    plan.spill = spill_of(fake);
+    mem_source_t sp = source_of(p, 500), sb = source_of(b, 500);
+    (0 == side ? sb : sp).fail_at = 1;
+    std::vector<std::string> got;
+    CHECK(-1 == run(plan, sb, sp, got));
+    CHECK(FX_ERR_SOURCE == fx_errnum());
+    CHECK(1 == sp.closed);
+    CHECK(1 == sb.closed);
+    CHECK(0 == fake.live());
+  }
+}
+
+// Verify random joins give what the plain loop gives: sizes, key ranges,
+// limits, batch sizes and kinds all vary, so that the files, the rounds and
+// the levels meet cases no one chose.
+// 1. For 120 draws, make two sides of random sizes, with a key range that
+//    gives few matches, many, or a hot key.
+// 2. Run a random kind on one key or two, with a random limit from a few
+//    blocks to unlimited, in random batches.
+// 3. Confirm the rows are the loop's, or that the join failed with
+//    FX_ERR_LIMIT because the build side did not fit, and no file is left.
+TEST_CASE("join: random plans against the loop") {
+  // FX_JOIN_SEED sets the seed, to look for a case in a long run.
+  const char *env_seed = getenv("FX_JOIN_SEED");
+  rng_t rng(env_seed ? strtoull(env_seed, nullptr, 0) : 0x5eed);
+  int ran = 0, limited = 0;
+  for (int draw = 0; draw < 120; ++draw) {
+    const uint32_t np = static_cast<uint32_t>(rng.next() % 1500);
+    const uint32_t nb = static_cast<uint32_t>(rng.next() % 1500);
+    const uint32_t ranges[] = {1, 3, 50, 400, 5000};
+    const uint32_t range = ranges[rng.next() % 5];
+    const data_t p = make_data(np, range, rng.next());
+    const data_t b = make_data(nb, range, rng.next());
+    const fx_join_kind_t kind = KINDS[rng.next() % 6];
+    const int nkeys = 1 + static_cast<int>(rng.next() % 2);
+    const uint64_t limits[] = {3000, 8000, 20000, 60000, 1ull << 30};
+    fake_spill_t fake;
+    fx_join_plan_t plan = plan_of(kind, nkeys);
+    plan.memory_limit = limits[rng.next() % 5];
+    plan.spill = spill_of(fake);
+    INFO("draw ", draw, ": probe ", np, ", build ", nb, ", range ", range,
+         ", kind ", kind, ", keys ", nkeys, ", limit ", plan.memory_limit);
+    mem_source_t sp = source_of(p, 1 + static_cast<uint32_t>(rng.next() % 900));
+    mem_source_t sb = source_of(b, 1 + static_cast<uint32_t>(rng.next() % 900));
+    std::vector<std::string> got;
+    const int rc = run(plan, sb, sp, got);
+    if (0 == rc) {
+      CHECK(expect(p, b, kind, nkeys) == got);
+      ++ran;
+    } else {
+      // Only a build side that does not split may fail: a few keys, many rows.
+      INFO("error: ", std::string(fx_errmsg()));
+      CHECK(FX_ERR_LIMIT == fx_errnum());
+      CHECK(range <= 3);
+      ++limited;
+    }
+    CHECK(0 == fake.live());
+    CHECK(1 == sp.closed);
+    CHECK(1 == sb.closed);
+  }
+  CHECK(ran > 60);
+  CHECK(limited < 40);
+}

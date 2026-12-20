@@ -122,11 +122,21 @@ template <class T> inline int add_value(fx_agg_kind_t kind, cell_t &c, T v) {
   case FX_AGG_MIN:
   case FX_AGG_MAX: {
     const bool first = 0 == c.count;
-    if constexpr (is_float) {
+    if constexpr (std::is_same_v<T, float>) {
+      // The winner stays a float, its bits in c.i: widened to a double and
+      // narrowed back, a signaling NaN would come out quiet.
+      float cur;
+      memcpy(&cur, &c.i, sizeof(cur));
+      const float x = v;
+      const float win = first                ? x
+                        : FX_AGG_MIN == kind ? ty_fp32_smaller(cur, x)
+                                             : ty_fp32_larger(cur, x);
+      c.i = 0;
+      memcpy(&c.i, &win, sizeof(win));
+    } else if constexpr (is_float) {
       // ty's smaller and larger are PostgreSQL's transition functions: NaN
       // is above every number, and on a tie the later value wins, so that
-      // -0.0 and 0.0 follow the rows' order. A float's order is the same
-      // in a double.
+      // -0.0 and 0.0 follow the rows' order.
       const double cur = c.d, x = v;
       c.d = first                ? x
             : FX_AGG_MIN == kind ? ty_fp64_smaller(cur, x)
@@ -514,11 +524,10 @@ void write_cell(const agg_state_t &s, const cell_t &c, uint8_t *out,
   case TY_EVAL_I64:
     memcpy(out, &c.i, sizeof(c.i));
     break;
-  case TY_EVAL_F32: {
-    const float v = static_cast<float>(c.d);
-    memcpy(out, &v, sizeof(v));
+  case TY_EVAL_F32:
+    // A float's min or max keeps the float's bits in c.i, low bytes.
+    memcpy(out, &c.i, 4);
     break;
-  }
   case TY_EVAL_F64:
     memcpy(out, &c.d, sizeof(c.d));
     break;

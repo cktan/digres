@@ -763,11 +763,11 @@ exceed the memory limit. See [the spill][fx-spill].
 
 ### dg issue 32: fx MIN and MAX of real quiet a signaling NaN
 
-**Open (P3), reviewed at `83e33a34`.** Since `9a493ce7`, fx
-runs MIN and MAX of `real` columns. The accumulator widens
-each value to `double` and narrows the result to `real`. This
-changes the signaling NaN bits from `7f800001` to `7fc00001`.
-Binary `COPY` exposes the change.
+**Closed 2026-12-20 (was P3), reviewed at `83e33a34`.** Since
+`9a493ce7`, fx ran MIN and MAX of `real` columns. The
+accumulator widened each value to `double` and narrowed the
+result to `real`. This changed the signaling NaN bits from
+`7f800001` to `7fc00001`. Binary `COPY` exposed the change.
 
 **Reproduction on `9a493ce7`.**
 
@@ -801,9 +801,15 @@ Binary `COPY` exposes the change.
    both. Add `HAVING count(*) > 0` inside the query to use the
    standard executor. It returns `7f800001` for both.
 
-**What closes it.** Preserve the selected input's `real`
-bits through aggregation. Check both results with binary
-`COPY`.
+**Fix.** A MIN or MAX of a `real` keeps the winner as a `float`,
+with ty's `ty_fp32_smaller` and `ty_fp32_larger`, and writes its
+own bits. The cell keeps them in its integer field.
+
+**Tests.** fx: "min and max of a float keep a signaling NaN's
+bits", ungrouped and grouped, fails on the old code with
+`7fc00001`. dg (`test/fx_scan.sh`, section 9): the binary `COPY`
+file of the reproduction, and the same bytes from fx and from
+PostgreSQL's executor.
 
 ### dg issue 33: FX spill can panic while closing files
 

@@ -12,6 +12,7 @@
 # 4. Verify an uncommitted update, its rollback, and a repeatable read.
 # 5. Run the aggregate from concurrent sessions.
 # 6. Verify groups past fx's memory limit spill to temporary files.
+# 9. Verify min and max of a real give back a signaling NaN's bits.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 digres=${DIGRES:-$root/dg/build/digres}
@@ -340,5 +341,21 @@ q -c "SET statement_timeout = '1500ms'; $agg fx_spill $grouped" > /dev/null || t
 q -c "SET temp_file_limit = '1MB'; $agg fx_spill $grouped" > /dev/null || true
 tail -n 1 "$work/psql.log" | grep -q 'exceeds "temp_file_limit"'
 [[ $(leftover) -eq 0 ]]
+
+# 9. min and max of a real are the value's own bits (dg issue 32).
+# 1. Load a binary COPY file with one real, the signaling NaN 7f800001.
+# 2. Confirm the aggregate runs on fx.
+# 3. Export min and max in binary, and confirm both are 7f800001.
+# 4. Confirm PostgreSQL's executor, with HAVING, gives the same bytes.
+printf 'PGCOPY\n\377\r\n\0\0\0\0\0\0\0\0\0\0\1\0\0\0\4\177\200\0\1\377\377' \
+  > "$work/snan.bin"
+q -c "CREATE TABLE fx_float (x real) WITH (storage = columnar)"
+q -c "\\copy fx_float FROM '$work/snan.bin' WITH (FORMAT binary)"
+[[ $(explain "SELECT min(x), max(x) FROM fx_float") -eq 1 ]]
+hex() { od -An -tx1 -v | tr -d ' \n'; }
+fx_bits=$(q -c "COPY (SELECT min(x), max(x) FROM fx_float) TO STDOUT (FORMAT binary)" | hex)
+pg_bits=$(q -c "COPY (SELECT min(x), max(x) FROM fx_float HAVING count(*) > 0) TO STDOUT (FORMAT binary)" | hex)
+[[ $fx_bits == *'000200000004''7f800001''00000004''7f800001ffff' ]]
+[[ $fx_bits == "$pg_bits" ]]
 
 echo "fx_scan: PASSED ($work)"

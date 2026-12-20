@@ -226,20 +226,26 @@ void fx_group_table_t::init_row(uint8_t *row, const fx_key_col_t *keys,
 /* The hash of each of the rows sel[0..m), into m_hash[0..m). */
 void fx_group_table_t::hash_batch(const fx_key_col_t *keys, const uint32_t *sel,
                                   uint32_t m) {
-  for (size_t c = 0; c < m_key_type.size(); ++c) {
+  fx_hash_keys(m_key_type, keys, sel, m, m_seed, m_hash.data());
+}
+
+void fx_hash_keys(const std::vector<fx_type_t> &types, const fx_key_col_t *keys,
+                  const uint32_t *sel, uint32_t m, uint64_t seed,
+                  uint64_t *out) {
+  for (size_t c = 0; c < types.size(); ++c) {
     const bool first = 0 == c;
-    switch (m_key_type[c]) {
+    switch (types[c]) {
     case TY_EVAL_I16:
-      hash_column<int16_t>(keys[c], sel, m, first, m_hash.data());
+      hash_column<int16_t>(keys[c], sel, m, first, out);
       break;
     case TY_EVAL_I32:
-      hash_column<int32_t>(keys[c], sel, m, first, m_hash.data());
+      hash_column<int32_t>(keys[c], sel, m, first, out);
       break;
     case TY_EVAL_I64:
-      hash_column<int64_t>(keys[c], sel, m, first, m_hash.data());
+      hash_column<int64_t>(keys[c], sel, m, first, out);
       break;
     case TY_EVAL_BOOL:
-      hash_column<uint8_t>(keys[c], sel, m, first, m_hash.data());
+      hash_column<uint8_t>(keys[c], sel, m, first, out);
       break;
     default:
       break; /* floats are refused by the plan's check */
@@ -247,9 +253,9 @@ void fx_group_table_t::hash_batch(const fx_key_col_t *keys, const uint32_t *sel,
   }
   // A level's seed goes through the whole hash: a row that shares bits of
   // the hash with others at one level does not at the next.
-  if (m_seed) {
+  if (seed) {
     for (uint32_t i = 0; i < m; ++i)
-      m_hash[i] = mix64(m_hash[i] ^ m_seed);
+      out[i] = mix64(out[i] ^ seed);
   }
 }
 

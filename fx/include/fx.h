@@ -4,9 +4,10 @@
  */
 
 /*
- * fx.h -- the columnar executor: it runs a scan, a filter and an
- * aggregation on batches of ty's vectors (FX_DESIGN.md). digres calls it
- * for a subtree of a plan; a worker can call it on a fragment.
+ * fx.h -- the columnar executor: it runs a scan, a filter, an
+ * aggregation and a hash join on batches of ty's vectors (FX_DESIGN.md,
+ * JOIN_PLAN.md). digres calls it for a subtree of a plan; a worker can call
+ * it on a fragment.
  *
  * fx knows no SQL, no PostgreSQL, no table and no sm: a caller gives it
  *   - a plan, the typed description of a pipeline, and
@@ -266,5 +267,83 @@ void fx_close(fx_exec_t *exec);
 
 /* The type of each column a plan's execution gives, in order. */
 int fx_result_types(const fx_plan_t &plan, std::vector<fx_type_t> &out);
+
+/* ---- the hash join (JOIN_PLAN.md) ---- */
+
+/*
+ * The kind of a join. The probe side is the left, and the build side the
+ * right: the build side is the one held in memory, so the smaller.
+ *
+ * FX_JOIN_INNER  a pair for each probe row and build row that match.
+ * FX_JOIN_LEFT   the pairs, and each probe row that has no match, with
+ *                nulls for the build columns.
+ * FX_JOIN_RIGHT  the pairs, and each build row that has no match, with
+ *                nulls for the probe columns.
+ * FX_JOIN_FULL   the pairs, and the rows of both sides with no match.
+ * FX_JOIN_SEMI   each probe row that has a match, once: IN, EXISTS.
+ * FX_JOIN_ANTI   each probe row that has no match: NOT EXISTS. A null key
+ *                has no match, so its row is given.
+ */
+typedef enum fx_join_kind_t {
+  FX_JOIN_INNER,
+  FX_JOIN_LEFT,
+  FX_JOIN_RIGHT,
+  FX_JOIN_FULL,
+  FX_JOIN_SEMI,
+  FX_JOIN_ANTI
+} fx_join_kind_t;
+
+/*
+ * A join of two sources on equal keys.
+ *
+ * probe_columns, build_columns  the columns of each source, their types.
+ * probe_keys, build_keys  the key columns of each side, as many on each,
+ *           and of the same types, pair by pair: i16, i32, i64 or bool. A
+ *           null key matches nothing, not even a null.
+ * memory_limit  the bytes of the build rows and their table. A build side
+ *           that needs more spills whole partitions of its rows, and the
+ *           probe rows of the same partitions, if the plan has a spill;
+ *           with none the join fails with FX_ERR_LIMIT.
+ * spill     as for an aggregate.
+ *
+ * The result has the probe columns and then the build columns; a semi or
+ * an anti join has the probe columns only. The rows come in no order a
+ * caller may rely on. A filter is the source's: fx filters in a plan of
+ * its own, and the join reads the rows that pass.
+ */
+typedef struct fx_join_plan_t {
+  fx_join_kind_t kind = FX_JOIN_INNER;
+  std::vector<fx_type_t> probe_columns;
+  std::vector<fx_type_t> build_columns;
+  std::vector<int32_t> probe_keys;
+  std::vector<int32_t> build_keys;
+  uint64_t memory_limit = 256ull << 20;
+  fx_spill_t spill = {};
+} fx_join_plan_t;
+
+typedef struct fx_join_t fx_join_t;
+
+/*
+ * Check plan and make a join of the two sources. Whatever the outcome both
+ * sources are fx's after the call: on failure they are closed here. A plan
+ * fails as FX_ERR_INVALID if a column or a key does not fit, and as
+ * FX_ERR_UNSUPPORTED for a key type that fx does not hash.
+ */
+int fx_join_open(const fx_join_plan_t &plan, const fx_source_t &build,
+                 const fx_source_t &probe, fx_join_t *&out);
+
+/*
+ * The next batch of the join's rows into r: 0 with at least one row, 1 when
+ * there are no more, -1 on failure and then only fx_join_close is allowed.
+ * The first call reads the whole build side.
+ */
+int fx_join_next(fx_join_t *join, fx_result_t &r);
+
+/* Free a join and close its sources; nullptr is nothing. */
+void fx_join_close(fx_join_t *join);
+
+/* The type of each column a join gives, in order. */
+int fx_join_result_types(const fx_join_plan_t &plan,
+                         std::vector<fx_type_t> &out);
 
 #endif /* FX_H */

@@ -1,0 +1,951 @@
+/*
+ * Copyright (c) 2026 CK Tan
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * fx_join.cc -- the hash join (JOIN_PLAN.md): the build side fills a table
+ * in memory, the probe side is read once against it, and what does not fit
+ * the memory limit goes to files, by partition, and is joined again, a
+ * level deeper.
+ *
+ * The algorithm is that of the author's hop (src/hashjoin.c, github.com/
+ * cktan/hop), which its author owns: two sides, 16 files for each by the
+ * hash, a hit bit for the rows of a right or full join, and a child join
+ * on each pair of files with a new seed. What it takes from DuckDB's
+ * JoinHashTable (MIT licensed, as fx_group.cc says): the table is made
+ * after the build side is in, to the size of its rows; a partition spills
+ * whole; and a child takes as many partitions as fit the limit.
+ *
+ * A build row in memory is
+ *
+ *   [next row, 8][hash, 8][hit, 1 + 7 pad][the spill layout's bytes]
+ *
+ * in a block that never moves, so that a partition can be written to its
+ * file as it is, from the layout's bytes on.
+ */
+#include <string.h>
+
+#include <algorithm>
+#include <memory>
+#include <new>
+
+#include "fx.h"
+#include "fx_group.h"
+#include "fx_internal.h"
+#include "fx_spill.h"
+
+namespace {
+
+constexpr uint32_t ROW_HEAD = 24; /* next, hash, hit */
+constexpr uint32_t HIT_OFF = 16;
+constexpr uint64_t BLOCK_BYTES = 256 * 1024;
+constexpr uint32_t NPART = FX_SPILL_FILES;
+constexpr uint32_t PREFETCH_AHEAD = 12; /* rows, while the table is linked */
+
+/* The slots of a table of n rows: a half more than the rows, up to a power
+ * of 2, and at least 16. */
+inline uint64_t table_entries(uint64_t n) {
+  uint64_t e = 16;
+  while (e < n + n / 2)
+    e *= 2;
+  return e;
+}
+
+inline uint8_t *get_next(const uint8_t *row) {
+  uint8_t *p;
+  memcpy(&p, row, sizeof(p));
+  return p;
+}
+
+inline void set_next(uint8_t *row, const uint8_t *next) {
+  memcpy(row, &next, sizeof(next));
+}
+
+inline uint64_t get_hash(const uint8_t *row) {
+  uint64_t h;
+  memcpy(&h, row + 8, 8);
+  return h;
+}
+
+/* One side's batch: the source's columns made flat, and their flags. */
+struct side_t {
+  const std::vector<fx_type_t> *types = nullptr;
+  fx_batch_t batch;
+  std::vector<std::vector<uint8_t>> flat; /* a dictionary column's rows */
+  std::vector<const void *> vals;
+  std::vector<const uint8_t *> flags;
+
+  /* Set the types of the source's columns. */
+  void init(const std::vector<fx_type_t> &t) {
+    types = &t;
+    flat.resize(t.size());
+    vals.assign(t.size(), nullptr);
+    flags.assign(t.size(), nullptr);
+  }
+};
+
+/* Read the next batch of src into s, and make its columns flat: 0, 1 at the
+ * end, or -1 with the error set. */
+int pull(side_t &s, const fx_source_t &src) {
+  const size_t nc = s.types->size();
+  s.batch.cols.assign(nc, ty_chunk_vec_t{});
+  s.batch.n = 0;
+  s.batch.dead = nullptr;
+  const int rc = src.next(src.ctx, FX_BATCH_MAX, s.batch);
+  if (rc < 0 && FX_OK == fx_errnum())
+    fx_set_error(FX_ERR_SOURCE, "the source failed");
+  if (0 != rc)
+    return rc;
+  const uint32_t n = s.batch.n;
+  if (0 == n || n > FX_BATCH_MAX || s.batch.cols.size() != nc)
+    return fx_set_error(FX_ERR_INVALID, "the source gave a bad batch");
+  for (size_t c = 0; c < nc; ++c) {
+    const ty_chunk_vec_t &vec = s.batch.cols[c];
+    if (vec.n != n || nullptr == vec.values)
+      return fx_set_error(FX_ERR_INVALID, "a batch's column does not fit");
+    s.flags[c] = vec.flags;
+    if (0 == vec.dict_n) {
+      s.vals[c] = vec.values;
+      continue;
+    }
+    if (nullptr == vec.codes)
+      return fx_set_error(FX_ERR_INVALID, "a dictionary has no codes");
+    const uint32_t w = fx_type_width((*s.types)[c]);
+    s.flat[c].resize(static_cast<size_t>(w) * n);
+    const uint8_t *d = static_cast<const uint8_t *>(vec.values);
+    for (uint32_t r = 0; r < n; ++r) {
+      if (vec.codes[r] >= vec.dict_n)
+        return fx_set_error(FX_ERR_INVALID,
+                            "a dictionary code is out of range");
+      memcpy(s.flat[c].data() + static_cast<size_t>(r) * w,
+             d + static_cast<size_t>(vec.codes[r]) * w, w);
+    }
+    s.vals[c] = s.flat[c].data();
+  }
+  return 0;
+}
+
+/* A source that reads some files, one after the other. It owns them. */
+struct concat_t {
+  std::shared_ptr<fx_spill_registry_t> reg;
+  fx_spill_layout_t layout;
+  std::vector<int> files;
+  size_t next_file = 0;
+  fx_source_t cur = {};
+  bool open = false;
+
+  /* Close the file being read. */
+  ~concat_t() {
+    if (open && cur.close)
+      cur.close(cur.ctx);
+  }
+};
+
+/* The next batch: of the open file, or of the next one. */
+int concat_next(void *ctx, uint32_t max_n, fx_batch_t &batch) {
+  concat_t &c = *static_cast<concat_t *>(ctx);
+  for (;;) {
+    if (!c.open) {
+      if (c.next_file == c.files.size())
+        return 1;
+      if (0 !=
+          fx_spill_open_source(c.reg, c.layout, c.files[c.next_file++], c.cur))
+        return -1;
+      c.open = true;
+    }
+    const int rc = c.cur.next(c.cur.ctx, max_n, batch);
+    if (1 != rc)
+      return rc;
+    c.cur.close(c.cur.ctx); /* the file is read: it is deleted */
+    c.open = false;
+  }
+}
+
+/* The source's close. */
+void concat_close(void *ctx) { delete static_cast<concat_t *>(ctx); }
+
+/* The rows of a hash partition of the build side, in memory. */
+struct part_t {
+  std::vector<std::unique_ptr<uint8_t[]>> blocks;
+  uint64_t count = 0;
+  uint32_t in_last = 0; /* the rows in the last block */
+  bool spilled = false; /* its rows are in the file from now on */
+};
+
+} // namespace
+
+struct fx_join_t {
+  fx_join_plan_t plan;
+  fx_source_t build_src = {}, probe_src = {};
+  int level = 0;
+  uint64_t seed = 0;
+  bool outer_probe = false; /* a probe row with no match is given */
+  bool outer_build = false; /* a build row with no match is given */
+  bool probe_only = false;  /* the result has the probe columns only */
+  std::vector<fx_type_t> key_types;
+  fx_spill_layout_t blay, play;
+  uint32_t brow_w = 0, rows_per_block = 0;
+  uint64_t block_bytes = 0;
+
+  part_t parts[NPART];
+  uint64_t resident_bytes = 0, resident_rows = 0;
+  uint64_t build_rows = 0; /* every build row kept, in memory or in a file */
+  std::vector<uint8_t *> entries;
+  uint64_t mask = 0;
+
+  /* The files of this join and its children, which share them: made at the
+   * first eviction, and declared before the writers, which use them. */
+  std::shared_ptr<fx_spill_registry_t> sp_reg;
+  fx_spill_writer_t bw, pw;
+  bool sp_started = false;
+
+  /* One batch of each side, and what is made of it. */
+  side_t bside, pside;
+  std::vector<uint32_t> sel; /* the live rows */
+  uint32_t nsel = 0;
+  std::vector<uint64_t> hashes;
+  std::vector<uint8_t> knull;         /* the row has a null key */
+  std::vector<const uint8_t *> heads; /* the first row of each one's chain */
+
+  /* What the key compare reads for each key, and the result's columns. */
+  struct kinfo_t {
+    const uint8_t *pv; /* the probe's key values, this batch */
+    uint32_t w;        /* the key's width */
+    uint32_t boff;     /* its value in a build row */
+    uint32_t bbyte;    /* its null bit in a build row: the byte, */
+    uint8_t bmask;     /* and the mask */
+  };
+  std::vector<kinfo_t> kinfo;
+  std::vector<uint32_t> ow;      /* the width of each result column */
+  std::vector<uint8_t *> ov, of; /* its values, and flags: the buffers' data */
+  std::vector<fx_key_col_t> kcols;
+
+  enum phase_t { BUILD, PROBE, MISSES, CHILDREN, DONE } phase = BUILD;
+  /* The place in the probe batch: a probe row can give more rows than a
+   * result takes, so the walk of its chain waits where it is. */
+  bool have_batch = false;
+  uint32_t pk = 0;
+  bool in_chain = false, matched = false;
+  const uint8_t *cur = nullptr;
+  uint32_t miss_part = 0;
+  uint64_t miss_row = 0;
+  uint32_t next_bucket = 0;
+  fx_join_t *child = nullptr;
+
+  /* The result being made. */
+  uint32_t out_n = 0;
+  std::vector<fx_type_t> out_types;
+  std::vector<std::vector<uint8_t>> out_values, out_flags;
+
+  /* Free the child, and close the sources. */
+  ~fx_join_t() {
+    delete child;
+    if (build_src.close)
+      build_src.close(build_src.ctx);
+    if (probe_src.close)
+      probe_src.close(probe_src.ctx);
+  }
+};
+
+namespace {
+
+/* Check the plan's shape. Returns 0, or -1 with the error set. */
+int check_join_plan(const fx_join_plan_t &p) {
+  if (p.probe_keys.empty() || p.probe_keys.size() != p.build_keys.size())
+    return fx_set_error(FX_ERR_INVALID, "a join has no keys, or its sides have "
+                                        "a different number of them");
+  if (p.probe_columns.empty() || p.build_columns.empty())
+    return fx_set_error(FX_ERR_INVALID, "a join side has no columns");
+  if (0 == p.memory_limit)
+    return fx_set_error(FX_ERR_INVALID, "a join has a memory limit of 0");
+  for (size_t k = 0; k < p.probe_keys.size(); ++k) {
+    const int32_t pc = p.probe_keys[k], bc = p.build_keys[k];
+    if (pc < 0 || static_cast<size_t>(pc) >= p.probe_columns.size() || bc < 0 ||
+        static_cast<size_t>(bc) >= p.build_columns.size())
+      return fx_set_error(FX_ERR_INVALID, "a join key is a missing column");
+    if (p.probe_columns[pc] != p.build_columns[bc])
+      return fx_set_error(FX_ERR_INVALID,
+                          "the keys of a join have different types");
+    if (TY_EVAL_F32 == p.probe_columns[pc] ||
+        TY_EVAL_F64 == p.probe_columns[pc])
+      return fx_set_error(FX_ERR_UNSUPPORTED, "a join key of a float");
+  }
+  const fx_spill_t &sp = p.spill;
+  if (nullptr == sp.dir && (nullptr != sp.prefix || nullptr != sp.grow ||
+                            nullptr != sp.gone || nullptr != sp.check))
+    return fx_set_error(FX_ERR_INVALID, "a spill has hooks and no directory");
+  if (nullptr != sp.dir && '\0' == sp.dir[0])
+    return fx_set_error(FX_ERR_INVALID, "a spill has an empty directory");
+  return 0;
+}
+
+/* Whether a table of n rows in memory, and one more block, fit the limit. */
+inline bool fits(const fx_join_t &j, uint64_t extra_bytes,
+                 uint64_t extra_rows) {
+  return j.resident_bytes + extra_bytes +
+             8 * table_entries(j.resident_rows + extra_rows) <=
+         j.plan.memory_limit;
+}
+
+/* Hash the keys of the live rows of the batch of s: its rows sel, the
+ * hashes, and which rows have a null key. */
+void prepare(fx_join_t &j, const side_t &s, const std::vector<int32_t> &keys) {
+  const uint32_t n = s.batch.n;
+  uint32_t m = 0;
+  for (uint32_t r = 0; r < n; ++r) {
+    if (nullptr == s.batch.dead || 0 == s.batch.dead[r])
+      j.sel[m++] = r;
+  }
+  j.nsel = m;
+  bool any_flags = false;
+  for (size_t k = 0; k < keys.size(); ++k) {
+    j.kcols[k] = {j.key_types[k], s.vals[keys[k]], s.flags[keys[k]]};
+    j.kinfo[k].pv = static_cast<const uint8_t *>(s.vals[keys[k]]);
+    any_flags |= nullptr != s.flags[keys[k]];
+  }
+  fx_hash_keys(j.key_types, j.kcols.data(), j.sel.data(), m, j.seed,
+               j.hashes.data());
+  memset(j.knull.data(), 0, m);
+  if (!any_flags)
+    return;
+  for (uint32_t i = 0; i < m; ++i) {
+    for (size_t k = 0; k < keys.size(); ++k) {
+      const uint8_t *f = s.flags[keys[k]];
+      if (f && (f[j.sel[i]] & TY_VEC_SKIP))
+        j.knull[i] = 1;
+    }
+  }
+}
+
+/* Make the files, and the writers of the two sides, at the first spill.
+ * Returns 0, or -1: FX_ERR_LIMIT if the plan has no spill or no level is
+ * left. */
+int ensure_spill(fx_join_t &j) {
+  if (j.sp_started)
+    return 0;
+  if (nullptr == j.plan.spill.dir)
+    return fx_set_error(FX_ERR_LIMIT, "the join outgrew the memory limit");
+  if (j.level >= FX_SPILL_MAX_LEVEL)
+    return fx_set_error(FX_ERR_LIMIT,
+                        "the join's build rows do not split to fit the "
+                        "memory limit");
+  if (!j.sp_reg && 0 != fx_spill_registry_open(j.plan.spill, j.sp_reg))
+    return -1;
+  if (0 != j.bw.init(j.sp_reg, j.blay) || 0 != j.pw.init(j.sp_reg, j.play))
+    return -1;
+  j.sp_started = true;
+  return 0;
+}
+
+/* Write the rows of partition b to its file, free them, and mark it
+ * spilled. Returns 0, or -1 with the error set. */
+int evict(fx_join_t &j, uint32_t b) {
+  if (0 != ensure_spill(j))
+    return -1;
+  part_t &p = j.parts[b];
+  for (size_t blk = 0; blk < p.blocks.size(); ++blk) {
+    const uint32_t rows =
+        blk + 1 < p.blocks.size() ? j.rows_per_block : p.in_last;
+    for (uint32_t i = 0; i < rows; ++i) {
+      const uint8_t *row =
+          p.blocks[blk].get() + static_cast<size_t>(i) * j.brow_w;
+      if (0 != j.bw.put_row(b, row + ROW_HEAD))
+        return -1;
+    }
+  }
+  j.resident_bytes -= p.blocks.size() * j.block_bytes;
+  j.resident_rows -= p.count;
+  p.blocks.clear();
+  p.count = 0;
+  p.in_last = 0;
+  p.spilled = true;
+  return fx_spill_check(*j.sp_reg);
+}
+
+/* The resident partition with the most rows, or -1 if none has. */
+int largest_resident(const fx_join_t &j) {
+  int best = -1;
+  for (uint32_t b = 0; b < NPART; ++b) {
+    if (!j.parts[b].spilled && j.parts[b].count > 0 &&
+        (best < 0 || j.parts[b].count > j.parts[best].count))
+      best = static_cast<int>(b);
+  }
+  return best;
+}
+
+/* The place of a new row in partition b: nullptr, with no error set, if
+ * the partition is spilled by the room this takes. Returns 0, or -1. */
+int new_row(fx_join_t &j, uint32_t b, uint8_t *&row) {
+  part_t &p = j.parts[b];
+  row = nullptr;
+  if (p.blocks.empty() || p.in_last == j.rows_per_block) {
+    // A new block: make room for it, a whole partition at a time.
+    while (!p.spilled && !fits(j, j.block_bytes, j.rows_per_block)) {
+      const int v = largest_resident(j);
+      if (0 != evict(j, v < 0 ? b : static_cast<uint32_t>(v)))
+        return -1;
+    }
+    if (p.spilled)
+      return 0;
+    p.blocks.emplace_back(new uint8_t[j.block_bytes]);
+    p.in_last = 0;
+    j.resident_bytes += j.block_bytes;
+  }
+  row = p.blocks.back().get() + static_cast<size_t>(p.in_last) * j.brow_w;
+  ++p.in_last;
+  ++p.count;
+  ++j.resident_rows;
+  return 0;
+}
+
+/* Read the whole build side: the rows into their partitions, evicting as
+ * the limit says. Returns 0, or -1 with the error set. */
+int build_all(fx_join_t &j) {
+  for (;;) {
+    const int rc = pull(j.bside, j.build_src);
+    if (rc < 0)
+      return -1;
+    if (rc > 0)
+      break;
+    if (j.sp_reg && 0 != fx_spill_check(*j.sp_reg))
+      return -1;
+    prepare(j, j.bside, j.plan.build_keys);
+    for (uint32_t i = 0; i < j.nsel; ++i) {
+      // A row with a null key matches nothing: only a right or full join
+      // gives it, and so keeps it.
+      if (j.knull[i] && !j.outer_build)
+        continue;
+      const uint64_t h = j.hashes[i];
+      const uint32_t b = fx_spill_bucket(h);
+      const uint32_t r = j.sel[i];
+      ++j.build_rows;
+      uint8_t *row = nullptr;
+      if (!j.parts[b].spilled && 0 != new_row(j, b, row))
+        return -1;
+      if (nullptr == row) {
+        if (0 != j.bw.put(b, j.bside.vals.data(), j.bside.flags.data(), r))
+          return -1;
+        continue;
+      }
+      set_next(row, nullptr);
+      memcpy(row + 8, &h, 8);
+      row[HIT_OFF] = 0;
+      j.blay.pack(j.bside.vals.data(), j.bside.flags.data(), r, row + ROW_HEAD);
+    }
+  }
+  if (j.sp_started && 0 != j.bw.finish())
+    return -1;
+  // The table has the size of the rows in memory (DuckDB's finalize): one
+  // pass links them.
+  if (j.resident_rows > 0) {
+    j.entries.assign(table_entries(j.resident_rows), nullptr);
+    j.mask = j.entries.size() - 1;
+    for (part_t &p : j.parts) {
+      for (size_t blk = 0; blk < p.blocks.size(); ++blk) {
+        const uint32_t rows =
+            blk + 1 < p.blocks.size() ? j.rows_per_block : p.in_last;
+        for (uint32_t i = 0; i < rows; ++i) {
+          uint8_t *row =
+              p.blocks[blk].get() + static_cast<size_t>(i) * j.brow_w;
+          // The slots are in no order: ask for one a few rows ahead.
+          if (i + PREFETCH_AHEAD < rows)
+            __builtin_prefetch(
+                &j.entries[get_hash(row + PREFETCH_AHEAD * j.brow_w) & j.mask]);
+          uint8_t *&head = j.entries[get_hash(row) & j.mask];
+          set_next(row, head);
+          head = row;
+        }
+      }
+    }
+  }
+  return 0;
+}
+
+/* Put the columns of the probe row r into the result. */
+inline void put_probe(fx_join_t &j, uint32_t r) {
+  const side_t &s = j.pside;
+  const size_t n = s.vals.size();
+  for (size_t c = 0; c < n; ++c) {
+    const uint32_t w = j.ow[c];
+    memcpy(j.ov[c] + static_cast<size_t>(j.out_n) * w,
+           static_cast<const uint8_t *>(s.vals[c]) + static_cast<size_t>(r) * w,
+           w);
+    j.of[c][j.out_n] =
+        s.flags[c] && (s.flags[c][r] & TY_VEC_SKIP) ? TY_VEC_NULL : 0;
+  }
+}
+
+/* Put a null for each probe column into the result. */
+inline void put_probe_null(fx_join_t &j) {
+  for (size_t c = 0; c < j.pside.vals.size(); ++c) {
+    memset(j.ov[c] + static_cast<size_t>(j.out_n) * j.ow[c], 0, j.ow[c]);
+    j.of[c][j.out_n] = TY_VEC_NULL;
+  }
+}
+
+/* Put the build columns of a row in memory into the result, or a null for
+ * each if row is nullptr. */
+inline void put_build(fx_join_t &j, const uint8_t *row) {
+  const size_t np = j.pside.vals.size();
+  const size_t nb = j.plan.build_columns.size();
+  for (size_t c = 0; c < nb; ++c) {
+    const uint32_t w = j.ow[np + c];
+    uint8_t *dst = j.ov[np + c] + static_cast<size_t>(j.out_n) * w;
+    const bool null =
+        nullptr == row || ((row[ROW_HEAD + (c >> 3)] >> (c & 7)) & 1);
+    if (null) {
+      memset(dst, 0, w);
+      j.of[np + c][j.out_n] = TY_VEC_NULL;
+    } else {
+      memcpy(dst, row + ROW_HEAD + j.blay.off[c], w);
+      j.of[np + c][j.out_n] = 0;
+    }
+  }
+}
+
+/* Whether the w bytes at a and b are equal, for the widths of a value. */
+inline bool same_value(const uint8_t *a, const uint8_t *b, uint32_t w) {
+  switch (w) {
+  case 1:
+    return *a == *b;
+  case 2: {
+    uint16_t x, y;
+    memcpy(&x, a, 2);
+    memcpy(&y, b, 2);
+    return x == y;
+  }
+  case 4: {
+    uint32_t x, y;
+    memcpy(&x, a, 4);
+    memcpy(&y, b, 4);
+    return x == y;
+  }
+  default: {
+    uint64_t x, y;
+    memcpy(&x, a, 8);
+    memcpy(&y, b, 8);
+    return x == y;
+  }
+  }
+}
+
+/* Whether the keys of build row and of probe row r are equal. The probe's
+ * keys are not null; a null key of the build row never matches. */
+inline bool keys_equal(const fx_join_t &j, const uint8_t *row, uint32_t r) {
+  for (const fx_join_t::kinfo_t &ki : j.kinfo) {
+    if (row[ki.bbyte] & ki.bmask)
+      return false;
+    if (!same_value(row + ki.boff, ki.pv + static_cast<size_t>(r) * ki.w, ki.w))
+      return false;
+  }
+  return true;
+}
+
+/*
+ * Find the first row of the chain of each live probe row of the batch. A
+ * row's slot and then its first row are each a cache miss, so they are asked
+ * for a batch at a time, as DuckDB's probe does: the misses of the batch are
+ * then in flight together.
+ */
+void find_heads(fx_join_t &j) {
+  if (j.entries.empty())
+    return;
+  for (uint32_t i = 0; i < j.nsel; ++i)
+    __builtin_prefetch(&j.entries[j.hashes[i] & j.mask]);
+  for (uint32_t i = 0; i < j.nsel; ++i) {
+    j.heads[i] = j.entries[j.hashes[i] & j.mask];
+    if (j.heads[i])
+      __builtin_prefetch(j.heads[i]);
+  }
+}
+
+/* Whether the result has no room for one more row. */
+inline bool out_full(const fx_join_t &j) { return j.out_n == FX_BATCH_MAX; }
+
+/* Join the rows of the probe batch from pk on, until the batch ends or the
+ * result is full. Returns 0, or -1 with the error set. */
+int probe_batch(fx_join_t &j) {
+  const fx_join_kind_t kind = j.plan.kind;
+  while (j.pk < j.nsel) {
+    const uint32_t k = j.pk;
+    const uint32_t r = j.sel[k];
+    const uint64_t h = j.hashes[k];
+    if (!j.in_chain) {
+      if (j.knull[k]) {
+        // Nothing matches a null key.
+        if (j.outer_probe || FX_JOIN_ANTI == kind) {
+          if (out_full(j))
+            return 0;
+          put_probe(j, r);
+          if (!j.probe_only)
+            put_build(j, nullptr);
+          ++j.out_n;
+        }
+        ++j.pk;
+        continue;
+      }
+      const uint32_t b = fx_spill_bucket(h);
+      if (j.parts[b].spilled) {
+        // Its build rows are in a file: so is this row, until the child.
+        if (0 != j.pw.put(b, j.pside.vals.data(), j.pside.flags.data(), r))
+          return -1;
+        ++j.pk;
+        continue;
+      }
+      j.cur = j.entries.empty() ? nullptr : j.heads[k];
+      j.matched = false;
+      j.in_chain = true;
+    }
+    // Walk the chain of the slot.
+    while (nullptr != j.cur) {
+      const uint8_t *row = j.cur;
+      if (get_hash(row) == h && keys_equal(j, row, r)) {
+        j.matched = true;
+        if (j.outer_build)
+          const_cast<uint8_t *>(row)[HIT_OFF] = 1;
+        if (FX_JOIN_SEMI == kind || FX_JOIN_ANTI == kind) {
+          j.cur = nullptr; /* one match is all they need */
+          break;
+        }
+        if (out_full(j))
+          return 0; /* the row is looked at again, after the result goes */
+        put_probe(j, r);
+        put_build(j, row);
+        ++j.out_n;
+      }
+      j.cur = get_next(row);
+    }
+    // The end of the chain: the row that had a match or not.
+    const bool give =
+        (FX_JOIN_SEMI == kind && j.matched) ||
+        (FX_JOIN_ANTI == kind && !j.matched) ||
+        (!j.matched && (FX_JOIN_LEFT == kind || FX_JOIN_FULL == kind));
+    if (give) {
+      if (out_full(j))
+        return 0;
+      put_probe(j, r);
+      if (!j.probe_only)
+        put_build(j, nullptr);
+      ++j.out_n;
+    }
+    j.in_chain = false;
+    ++j.pk;
+  }
+  return 0;
+}
+
+/* Free the build rows and the table. */
+void free_table(fx_join_t &j) {
+  std::vector<uint8_t *>().swap(j.entries);
+  for (part_t &p : j.parts) {
+    p.blocks.clear();
+    p.count = 0;
+  }
+  j.resident_bytes = 0;
+  j.resident_rows = 0;
+}
+
+/* Give the build rows in memory that no probe row matched, for a right or
+ * full join, until the result is full. */
+void give_misses(fx_join_t &j) {
+  for (; j.miss_part < NPART; ++j.miss_part, j.miss_row = 0) {
+    const part_t &p = j.parts[j.miss_part];
+    for (; j.miss_row < p.count; ++j.miss_row) {
+      const uint8_t *row = p.blocks[j.miss_row / j.rows_per_block].get() +
+                           (j.miss_row % j.rows_per_block) * j.brow_w;
+      if (row[HIT_OFF])
+        continue;
+      if (out_full(j))
+        return;
+      put_probe_null(j);
+      put_build(j, row);
+      ++j.out_n;
+    }
+  }
+}
+
+/* The result of what has been made: n rows, from the buffers. */
+void give(const fx_join_t &j, fx_result_t &r) {
+  r.n = j.out_n;
+  r.cols.resize(j.out_types.size());
+  for (size_t c = 0; c < j.out_types.size(); ++c)
+    r.cols[c] = {j.out_types[c], j.out_values[c].data(), j.out_flags[c].data()};
+}
+
+/* Set up a join of a plan: the layouts and the buffers. Returns 0, or -1. */
+int setup(fx_join_t &j) {
+  const fx_join_plan_t &p = j.plan;
+  j.outer_probe = FX_JOIN_LEFT == p.kind || FX_JOIN_FULL == p.kind;
+  j.outer_build = FX_JOIN_RIGHT == p.kind || FX_JOIN_FULL == p.kind;
+  j.probe_only = FX_JOIN_SEMI == p.kind || FX_JOIN_ANTI == p.kind;
+  j.seed = fx_spill_seed(j.level);
+  for (int32_t c : p.probe_keys)
+    j.key_types.push_back(p.probe_columns[c]);
+  j.blay.init(p.build_columns);
+  j.play.init(p.probe_columns);
+  j.brow_w = (ROW_HEAD + j.blay.width + 7) & ~7u;
+  // A block is a sixty-fourth of the limit, at most 256 KB, so that the 16
+  // partitions' last blocks, partly full, take a quarter of the limit at
+  // most. A limit under a few rows a partition makes blocks of one row.
+  uint64_t bytes = std::min<uint64_t>(BLOCK_BYTES, p.memory_limit / 64);
+  j.rows_per_block =
+      static_cast<uint32_t>(std::max<uint64_t>(1, bytes / j.brow_w));
+  j.block_bytes = static_cast<uint64_t>(j.rows_per_block) * j.brow_w;
+  j.sel.resize(FX_BATCH_MAX);
+  j.hashes.resize(FX_BATCH_MAX);
+  j.knull.resize(FX_BATCH_MAX);
+  j.heads.resize(FX_BATCH_MAX);
+  for (size_t k = 0; k < p.probe_keys.size(); ++k) {
+    const int32_t bc = p.build_keys[k];
+    j.kinfo.push_back({nullptr, fx_type_width(j.key_types[k]),
+                       ROW_HEAD + j.blay.off[bc],
+                       ROW_HEAD + static_cast<uint32_t>(bc >> 3),
+                       static_cast<uint8_t>(1u << (bc & 7))});
+  }
+  j.kcols.resize(p.probe_keys.size());
+  j.bside.init(p.build_columns);
+  j.pside.init(p.probe_columns);
+  j.out_types = p.probe_columns;
+  if (!j.probe_only)
+    j.out_types.insert(j.out_types.end(), p.build_columns.begin(),
+                       p.build_columns.end());
+  for (fx_type_t t : j.out_types) {
+    j.out_values.emplace_back(static_cast<size_t>(fx_type_width(t)) *
+                              FX_BATCH_MAX);
+    j.out_flags.emplace_back(FX_BATCH_MAX);
+    j.ow.push_back(fx_type_width(t));
+    j.ov.push_back(j.out_values.back().data());
+    j.of.push_back(j.out_flags.back().data());
+  }
+  return 0;
+}
+
+/* Make a join at a level, over the sources, with the files of its parent if
+ * it has some. Whatever the outcome the sources are the join's, or closed.
+ * Returns 0, or -1 with the error set. */
+int open_level(const fx_join_plan_t &plan, const fx_source_t &build,
+               const fx_source_t &probe, int level,
+               const std::shared_ptr<fx_spill_registry_t> &reg,
+               fx_join_t *&out) {
+  std::unique_ptr<fx_join_t> j;
+  try {
+    j.reset(new fx_join_t);
+  } catch (const std::bad_alloc &) {
+    if (build.close)
+      build.close(build.ctx);
+    if (probe.close)
+      probe.close(probe.ctx);
+    return fx_set_error(FX_ERR_NOMEM, "out of memory");
+  }
+  // From here the join's destructor closes the sources.
+  j->build_src = build;
+  j->probe_src = probe;
+  try {
+    j->plan = plan;
+    j->level = level;
+    j->sp_reg = reg;
+    if (0 != setup(*j))
+      return -1;
+  } catch (const std::bad_alloc &) {
+    return fx_set_error(FX_ERR_NOMEM, "out of memory");
+  }
+  out = j.release();
+  return 0;
+}
+
+/* The bytes of a table of n build rows and the rows. */
+inline bool group_fits(const fx_join_t &j, uint64_t n) {
+  return n * j.brow_w + 8 * table_entries(n) <= j.plan.memory_limit;
+}
+
+/* Make the source of the files of the buckets, or an empty one. */
+int files_source(const std::shared_ptr<fx_spill_registry_t> &reg,
+                 const fx_spill_layout_t &layout, std::vector<int> files,
+                 fx_source_t &out) {
+  auto c = std::make_unique<concat_t>();
+  c->reg = reg;
+  c->layout = layout;
+  c->files = std::move(files);
+  out = {concat_next, concat_close, c.release()};
+  return 0;
+}
+
+/* Open a child on the next spilled partitions that have something to join.
+ * Returns 0, 1 if no partition is left, or -1 with the error set. */
+int open_next_child(fx_join_t &j) {
+  const fx_join_kind_t kind = j.plan.kind;
+  while (j.next_bucket < NPART) {
+    // A round takes the partitions in order, as long as their build rows
+    // and the table of them fit the limit (DuckDB's PrepareExternalFinalize).
+    std::vector<uint32_t> group;
+    uint64_t rows = 0;
+    uint32_t b = j.next_bucket;
+    for (; b < NPART; ++b) {
+      if (!j.parts[b].spilled)
+        continue;
+      const uint64_t n = j.bw.rows_in(b);
+      if (!group.empty() && !group_fits(j, rows + n))
+        break;
+      group.push_back(b);
+      rows += n;
+    }
+    j.next_bucket = b;
+    if (group.empty())
+      break;
+    std::vector<int> bfiles, pfiles;
+    for (uint32_t g : group) {
+      if (j.bw.has(g))
+        bfiles.push_back(j.bw.take(g));
+      if (j.pw.has(g))
+        pfiles.push_back(j.pw.take(g));
+    }
+    const bool build_empty = bfiles.empty(), probe_empty = pfiles.empty();
+    // What a pair of files with a side empty can give.
+    const bool run = (!build_empty && !probe_empty) ||
+                     (build_empty && !probe_empty &&
+                      (FX_JOIN_LEFT == kind || FX_JOIN_FULL == kind ||
+                       FX_JOIN_ANTI == kind)) ||
+                     (probe_empty && !build_empty &&
+                      (FX_JOIN_RIGHT == kind || FX_JOIN_FULL == kind));
+    if (!run)
+      continue; /* the registry deletes the files at the end */
+    // A hot key does not split: a round that is all of the build rows, past
+    // the limit, would only meet itself again.
+    if (rows == j.build_rows && j.level >= 1 && !group_fits(j, rows))
+      return fx_set_error(FX_ERR_LIMIT,
+                          "the build rows of one key outgrow the memory limit");
+    fx_source_t bsrc, psrc;
+    if (0 != files_source(j.sp_reg, j.blay, std::move(bfiles), bsrc))
+      return -1;
+    if (0 != files_source(j.sp_reg, j.play, std::move(pfiles), psrc)) {
+      bsrc.close(bsrc.ctx);
+      return -1;
+    }
+    if (0 != open_level(j.plan, bsrc, psrc, j.level + 1, j.sp_reg, j.child))
+      return -1;
+    return 0;
+  }
+  return 1;
+}
+
+/* The next batch of results of a join: see fx_join_next. */
+int join_next(fx_join_t &j, fx_result_t &r) {
+  j.out_n = 0;
+  for (;;) {
+    switch (j.phase) {
+    case fx_join_t::BUILD:
+      if (0 != build_all(j))
+        return -1;
+      j.phase = fx_join_t::PROBE;
+      break;
+    case fx_join_t::PROBE: {
+      if (!j.have_batch) {
+        const int rc = pull(j.pside, j.probe_src);
+        if (rc < 0)
+          return -1;
+        if (rc > 0) {
+          // The probe side is read: the files of its rows are closed.
+          if (j.sp_started && 0 != j.pw.finish())
+            return -1;
+          j.phase = j.outer_build ? fx_join_t::MISSES : fx_join_t::CHILDREN;
+          if (!j.outer_build)
+            free_table(j);
+          break;
+        }
+        if (j.sp_reg && 0 != fx_spill_check(*j.sp_reg))
+          return -1;
+        prepare(j, j.pside, j.plan.probe_keys);
+        find_heads(j);
+        j.have_batch = true;
+        j.pk = 0;
+      }
+      if (0 != probe_batch(j))
+        return -1;
+      if (j.pk == j.nsel)
+        j.have_batch = false;
+      if (out_full(j)) {
+        give(j, r);
+        return 0;
+      }
+      break;
+    }
+    case fx_join_t::MISSES:
+      give_misses(j);
+      if (out_full(j)) {
+        give(j, r);
+        return 0;
+      }
+      free_table(j);
+      j.phase = fx_join_t::CHILDREN;
+      break;
+    case fx_join_t::CHILDREN: {
+      if (j.out_n > 0) {
+        give(j, r);
+        return 0;
+      }
+      if (!j.child) {
+        const int rc = j.sp_started ? open_next_child(j) : 1;
+        if (rc < 0)
+          return -1;
+        if (rc > 0) {
+          j.phase = fx_join_t::DONE;
+          break;
+        }
+      }
+      const int rc = join_next(*j.child, r);
+      if (rc <= 0)
+        return rc;
+      delete j.child; /* its files are deleted with it */
+      j.child = nullptr;
+      break;
+    }
+    case fx_join_t::DONE:
+      return 1;
+    }
+  }
+}
+
+} // namespace
+
+int fx_join_open(const fx_join_plan_t &plan, const fx_source_t &build,
+                 const fx_source_t &probe, fx_join_t *&out) {
+  try {
+    if (0 != check_join_plan(plan)) {
+      if (build.close)
+        build.close(build.ctx);
+      if (probe.close)
+        probe.close(probe.ctx);
+      return -1;
+    }
+    return open_level(plan, build, probe, 0, nullptr, out);
+  } catch (...) {
+    return fx_set_error(FX_ERR_NOMEM, "out of memory");
+  }
+}
+
+int fx_join_next(fx_join_t *join, fx_result_t &r) {
+  try {
+    return join_next(*join, r);
+  } catch (const std::bad_alloc &) {
+    return fx_set_error(FX_ERR_NOMEM, "out of memory");
+  }
+}
+
+void fx_join_close(fx_join_t *join) { delete join; }
+
+int fx_join_result_types(const fx_join_plan_t &plan,
+                         std::vector<fx_type_t> &out) {
+  try {
+    if (0 != check_join_plan(plan))
+      return -1;
+    std::vector<fx_type_t> types = plan.probe_columns;
+    if (FX_JOIN_SEMI != plan.kind && FX_JOIN_ANTI != plan.kind)
+      types.insert(types.end(), plan.build_columns.begin(),
+                   plan.build_columns.end());
+    out = std::move(types);
+    return 0;
+  } catch (...) {
+    return fx_set_error(FX_ERR_NOMEM, "out of memory");
+  }
+}

@@ -430,6 +430,67 @@ TEST_CASE("fx: min and max of signed zeros") {
   fx_close(x);
 }
 
+// Verify min and max of a float give back the bits of the value they pick,
+// a signaling NaN's too (dg issue 32): a float widened to a double and
+// narrowed again would come out quiet.
+// 1. Aggregate 1.0, a signaling NaN (7f800001) and 2.0, of a float.
+// 2. Confirm min is 1.0 and max has the bits of the NaN, as the NaN is
+//    above every number.
+// 3. Group the same rows by a key, and confirm the same bits for a group
+//    that holds the NaN alone, and with a number.
+TEST_CASE("fx: min and max of a float keep a signaling NaN's bits") {
+  auto bits_of = [](uint32_t u) {
+    float f;
+    memcpy(&f, &u, 4);
+    return f;
+  };
+  auto u32_at = [](const fx_out_col_t &c, uint32_t i) {
+    uint32_t u;
+    memcpy(&u, static_cast<const uint8_t *>(c.values) + i * 4, 4);
+    return u;
+  };
+  const float snan = bits_of(0x7f800001u);
+  fx_exec_t *x;
+  fx_result_t r;
+
+  // 1.
+  mem_source_t s;
+  s.batches.push_back(batch_of({col_of<float>({1.0f, snan, 2.0f})}));
+  REQUIRE(0 ==
+          fx_open(agg_plan({TY_EVAL_F32}, {{FX_AGG_MIN, 0}, {FX_AGG_MAX, 0}}),
+                  mem_src(s), x));
+  REQUIRE(0 == fx_next(x, r));
+
+  // 2.
+  CHECK(1.0f == result_at<float>(r.cols[0], 0));
+  CHECK(0x7f800001u == u32_at(r.cols[1], 0));
+  fx_close(x);
+
+  // 3.
+  mem_source_t s2;
+  s2.batches.push_back(batch_of(
+      {col_of<int32_t>({1, 2, 2}), col_of<float>({snan, 1.0f, snan})}));
+  fx_plan_t plan =
+      agg_plan({TY_EVAL_I32, TY_EVAL_F32}, {{FX_AGG_MIN, 1}, {FX_AGG_MAX, 1}});
+  plan.group_cols = {0};
+  REQUIRE(0 == fx_open(plan, mem_src(s2), x));
+  REQUIRE(0 == fx_next(x, r));
+  REQUIRE(2 == r.n);
+  for (uint32_t i = 0; i < r.n; ++i) {
+    const int32_t key = result_at<int32_t>(r.cols[0], i);
+    // Group 1 holds the NaN alone: min and max are both its bits. Group 2
+    // holds 1.0 and the NaN: min is 1.0, max the NaN.
+    if (1 == key) {
+      CHECK(0x7f800001u == u32_at(r.cols[1], i));
+      CHECK(0x7f800001u == u32_at(r.cols[2], i));
+    } else {
+      CHECK(1.0f == result_at<float>(r.cols[1], i));
+      CHECK(0x7f800001u == u32_at(r.cols[2], i));
+    }
+  }
+  fx_close(x);
+}
+
 /* One group of the reference model: the key, and what each aggregate holds. */
 struct ref_group_t {
   bool knull;

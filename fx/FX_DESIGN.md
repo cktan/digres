@@ -205,6 +205,7 @@ its notice.
 | aggregates | `count(*)`, `count(col)`, `sum` of int2 and int4, `min` and `max` of numbers |
 | keys | int2, int4, int8, bool columns, any number; a null is a group; DuckDB's table design, with a spill past the memory limit |
 | output | the columns that pass, in the order asked; or the keys, then the aggregates |
+| join | two sources on equal keys (i16, i32, i64, bool): inner, left, right, full, semi, anti; the build side spills past the memory limit ([`JOIN_PLAN.md`](JOIN_PLAN.md)) |
 | refused | `sum` of int8 (a numeric) and floats; `min` and `max` of bool; float keys |
 
 A float's `sum` waits: it must add in PostgreSQL's order and
@@ -219,7 +220,9 @@ PostgreSQL, so it waits for ty's decimal.
 2. **More of PostgreSQL's plan in dg**: more quals, float
    filters, two keys, `avg`, `sum` of int8 and floats, a scan
    under a join.
-3. **A hash join**, which can reuse the spill files, then sort.
+3. **The hash join in dg**: the planner gives fx the two scans
+   of a join. The join itself is built
+   ([`JOIN_PLAN.md`](JOIN_PLAN.md)). Then sort.
 4. **Varlena columns**: text, bytea, numeric.
 5. **A record file in sm0**, shared with the Sort
    ([`SPILL_PLAN.md`](SPILL_PLAN.md), "Later").

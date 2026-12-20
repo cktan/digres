@@ -24,6 +24,16 @@ struct fx_key_col_t {
 };
 
 /*
+ * The hash of the rows sel[0..m) of a batch by the key columns, of the
+ * types, into out[0..m): the hash of the groups, and of a join's keys. A
+ * null key has a hash of its own. A seed other than 0 is mixed into the
+ * whole hash, so that each level of a spill hashes differently.
+ */
+void fx_hash_keys(const std::vector<fx_type_t> &types, const fx_key_col_t *keys,
+                  const uint32_t *sel, uint32_t m, uint64_t seed,
+                  uint64_t *out);
+
+/*
  * The groups. A group is a row of bytes in a block that never moves:
  *
  *   [null bits][key values][pad to 8][hash, 8][a cell for each aggregate]

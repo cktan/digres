@@ -15,8 +15,9 @@
  * the state before any row. */
 struct cell_t {
   int64_t count; /* rows counted, or rows with a value */
-  int64_t i;     /* a sum, a min or a max of integers */
-  double d;      /* a min or a max of floats */
+  int64_t
+      i; /* a sum, a min or a max of integers; a float4 min or max, its bits */
+  double d; /* a min or a max of floats */
 };
 
 /* Record the calling thread's ty error as an FX_ERR_EVAL, and return -1. */
