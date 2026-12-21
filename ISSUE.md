@@ -2739,7 +2739,7 @@ its exact 195, where the sketch says 200.
 
 ### dg issue 88: the changed-test selector skips the Column Store sampler tests
 
-**In progress (P2), reproduced on `345f8e24`.** A change to the
+**Closed 2026-12-21 (was P2), reproduced on `345f8e24`.** A change to the
 Column Store sampler selects the row store tests and skips
 the sm3 and rel tests for the sampler.
 
@@ -2753,8 +2753,14 @@ It passes `STORE=row` to sm3 and rel, which exclude
 everything in sm3 outside the listed column store paths as
 row store code. `sample.cc` serves both stores.
 
-**What closes it.** Run tests of both stores for shared sm3
-code. Test selection with a change only to `sample.cc`.
+**The fix.** A path under `sm/sm3/src/analyze/` now selects
+sm3, rel, aa and dg, each with both stores. Only the sampler
+and the estimator are covered. Other sm3 code that both stores
+share is not, and still selects the row store alone.
+
+**Test.** With `sample.cc` as the only change, the selector
+picks `sm/sm3`, `sm/rel`, `aa` and `dg`, each with both stores.
+No suite ran: only `test.sh` changed.
 
 [changed-store-path]: test.sh#L107
 

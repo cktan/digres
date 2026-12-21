@@ -92,6 +92,11 @@ pick_changed() {
         dg/test/fx_scan.sh | dg/src/backend/access/sm/fx_scan.c)
         want dg col
         ;;
+      sm/sm3/src/analyze/*)
+        # The sampler and the estimator serve both stores.
+        for p in sm/sm3 sm/rel dg; do want $p both; done
+        want aa both
+        ;;
       sm/sm0/*)
         for p in sm/sm0 sm/sm1 sm/sm2 sm/sm3 sm/rel aa fx dg; do
           want $p both
