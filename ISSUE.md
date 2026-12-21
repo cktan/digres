@@ -2500,7 +2500,8 @@ Verify the logs and the exit status with a space in `TMPDIR`.
 
 ### dg issue 79: the drift test's clustered check fails about one run in 40
 
-**Open (P3), measured 2026-12-21 on `0b1010b9`.** The last check
+**In progress (P3), on `wip-flaky-79-80-81`,
+measured 2026-12-21 on `0b1010b9`.** The last check
 of `dg/test/estimate_drift.sh` expects 10 to 40 rows for
 `clust = 1500`, and can get 120. The stage then fails. Query
 results are correct.
@@ -2525,7 +2526,8 @@ test.
 
 ### dg issue 80: the drift test's last estimate can wait on a compaction
 
-**Open (P3), seen 2026-12-21 on `c2c7b51b` with `wip-colanalyze`,
+**In progress (P3), on `wip-flaky-79-80-81`,
+seen 2026-12-21 on `c2c7b51b` with `wip-colanalyze`,
 in a run of every suite at once.** The check "after the last
 analyze" of `dg/test/estimate_drift.sh` expects `bulk_col` to be
 estimated within 3% of its 44,800 rows, and got 63,200. It got
@@ -2547,7 +2549,8 @@ are less than a fifth dead.
 
 ### dg issue 81: server.sh's open insert into tcolload can miss its wait
 
-**Open (P3), seen 2026-12-21 on `c7bf88ab` with `wip-colanalyze`,
+**In progress (P3), on `wip-flaky-79-80-81`,
+seen 2026-12-21 on `c7bf88ab` with `wip-colanalyze`,
 twice in runs of every suite at once.** The check "an open insert
 into tcolload" of `dg/test/server.sh` fails: a held session's
 insert of 20,000 rows prints `loaded` after the 5 seconds that
