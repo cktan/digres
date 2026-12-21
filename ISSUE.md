@@ -2638,7 +2638,8 @@ registers a callback with a separate vector.
 
 ### dg issue 84: an invalid server test group can report success
 
-**Open (P3), reproduced on `c7bf88ab`.** A group that does
+**In progress (P3), on `wip-drift-oltp`,
+reproduced on `c7bf88ab`.** A group that does
 not exist can make `server.sh` report a passing test group.
 
 **Reproduction.** Run `SERVER_GROUP=5 dg/test/server.sh`.
