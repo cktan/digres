@@ -11,7 +11,8 @@
 # Each system gets its own data directory under build/, loaded by
 # "pgbench -i" at SCALE (10). Each script runs prepared, with each
 # of CLIENTS (1 16) clients, SECONDS (10) a run, ROUNDS (3) rounds;
-# the median of the rounds is reported. PostgreSQL is PG18 (default
+# the median of the rounds is reported. A run that fails ends the
+# script, with no table. PostgreSQL is PG18 (default
 # ../bench/build/pg18, else ../ext/pg18.6/install), checked to run
 # without assertions; digres is ../dg/build/digres-release, checked
 # to be a release build ("make -C dg release").
@@ -84,15 +85,19 @@ stop() {
   wait "$server" 2> /dev/null
 }
 
-# The transactions a second of one run: $1 clients, built-in script $2.
+# The transactions a second of one run: $1 clients, built-in script $2,
+# pgbench's output to the log $3. Fails if pgbench does, as it does with a
+# tps when some of its clients abort, or if it gives no tps.
 run() {
   "$pgbench" -h "$sock" -p "$port" -n -M prepared -T "$secs" -c "$1" \
-    -j "$(($1 < 4 ? $1 : 4))" -b "$2" postgres 2>&1 |
-    sed -n 's/^tps = \([0-9.]*\).*/\1/p'
+    -j "$(($1 < 4 ? $1 : 4))" -b "$2" postgres > "$3" 2>&1 &&
+    sed -n 's/^tps = \([0-9.]*\).*/\1/p' "$3" | grep .
 }
 
-# Load system $1 and run every script on it, into $work/$1.runs.
+# Load system $1 and run every script on it, into $work/$1.runs. A run
+# that fails stops the server and ends the script.
 measure() {
+  local log tps
   start "$1"
   # PostgreSQL measured without its assertions.
   if [ "$1" = pg ] && [ "$("$psql" -X -A -t -h "$sock" -p "$port" \
@@ -109,7 +114,15 @@ measure() {
   for round in $(seq "$rounds"); do
     for c in $clients; do
       for st in $scripts; do
-        echo "$round $st $c $(run "$c" "$st")"
+        log=$work/$1.$st.c$c.round$round.log
+        tps=$(run "$c" "$st" "$log") || {
+          echo "run: $st failed on $1 with $c clients, round $round;" \
+            "see $log" >&2
+          stop
+          rm -rf "$sock"
+          exit 1
+        }
+        echo "$round $st $c $tps"
       done
     done
   done > "$work/$1.runs"

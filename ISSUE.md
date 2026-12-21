@@ -2259,10 +2259,10 @@ fix it gets 100,000.
 
 ### dg issue 69: the OLTP benchmark reports success after failed rounds
 
-**In progress (P3), on `wip-oltp-69`, reproduced on `c079d48e`
-with stub commands.**
-The OLTP benchmark can report a median from fewer rounds than
-requested and exit successfully. It discards the client error.
+**Closed 2026-12-21 (was P3), reproduced on `c079d48e` with stub
+commands.** The OLTP benchmark could report a median from fewer
+rounds than requested and exit successfully. It discarded the
+client error.
 
 **Reproduction.** Run three rounds with stub `pgbench` output
 of 10, 30 and 90 TPS. The driver reports a median of 30. Make
@@ -2275,11 +2275,17 @@ lines with TPS. Its status comes from `sed`. The surrounding
 `echo` writes a record even without TPS. The report drops that
 record and computes a median from what remains.
 
-**What closes it.** Keep each workload's log and check the
-client's exit status. Report the failed run and require the
-requested number of successful rounds for a complete table.
+**The fix.** Each run of `pgbench` has a log of its own. A run
+fails if `pgbench` does, even with a TPS line, as it prints one
+when only some of its clients abort, or if it gives no TPS. The
+first failed run stops the server and ends the driver with status
+1: it names the run and its log, and prints no table.
 
-[oltp-workload]: bench.oltp/run.sh#L87
+**Tests.** `bench.oltp/test/run_fails.sh`, with stubs: a failure
+with no TPS, a failure with one, a success with none, and every
+round failed. No suite runs it, as none runs the benchmark.
+
+[oltp-workload]: bench.oltp/run.sh#L91
 
 ### dg issue 70: overlapping OLTP runs remove each other's data
 
@@ -2299,7 +2305,7 @@ creating a new workspace. Every invocation uses this path.
 **What closes it.** Give each invocation its own workspace
 or reject a concurrent run before removing existing files.
 
-[oltp-workdir]: bench.oltp/run.sh#L23
+[oltp-workdir]: bench.oltp/run.sh#L50
 
 ### dg issue 71: terminating the OLTP benchmark leaves its server running
 
@@ -2321,7 +2327,7 @@ or its socket directory.
 remove its socket directory when the driver exits. Test
 termination during the load and during a measured round.
 
-[oltp-server]: bench.oltp/run.sh#L56
+[oltp-server]: bench.oltp/run.sh#L57
 
 ### dg issue 72: ANALYZE drops the floor for columns with only special values
 

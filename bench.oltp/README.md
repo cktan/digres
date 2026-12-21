@@ -19,10 +19,18 @@ The OLTP write mix of pgbench on PostgreSQL 18 and digres.
 - Settings: `SCALE` (10), `CLIENTS` ("1 16"),
   `SECONDS_PER_RUN` (10), `ROUNDS` (3), `PORT`.
 - Each run is prepared (`-M prepared`). The table shows the
-  median of the rounds.
+  median of the rounds. If a run fails, the script names it and
+  its log, and exits with status 1 and no table.
 - `PG18` names PostgreSQL 18's install. The default is
   `bench/build/pg18`, else `ext/pg18.6/install`.
 - digres must be `dg/build/digres-release` (`make -C dg release
   -j4`). Rules for the builds are in
   [`../bench.old/CODE.md`](../bench.old/CODE.md).
-- Data directories and logs are under `build/run`.
+- Data directories and logs are under `build/run`, with one log
+  for each run of pgbench.
+
+## Test
+
+`test/run_fails.sh` checks, with stubs for the server and
+pgbench, that a failed run gives no table. It takes a few
+seconds.
