@@ -2516,10 +2516,9 @@ Verify the logs and the exit status with a space in `TMPDIR`.
 
 ### dg issue 79: the drift test's clustered check fails about one run in 40
 
-**In progress (P3), on `wip-flaky-79-80-81`,
-measured 2026-12-21 on `0b1010b9`.** The last check
-of `dg/test/estimate_drift.sh` expects 10 to 40 rows for
-`clust = 1500`, and can get 120. The stage then fails. Query
+**Closed 2026-12-21 (was P3), measured on `0b1010b9`.** The last
+check of `dg/test/estimate_drift.sh` expected 10 to 40 rows for
+`clust = 1500`, and could get 120. The stage then fails. Query
 results are correct.
 
 **Reproduction.** In sm3, load the test's 300,000 rows into a
@@ -2536,17 +2535,18 @@ sample's share of the rows, about 120. `ANALYZE` takes a random
 seed (`fresh_rng()` in `sm/sm3/src/analyze/analyze.cc`), so the
 check fails at random.
 
-**What closes it.** Ask for a value that cannot be common, or
-accept up to the estimate of a common value. The fix is in the
-test.
+**The fix.** The test asks for `clust = -1` and `r = -1`, which
+no row has: such a value is never a common one, and is planned as
+any other value is. In 150 runs of `ANALYZE`, `clust = -1` gave
+19 each time, and `clust = 1500` gave 19 in 149 and 110 in one.
 
 ### dg issue 80: the drift test's last estimate can wait on a compaction
 
-**In progress (P3), on `wip-flaky-79-80-81`,
-seen 2026-12-21 on `c2c7b51b` with `wip-colanalyze`,
-in a run of every suite at once.** The check "after the last
-analyze" of `dg/test/estimate_drift.sh` expects `bulk_col` to be
-estimated within 3% of its 44,800 rows, and got 63,200. It got
+**Closed 2026-12-21 (was P3), seen on `c2c7b51b` with
+`wip-colanalyze`, in a run of every suite at once.** The check
+"after the last analyze" of `dg/test/estimate_drift.sh` expected
+`bulk_col` to be estimated within 3% of its 44,800 rows, and got
+63,200. It got
 61,600 in the dg suite alone, on `c0870fd1` with
 `wip-sketch-86-87`, whose stages run side by side. The test passed
 nine runs of nine when run by itself. Query results are
@@ -2559,26 +2559,27 @@ compacted. The test deletes six tenths of the rows, and reads the
 estimate before the sealer compacts the row groups: 63,200 is four
 fifths of 79,000 sealed rows. Under load, the sealer is late.
 
-**What closes it.** The test waits for the compaction before it
-reads the estimate, or the floor counts only the row groups that
-are less than a fifth dead.
+**The fix.** The test reads the estimate again for 30 seconds at
+most, until it is within 8% of the rows, and scans the table each
+time: a compaction that met a writer gives up, and a scan queues
+it again. The checks before any delete keep their 3%: at 8%, the
+estimate of 105,000 rows could stay at the 100,000 analyzed.
 
 ### dg issue 81: server.sh's open insert into tcolload can miss its wait
 
-**In progress (P3), on `wip-flaky-79-80-81`,
-seen 2026-12-21 on `c7bf88ab` with `wip-colanalyze`,
-twice in runs of every suite at once.** The check "an open insert
-into tcolload" of `dg/test/server.sh` fails: a held session's
-insert of 20,000 rows prints `loaded` after the 5 seconds that
-`held_wait` waits. The dg suite alone passes. Query results are
-correct.
+**Closed 2026-12-21 (was P3), seen on `c7bf88ab` with
+`wip-colanalyze`, twice in runs of every suite at once.** The
+check "an open insert into tcolload" of `dg/test/server.sh`
+failed: a held session's insert of 20,000 rows printed `loaded`
+after the 5 seconds that `held_wait` waited. The dg suite alone
+passed. Query results are correct.
 
-**Cause.** `held_wait` waits 50 times 0.1 seconds. The debug
+**Cause.** `held_wait` waited 50 times 0.1 seconds. The debug
 build's insert of 20,000 rows into a column store table takes
 longer when every suite runs at once.
 
-**What closes it.** A longer wait for this insert, or a smaller
-insert. The fix is in the test.
+**The fix.** `held_wait` waits 30 seconds at most. It returns as
+soon as the line is there, so a run that passes is no slower.
 
 ### dg issue 82: an incremental debug build can mix optimization levels
 

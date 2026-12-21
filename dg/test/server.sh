@@ -188,9 +188,10 @@ held_send() {
   echo "$2" >&"${held_fd[$1]}"
 }
 
-# Wait, five seconds at most, for the held session NAME to print LINE.
+# Wait, thirty seconds at most, for the held session NAME to print LINE: under
+# load, an insert of 20,000 rows takes more than five (dg issue 81).
 held_wait() {
-  for _ in $(seq 50); do
+  for _ in $(seq 300); do
     grep -qxF -- "$2" "$work/$1.out" && return 0
     sleep 0.1
   done

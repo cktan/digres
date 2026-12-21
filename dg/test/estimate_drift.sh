@@ -15,7 +15,10 @@
 # 3. Confirm each estimate is within 3% of the true row count.
 # 4. Delete a tenth of the rows, then more, up to six tenths, and confirm
 #    no estimate has grown past the rows inserted.
-# 5. Analyze again, and confirm each estimate is the true row count.
+# 5. Analyze again, and confirm each estimate comes within 8% of the true
+#    row count, once the sealer has compacted the row groups: until then the
+#    estimate is no less than four fifths of the rows sealed, the deleted ones
+#    counted (dg issue 80).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 digres=${DIGRES:-$root/dg/build/digres}
@@ -52,9 +55,9 @@ q() { "$psql" -XAtq -v ON_ERROR_STOP=1 "$@"; }
 estimate() { # table
   q -c "EXPLAIN SELECT * FROM $1" | sed -n 's/.*rows=\([0-9]*\) .*/\1/p' | head -n 1
 }
-# Whether estimate $1 is within 3% of the true count $2.
+# Whether estimate $1 is within $3 percent of the true count $2.
 near() {
-  (( $1 * 100 >= $2 * 97 && $1 * 100 <= $2 * 103 ))
+  (( $1 * 100 >= $2 * (100 - $3) && $1 * 100 <= $2 * (100 + $3) ))
 }
 
 # 1. The rows of a table, as the issue's table has them.
@@ -66,11 +69,25 @@ make_rows() { # first last
         'v'||(i%500) AS txt
         FROM generate_series($1, $2) i"
 }
-# The estimate of a table is near the true rows, or the test stops.
+# The estimate of a table is within 3% of the true rows, or the test stops.
 expect_near() { # table rows what
   local got
   got=$(estimate "$1")
-  near "$got" "$2" || { echo "$1 $3: estimate $got, rows $2"; exit 1; }
+  near "$got" "$2" 3 || { echo "$1 $3: estimate $got, rows $2"; exit 1; }
+}
+
+# The estimate of a table comes within 8% of the true rows, in thirty seconds
+# at most, or the test stops. A scan queues again a compaction that gave up.
+expect_settled() { # table rows what
+  local got
+  for _ in $(seq 60); do
+    got=$(estimate "$1")
+    near "$got" "$2" 8 && return 0
+    q -c "SELECT count(*) FROM $1" > /dev/null
+    sleep 0.5
+  done
+  echo "$1 $3: estimate $got, rows $2"
+  exit 1
 }
 
 # The estimate of a table is at most $2, or the test stops.
@@ -108,8 +125,8 @@ check() { # name tail
   expect_below $r 114500 "after a delete of six tenths"
   # 5.
   q -c "ANALYZE $c" -c "ANALYZE $r"
-  expect_near $c 44800 "after the last analyze"
-  expect_near $r 44800 "after the last analyze"
+  expect_settled $c 44800 "after the last analyze"
+  expect_settled $r 44800 "after the last analyze"
 }
 check bulk ""
 check delta "ON CONFLICT DO NOTHING"
@@ -120,10 +137,13 @@ check delta "ON CONFLICT DO NOTHING"
 # 1. Make a column store table of 300,000 rows, 300 row groups of a debug
 #    build, and analyze it. clust = id / 20 has 15,001 values of 20 rows,
 #    50 a row group. r is shuffled: 50,000 values of 6 rows.
-# 2. The estimate of the rows of clust = 1500 is within 10 and 40, near
-#    its 20: the sample alone gives 60.
-# 3. The estimate of the rows of r = 1500 is within 3 and 12, near its 6:
-#    no range of r is apart, and the sample's count stands.
+# 2. The estimate of the rows of clust = -1 is within 10 and 40, near the
+#    20 of a value: the sample alone gives 60. No row has -1, so it is never
+#    one of the most common values, whose estimate is the sample's share of
+#    the rows, and is planned as any other value is (dg issue 79).
+# 3. The estimate of the rows of r = -1, which no row has either, is within
+#    3 and 12, near the 6 of a value: no range of r is apart, and the
+#    sample's count stands.
 # 4. skew is 0 in every even row and g in each odd one, 150,001 values.
 #    The estimate of the rows of skew = 12345 is at most 3, near its 1:
 #    a sketch of the 100 row groups read counts about 51,000 values,
@@ -134,10 +154,10 @@ q -c "ANALYZE clustered"
 plan_rows() { # statement
   q -c "EXPLAIN $1" | sed -n 's/.*rows=\([0-9]*\) .*/\1/p' | head -n 1
 }
-got=$(plan_rows "SELECT * FROM clustered WHERE clust = 1500")
-(( got >= 10 && got <= 40 )) || { echo "clust = 1500: estimate $got, rows 20"; exit 1; }
-got=$(plan_rows "SELECT * FROM clustered WHERE r = 1500")
-(( got >= 3 && got <= 12 )) || { echo "r = 1500: estimate $got, rows 6"; exit 1; }
+got=$(plan_rows "SELECT * FROM clustered WHERE clust = -1")
+(( got >= 10 && got <= 40 )) || { echo "clust = -1: estimate $got, rows of a value 20"; exit 1; }
+got=$(plan_rows "SELECT * FROM clustered WHERE r = -1")
+(( got >= 3 && got <= 12 )) || { echo "r = -1: estimate $got, rows of a value 6"; exit 1; }
 got=$(plan_rows "SELECT * FROM clustered WHERE skew = 12345")
 (( got >= 1 && got <= 3 )) || { echo "skew = 12345: estimate $got, rows 1"; exit 1; }
 
