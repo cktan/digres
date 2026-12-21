@@ -17,6 +17,9 @@
 # STORE=col runs the stages that test the Column Store, STORE=row the
 # others; a stage that tests both runs in each, and run.sh runs only its
 # files of that store. With STORE not set, every stage runs.
+# With DG_TEST_PORT set, each stage has a block of 10 ports of its own,
+# from DG_TEST_PORT + 10 times its place in the list below, as the groups
+# of server.sh add their number to the port of their stage.
 # 1. Start each stage in the background, the longest first, so that a
 #    long stage does not start last and leave the cores idle at the end.
 # 2. As each ends, say whether it passed, and how long it took.
@@ -31,14 +34,19 @@ mkdir -p "$logs"
 start=$SECONDS
 
 # Stage NAME of STORE (col, row or both) runs the command given, to the
-# log of its own, unless the STORE of this run is the other store.
+# log of its own, unless the STORE of this run is the other store. With
+# DG_TEST_PORT set, the stage gets a block of ports of its own, by its
+# place in the list, even if a stage before it does not run: two stages
+# on one port cannot both bind it (dg issue 76).
 declare -A pid_stage
+place=0
 stage() {
   local name=$1 store=$2
   shift 2
+  local port=${DG_TEST_PORT:+$((DG_TEST_PORT + 10 * place++))}
   [ -n "$STORE" ] && [ "$store" != both ] && [ "$store" != "$STORE" ] &&
     return
-  "$@" > "$logs/$name.log" 2>&1 &
+  DG_TEST_PORT=$port "$@" > "$logs/$name.log" 2>&1 &
   pid_stage[$!]=$name
 }
 

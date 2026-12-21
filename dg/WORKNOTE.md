@@ -14485,3 +14485,13 @@ measures of the moves into ty, steps 458 to 464.
   (dg issue 92, won't fix).
 - **Test**: `sm/sm3/test/test_colstore.cc`, the reproduction of
   dg issue 91.
+
+## Step 502: each stage has its own ports under DG_TEST_PORT
+
+- **Before**: with `DG_TEST_PORT` set, `run`, `slt` and `initdb`
+  bound the same port, and the second to start failed with
+  `Address already in use` (dg issue 76).
+- **Now**: `stages.sh` gives each stage a block of 10 ports of its
+  own, from `DG_TEST_PORT` plus 10 times its place in the list.
+- **Test**: `DG_TEST_PORT=45200 make -C dg test`, which failed in
+  `run` and `initdb`.

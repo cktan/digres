@@ -2434,7 +2434,7 @@ described in dg issue 83.
 
 ### dg issue 76: one port override makes parallel dg stages collide
 
-**In progress (P3), on `wip-dg-issue-76`, confirmed after `0b1010b9`.** A fixed
+**Closed 2026-12-21 (was P3), confirmed after `0b1010b9`, and again on `671f58c7`.** A fixed
 `DG_TEST_PORT` can make `make -C dg test` fail even when
 its stages pass on their own.
 
@@ -2449,9 +2449,19 @@ from `DG_TEST_PORT`. `run`, `slt`, and `initdb` still use the
 same port. `SERVER_SERIAL=1` also puts `server.sh` on that
 port.
 
-**What closes it.** Make the parallel runner give the
-stages separate ports or run the port-sharing stages serially
-when a fixed port is requested.
+**Reproduction.** Run `DG_TEST_PORT=45200 make -C dg test`.
+`run` fails in 12 s, as its server does not start, and `initdb`
+fails too. The log of `run` says `could not bind IPv4 address
+"127.0.0.1": Address already in use`.
+
+**The fix.** `stages.sh` gives each stage a block of 10 ports of
+its own, from `DG_TEST_PORT` plus 10 times the stage's place in its
+list. The four groups of `server.sh` add their number to the port
+of their stage. A stage that does not run, with `STORE` set, leaves
+its place empty, so the ports do not depend on `STORE`.
+
+**Tests.** The run above passes in each stage. With no
+`DG_TEST_PORT`, each stage finds a free port, as before.
 
 [dg-stage-port]: dg/test/stages.sh#L39
 

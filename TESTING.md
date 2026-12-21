@@ -39,7 +39,8 @@ its own, `dg/build/test/stages/STAGE.log`. A stage that fails has
 its log printed. `server.sh` runs its checks in four groups at
 once, each on a server of its own (`#@ groups` lines in the
 script say which group has which check); `SERVER_SERIAL=1` runs
-them on one server. The log of the dg part ends with these lines:
+them on one server. With `DG_TEST_PORT` set, each stage has a
+block of 10 ports of its own, from that port on. The log of the dg part ends with these lines:
 
 ```
 sq_parse: PASSED (4 s)
