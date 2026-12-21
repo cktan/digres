@@ -309,19 +309,19 @@ static sm_source_t *open_sm_source(fx_run_t *run, uint64 *batches, Relation rel,
   int strategy;
   Datum value;
   read_bound(rel, bound, bound_attnum, strategy, value);
-  auto *src = new sm_source_t{
-      &run->error,
-      {smstore_begin_vec_scan(rel, attnums.data(),
-                              static_cast<int>(attnums.size()), bound_attnum,
-                              strategy, value),
-       smstore_end_vec_scan},
-      std::vector<ty_chunk_vec_t>(attnums.size()),
-      std::vector<std::shared_ptr<const void>>(attnums.size()),
-      {},
-      {},
-      batches,
-      std::vector<bool>(attnums.size(), false),
-      std::vector<std::vector<int64_t>>(attnums.size())};
+  auto *src =
+      new sm_source_t{&run->error,
+                      {smstore_begin_vec_scan(rel, attnums.data(),
+                                              static_cast<int>(attnums.size()),
+                                              bound_attnum, strategy, value),
+                       smstore_end_vec_scan},
+                      std::vector<ty_chunk_vec_t>(attnums.size()),
+                      std::vector<std::shared_ptr<const void>>(attnums.size()),
+                      {},
+                      {},
+                      batches,
+                      std::vector<bool>(attnums.size(), false),
+                      std::vector<std::vector<int64_t>>(attnums.size())};
   for (size_t i = 0; i < types.size() && i < attnums.size(); ++i)
     src->d64[i] = TY_EVAL_D64 == types[i];
   return src;
@@ -348,12 +348,11 @@ static void open_run(CustomScanState *scan, fx_run_t *run) {
     ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
                     errmsg("fx plan: %s", fx_errmsg())));
   // The qual's column, strategy and constant, to prune row groups by.
-  sm_source_t *src =
-      open_sm_source(run, &reinterpret_cast<fx_state_t *>(scan)->batches,
-                     scan->ss.ss_currentRelation,
-                     static_cast<const List *>(lsecond(plan->custom_private)),
-                     static_cast<List *>(list_nth(plan->custom_private, 5)),
-                     fx_plan.columns);
+  sm_source_t *src = open_sm_source(
+      run, &reinterpret_cast<fx_state_t *>(scan)->batches,
+      scan->ss.ss_currentRelation,
+      static_cast<const List *>(lsecond(plan->custom_private)),
+      static_cast<List *>(list_nth(plan->custom_private, 5)), fx_plan.columns);
   fx_plan.spill = open_spill(run);
   // fx owns the source from this call, and closes it, on failure too.
   if (0 !=
@@ -1316,8 +1315,8 @@ static bool decimal_qual(OpExpr *op, plan_text_t &p, std::string &clause) {
   const int scale = std::max(l.scale, rhs.scale);
   if (!rescale(l, scale) || !rescale(rhs, scale))
     return false;
-  clause = "(cmp." + std::string(name) + ".d64.v " + l.text + " " + rhs.text +
-           ")";
+  clause =
+      "(cmp." + std::string(name) + ".d64.v " + l.text + " " + rhs.text + ")";
   return true;
 }
 
@@ -1338,8 +1337,7 @@ static bool date_qual(OpExpr *op, plan_text_t &p, std::string &clause) {
   xe_t l;
   if (2 != list_length(op->args) ||
       !column_xe(static_cast<Node *>(linitial(op->args)), p, l) ||
-      TY_EVAL_I32 != l.type || -1 != l.scale ||
-      !IsA(lsecond(op->args), Const))
+      TY_EVAL_I32 != l.type || -1 != l.scale || !IsA(lsecond(op->args), Const))
     return false;
   const Var *var = castNode(Var, linitial(op->args));
   if (DATEOID != var->vartype)
@@ -1413,8 +1411,8 @@ static bool where_text(RelOptInfo *input, PlannerInfo *root, plan_text_t &p,
       return false;
     auto *op = castNode(OpExpr, rinfo->clause);
     std::string clause;
-    if (!int_qual(op, input->relid, p, clause) &&
-        !date_qual(op, p, clause) && !decimal_qual(op, p, clause))
+    if (!int_qual(op, input->relid, p, clause) && !date_qual(op, p, clause) &&
+        !decimal_qual(op, p, clause))
       return false;
     all = all.empty() ? clause : "(and.bool.v " + all + " " + clause + ")";
   }
