@@ -2629,8 +2629,8 @@ with debug assertions enabled.
 
 ### dg issue 83: the prepare retry test can pass with 50 callbacks
 
-**In progress (P3), on `wip-dg-issue-83`, reproduced on `c7bf88ab`
-with a test mutation.** The retry test can miss the extra callbacks from dg issue 67.
+**Closed 2026-12-21 (was P3), reproduced on `c7bf88ab` with a
+test mutation.** The retry test can miss the extra callbacks from dg issue 67.
 
 **Reproduction.** In a separate copy of `session.cc`, make
 `prepare()` register a new callback on every attempt again.
@@ -2642,9 +2642,10 @@ the owners of the session's latest shared vector. Each older
 callback holds a different vector, so that assertion stays
 at two when the transaction has 50 callbacks.
 
-**What closes it.** Check the number of callbacks registered
-on the transaction. Verify that the test fails if a retry
-registers a callback with a separate vector.
+**What closed it.** `sm1::on_commit_count()` gives the number of
+functions on the active transaction, for tests. The test checks
+that it is 1 after 50 failed prepares. With `!s->prepare_held`
+removed from `prepare()`, the test now fails: `50 == 1`.
 
 [prepare-callback-test]: sm/sm3/test/test_colstore.cc#L3205
 

@@ -1978,6 +1978,11 @@ int sm1::on_commit(sm1::session_t *session, std::function<void()> fn) {
   return 0;
 }
 
+/* The functions on the active transaction; see sm1.h. */
+size_t sm1::on_commit_count(sm1::session_t *session) {
+  return session->on_commit.size();
+}
+
 /* Read the rest of this statement at one snapshot. */
 int sm1::stmt_begin(sm1::session_t *session) { return ::stmt_begin(session); }
 

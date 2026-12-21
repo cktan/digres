@@ -879,6 +879,11 @@ is not built.
 Errors: `SM_ERR_NOTRANS`, `SM_ERR_PREPARED`,
 `SM_ERR_INVALID` (no function).
 
+### size_t sm1::on_commit_count(sm1::session_t* session)
+
+The functions `on_commit` has put on the active transaction:
+for tests.
+
 ### Interrupting a wait
 
 There is no call for it: a wait is ended through `sm_sys.h`

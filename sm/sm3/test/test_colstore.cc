@@ -3167,7 +3167,8 @@ TEST_CASE("ANALYZE's count from the RG keys adds stale and fresh ranges") {
 // Verify failed prepares leave one function on the transaction, and a
 // rollback past it leaves none (dg issue 67).
 // 1. Attach a sealer. Insert 100 rows, and prepare with an empty gid 50
-//    times: each fails. The transaction has one function for the counts.
+//    times: each fails. The transaction has one function for the counts,
+//    as sm1 counts them.
 // 2. Prepare as "ok", and COMMIT PREPARED: the 100 rows are sealed.
 // 3. Set a savepoint, insert 40 rows and fail a prepare: a function is on
 //    the transaction. Roll back to the savepoint, which drops it.
@@ -3204,6 +3205,10 @@ TEST_CASE("failed prepares leave one function on the transaction") {
   // The session holds the counts, and so does the one function on the
   // transaction, for a prepare: two. Each function more would hold them.
   CHECK(ss->prepare_held.use_count() == 2);
+  // The transaction has one function, not one for each prepare: a retry
+  // that registers a function with a vector of its own leaves that vector
+  // with one owner, so the count above stays at two (dg issue 83).
+  CHECK(sm1::on_commit_count(ss->sm1) == 1);
   // 2. The prepare that works.
   REQUIRE_MESSAGE(sm3::prepare(ss, "ok") == 0, sm1::errmsg());
   REQUIRE_MESSAGE(sm3::commit_prepared(db.ss, "ok") == 0, sm1::errmsg());

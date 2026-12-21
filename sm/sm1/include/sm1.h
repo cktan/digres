@@ -555,6 +555,9 @@ int abort(session_t* session);
  */
 int on_commit(session_t* session, std::function<void()> fn);
 
+/* The functions on_commit has put on the active transaction: for tests. */
+size_t on_commit_count(session_t* session);
+
 /*
  * Whether session prepared a transaction that no session has
  * resolved yet: then sm1::commit and sm1::abort on it resolve
