@@ -2766,15 +2766,19 @@ No suite ran: only `test.sh` changed.
 
 ### dg issue 89: the test runner hangs when --store has no value
 
-**In progress (P3), reproduced on `345f8e24`.** `./test.sh --store`
+**Closed 2026-12-21 (was P3), reproduced on `345f8e24`.** `./test.sh --store`
 loops in the argument parser before any tests start.
 
 **Cause.** [The parser][store-option-shift] reads the missing
 value and calls `shift 2` with one argument left. The failed
 shift leaves the same option at the front of the list.
 
-**What closes it.** Reject `--store` with no value and exit
-with a usage error. Test that invocation without a timeout.
+**The fix.** `test.sh` now prints "--store needs a value" and
+exits 1 when `--store` is the last argument.
+
+**Test.** `timeout 5 ./test.sh --store` exits 1 at once, where
+it ran to the timeout (exit 124) before. `./test.sh sm --store`
+exits 1 too. No suite ran: only `test.sh` changed.
 
 [store-option-shift]: test.sh#L47
 

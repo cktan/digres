@@ -44,7 +44,16 @@ changed=0
 args=()
 while [ $# -gt 0 ]; do
   case $1 in
-    --store) mode_store=$2; shift 2 ;;
+    --store)
+      # A missing value must stop here: shift 2 fails with one argument
+      # left, and the loop would read the same option again.
+      if [ $# -lt 2 ]; then
+        echo "test.sh: --store needs a value, col or row"
+        exit 1
+      fi
+      mode_store=$2
+      shift 2
+      ;;
     --changed) changed=1; shift ;;
     *) args+=("$1"); shift ;;
   esac
