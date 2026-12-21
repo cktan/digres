@@ -2839,7 +2839,8 @@ The setting is the only change to the server.
 
 ### dg issue 91: a queued seal can count the same committed rows twice
 
-**Open (P3), reproduced again on `671f58c7`.** A seal can count
+**In progress (P3), on `wip-dg-issue-91`, reproduced again on
+`671f58c7`.** A seal can count
 the same rows in its scan and in the commit's count. This can
 make it retry early and delay the next eligible seal.
 
