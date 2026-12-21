@@ -3468,13 +3468,41 @@ struct fixed_batch_t {
   uint32_t n = 0;
   std::vector<uint8_t> values;
   std::vector<uint8_t> flags;
+  // A variable-width column: the varlenas one after another in bytes, from
+  // the offsets, and a pointer to each, which finish() makes.
+  std::vector<uint8_t> bytes;
+  std::vector<size_t> offsets;
+  std::vector<const char *> pointers;
+
+  /* Make the pointers of a variable-width column, after its last row. */
+  void finish() {
+    pointers.resize(offsets.size());
+    for (size_t r = 0; r < offsets.size(); ++r)
+      pointers[r] = reinterpret_cast<const char *>(bytes.data() + offsets[r]);
+  }
 
   /* Expose the values in ty's flat layout. */
   ty_chunk_vec_t view() const {
-    return {n, values.data(), nullptr, 0,
-            flags.empty() ? nullptr : flags.data()};
+    const void *at = pointers.empty()
+                         ? static_cast<const void *>(values.data())
+                         : static_cast<const void *>(pointers.data());
+    return {n, at, nullptr, 0, flags.empty() ? nullptr : flags.data()};
   }
 };
+
+/* The bytes of a varlena at p, its header included: 1-byte, 4-byte, or an
+ * external pointer's (sm2's TOAST or annex pointer, a fixed length). */
+size_t varlena_bytes(const char *p) {
+  const uint8_t b = static_cast<uint8_t>(p[0]);
+  if (b == 0x01)
+    return static_cast<uint8_t>(p[1]) == sm2::annex_tag ? sm2::annex_ptr_len
+                                                        : sm2::toast_ptr_len;
+  if (b & 1)
+    return b >> 1;
+  uint32_t h;
+  memcpy(&h, p, sizeof h);
+  return h >> 2;
+}
 
 // A datum's low bytes are its value, as sm2.h says: the copy below reads
 // them in the order of the machine's bytes.
@@ -3486,9 +3514,23 @@ static_assert(std::endian::native == std::endian::little);
  */
 int missing_vec(const column_def_t &col, uint32_t n, ty_chunk_vec_t &vec,
                 std::shared_ptr<const void> &owner) {
-  const size_t width = col.type->len;
   auto block = std::make_shared<fixed_batch_t>();
   block->n = n;
+  if (col.type->len < 0) {
+    // A variable-width column: the varlena once, and n pointers to it; or an
+    // empty varlena a row, null.
+    static const char empty[] = "\x03";
+    const std::string &m = col.missing ? *col.missing : std::string(empty, 1);
+    block->bytes.assign(m.begin(), m.end());
+    block->offsets.assign(n, 0);
+    block->finish();
+    if (!col.missing)
+      block->flags.assign(n, TY_VEC_NULL);
+    vec = block->view();
+    owner = std::move(block);
+    return 0;
+  }
+  const size_t width = col.type->len;
   block->values.assign(width * n, 0);
   if (col.missing) {
     if (col.missing->size() != width)
@@ -3560,7 +3602,9 @@ int tbl_vec_batch_next(scan_t *scan, std::span<const int32_t> attnums,
   std::vector<size_t> widths(attnums.size());
   for (size_t i = 0; i < attnums.size(); ++i) {
     widths[i] = def.columns[attnums[i]].type->len;
-    blocks[i].values.reserve(widths[i] * max_delta);
+    // A variable-width column's width is -1: it is read as varlenas.
+    if (def.columns[attnums[i]].type->len >= 0)
+      blocks[i].values.reserve(widths[i] * max_delta);
   }
   uint32_t rows = 0;
   for (; rows < max_delta; ++rows) {
@@ -3584,6 +3628,15 @@ int tbl_vec_batch_next(scan_t *scan, std::span<const int32_t> attnums,
         b.flags.assign(rows, 0);
       if (isnull || !b.flags.empty())
         b.flags.push_back(isnull ? TY_VEC_NULL : 0);
+      if (def.columns[attnums[i]].type->len < 0) {
+        // The varlena's bytes are copied: the tuple goes with the next row.
+        static const char empty[] = "\x03";
+        const char *p = isnull ? empty : reinterpret_cast<const char *>(value);
+        const size_t len = isnull ? 1 : varlena_bytes(p);
+        b.offsets.push_back(b.bytes.size());
+        b.bytes.insert(b.bytes.end(), p, p + len);
+        continue;
+      }
       if (isnull)
         value = 0;
       const auto *bytes = reinterpret_cast<const uint8_t *>(&value);
@@ -3595,6 +3648,7 @@ int tbl_vec_batch_next(scan_t *scan, std::span<const int32_t> attnums,
   for (size_t i = 0; i < attnums.size(); ++i) {
     auto block = std::make_shared<fixed_batch_t>(std::move(blocks[i]));
     block->n = rows;
+    block->finish();
     vecs[i] = block->view();
     owners[i] = std::move(block);
   }

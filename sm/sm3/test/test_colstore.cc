@@ -963,6 +963,117 @@ TEST_CASE("a batch scan of several columns keeps their rows together") {
   CHECK(delta_batches >= 1);
 }
 
+// Verify a batch scan gives text columns as a pointer to a varlena for each
+// row, on row groups and on delta rows, and a deleted row's bit.
+// 1. Load row groups and some delta rows of w; delete the first row.
+// 2. Open a scan of h and f (both text) and a (int4).
+// 3. For each batch, each live row's two texts are what the row was made
+//    with; a long one is an external pointer; a null row is flagged.
+// 4. Every row but the deleted one came once.
+TEST_CASE("a batch scan gives text columns as pointers to varlenas") {
+  col_db_t db;
+  db.begin();
+  const uint64_t w = make_kinds(db);
+  db.commit();
+  // 1. The rows.
+  const int n = rg_n + rg_n / 5;
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, w, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::loader_t *l = nullptr;
+  REQUIRE(sm3::tbl_load_open(t, l) == 0);
+  for (int i = 0; i < n; i++) {
+    kinds_row_t r(i);
+    uint64_t id = 0;
+    REQUIRE_MESSAGE(sm3::tbl_load_add(l, r.d, r.null, id) == 0, sm1::errmsg());
+  }
+  REQUIRE(sm3::tbl_load_close(l) == 0);
+  for (int i = n; i < n + 10; i++) {
+    kinds_row_t r(i);
+    uint64_t id = 0;
+    REQUIRE(sm3::tbl_insert(t, r.d, r.null, id) == 0);
+  }
+  sm3::tbl_close(t);
+  db.commit();
+  const auto [place, id0] = where(db, w, 0);
+  REQUIRE(place.rg_id != 0);
+  db.begin();
+  REQUIRE(sm3::tbl_open(db.ss, w, sm1::SM_LOCKMODE_IX, t) == 0);
+  REQUIRE(sm3::tbl_delete_at(t, place, id0) == 0);
+  sm3::tbl_close(t);
+  db.commit();
+
+  // 2. The scan.
+  db.begin();
+  REQUIRE(sm3::tbl_open(db.ss, w, sm1::SM_LOCKMODE_IS, t) == 0);
+  sm3::scan_t *scan = nullptr;
+  REQUIRE(sm3::tbl_scan_columns(
+              t, {true, false, false, false, false, true, false, true}, {}, 0,
+              UINT64_MAX, scan) == 0);
+  const int32_t cols[3] = {7, 5, 0};
+  std::vector<int> seen(n + 10, 0);
+  // The payload of the varlena at p: a 1-byte header or a 4-byte one.
+  auto payload = [](const char *p) {
+    if (static_cast<uint8_t>(p[0]) & 1)
+      return std::string(p + 1, ((static_cast<uint8_t>(p[0]) >> 1) & 0x7f) - 1);
+    uint32_t head;
+    memcpy(&head, p, sizeof(head));
+    return std::string(p + 4, (head >> 2) - 4);
+  };
+  for (;;) {
+    ty_chunk_vec_t vecs[3]{};
+    std::shared_ptr<const void> owners[3];
+    std::vector<bool> dead;
+    const int rc = sm3::tbl_vec_batch_next(scan, cols, 100, vecs, owners, dead);
+    REQUIRE(rc >= 0);
+    if (rc == 1)
+      break;
+    // 3. Each live row.
+    for (uint32_t r = 0; r < vecs[0].n; ++r) {
+      if (!dead.empty() && dead[r])
+        continue;
+      const uint32_t slot = vecs[2].codes ? vecs[2].codes[r] : r;
+      int32_t a;
+      memcpy(&a, static_cast<const uint8_t *>(vecs[2].values) + slot * 4, 4);
+      REQUIRE((a >= 0 && a < n + 10));
+      seen[a]++;
+      const int nulled = 0 == a % 5 ? 1 + (a / 5) % 7 : -1;
+      auto text_at = [&](int k) {
+        const uint32_t at = vecs[k].codes ? vecs[k].codes[r] : r;
+        return payload(static_cast<const char *const *>(vecs[k].values)[at]);
+      };
+      const std::string want_f =
+          0 == a % 3 ? std::string(200 + a % 50, 'f') : "f" + std::to_string(a);
+      const std::string want_h =
+          0 == a % 7 ? std::string(3000, 'h') : "h" + std::to_string(a % 11);
+      const bool f_null = vecs[1].flags && (vecs[1].flags[r] & TY_VEC_NULL);
+      const bool h_null = vecs[0].flags && (vecs[0].flags[r] & TY_VEC_NULL);
+      CHECK(f_null == (5 == nulled));
+      CHECK(h_null == (7 == nulled));
+      // A null row's pointer still names a varlena, whose bytes mean nothing.
+      if (!f_null)
+        CHECK(want_f == text_at(1));
+      if (!h_null) {
+        const uint32_t at = vecs[0].codes ? vecs[0].codes[r] : r;
+        const auto *q = static_cast<const char *const *>(vecs[0].values)[at];
+        // A long value of a row group is out of line: an external pointer,
+        // not its bytes. A delta row holds it in line.
+        if (sm2::varlena_toast != q[0])
+          CHECK(want_h == text_at(0));
+        else
+          CHECK(0 == a % 7);
+      }
+    }
+  }
+  sm3::tbl_scanend(scan);
+  sm3::tbl_close(t);
+  db.commit();
+  // 4. Each row once, but the deleted one.
+  CHECK(seen[0] == 0);
+  for (int i = 1; i < n + 10; ++i)
+    CHECK(seen[i] == 1);
+}
+
 // Verify a batch of delta rows marks a null in its first row.
 // 1. Insert three rows of w into the delta store: the first has b null.
 // 2. Scan b and a: b's first row is flagged null, and the others are not.

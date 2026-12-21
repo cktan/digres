@@ -41,7 +41,10 @@
 #include "postgres.h"
 
 #include <algorithm>
+#include <deque>
 #include <exception>
+#include <string_view>
+#include <unordered_map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -70,6 +73,7 @@
 #include "utils/control_block.h"
 #include "utils/lsyscache.h"
 #include "utils/numeric.h"
+#include "utils/selfuncs.h"
 #include "utils/date.h"
 #include "datatype/timestamp.h"
 #include "utils/rel.h"
@@ -81,6 +85,32 @@ namespace {
   struct source_error_t {
     bool pg_error = false;
     std::exception_ptr other;
+  };
+
+  /*
+   * The values of a text key, each once, and its number: fx's key is the
+   * number, an i32, and the scan gives the value back from it. A value is
+   * kept where it is first seen, and a number is the place in values.
+   */
+  struct interned_t {
+    std::deque<std::string> values;
+    std::unordered_map<std::string_view, int32_t> numbers;
+
+    /* The number of the varlena at p, a new one if it is new. */
+    int32_t number_of(const char *p) {
+      if (VARATT_IS_EXTERNAL(p) || VARATT_IS_COMPRESSED(p))
+        ereport(ERROR,
+                (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+                 errmsg("a key of a column store table is out of line")));
+      const std::string_view v(VARDATA_ANY(p), VARSIZE_ANY_EXHDR(p));
+      auto it = numbers.find(v);
+      if (it != numbers.end())
+        return it->second;
+      values.emplace_back(v);
+      const int32_t n = static_cast<int32_t>(values.size() - 1);
+      numbers.emplace(std::string_view(values.back()), n);
+      return n;
+    }
   };
 
   /* The source: sm's batch scan of the plan's columns. */
@@ -97,6 +127,11 @@ namespace {
      * the value alone. The values of such a column, shifted. */
     std::vector<bool> d64;
     std::vector<std::vector<int64_t>> shifted;
+    /* A text column of sm is a pointer to a varlena a row: fx's key is its
+     * number (interned), an i32. */
+    std::vector<bool> text;
+    std::vector<interned_t> interned;
+    std::vector<std::vector<int32_t>> numbers;
   };
 
   /*
@@ -118,6 +153,7 @@ namespace {
    */
   struct fx_run_t {
     fx_exec_t *exec = nullptr;
+    sm_source_t *source = nullptr; /* fx owns it, until fx_close */
     source_error_t error;
     spill_host_t spill{&error, {}};
 
@@ -158,6 +194,22 @@ static int fx_sm_next(void *ctx, uint32_t max_n, fx_batch_t &batch) {
     batch.n = vecs[0].n;
     for (size_t i = 0; i < vecs.size(); ++i) {
       batch.cols[i] = vecs[i];
+      if (src->text[i]) {
+        // The numbers of a flat column's values, or of a dictionary's
+        // entries, which the codes then name. A null row has no value.
+        const size_t count = vecs[i].dict_n ? vecs[i].dict_n : vecs[i].n;
+        const auto *in = static_cast<const char *const *>(vecs[i].values);
+        std::vector<int32_t> &ids = src->numbers[i];
+        ids.assign(count, 0);
+        for (size_t r = 0; r < count; ++r) {
+          if (!vecs[i].dict_n && vecs[i].flags &&
+              (vecs[i].flags[r] & TY_VEC_NULL))
+            continue;
+          ids[r] = src->interned[i].number_of(in[r]);
+        }
+        batch.cols[i].values = ids.data();
+        continue;
+      }
       if (!src->d64[i])
         continue;
       // The values of a flat column, or of a dictionary's entries: shifted
@@ -302,7 +354,8 @@ static void read_bound(Relation rel, const List *bound, AttrNumber &attnum,
  * *batches. */
 static sm_source_t *open_sm_source(fx_run_t *run, uint64 *batches, Relation rel,
                                    const List *attnum_list, const List *bound,
-                                   const std::vector<fx_type_t> &types = {}) {
+                                   const std::vector<fx_type_t> &types = {},
+                                   const List *text_cols = NIL) {
   std::vector<AttrNumber> attnums;
   foreach_int(attnum, attnum_list) attnums.push_back(attnum);
   AttrNumber bound_attnum;
@@ -319,11 +372,18 @@ static sm_source_t *open_sm_source(fx_run_t *run, uint64 *batches, Relation rel,
                       std::vector<std::shared_ptr<const void>>(attnums.size()),
                       {},
                       {},
-                      batches,
-                      std::vector<bool>(attnums.size(), false),
-                      std::vector<std::vector<int64_t>>(attnums.size())};
+                      batches};
+  // A decimal64 column of sm holds its scale below its value; a text key is
+  // numbered.
+  src->d64.assign(attnums.size(), false);
+  src->shifted.resize(attnums.size());
+  src->text.assign(attnums.size(), false);
+  src->interned.resize(attnums.size());
+  src->numbers.resize(attnums.size());
   for (size_t i = 0; i < types.size() && i < attnums.size(); ++i)
     src->d64[i] = TY_EVAL_D64 == types[i];
+  for (size_t i = 0; text_cols && i < attnums.size(); ++i)
+    src->text[i] = 0 != list_nth_int(text_cols, static_cast<int>(i));
   return src;
 }
 
@@ -352,7 +412,9 @@ static void open_run(CustomScanState *scan, fx_run_t *run) {
       run, &reinterpret_cast<fx_state_t *>(scan)->batches,
       scan->ss.ss_currentRelation,
       static_cast<const List *>(lsecond(plan->custom_private)),
-      static_cast<List *>(list_nth(plan->custom_private, 5)), fx_plan.columns);
+      static_cast<List *>(list_nth(plan->custom_private, 5)), fx_plan.columns,
+      static_cast<const List *>(list_nth(plan->custom_private, 8)));
+  run->source = src;
   fx_plan.spill = open_spill(run);
   // fx owns the source from this call, and closes it, on failure too.
   if (0 !=
@@ -618,25 +680,68 @@ static Datum value_datum(const fx_out_col_t &col, uint32_t i) {
   return 0;
 }
 
+/* The most bytes of a text key's value the scan gives a row: a column of 64
+ * characters of up to 4 bytes each, and its header. */
+constexpr size_t TEXT_KEY_MAX = 4 * 64 + VARHDRSZ;
+
+/* What fill_slot reads besides the result: the plan's lists, the source whose
+ * numbers name the text keys, and the memory a decimal's or a text's datum
+ * points to, one place a column of the target. */
+struct fill_t {
+  const List *map;      /* the scan's column k is fx's column map[k] */
+  const List *scales;   /* the scale of each fx column, or -1 */
+  const List *counts;   /* the place of a mean's count, or -1, per column k */
+  const List *text_out; /* a text key's plan column + 1, or 0, per fx column */
+  sm_source_t *source;
+  decimal_t *wide;
+  char *text;
+};
+
+/* A text key's value, from its number id, as a varlena in the bytes at to. */
+static Datum text_datum(sm_source_t *source, int column, int32_t id, char *to) {
+  const std::string &v = source->interned[column].values.at(id);
+  if (v.size() + VARHDRSZ > TEXT_KEY_MAX)
+    ereport(ERROR, (errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+                    errmsg("a key's value is too long")));
+  SET_VARSIZE(to, v.size() + VARHDRSZ);
+  memcpy(VARDATA(to), v.data(), v.size());
+  return PointerGetDatum(to);
+}
+
 /* Store row i of result as a virtual tuple in slot: the scan's column k is
  * fx's column map[k]. */
 static void fill_slot(TupleTableSlot *slot, const fx_result_t &result,
-                      uint32_t i, const List *map, const List *scales,
-                      decimal_t *wide) {
+                      uint32_t i, const fill_t &f) {
   ExecClearTuple(slot);
   int k = 0;
   ListCell *lc;
-  foreach (lc, map) {
+  foreach (lc, f.map) {
     const int c = lfirst_int(lc);
     const fx_out_col_t &col = result.cols[c];
+    const int count_col = f.counts ? list_nth_int(f.counts, k) : -1;
     slot->tts_isnull[k] = 0 != (col.flags[i] & TY_VEC_NULL);
     slot->tts_values[k] = 0;
     if (slot->tts_isnull[k]) {
       // no datum
+    } else if (count_col >= 0) {
+      // A mean: the sum over the count, as the aggregate divides them.
+      const int64 n = value_at<int64>(result.cols[count_col], i);
+      __int128 sum;
+      memcpy(&sum, static_cast<const uint8_t *>(col.values) + i * sizeof(sum),
+             sizeof(sum));
+      if (0 == n)
+        slot->tts_isnull[k] = true;
+      else
+        slot->tts_values[k] = NumericGetDatum(
+            numeric_mean(sum, list_nth_int(f.scales, c), n, f.wide + k));
     } else if (TY_EVAL_D64 == col.type || TY_EVAL_D128 == col.type) {
       slot->tts_values[k] = decimal_datum(
-          col, i, list_nth_int(scales, c),
-          TupleDescAttr(slot->tts_tupleDescriptor, k)->atttypid, wide + k);
+          col, i, list_nth_int(f.scales, c),
+          TupleDescAttr(slot->tts_tupleDescriptor, k)->atttypid, f.wide + k);
+    } else if (f.text_out && list_nth_int(f.text_out, c) > 0) {
+      slot->tts_values[k] =
+          text_datum(f.source, list_nth_int(f.text_out, c) - 1,
+                     value_at<int32>(col, i), f.text + k * TEXT_KEY_MAX);
     } else {
       slot->tts_values[k] = value_datum(col, i);
     }
@@ -665,15 +770,21 @@ static void run_fx(CustomScanState *scan, fx_state_t *state) {
   const List *map =
       static_cast<const List *>(list_nth(plan->custom_private, 3));
   const bool grouped = 0 != intVal(list_nth(plan->custom_private, 4));
-  // The scales of the decimal columns of the result: the scan's list has them.
-  const List *scales =
-      0 == plan->scan.scanrelid
-          ? NIL
-          : static_cast<const List *>(list_nth(plan->custom_private, 6));
-  // The 16 bytes of each decimal a row has: the row is copied, or given up,
-  // before the next is made.
-  auto *wide = static_cast<decimal_t *>(
+  // The lists of a scan of one table (see add_fx_path): the scales of the
+  // decimal columns of the result, a mean's count, and the text keys.
+  fill_t fill{map, NIL, NIL, NIL, nullptr, nullptr, nullptr};
+  if (0 != plan->scan.scanrelid) {
+    fill.scales = static_cast<const List *>(list_nth(plan->custom_private, 6));
+    fill.counts = static_cast<const List *>(list_nth(plan->custom_private, 7));
+    fill.text_out =
+        static_cast<const List *>(list_nth(plan->custom_private, 9));
+  }
+  // The bytes of each decimal and each text key a row has: the row is copied,
+  // or given up, before the next is made.
+  fill.wide = static_cast<decimal_t *>(
       palloc0(sizeof(decimal_t) * (list_length(map) + 1)));
+  fill.text =
+      static_cast<char *>(palloc0(TEXT_KEY_MAX * (list_length(map) + 1)));
   auto run = std::make_unique<fx_run_t>();
   state->batches = 0;
   if (0 == plan->scan.scanrelid)
@@ -690,7 +801,8 @@ static void run_fx(CustomScanState *scan, fx_state_t *state) {
   while (0 == (rc = fx_next(run->exec, result))) {
     CHECK_FOR_INTERRUPTS();
     for (uint32_t i = 0; i < result.n; ++i) {
-      fill_slot(slot, result, i, map, scales, wide);
+      fill.source = run->source;
+      fill_slot(slot, result, i, fill);
       if (!grouped)
         break;
       tuplestore_puttupleslot(state->rows, slot);
@@ -842,6 +954,7 @@ struct scan_col_t {
   AttrNumber attnum;
   fx_type_t type;
   bool out = true;
+  bool text = false; /* a text key: fx has its values' ids, as an i32 */
 };
 
 /* What the plan's text is made of while the planner reads the query. */
@@ -864,20 +977,21 @@ struct plan_text_t {
 
   /* The place of column attnum in the plan: it is added if new, and is a
    * column of the plan's rows too, if out. */
-  size_t use_index(AttrNumber attnum, fx_type_t type, bool out = true) {
+  size_t use_index(AttrNumber attnum, fx_type_t type, bool out = true,
+                   bool text = false) {
     for (size_t i = 0; i < cols.size(); ++i) {
       if (cols[i].attnum == attnum) {
         cols[i].out = cols[i].out || out;
         return i;
       }
     }
-    cols.push_back({attnum, type, out});
+    cols.push_back({attnum, type, out, text});
     return cols.size() - 1;
   }
 
   /* The plan's name for column attnum: it is added to the plan if new. */
-  std::string use(AttrNumber attnum, fx_type_t type) {
-    return "c" + std::to_string(use_index(attnum, type));
+  std::string use(AttrNumber attnum, fx_type_t type, bool text = false) {
+    return "c" + std::to_string(use_index(attnum, type, true, text));
   }
 };
 
@@ -1079,6 +1193,7 @@ struct xe_t {
   int digits = 0;
   bool is_column = false;
   bool is_const = false;
+  bool is_text = false;
   int64 value = 0;
 };
 
@@ -1119,7 +1234,8 @@ static xe_t const_xe(int64 v, int scale) {
  * knows: fx's types, a date as an int4 (days), and a decimal64 whose typmod
  * gives its scale. Its name in the plan is made, and its type, scale and
  * digits go to out. */
-static bool column_xe(Node *e, plan_text_t &p, xe_t &out) {
+static bool column_xe(Node *e, plan_text_t &p, xe_t &out,
+                      bool allow_text = false) {
   if (!IsA(e, Var))
     return false;
   auto *var = castNode(Var, e);
@@ -1128,7 +1244,18 @@ static bool column_xe(Node *e, plan_text_t &p, xe_t &out) {
     return false;
   fx_type_t type;
   int scale = -1, digits = 0;
-  if (DECIMAL64OID == var->vartype) {
+  bool text = false;
+  if (BPCHAROID == var->vartype || VARCHAROID == var->vartype) {
+    // A key of char(n) or varchar(n) of at most 64 characters, whose values
+    // are equal where their bytes are (a deterministic collation): the scan
+    // gives fx a number for each distinct value.
+    if (!allow_text || var->vartypmod < static_cast<int32>(VARHDRSZ) ||
+        var->vartypmod - VARHDRSZ > 64 ||
+        !get_collation_isdeterministic(var->varcollid))
+      return false;
+    type = TY_EVAL_I32;
+    text = true;
+  } else if (DECIMAL64OID == var->vartype) {
     // A column's typmod is its precision and scale; without one, no scale.
     if (!is_valid_numeric_typmod(var->vartypmod))
       return false;
@@ -1147,7 +1274,8 @@ static bool column_xe(Node *e, plan_text_t &p, xe_t &out) {
   out.scale = scale;
   out.digits = digits;
   out.is_column = true;
-  out.text = p.use(var->varattno, type);
+  out.is_text = text;
+  out.text = p.use(var->varattno, type, text);
   return true;
 }
 
@@ -1427,9 +1555,10 @@ static bool where_text(RelOptInfo *input, PlannerInfo *root, plan_text_t &p,
  * decimal aggregate is of a decimal64: its sum is a decimal128 and fx's d128,
  * its min and max a decimal64; scale is the result's, or -1 for no decimal.
  */
-template<class R> static bool agg_text(Node *expr, R &&resolve,
-                                       std::string &text, int &scale) {
+template<class R> static bool
+agg_text(Node *expr, R &&resolve, std::string &text, int &scale, bool &is_avg) {
   scale = -1;
+  is_avg = false;
   if (!IsA(expr, Aggref))
     return false;
   auto *agg = castNode(Aggref, expr);
@@ -1454,6 +1583,12 @@ template<class R> static bool agg_text(Node *expr, R &&resolve,
     break;
   case F_SUM_DECIMAL64:
     name = "sum";
+    decimal = true;
+    break;
+  case F_AVG_DECIMAL64:
+    // The mean of decimal64 values is their sum over their count: fx gives
+    // both, and the scan divides them as the aggregate does.
+    name = "avg";
     decimal = true;
     break;
   case F_MIN_INT2:
@@ -1488,11 +1623,20 @@ template<class R> static bool agg_text(Node *expr, R &&resolve,
   std::string column;
   fx_type_t type;
   int arg_scale;
+  // A decimal64 is the argument of a decimal aggregate, or of count, which
+  // counts any value; sum, min and max of the other types take no decimal.
+  const bool counting = 0 == strcmp(name, "count");
   if (!resolve(arg, column, type, arg_scale) ||
-      (decimal && TY_EVAL_D64 != type) || (!decimal && TY_EVAL_D64 == type))
+      (decimal && TY_EVAL_D64 != type) ||
+      (!decimal && !counting && TY_EVAL_D64 == type))
     return false;
   if (decimal)
     scale = arg_scale;
+  if (0 == strcmp(name, "avg")) {
+    is_avg = true;
+    text += " (sum " + column + ") (count " + column + ")";
+    return true;
+  }
   text += " (" + std::string(name) + " " + column + ")";
   return true;
 }
@@ -1803,7 +1947,8 @@ static void add_join_path(PlannerInfo *root, RelOptInfo *input,
       continue;
     }
     int scale;
-    if (!agg_text(e, resolve, clauses, scale) || scale >= 0)
+    bool is_avg;
+    if (!agg_text(e, resolve, clauses, scale, is_avg) || scale >= 0 || is_avg)
       return;
     map = lappend_int(map, (keyed ? 1 : 0) + aggs++);
   }
@@ -1849,6 +1994,23 @@ static void add_join_path(PlannerInfo *root, RelOptInfo *input,
   add_fx_path(grouped, keyed, priv, &join_path_methods);
 }
 
+/*
+ * Whether the column of var has few distinct values, by the statistics: the
+ * scan keeps each value of a text key once in memory, so a key of a million
+ * values stays on PostgreSQL's executor, and so does a column with no
+ * statistics yet.
+ */
+static bool few_values(PlannerInfo *root, const Var *var) {
+  VariableStatData vardata;
+  bool is_default;
+  examine_variable(root,
+                   const_cast<Node *>(reinterpret_cast<const Node *>(var)), 0,
+                   &vardata);
+  const double n = get_variable_numdistinct(&vardata, &is_default);
+  ReleaseVariableStats(vardata);
+  return !is_default && n <= 100000;
+}
+
 /* Offer the fx path for an aggregate of columns of a column store table,
  * grouped by one of them or not; or of two tables joined. */
 void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
@@ -1865,9 +2027,9 @@ void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
   if (!plain_table(root, input))
     return;
 
-  // The plan's text for fx: a filter, then the aggregates. With a key, fx
-  // gives the key and then the aggregates: map says where each column of the
-  // scan's target comes from.
+  // The plan's text for fx: calcs, a filter, then the aggregates. With keys,
+  // fx gives the keys and then the aggregates: map says where each column of
+  // the scan's target comes from.
   const bool keyed = NIL != query->groupClause;
   plan_text_t p{input->relid};
   // A column, or a decimal expression, which is a calc: a column fx makes.
@@ -1887,45 +2049,88 @@ void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
   std::string clauses;
   if (!where_text(input, root, p, clauses))
     return;
-  const Var *key = nullptr;
+  // The keys, in the order of GROUP BY; what fx gives for each, and the
+  // plan's column of a text key (a place + 1), or 0.
+  std::vector<const Var *> keys;
+  List *scales = NIL;
+  List *text_out = NIL;
+  ListCell *lc;
   if (keyed) {
-    std::string key_name;
-    if (!group_key(query, resolve, key, key_name))
-      return;
-    clauses += " (group [" + key_name + "]";
+    std::string names;
+    foreach (lc, query->groupClause) {
+      auto *sgc = lfirst_node(SortGroupClause, lc);
+      Node *expr = reinterpret_cast<Node *>(
+          get_sortgroupclause_tle(sgc, query->targetList)->expr);
+      xe_t x;
+      // A key is a column of a type fx can hash: not a float or a decimal.
+      if (!IsA(expr, Var) || !column_xe(expr, p, x, true) ||
+          TY_EVAL_F32 == x.type || TY_EVAL_F64 == x.type ||
+          TY_EVAL_D64 == x.type)
+        return;
+      if (x.is_text && !few_values(root, castNode(Var, expr)))
+        return;
+      keys.push_back(castNode(Var, expr));
+      names += (names.empty() ? "" : " ") + x.text;
+      scales = lappend_int(scales, -1);
+      text_out = lappend_int(
+          text_out,
+          x.is_text ? 1 + static_cast<int>(p.use_index(attnum_of(expr),
+                                                       TY_EVAL_I32, true, true))
+                    : 0);
+    }
+    clauses += " (group [" + names + "]";
   } else {
     clauses += " (agg";
   }
+  const int nkeys = static_cast<int>(keys.size());
   List *map = NIL;
-  // The scale of each column fx gives: a decimal's, or -1.
-  List *scales = keyed ? list_make1_int(-1) : NIL;
+  // The place of a mean's count, for each column of the target: or -1.
+  List *counts = NIL;
   int aggs = 0;
-  ListCell *lc;
   foreach (lc, grouped->reltarget->exprs) {
     auto *e = static_cast<Node *>(lfirst(lc));
     if (keyed && !IsA(e, Aggref)) {
-      // A column of the target that is not an aggregate is the key.
-      xe_t x;
-      if (!column_xe(e, p, x) || attnum_of(e) != key->varattno)
+      // A column of the target that is not an aggregate is a key.
+      if (!IsA(e, Var))
         return;
-      map = lappend_int(map, 0);
+      int at = -1;
+      for (int k = 0; k < nkeys; ++k) {
+        if (attnum_of(e) == keys[k]->varattno &&
+            castNode(Var, e)->varno == keys[k]->varno)
+          at = k;
+      }
+      if (at < 0)
+        return;
+      map = lappend_int(map, at);
+      counts = lappend_int(counts, -1);
       continue;
     }
     int scale;
-    if (!agg_text(e, resolve, clauses, scale))
+    bool is_avg;
+    if (!agg_text(e, resolve, clauses, scale, is_avg))
       return;
+    map = lappend_int(map, nkeys + aggs);
+    counts = lappend_int(counts, is_avg ? nkeys + aggs + 1 : -1);
     scales = lappend_int(scales, scale);
-    map = lappend_int(map, (keyed ? 1 : 0) + aggs++);
+    text_out = lappend_int(text_out, 0);
+    ++aggs;
+    if (is_avg) {
+      scales = lappend_int(scales, -1);
+      text_out = lappend_int(text_out, 0);
+      ++aggs;
+    }
   }
   // With no column named, there is nothing to scan.
   if (p.cols.empty())
     return;
   std::string text = "(plan [";
   List *attnums = NIL;
+  List *text_cols = NIL;
   for (size_t i = 0; i < p.cols.size(); ++i) {
     text += (0 == i ? "c" : " c") + std::to_string(i) + ":" +
             type_name(p.cols[i].type);
     attnums = lappend_int(attnums, p.cols[i].attnum);
+    text_cols = lappend_int(text_cols, p.cols[i].text);
   }
   text += "]";
   for (size_t i = 0; i < p.calcs.size(); ++i)
@@ -1934,7 +2139,10 @@ void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
 
   List *priv = list_make5(makeString(pstrdup(text.c_str())), attnums,
                           makeInteger(input->relid), map, makeInteger(keyed));
-  priv = lappend(priv, p.bound);
-  priv = lappend(priv, scales);
+  priv = lappend(priv, p.bound);   /* the bound */
+  priv = lappend(priv, scales);    /* the scale of each fx column */
+  priv = lappend(priv, counts);    /* a mean's count, for each target column */
+  priv = lappend(priv, text_cols); /* a text key, for each plan column */
+  priv = lappend(priv, text_out);  /* a text key, for each fx column */
   add_fx_path(grouped, keyed, priv, &path_methods);
 }

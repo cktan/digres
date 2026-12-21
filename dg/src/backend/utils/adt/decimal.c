@@ -939,6 +939,23 @@ Numeric numeric_div_opt_error(Numeric num1, Numeric num2, bool *have_error) {
   return dec_make(r.value, r.scale);
 }
 
+/*
+ * The mean of n values whose sum is sum at scale: the quotient avg() gives,
+ * made in *out. n is above 0.
+ */
+Numeric numeric_mean(__int128 sum, int scale, int64 n, decimal_t *out) {
+  ty_dec128_t sx = {sum, scale};
+  ty_dec128_t count = {n, 0};
+  ty_dec128_t r;
+
+  /* The quotient is ty's, at PostgreSQL's scale for it, as agg_avg's. */
+  if (ty_dec128_div(&sx, &count, ty_dec128_div_scale(&sx, &count), false, &r) !=
+      0)
+    dec_range_error(NULL);
+  decimal_set(out, r.value, r.scale);
+  return out;
+}
+
 /* num1 mod num2, at the larger scale, the sign of num1. */
 Numeric numeric_mod_opt_error(Numeric num1, Numeric num2, bool *have_error) {
   ty_dec128_t a = {dec_value(num1), dec_scale(num1)};

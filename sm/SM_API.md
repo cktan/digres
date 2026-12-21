@@ -1405,8 +1405,14 @@ Errors: `SM_ERR_INVALID` (a bound on no live column).
 ### `sm_vec_scanopen`, `sm_vec_scannxt`, `sm_vec_scanclose`
 
 Open a cursor on live columns of a column store table. Each
-column has a fixed-width type: `bool`, `int2`, `int4`, `int8`,
-`float4` or `float8`. A column is in the list once. The cursor
+column has a type the cursor knows: `bool`, `int2`, `int4`,
+`int8`, `float4`, `float8`, `date`, `decimal64`, `bpchar`,
+`varchar` or `text`. A `decimal64` vector holds the sm datums,
+`(value << 5) | scale`. A `bpchar`, `varchar` or `text` vector
+holds a pointer to a varlena for each row. A null row still
+has a varlena, which means nothing: test its flag. A sealed row
+group gives a long value as an annex pointer. A dictionary
+column gives its dictionary values and the codes. A column is in the list once. The cursor
 reads at the transaction's snapshot and gives sealed row
 groups before batches of delta rows. Each batch gives a
 `ty_chunk_vec_t` for each column, in the order of the list,
@@ -1431,7 +1437,8 @@ caller tests each row. A "not equal" bound prunes nothing. Pass
 no bound for every row group.
 
 Errors: `SM_ERR_INVALID` (a bound on no live column, or a column
-that is dropped, twice in the list, or not of a fixed-width type).
+that is dropped, twice in the list, or of a type the cursor does
+not know).
 
 ### `sm_filter_open`, `sm_filter_next`, `sm_filter_close`
 

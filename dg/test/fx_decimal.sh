@@ -66,6 +66,21 @@ INSERT INTO fx_dec VALUES
   (24002, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
   (24003, 2, 23.99, -5.50, 0.05, 0.00, -7, -1.2345, date '1993-12-31'),
   (24004, 2, -0.01, 0.01, 0.07, 0.01, 0, 0.000, date '1994-01-01');
+CREATE TABLE fx_txt (id int, c1 char(1), c2 varchar(10), c3 char(4), k int,
+                     v numeric(15,2), sd date) WITH (storage = columnar);
+INSERT INTO fx_txt
+SELECT i, CASE WHEN i % 31 = 0 THEN NULL ELSE (ARRAY['A','N','R'])[1 + i % 3] END,
+       CASE WHEN i % 37 = 0 THEN NULL
+            ELSE (ARRAY['x','yy','zzz','','a b','é'])[1 + i % 6] END,
+       (ARRAY['ab','abcd','b','c  '])[1 + i % 4],
+       i % 5, (i % 977)::numeric(15,2) / 7,
+       date '1995-01-01' + (i % 900)
+FROM generate_series(1, 20000) AS src(i);
+DELETE FROM fx_txt WHERE id % 113 = 0;
+INSERT INTO fx_txt VALUES (20001, 'Z', 'longer one', 'zz', 9, 1.50, date '1996-01-01'),
+                          (20002, NULL, NULL, NULL, NULL, NULL, NULL),
+                          (20003, 'A', 'x', 'ab', 0, -2.25, date '1996-01-02');
+ANALYZE fx_txt;
 CREATE TABLE fx_empty (q numeric(15,2), sd date) WITH (storage = columnar);
 CREATE TABLE fx_big (a numeric(17,0), b numeric(17,0), c int)
   WITH (storage = columnar);
@@ -133,6 +148,18 @@ SELECT k, sum(p * (1 - d)), sum(p * (1 - d) * (1 + t)), sum(q), count(d) FROM fx
 SELECT k, count(*), sum(q) FROM fx_dec WHERE sd >= date '1994-01-01' AND q < 24 GROUP BY k ORDER BY k;
 SELECT sd, count(*), sum(q) FROM fx_dec WHERE sd < date '1992-02-01' GROUP BY sd ORDER BY sd;
 SELECT k, min(s), max(s), sum(s) FROM fx_dec WHERE d > 0.03 GROUP BY k ORDER BY k;
+SELECT c1, count(*), sum(v), avg(v), min(v), max(v) FROM fx_txt GROUP BY c1 ORDER BY c1;
+SELECT c2, count(*), sum(v), avg(v) FROM fx_txt GROUP BY c2 ORDER BY c2;
+SELECT c3, count(*), sum(v) FROM fx_txt GROUP BY c3 ORDER BY c3;
+SELECT c1, c3, count(*), avg(v), sum(v * 2) FROM fx_txt GROUP BY c1, c3 ORDER BY c1, c3;
+SELECT c1, c2, k, count(*), sum(v), count(v) FROM fx_txt GROUP BY c1, c2, k ORDER BY c1, c2, k;
+SELECT k, c1, count(*) FROM fx_txt WHERE sd <= date '1997-06-01' - interval '90 days' AND v > 1 GROUP BY k, c1 ORDER BY k, c1;
+SELECT c1, avg(v), avg(v * 3), avg(v + 0.001) FROM fx_txt WHERE k <> 2 GROUP BY c1 ORDER BY c1;
+SELECT c1, count(*) FROM fx_txt WHERE v < 0 GROUP BY c1 ORDER BY c1;
+SELECT avg(v), avg(v * v), count(*) FROM fx_txt;
+SELECT avg(v) FROM fx_txt WHERE v > 100000;
+SELECT c1, sum(v) FROM fx_txt GROUP BY c1 HAVING count(*) > 3 ORDER BY c1;
+SELECT count(c1), count(c2) FROM fx_txt;
 SELECT count(*), sum(q), min(q) FROM fx_empty;
 SELECT count(*) FROM fx_empty WHERE sd < date '1994-01-01' AND q < 3;
 SELECT sum(a * b), max(a - b) FROM fx_big WHERE c <> 2;
@@ -167,11 +194,17 @@ for stmt in \
   "SELECT sum(p * d) FROM fx_dec WHERE sd >= date '1994-01-01' AND sd < date '1995-01-01' AND d BETWEEN 0.05 AND 0.07 AND q < 24" \
   "SELECT k, sum(p * (1 - d)), count(*) FROM fx_dec GROUP BY k" \
   "SELECT sd, count(*) FROM fx_dec GROUP BY sd" \
+  "SELECT c1, count(*), sum(v), avg(v) FROM fx_txt GROUP BY c1" \
+  "SELECT c1, c3, k, avg(v * 2) FROM fx_txt GROUP BY c1, c3, k" \
+  "SELECT k, c2, count(*) FROM fx_txt WHERE v > 1 GROUP BY c2, k" \
   "SELECT count(*) FROM fx_dec WHERE q < 24 AND k <> 3"; do
   [[ $(explain "$stmt") == 1 ]] || { echo "not on fx: $stmt"; exit 1; }
 done
 for stmt in \
-  "SELECT avg(p) FROM fx_dec" \
+  "SELECT count(c1) FROM fx_txt" \
+  "SELECT c1, count(c2) FROM fx_txt GROUP BY c1" \
+  "SELECT c1 || 'x', count(*) FROM fx_txt GROUP BY c1 || 'x'" \
+  "SELECT c1, count(*) FROM fx_txt WHERE c1 = 'A' GROUP BY c1" \
   "SELECT sum(p / d) FROM fx_dec" \
   "SELECT sum(-p) FROM fx_dec" \
   "SELECT sum(p::numeric(30,5)) FROM fx_dec" \
@@ -181,7 +214,7 @@ for stmt in \
   "SELECT count(*) FROM fx_dec WHERE p * d < 5" \
   "SELECT count(*) FROM fx_dec WHERE q < d" \
   "SELECT count(*) FROM fx_dec WHERE sd < now()" \
-  "SELECT k, count(*) FROM fx_dec GROUP BY k, sd" \
+  "SELECT k, count(*) FROM fx_dec GROUP BY k, q" \
   "SELECT q, count(*) FROM fx_dec GROUP BY q" \
   "SELECT max(sd) FROM fx_dec"; do
   [[ $(explain "$stmt") == 0 ]] || { echo "on fx, and must not be: $stmt"; exit 1; }

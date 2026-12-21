@@ -202,6 +202,7 @@ for stmt in \
   "SELECT id, count(*) FROM fx_rows GROUP BY id" \
   "SELECT count(*), sum(id) FROM fx_rows WHERE x < 100" \
   "SELECT x, sum(id) FROM fx_rows GROUP BY x" \
+  "SELECT x, id, count(*) FROM fx_rows GROUP BY x, id" \
   "SELECT count(*), count(k2), count(kb), count(f4), sum(v2), sum(v4), min(v8), max(f8) FROM fx_mix" \
   "SELECT count(*), sum(v4) FROM fx_mix WHERE k8 < 4000000000" \
   "SELECT count(*) FROM fx_mix WHERE k2 >= 0" \
@@ -217,7 +218,6 @@ for stmt in \
   "SELECT count(*) FROM fx_row_store WHERE x < 2" \
   "SELECT sum(x::bigint) FROM fx_rows" \
   "SELECT count(DISTINCT x) FROM fx_rows" \
-  "SELECT x, id, count(*) FROM fx_rows GROUP BY x, id" \
   "SELECT x, count(*) FROM fx_rows GROUP BY x HAVING count(*) > 1" \
   "SELECT x + 1, count(*) FROM fx_delta GROUP BY x + 1" \
   "SELECT sum(v8) FROM fx_mix" \

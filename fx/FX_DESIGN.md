@@ -219,12 +219,14 @@ PostgreSQL, so it waits for ty's decimal.
 
 ## 6. What comes next
 
-1. **A source on sm for varlena columns.** `sm_vec_scannxt`
-   gives fixed-width columns as ty vectors with a delete mask.
-   Text, bytea and numeric need a vector of varlena pointers.
-2. **More of PostgreSQL's plan in dg**: float filters, two
-   keys, text keys, `avg`, `sum` of int8 and floats, decimal128
-   columns, a scan under a join.
+1. **Varlena vectors in fx.** `sm_vec_scannxt` gives text as a
+   vector of varlena pointers. dg numbers each value of a text
+   key in the source, so fx sees an i32 key. fx has no text
+   filter, no min and max of text, and no `LIKE`: they wait
+   for a varlena vector type in ty.
+2. **More of PostgreSQL's plan in dg**: float filters, text
+   quals, `sum` of int8 and floats, decimal128 columns, a scan
+   under a join.
 3. **The hash join in dg**: the planner gives fx the two scans
    of a join. The join itself is built
    ([`JOIN_PLAN.md`](JOIN_PLAN.md)). Then sort.
@@ -310,25 +312,35 @@ store tables, and that has one of the shapes below, always
 runs on fx. Any other statement stays on PostgreSQL's executor.
 
 1. **Plan time.** The planner hook looks at an aggregate over
-   one column store table. It accepts `count(*)`, `count(c)`,
-   `sum(c)` of an int2 or int4, `min(c)` and `max(c)` of an
-   int2, int4, int8, float4 or float8, and a `GROUP BY` of
-   one int2, int4, int8, bool or date column. The columns may be
-   different columns. The quals are joined by AND. Each is
-   `c <op> constant` of an integer column, of a date column
-   (with a date or a timestamp constant), or of a decimal64
-   column (with a decimal64 constant of any scale). A decimal64
-   column also gives `sum`, `min` and `max`, and a decimal
-   expression of columns and constants with `+`, `-` and `*`
-   gives `count`, `sum`, `min` and `max`: the translator keeps
-   the scale of each expression, makes a calc of it, and
-   declines where it cannot show that the program fails only
-   where decimal64's own operator does. It writes the plan's
-   text, with a
-   column for each table column it reads, and a map from the
-   columns of the scan to the columns fx gives (fx gives the
-   key, then the aggregates; the target may have them in any
-   order), and keeps both in a `CustomScan`.
+   one column store table. The hook accepts these parts.
+   - Aggregates: `count(*)` and `count(c)`; `sum(c)` of an int2
+     or int4; `min(c)` and `max(c)` of an int2, int4, int8,
+     float4 or float8.
+   - Aggregates of a decimal64 column or expression: `count`,
+     `sum`, `min`, `max` and `avg`. The expression has columns
+     and constants with `+`, `-` and `*`. The translator keeps
+     the scale of each expression and makes a calc of it. It
+     declines where it cannot show that the program fails only
+     where decimal64's own operator does. `avg(c)` is `sum(c)`
+     and `count(c)`, which the scan divides as the aggregate
+     does.
+   - Quals joined by AND. Each is `c <op> constant` of an
+     integer column, of a date column (with a date or a
+     timestamp constant), or of a decimal64 column (with a
+     decimal64 constant of any scale).
+   - `GROUP BY` of one or more int2, int4, int8, bool, date,
+     char(n) or varchar(n) columns. A text key has at most 64
+     characters, a deterministic collation and, by the
+     statistics, at most 100,000 distinct values. The source
+     gives each value a number, kept once in memory, and fx
+     groups by the number.
+
+   The aggregates and the key may be different columns. The hook
+   writes the plan's text, with a column for each table column
+   it reads, and a map from the columns of the scan to the
+   columns fx gives (fx gives the keys, then the aggregates; the
+   target may have them in any order). It keeps both in a
+   `CustomScan`.
 2. **Execute time.** The scan compiles the text, opens an sm
    batch scan of the columns as fx's source, and opens fx. The
    qual `c <op> constant` goes to sm as a bound, so that sm
