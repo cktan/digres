@@ -2289,7 +2289,8 @@ round failed. No suite runs it, as none runs the benchmark.
 
 ### dg issue 70: overlapping OLTP runs remove each other's data
 
-**Open (P3), reproduced on `c079d48e` with stub commands.**
+**In progress (P3), on `wip-drift-oltp`,
+reproduced on `c079d48e` with stub commands.**
 Two runs with different ports still share one work directory.
 The second run deletes the first run's data and logs.
 
@@ -2309,7 +2310,8 @@ or reject a concurrent run before removing existing files.
 
 ### dg issue 71: terminating the OLTP benchmark leaves its server running
 
-**Open (P3), reproduced on `c079d48e` with stub commands.**
+**In progress (P3), on `wip-drift-oltp`,
+reproduced on `c079d48e` with stub commands.**
 Terminating the benchmark driver can leave the server and
 socket directory behind.
 
@@ -2916,7 +2918,8 @@ runner used for the selected files.
 
 ### dg issue 94: the drift test accepts a larger row store estimate error
 
-**Open (P3), confirmed on `e1a84f61` with a stub estimate.**
+**In progress (P3), on `wip-drift-oltp`,
+confirmed on `e1a84f61` with a stub estimate.**
 The final row store check now allows an 8% error after
 `ANALYZE`. It used to allow 3%.
 
@@ -2936,7 +2939,8 @@ Use the polling check for the Column Store.
 
 ### dg issue 95: the OLTP benchmark can report success with zero rounds
 
-**Open (P3), reproduced on `e1a84f61` with stub commands.**
+**In progress (P3), on `wip-drift-oltp`,
+reproduced on `e1a84f61` with stub commands.**
 The OLTP benchmark prints an empty median table and exits
 with status 0 when the round count yields no rounds.
 
