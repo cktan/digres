@@ -28,6 +28,14 @@
 self=$(realpath "$0")
 # SERVER_ROOT: the directory of dg, for the copy of this script a group runs.
 cd "${SERVER_ROOT:-$(dirname "$0")/..}" || exit 1
+# A group that does not exist has only the checks of every group, and passes.
+case ${SERVER_GROUP:-} in
+"" | [1-4]) ;;
+*)
+  echo "server: SERVER_GROUP is not 1 to 4: '$SERVER_GROUP'" >&2
+  exit 2
+  ;;
+esac
 # PostgreSQL 18.6's psql, built in ../ext, before any other: an older one
 # fails on \d+.
 export PATH=$PWD/../ext/pg18.6/install/bin:$PATH
@@ -307,6 +315,21 @@ server=$!
 server_ready $server "$work/log" || fail "start"
 
 #@ groups 1
+# Verify that this script refuses a group that does not exist, which would
+# pass with the checks of every group alone (dg issue 84).
+# 1. Run it for group 5, 0, 12 and all, clear of what a group's copy sets.
+# 2. Confirm its status is 2, and it says why.
+# 3. Confirm it made no script of the group's.
+for g in 5 0 12 all; do
+  rm -f "build/test/server$g.sh"
+  env -u SERVER_FILTERED -u SERVER_ROOT SERVER_GROUP=$g \
+    timeout 60 test/server.sh > "$work/group.out" 2>&1
+  [ $? -eq 2 ] || fail "group $g is refused"
+  grep -q "SERVER_GROUP is not 1 to 4: '$g'" "$work/group.out" ||
+    fail "group $g is refused with a reason"
+  [ ! -e "build/test/server$g.sh" ] || fail "group $g makes no script"
+done
+
 # Verify that a second server on the same data directory stops at its
 # postmaster.pid, before it attaches sm.
 # 1. Start another server on the running one's data directory.

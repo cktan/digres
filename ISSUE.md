@@ -2646,22 +2646,25 @@ registers a callback with a separate vector.
 
 ### dg issue 84: an invalid server test group can report success
 
-**In progress (P3), on `wip-drift-oltp`,
-reproduced on `c7bf88ab`.** A group that does
-not exist can make `server.sh` report a passing test group.
+**Closed 2026-12-21 (was P3), reproduced on `c7bf88ab`.** A group
+that does not exist could make `server.sh` report a passing test
+group.
 
 **Reproduction.** Run `SERVER_GROUP=5 dg/test/server.sh`.
-It runs the three checks shared by all groups, prints
-`server: PASSED`, and exits with status zero. It runs no
+It ran the three checks shared by all groups, printed
+`server: PASSED`, and exited with status zero. It ran no
 group-specific check.
 
-**Cause.** [The group filter][server-group-filter] does not
+**Cause.** [The group filter][server-group-filter] did not
 validate the group. It always keeps the common checks.
 
-**What closes it.** Reject group numbers outside 1 to 4
-before generating a script or starting a server.
+**The fix.** `server.sh` exits with status 2 for a `SERVER_GROUP`
+that is not 1 to 4, before it makes a script or starts a server.
 
-[server-group-filter]: dg/test/server.sh#L74
+**Tests.** `dg/test/server.sh`, group 1: groups 5, 0, 12 and
+`all` are refused, and make no script.
+
+[server-group-filter]: dg/test/server.sh#L82
 
 ### dg issue 85: the grouped server suite can delete an active group's files
 
@@ -2681,7 +2684,7 @@ groups. The standalone run uses those same paths.
 **What closes it.** Use a separate workspace for each run,
 or reject overlapping runs before removing their files.
 
-[server-group-work]: dg/test/server.sh#L46
+[server-group-work]: dg/test/server.sh#L53
 
 ### dg issue 86: ANALYZE counts equal annexed values as distinct
 
