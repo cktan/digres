@@ -395,3 +395,106 @@ TEST_CASE("fx decimal: range, keys and the plan's text") {
     fx_close(x);
   }
 }
+
+// Verify a calc, a column a ty program computes, is read by aggregates,
+// keys and outputs, computes for the rows that pass the filter alone, and
+// makes the error of a row that is live.
+// 1. sum(p * q'), where q' is a calc d64 * d64 widened to 128 bits: equal to
+//    the reference over the rows that pass.
+// 2. A calc whose product overflows d64 on a row the filter drops gives no
+//    error; on a row that passes, FX_ERR_EVAL with TY_ERR_RANGE.
+// 3. A calc of a calc, as an output, and a plan's text with a calc.
+TEST_CASE("fx calc: a column a program computes") {
+  const data_t d = make_data(30000, 50);
+  fx_exec_t *x;
+  fx_result_t r;
+  {
+    fx_plan_t plan;
+    plan.columns = {TY_EVAL_I32, TY_EVAL_D64, TY_EVAL_D128};
+    plan.calcs = {{"(fn [a:d64.v b:d64.v] (widemul.d64.v a b))", {1, 1}}};
+    plan.filter = "(fn [k:i32.v] (cmp.lt.i32.v k (splat.i32 25)))";
+    plan.filter_cols = {0};
+    plan.group_cols = {0};
+    plan.aggs = {{FX_AGG_SUM, 3}, {FX_AGG_COUNT, 3}};
+    std::map<int32_t, std::pair<ty_int128_t, int64_t>> want;
+    for (size_t i = 0; i < d.key.size(); ++i) {
+      if (d.dead[i] || d.key[i] >= 25 || d.p_null[i])
+        continue;
+      want[d.key[i]].first += static_cast<ty_int128_t>(d.p[i]) * d.p[i];
+      want[d.key[i]].second++;
+    }
+    mem_source_t s = source_of(d);
+    REQUIRE(0 == fx_open(plan, mem_src(s), x));
+    size_t groups = 0;
+    int rc;
+    while (0 == (rc = fx_next(x, r))) {
+      for (uint32_t i = 0; i < r.n; ++i, ++groups) {
+        const int32_t k = result_at<int32_t>(r.cols[0], i);
+        REQUIRE(want.count(k) > 0);
+        CHECK(want[k].first == result_at<ty_int128_t>(r.cols[1], i));
+        CHECK(want[k].second == result_at<int64_t>(r.cols[2], i));
+      }
+    }
+    CHECK(1 == rc);
+    CHECK(groups == want.size());
+    fx_close(x);
+  }
+  {
+    // p * p of 10^9 overflows 17 digits: rows 1 and 3 are 10^9.
+    mem_batch_t b;
+    b.n = 4;
+    b.cols = {col_of<int32_t>({0, 1, 0, 1}),
+              col_of<int64_t>({5, 1000000000, 7, 1000000000})};
+    fx_plan_t plan;
+    plan.columns = {TY_EVAL_I32, TY_EVAL_D64};
+    plan.calcs = {{"(fn [a:d64.v] (mul.d64.v a a))", {1}}};
+    plan.filter = "(fn [k:i32.v] (cmp.eq.i32.v k (splat.i32 0)))";
+    plan.filter_cols = {0};
+    plan.aggs = {{FX_AGG_SUM, 2}};
+    mem_source_t s;
+    s.batches.push_back(b);
+    REQUIRE(0 == fx_open(plan, mem_src(s), x));
+    REQUIRE(0 == fx_next(x, r));
+    CHECK(25 + 49 == result_at<ty_int128_t>(r.cols[0], 0));
+    fx_close(x);
+
+    plan.filter = "(fn [k:i32.v] (cmp.ge.i32.v k (splat.i32 0)))";
+    mem_source_t s2;
+    s2.batches.push_back(b);
+    REQUIRE(0 == fx_open(plan, mem_src(s2), x));
+    CHECK(-1 == fx_next(x, r));
+    CHECK(FX_ERR_EVAL == fx_errnum());
+    CHECK(TY_ERR_RANGE == fx_errty());
+    fx_close(x);
+  }
+  {
+    fx_plan_t plan;
+    const std::string text = "(plan [k:i32 p:d64]\n"
+                             "  (calc sq (mul.d64.v p p))\n"
+                             "  (calc sq2 (add.d64.v sq sq))\n"
+                             "  (filter (cmp.gt.i32.v k (splat.i32 0)))\n"
+                             "  (out sq2 k))";
+    REQUIRE(0 == fx_plan_compile(text.data(), text.size(), plan));
+    CHECK(2 == plan.calcs.size());
+    mem_batch_t b;
+    b.n = 3;
+    b.cols = {col_of<int32_t>({1, 0, 2}), col_of<int64_t>({3, 4, -5})};
+    mem_source_t s;
+    s.batches.push_back(b);
+    REQUIRE(0 == fx_open(plan, mem_src(s), x));
+    REQUIRE(0 == fx_next(x, r));
+    REQUIRE(2 == r.n);
+    CHECK(TY_EVAL_D64 == r.cols[0].type);
+    CHECK(18 == result_at<int64_t>(r.cols[0], 0));
+    CHECK(50 == result_at<int64_t>(r.cols[0], 1));
+    CHECK(2 == result_at<int32_t>(r.cols[1], 1));
+    fx_close(x);
+    const std::string bad = "(plan [k:i32] (calc k (add.i32.v k k)) (out k))";
+    CHECK(-1 == fx_plan_compile(bad.data(), bad.size(), plan));
+    const std::string late =
+        "(plan [k:i32] (calc c (add.i32.v k k)) (filter (cmp.gt.i32.v c "
+        "(splat.i32 0))) (out k))";
+    // The filter runs before the calcs: it reads the source alone.
+    CHECK(-1 == fx_plan_compile(late.data(), late.size(), plan));
+  }
+}

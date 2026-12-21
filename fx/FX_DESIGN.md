@@ -86,12 +86,17 @@ pipeline, `TY_VEC_NOTVALID` out of it.
    row and raises no error of one.
 5. Mark a row `NOTVALID` unless the filter's result is true.
    False and null drop a row.
-6. For aggregates, add each live row to each aggregate. With
+6. Compute each calc a plan reads, on the batch's rows. A
+   calc is a column a ty program makes from columns. Its
+   parameters get the values and flags, with `live` merged
+   in, as the filter's do: a row the filter dropped is not
+   computed. A calc is run only if something reads it.
+7. For aggregates, add each live row to each aggregate. With
    keys, first find the group of each live row (see below).
    For columns, copy the columns and `tyvec_squeeze` the
    dropped rows out.
 
-An error in step 4 ends the execution with ty's error of the
+An error in step 4 or 6 ends the execution with ty's error of the
 lowest failing row, as PostgreSQL raises the first.
 
 ### Groups
@@ -247,11 +252,16 @@ With keys, the clause at the end is a group:
 ```
 
 - `[name:type ...]` lists the source's columns. A type is
-  `i16`, `i32`, `i64`, `f32`, `f64` or `bool`. A name is a
+  `i16`, `i32`, `i64`, `f32`, `f64`, `bool`, `d64` or `d128`. A name is a
   letter or `_`, then letters, digits and `_`; it is not
   `fn`, `let`, `nil`, `true` or `false`.
+- `(calc name E)` is optional, any number of times. `E` is a
+  ty expression of the source's columns and of earlier calcs.
+  The calc is a new column after the source's, named `name`,
+  of the type of `E`. Later calcs, the aggregates, the keys
+  and `out` may read it. The filter may not: it runs first.
 - `(filter E)` is optional, at most once. `E` is a ty
-  expression of the columns' names.
+  expression of the source's columns' names.
 - `(agg A ...)`, `(group [k ...] A ...)` or `(out c ...)` ends
   the plan; nothing follows. `A` is `(count)`, `(count c)`,
   `(sum c)`, `(min c)` or `(max c)`. The column's type gives
@@ -263,10 +273,12 @@ How the compiler works:
 
 1. Read the text into forms. Nesting is at most 64 deep.
 2. Read the columns, then each clause in order.
-3. For the filter, find each column the expression names.
+3. For a calc, make its program as for the filter, compile it
+   once to learn its type, and add it as a column.
+4. For the filter, find each column the expression names.
    Make `(fn [x:i32.v ...] E)` with those columns in the
    order of the column list, and set `filter_cols`.
-4. Check the plan's shape, as `fx_open()` does.
+5. Check the plan's shape, as `fx_open()` does.
 
 An error is `FX_ERR_INVALID` with "line:col: why". The
 compiler does not read the filter's expression: ty does, at

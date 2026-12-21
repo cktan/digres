@@ -232,7 +232,8 @@ int read_columns(const node_t &n, columns_t &cols) {
     if (!name_ok(name))
       return fail_at(k, "a column's name is not valid");
     if (!type_of(k.atom.substr(colon + 1), type))
-      return fail_at(k, "a column's type is i16, i32, i64, f32, f64 or bool");
+      return fail_at(
+          k, "a column's type is i16, i32, i64, f32, f64, bool, d64 or d128");
     if (cols.find(name) >= 0)
       return fail_at(k, "two columns have one name");
     cols.names.push_back(name);
@@ -277,6 +278,50 @@ int read_filter(const node_t &n, const columns_t &cols, fx_plan_t &plan) {
   emit(n.kids[1], text);
   text += ')';
   plan.filter = std::move(text);
+  return 0;
+}
+
+/* Make a calc: "(calc name expression)". Its program takes the columns the
+ * expression reads, the source's and earlier calcs'. The calc is a column
+ * after those, of the type its program gives. */
+int read_calc(const node_t &n, columns_t &cols, fx_plan_t &plan) {
+  if (3 != n.kids.size() || node_t::ATOM != n.kids[1].kind)
+    return fail_at(n, "a calc is (calc name expression)");
+  if (!name_ok(n.kids[1].atom))
+    return fail_at(n.kids[1], "a calc's name is not valid");
+  if (cols.find(n.kids[1].atom) >= 0)
+    return fail_at(n.kids[1], "two columns have one name");
+  std::vector<bool> used(cols.names.size(), false);
+  mark_used(n.kids[2], cols, used);
+  fx_calc_t calc;
+  std::string text = "(fn [";
+  bool first = true;
+  for (size_t c = 0; c < used.size(); ++c) {
+    if (!used[c])
+      continue;
+    if (!first)
+      text += ' ';
+    first = false;
+    text += cols.names[c] + ":" + type_name(cols.types[c]) + ".v";
+    calc.cols.push_back(static_cast<int32_t>(c));
+  }
+  if (first)
+    return fail_at(n, "a calc reads no column");
+  text += "] ";
+  emit(n.kids[2], text);
+  text += ')';
+  calc.program = std::move(text);
+  // The program's type is what ty says: compile it once here.
+  ty_prog_t *prog = nullptr;
+  if (0 != ty_prog_compile(calc.program.data(), calc.program.size(), &prog))
+    return fail_at(n, ty_errmsg());
+  const ty_eval_slot_t res = ty_prog_result(prog);
+  ty_prog_free(prog);
+  if (!res.vec)
+    return fail_at(n, "a calc is a vector");
+  cols.names.push_back(n.kids[1].atom);
+  cols.types.push_back(res.type);
+  plan.calcs.push_back(std::move(calc));
   return 0;
 }
 
@@ -373,10 +418,14 @@ int build(const node_t &root, fx_plan_t &plan) {
     if (node_t::PAREN != clause.kind || clause.kids.empty())
       return fail_at(
           clause,
-          "a clause is (filter ...), (agg ...), (group ...) or (out ...)");
+          "a clause is (calc ...), (filter ...), (agg ...), (group ...) or "
+          "(out ...)");
     if (have_end)
       return fail_at(clause, "nothing follows agg, group or out");
-    if (is_atom(clause.kids[0], "filter")) {
+    if (is_atom(clause.kids[0], "calc")) {
+      if (0 != read_calc(clause, cols, plan))
+        return -1;
+    } else if (is_atom(clause.kids[0], "filter")) {
       if (have_filter)
         return fail_at(clause, "a plan has one filter");
       have_filter = true;
@@ -395,7 +444,8 @@ int build(const node_t &root, fx_plan_t &plan) {
       if (0 != read_out(clause, cols, plan))
         return -1;
     } else {
-      return fail_at(clause.kids[0], "a clause is filter, agg, group or out");
+      return fail_at(clause.kids[0],
+                     "a clause is calc, filter, agg, group or out");
     }
   }
   if (!have_end)

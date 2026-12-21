@@ -66,6 +66,9 @@ struct fx_exec_t {
   std::vector<fx_key_col_t> key_cols;
   ty_prog_t *prog = nullptr;
   ty_run_t *run = nullptr;
+  std::vector<ty_prog_t *> calc_prog; /* the calcs' programs and runs */
+  std::vector<ty_run_t *> calc_run;
+  std::vector<fx_type_t> types; /* of every column: the source's, the calcs' */
   fx_batch_t batch;
   std::vector<column_t> cols;
   std::vector<uint8_t> live;
@@ -97,6 +100,10 @@ struct fx_exec_t {
   /* Free the child, the program and its run, and close the source. */
   ~fx_exec_t() {
     delete child;
+    for (ty_run_t *r : calc_run)
+      ty_run_free(r);
+    for (ty_prog_t *p : calc_prog)
+      ty_prog_free(p);
     ty_run_free(run);
     ty_prog_free(prog);
     if (src.close)
@@ -336,7 +343,7 @@ int load_column(fx_exec_t &x, int32_t c) {
   col.flags = vec.flags;
   if (0 == vec.dict_n) {
     col.values = vec.values;
-    if (TY_EVAL_D128 == x.plan.columns[c] &&
+    if (TY_EVAL_D128 == x.types[c] &&
         0 != (reinterpret_cast<uintptr_t>(vec.values) & 15)) {
       // 128-bit values are read through ty_int128_t, which wants 16 bytes.
       col.flat.resize(static_cast<size_t>(16) * x.batch.n);
@@ -347,7 +354,7 @@ int load_column(fx_exec_t &x, int32_t c) {
   }
   if (nullptr == vec.codes)
     return fx_set_error(FX_ERR_INVALID, "a dictionary has no codes");
-  const uint32_t w = fx_type_width(x.plan.columns[c]);
+  const uint32_t w = fx_type_width(x.types[c]);
   col.flat.resize(static_cast<size_t>(w) * x.batch.n);
   int rc = 0;
   switch (w) {
@@ -415,6 +422,46 @@ int run_filter(fx_exec_t &x) {
   return 0;
 }
 
+/* Compute the calcs on the batch, for the rows that are live: a calc is a
+ * column from here on. A calc nothing reads is not computed. */
+int run_calcs(fx_exec_t &x) {
+  const size_t nsrc = x.plan.columns.size();
+  bool any_live = false, counted = false;
+  for (size_t k = 0; k < x.plan.calcs.size(); ++k) {
+    column_t &col = x.cols[nsrc + k];
+    if (!col.used)
+      continue;
+    if (!counted) {
+      any_live = count_live(x.live.data(), x.batch.n) > 0;
+      counted = true;
+    }
+    if (!any_live) {
+      // Nothing is live: no row is read, but the aggregates may still read
+      // the vector's bytes, which are then zero.
+      col.flat.assign(
+          static_cast<size_t>(fx_type_width(x.types[nsrc + k])) * x.batch.n, 0);
+      col.values = col.flat.data();
+      col.flags = nullptr;
+      continue;
+    }
+    const fx_calc_t &calc = x.plan.calcs[k];
+    std::vector<ty_arg_t> args(calc.cols.size());
+    for (size_t j = 0; j < calc.cols.size(); ++j) {
+      const int32_t c = calc.cols[j];
+      args[j] = {x.cols[c].values, merge_flags(x, c)};
+    }
+    ty_result_t res{};
+    // A row not live is NOTVALID in the flags, so it is not computed and its
+    // error is not raised.
+    if (0 != ty_run(x.calc_run[k], x.batch.n, args.data(), &res))
+      return fx_error_from_ty();
+    // The run owns the result until its next run: this batch's.
+    col.values = res.values;
+    col.flags = res.flags;
+  }
+  return 0;
+}
+
 /* Read the next batch of the source into x.batch: 0, 1 at the end, or -1. */
 int pull_batch(fx_exec_t &x) {
   x.batch.cols.assign(x.plan.columns.size(), ty_chunk_vec_t{});
@@ -440,13 +487,13 @@ int prepare_batch(fx_exec_t &x) {
   } else {
     memset(x.live.data(), 0, x.batch.n);
   }
-  for (size_t c = 0; c < x.cols.size(); ++c) {
+  for (size_t c = 0; c < x.plan.columns.size(); ++c) {
     if (x.cols[c].used && 0 != load_column(x, static_cast<int32_t>(c)))
       return -1;
   }
   if (x.run && 0 != run_filter(x))
     return -1;
-  return 0;
+  return run_calcs(x);
 }
 
 /* Add the batch's rows to each aggregate's one cell. */
@@ -553,7 +600,7 @@ int aggregate_groups(fx_exec_t &x) {
     return 0;
   for (size_t k = 0; k < x.plan.group_cols.size(); ++k) {
     const int32_t c = x.plan.group_cols[k];
-    x.key_cols[k] = {x.plan.columns[c], x.cols[c].values, x.cols[c].flags};
+    x.key_cols[k] = {x.types[c], x.cols[c].values, x.cols[c].flags};
   }
   uint32_t nmiss = 0;
   if (0 != x.groups.find_or_create(x.key_cols.data(), x.sel.data(), m,
@@ -734,6 +781,7 @@ int open_next_child(fx_exec_t &x) {
       continue;
     // The child's plan reads the spilled columns, in their order.
     fx_plan_t cp;
+    // The spill holds the calcs' values too, as columns of the source's.
     cp.columns = x.sp_layout.type;
     for (int32_t c : x.plan.group_cols)
       cp.group_cols.push_back(x.sp_pos[c]);
@@ -855,7 +903,9 @@ int compile_filter(fx_exec_t &x) {
 /* Make the working state for the plan: its columns, aggregates and buffers. */
 int setup(fx_exec_t &x) {
   const fx_plan_t &plan = x.plan;
-  x.cols.resize(plan.columns.size());
+  if (0 != fx_column_types(plan, x.types))
+    return -1;
+  x.cols.resize(x.types.size());
   for (int32_t c : plan.filter_cols)
     x.cols[c].used = true;
   for (int32_t c : plan.out_cols)
@@ -866,9 +916,29 @@ int setup(fx_exec_t &x) {
     if (FX_AGG_COUNT_STAR != agg.kind)
       x.cols[agg.col].used = true;
   }
+  // A calc that is read needs the columns it reads: a calc comes after
+  // those, so one pass from the last to the first marks them all.
+  const size_t nsrc = plan.columns.size();
+  for (size_t k = plan.calcs.size(); k-- > 0;) {
+    if (!x.cols[nsrc + k].used)
+      continue;
+    for (int32_t c : plan.calcs[k].cols)
+      x.cols[c].used = true;
+  }
   for (column_t &col : x.cols) {
     if (col.used)
       col.merged.resize(FX_BATCH_MAX);
+  }
+  for (size_t k = 0; k < plan.calcs.size(); ++k) {
+    ty_prog_t *prog = nullptr;
+    ty_run_t *run = nullptr;
+    if (0 != ty_prog_compile(plan.calcs[k].program.data(),
+                             plan.calcs[k].program.size(), &prog))
+      return fx_set_error(FX_ERR_INVALID, ty_errmsg());
+    x.calc_prog.push_back(prog);
+    if (0 != ty_run_new(prog, FX_BATCH_MAX, &run))
+      return fx_error_from_ty();
+    x.calc_run.push_back(run);
   }
   x.live.resize(FX_BATCH_MAX);
   if (0 != fx_result_types(plan, x.out_types))
@@ -876,8 +946,7 @@ int setup(fx_exec_t &x) {
   for (const fx_agg_t &agg : plan.aggs) {
     agg_state_t s;
     s.agg = agg;
-    s.in_type =
-        FX_AGG_COUNT_STAR == agg.kind ? TY_EVAL_I64 : plan.columns[agg.col];
+    s.in_type = FX_AGG_COUNT_STAR == agg.kind ? TY_EVAL_I64 : x.types[agg.col];
     s.out_type = x.out_types[plan.group_cols.size() + x.aggs.size()];
     x.aggs.push_back(s);
   }
@@ -885,7 +954,7 @@ int setup(fx_exec_t &x) {
   if (x.grouped) {
     std::vector<fx_type_t> key_types;
     for (int32_t c : plan.group_cols)
-      key_types.push_back(plan.columns[c]);
+      key_types.push_back(x.types[c]);
     x.groups.init(key_types, x.aggs.size(), plan.memory_limit);
     // Each level hashes with a seed of its own.
     x.groups.set_seed(fx_spill_seed(x.level));
@@ -895,13 +964,13 @@ int setup(fx_exec_t &x) {
     x.key_cols.resize(key_types.size());
     if (plan.spill.dir) {
       // A spilled row has the keys and the aggregates' columns, each once.
-      x.sp_pos.assign(plan.columns.size(), -1);
+      x.sp_pos.assign(x.types.size(), -1);
       std::vector<fx_type_t> types;
       auto add = [&](int32_t c) {
         if (x.sp_pos[c] < 0) {
           x.sp_pos[c] = static_cast<int32_t>(x.sp_cols.size());
           x.sp_cols.push_back(c);
-          types.push_back(plan.columns[c]);
+          types.push_back(x.types[c]);
         }
       };
       for (int32_t c : plan.group_cols)

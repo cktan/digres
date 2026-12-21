@@ -182,10 +182,25 @@ typedef struct fx_agg_t {
 } fx_agg_t;
 
 /*
+ * A computed column: a ty program of columns, whose result is a vector. Its
+ * parameters are vectors of the types of cols, each a source column or an
+ * earlier calc. A calc is column columns.size() + its place in calcs, and
+ * a filter, key, aggregate or out column may name it. It is computed for
+ * the rows that pass the filter alone, so a row that fails the filter, or
+ * is dead, gives no error.
+ */
+typedef struct fx_calc_t {
+  std::string program;
+  std::vector<int32_t> cols;
+} fx_calc_t;
+
+/*
  * A pipeline: scan the source, keep the rows the filter passes, then
  * either aggregate them or give the columns asked for.
  *
  * columns   the source's columns, their types, in order.
+ * calcs     the computed columns, after the source's, in order. The filter
+ *           reads the source's columns alone.
  * filter    a ty program of the source's columns, or empty for none. Its
  *           parameters are vectors of the types of filter_cols, and its
  *           result is a bool vector: a row passes if the result is true;
@@ -210,6 +225,7 @@ typedef struct fx_agg_t {
  */
 typedef struct fx_plan_t {
   std::vector<fx_type_t> columns;
+  std::vector<fx_calc_t> calcs;
   std::string filter;
   std::vector<int32_t> filter_cols;
   std::vector<int32_t> group_cols;

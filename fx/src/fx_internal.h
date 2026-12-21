@@ -36,6 +36,11 @@ static inline void set_cell_wide(cell_t &c, ty_int128_t v) {
   memcpy(reinterpret_cast<uint8_t *>(&c) + offsetof(cell_t, i), &v, 16);
 }
 
+/* The types of every column of a plan: the source's, then the calcs'. Returns
+ * 0, or -1 with the error set for a calc that does not compile or does not
+ * fit its columns. */
+int fx_column_types(const fx_plan_t &plan, std::vector<fx_type_t> &out);
+
 /* Record the calling thread's ty error as an FX_ERR_EVAL, and return -1. */
 int fx_error_from_ty(void);
 
