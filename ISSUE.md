@@ -2434,7 +2434,7 @@ described in dg issue 83.
 
 ### dg issue 76: one port override makes parallel dg stages collide
 
-**Open (P3), confirmed after `0b1010b9`.** A fixed
+**In progress (P3), on `wip-dg-issue-76`, confirmed after `0b1010b9`.** A fixed
 `DG_TEST_PORT` can make `make -C dg test` fail even when
 its stages pass on their own.
 
