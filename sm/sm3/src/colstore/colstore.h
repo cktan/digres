@@ -521,6 +521,13 @@ int col_eliminate(table_t *table, uint64_t rg_id, uint32_t ver,
 void sealer_count(const catalog_t *cat, uint64_t oid, const col_delta_t &d);
 
 /*
+ * tbl_seal (sm3.h), and with too few rows, found is the rows, bytes and
+ * total bytes the delta store holds: the sealer counts them again.
+ */
+int tbl_seal(session_t *session, uint64_t oid, bool &sealed,
+             col_delta_t &found);
+
+/*
  * Count delete markers committed on version ver of row group rg_id
  * of table oid; at a fifth of a row group's rows, the row group is
  * queued for its compaction (sealer.cc). A no-op with no sealer.

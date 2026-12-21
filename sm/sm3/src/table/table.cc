@@ -2271,10 +2271,12 @@ int tbl_update_at(table_t *table, place_t place, uint64_t id,
  * Take a full row group's rows out of the delta store of a column store
  * table, into a new row group, in the caller's transaction
  * (../COLSTORE.md §10.1): sealed is false with too few rows, and the
- * writes made are left for the caller's abort.
+ * writes made are left for the caller's abort. With too few rows, found
+ * is the rows, bytes and total bytes the delta store holds.
  */
-static int seal_rows(table_t *table, bool &sealed) {
+static int seal_rows(table_t *table, bool &sealed, col_delta_t &found) {
   sealed = false;
+  found = col_delta_t();
   if (!table->def->column_store) {
     return sm1::seterr(sm1::SM_ERR_INVALID, "table: " + table->def->name +
                                                 " is no column store table");
@@ -2325,6 +2327,9 @@ static int seal_rows(table_t *table, bool &sealed) {
       return -1;
     }
     if (few()) {
+      found.rows = ids.size();
+      found.bytes = bytes;
+      found.total = total;
       return 0;
     }
   }
@@ -2391,7 +2396,15 @@ static int seal_rows(table_t *table, bool &sealed) {
  *    keeping the failure's error.
  */
 int tbl_seal(session_t *session, uint64_t oid, bool &sealed) {
+  col_delta_t found;
+  return tbl_seal(session, oid, sealed, found);
+}
+
+/* As above; with too few rows, found is what the delta store holds. */
+int tbl_seal(session_t *session, uint64_t oid, bool &sealed,
+             col_delta_t &found) {
   sealed = false;
+  found = col_delta_t();
   // 1. A transaction of its own.
   if (sm3::begin(session, sm1::xctlevel_t::read_committed) != 0) {
     return -1;
@@ -2400,7 +2413,7 @@ int tbl_seal(session_t *session, uint64_t oid, bool &sealed) {
   table_t *t = nullptr;
   int rc = tbl_open(session, oid, sm1::SM_LOCKMODE_IX, t);
   if (rc == 0) {
-    rc = seal_rows(t, sealed);
+    rc = seal_rows(t, sealed, found);
     tbl_close(t);
   }
   // 3. Commit, or abort.

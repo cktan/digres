@@ -3818,6 +3818,117 @@ TEST_CASE("ANALYZE's sketch keeps a column of few values exact") {
   db.commit();
 }
 
+// Verify a delete of a delta row takes the row from the count toward the
+// seal (dg issue 52).
+// 1. Attach a sealer, with row groups of 100 rows. Commit one row, then
+//    delete it and commit.
+// 2. Commit 99 rows: 99 are live, and the count says 99, not 100.
+// 3. Commit one more row: 100 are live, and the table is sealed.
+TEST_CASE("a delete in the delta store lowers the count toward a seal") {
+  col_db_t db(100);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  sm1::env_t *env = db.env();
+  REQUIRE(sm3::sealer_attach(db.cat, [env]() -> sm1::session_t * {
+            sm1::session_t *s = nullptr;
+            return sm1::opendb(env, "db", s) == 0 ? s : nullptr;
+          }) == 0);
+  // 1. A row, and its delete.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  row_t r(1000, "gone");
+  uint64_t id = 0;
+  REQUIRE(sm3::tbl_insert(t, r.d, r.null, id) == 0);
+  sm3::tbl_close(t);
+  db.commit();
+  db.begin();
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  REQUIRE_MESSAGE(sm3::tbl_delete(t, id) == 0, sm1::errmsg());
+  sm3::tbl_close(t);
+  db.commit();
+  // 2. 99 rows: no seal.
+  insert_rows(db, c, 0, 99);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, c) == 0);
+  // 3. One more: 100 live rows.
+  insert_rows(db, c, 99, 100);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, c) == 1);
+  sm3::sealer_detach(db.cat);
+}
+
+// Verify a table that hovers under a full row group is looked at once for
+// each fifth of one, not at each commit (dg issue 52).
+// 1. Attach a sealer, with row groups of 100 rows. Commit 99 rows.
+// 2. Commit a delete of a row and an insert of one: the count says 100, and
+//    the job finds 99 rows.
+// 3. Do so again: two jobs in a row find too few rows, and the count falls
+//    by a fifth of a row group.
+// 4. Commit one row: 100 are live, and the seal waits for its fifth.
+// 5. Commit 20 more rows: the table is sealed.
+TEST_CASE("a table under a full row group is not looked at for each commit") {
+  col_db_t db(100);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  sm1::env_t *env = db.env();
+  REQUIRE(sm3::sealer_attach(db.cat, [env]() -> sm1::session_t * {
+            sm1::session_t *s = nullptr;
+            return sm1::opendb(env, "db", s) == 0 ? s : nullptr;
+          }) == 0);
+  // The _ids of the table, in order.
+  auto ids_of = [&] {
+    std::vector<uint64_t> all;
+    db.begin();
+    sm3::table_t *t = nullptr;
+    REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+    sm3::scan_t *scan = nullptr;
+    REQUIRE(sm3::tbl_scan_rows(t, scan) == 0);
+    uint64_t id;
+    std::string_view tuple;
+    while (sm3::tbl_scannxt(scan, id, tuple) == 0) {
+      all.push_back(id);
+    }
+    sm3::tbl_scanend(scan);
+    sm3::tbl_close(t);
+    db.commit();
+    std::sort(all.begin(), all.end());
+    return all;
+  };
+  // Delete the row _id, and insert row v, in a transaction.
+  auto swap = [&](uint64_t id, int v) {
+    db.begin();
+    sm3::table_t *t = nullptr;
+    REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+    REQUIRE_MESSAGE(sm3::tbl_delete(t, id) == 0, sm1::errmsg());
+    row_t r(v, "u");
+    uint64_t nid = 0;
+    REQUIRE(sm3::tbl_insert(t, r.d, r.null, nid) == 0);
+    sm3::tbl_close(t);
+    db.commit();
+  };
+  // 1. 99 rows.
+  insert_rows(db, c, 0, 99);
+  sm3::sealer_wait_idle(db.cat);
+  // 2. and 3. Two swaps.
+  swap(ids_of()[0], 5000);
+  sm3::sealer_wait_idle(db.cat);
+  swap(ids_of()[0], 5001);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, c) == 0);
+  // 4. One row: 100 live, and no seal yet.
+  insert_rows(db, c, 99, 100);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, c) == 0);
+  // 5. 20 more rows.
+  insert_rows(db, c, 100, 120);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, c) == 1);
+  sm3::sealer_detach(db.cat);
+}
+
 // Verify the seal counts of deep savepoints are added to the depth above
 // once each, not again at every level (dg issue 55).
 // 1. Put an entry for each depth 0 to 256 in a session's count stack, each

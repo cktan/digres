@@ -1003,7 +1003,12 @@ no rw-edge.
   never starts before the rows it is to take are committed. A
   rollback to a savepoint drops what was counted since it, and so
   for the delete markers of §11. At 10k rows or 128 MB the table
-  is queued, and both counts start again at 0. A prepared
+  is queued, and both counts start again at 0. A delete of a delta
+  row does not take its row off the count, so the job can find too
+  few rows: it then puts the rows it found back into the count,
+  and a table that has two such jobs in a row has a fifth of a row
+  group taken off the count, so that it is not read at each
+  commit (dg issue 52). A prepared
   transaction's counts go with it, in a function that sm1 runs
   when its `COMMIT PREPARED` commits it (`sm3::commit_prepared`),
   added once to a transaction, though its prepare fail and be

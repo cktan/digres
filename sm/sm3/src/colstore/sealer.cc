@@ -68,6 +68,8 @@ struct sealer_t {
      (../../COLSTORE.md §11.4): tried each second. */
   std::set<tbl_ver_t> cleanups;
   std::unordered_map<uint64_t, col_delta_t> counts; /* delta rows put */
+  /* Jobs of a table in a row that found too few rows (dg issue 52). */
+  std::unordered_map<uint64_t, uint32_t> fruitless;
   bool stop = false;
   bool busy = false; /* a table is being sealed */
   std::thread thread;
@@ -94,18 +96,68 @@ void enqueue_locked(sealer_t *z, uint64_t oid, uint64_t rg_id = 0,
 }
 
 /*
+ * Whether the count n is a full row group's rows, its bytes in place,
+ * or its bytes in all (../../COLSTORE.md §7,
+ * ../../COLANNEX_PLAN.md §6.1).
+ */
+bool count_full(const catalog_t *cat, const col_delta_t &n) {
+  return n.rows >= rg_rows(cat) || n.bytes >= rg_bytes(cat) ||
+         n.total >= rg_total_bytes(cat);
+}
+
+/*
+ * A job of table oid found too few rows, in found: the count would be
+ * 0 otherwise, as the job's trigger set it, though the delta store
+ * holds found (dg issue 52: a delete of a delta row does not take its
+ * row from the count). after_seal is true when the job sealed a row
+ * group before: its rows left over are no sign of a hovering table.
+ * 1. Add found to the count: the rows put since the trigger are in it.
+ * 2. After a second job in a row with too few rows, the table hovers
+ *    just under a full row group, and a commit would start a job each
+ *    time: take a fifth of a row group off the count, so the next job
+ *    comes after that many rows put.
+ * 3. A full count queues the table again.
+ */
+void count_found(sealer_t *z, uint64_t oid, const col_delta_t &found,
+                 bool after_seal) {
+  std::lock_guard<std::mutex> h(z->mu);
+  col_delta_t seed = found;
+  if (after_seal) {
+    z->fruitless.erase(oid);
+  }
+  if (!after_seal && ++z->fruitless[oid] >= 2) {
+    seed.rows -= std::min<uint64_t>(seed.rows, rg_rows(z->cat) / 5);
+    seed.bytes -= std::min<uint64_t>(seed.bytes, rg_bytes(z->cat) / 5);
+    seed.total -= std::min<uint64_t>(seed.total, rg_total_bytes(z->cat) / 5);
+  }
+  col_delta_t &n = z->counts[oid];
+  n.rows += seed.rows;
+  n.bytes += seed.bytes;
+  n.total += seed.total;
+  if (count_full(z->cat, n)) {
+    n = col_delta_t();
+    enqueue_locked(z, oid);
+  }
+}
+
+/*
  * Seal table oid until its delta store has too few rows, each row
  * group in a transaction of its own (tbl_seal); a retryable failure
  * tries the row group again, once. A table dropped since ends the job.
+ * Too few rows are the count again (count_found).
  */
 void seal_table(sealer_t *z, session_t *ss, uint64_t oid) {
   int retries = 1;
+  bool any_sealed = false;
   for (;;) {
     bool sealed = false;
-    if (tbl_seal(ss, oid, sealed) == 0) {
+    col_delta_t found;
+    if (tbl_seal(ss, oid, sealed, found) == 0) {
       if (!sealed) {
+        count_found(z, oid, found, any_sealed);
         return;
       }
+      any_sealed = true;
       continue;
     }
     bool again = sm1::retryable() == 1 && retries-- > 0;
@@ -473,10 +525,7 @@ void sealer_count(const catalog_t *cat, uint64_t oid, const col_delta_t &d) {
   n.rows += d.rows;
   n.bytes += d.bytes;
   n.total += d.total;
-  // A full row group's rows, its bytes in place, or its bytes in all
-  // (../../COLSTORE.md §7, ../../COLANNEX_PLAN.md §6.1).
-  if (n.rows >= rg_rows(cat) || n.bytes >= rg_bytes(cat) ||
-      n.total >= rg_total_bytes(cat)) {
+  if (count_full(cat, n)) {
     n = col_delta_t();
     enqueue_locked(z, oid);
   }

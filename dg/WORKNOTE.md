@@ -14461,3 +14461,15 @@ measures of the moves into ty, steps 458 to 464.
   `prepare_held.use_count()`.
 - **Test**: `sm/sm3/test/test_colstore.cc`: all stale, a wide
   fresh range, NaN and infinity only, a second prepare.
+
+## Step 500: a seal job that finds too few rows keeps the count
+
+- **Before**: a trigger set the count of a table to 0. A delete of
+  a delta row did not take its row off, so a job could find too few
+  rows. The next 99 rows then did not start a seal (dg issue 52).
+- **Now**: the job puts the rows it found back into the count.
+  After two such jobs in a row, a fifth of a row group comes off
+  it, so a table that hovers under a row group is not read at each
+  commit.
+- **Test**: `sm/sm3/test/test_colstore.cc`, the reproduction of the
+  issue, and a table that hovers.

@@ -1650,7 +1650,7 @@ list, still gets its floor (2,000 values, where the sample sees
 
 ### dg issue 52: a DELETE in the delta store can delay a seal
 
-**In progress (P3), on `wip-dg-issue-52`, reproduced 2026-12-20.** The count toward
+**Closed 2026-12-21 (was P3), reproduced 2026-12-20.** The count toward
 a seal never goes down when a transaction deletes a row of the
 delta store. The sealer can then start a seal too early, find
 too few rows, and start its count again at 0. A full row group
@@ -1666,14 +1666,20 @@ is the fault of dg issue 48 without a rollback.
 3. Commit one more row, and wait for the sealer to become idle.
    100 rows are live, and there is no row group.
 
-**What closes it.** Options, not yet chosen:
+**The fix.** The job that finds too few rows puts them back into the
+count, where it left 0. A delete does not take its row off the
+count, and an update of a delta row does not add one, so the
+delete is the only count that is too high. After two such jobs in a
+row, the count also falls by a fifth of a row group. A table that
+hovers under a full row group, with a delete and an insert in each
+commit, is then read once for each fifth of a row group put in, not
+at each commit. The cost: after two such jobs, the seal can start
+up to a fifth of a row group of rows late. A job that follows a seal
+does not count as one of the two.
 
-- Subtract a deleted delta row from the count. The delete must
-  then know the row's bytes.
-- Start the count at the rows the job found, not at 0. A table
-  that stays just under a full row group, with an insert and a
-  delete in each transaction, would then read its delta store
-  in a job at each commit.
+**Tests.** `sm/sm3/test/test_colstore.cc`: the reproduction of this
+issue seals at 100 live rows, where it did not; two deletes with
+inserts, then 1 row, do not seal, and 20 more do.
 
 ### dg issue 53: ANALYZE undercounts a skewed column's values
 
