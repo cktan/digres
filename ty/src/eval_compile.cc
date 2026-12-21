@@ -29,7 +29,8 @@ namespace ty_internal {
 
 /* The name of a type; see eval_prog.h. */
 const char *vtype_name(vtype_t t) {
-  static const char *const name[] = {"i16", "i32", "i64", "f32", "f64", "bool"};
+  static const char *const name[] = {"i16", "i32",  "i64", "f32",
+                                     "f64", "bool", "d64", "d128"};
   return name[int(t)];
 }
 
@@ -46,7 +47,7 @@ struct compile_error_t {};
 
 /* A type by its name, into t: false if it names none. */
 bool type_of(std::string_view name, vtype_t &t) {
-  for (int i = 0; i <= int(vtype_t::boolean); i++) {
+  for (int i = 0; i <= int(vtype_t::d128); i++) {
     if (name == vtype_name(vtype_t(i))) {
       t = vtype_t(i);
       return true;
@@ -58,6 +59,45 @@ bool type_of(std::string_view name, vtype_t &t) {
 /* Whether t is an integer type. */
 bool is_int(vtype_t t) {
   return vtype_t::i16 == t || vtype_t::i32 == t || vtype_t::i64 == t;
+}
+
+/* Whether t is a decimal's value type. */
+bool is_dec(vtype_t t) { return vtype_t::d64 == t || vtype_t::d128 == t; }
+
+/*
+ * The integer in the text s, [+-]digits, of at most 36 digits, into *v.
+ * Returns 0, or -1 if it has no digit or more than 36.
+ */
+int parse_dec128_value(const char *s, ty_int128_t *v) {
+  bool neg = false;
+  if ('-' == *s || '+' == *s) {
+    neg = '-' == *s++;
+  }
+  if ('\0' == *s) {
+    return -1;
+  }
+  ty_int128_t x = 0;
+  int digits = 0;
+  for (; '\0' != *s; s++) {
+    if (*s < '0' || *s > '9' || ++digits > TY_DEC128_MAX_DIGITS) {
+      return -1;
+    }
+    x = x * 10 + (*s - '0');
+  }
+  *v = neg ? -x : x;
+  return 0;
+}
+
+/* The text of an integer of at most 38 digits. */
+std::string dec128_text(ty_int128_t v) {
+  const bool neg = v < 0;
+  unsigned __int128 u = neg ? -(unsigned __int128)v : (unsigned __int128)v;
+  std::string d;
+  do {
+    d.insert(d.begin(), char('0' + int(u % 10)));
+    u /= 10;
+  } while (u > 0);
+  return neg ? "-" + d : d;
 }
 
 /* Whether t is a float type. */
@@ -132,6 +172,10 @@ bool binary_op(const std::string &base, op_t &op) {
 bool cast_ok(vtype_t f, vtype_t t) {
   if (f == t) {
     return false;
+  }
+  // A decimal64's value is a decimal128's, at the same scale.
+  if (is_dec(f) || is_dec(t)) {
+    return vtype_t::d64 == f && vtype_t::d128 == t;
   }
   if (vtype_t::boolean == f || vtype_t::boolean == t) {
     return vtype_t::i32 == f || vtype_t::i32 == t;
@@ -237,6 +281,18 @@ struct compiler_t {
         break;
       case vtype_t::f64:
         rc = ty_fp64_parse(t, &k.d, nullptr, nullptr);
+        break;
+      case vtype_t::d64: {
+        rc = ty_int64_parse(t, f.text.size(), &k.i);
+        if (0 == rc &&
+            (k.i > TY_DEC64_MAX_VALUE || k.i < -TY_DEC64_MAX_VALUE)) {
+          rc = -1;
+        }
+        k.wide = k.i;
+        break;
+      }
+      case vtype_t::d128:
+        rc = parse_dec128_value(t, &k.wide);
         break;
       case vtype_t::boolean:
         break;
@@ -418,7 +474,8 @@ struct compiler_t {
     // Add to compare: two operands of t.
     if (binary_op(n.base, op)) {
       const bool arith = !n.base.starts_with("cmp.");
-      if ((arith && vtype_t::boolean == t) || (op_t::mod == op && !is_int(t))) {
+      if ((arith && vtype_t::boolean == t) || (op_t::mod == op && !is_int(t)) ||
+          (op_t::div == op && is_dec(t))) {
         fail(f.items[0], head + " is not an operator");
       }
       arity(f, 2);
@@ -428,6 +485,18 @@ struct compiler_t {
       emit(f, in);
       pop();
       return arith ? s : b;
+    }
+    if ("widemul" == n.base) {
+      if (vtype_t::d64 != t) {
+        fail(f.items[0], head + " is not an operator");
+      }
+      arity(f, 2);
+      expr(f.items[1], &s);
+      expr(f.items[2], &s);
+      in.op = op_t::widemul;
+      emit(f, in);
+      pop();
+      return {vtype_t::d128, n.vec};
     }
     if ("not" == n.base || "and" == n.base || "or" == n.base) {
       if (vtype_t::boolean != t) {
@@ -638,11 +707,12 @@ struct compiler_t {
 /* The name of an instruction's operation and types, as the text has it. */
 std::string instr_name(const ty_prog_t *p, const instr_t &in) {
   static const char *const base[] = {
-      "load",   "local.set", "local.get", "const",  "splat",   "add",
-      "sub",    "mul",       "div",       "mod",    "cmp.eq",  "cmp.ne",
-      "cmp.lt", "cmp.le",    "cmp.gt",    "cmp.ge", "not",     "and",
-      "or",     "isnull",    "isnotnull", "istrue", "isfalse", "cast",
-      "select", "br",        "br.ifnot",  "br.and", "br.or",   "ret"};
+      "load",   "local.set", "local.get", "const",    "splat",   "add",
+      "sub",    "mul",       "div",       "mod",      "cmp.eq",  "cmp.ne",
+      "cmp.lt", "cmp.le",    "cmp.gt",    "cmp.ge",   "not",     "and",
+      "or",     "isnull",    "isnotnull", "istrue",   "isfalse", "cast",
+      "select", "widemul",   "br",        "br.ifnot", "br.and",  "br.or",
+      "ret"};
   std::string s = base[int(in.op)];
   switch (in.op) {
   case op_t::load:
@@ -682,6 +752,12 @@ std::string instr_name(const ty_prog_t *p, const instr_t &in) {
       break;
     case vtype_t::boolean:
       ty_print(0 != k.i, s);
+      break;
+    case vtype_t::d64:
+      ty_print(int64_t(k.i), s);
+      break;
+    case vtype_t::d128:
+      s += dec128_text(k.wide);
       break;
     }
     return s;
@@ -752,7 +828,9 @@ static_assert(int(ty_internal::vtype_t::i16) == TY_EVAL_I16 &&
               int(ty_internal::vtype_t::i64) == TY_EVAL_I64 &&
               int(ty_internal::vtype_t::f32) == TY_EVAL_F32 &&
               int(ty_internal::vtype_t::f64) == TY_EVAL_F64 &&
-              int(ty_internal::vtype_t::boolean) == TY_EVAL_BOOL);
+              int(ty_internal::vtype_t::boolean) == TY_EVAL_BOOL &&
+              int(ty_internal::vtype_t::d64) == TY_EVAL_D64 &&
+              int(ty_internal::vtype_t::d128) == TY_EVAL_D128);
 
 /* A slot's type and vector-ness, as ty_eval.h gives them. */
 static ty_eval_slot_t slot_of(const ty_internal::slot_type_t &s) {

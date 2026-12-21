@@ -41,11 +41,11 @@ namespace {
 struct slot_t {
   bool vec = false;
   const void *values = nullptr; /* a vector's: own.data(), or a view */
-  std::vector<uint64_t> own;    /* max_n values of 8 bytes at most */
+  std::vector<uint64_t> own;    /* max_n values of 16 bytes at most */
   std::vector<uint8_t> flags;   /* a vector's: max_n */
   bool clear = false;           /* a vector's flags are all 0, unwritten */
   std::vector<ty_rowerr_t> err; /* a vector's errors */
-  uint64_t scalar = 0;          /* a scalar's value, in its first bytes */
+  ty_int128_t scalar = 0;       /* a scalar's value, in its first bytes */
   uint8_t sflag = 0;            /* a scalar's flag */
   uint8_t scode = 0;            /* a scalar's error, if it failed */
 };
@@ -55,7 +55,26 @@ template <typename T> struct as_t {
   typedef T type;
 };
 
-/* Call f with the C type of t: int16_t to double, and uint8_t for bool. */
+/*
+ * A decimal's value in a vector, as a type of its own so that a dispatch
+ * tells it from an int64_t: the machine adds and compares it as the
+ * decimals do, and fails past 17 or 36 digits. Same size and alignment as
+ * its value.
+ */
+struct d64_v {
+  int64_t v;
+};
+struct d128_v {
+  ty_int128_t v;
+};
+template <typename T>
+inline constexpr bool is_dec_v =
+    std::is_same_v<T, d64_v> || std::is_same_v<T, d128_v>;
+
+/*
+ * Call f with the C type of t: int16_t to double, uint8_t for bool, d64_v
+ * and d128_v for the decimals.
+ */
 template <typename F> auto by_type(vtype_t t, F &&f) {
   switch (t) {
   case vtype_t::i16:
@@ -68,6 +87,10 @@ template <typename F> auto by_type(vtype_t t, F &&f) {
     return f(as_t<float>{});
   case vtype_t::f64:
     return f(as_t<double>{});
+  case vtype_t::d64:
+    return f(as_t<d64_v>{});
+  case vtype_t::d128:
+    return f(as_t<d128_v>{});
   case vtype_t::boolean:
   default:
     return f(as_t<uint8_t>{});
@@ -78,7 +101,7 @@ template <typename F> auto by_type(vtype_t t, F &&f) {
  * Fill out with n copies of v: 64 bytes at a time, then 16, then the rest.
  * GCC leaves the plain loop scalar.
  */
-template <typename T> void fill(T *out, T v, uint32_t n) {
+template <typename T> void fill_simd(T *out, T v, uint32_t n) {
   constexpr uint32_t L = 16 / sizeof(T);
   typedef T vec_t __attribute__((vector_size(16)));
   vec_t x;
@@ -97,6 +120,20 @@ template <typename T> void fill(T *out, T v, uint32_t n) {
   }
   for (; i < n; i++) {
     out[i] = v;
+  }
+}
+
+/* Fill out with n copies of v: a decimal64 as an int64_t; 128 bits by a loop.
+ */
+template <typename T> void fill(T *out, T v, uint32_t n) {
+  if constexpr (std::is_same_v<T, d64_v>) {
+    fill_simd(reinterpret_cast<int64_t *>(out), v.v, n);
+  } else if constexpr (std::is_same_v<T, d128_v>) {
+    for (uint32_t i = 0; i < n; i++) {
+      out[i] = v;
+    }
+  } else {
+    fill_simd(out, v, n);
   }
 }
 
@@ -159,6 +196,26 @@ int vec_arith(op_t, uint32_t, uint8_t *, const uint8_t *, const uint8_t *,
   return 0;
 }
 
+/* The decimals' vector operations: add, sub and mul; div and mod have none. */
+int vec_arith(op_t op, uint32_t n, uint8_t *fa, const d64_v *a,
+              const uint8_t *fb, const d64_v *b, d64_v *out,
+              std::vector<ty_rowerr_t> &err) {
+  const int64_t *x = &a->v, *y = &b->v;
+  int64_t *o = &out->v;
+  return op_t::add == op   ? tyvec_dec64_add(n, fa, x, fb, y, o, err)
+         : op_t::sub == op ? tyvec_dec64_sub(n, fa, x, fb, y, o, err)
+                           : tyvec_dec64_mul(n, fa, x, fb, y, o, err);
+}
+int vec_arith(op_t op, uint32_t n, uint8_t *fa, const d128_v *a,
+              const uint8_t *fb, const d128_v *b, d128_v *out,
+              std::vector<ty_rowerr_t> &err) {
+  const ty_int128_t *x = &a->v, *y = &b->v;
+  ty_int128_t *o = &out->v;
+  return op_t::add == op   ? tyvec_dec128_add(n, fa, x, fb, y, o, err)
+         : op_t::sub == op ? tyvec_dec128_sub(n, fa, x, fb, y, o, err)
+                           : tyvec_dec128_mul(n, fa, x, fb, y, o, err);
+}
+
 /* The vector compares, by op: ty_vec.h's. */
 #define VEC_CMP(T, TY)                                                         \
   void vec_cmp(op_t op, uint32_t n, uint8_t *f, const T *a, const T *b,        \
@@ -190,6 +247,35 @@ VEC_CMP(int64_t, int64)
 VEC_CMP(float, fp32)
 VEC_CMP(double, fp64)
 VEC_CMP(uint8_t, bool)
+/* A decimal64's values order as the integers do. */
+void vec_cmp(op_t op, uint32_t n, uint8_t *f, const d64_v *a, const d64_v *b,
+             uint8_t *out) {
+  vec_cmp(op, n, f, &a->v, &b->v, out);
+}
+void vec_cmp(op_t op, uint32_t n, uint8_t *f, const d128_v *a, const d128_v *b,
+             uint8_t *out) {
+  const ty_int128_t *x = &a->v, *y = &b->v;
+  switch (op) {
+  case op_t::eq:
+    tyvec_dec128_eq(n, f, x, y, out);
+    break;
+  case op_t::ne:
+    tyvec_dec128_ne(n, f, x, y, out);
+    break;
+  case op_t::lt:
+    tyvec_dec128_lt(n, f, x, y, out);
+    break;
+  case op_t::le:
+    tyvec_dec128_le(n, f, x, y, out);
+    break;
+  case op_t::gt:
+    tyvec_dec128_gt(n, f, x, y, out);
+    break;
+  default:
+    tyvec_dec128_ge(n, f, x, y, out);
+    break;
+  }
+}
 
 /* The scalar operations of two numbers, by op: the error, or TY_OK. */
 #define SCALAR_ARITH(T, TY)                                                    \
@@ -232,6 +318,26 @@ SCALAR_ARITH(float, fp32)
 SCALAR_ARITH(double, fp64)
 ty_errnum_t scalar_arith(op_t, uint8_t, uint8_t, uint8_t *) { return TY_OK; }
 
+/* The decimals' scalar operations, at scale 0: the error, or TY_OK. */
+ty_errnum_t scalar_arith(op_t op, d64_v a, d64_v b, d64_v *r) {
+  const ty_dec64_t x = {a.v, 0}, y = {b.v, 0};
+  ty_dec64_t z = {0, 0};
+  const int rc = op_t::add == op   ? ty_dec64_add(&x, &y, &z)
+                 : op_t::sub == op ? ty_dec64_sub(&x, &y, &z)
+                                   : ty_dec64_mul(&x, &y, &z);
+  r->v = z.value;
+  return 0 == rc ? TY_OK : ty_errnum();
+}
+ty_errnum_t scalar_arith(op_t op, d128_v a, d128_v b, d128_v *r) {
+  const ty_dec128_t x = {a.v, 0}, y = {b.v, 0};
+  ty_dec128_t z = {0, 0};
+  const int rc = op_t::add == op   ? ty_dec128_add(&x, &y, &z)
+                 : op_t::sub == op ? ty_dec128_sub(&x, &y, &z)
+                                   : ty_dec128_mul(&x, &y, &z);
+  r->v = z.value;
+  return 0 == rc ? TY_OK : ty_errnum();
+}
+
 /* The scalar compares, by op. */
 #define SCALAR_CMP(T, TY, C)                                                   \
   bool scalar_cmp(op_t op, T a, T b) {                                         \
@@ -256,6 +362,24 @@ SCALAR_CMP(int64_t, int64, )
 SCALAR_CMP(float, fp32, )
 SCALAR_CMP(double, fp64, )
 SCALAR_CMP(uint8_t, bool, bool)
+/* The values of a decimal order as the decimals do. */
+bool scalar_cmp(op_t op, d64_v a, d64_v b) { return scalar_cmp(op, a.v, b.v); }
+bool scalar_cmp(op_t op, d128_v a, d128_v b) {
+  switch (op) {
+  case op_t::eq:
+    return a.v == b.v;
+  case op_t::ne:
+    return a.v != b.v;
+  case op_t::lt:
+    return a.v < b.v;
+  case op_t::le:
+    return a.v <= b.v;
+  case op_t::gt:
+    return a.v > b.v;
+  default:
+    return a.v >= b.v;
+  }
+}
 
 /*
  * A cast of v, of F, to T, into *r: TY_OK, or why it fails. Integers narrow
@@ -264,7 +388,15 @@ SCALAR_CMP(uint8_t, bool, bool)
  * 1, and not 0.
  */
 template <typename F, typename T> ty_errnum_t cast_one(F v, T *r) {
-  if constexpr (std::is_same_v<F, uint8_t>) {
+  if constexpr (is_dec_v<F> || is_dec_v<T>) {
+    // The compiler takes d64 to d128 alone: the same value, widened.
+    if constexpr (std::is_same_v<F, d64_v> && std::is_same_v<T, d128_v>) {
+      r->v = v.v;
+      return TY_OK;
+    } else {
+      return TY_ERR_INVALID;
+    }
+  } else if constexpr (std::is_same_v<F, uint8_t>) {
     *r = T(ty_bool_to_int32(0 != v));
     return TY_OK;
   } else if constexpr (std::is_same_v<T, uint8_t>) {
@@ -324,9 +456,12 @@ struct ty_run_t {
 
 namespace {
 
-/* A slot's arrays, for vectors of max_n rows. */
-void size_slot(slot_t &s, uint32_t max_n) {
-  s.own.assign(max_n ? max_n : 1, 0);
+/*
+ * A slot's arrays, for vectors of max_n rows: words of 8 bytes for each, 2
+ * if the program has a 16-byte value.
+ */
+void size_slot(slot_t &s, uint32_t max_n, uint32_t words) {
+  s.own.assign(size_t(max_n ? max_n : 1) * words, 0);
   s.flags.assign(max_n ? max_n : 1, 0);
 }
 
@@ -389,10 +524,10 @@ void select_vec(ty_run_t *r, slot_t &c, slot_t &x, slot_t &y, uint32_t n) {
     uint8_t code = 0;
     if (f & TY_VEC_NOTVALID) {
       of[i] = TY_VEC_NOTVALID;
-      out[i] = T(0);
+      out[i] = T{};
     } else if (f & TY_VEC_ERROR) {
       of[i] = TY_VEC_ERROR;
-      out[i] = T(0);
+      out[i] = T{};
       code = cc.empty() ? 0 : cc[i];
     } else if (0 == (f & TY_VEC_NULL) && 0 != cv[i]) {
       of[i] = x.flags[i];
@@ -422,7 +557,7 @@ void cast_vec(ty_run_t *r, slot_t &s, uint32_t n) {
   const F *v = static_cast<const F *>(s.values);
   T *out = reinterpret_cast<T *>(r->spare.data());
   for (uint32_t i = 0; i < n; i++) {
-    out[i] = T(0);
+    out[i] = T{};
     if (0 == (s.flags[i] & TY_VEC_SKIP)) {
       const ty_errnum_t why = cast_one<F, T>(v[i], &out[i]);
       if (TY_OK != why) {
@@ -437,7 +572,7 @@ void cast_vec(ty_run_t *r, slot_t &s, uint32_t n) {
 /* A scalar's cast, into s. */
 template <typename F, typename T> void cast_scalar(slot_t &s) {
   if (0 == (s.sflag & (TY_VEC_NULL | TY_VEC_ERROR))) {
-    T out = T(0);
+    T out = T{};
     const ty_errnum_t why = cast_one<F, T>(get<F>(s), &out);
     if (TY_OK != why) {
       s.sflag |= TY_VEC_ERROR;
@@ -525,6 +660,10 @@ int run(ty_run_t *r, uint32_t n, const ty_arg_t *args, ty_result_t *result) {
           put<T>(s, k.f);
         } else if constexpr (std::is_same_v<T, double>) {
           put<T>(s, k.d);
+        } else if constexpr (std::is_same_v<T, d64_v>) {
+          put<T>(s, d64_v{int64_t(k.i)});
+        } else if constexpr (std::is_same_v<T, d128_v>) {
+          put<T>(s, d128_v{k.wide});
         } else {
           put<T>(s, T(k.i));
         }
@@ -578,7 +717,7 @@ int run(ty_run_t *r, uint32_t n, const ty_arg_t *args, ty_result_t *result) {
           take_spare(r, a);
           a.clear = clear && 0 == marked;
         } else if (!scalar_skip(a, b)) {
-          T out = T(0);
+          T out = T{};
           const ty_errnum_t why =
               scalar_arith(in.op, get<T>(a), get<T>(b), &out);
           if (TY_OK != why) {
@@ -589,6 +728,24 @@ int run(ty_run_t *r, uint32_t n, const ty_arg_t *args, ty_result_t *result) {
           }
         }
       });
+      sp--;
+      break;
+    }
+    case op_t::widemul: {
+      // Two d64 to their exact product, a d128: it cannot fail.
+      slot_t &a = st[sp - 2], &b = st[sp - 1];
+      if (in.vec) {
+        const bool clear = a.clear && b.clear;
+        tyvec_dec64_widemul(n, flags_of(a, n),
+                            static_cast<const int64_t *>(a.values), flags_b(b),
+                            static_cast<const int64_t *>(b.values),
+                            reinterpret_cast<ty_int128_t *>(r->spare.data()));
+        tyvec_err_merge(n, a.flags.data(), a.err, b.err);
+        take_spare(r, a);
+        a.clear = clear;
+      } else if (!scalar_skip(a, b)) {
+        put<d128_v>(a, d128_v{(ty_int128_t)get<int64_t>(a) * get<int64_t>(b)});
+      }
       sp--;
       break;
     }
@@ -784,6 +941,22 @@ int run(ty_run_t *r, uint32_t n, const ty_arg_t *args, ty_result_t *result) {
 
 } // namespace
 
+/* Whether the program holds a 16-byte value: a d128, or a widemul. */
+static bool has_wide(const ty_prog_t *p) {
+  for (const name_t &n : p->params) {
+    if (vtype_t::d128 == n.type.type) {
+      return true;
+    }
+  }
+  for (const instr_t &in : p->code) {
+    if (vtype_t::d128 == in.type || vtype_t::d128 == in.to ||
+        op_t::widemul == in.op) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /* A thread's state for a program; see ty_eval.h. */
 int ty_run_new(const ty_prog_t *prog, uint32_t max_n, ty_run_t **out) {
   *out = nullptr;
@@ -792,32 +965,42 @@ int ty_run_new(const ty_prog_t *prog, uint32_t max_n, ty_run_t **out) {
     std::unique_ptr<ty_run_t> r(new ty_run_t);
     r->prog = prog;
     r->max_n = max_n;
+    const uint32_t words = has_wide(prog) ? 2 : 1;
     r->stack.resize(prog->max_depth);
     r->locals.resize(prog->locals.size());
     for (slot_t &s : r->stack) {
-      size_slot(s, max_n);
+      size_slot(s, max_n, words);
     }
     for (slot_t &s : r->locals) {
-      size_slot(s, max_n);
+      size_slot(s, max_n, words);
     }
     // Each constant a splat takes, as a vector of max_n rows.
     r->cached.resize(prog->splat_consts.size());
     for (size_t i = 0; i < r->cached.size(); i++) {
       slot_t &s = r->cached[i];
       const konst_t &k = prog->consts[prog->splat_consts[i]];
-      size_slot(s, max_n);
+      size_slot(s, max_n, words);
       s.vec = true;
       s.clear = !k.null;
       memset(s.flags.data(), k.null ? TY_VEC_NULL : 0, max_n);
       by_type(k.type, [&](auto t) {
         using T = typename decltype(t)::type;
-        const T v = std::is_same_v<T, float>    ? T(k.f)
-                    : std::is_same_v<T, double> ? T(k.d)
-                                                : T(k.i);
+        T v{};
+        if constexpr (std::is_same_v<T, float>) {
+          v = k.f;
+        } else if constexpr (std::is_same_v<T, double>) {
+          v = k.d;
+        } else if constexpr (std::is_same_v<T, d64_v>) {
+          v = d64_v{int64_t(k.i)};
+        } else if constexpr (std::is_same_v<T, d128_v>) {
+          v = d128_v{k.wide};
+        } else {
+          v = T(k.i);
+        }
         fill(reinterpret_cast<T *>(s.own.data()), v, max_n);
       });
     }
-    r->spare.assign(max_n ? max_n : 1, 0);
+    r->spare.assign(size_t(max_n ? max_n : 1) * words, 0);
     r->spare_flags.assign(max_n ? max_n : 1, 0);
     *out = r.release();
     return 0;

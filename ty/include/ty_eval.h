@@ -56,7 +56,10 @@
 typedef struct ty_prog_t ty_prog_t;
 typedef struct ty_run_t ty_run_t;
 
-/* A type of the language, as its C type: int16_t, ..., uint8_t for bool. */
+/*
+ * A type of the language, as its C type: int16_t, ..., uint8_t for bool,
+ * int64_t for d64 and ty_int128_t for d128.
+ */
 typedef enum ty_eval_type_t {
   TY_EVAL_I16,
   TY_EVAL_I32,
@@ -64,6 +67,8 @@ typedef enum ty_eval_type_t {
   TY_EVAL_F32,
   TY_EVAL_F64,
   TY_EVAL_BOOL,
+  TY_EVAL_D64,  /* a decimal64's value, an int64_t: its scale is the caller's */
+  TY_EVAL_D128, /* a decimal128's value, a ty_int128_t, 16-byte aligned */
 } ty_eval_type_t;
 
 /* A parameter's or a result's type, and whether it is a vector. */

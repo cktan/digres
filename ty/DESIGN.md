@@ -1160,6 +1160,12 @@ compares, and the flag and bool operations are built.
   bits. A decimal128's fails with RANGE past 36 digits, and
   changes nothing then.
 
+- **The engine's `d64` and `d128` call these** (`EVAL_PLAN.md`
+  §4): `add.d64.v` is `tyvec_dec64_add`, `widemul.d64.v` is
+  `tyvec_dec64_widemul`, `mul.d128.v` is `tyvec_dec128_mul`, and
+  the compares of `d64` are the int64's. A program holds a decimal's
+  value alone, and its scale stays with its caller.
+
 The tests are `test/test_vec.cc`: each row against the scalar
 `ty_intN_add`, `_sub`, `_mul`, `_div` and `_mod`, at sizes around
 the vector's lanes and the loop's blocks; each failing row marked

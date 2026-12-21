@@ -16,17 +16,23 @@
 #include <string>
 #include <vector>
 
+#include "ty_decimal.h"
+
 namespace ty_internal {
 
-/* The types of the language. */
-enum class vtype_t : uint8_t { i16, i32, i64, f32, f64, boolean };
+/*
+ * The types of the language. d64 and d128 are a decimal64's and a
+ * decimal128's integer value: the scale is the caller's, so a program
+ * adds, subtracts, multiplies and compares the values alone.
+ */
+enum class vtype_t : uint8_t { i16, i32, i64, f32, f64, boolean, d64, d128 };
 
-/* The name of a type: i16, i32, i64, f32, f64, bool. */
+/* The name of a type: i16, i32, i64, f32, f64, bool, d64, d128. */
 const char *vtype_name(vtype_t t);
 
 /* The bytes of a type's value in a vector. */
 inline uint32_t vtype_size(vtype_t t) {
-  static const uint8_t size[] = {2, 4, 8, 4, 8, 1};
+  static const uint8_t size[] = {2, 4, 8, 4, 8, 1, 8, 16};
   return size[int(t)];
 }
 
@@ -64,9 +70,10 @@ enum class op_t : uint8_t {
   isnotnull,
   istrue,
   isfalse,
-  cast,   /* to the type in to */
-  select, /* of vectors c, x, y: x where c is true, else y */
-  br,     /* jump to a */
+  cast,    /* to the type in to */
+  select,  /* of vectors c, x, y: x where c is true, else y */
+  widemul, /* of two d64: their exact product, a d128 */
+  br,      /* jump to a */
   /*
    * Pop a scalar condition: if it failed, push a failed value of type, with
    * its error, and jump to b; if it is not true, jump to a; else go on.
@@ -90,9 +97,10 @@ struct instr_t {
 struct konst_t {
   vtype_t type = vtype_t::i32;
   bool null = false;
-  int64_t i = 0; /* an integer's, or a bool's 0 or 1 */
-  double d = 0;  /* an f64's */
-  float f = 0;   /* an f32's */
+  int64_t i = 0;        /* an integer's, or a bool's 0 or 1 */
+  double d = 0;         /* an f64's */
+  float f = 0;          /* an f32's */
+  ty_int128_t wide = 0; /* a d64's or a d128's value */
 };
 
 /* A parameter, or a local, by its name. */

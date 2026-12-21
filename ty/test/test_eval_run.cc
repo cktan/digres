@@ -292,3 +292,152 @@ TEST_CASE("a run raises the error of each path") {
   const uint8_t fb[] = {0, TY_VEC_NULL};
   CHECK(run<int16_t>(p6, 2, {{big, fb}}) == "0 1\n1 null\n");
 }
+
+namespace {
+
+/* ty_int128_t as text, for a failed check's message. */
+std::string wide_text(ty_int128_t v) {
+  const bool neg = v < 0;
+  unsigned __int128 u = neg ? -(unsigned __int128)v : (unsigned __int128)v;
+  std::string d;
+  do {
+    d.insert(d.begin(), char('0' + int(u % 10)));
+    u /= 10;
+  } while (u > 0);
+  return neg ? "-" + d : d;
+}
+
+/* Run p, a vector program, on n rows of args; the result, or null. */
+const ty_result_t *run_raw(prog_run_t &p, uint32_t n,
+                           const std::vector<ty_arg_t> &args, ty_result_t &r) {
+  return 0 == ty_run(p.run, n, args.data(), &r) ? &r : nullptr;
+}
+
+} // namespace
+
+// Verify that a program computes TPC-H's Q1 expressions on decimals, exactly.
+// 1. disc_price = price * (100 - discount), and charge = disc_price * (100
+//    + tax): scale 2 columns, so scales 4 and 6, with d64's widemul.
+// 2. 60 random rows, a null and a not valid row among them.
+// 3. Each row is the product in 128 bits; a null row is null.
+TEST_CASE("a run computes decimal expressions in 128 bits, exactly") {
+  prog_run_t p("(fn [price:d64.v disc:d64.v tax:d64.v]\n"
+               "  (mul.d128.v\n"
+               "    (widemul.d64.v price (sub.d64.v (splat.d64 100) disc))\n"
+               "    (cast.d64.d128.v (add.d64.v (splat.d64 100) tax))))");
+  CHECK(TY_EVAL_D64 == ty_prog_param(p.prog, 0).type);
+  CHECK(TY_EVAL_D128 == ty_prog_result(p.prog).type);
+  // 1. and 2. The rows.
+  const uint32_t n = 60;
+  std::vector<int64_t> price(n), disc(n), tax(n);
+  std::vector<uint8_t> f(n, 0);
+  for (uint32_t i = 0; i < n; i++) {
+    price[i] = 90000 + int64_t(i) * 1700000007LL % 99999999999LL;
+    disc[i] = i % 11;
+    tax[i] = i % 9;
+  }
+  f[7] = TY_VEC_NULL;
+  f[20] = TY_VEC_NOTVALID;
+  ty_result_t r;
+  REQUIRE(nullptr != run_raw(p, n,
+                             {{price.data(), f.data()},
+                              {disc.data(), nullptr},
+                              {tax.data(), nullptr}},
+                             r));
+  // 3. The products.
+  const ty_int128_t *out = static_cast<const ty_int128_t *>(r.values);
+  for (uint32_t i = 0; i < n; i++) {
+    if (7 == i) {
+      CHECK(0 != (r.flags[i] & TY_VEC_NULL));
+    } else if (20 == i) {
+      CHECK(0 != (r.flags[i] & TY_VEC_NOTVALID));
+    } else {
+      const ty_int128_t want =
+          (ty_int128_t)price[i] * (100 - disc[i]) * (100 + tax[i]);
+      CHECK_MESSAGE(out[i] == want, wide_text(out[i]), " != ", wide_text(want));
+      CHECK(0 == r.flags[i]);
+    }
+  }
+}
+
+// Verify decimal compares of both widths, and constants wider than 64 bits.
+// 1. d64: x < 5 and x = -7, on rows at the edges.
+// 2. d128: x > 10^20, and x >= -(10^30), on rows across the 64-bit halves.
+TEST_CASE("a run compares decimals and takes 128-bit constants") {
+  prog_run_t a("(fn [x:d64.v] (cmp.lt.d64.v x (splat.d64 5)))");
+  const int64_t x[] = {4, 5, -7, 99999999999999999LL, -99999999999999999LL};
+  CHECK(run<uint8_t>(a, 5, {{x, nullptr}}) == "0 t\n1 f\n2 t\n3 f\n4 t\n");
+  prog_run_t b(
+      "(fn [x:d128.v]\n"
+      "  (and.bool.v (cmp.gt.d128.v x (splat.d128 100000000000000000000))\n"
+      "              (cmp.ge.d128.v x (splat.d128 "
+      "-1000000000000000000000000000000))))");
+  const ty_int128_t big = (ty_int128_t)1000000000000000000LL * 100;
+  const ty_int128_t y[] = {big, big + 1, -big, big * 1000000000000LL, 0};
+  CHECK(run<uint8_t>(b, 5, {{y, nullptr}}) == "0 f\n1 t\n2 f\n3 t\n4 f\n");
+}
+
+// Verify that a decimal that leaves its type is an error only where a row
+// needs it, as the integers' are.
+// 1. d64: 99999999999999999 + 1 fails in row 3; a null row there is no error.
+// 2. d64 times d64 past 17 digits fails; widemul does not.
+// 3. d128: past 36 digits fails.
+TEST_CASE("a run raises a decimal's range error where a row needs it") {
+  prog_run_t a("(fn [x:d64.v y:d64.v] (add.d64.v x y))");
+  int64_t x[] = {1, 2, 3, 99999999999999999LL, 5}, y[] = {1, 1, 1, 1, 1};
+  CHECK(run<int64_t>(a, 5, {{x, nullptr}, {y, nullptr}})
+            .starts_with("ERR TY_ERR_RANGE row 3"));
+  const uint8_t nul[] = {0, 0, 0, TY_VEC_NULL, 0};
+  CHECK(run<int64_t>(a, 5, {{x, nul}, {y, nullptr}}) ==
+        "0 2\n1 3\n2 4\n3 null\n4 6\n");
+  prog_run_t m("(fn [x:d64.v y:d64.v] (mul.d64.v x y))");
+  // 10^8 * 10^8 has 17 digits and fits; 10^9 * 10^8 has 18 and does not.
+  int64_t big[] = {100000000, 100000000}, bigger[] = {1000000000, 100000000};
+  CHECK(run<int64_t>(m, 2, {{big, nullptr}, {big, nullptr}}) ==
+        "0 10000000000000000\n1 10000000000000000\n");
+  CHECK(run<int64_t>(m, 2, {{bigger, nullptr}, {big, nullptr}})
+            .starts_with("ERR TY_ERR_RANGE row 0"));
+  prog_run_t w("(fn [x:d64.v y:d64.v] (widemul.d64.v x y))");
+  ty_result_t r;
+  REQUIRE(nullptr != run_raw(w, 2, {{big, nullptr}, {big, nullptr}}, r));
+  CHECK(static_cast<const ty_int128_t *>(r.values)[1] ==
+        (ty_int128_t)10000000000000000LL);
+  prog_run_t d("(fn [x:d128.v] (add.d128.v x x))");
+  const ty_int128_t top = TY_DEC128_MAX_VALUE;
+  CHECK(run<int64_t>(d, 1, {{&top, nullptr}})
+            .starts_with("ERR TY_ERR_RANGE row 0"));
+}
+
+// Verify scalars of decimals, if, cond and the IS tests.
+// 1. Scalar add, mul and widemul, and an error from a scalar.
+// 2. A vector if of d128, and IS NULL of a d64.
+TEST_CASE("a run takes scalar decimals, if and IS NULL") {
+  prog_run_t a("(fn [x:d64 y:d64] (mul.d64 x y))");
+  int64_t x = 12, y = 12;
+  CHECK(run<int64_t>(a, 1, {{&x, nullptr}, {&y, nullptr}}, false) ==
+        "scalar 144");
+  x = 1000000000, y = 100000000;
+  CHECK(run<int64_t>(a, 1, {{&x, nullptr}, {&y, nullptr}}, false)
+            .starts_with("ERR TY_ERR_RANGE"));
+  prog_run_t w("(fn [x:d64 y:d64] (widemul.d64 x y))");
+  x = y = 99999999999999999LL;
+  ty_result_t r;
+  REQUIRE(nullptr != run_raw(w, 1, {{&x, nullptr}, {&y, nullptr}}, r));
+  ty_int128_t got;
+  memcpy(&got, r.values, sizeof got);
+  CHECK(got == (ty_int128_t)99999999999999999LL * 99999999999999999LL);
+  prog_run_t s("(fn [c:bool.v a:d128.v b:d128.v] (if.d128.v c a b))");
+  const uint8_t c[] = {1, 0, 1};
+  const ty_int128_t av[] = {(ty_int128_t)1 << 90, 2, 3},
+                    bv[] = {4, (ty_int128_t)1 << 100, 6};
+  REQUIRE(nullptr !=
+          run_raw(s, 3, {{c, nullptr}, {av, nullptr}, {bv, nullptr}}, r));
+  const ty_int128_t *o = static_cast<const ty_int128_t *>(r.values);
+  CHECK(o[0] == av[0]);
+  CHECK(o[1] == bv[1]);
+  CHECK(o[2] == av[2]);
+  prog_run_t n("(fn [x:d64.v] (isnull.d64.v x))");
+  const int64_t v[] = {1, 2};
+  const uint8_t nf[] = {0, TY_VEC_NULL};
+  CHECK(run<uint8_t>(n, 2, {{v, nf}}) == "0 f\n1 t\n");
+}

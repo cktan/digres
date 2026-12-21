@@ -325,3 +325,37 @@ TEST_CASE("the compiler names each error's line and column") {
   CHECK(dump("(fn [] (add.i32 1 2)") == "ERR 1:1: ( is not closed");
   CHECK(TY_ERR_INVALID == ty_errnum());
 }
+
+// Verify the decimal types: their names, constants, and what the compiler
+// refuses.
+// 1. A program says d64 and d128 for its parameters and its result.
+// 2. The dump names a d128 constant of 30 digits in full.
+// 3. div and mod are no decimal operators; widemul is d64's alone; a cast
+//    goes from d64 to d128 and no other way; a decimal constant is a whole
+//    number that fits 17 or 36 digits.
+TEST_CASE(
+    "the compiler takes decimals as values, and refuses what is not one") {
+  ty_prog_t *p = compile("(fn [a:d64.v b:d128] (widemul.d64.v a a))");
+  CHECK(TY_EVAL_D64 == ty_prog_param(p, 0).type);
+  CHECK(TY_EVAL_D128 == ty_prog_param(p, 1).type);
+  CHECK(TY_EVAL_D128 == ty_prog_result(p).type);
+  CHECK(ty_prog_result(p).vec);
+  ty_prog_free(p);
+  CHECK(
+      dump("(fn [] (add.d128 (add.d128 1 -123456789012345678901234567890) 2))")
+          .find("const.d128 -123456789012345678901234567890") !=
+      std::string::npos);
+  CHECK(dump("(fn [a:d64 b:d64] (div.d64 a b))").starts_with("ERR 1:"));
+  CHECK(dump("(fn [a:d64 b:d64] (mod.d64 a b))").starts_with("ERR 1:"));
+  CHECK(dump("(fn [a:d128 b:d128] (widemul.d128 a b))").starts_with("ERR 1:"));
+  CHECK(dump("(fn [a:d128] (cast.d128.d64 a))").starts_with("ERR 1:"));
+  CHECK(dump("(fn [a:i32] (cast.i32.d64 a))").starts_with("ERR 1:"));
+  CHECK(dump("(fn [a:d64] (add.d64 a 1.5))").find("1.5 is not d64") !=
+        std::string::npos);
+  CHECK(dump("(fn [a:d64] (add.d64 a 100000000000000000))")
+            .find("does not fit d64") != std::string::npos);
+  CHECK(dump("(fn [a:d128] (add.d128 a 1000000000000000000000000000000000000))")
+            .find("does not fit d128") != std::string::npos);
+  CHECK(dump("(fn [a:d64] (add.d64 a 99999999999999999))").find("ERR") ==
+        std::string::npos);
+}

@@ -179,7 +179,25 @@ is one `fn` form. The reader is ty's own, a few hundred lines.
 | `(and.bool a b)`, `(or.bool a b)`, `.v` | SQL's three values, with §3's errors |
 
 **The types** are LLVM's short names: `i16`, `i32`, `i64`, `f32`,
-`f64`, `bool`. The first version has these alone (§9).
+`f64`, `bool`, and `d64` and `d128`, the values of decimals.
+
+- **`d64` is a decimal64's integer value** (an `int64_t`, at most
+  17 digits), and **`d128` a decimal128's** (a `ty_int128_t`, at
+  most 36, in a vector aligned to 16 bytes). The scale is not in
+  the type: it is the column's, so the program that calls the
+  engine keeps it. Its text puts two operands of `add` or `sub`
+  at one scale, and a product has the sum of the scales.
+- **A decimal constant is a whole number**, the value at its
+  scale: `(splat.d64 100)` is 1.00 at scale 2. A real number is an
+  error, and so is one past 17 or 36 digits.
+- **The operations**: `add`, `sub` and `mul` of `d64` and `d128`,
+  which fail with RANGE past 17 or 36 digits, as the scalars of
+  `ty_decimal.h` do; the six compares; `isnull` and
+  `isnotnull`; `if`, `cond` and `splat`. There is no `div` or
+  `mod`: a quotient's scale is a rule of the caller's.
+- **`widemul.d64[.v]` is the exact product of two `d64`, a
+  `d128`.** It cannot fail. `cast.d64.d128[.v]` widens a value.
+  No other cast has a decimal in it yet.
 
 **The operations**, each `.t` and `.t.v`:
 
@@ -375,7 +393,8 @@ int  ty_run(ty_run_t *run, uint32_t n, const ty_arg_t *args,
 
 | Part | Why not now |
 | --- | --- |
-| dates, text | they have no vector operations yet; text needs memory for its results. The decimals have `tyvec_dec64_*` and `tyvec_dec128_*` (DESIGN.md §21), but no program of this plan names them yet |
+| dates, text | they have no vector operations yet; text needs memory for its results |
+| decimal casts, `div` and `mod`, rounding | a quotient's scale and a cast's rounding are the host's rules (§4) |
 | vector-with-constant operations | `splat` serves; one costs a copy of `n` values |
 | aggregates | a program is an expression; an aggregate keeps a state across batches |
 | a caller in sm or in digres | the step after; this plan makes the engine and its tests |
