@@ -2625,8 +2625,8 @@ with debug assertions enabled.
 
 ### dg issue 83: the prepare retry test can pass with 50 callbacks
 
-**Open (P3), reproduced on `c7bf88ab` with a test mutation.**
-The retry test can miss the extra callbacks from dg issue 67.
+**In progress (P3), on `wip-dg-issue-83`, reproduced on `c7bf88ab`
+with a test mutation.** The retry test can miss the extra callbacks from dg issue 67.
 
 **Reproduction.** In a separate copy of `session.cc`, make
 `prepare()` register a new callback on every attempt again.
