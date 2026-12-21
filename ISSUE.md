@@ -2512,8 +2512,8 @@ debug build.
 
 ### dg issue 78: the parallel rel recipe splits temporary paths at spaces
 
-**Open (P3), reproduced with the recipe from `0b1010b9`.**
-A space in `TMPDIR` can hide test output and create stray
+**In progress (P3), on `wip-dg-issue-78`, reproduced with the recipe
+from `0b1010b9`.** A space in `TMPDIR` can hide test output and create stray
 directories while the rel target reports success.
 
 **Reproduction.** Run the recipe with `test_basic.rel` and
