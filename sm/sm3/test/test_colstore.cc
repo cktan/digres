@@ -8,7 +8,6 @@
  * kind in the catalog, what they refuse, and their data.
  */
 
-#include "../../sm1/src/session.h"
 #include "../src/catalog/internal.h"
 #include "../src/colstore/colstore.h"
 #include "analyze.h"
@@ -3167,7 +3166,7 @@ TEST_CASE("ANALYZE's count from the RG keys adds stale and fresh ranges") {
 // Verify failed prepares leave one function on the transaction, and a
 // rollback past it leaves none (dg issue 67).
 // 1. Attach a sealer. Insert 100 rows, and prepare with an empty gid 50
-//    times: each fails. The transaction has one function more than before.
+//    times: each fails. The transaction has one function for the counts.
 // 2. Prepare as "ok", and COMMIT PREPARED: the 100 rows are sealed.
 // 3. Set a savepoint, insert 40 rows and fail a prepare: a function is on
 //    the transaction. Roll back to the savepoint, which drops it.
@@ -3197,12 +3196,13 @@ TEST_CASE("failed prepares leave one function on the transaction") {
   };
   // 1. The failed prepares.
   REQUIRE(sm3::begin(ss, sm1::xctlevel_t::read_committed) == 0);
-  const size_t before = ss->sm1->on_commit.size();
   insert(0, 100);
   for (int i = 0; i < 50; i++) {
     CHECK(sm3::prepare(ss, "") == -1);
   }
-  CHECK(ss->sm1->on_commit.size() <= before + 1);
+  // The session holds the counts, and so does the one function on the
+  // transaction, for a prepare: two. Each function more would hold them.
+  CHECK(ss->prepare_held.use_count() == 2);
   // 2. The prepare that works.
   REQUIRE_MESSAGE(sm3::prepare(ss, "ok") == 0, sm1::errmsg());
   REQUIRE_MESSAGE(sm3::commit_prepared(db.ss, "ok") == 0, sm1::errmsg());
@@ -3223,6 +3223,234 @@ TEST_CASE("failed prepares leave one function on the transaction") {
   CHECK(row_groups(db, c) == 2);
   sm3::sealer_detach(db.cat);
   sm3::session_close(ss);
+}
+
+// Verify a prepare that sm1 refuses, as the session has prepared already,
+// leaves the counts of the first (dg issue 74).
+// 1. Attach a sealer. Insert 100 rows, a row group's worth, and prepare as
+//    "first".
+// 2. Prepare again, as "second": sm1 refuses it.
+// 3. COMMIT PREPARED "first" from another session: its 100 rows count, and
+//    are sealed.
+TEST_CASE("a second prepare leaves the counts of the first") {
+  col_db_t db(100);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  sm1::env_t *env = db.env();
+  REQUIRE(sm3::sealer_attach(db.cat, [env]() -> sm1::session_t * {
+            sm1::session_t *s = nullptr;
+            return sm1::opendb(env, "db", s) == 0 ? s : nullptr;
+          }) == 0);
+  sm3::session_t *ss = nullptr;
+  REQUIRE(sm3::session_open(db.cat, db.open(), ss) == 0);
+  // 1. The first.
+  REQUIRE(sm3::begin(ss, sm1::xctlevel_t::read_committed) == 0);
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  for (int i = 0; i < 100; i++) {
+    row_t r(i, "p");
+    uint64_t id = 0;
+    REQUIRE(sm3::tbl_insert(t, r.d, r.null, id) == 0);
+  }
+  sm3::tbl_close(t);
+  REQUIRE_MESSAGE(sm3::prepare(ss, "first") == 0, sm1::errmsg());
+  // 2. The second.
+  CHECK(sm3::prepare(ss, "second") == -1);
+  // 3. The commit.
+  REQUIRE_MESSAGE(sm3::commit_prepared(db.ss, "first") == 0, sm1::errmsg());
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, c) == 1);
+  sm3::sealer_detach(db.cat);
+  sm3::session_close(ss);
+}
+
+// Verify a column of NaN and infinity only has a floor from the RG keys (dg
+// issue 72).
+// 1. Load 300 row groups of 100 rows of a float8 column: NaN in the second
+//    row group, infinity in the others.
+// 2. Delete the first row of each row group.
+// 3. ANALYZE at target 10: the sample reads 100 of the 300 row groups, and
+//    with the seed of the test it does not read the second.
+// 4. The column has 2 distinct values, each proved live by the rows of its
+//    row groups, which are more than the one dead.
+TEST_CASE("ANALYZE's count from the RG keys has NaN and infinity alone") {
+  col_db_t db(100);
+  db.begin();
+  std::vector<sm3::column_spec_t> cols = {
+      {"a", sm2::type_int4.code, -1, true},
+      {"b", sm2::type_float8.code, -1, true}};
+  uint64_t c = 0;
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "specials", cols, c,
+                            true) == 0);
+  db.commit();
+  // 1. The row groups: the load, with no ANALYZE yet.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::loader_t *l = nullptr;
+  REQUIRE(sm3::tbl_load_open(t, l) == 0);
+  for (int i = 0; i < 30000; i++) {
+    sm2::datum_t d[2] = {
+        sm2::datum_from_int32(i),
+        sm2::datum_from_double(i / 100 == 1 ? std::nan("") : INFINITY)};
+    bool null[2] = {false, false};
+    uint64_t id = 0;
+    REQUIRE(sm3::tbl_load_add(l, d, null, id) == 0);
+  }
+  REQUIRE(sm3::tbl_load_close(l) == 0);
+  sm3::tbl_close(t);
+  db.commit();
+  // 2. The deletes: the first row of each row group.
+  const std::vector<rgv_t> rgs = rg_ids(db, c);
+  REQUIRE(rgs.size() == 300);
+  for (const rgv_t &rg : rgs) {
+    delete_in(db, c, rg, 1);
+  }
+  // 3. and 4. ANALYZE; the rows are in, so a load of none.
+  const double got =
+      analyzed_distinct(db, c, 0, [](int, sm2::datum_t *, bool *) {}, 1);
+  CHECK(got >= 2.0);
+}
+
+// Verify a wide range of a row group with no dead row does not hide the
+// stale ranges it spans (dg issue 73).
+// 1. Load 201 row groups of 100 rows. The first has 50 rows of the value 0
+//    and 50 of the value 201. Row group k, 1 to 200, has the value k.
+// 2. Delete one row of each of the 200: their ranges are stale.
+// 3. ANALYZE at target 10: the sample reads 100 of the 201 row groups.
+// 4. The column has 202 distinct values; the 200 apart from each other are
+//    the floor, not the 100 or so that the sample sees.
+TEST_CASE("ANALYZE's count from the RG keys is not hidden by a wide range") {
+  col_db_t db(100);
+  db.begin();
+  std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true},
+                                          {"b", sm2::type_int4.code, -1, true}};
+  uint64_t c = 0;
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "wide", cols, c, true) ==
+          0);
+  db.commit();
+  // 1. The row groups: the load, with no ANALYZE yet.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::loader_t *l = nullptr;
+  REQUIRE(sm3::tbl_load_open(t, l) == 0);
+  for (int i = 0; i < 20100; i++) {
+    const int v = i < 50 ? 0 : i < 100 ? 201 : i / 100;
+    sm2::datum_t d[2] = {sm2::datum_from_int32(i), sm2::datum_from_int32(v)};
+    bool null[2] = {false, false};
+    uint64_t id = 0;
+    REQUIRE(sm3::tbl_load_add(l, d, null, id) == 0);
+  }
+  REQUIRE(sm3::tbl_load_close(l) == 0);
+  sm3::tbl_close(t);
+  db.commit();
+  // 2. The deletes: one row of each of the 200 row groups.
+  const std::vector<rgv_t> rgs = rg_ids(db, c);
+  REQUIRE(rgs.size() == 201);
+  for (size_t i = 1; i < rgs.size(); i++) {
+    delete_in(db, c, rgs[i], 1);
+  }
+  // 3. and 4. ANALYZE; the rows are in, so a load of none.
+  const double got =
+      analyzed_distinct(db, c, 0, [](int, sm2::datum_t *, bool *) {}, 1);
+  CHECK(got >= 200.0);
+}
+
+// Verify a stale wide range does not hide the stale ranges it spans when
+// every row group has a delete (dg issue 64).
+// 1. Load 201 row groups as the test of dg issue 73 does.
+// 2. Delete the 50 rows of 0 from the first, and one row of each other.
+// 3. ANALYZE at target 10.
+// 4. The column has 201 distinct values; the 200 apart from each other are
+//    the floor.
+TEST_CASE("ANALYZE's count from the RG keys is not hidden when all are stale") {
+  col_db_t db(100);
+  db.begin();
+  std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true},
+                                          {"b", sm2::type_int4.code, -1, true}};
+  uint64_t c = 0;
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "allstale", cols, c,
+                            true) == 0);
+  db.commit();
+  // 1. The row groups.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::loader_t *l = nullptr;
+  REQUIRE(sm3::tbl_load_open(t, l) == 0);
+  for (int i = 0; i < 20100; i++) {
+    const int v = i < 50 ? 0 : i < 100 ? 201 : i / 100;
+    sm2::datum_t d[2] = {sm2::datum_from_int32(i), sm2::datum_from_int32(v)};
+    bool null[2] = {false, false};
+    uint64_t id = 0;
+    REQUIRE(sm3::tbl_load_add(l, d, null, id) == 0);
+  }
+  REQUIRE(sm3::tbl_load_close(l) == 0);
+  sm3::tbl_close(t);
+  db.commit();
+  // 2. The deletes.
+  const std::vector<rgv_t> rgs = rg_ids(db, c);
+  REQUIRE(rgs.size() == 201);
+  delete_in(db, c, rgs[0], 50);
+  for (size_t i = 1; i < rgs.size(); i++) {
+    delete_in(db, c, rgs[i], 1);
+  }
+  // 3. and 4. ANALYZE.
+  const double got =
+      analyzed_distinct(db, c, 0, [](int, sm2::datum_t *, bool *) {}, 1);
+  CHECK(got >= 200.0);
+}
+
+// Verify a float column's wide stale range does not hide the stale ranges
+// it spans (dg issue 64).
+// 1. Load 201 row groups of 100 rows of a float8 column. The first has 49
+//    rows of 0, 49 of 201 and 2 of NaN; row group k, 1 to 200, has k.
+// 2. Delete the 49 zeros of the first row group, and one row of each other.
+// 3. ANALYZE at target 10: the sample reads 100 of the 201 row groups.
+// 4. The column has 202 distinct values; the 200 apart from each other are
+//    the floor, as the first row group's range, 0 to 201, adds none.
+TEST_CASE("ANALYZE's count from the RG keys is not hidden by a float range") {
+  col_db_t db(100);
+  db.begin();
+  std::vector<sm3::column_spec_t> cols = {
+      {"a", sm2::type_int4.code, -1, true},
+      {"b", sm2::type_float8.code, -1, true}};
+  uint64_t c = 0;
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "fwide", cols, c, true) ==
+          0);
+  db.commit();
+  // 1. The row groups.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::loader_t *l = nullptr;
+  REQUIRE(sm3::tbl_load_open(t, l) == 0);
+  for (int i = 0; i < 20100; i++) {
+    const double v = i < 49    ? 0
+                     : i < 98  ? 201
+                     : i < 100 ? std::nan("")
+                               : i / 100;
+    sm2::datum_t d[2] = {sm2::datum_from_int32(i), sm2::datum_from_double(v)};
+    bool null[2] = {false, false};
+    uint64_t id = 0;
+    REQUIRE(sm3::tbl_load_add(l, d, null, id) == 0);
+  }
+  REQUIRE(sm3::tbl_load_close(l) == 0);
+  sm3::tbl_close(t);
+  db.commit();
+  // 2. The deletes.
+  const std::vector<rgv_t> rgs = rg_ids(db, c);
+  REQUIRE(rgs.size() == 201);
+  delete_in(db, c, rgs[0], 49);
+  for (size_t i = 1; i < rgs.size(); i++) {
+    delete_in(db, c, rgs[i], 1);
+  }
+  // 3. and 4. ANALYZE.
+  const double got =
+      analyzed_distinct(db, c, 0, [](int, sm2::datum_t *, bool *) {}, 1);
+  CHECK(got >= 200.0);
 }
 
 // Verify the seal counts of deep savepoints are added to the depth above

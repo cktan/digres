@@ -14444,3 +14444,20 @@ measures of the moves into ty, steps 458 to 464.
   `begin` drop it.
 - **Test**: `sm/sm3/test/test_colstore.cc`, 200 RGs with a delete
   in every other one, and 50 failed prepares with a rollback.
+
+## Step 499: the floor is the best set of ranges that are apart
+
+- **Before**: the floor took the largest range of each group of
+  overlapping ranges, then split stale from fresh ranges. A wide
+  range hid the narrow ones it spanned (dg issues 64 and 73); a
+  column of NaN and infinity only had none (dg issue 72); a
+  second prepare of a session cleared the counts of the first (dg
+  issue 74); the test of dg issue 67 read sm1's headers (dg issue
+  75).
+- **Now**: `clustered_distinct()` chooses the ranges that are
+  apart, with the most distinct values in all; the special values
+  count with no finite range; a prepare lets go of the counts
+  once it succeeds; the test counts the functions with
+  `prepare_held.use_count()`.
+- **Test**: `sm/sm3/test/test_colstore.cc`: all stale, a wide
+  fresh range, NaN and infinity only, a second prepare.

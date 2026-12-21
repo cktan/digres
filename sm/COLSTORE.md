@@ -1311,23 +1311,25 @@ A scan at a snapshot:
   each of its rows, and takes the values it saw for all there
   are: 3,000,000 rows of 3,001 values gave 1,004 (dg issue 37).
   The RG keys of every RG give each CG's range and distinct
-  count. The RGs with a dead row have a stale range, which can
-  span others': one that overlaps the range of an RG with none
-  dead is left out, and the rest count with the others. Ranges
-  that overlap form a group, which counts as its largest RG does,
-  and never counts a value twice. The groups' counts add, less
-  one where a group starts at the value the one before ends at,
-  and plus one for each of NaN and the infinities that an RG has:
-  they are in an RG's count and not in its range. The sum is a
-  floor under the sample's. An RG's count is less its dead rows,
-  as each takes at most one value, but one at least, if it has
-  more rows of a finite value than dead rows; a special value
-  counts from an RG with more rows of it than dead rows, by the
-  counts of its rows (§6.1), or with none dead. A column that is
-  not clustered is one group, and its floor is low. A column with
-  a long text, or with no value, keeps the sample's count. A
-  sample of every row skips the pass: the row budget covers the
-  rows, and every RG is read, which is at most 100.
+  count. The RGs with a dead row have a stale range, as wide as
+  its rows once were, which can span others': it holds the values
+  that are left, and more room. Choose the ranges that are apart,
+  with the most distinct values in all: ranges apart hold values
+  apart, so their counts add, less one where a range starts at
+  the value the one before ends at. A range that overlaps another
+  may share its values with it, so it is not added to it. Add one
+  for each of NaN and the infinities that an RG has: they are in
+  an RG's count and not in its range, and count even if no range
+  has a finite value. The sum is a floor under the sample's. An
+  RG's count is less its dead rows, as each takes at most one
+  value, but one at least, if it has more rows of a finite value
+  than dead rows; a special value counts from an RG with more
+  rows of it than dead rows, by the counts of its rows (§6.1), or
+  with none dead. A column that is not clustered has ranges that
+  overlap, and its floor is low. A column with a long text, or
+  with no value, keeps the sample's count. A sample of every row
+  skips the pass: the row budget covers the rows, and every RG is
+  read, which is at most 100.
 
 ### 12.2 The filter
 

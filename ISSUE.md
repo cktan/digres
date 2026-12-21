@@ -2058,9 +2058,9 @@ of 60 and 40 rows seal one row group, where they sealed none.
 
 ### dg issue 64: a stale row group range can halve a distinct estimate
 
-**In progress (P3), on `wip-dg-issues-64-72-75`, reproduced on `be1cc966` and `dbcf28c9`.** A row
-group with one live value can hide the counts of disjoint row
-groups when its original range spans them.
+**Closed 2026-12-21 (was P3), reproduced on `be1cc966` and
+`dbcf28c9`.** A row group with one live value can hide the counts
+of disjoint row groups when its original range spans them.
 
 **Reproduction.** Load 201 row groups of 100 rows. Put 50
 rows of value 0 and 50 of value 201 in the first group.
@@ -2091,14 +2091,19 @@ That range joins all the other stale ranges. At target 10,
 `eb3d18e5` estimates 100 of the 202 distinct live values.
 The sampler on `178a2bcd` skips the wide range and gives 200.
 
-**What closes it.** Preserve the floor from disjoint ranges
-when a stale range spans them, even if all the ranges have
-deletes. Test both the integer and float versions.
+**The fix.** `clustered_distinct()` chooses the ranges that are
+apart from each other, with the most distinct values in all,
+where it took each group of overlapping ranges as its largest.
+Ranges that are apart hold values apart, stale ranges too, as a
+stale range only has more room. The wide range loses to the 200
+it spans. The split of the ranges into stale and fresh lists of
+dg issue 66 is gone.
 
-**Tests.** `sm/sm3/test/test_colstore.cc`: 201 row groups, the
-first with its rows of 0 deleted, give 200 distinct values at
-least, where they gave 100. The tests of dg issues 57 and 59
-still pass.
+**Tests.** `sm/sm3/test/test_colstore.cc`: 201 row groups, with a
+delete in each of them, give 200 distinct values at least, as they
+do with the first one alone. The float8 version, with two NaNs in
+the first group, gives 200 too, where it gave 100. The tests of
+dg issues 57, 59, 66 and the older ones still pass.
 
 [stats-stale-range]: sm/sm3/src/analyze/sample.cc#L375
 
@@ -2297,9 +2302,9 @@ termination during the load and during a measured round.
 
 ### dg issue 72: ANALYZE drops the floor for columns with only special values
 
-**In progress (P3), on `wip-dg-issues-64-72-75`, reproduced on `eb3d18e5`.** The metadata can
-prove that NaN and infinity are both live. `ANALYZE` can
-still report one distinct value when its sample misses NaN.
+**Closed 2026-12-21 (was P3), reproduced on `eb3d18e5`.** The
+metadata can prove that NaN and infinity are both live. `ANALYZE`
+can still report one distinct value when its sample misses NaN.
 
 **Reproduction.** In sm3, load 300 row groups of 100 rows
 into a column store table. Use `float8` NaN for the second
@@ -2314,16 +2319,21 @@ it has fewer than two finite ranges. This column has none.
 After the deletes, each group still proves its special value
 is present because its count of 100 exceeds one dead row.
 
-**What closes it.** Return a floor from the proven special
-values even when there are too few finite ranges to use.
-Test an unsampled group with a live NaN.
+**The fix.** `rg_distinct_of()` no longer returns 0 for fewer
+than two ranges. The special values that the row groups prove
+live are added to the count of the ranges, which can be 0.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`: 300 row groups of NaN
+and infinity only, with a delete in each, give 2 distinct values,
+where they gave 1.
 
 [stats-special-only]: sm/sm3/src/analyze/sample.cc#L519
 
 ### dg issue 73: a wide fresh range can hide a stronger stale floor
 
-**In progress (P3), on `wip-dg-issues-64-72-75`, reproduced on `4a22bb16`.** A fresh range that
-spans many stale ranges can discard their distinct counts.
+**Closed 2026-12-21 (was P3), reproduced on `4a22bb16`.** A fresh
+range that spans many stale ranges can discard their distinct
+counts.
 
 **Reproduction.** Load 201 row groups of 100 rows. Put 50
 zeros and 50 values of 201 in the first group. Give the other
@@ -2337,17 +2347,22 @@ every stale range that overlaps a fresh one. The first group
 has a range from 0 to 201 but only two distinct values. It
 causes the pass to drop all 200 stale single-value ranges.
 
-**What closes it.** Keep the floor from the stale ranges
-when it exceeds the combined estimate. Keep the disjoint
-mix test for dg issue 66.
+**The fix.** The same as dg issue 64: a range is never dropped
+for overlapping another. The 200 stale single values are apart,
+and add up, where the wide range of two values adds nothing to
+them.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`: 201 row groups, the
+first with no dead row and 200 with one, give 200 distinct values
+at least, where they gave 101.
 
 [stats-drop-stale]: sm/sm3/src/analyze/sample.cc#L408
 
 ### dg issue 74: a rejected second prepare clears the first prepare's seal counts
 
-**In progress (P3), on `wip-dg-issues-64-72-75`, reproduced on `4a22bb16` through the sm3 API.**
-A second prepare on the same session can remove seal counts
-from the transaction it already prepared.
+**Closed 2026-12-21 (was P3), reproduced on `4a22bb16` through
+the sm3 API.** A second prepare on the same session can remove
+seal counts from the transaction it already prepared.
 
 **Reproduction.** Attach a sealer with a row group size of
 100, insert 100 rows, and prepare the transaction. Call
@@ -2361,17 +2376,22 @@ writes the session's empty stack to that vector before sm1
 rejects the call. The first transaction's callback now has
 no counts to give the sealer.
 
-**What closes it.** Release the session's reference to the
-count vector after prepare succeeds. Test that a rejected
-second prepare preserves the original transaction's counts.
+**The fix.** `prepare()` lets go of the session's reference to
+the counts when `sm1::prepare()` succeeds. The function of the
+prepared transaction is the only holder.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`: a second prepare of a
+prepared session fails, and COMMIT PREPARED of the first seals
+its row group, where it sealed none.
 
 [prepare-repeat]: sm/sm3/src/catalog/session.cc#L805
 
 ### dg issue 75: sm3 tests use system RocksDB headers
 
-**In progress (P2), on `wip-dg-issues-64-72-75`, confirmed on `4a22bb16` with a compiler trace.**
-The new prepared-transaction test uses system RocksDB headers
-while the test binary links the vendored RocksDB library.
+**Closed 2026-12-21 (was P2), confirmed on `4a22bb16` with a
+compiler trace.** The new prepared-transaction test uses system
+RocksDB headers while the test binary links the vendored RocksDB
+library.
 
 **Cause.** [The test][sm3-rocksdb-test] includes sm1's
 internal `session.h`, which includes RocksDB headers.
@@ -2380,8 +2400,13 @@ machine the compiler reads headers from `/usr/include`
 for version 8.9.1 and the target links version 11.13.2.
 Without system RocksDB headers, that include cannot resolve.
 
-**What closes it.** Use the vendored headers for the test,
-or expose the callback count without including sm1 internals.
+**The fix.** The test counts the functions of the transaction
+with `prepare_held.use_count()`, a field of sm3's own
+`session_t`, and no longer includes sm1's `session.h`.
+
+**Tests.** The test of dg issue 67 builds without a RocksDB
+header of sm1 in it, and still fails if a failed prepare adds a
+function.
 
 [sm3-rocksdb-test]: sm/sm3/test/test_colstore.cc#L11
 

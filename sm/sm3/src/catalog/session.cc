@@ -813,6 +813,9 @@ int prepare(session_t *s, std::string_view gid) {
     }
     return -1;
   }
+  // The prepared transaction owns them now, in its function: a later
+  // prepare of the session must not touch them (dg issue 74).
+  s->prepare_held.reset();
   // The prepared transaction is the coordinator's now.
   s->in_txn = false;
   return 0;

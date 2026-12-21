@@ -351,91 +351,58 @@ struct range_t {
 
 /*
  * The distinct values that row groups' ranges say a column has, at least:
- * 0 for none.
- * 1. Sort the ranges by min, then max.
- * 2. Walk them, in groups. A range that starts below the highest max
- *    of its group overlaps it, and joins it. One that starts at that
- *    max touches it: it starts a group, and its min is a value that
- *    the group before has too. One that starts above it just starts a
- *    group.
- * 3. A group has at least as many distinct values as its largest range
- *    has, and no more than their sum: take the largest, which is a floor
- *    and never counts a value twice. A column that is not clustered is
- *    one group, and gives the largest row group's count.
- * 4. The distinct values are the groups' sum, less one for each touch.
+ * 0 for none. A range holds its row group's distinct values, so ranges
+ * apart hold values apart, and their counts add up. A range that
+ * overlaps another may share its values with it: choose the ranges
+ * that are apart, and give the most (dg issues 64 and 73).
+ * 1. Sort the ranges by max, then min.
+ * 2. For each range, in that order, the most that a choice of ranges
+ *    that ends with it gives is its count, plus the most of a choice
+ *    that ends below its min. A choice that ends at its min touches it:
+ *    it shares that value at most, so it gives one less.
+ * 3. A choice ends at a range's max. Keep, for each max, the most of a
+ *    choice that ends there, and the most of one that ends at or below
+ *    it; a binary search finds both for a min.
+ * 4. The most of all the choices is a floor, and counts no value twice.
  */
 double clustered_distinct(std::vector<range_t> &ranges) {
   if (ranges.empty()) {
     return 0;
   }
-  // 1. By min, then max.
+  // 1. By max, then min.
   std::sort(ranges.begin(), ranges.end(),
             [](const range_t &a, const range_t &b) {
-              const int c = a.min->compare(*b.min);
-              return 0 != c ? c < 0 : a.max->compare(*b.max) < 0;
+              const int c = a.max->compare(*b.max);
+              return 0 != c ? c < 0 : a.min->compare(*b.min) < 0;
             });
-  // 2. and 3. The groups.
-  const std::string *high = ranges[0].max;
-  uint32_t largest = ranges[0].distinct;
-  double sum = 0;
-  uint64_t touches = 0;
-  for (size_t i = 1; i < ranges.size(); i++) {
-    const int c = ranges[i].min->compare(*high);
-    if (c < 0) {
-      largest = std::max(largest, ranges[i].distinct);
-      if (ranges[i].max->compare(*high) > 0) {
-        high = ranges[i].max;
-      }
-    } else {
-      sum += largest;
-      touches += 0 == c;
-      largest = ranges[i].distinct;
-      high = ranges[i].max;
-    }
-  }
-  sum += largest;
-  // 4. The count.
-  return sum - static_cast<double>(touches);
-}
-
-/*
- * Move the ranges of stale that overlap none of fresh's to the end of
- * fresh; the others go (dg issue 66). A range that touches another
- * overlaps it.
- * 1. Sort fresh's ranges by min and join those that overlap.
- * 2. For each stale range, find the first joined range that ends at or
- *    above its min. It overlaps if that one starts at or below its max.
- */
-void add_apart(std::vector<range_t> &fresh, const std::vector<range_t> &stale) {
-  struct span_t {
-    const std::string *min, *max;
+  // The choices that end at a max: the most there, and at or below it.
+  struct end_t {
+    const std::string *max;
+    double here, upto;
   };
-  // 1. The joined ranges of the first list.
-  std::vector<range_t> sorted = fresh;
-  std::sort(sorted.begin(), sorted.end(),
-            [](const range_t &a, const range_t &b) {
-              return a.min->compare(*b.min) < 0;
-            });
-  std::vector<span_t> spans;
-  for (const range_t &r : sorted) {
-    if (!spans.empty() && r.min->compare(*spans.back().max) <= 0) {
-      if (r.max->compare(*spans.back().max) > 0) {
-        spans.back().max = r.max;
-      }
-    } else {
-      spans.push_back({r.min, r.max});
-    }
-  }
-  // 2. The stale ranges that are apart from them.
-  for (const range_t &r : stale) {
-    const auto it = std::lower_bound(spans.begin(), spans.end(), r,
-                                     [](const span_t &a, const range_t &b) {
-                                       return a.max->compare(*b.min) < 0;
+  std::vector<end_t> ends;
+  for (const range_t &r : ranges) {
+    // 2. The first max at or above this min: those before it end below.
+    const auto it = std::lower_bound(ends.begin(), ends.end(), r,
+                                     [](const end_t &e, const range_t &x) {
+                                       return e.max->compare(*x.min) < 0;
                                      });
-    if (spans.end() == it || it->min->compare(*r.max) > 0) {
-      fresh.push_back(r);
+    double before = it == ends.begin() ? 0 : std::prev(it)->upto;
+    if (ends.end() != it && 0 == it->max->compare(*r.min)) {
+      before = std::max(before, it->here - 1);
+    }
+    const double count = r.distinct + before;
+    // 3. Record it.
+    if (!ends.empty() && 0 == ends.back().max->compare(*r.max)) {
+      ends.back().here = std::max(ends.back().here, count);
+      ends.back().upto = std::max(ends.back().upto, count);
+    } else {
+      ends.push_back(
+          {r.max, count, std::max(count, ends.empty() ? 0 : ends.back().upto)});
     }
   }
+  // 4. The most.
+  return ends.back().upto;
 }
 
 /*
@@ -450,25 +417,18 @@ void add_apart(std::vector<range_t> &fresh, const std::vector<range_t> &stale) {
  *    group's dead rows, but keep one value for a row group with more
  *    rows of a finite value than dead rows. Note a special value of a
  *    row group with more rows of it than dead rows. Give up, with 0,
- *    if one has no min or has a cut min or max: a long text's.
- * 2. Put the ranges of the row groups with no dead row in one list, and
- *    those of the others in another. The range of a row group with a
- *    dead row is stale: it is only as narrow as its rows once were, so
- *    it can span the ranges of other row groups, and it would join them
- *    all (dg issue 64). Leave out a stale range that overlaps a range
- *    of the first list: it says less than what it overlaps. Each of the
- *    rest is apart from the first list, and gives its own values (dg
- *    issue 66).
- * 3. Count the distinct values of the ranges that are left, together
- *    (clustered_distinct). A row group left out takes only what the
- *    count may lack, so the count is a floor.
- * 4. The distinct values are that, plus one for each special value the
- *    row groups have.
+ *    if one has no min or has a cut min or max: a long text's. The
+ *    range of a row group with a dead row is as wide as its rows once
+ *    were: it holds the values that are left, and more room.
+ * 2. Count the distinct values of the ranges (clustered_distinct).
+ * 3. The distinct values are that, plus one for each special value the
+ *    row groups have, even when no range has a finite value (dg issue
+ *    72).
  */
 double rg_distinct_of(const std::vector<sm3::rg_meta_t> &metas,
                       const std::vector<uint64_t> &live, int32_t attnum) {
-  // 1. The ranges, in two lists.
-  std::vector<range_t> fresh, stale;
+  // 1. The ranges.
+  std::vector<range_t> ranges;
   bool nan = false, pos_inf = false, neg_inf = false;
   for (size_t i = 0; i < metas.size(); i++) {
     if (0 == live[i]) {
@@ -514,14 +474,10 @@ double rg_distinct_of(const std::vector<sm3::rg_meta_t> &metas,
     if (st.min.empty() || st.min_cut || st.max_cut) {
       return 0;
     }
-    (0 == dead ? fresh : stale).push_back({&st.min, &st.max, finite});
+    ranges.push_back({&st.min, &st.max, finite});
   }
-  if (fresh.size() + stale.size() < 2) {
-    return 0;
-  }
-  // 3. and 4. The count.
-  add_apart(fresh, stale);
-  return std::max(1.0, clustered_distinct(fresh) + nan + pos_inf + neg_inf);
+  // 2. and 3. The count.
+  return clustered_distinct(ranges) + nan + pos_inf + neg_inf;
 }
 
 /*
