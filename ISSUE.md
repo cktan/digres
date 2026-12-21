@@ -2766,7 +2766,7 @@ No suite ran: only `test.sh` changed.
 
 ### dg issue 89: the test runner hangs when --store has no value
 
-**Open (P3), reproduced on `345f8e24`.** `./test.sh --store`
+**In progress (P3), reproduced on `345f8e24`.** `./test.sh --store`
 loops in the argument parser before any tests start.
 
 **Cause.** [The parser][store-option-shift] reads the missing
