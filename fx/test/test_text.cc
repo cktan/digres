@@ -146,7 +146,7 @@ TEST_CASE("fx text: errors") {
       {"(plan [x:i32] (filter (cmp.lt.i32.v x (splat.i32 1))))",
        "1:1: a plan ends with (agg ...), (group ...) or (out ...)"},
       {"(plan [x:i33] (agg (count)))",
-       "1:8: a column's type is i16, i32, i64, f32, f64 or bool"},
+       "1:8: a column's type is i16, i32, i64, f32, f64, bool, d64 or d128"},
       {"(plan [x:i32]\n (agg (sum y)))", "2:12: not a column of the plan"},
       {"(plan [x:i32] (agg (count))", "1:1: a bracket that is never closed"},
       {"(plan [x:i32) (agg (count)))",

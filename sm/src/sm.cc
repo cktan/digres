@@ -2874,10 +2874,15 @@ int sm_vec_scanopen(sm_tbl_t *tbl, const int32_t *attnums, size_t nattnums,
            def.columns[a].type != &sm2::type_int4 &&
            def.columns[a].type != &sm2::type_int8 &&
            def.columns[a].type != &sm2::type_float4 &&
-           def.columns[a].type != &sm2::type_float8))
+           def.columns[a].type != &sm2::type_float8 &&
+           def.columns[a].type != &sm2::type_date &&
+           def.columns[a].type != &sm2::type_decimal64 &&
+           def.columns[a].type != &sm2::type_bpchar &&
+           def.columns[a].type != &sm2::type_varchar &&
+           def.columns[a].type != &sm2::type_text))
         return sm1::seterr(SM_ERR_INVALID,
                            "batch scan needs distinct live columns of a "
-                           "fixed-width type");
+                           "type it knows");
       cols[a] = true;
     }
     auto scan = std::make_unique<sm_vec_scan_t>();

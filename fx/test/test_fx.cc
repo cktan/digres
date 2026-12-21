@@ -548,6 +548,10 @@ static std::optional<double> val_at(const fx_out_col_t &c, uint32_t i) {
     return result_at<double>(c, i);
   case TY_EVAL_BOOL:
     return result_at<uint8_t>(c, i);
+  case TY_EVAL_D64:
+    return static_cast<double>(result_at<int64_t>(c, i));
+  case TY_EVAL_D128:
+    return static_cast<double>(result_at<ty_int128_t>(c, i));
   }
   return std::nullopt;
 }

@@ -54,6 +54,7 @@ stage() {
 stage pgregress row test/pgregress/pgregress.py -j 4 test
 stage server both test/server.sh
 stage fx_scan col test/fx_scan.sh
+stage fx_decimal col test/fx_decimal.sh
 stage run both test/run.sh
 stage estimate_drift both test/estimate_drift.sh
 stage slt row test/slt.sh "$@"

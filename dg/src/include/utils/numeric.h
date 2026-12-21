@@ -121,6 +121,26 @@ static inline void decimal_set(decimal_t *num, __int128 v, int scale) {
 }
 
 /*
+ * Typmods: PostgreSQL's ((precision << 16) | scale) + VARHDRSZ, with
+ * 1 <= precision <= 36 and 0 <= scale <= precision.
+ */
+
+/* Whether typmod names a precision and scale. */
+static inline bool is_valid_numeric_typmod(int32 typmod) {
+  return typmod >= (int32)VARHDRSZ;
+}
+
+/* typmod's precision. */
+static inline int numeric_typmod_precision(int32 typmod) {
+  return ((typmod - VARHDRSZ) >> 16) & 0xffff;
+}
+
+/* typmod's scale. */
+static inline int numeric_typmod_scale(int32 typmod) {
+  return (((typmod - VARHDRSZ) & 0x7ff) ^ 1024) - 1024;
+}
+
+/*
  * fmgr interface macros
  */
 
@@ -164,6 +184,7 @@ extern Numeric numeric_div_opt_error(Numeric num1, Numeric num2,
                                      bool *have_error);
 extern Numeric numeric_mod_opt_error(Numeric num1, Numeric num2,
                                      bool *have_error);
+extern Numeric numeric_mean(__int128 sum, int scale, int64 n, decimal_t *out);
 extern int32 numeric_int4_opt_error(Numeric num, bool *have_error);
 extern int64 numeric_int8_opt_error(Numeric num, bool *have_error);
 extern int32 make_numeric_typmod_safe(int32 precision, int32 scale,

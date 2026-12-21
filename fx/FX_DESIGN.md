@@ -86,12 +86,17 @@ pipeline, `TY_VEC_NOTVALID` out of it.
    row and raises no error of one.
 5. Mark a row `NOTVALID` unless the filter's result is true.
    False and null drop a row.
-6. For aggregates, add each live row to each aggregate. With
+6. Compute each calc a plan reads, on the batch's rows. A
+   calc is a column a ty program makes from columns. Its
+   parameters get the values and flags, with `live` merged
+   in, as the filter's do: a row the filter dropped is not
+   computed. A calc is run only if something reads it.
+7. For aggregates, add each live row to each aggregate. With
    keys, first find the group of each live row (see below).
    For columns, copy the columns and `tyvec_squeeze` the
    dropped rows out.
 
-An error in step 4 ends the execution with ty's error of the
+An error in step 4 or 6 ends the execution with ty's error of the
 lowest failing row, as PostgreSQL raises the first.
 
 ### Groups
@@ -200,13 +205,13 @@ its notice.
 
 | Part | Today |
 | --- | --- |
-| types | int2, int4, int8, float4, float8, bool |
+| types | int2, int4, int8, float4, float8, bool; d64 and d128, the values of decimals at a scale the caller keeps |
 | filter | any ty program that returns a bool vector |
-| aggregates | `count(*)`, `count(col)`, `sum` of int2 and int4, `min` and `max` of numbers |
+| aggregates | `count(*)`, `count(col)`, `sum` of int2 and int4, `min` and `max` of numbers; of d64 and d128, `sum` as a d128 and `min` and `max` of the type, exact in 128 bits (a d128's sum fails past 36 digits) |
 | keys | int2, int4, int8, bool columns, any number; a null is a group; DuckDB's table design, with a spill past the memory limit |
 | output | the columns that pass, in the order asked; or the keys, then the aggregates |
 | join | two sources on equal keys (i16, i32, i64, bool): inner, left, right, full, semi, anti; the build side spills past the memory limit ([`JOIN_PLAN.md`](JOIN_PLAN.md)) |
-| refused | `sum` of int8 (a numeric) and floats; `min` and `max` of bool; float keys |
+| refused | `sum` of int8 (a numeric) and floats; `min` and `max` of bool; keys of floats and of decimals |
 
 A float's `sum` waits: it must add in PostgreSQL's order and
 raise its overflow. An int8's `sum` is a numeric in
@@ -214,11 +219,13 @@ PostgreSQL, so it waits for ty's decimal.
 
 ## 6. What comes next
 
-1. **A source on sm for varlena columns.** `sm_vec_scannxt`
-   gives fixed-width columns as ty vectors with a delete mask.
-   Text, bytea and numeric need a vector of varlena pointers.
-2. **More of PostgreSQL's plan in dg**: more quals, float
-   filters, two keys, `avg`, `sum` of int8 and floats, a scan
+1. **Varlena vectors in fx.** `sm_vec_scannxt` gives text as a
+   vector of varlena pointers. dg numbers each value of a text
+   key in the source, so fx sees an i32 key. fx has no text
+   filter, no min and max of text, and no `LIKE`: they wait
+   for a varlena vector type in ty.
+2. **More of PostgreSQL's plan in dg**: float filters, text
+   quals, `sum` of int8 and floats, decimal128 columns, a scan
    under a join.
 3. **The hash join in dg**: the planner gives fx the two scans
    of a join. The join itself is built
@@ -247,11 +254,16 @@ With keys, the clause at the end is a group:
 ```
 
 - `[name:type ...]` lists the source's columns. A type is
-  `i16`, `i32`, `i64`, `f32`, `f64` or `bool`. A name is a
+  `i16`, `i32`, `i64`, `f32`, `f64`, `bool`, `d64` or `d128`. A name is a
   letter or `_`, then letters, digits and `_`; it is not
   `fn`, `let`, `nil`, `true` or `false`.
+- `(calc name E)` is optional, any number of times. `E` is a
+  ty expression of the source's columns and of earlier calcs.
+  The calc is a new column after the source's, named `name`,
+  of the type of `E`. Later calcs, the aggregates, the keys
+  and `out` may read it. The filter may not: it runs first.
 - `(filter E)` is optional, at most once. `E` is a ty
-  expression of the columns' names.
+  expression of the source's columns' names.
 - `(agg A ...)`, `(group [k ...] A ...)` or `(out c ...)` ends
   the plan; nothing follows. `A` is `(count)`, `(count c)`,
   `(sum c)`, `(min c)` or `(max c)`. The column's type gives
@@ -263,10 +275,12 @@ How the compiler works:
 
 1. Read the text into forms. Nesting is at most 64 deep.
 2. Read the columns, then each clause in order.
-3. For the filter, find each column the expression names.
+3. For a calc, make its program as for the filter, compile it
+   once to learn its type, and add it as a column.
+4. For the filter, find each column the expression names.
    Make `(fn [x:i32.v ...] E)` with those columns in the
    order of the column list, and set `filter_cols`.
-4. Check the plan's shape, as `fx_open()` does.
+5. Check the plan's shape, as `fx_open()` does.
 
 An error is `FX_ERR_INVALID` with "line:col: why". The
 compiler does not read the filter's expression: ty does, at
@@ -298,16 +312,35 @@ store tables, and that has one of the shapes below, always
 runs on fx. Any other statement stays on PostgreSQL's executor.
 
 1. **Plan time.** The planner hook looks at an aggregate over
-   one column store table. It accepts `count(*)`, `count(c)`,
-   `sum(c)` of an int2 or int4, `min(c)` and `max(c)` of an
-   int2, int4, int8, float4 or float8, with at most one qual
-   `c <op> constant` on an integer column, and a `GROUP BY` of
-   one int2, int4, int8 or bool column. The columns may be
-   different columns. It writes the plan's text, with a
-   column for each table column it reads, and a map from the
-   columns of the scan to the columns fx gives (fx gives the
-   key, then the aggregates; the target may have them in any
-   order), and keeps both in a `CustomScan`.
+   one column store table. The hook accepts these parts.
+   - Aggregates: `count(*)` and `count(c)`; `sum(c)` of an int2
+     or int4; `min(c)` and `max(c)` of an int2, int4, int8,
+     float4 or float8.
+   - Aggregates of a decimal64 column or expression: `count`,
+     `sum`, `min`, `max` and `avg`. The expression has columns
+     and constants with `+`, `-` and `*`. The translator keeps
+     the scale of each expression and makes a calc of it. It
+     declines where it cannot show that the program fails only
+     where decimal64's own operator does. `avg(c)` is `sum(c)`
+     and `count(c)`, which the scan divides as the aggregate
+     does.
+   - Quals joined by AND. Each is `c <op> constant` of an
+     integer column, of a date column (with a date or a
+     timestamp constant), or of a decimal64 column (with a
+     decimal64 constant of any scale).
+   - `GROUP BY` of one or more int2, int4, int8, bool, date,
+     char(n) or varchar(n) columns. A text key has at most 64
+     characters, a deterministic collation and, by the
+     statistics, at most 100,000 distinct values. The source
+     gives each value a number, kept once in memory, and fx
+     groups by the number.
+
+   The aggregates and the key may be different columns. The hook
+   writes the plan's text, with a column for each table column
+   it reads, and a map from the columns of the scan to the
+   columns fx gives (fx gives the keys, then the aggregates; the
+   target may have them in any order). It keeps both in a
+   `CustomScan`.
 2. **Execute time.** The scan compiles the text, opens an sm
    batch scan of the columns as fx's source, and opens fx. The
    qual `c <op> constant` goes to sm as a bound, so that sm
@@ -317,7 +350,9 @@ runs on fx. Any other statement stays on PostgreSQL's executor.
    the source read, as `FX batches read`.
 3. **The source** reads `sm_vec_scannxt` and fills a batch:
    a ty vector for each column, and a dead byte for each
-   deleted row.
+   deleted row. A decimal64 column of sm holds
+   `(value << 5) | scale` a row: the source shifts it to the
+   value, which is fx's d64.
 4. **The result.** Without a key it is one row, which the scan
    copies into the slot. With a key, fx gives batches of
    groups, and the scan puts each row in a tuplestore. It

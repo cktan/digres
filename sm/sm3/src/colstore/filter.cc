@@ -113,7 +113,7 @@ int invalid(const std::string &what) {
 
 /* The bytes of a value of type t. */
 uint32_t eval_size(ty_eval_type_t t) {
-  static const uint8_t size[] = {2, 4, 8, 4, 8, 1};
+  static const uint8_t size[] = {2, 4, 8, 4, 8, 1, 8, 16};
   return size[int(t)];
 }
 
@@ -171,6 +171,9 @@ void datum_to_slot(ty_eval_type_t t, sm2::datum_t d, uint64_t &slot) {
     memcpy(&slot, &v, sizeof v);
     break;
   }
+  case TY_EVAL_D64:
+  case TY_EVAL_D128:
+    break; // no column has these program types here (eval_type_of)
   }
 }
 

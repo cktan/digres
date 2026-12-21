@@ -270,6 +270,9 @@ int check_join_plan(const fx_join_plan_t &p) {
     if (TY_EVAL_F32 == p.probe_columns[pc] ||
         TY_EVAL_F64 == p.probe_columns[pc])
       return fx_set_error(FX_ERR_UNSUPPORTED, "a join key of a float");
+    if (TY_EVAL_D64 == p.probe_columns[pc] ||
+        TY_EVAL_D128 == p.probe_columns[pc])
+      return fx_set_error(FX_ERR_UNSUPPORTED, "a join key of a decimal");
   }
   const fx_spill_t &sp = p.spill;
   if (nullptr == sp.dir && (nullptr != sp.prefix || nullptr != sp.grow ||

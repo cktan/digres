@@ -135,21 +135,6 @@ static char *dec_text(i128 v, int scale) {
  * ----------------------------------------------------------------------
  */
 
-/* Whether typmod names a precision and scale. */
-static bool is_valid_numeric_typmod(int32 typmod) {
-  return typmod >= (int32)VARHDRSZ;
-}
-
-/* typmod's precision. */
-static int numeric_typmod_precision(int32 typmod) {
-  return ((typmod - VARHDRSZ) >> 16) & 0xffff;
-}
-
-/* typmod's scale. */
-static int numeric_typmod_scale(int32 typmod) {
-  return (((typmod - VARHDRSZ) & 0x7ff) ^ 1024) - 1024;
-}
-
 /*
  * *v rounded to typmod's scale and checked against its precision, as an
  * assignment to numeric(p, s) does: ty rounds it; false with the error saved
@@ -952,6 +937,23 @@ Numeric numeric_div_opt_error(Numeric num1, Numeric num2, bool *have_error) {
   if (ty_dec128_div(&a, &b, ty_dec128_div_scale(&a, &b), false, &r) != 0)
     return dec_range_error(have_error);
   return dec_make(r.value, r.scale);
+}
+
+/*
+ * The mean of n values whose sum is sum at scale: the quotient avg() gives,
+ * made in *out. n is above 0.
+ */
+Numeric numeric_mean(__int128 sum, int scale, int64 n, decimal_t *out) {
+  ty_dec128_t sx = {sum, scale};
+  ty_dec128_t count = {n, 0};
+  ty_dec128_t r;
+
+  /* The quotient is ty's, at PostgreSQL's scale for it, as agg_avg's. */
+  if (ty_dec128_div(&sx, &count, ty_dec128_div_scale(&sx, &count), false, &r) !=
+      0)
+    dec_range_error(NULL);
+  decimal_set(out, r.value, r.scale);
+  return out;
 }
 
 /* num1 mod num2, at the larger scale, the sign of num1. */
