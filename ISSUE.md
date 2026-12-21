@@ -2786,6 +2786,75 @@ adds a line.
 **Cost.** About 1 to 2 minutes of CPU for the analytics files.
 The setting is the only change to the server.
 
+### dg issue 91: a queued seal can count the same committed rows twice
+
+**Open (P3), reproduced on `05b14517`.** Commits made while
+a seal job is queued can make it retry early and delay the
+next eligible seal.
+
+**Reproduction.** Set the row group size to 100 and pause
+the worker before its first job. Commit 100 rows, delete
+four, then commit two more. Release the worker. It runs two
+jobs with 98 live rows. Insert two more rows. No row group
+seals. In a control run, delete only two rows and make no
+insert while the job waits. The worker runs one job, and
+the final insert of two rows seals a group.
+
+**Cause.** [The count restore][seal-found-overlap] adds the
+98 rows it saw to the two already counted after enqueue.
+Those two were visible to the scan. The sum of 100 queues
+a second job. That job finds the same 98 rows and subtracts
+20 from the count, so the next two inserts do not trigger it.
+
+**What closes it.** Add only commits outside the seal scan's
+view to the restored count. Test inserts made after enqueue
+and before the scan.
+
+[seal-found-overlap]: sm/sm3/src/colstore/sealer.cc#L133
+
+### dg issue 92: a row lock can still make a seal lose its count
+
+**Open (P3), reproduced on `05b14517`.** A failed seal can
+lose the count when the worker saw a full group but could
+not lock enough rows to take it.
+
+**Reproduction.** Queue a seal of 100 committed rows with
+a row group size of 100. Hold an exclusive lock on one row
+before the worker starts. Wait for the job to end, release
+the lock, and commit one more row. The table has 101 live
+rows and no row group seals.
+
+**Cause.** `seal_rows()` sets `found` if the first scan sees
+too few rows. [The later return][seal-lock-short] also says
+the seal found too few rows, but leaves `found` at zero
+when the build fell short after skipping a locked row.
+
+**What closes it.** Keep enough information to retry a
+short seal after locked rows become available. Test that a
+later insert can trigger the retry without extra reads.
+
+[seal-lock-short]: sm/sm3/src/table/table.cc#L2376
+
+### dg issue 93: the SQL test summary overstates concurrent coverage
+
+**Open (P3), reproduced on `05b14517` with stub commands.**
+`run.sh` still reports eight sessions for all files after
+five files moved to two concurrent sessions.
+
+**Reproduction.** Run one `columnar.sql` fixture and one
+ordinary SQL fixture. The first produces two thread outputs
+and the second eight. The summary reports two files, alone
+and in eight sessions.
+
+**Cause.** [The success message][run-session-summary] uses
+a fixed session count. The test loop now picks the count
+by file name.
+
+**What closes it.** Report the session counts that the
+runner used for the selected files.
+
+[run-session-summary]: dg/test/run.sh#L164
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
