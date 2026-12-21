@@ -2457,8 +2457,8 @@ when a fixed port is requested.
 
 ### dg issue 77: a standalone rel build can relink against stale sm objects
 
-**Open (P2), reproduced on `4a22bb16`.** A standalone rel
-test build can pair new ty code with an old `libsm.a` after
+**In progress (P2), on `wip-dg-77`, reproduced on
+`4a22bb16`.** A standalone rel test build can pair new ty code with an old `libsm.a` after
 the column statistics layout changes.
 
 **Reproduction.** Leave `sm/build/libsm.a` from before
