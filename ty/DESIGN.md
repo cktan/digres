@@ -553,6 +553,12 @@ abbreviated keys at the row PostgreSQL's would:
 registers are the alloc function's. digres's `hyperloglog.c`
 keeps PostgreSQL's names and errors, and calls ty.
 
+`ty_hll_pack` writes a state of width 11 or less in a form to
+store: two bytes for each register in use, or five bits for each
+register, whichever is smaller. `ty_hll_merge` adds a packed
+state to a state, as if its values were added. It checks the
+bytes first. A chunk's sketch (section 27) is packed so.
+
 `ty_abbrev.h` holds the abbreviated keys of a sort, which are
 built on it. A key is the first 8 bytes of a value as an unsigned
 integer in the machine's order, so a sort compares two integers
@@ -582,7 +588,9 @@ C.
 The tests: `test/test_hll.cc` compares 45 estimates, of 5 widths
 and of 0 to 1,000,000 values, with those that PostgreSQL's file,
 built alone, printed for the same hashes, and checks the
-correction for a large number and the widths by error.
+correction for a large number and the widths by error. It also
+checks that packed states merge to the state of both sets, and
+that a damaged one is refused.
 `test/test_abbrev.cc` checks that keys order as their bytes, and
 each rule's decisions, with numbers PostgreSQL logged for the same
 values. digres's `server.sh` checks that a sort logs the
@@ -1341,8 +1349,8 @@ is the host's. `test/test_rest.cc` and `test/rest_known.txt`
 
 A chunk holds the values of one type, in order, as one immutable
 run of bytes: `include/ty_chunk.h`, `src/chunk.cc`. It has its
-encodings, a zstd body, a CRC32C, a zonemap, a filter and a
-pruning test. ty builds, checks and reads the bytes. The host
+encodings, a zstd body, a CRC32C, a zonemap, a filter, a sketch
+and a pruning test. ty builds, checks and reads the bytes. The host
 stores them. sm's column group is one column's chunk of one row
 group ([`../sm/COLSTORE.md`](../sm/COLSTORE.md) section 5).
 
@@ -1373,6 +1381,12 @@ up to `TY_CHUNK_READ_MAX` rows (10,000) with its build's magic.
 A dictionary has at most one value per row, so a code fits in
 a `uint16_t`. A 16-byte vector holds eight codes. The codes
 of 10,000 rows take 20,000 bytes.
+
+**The sketch** is a HyperLogLog of 1,024 registers over the
+distinct keys (section 12), packed. `ty_chunk_build` has each
+key's hash for the filter, and a sketch takes the same hash. It
+is not in the chunk's bytes: the host stores it, and merges the
+sketches of many chunks to count their distinct values.
 
 **The magic number** is `TYC1` from a release build and `TYCD`
 from a debug build. Each build refuses the chunk of the other.

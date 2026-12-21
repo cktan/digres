@@ -5,11 +5,13 @@
 
 /*
  * colstore.cc -- a column store table's row groups (../../COLSTORE.md
- * §4, §9.2, §12): their RG keys and filter keys, the files of their
- * CGs through sm1's file sets, built from rows and read back.
+ * §4, §9.2, §12): their RG keys, filter keys and stats keys, the files
+ * of their CGs through sm1's file sets, built from rows and read back.
  */
 
 #include "colstore.h"
+
+#include "../analyze/analyze.h"
 
 #include "sm0_codec.h"
 #include "sm0_crc.h"
@@ -21,6 +23,9 @@ namespace {
 
 /* The version of an RG key's value. */
 constexpr uint32_t rg_meta_version = 3;
+
+/* The version of a stats key's value. */
+constexpr uint32_t rg_stats_version = 1;
 
 /* "row group rg_id version ver", for a message. */
 std::string rg_ver_name(uint64_t rg_id, uint32_t ver) {
@@ -51,6 +56,14 @@ std::string filter_key(uint64_t rg_id, uint32_t ver, int32_t attnum) {
   put_be16(k, sm3::filter_relid);
   put_rg_ver(k, rg_id, ver);
   put_be16(k, static_cast<uint16_t>(attnum + 1));
+  return k;
+}
+
+/* The key of a version's statistics for ANALYZE: relid, rg_id, ver. */
+std::string rg_stats_key(uint64_t rg_id, uint32_t ver) {
+  std::string k;
+  put_be16(k, sm3::stats_relid);
+  put_rg_ver(k, rg_id, ver);
   return k;
 }
 
@@ -215,6 +228,77 @@ int rg_meta_decode(std::string_view in, rg_meta_t &meta) {
   }
   meta.annex_bytes = sm0::get_be64(in.data());
   return 0;
+}
+
+/*
+ * Encode a stats key's value; see colstore.h. Its layout: the format
+ * version; the count of sketches, and for each be16(attnum),
+ * be16(length) and its bytes; the count of rows, and for each be32(rno),
+ * be32(length) and its tuple.
+ */
+void rg_stats_encode(const rg_stats_t &stats, std::string &out) {
+  out.clear();
+  sm0::put_be32(out, rg_stats_version);
+  sm0::put_be32(out, static_cast<uint32_t>(stats.sketches.size()));
+  for (const auto &[attnum, sketch] : stats.sketches) {
+    put_be16(out, static_cast<uint16_t>(attnum));
+    put_be16(out, static_cast<uint16_t>(sketch.size()));
+    out.append(sketch);
+  }
+  sm0::put_be32(out, static_cast<uint32_t>(stats.rows.size()));
+  for (const auto &[rno, tuple] : stats.rows) {
+    sm0::put_be32(out, rno);
+    put_str(out, tuple);
+  }
+}
+
+/* Decode a stats key's value; see colstore.h. */
+int rg_stats_decode(std::string_view in, rg_stats_t &stats) {
+  stats = rg_stats_t();
+  const char *cut = "a stats key's value is cut short";
+  if (in.size() < 8 || sm0::get_be32(in.data()) != rg_stats_version) {
+    return corrupt("a stats key's value is cut short, or of another version");
+  }
+  uint32_t n = sm0::get_be32(in.data() + 4);
+  in.remove_prefix(8);
+  // Two bytes at p, big-endian.
+  auto be16 = [](const char *p) {
+    return static_cast<uint32_t>(static_cast<unsigned char>(p[0])) << 8 |
+           static_cast<unsigned char>(p[1]);
+  };
+  for (uint32_t i = 0; i < n; i++) {
+    if (in.size() < 4 || in.size() - 4 < be16(in.data() + 2)) {
+      return corrupt(cut);
+    }
+    const uint32_t len = be16(in.data() + 2);
+    stats.sketches.emplace_back(be16(in.data()), in.substr(4, len));
+    in.remove_prefix(4 + len);
+  }
+  if (in.size() < 4) {
+    return corrupt(cut);
+  }
+  n = sm0::get_be32(in.data());
+  in.remove_prefix(4);
+  for (uint32_t i = 0; i < n; i++) {
+    if (in.size() < 8 || in.size() - 8 < sm0::get_be32(in.data() + 4)) {
+      return corrupt(cut);
+    }
+    const uint32_t len = sm0::get_be32(in.data() + 4);
+    stats.rows.emplace_back(sm0::get_be32(in.data()), in.substr(8, len));
+    in.remove_prefix(8 + len);
+  }
+  return in.empty() ? 0 : corrupt("a stats key's value is too long");
+}
+
+/* Read a version's stats key; see colstore.h. */
+int col_stats(table_t *table, uint64_t rg_id, uint32_t ver, rg_stats_t &stats) {
+  std::string_view d;
+  const int r = sm1::read(tbl_session(table)->sm1, tbl_def(table).storeid,
+                          rg_stats_key(rg_id, ver), d);
+  if (0 != r) {
+    return r < 0 ? -1 : corrupt("no stats key of " + rg_ver_name(rg_id, ver));
+  }
+  return rg_stats_decode(d, stats);
 }
 
 /* Map an rno to another version; see colstore.h. */
@@ -386,6 +470,47 @@ int row_bytes(const table_def_t &def, std::span<const sm2::datum_t> values,
   return 0;
 }
 
+namespace {
+
+/*
+ * Draw the rows of b that its stats key stores, into stats
+ * (../COLSTATS_PLAN.md §3.3):
+ * 1. Take a full row group's rows, by b's share of one, rounded up.
+ * 2. Draw their rnos by Floyd's algorithm, from a seed of the version's
+ *    own: a sample need not differ from run to run.
+ * 3. Encode each as a tuple. An annexed value is its annex pointer.
+ */
+int draw_rows(const rg_build_t &b, uint64_t rg_id, uint32_t ver,
+              rg_stats_t &stats) {
+  const table_def_t &def = tbl_def(b.table);
+  const uint64_t n = b.ids.size();
+  // 1. The share.
+  const uint64_t full = rg_rows(tbl_session(b.table)->cat);
+  const uint64_t want = std::min(n, (n * rg_stats_rows + full - 1) / full);
+  // 2. The rnos.
+  std::mt19937_64 rng(rg_id << 8 | ver);
+  const size_t ncols = def.columns.size();
+  std::vector<sm2::datum_t> values(ncols);
+  std::unique_ptr<bool[]> isnull(new bool[ncols]);
+  for (uint64_t r : floyd(n, want, rng)) {
+    // 3. The tuple.
+    for (size_t c = 0; c < ncols; c++) {
+      isnull[c] = b.nulls[c][r];
+      values[c] = isnull[c] ? 0 : to_datum(def.columns[c].type, b.vals[c][r]);
+    }
+    std::string tuple;
+    if (0 != sm2::tup_encode(def.desc, values,
+                             std::span<const bool>(isnull.get(), ncols),
+                             tuple)) {
+      return -1;
+    }
+    stats.rows.emplace_back(static_cast<uint32_t>(r), std::move(tuple));
+  }
+  return 0;
+}
+
+} // namespace
+
 /* Write one row group; see colstore.h. */
 int rg_build_flush(rg_build_t &b) {
   const size_t n = b.ids.size();
@@ -407,7 +532,9 @@ int rg_build_flush(rg_build_t &b) {
   meta.rows0 = b.rows0;
   meta.dropped = b.dropped;
   meta.id_min = UINT64_MAX;
-  // 2. The CG of each column, _id's first, and its filter key.
+  rg_stats_t stats;
+  // 2. The CG of each column, _id's first, its filter key, and its
+  //    sketch for the stats key.
   auto write_cg = [&](int32_t attnum, const sm2::cg_column_t &col,
                       const std::vector<sm2::cg_value_t> &v) -> int {
     sm2::cg_built_t built;
@@ -428,6 +555,9 @@ int rg_build_flush(rg_build_t &b) {
       return -1;
     }
     meta.cols.push_back(std::move(c));
+    if (attnum >= 0) {
+      stats.sketches.emplace_back(attnum, std::move(built.sketch));
+    }
     return 0;
   };
   {
@@ -458,14 +588,22 @@ int rg_build_flush(rg_build_t &b) {
       return -1;
     }
   }
-  // 3. The RG key, once its files are durable (../COLSTORE.md §13):
-  //    sm1::fileset_put syncs the annex's files first.
+  // 3. The stats key.
   std::string payload;
+  if (draw_rows(b, rg_id, ver, stats) != 0) {
+    return -1;
+  }
+  rg_stats_encode(stats, payload);
+  if (sm1::insert_new(s, def.storeid, rg_stats_key(rg_id, ver), payload) != 0) {
+    return -1;
+  }
+  // 4. The RG key, once its files are durable (../COLSTORE.md §13):
+  //    sm1::fileset_put syncs the annex's files first.
   if (rg_meta_encode(meta, payload) != 0 ||
       sm1::fileset_put(s, def.storeid, rg_id, ver, payload) != 0) {
     return -1;
   }
-  // 4. The next row group starts empty, and new.
+  // 5. The next row group starts empty, and new.
   b.rg_id = 0;
   b.ver = 0;
   b.rows0 = 0;
@@ -1229,14 +1367,14 @@ struct rg_job_t {
   }
 
   /*
-   * End on version ver of row group rg_id: erase its RG key and
-   * filter keys; its
-   * markers and validmap stay for the snapshots that see it. The
-   * savepoint goes. Returns 0 or -1.
+   * End on version ver of row group rg_id: erase its RG key, its stats
+   * key and its filter keys; its markers and validmap stay for the
+   * snapshots that see it. The savepoint goes. Returns 0 or -1.
    */
   int end(uint64_t rg_id, uint32_t ver) {
     const table_def_t &def = tbl_def(table);
-    if (sm1::fileset_erase(s, def.storeid, rg_id, ver) != 0) {
+    if (sm1::fileset_erase(s, def.storeid, rg_id, ver) != 0 ||
+        sm1::erase(s, def.storeid, rg_stats_key(rg_id, ver)) != 0) {
       return give_up(-1);
     }
     for (const rg_col_t &c : meta.cols) {
@@ -1258,7 +1396,8 @@ struct rg_job_t {
  *    which the next version keeps, so a holder of one stays.
  * 3. The next version's dropped set: this one's, and its dead rows.
  * 4. Write the next version with the live rows alone, in their order.
- * 5. End the job: this version's RG key and filter keys erased.
+ * 5. End the job: this version's RG key, stats key and filter keys
+ *    erased.
  */
 int col_compact(table_t *table, uint64_t rg_id, uint32_t ver, bool &done) {
   done = false;
@@ -1333,7 +1472,8 @@ int col_compact(table_t *table, uint64_t rg_id, uint32_t ver, bool &done) {
  * 2. Read the version's live rows; try each row's lock, as the write
  *    of its delta key would wait for it: a holder makes it give up.
  * 3. Give each to movein, a moved-in version in the delta store.
- * 4. End the job: the version's RG key and filter keys erased.
+ * 4. End the job: the version's RG key, stats key and filter keys
+ *    erased.
  */
 int col_eliminate(table_t *table, uint64_t rg_id, uint32_t ver,
                   const movein_fn &movein, bool &done) {

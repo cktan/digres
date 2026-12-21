@@ -14556,3 +14556,20 @@ measures of the moves into ty, steps 458 to 464.
   targets 100, 300 and 1,000. A higher target does not help a
   column store table. The sketch of COLSKETCH_PLAN.md is not built:
   it waits for a decision (ISSUE.md).
+
+## Step 509: ANALYZE of a column store reads statistics of every RG
+
+- **Before**: `ANALYZE` of a column store table opened up to 100 row
+  groups (RGs). The others were gaps in the histogram of a clustered
+  column (dg issue 96), and the count of a skewed column was half of
+  the true one at 300 RGs (dg issue 53).
+- **Now**: each RG stores a sketch of each column and 30 random rows,
+  in a stats key put and erased with its RG key. `ANALYZE` merges
+  those of every RG, and opens no file
+  ([`../sm/COLSTATS_PLAN.md`](../sm/COLSTATS_PLAN.md)). The floor from
+  the RG keys and the sketch in memory are gone.
+- **What changes for a user**: a column store table with no RG gets no
+  column statistics, only its row count. A deleted value counts until
+  its RG is compacted.
+- **Test**: `test_colstore.cc`, `test_colanalyze.rel`, and ranges of a
+  clustered column in `estimate_drift.sh`.

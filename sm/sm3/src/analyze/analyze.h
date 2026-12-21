@@ -32,20 +32,15 @@ constexpr uint64_t budget_factor = 10;
 
 /*
  * One sampled row: its _id and its tuple, as sm2 encodes it; in a
- * table with a primary key, its key too, the sample's order.
+ * table with a primary key, its key too, the sample's order. A column
+ * store table's has its place among the rows its row groups store for
+ * its _id, the sample's order.
  */
 struct sample_row_t {
   uint64_t id;
   std::string tuple;
   std::string key;
 };
-
-/*
- * The bits of a hash that pick a register of a column store table's
- * sketch: 4,096 registers, 4 KB a column, an error of about 2%
- * (../COLANALYZE_PLAN.md §9).
- */
-constexpr int sketch_width = 12;
 
 /* A table's sample, and what reading it found. */
 struct sample_t {
@@ -60,19 +55,17 @@ struct sample_t {
   int32_t avg_row_bytes = 0;      /* over the rows read */
   bool whole = false;             /* every _id 1..N was covered */
   /*
-   * A column store table's distinct values of each column, by position,
-   * as its RG keys say: 0 where they cannot (../COLSTORE.md §12.1).
-   */
-  std::vector<double> rg_distinct;
-  /*
    * A column store table's distinct non-null values of each column, by
-   * position, as a sketch of every value read counts them
-   * (../COLANALYZE_PLAN.md §3.2): empty if the sample keeps every row.
-   * sketch_whole: every row group was read, so the sketch saw every
-   * value.
+   * position, as the sketches of its row groups count them
+   * (../COLSTATS_PLAN.md §3.4): 0 where they cannot. Empty for a row
+   * store table.
    */
   std::vector<double> sketch;
-  bool sketch_whole = false;
+  /*
+   * A column store table's live rows in its row groups: the rows its
+   * sample and its sketches are of. The delta store's are not.
+   */
+  double rg_rows = 0;
 };
 
 /*
@@ -92,9 +85,9 @@ struct sample_t {
  * bytes of all of them: a slot spans whole data blocks, as the
  * estimate resolves its ends, not a page's share exactly.
  *
- * A column store table's sample is of its row groups and its delta
- * store instead (../COLSTORE.md §12.1): live_rows is exact, runs is
- * the row groups read, and ids_covered is 0.
+ * A column store table's sample is of the rows its row groups store for
+ * it instead (../COLSTATS_PLAN.md §3): live_rows is exact, runs is the
+ * row groups with a live row, and ids_covered is 0.
  */
 int sample_table(table_t *table, int32_t target, std::mt19937_64 &rng,
                  sample_t &out);
@@ -113,19 +106,15 @@ std::vector<uint64_t> floyd(uint64_t n, uint64_t k, std::mt19937_64 &rng);
  * comparing values by their key under col. totalrows is the table's
  * estimated live rows. valid is false if the sample had no rows, and
  * out then says nothing; out's index and position are the caller's
- * to set. distinct_floor, if over 0, is a count of the column's
- * distinct non-null values that the sample need not have seen: the
- * result is at least it, less than the rows. sketch, if over 0, is a
- * sketch's count of the column's distinct non-null values over the rows
- * read, and sketch_whole says the rows read were every row
- * (../COLANALYZE_PLAN.md §3.3).
+ * to set. sketch, if over 0, is a sketch's count of the distinct
+ * non-null values of every row, TY_CHUNK_SKETCH_WIDTH wide, wide values
+ * and those out of line too (../COLSTATS_PLAN.md §3.6).
  */
 int compute_scalar_stats(const sm2::key_column_t &col,
                          std::span<const sm2::datum_t> values,
                          std::span<const bool> isnull, int32_t target,
                          double totalrows, bool &valid, stat_t &out,
-                         double distinct_floor = 0, double sketch = 0,
-                         bool sketch_whole = false);
+                         double sketch = 0);
 
 /*
  * tbl_analyze, with the sample's draws made by rng, in the table's

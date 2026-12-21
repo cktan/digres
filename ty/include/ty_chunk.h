@@ -124,10 +124,19 @@ typedef struct {
   std::string key_version;
 } ty_chunk_stats_t;
 
+/* The width of a chunk's sketch (ty_hll.h): 1,024 registers. */
+constexpr int TY_CHUNK_SKETCH_WIDTH = 10;
+
 /* What ty_chunk_build makes. */
 typedef struct {
   std::string file;   /* the chunk */
   std::string filter; /* its filter, for ty_chunk_may_match */
+  /*
+   * Its distinct non-null values, as ty_hll_pack packs them: of each, the
+   * top 32 bits of ty_chunk_key_hash. Sketches of chunks whose keys have
+   * one version of their order merge (ty_hll_merge).
+   */
+  std::string sketch;
   ty_chunk_stats_t stats;
 } ty_chunk_built_t;
 
@@ -168,18 +177,17 @@ typedef struct {
 typedef struct ty_chunk_t ty_chunk_t;
 
 /*
- * The hash of key bytes that a chunk's bloom filter takes. It is part of
- * the format: it never changes.
+ * The hash of key bytes that a chunk's bloom filter and sketch take. It is
+ * part of the format: it never changes.
  */
 uint64_t ty_chunk_key_hash(std::string_view key);
 
 /*
  * Build a chunk of values, in row order: encode them, choose the
- * encoding, compress, and make the statistics and the filter. More than
- * TY_CHUNK_ITEM_MAX values is TY_ERR_INVALID. A chunk
- * with an external pointer has plain encoding, a bloom filter, and
- * sorted false; its min and max may be a cut key. A pointer of another
- * tag is TY_ERR_INVALID.
+ * encoding, compress, and make the statistics, the filter and the sketch. More
+ * than TY_CHUNK_ITEM_MAX values is TY_ERR_INVALID. A chunk with an external
+ * pointer has plain encoding, a bloom filter, and sorted false; its min and max
+ * may be a cut key. A pointer of another tag is TY_ERR_INVALID.
  */
 int ty_chunk_build(const ty_chunk_desc_t &desc,
                    std::span<const ty_chunk_value_t> values,

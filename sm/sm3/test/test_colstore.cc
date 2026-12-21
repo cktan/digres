@@ -1787,18 +1787,18 @@ TEST_CASE("a read and a write by _id alone find a row of a row group") {
   CHECK(scan_rows(db, c).count(8) == 0);
 }
 
-// Verify ANALYZE's sample of a column store table: an exact row
-// count, rows from the row groups and the delta store by their
-// shares, no deleted row, and the CGs' bytes in the table's size.
+// Verify ANALYZE's sample of a column store table: an exact row count,
+// the rows its row groups store less the deleted ones, none of the delta
+// store's, and the CGs' bytes in the table's size (../COLSTATS_PLAN.md
+// §3.4).
 // 1. Load 2R + R/2 rows: two row groups, R/2 in the delta store.
-// 2. Delete 10 rows of the first row group by name; insert 7 rows
-//    into the delta store.
-// 3. Sample at target 1, 300 rows: 2R + R/2 - 3 live, exactly; 60
-//    rows from the delta store (300 x (R/2 + 7) / (2R + R/2 - 3),
-//    cut), 241 from the row groups (120 and 121, by their live
-//    rows, each rounded up), in either build; none deleted.
+// 2. Delete 10 rows of the first row group, one of them a row it stores;
+//    insert 7 rows into the delta store.
+// 3. Sample at target 1, 300 rows: 2R + R/2 - 3 live, exactly, 2R - 10 of
+//    them in row groups; the 60 rows stored, less those deleted, each a
+//    live row of a row group, in the order of the rows.
 // 4. The table's size counts the CGs' bytes on disk.
-TEST_CASE("ANALYZE samples a column store table's row groups and delta") {
+TEST_CASE("ANALYZE samples the rows a column store table's row groups store") {
   col_db_t db;
   db.begin();
   uint64_t c = make(db, "c", true);
@@ -1807,8 +1807,27 @@ TEST_CASE("ANALYZE samples a column store table's row groups and delta") {
   load_rows(db, c, 2 * rg_n + rg_n / 2);
   REQUIRE(row_groups(db, c) == 2);
   // 2. The deletes and the inserts.
-  std::set<uint64_t> gone;
-  for (int32_t a = 0; a < 10; a++) {
+  sm3::rg_stats_t stored;
+  {
+    const sm3::place_t first = where(db, c, 0).first;
+    db.begin();
+    sm3::table_t *t = nullptr;
+    REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+    REQUIRE(sm3::col_stats(t, first.rg_id, first.ver, stored) == 0);
+    sm3::tbl_close(t);
+    db.commit();
+  }
+  REQUIRE(stored.rows.size() == sm3::rg_stats_rows);
+  // Row a of the load is at rno a of the first row group.
+  std::set<int32_t> gone = {int32_t(stored.rows[7].first)};
+  for (int32_t a = 0; gone.size() < 10; a++) {
+    gone.insert(a);
+  }
+  size_t stored_gone = 0;
+  for (const auto &row : stored.rows) {
+    stored_gone += gone.count(int32_t(row.first));
+  }
+  for (int32_t a : gone) {
     auto [rg, id] = where(db, c, a);
     REQUIRE(rg.rg_id != 0);
     db.begin();
@@ -1817,7 +1836,6 @@ TEST_CASE("ANALYZE samples a column store table's row groups and delta") {
     REQUIRE_MESSAGE(sm3::tbl_delete_at(t, rg, id) == 0, sm1::errmsg());
     sm3::tbl_close(t);
     db.commit();
-    gone.insert(id);
   }
   db.begin();
   sm3::table_t *t = nullptr;
@@ -1837,19 +1855,20 @@ TEST_CASE("ANALYZE samples a column store table's row groups and delta") {
   REQUIRE_MESSAGE(sm3::sample_table(t, 1, rng, s) == 0, sm1::errmsg());
   CHECK(s.live_rows == 2 * rg_n + rg_n / 2 - 3);
   CHECK(s.rows_read == size_t(2 * rg_n + rg_n / 2 - 3));
+  CHECK(s.rg_rows == 2 * rg_n - 10);
   CHECK(s.runs == 2);
-  CHECK(s.rows.size() == 301);
-  size_t from_delta = 0;
-  for (size_t i = 0; i < s.rows.size(); i++) {
-    CHECK(gone.count(s.rows[i].id) == 0);
-    if (s.rows[i].id > uint64_t(2 * rg_n)) {
-      from_delta++;
-    }
-    if (i > 0) {
-      CHECK(s.rows[i - 1].id < s.rows[i].id);
-    }
+  CHECK(s.rows.size() == 2 * sm3::rg_stats_rows - stored_gone);
+  int32_t last = -1;
+  for (const sm3::sample_row_t &row : s.rows) {
+    sm2::datum_t d;
+    bool null = true;
+    REQUIRE(sm2::tup_decode(sm3::tbl_def(t).desc, row.tuple, 0, d, null) == 0);
+    const int32_t a = sm2::datum_to_int32(d);
+    CHECK(gone.count(a) == 0);
+    CHECK(a > last);
+    CHECK(a < 2 * rg_n);
+    last = a;
   }
-  CHECK(from_delta == 60);
   // 4. The size.
   uint64_t disk = 0, mem = 0;
   REQUIRE(sm3::tbl_size(t, disk, mem) == 0);
@@ -2662,14 +2681,14 @@ TEST_CASE("a column store table agrees with a row store table") {
   sm3::session_close(ss3);
 }
 
-// Verify ANALYZE's null fraction of a column store table counts the
-// nulls of its row groups and of its delta store (../COLSTORE.md
-// §12.1), with row groups of 100 rows.
+// Verify ANALYZE's null fraction of a column store table is of its row
+// groups' rows, and its row count of the delta store's too
+// (../COLSTATS_PLAN.md §3.5), with row groups of 100 rows.
 // 1. Load 1,000 rows, b null in every fourth: ten row groups.
-// 2. Insert 50 rows into the delta store, b null in every second.
-// 3. ANALYZE at target 10, whose sample of 3,000 takes every row: a
-//    has no null; b's null fraction is (250 + 25) / 1,050.
-TEST_CASE("ANALYZE's null fraction counts row groups and the delta") {
+// 2. Insert 50 rows into the delta store, b null in each.
+// 3. ANALYZE at target 10: 1,050 rows live, and the 300 stored rows
+//    sampled. a has no null; b's null fraction is about 1 in 4.
+TEST_CASE("ANALYZE's null fraction is of the row groups' rows") {
   col_db_t db(100);
   db.begin();
   uint64_t c = make(db, "c", true);
@@ -2690,7 +2709,7 @@ TEST_CASE("ANALYZE's null fraction counts row groups and the delta") {
   // 2. The delta store.
   for (int i = 1000; i < 1050; i++) {
     row_t r(i, "d");
-    r.null[1] = i % 2 == 0;
+    r.null[1] = true;
     uint64_t id = 0;
     REQUIRE(sm3::tbl_insert(t, r.d, r.null, id) == 0);
   }
@@ -2709,29 +2728,37 @@ TEST_CASE("ANALYZE's null fraction counts row groups and the delta") {
   REQUIRE(sm3::cat_get_stats(db.ss, c, st) == 0);
   REQUIRE(st != nullptr);
   CHECK(st->live_rows == 1050.0);
-  CHECK(st->rows_sampled == 1050);
+  CHECK(st->rows_sampled == 300);
   REQUIRE(st->stats.size() == 2);
   CHECK(st->stats[0].null_frac == 0.0f);
-  CHECK(std::abs(st->stats[1].null_frac - 275.0f / 1050.0f) < 0.0001f);
+  CHECK(std::abs(st->stats[1].null_frac - 0.25f) < 0.05f);
   db.commit();
 }
 
-// Verify ANALYZE counts the distinct values of a clustered column
-// from the RG keys, which a sample of row groups cannot see (dg issue
-// 37), and leaves a column that is not clustered to the sample.
+namespace {
+
+/* Whether a count from a sketch is near the true one: its error is 3%. */
+bool near(double got, double want) {
+  return got > 0.92 * want && got < 1.08 * want;
+}
+
+} // namespace
+
+// Verify ANALYZE counts the distinct values of a clustered column of every
+// row group, and of one that is not clustered, a value in many row groups
+// once (dg issue 37).
 // 1. Load 20,000 rows into 200 row groups of 100 rows, in three tables:
 //    a = i / 10, ten values in each row group, ranges apart: 2,000
 //    values; a = 9 (i / 100) + i % 100 / 10, the same, but a range
 //    starts at the value the one before ends at: 1,801 values.
 //    b = text of i * 7919 % 2000, in each row group: 2,000 values, in
 //    every range.
-// 2. ANALYZE at target 10: the sample is 3,000 rows of 100 row groups,
-//    each value of a seen many times.
-// 3. a has 2,000 distinct values in the first table, 1,801 in the
-//    second, as its RG keys say.
+// 2. ANALYZE at target 10: the sample is 3,000 of the 6,000 rows stored.
+// 3. a has about 2,000 distinct values in the first table, and 1,801 in
+//    the second: a sketch's error is about 3%.
 // 4. b has about 2,000, not the 20,000 that its row groups' counts
-//    sum to: no range of it is apart, and the sample's count stands.
-TEST_CASE("ANALYZE counts a clustered column's values from the RG keys") {
+//    sum to.
+TEST_CASE("ANALYZE counts a clustered column's values") {
   col_db_t db(100);
   auto stats_of = [&](const char *name, auto a_of, auto b_of) {
     db.begin();
@@ -2762,8 +2789,10 @@ TEST_CASE("ANALYZE counts a clustered column's values from the RG keys") {
     REQUIRE(sm3::cat_get_stats(db.ss, c, st) == 0);
     REQUIRE(st != nullptr);
     REQUIRE(st->stats.size() == 2);
-    std::pair<float, float> distinct{st->stats[0].distinct,
-                                     st->stats[1].distinct};
+    // A negative count is a fraction of the 20,000 rows.
+    auto count = [](double d) { return d < 0 ? -d * 20000 : d; };
+    std::pair<double, double> distinct{count(st->stats[0].distinct),
+                                       count(st->stats[1].distinct)};
     db.commit();
     return distinct;
   };
@@ -2773,13 +2802,10 @@ TEST_CASE("ANALYZE counts a clustered column's values from the RG keys") {
   auto touch = stats_of(
       "touch", [](int i) { return 9 * (i / 100) + i % 100 / 10; }, text_of);
   // 3. a.
-  CHECK(apart.first == 2000.0f);
-  CHECK(touch.first == 1801.0f);
-  // 4. b: a negative count is a fraction of the 20,000 rows. Each row
-  // group's 100 values would sum to 20,000, were its ranges counted.
-  const double b = apart.second < 0 ? -apart.second * 20000 : apart.second;
-  CHECK(b > 1500.0);
-  CHECK(b < 2100.0);
+  CHECK(near(apart.first, 2000));
+  CHECK(near(touch.first, 1801));
+  // 4. b.
+  CHECK(near(apart.second, 2000));
 }
 
 namespace {
@@ -2834,7 +2860,7 @@ double analyzed_distinct(col_db_t &db, uint64_t oid, int rows, F row_of,
 } // namespace
 
 // Verify a special value of a float column counts once, not once in each
-// row group, in ANALYZE's distinct count from the RG keys (dg issue 49).
+// row group, in ANALYZE's distinct count (dg issue 49).
 // 1. Load 100 row groups of 100 rows: in each, one finite value, NaN, +inf
 //    and -inf, 25 rows each. The finite value of a row group is its own.
 // 2. ANALYZE at target 10: the sample is 3,000 of the 10,000 rows.
@@ -2862,12 +2888,12 @@ TEST_CASE("ANALYZE counts NaN and the infinities once") {
 }
 
 // Verify row groups whose ranges overlap do not add their values, in
-// ANALYZE's distinct count from the RG keys (dg issue 50).
+// ANALYZE's distinct count (dg issue 50).
 // 1. Load 100 row groups of 100 rows. In each of the first five, the same
 //    100 values; in each of the other 95, one value of its own, past them.
 // 2. ANALYZE at target 10: the sample is 3,000 of the 10,000 rows.
-// 3. The column has 195 distinct values, not the 595 that the counts sum
-//    to, though 4 overlaps in 100 row groups are under 1 in 20.
+// 3. The column has about 195 distinct values, not the 595 that the counts
+//    sum to.
 TEST_CASE("ANALYZE does not add the values of overlapping row groups") {
   col_db_t db(100);
   db.begin();
@@ -2883,17 +2909,16 @@ TEST_CASE("ANALYZE does not add the values of overlapping row groups") {
         d[0] = sm2::datum_from_int32(i);
         d[1] = sm2::datum_from_int32(rg < 5 ? i % 100 : 1000 + rg);
       });
-  CHECK(got == 195.0);
+  CHECK(near(got, 195));
 }
 
-// Verify ANALYZE finds a column's CG in the RG keys when a column before
-// it was dropped, so that its position is not its place (dg issue 51).
+// Verify ANALYZE finds a column's sketch when a column before it was
+// dropped, so that its position is not its place (dg issue 51).
 // 1. Make a table of three columns, drop the middle one, and load 200
 //    row groups of 100 rows, the last column i / 10: 2,000 values.
-// 2. ANALYZE at target 10: the sample reads 100 of the 200 row groups.
-// 3. The last column has 2,000 distinct values, as its RG keys say, and
-//    not the 1,000 that the sample sees.
-TEST_CASE("ANALYZE finds a column's RG keys after a dropped column") {
+// 2. ANALYZE at target 10.
+// 3. The last column has about 2,000 distinct values.
+TEST_CASE("ANALYZE finds a column's sketch after a dropped column") {
   col_db_t db(100);
   db.begin();
   std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true},
@@ -2912,18 +2937,16 @@ TEST_CASE("ANALYZE finds a column's RG keys after a dropped column") {
         d[2] = sm2::datum_from_int32(i / 10);
       },
       2);
-  CHECK(got == 2000.0);
+  CHECK(near(got, 2000));
 }
 
-// Verify a row budget that covers the table does not skip the distinct
-// count from the RG keys while the sample reads only 100 row groups (dg
-// issue 56).
+// Verify a row budget that covers the table still takes the distinct count
+// from the sketches, as the row groups store fewer rows (dg issue 56).
 // 1. Load 200 row groups of 100 rows, the second column i / 10: 2,000
 //    values, ten in each row group.
 // 2. ANALYZE at target 70: 21,000 rows are wanted, more than the 20,000
-//    there are, but the sample reads 100 of the 200 row groups.
-// 3. The column has 2,000 distinct values, not the 1,000 that the sample
-//    sees.
+//    there are, but the row groups store 6,000.
+// 3. The column has about 2,000 distinct values.
 TEST_CASE("ANALYZE of a row budget over the table counts every row group") {
   col_db_t db(100);
   db.begin();
@@ -2940,19 +2963,18 @@ TEST_CASE("ANALYZE of a row budget over the table counts every row group") {
         d[1] = sm2::datum_from_int32(i / 10);
       },
       1, 70);
-  CHECK(got == 2000.0);
+  CHECK(near(got, 2000));
 }
 
-// Verify the distinct count from the RG keys leaves out the values of
-// deleted rows (dg issue 57).
+// Verify the values of deleted rows leave the distinct count when their
+// row group is compacted, and not before (../COLSTATS_PLAN.md §4).
 // 1. Load 120 row groups of 100 rows: in each, ten rows of the values 1
 //    to 10, then ninety rows of 0.
 // 2. Delete the ten rows of each row group that are not 0: a tenth is dead,
 //    under the fifth at which a row group is compacted.
-// 3. ANALYZE at target 10: the sample is 3,000 of the 10,800 live rows.
-// 4. The column has 1 distinct value, not the 11 that the row groups'
-//    counts say, as they still count the deleted values.
-TEST_CASE("ANALYZE's count from the RG keys leaves out deleted values") {
+// 3. ANALYZE at target 10: about 11 distinct values, of which 10 are gone.
+// 4. Compact every row group, and ANALYZE: 1 distinct value.
+TEST_CASE("ANALYZE's count leaves out deleted values after a compaction") {
   col_db_t db(100);
   db.begin();
   std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true},
@@ -2983,20 +3005,25 @@ TEST_CASE("ANALYZE's count from the RG keys leaves out deleted values") {
   for (const rgv_t &rg : rgs) {
     delete_in(db, c, rg, 10);
   }
-  // 3. and 4. ANALYZE; the rows are in, so a load of none.
-  const double got =
-      analyzed_distinct(db, c, 0, [](int, sm2::datum_t *, bool *) {}, 1);
-  CHECK(got == 1.0);
+  // 3. ANALYZE; the rows are in, so a load of none.
+  auto none = [](int, sm2::datum_t *, bool *) {};
+  const double before = analyzed_distinct(db, c, 0, none, 1);
+  CHECK(before > 1.0);
+  CHECK(before < 13.0);
+  // 4. The compactions.
+  for (const rgv_t &rg : rgs) {
+    REQUIRE(compact(db.ss, c, rg));
+  }
+  CHECK(analyzed_distinct(db, c, 0, none, 1) == 1.0);
 }
 
 // Verify a delete that leaves a row group's value alive does not drop it
-// from the distinct count from the RG keys (dg issue 59).
+// from the distinct count (dg issue 59).
 // 1. Load 200 row groups of 100 rows, each of its own value of b: b = i / 100.
 // 2. Delete one row of each row group: it has 99 live rows of the one value.
-// 3. ANALYZE at target 10: the sample reads 100 of the 200 row groups.
-// 4. The column has 200 distinct values, as the row groups' keys say, not the
-//    100 or so that the sample sees.
-TEST_CASE("ANALYZE's count from the RG keys keeps a value a delete leaves") {
+// 3. ANALYZE at target 10.
+// 4. The column has about 200 distinct values.
+TEST_CASE("ANALYZE's count keeps a value a delete leaves") {
   col_db_t db(100);
   db.begin();
   std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true},
@@ -3030,19 +3057,18 @@ TEST_CASE("ANALYZE's count from the RG keys keeps a value a delete leaves") {
   // 3. and 4. ANALYZE; the rows are in, so a load of none.
   const double got =
       analyzed_distinct(db, c, 0, [](int, sm2::datum_t *, bool *) {}, 1);
-  CHECK(got == 200.0);
+  CHECK(near(got, 200));
 }
 
 // Verify a row group whose range is stale does not hide the ranges it spans
-// from the distinct count from the RG keys (dg issue 64).
+// from the distinct count (dg issue 64).
 // 1. Load 201 row groups of 100 rows. The first has 50 rows of the value 0
 //    and 50 of the value 201. Row group k, 1 to 200, has the value k.
 // 2. Delete the 50 rows of 0: the first row group's range, 0 to 201, spans
 //    every other one's, and its one live value is 201.
-// 3. ANALYZE at target 10: the sample reads 100 of the 201 row groups.
-// 4. The column has 200 distinct values at least, from the 200 row groups
-//    with no dead row, and not the 100 or so that the sample sees.
-TEST_CASE("ANALYZE's count from the RG keys is not hidden by a stale range") {
+// 3. ANALYZE at target 10.
+// 4. The column has about 200 distinct values.
+TEST_CASE("ANALYZE's count is not hidden by a stale range") {
   col_db_t db(100);
   db.begin();
   std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true},
@@ -3074,7 +3100,7 @@ TEST_CASE("ANALYZE's count from the RG keys is not hidden by a stale range") {
   // 3. and 4. ANALYZE; the rows are in, so a load of none.
   const double got =
       analyzed_distinct(db, c, 0, [](int, sm2::datum_t *, bool *) {}, 1);
-  CHECK(got >= 200.0);
+  CHECK(near(got, 201));
 }
 
 // Verify a delete from each row group does not drop the count of a float
@@ -3082,10 +3108,9 @@ TEST_CASE("ANALYZE's count from the RG keys is not hidden by a stale range") {
 // 1. Load 300 row groups of 100 rows. Row i of a float8 column is, in turn,
 //    the row group's number, NaN, infinity and minus infinity.
 // 2. Delete the first row of each row group: a row of its number.
-// 3. ANALYZE at target 10: the sample reads 100 of the 300 row groups.
-// 4. The column has 303 distinct values, 300 numbers and 3 more: the count
-//    is not the 104 or so that the sample sees.
-TEST_CASE("ANALYZE's count from the RG keys keeps a float after a delete") {
+// 3. ANALYZE at target 10.
+// 4. The column has about 303 distinct values, 300 numbers and 3 more.
+TEST_CASE("ANALYZE's count keeps a float after a delete") {
   col_db_t db(100);
   db.begin();
   std::vector<sm3::column_spec_t> cols = {
@@ -3121,7 +3146,7 @@ TEST_CASE("ANALYZE's count from the RG keys keeps a float after a delete") {
   // 3. and 4. ANALYZE; the rows are in, so a load of none.
   const double got =
       analyzed_distinct(db, c, 0, [](int, sm2::datum_t *, bool *) {}, 1);
-  CHECK(got >= 303.0);
+  CHECK(near(got, 303));
 }
 
 // Verify the row groups with a dead row and those with none add up, where
@@ -3129,10 +3154,10 @@ TEST_CASE("ANALYZE's count from the RG keys keeps a float after a delete") {
 // 1. Load 200 row groups of 100 rows, each of its own value of b.
 // 2. Delete one row of every other row group: its range is stale, and
 //    covers its one value only.
-// 3. ANALYZE at target 10: the sample reads 100 of the 200 row groups.
-// 4. The column has 200 distinct values, 100 from the row groups with none
-//    dead and 100 from the others, not the 100 or so that either list says.
-TEST_CASE("ANALYZE's count from the RG keys adds stale and fresh ranges") {
+// 3. ANALYZE at target 10.
+// 4. The column has about 200 distinct values, 100 from the row groups with
+//    none dead and 100 from the others.
+TEST_CASE("ANALYZE's count adds stale and fresh ranges") {
   col_db_t db(100);
   db.begin();
   std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true},
@@ -3166,7 +3191,7 @@ TEST_CASE("ANALYZE's count from the RG keys adds stale and fresh ranges") {
   // 3. and 4. ANALYZE; the rows are in, so a load of none.
   const double got =
       analyzed_distinct(db, c, 0, [](int, sm2::datum_t *, bool *) {}, 1);
-  CHECK(got >= 200.0);
+  CHECK(near(got, 201));
 }
 
 // Verify failed prepares leave one function on the transaction, and a
@@ -3276,16 +3301,13 @@ TEST_CASE("a second prepare leaves the counts of the first") {
   sm3::session_close(ss);
 }
 
-// Verify a column of NaN and infinity only has a floor from the RG keys (dg
-// issue 72).
+// Verify a column of NaN and infinity only has both counted (dg issue 72).
 // 1. Load 300 row groups of 100 rows of a float8 column: NaN in the second
 //    row group, infinity in the others.
 // 2. Delete the first row of each row group.
-// 3. ANALYZE at target 10: the sample reads 100 of the 300 row groups, and
-//    with the seed of the test it does not read the second.
-// 4. The column has 2 distinct values, each proved live by the rows of its
-//    row groups, which are more than the one dead.
-TEST_CASE("ANALYZE's count from the RG keys has NaN and infinity alone") {
+// 3. ANALYZE at target 10.
+// 4. The column has 2 distinct values.
+TEST_CASE("ANALYZE's count has NaN and infinity alone") {
   col_db_t db(100);
   db.begin();
   std::vector<sm3::column_spec_t> cols = {
@@ -3321,7 +3343,7 @@ TEST_CASE("ANALYZE's count from the RG keys has NaN and infinity alone") {
   // 3. and 4. ANALYZE; the rows are in, so a load of none.
   const double got =
       analyzed_distinct(db, c, 0, [](int, sm2::datum_t *, bool *) {}, 1);
-  CHECK(got >= 2.0);
+  CHECK(got == 2.0);
 }
 
 // Verify a wide range of a row group with no dead row does not hide the
@@ -3329,10 +3351,9 @@ TEST_CASE("ANALYZE's count from the RG keys has NaN and infinity alone") {
 // 1. Load 201 row groups of 100 rows. The first has 50 rows of the value 0
 //    and 50 of the value 201. Row group k, 1 to 200, has the value k.
 // 2. Delete one row of each of the 200: their ranges are stale.
-// 3. ANALYZE at target 10: the sample reads 100 of the 201 row groups.
-// 4. The column has 202 distinct values; the 200 apart from each other are
-//    the floor, not the 100 or so that the sample sees.
-TEST_CASE("ANALYZE's count from the RG keys is not hidden by a wide range") {
+// 3. ANALYZE at target 10.
+// 4. The column has about 202 distinct values.
+TEST_CASE("ANALYZE's count is not hidden by a wide range") {
   col_db_t db(100);
   db.begin();
   std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true},
@@ -3366,7 +3387,7 @@ TEST_CASE("ANALYZE's count from the RG keys is not hidden by a wide range") {
   // 3. and 4. ANALYZE; the rows are in, so a load of none.
   const double got =
       analyzed_distinct(db, c, 0, [](int, sm2::datum_t *, bool *) {}, 1);
-  CHECK(got >= 200.0);
+  CHECK(near(got, 201));
 }
 
 // Verify a stale wide range does not hide the stale ranges it spans when
@@ -3374,9 +3395,8 @@ TEST_CASE("ANALYZE's count from the RG keys is not hidden by a wide range") {
 // 1. Load 201 row groups as the test of dg issue 73 does.
 // 2. Delete the 50 rows of 0 from the first, and one row of each other.
 // 3. ANALYZE at target 10.
-// 4. The column has 201 distinct values; the 200 apart from each other are
-//    the floor.
-TEST_CASE("ANALYZE's count from the RG keys is not hidden when all are stale") {
+// 4. The column has about 201 distinct values.
+TEST_CASE("ANALYZE's count is not hidden when all are stale") {
   col_db_t db(100);
   db.begin();
   std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true},
@@ -3411,7 +3431,7 @@ TEST_CASE("ANALYZE's count from the RG keys is not hidden when all are stale") {
   // 3. and 4. ANALYZE.
   const double got =
       analyzed_distinct(db, c, 0, [](int, sm2::datum_t *, bool *) {}, 1);
-  CHECK(got >= 200.0);
+  CHECK(near(got, 201));
 }
 
 // Verify a float column's wide stale range does not hide the stale ranges
@@ -3419,10 +3439,9 @@ TEST_CASE("ANALYZE's count from the RG keys is not hidden when all are stale") {
 // 1. Load 201 row groups of 100 rows of a float8 column. The first has 49
 //    rows of 0, 49 of 201 and 2 of NaN; row group k, 1 to 200, has k.
 // 2. Delete the 49 zeros of the first row group, and one row of each other.
-// 3. ANALYZE at target 10: the sample reads 100 of the 201 row groups.
-// 4. The column has 202 distinct values; the 200 apart from each other are
-//    the floor, as the first row group's range, 0 to 201, adds none.
-TEST_CASE("ANALYZE's count from the RG keys is not hidden by a float range") {
+// 3. ANALYZE at target 10.
+// 4. The column has about 202 distinct values.
+TEST_CASE("ANALYZE's count is not hidden by a float range") {
   col_db_t db(100);
   db.begin();
   std::vector<sm3::column_spec_t> cols = {
@@ -3461,7 +3480,7 @@ TEST_CASE("ANALYZE's count from the RG keys is not hidden by a float range") {
   // 3. and 4. ANALYZE.
   const double got =
       analyzed_distinct(db, c, 0, [](int, sm2::datum_t *, bool *) {}, 1);
-  CHECK(got >= 200.0);
+  CHECK(near(got, 201));
 }
 
 namespace {
@@ -3548,44 +3567,33 @@ uint64_t make_ab(col_db_t &db, const char *name, uint8_t code,
 
 } // namespace
 
-// Verify ANALYZE counts a skewed column's values with a sketch of the
-// row groups it reads (dg issue 53, ../COLANALYZE_PLAN.md §3.3).
+// Verify ANALYZE counts a skewed column's values from the sketches of every
+// row group (dg issue 53).
 // 1. Load b = 0 in every even row and b = i in each odd one, into 90
 //    row groups of 100 rows, and into 300.
-// 2. ANALYZE at target 10: 3,000 rows of 90 row groups, and of 100 of
-//    the 300. The sample's count, by Duj1, is about 2,250 and 2,730.
-// 3. 90 row groups are read whole: the count is the sketch's, about
-//    the true 4,501.
-// 4. Of 300, the 100 read have about 5,001 values: the count is at
-//    least that, short of the true 15,001.
+// 2. ANALYZE at target 10. The sample's count, by Duj1, is far below.
+// 3. The counts are about the true ones, 4,501 and 15,001.
 TEST_CASE("ANALYZE's sketch counts a skewed column's values") {
   col_db_t db(100);
   auto skewed = [](int i, sm2::datum_t *d, bool *) {
     d[0] = sm2::datum_from_int32(i);
     d[1] = sm2::datum_from_int64(i % 2 == 0 ? 0 : i);
   };
-  // 1. to 3. The table read whole.
   uint64_t few = make_ab(db, "few", sm2::type_int8.code);
   load_by(db, few, 9000, skewed);
-  const double whole = analyzed_distinct(db, few, 0, skewed);
-  CHECK(whole > 0.96 * 4501);
-  CHECK(whole < 1.04 * 4501);
-  // 4. The table read in part.
+  CHECK(near(analyzed_distinct(db, few, 0, skewed), 4501));
   uint64_t many = make_ab(db, "many", sm2::type_int8.code);
   load_by(db, many, 30000, skewed);
-  const double part = analyzed_distinct(db, many, 0, skewed);
-  CHECK(part > 0.96 * 5001);
-  CHECK(part < 15001);
+  CHECK(near(analyzed_distinct(db, many, 0, skewed), 15001));
 }
 
-// Verify a column whose values all repeat keeps its count when every
-// row group is read, though the sample sees no value twice, which alone
-// would call the column unique (dg issue 68).
+// Verify a column whose values all repeat keeps its count though the
+// sample sees no value twice, which alone would call the column unique (dg
+// issue 68).
 // 1. Load b = i * 7919 % 50,000 into 100 row groups of 1,000 rows:
-//    50,000 values, two rows each, in row groups whose ranges overlap,
-//    so the RG keys cannot count them.
-// 2. Find a seed whose sample at target 1, 300 of the 100,000 rows from
-//    every row group, sees no value twice.
+//    50,000 values, two rows each.
+// 2. Find a seed whose sample at target 1, 300 of the rows stored, sees no
+//    value twice.
 // 3. ANALYZE at target 1 with that seed: the count is the sketch's,
 //    about 50,000, not 100,000.
 TEST_CASE("ANALYZE's sketch of every row counts values the sample saw once") {
@@ -3606,7 +3614,6 @@ TEST_CASE("ANALYZE's sketch of every row counts values the sample saw once") {
     std::mt19937_64 rng(k);
     sm3::sample_t s;
     REQUIRE(sm3::sample_table(t, 1, rng, s) == 0);
-    REQUIRE(s.sketch_whole);
     std::set<int32_t> seen;
     for (const sm3::sample_row_t &row : s.rows) {
       sm2::datum_t d;
@@ -3633,16 +3640,16 @@ TEST_CASE("ANALYZE's sketch of every row counts values the sample saw once") {
   const double d = st->stats[1].distinct;
   const double got = d < 0 ? -d * st->live_rows : d;
   db.commit();
-  CHECK(got > 0.96 * 50000);
-  CHECK(got < 1.04 * 50000);
+  CHECK(near(got, 50000));
 }
 
 // Verify a sketch leaves out the values that only deleted rows of a
-// dictionary CG have.
+// dictionary CG have, once the row group is compacted.
 // 1. Load 150 row groups of 100 rows: b = 2k in 90 rows of row group
 //    k, and 2k + 1 in the other 10, a dictionary of two.
-// 2. The sketch of 100 row groups counts about 200 values.
-// 3. Delete the rows of b = 2k + 1: the sketch counts about 100.
+// 2. The sketch counts about 300 values.
+// 3. Delete the rows of b = 2k + 1, and compact each row group: the sketch
+//    counts about 150.
 TEST_CASE("ANALYZE's sketch leaves out a dictionary's deleted values") {
   col_db_t db(100);
   uint64_t c = make_ab(db, "dict", sm2::type_int4.code);
@@ -3655,23 +3662,23 @@ TEST_CASE("ANALYZE's sketch leaves out a dictionary's deleted values") {
   // 2.
   sm3::sample_t s = sample_of(db, c);
   REQUIRE(s.sketch.size() == 2);
-  CHECK(!s.sketch_whole);
-  CHECK(s.sketch[1] > 190);
-  CHECK(s.sketch[1] < 210);
+  CHECK(near(s.sketch[1], 300));
   // 3.
   delete_if(db, c, [](int32_t a) { return a % 10 == 0; });
+  for (const rgv_t &rg : rg_ids(db, c)) {
+    REQUIRE(compact(db.ss, c, rg));
+  }
   s = sample_of(db, c);
   REQUIRE(s.sketch.size() == 2);
-  CHECK(s.sketch[1] > 95);
-  CHECK(s.sketch[1] < 105);
+  CHECK(near(s.sketch[1], 150));
 }
 
 // Verify a sketch counts the values its type calls equal once: a float's
 // -0 and 0, and its NaNs, whatever their bits.
 // 1. Load 150 row groups of 100 rows: row group k has 1000 + k, 0, -0,
 //    and a NaN of its own bits.
-// 2. The sketch of 100 row groups counts about 102 values: 100 of its
-//    own, 0 and NaN. Bytes would count about 201.
+// 2. The sketch counts about 152 values: 150 of their own, 0 and NaN.
+//    Bytes would count about 302.
 TEST_CASE("ANALYZE's sketch counts -0 and 0, and every NaN, once") {
   col_db_t db(100);
   uint64_t c = make_ab(db, "floats", sm2::type_float8.code);
@@ -3688,15 +3695,14 @@ TEST_CASE("ANALYZE's sketch counts -0 and 0, and every NaN, once") {
   // 2.
   sm3::sample_t s = sample_of(db, c);
   REQUIRE(s.sketch.size() == 2);
-  CHECK(s.sketch[1] > 99);
-  CHECK(s.sketch[1] < 106);
+  CHECK(near(s.sketch[1], 152));
 }
 
 // Verify a sketch counts the strings a non-deterministic collation calls
 // equal once.
 // 1. Load 150 row groups of 100 rows under a case-blind collation: row
 //    group k has "v" k and "V" k.
-// 2. The sketch of 100 row groups counts about 100 values, not 200.
+// 2. The sketch counts about 150 values, not 300.
 TEST_CASE("ANALYZE's sketch counts strings a collation calls equal once") {
   col_db_t db(100);
   uint64_t ci = 0;
@@ -3718,15 +3724,14 @@ TEST_CASE("ANALYZE's sketch counts strings a collation calls equal once") {
   // 2.
   sm3::sample_t s = sample_of(db, c);
   REQUIRE(s.sketch.size() == 2);
-  CHECK(s.sketch[1] > 95);
-  CHECK(s.sketch[1] < 105);
+  CHECK(near(s.sketch[1], 150));
 }
 
 // Verify a sketch counts a column added since a row group was made by
-// its missing value, and the delta store's values by theirs.
+// its missing value, and that of a row group made since by its own.
 // 1. Load 150 row groups of 100 rows, then add z int8 with a missing
 //    value of -7.
-// 2. Insert 10 rows into the delta store with z = 5.
+// 2. Load a row group with z = 5.
 // 3. The sketch counts z's 2 values.
 TEST_CASE("ANALYZE's sketch counts an added column's missing value") {
   col_db_t db(100);
@@ -3745,18 +3750,12 @@ TEST_CASE("ANALYZE's sketch counts an added column's missing value") {
                   sm1::errmsg());
   db.commit();
   // 2.
-  db.begin();
-  sm3::table_t *t = nullptr;
-  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
-  for (int i = 0; i < 10; i++) {
-    sm2::datum_t d[3] = {sm2::datum_from_int32(20000 + i),
-                         sm2::datum_from_int32(i), sm2::datum_from_int64(5)};
-    bool null[3] = {false, false, false};
-    uint64_t id = 0;
-    REQUIRE_MESSAGE(sm3::tbl_insert(t, d, null, id) == 0, sm1::errmsg());
-  }
-  sm3::tbl_close(t);
-  db.commit();
+  load_by(db, c, 100, [](int i, sm2::datum_t *d, bool *) {
+    d[0] = sm2::datum_from_int32(20000 + i);
+    d[1] = sm2::datum_from_int32(i);
+    d[2] = sm2::datum_from_int64(5);
+  });
+  REQUIRE(row_groups(db, c) == 151);
   // 3.
   sm3::sample_t s = sample_of(db, c);
   REQUIRE(s.sketch.size() == 3);
@@ -3764,13 +3763,13 @@ TEST_CASE("ANALYZE's sketch counts an added column's missing value") {
   CHECK(s.sketch[2] < 2.5);
 }
 
-// Verify equal annexed values that the sample does not keep are not counted
-// once a copy: each copy has an annex pointer of its own, so a column with
-// one has no sketch, and keeps the sample's count (dg issue 86).
+// Verify equal annexed values count once, and not once a copy, though each
+// copy has an annex pointer of its own: a sketch takes the hash of the
+// value (dg issue 86).
 // 1. Load 30 row groups of 1,000 rows of one short string, but for 40 rows
 //    of the first, which have one string of 3,000 bytes, annexed.
 // 2. The sample at target 1, seed 7, keeps none of the 40.
-// 3. ANALYZE at target 1, seed 7, counts the sample's 1 value, not 41.
+// 3. ANALYZE at target 1, seed 7, counts the 2 values, not 41.
 TEST_CASE("ANALYZE's sketch counts equal annexed values once") {
   col_db_t db(1000);
   uint64_t c = make_ab(db, "annexed", sm2::type_text.code);
@@ -3792,14 +3791,15 @@ TEST_CASE("ANALYZE's sketch counts equal annexed values once") {
   // 3.
   const double got =
       analyzed_distinct(db, c, 0, [](int, sm2::datum_t *, bool *) {}, 1, 1);
-  CHECK(got == 1);
+  CHECK(got == 2);
 }
 
 // Verify a sketch of every row keeps a rare value the sample does not see,
 // though the count it knows is close (dg issue 87).
-// 1. Load 30 row groups of 1,000 rows: b = i % 12 in the last 29, and 0 in
-//    the first, but for its first row, which has 12.
-// 2. The sample at target 10, seed 7, does not keep b = 12.
+// 1. Load 30 row groups of 1,000 rows: b = 10 (i % 12) in the last 29, and
+//    0 in the first, but for its first row, which has 999. No two of the 13
+//    values share a register: a sketch counts two that do as one.
+// 2. The sample at target 10, seed 7, does not keep b = 999.
 // 3. ANALYZE at target 10, seed 7, counts the 13 values, not 12.
 TEST_CASE("ANALYZE's sketch of every row keeps a rare value") {
   col_db_t db(1000);
@@ -3807,12 +3807,11 @@ TEST_CASE("ANALYZE's sketch of every row keeps a rare value") {
   // 1.
   load_by(db, c, 30000, [](int i, sm2::datum_t *d, bool *) {
     d[0] = sm2::datum_from_int32(i);
-    d[1] = sm2::datum_from_int32(i >= 1000 ? i % 12 : 0 == i ? 12 : 0);
+    d[1] = sm2::datum_from_int32(i >= 1000 ? 10 * (i % 12) : 0 == i ? 999 : 0);
   });
   REQUIRE(row_groups(db, c) == 30);
   // 2.
   const sm3::sample_t s = sample_of(db, c);
-  REQUIRE(s.sketch_whole);
   db.begin();
   sm3::table_t *t = nullptr;
   REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
@@ -3820,7 +3819,7 @@ TEST_CASE("ANALYZE's sketch of every row keeps a rare value") {
     std::vector<sm2::datum_t> d(2);
     bool null[2] = {false, false};
     REQUIRE(sm2::tup_deform(sm3::tbl_def(t).desc, row.tuple, d, null) == 0);
-    REQUIRE(sm2::datum_to_int32(d[1]) != 12);
+    REQUIRE(sm2::datum_to_int32(d[1]) != 999);
   }
   sm3::tbl_close(t);
   db.commit();
@@ -3830,41 +3829,246 @@ TEST_CASE("ANALYZE's sketch of every row keeps a rare value") {
   CHECK(got == 13);
 }
 
-// Verify a value in a row group's CG and in the delta store counts once:
-// both are hashed alike.
-// 1. Load 90 row groups of 100 rows, b = i % 100: each row group has b
-//    0 to 99, a flat CG of an int4.
-// 2. Insert 50 rows into the delta store with b 0 to 49.
-// 3. The sketch counts about 100 values, not 150.
-TEST_CASE(
-    "ANALYZE's sketch counts a value of a row group and a delta row once") {
+// Verify a table with no row group gets no column statistics, and its row
+// count (../COLSTATS_PLAN.md §3.5).
+// 1. Insert 50 rows into the delta store, with row groups of 100 rows.
+// 2. ANALYZE: 50 rows live, of some bytes each, and no column's statistics.
+// 3. Load a row group, and ANALYZE: 150 rows live, and both columns'.
+TEST_CASE("ANALYZE of a column store table with no row group counts rows") {
   col_db_t db(100);
-  uint64_t c = make_ab(db, "both", sm2::type_int4.code);
-  // 1.
-  load_by(db, c, 9000, [](int i, sm2::datum_t *d, bool *) {
+  uint64_t c = make_ab(db, "small", sm2::type_int4.code);
+  auto none = [](int, sm2::datum_t *, bool *) {};
+  auto stats = [&] {
+    analyzed_distinct(db, c, 0, none);
+    db.begin();
+    std::shared_ptr<const sm3::stats_t> st;
+    REQUIRE(sm3::cat_get_stats(db.ss, c, st) == 0);
+    REQUIRE(st != nullptr);
+    db.commit();
+    return st;
+  };
+  auto row = [](int i, sm2::datum_t *d, bool *) {
     d[0] = sm2::datum_from_int32(i);
-    d[1] = sm2::datum_from_int32(i % 100);
-  });
-  REQUIRE(row_groups(db, c) == 90);
+    d[1] = sm2::datum_from_int32(i % 10);
+  };
+  // 1. A load's rows past its last row group go to the delta store.
+  load_by(db, c, 50, row);
+  REQUIRE(row_groups(db, c) == 0);
   // 2.
-  db.begin();
+  std::shared_ptr<const sm3::stats_t> st = stats();
+  CHECK(st->live_rows == 50.0);
+  CHECK(st->avg_row_bytes > 0);
+  CHECK(st->stats.empty());
+  // 3.
+  load_by(db, c, 100, row);
+  REQUIRE(row_groups(db, c) == 1);
+  st = stats();
+  CHECK(st->live_rows == 150.0);
+  CHECK(st->stats.size() == 2);
+}
+
+namespace {
+
+/* The stats key of row group rv of c, as ss's transaction sees it: false
+ * if there is none. */
+bool stats_in(sm3::session_t *ss, uint64_t c, rgv_t rv, sm3::rg_stats_t &out) {
   sm3::table_t *t = nullptr;
-  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
-  for (int i = 0; i < 50; i++) {
-    sm2::datum_t d[2] = {sm2::datum_from_int32(10000 + i),
-                         sm2::datum_from_int32(i)};
-    bool null[2] = {false, false};
-    uint64_t id = 0;
-    REQUIRE_MESSAGE(sm3::tbl_insert(t, d, null, id) == 0, sm1::errmsg());
+  REQUIRE(sm3::tbl_open(ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+  const int rc = sm3::col_stats(t, rv.rg_id, rv.ver, out);
+  sm3::tbl_close(t);
+  if (rc != 0) {
+    REQUIRE(sm1::errnum() == sm1::SM_ERR_CORRUPT);
+  }
+  return rc == 0;
+}
+
+/* The row groups of c, as the open transaction of ss sees them. */
+std::vector<rgv_t> rgs_in(sm3::session_t *ss, uint64_t c) {
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+  std::vector<sm1::fileset_t> sets;
+  REQUIRE(sm1::fileset_list(ss->sm1, sm3::tbl_def(t).storeid, sets) == 0);
+  sm3::tbl_close(t);
+  std::vector<rgv_t> out;
+  for (const sm1::fileset_t &f : sets) {
+    out.push_back({f.rg_id, f.ver});
+  }
+  return out;
+}
+
+} // namespace
+
+// Verify a row group's stats key comes and goes with its RG key
+// (../COLSTATS_PLAN.md §3.1, §4), with row groups of 100 rows.
+// 1. Insert 100 rows and seal them: the key has a sketch of each column
+//    and 30 rows, each the row at its rno.
+// 2. Delete 10 rows and compact the row group: version 1 has a key, of its
+//    27 rows' share, and version 0 none; a snapshot from before the
+//    compaction reads version 0's.
+// 3. Eliminate the row group: it has none.
+// 4. Load a row group past a savepoint and roll back to it: none is left.
+//    Load one and abort: none is left.
+TEST_CASE("a row group's stats key comes and goes with its RG key") {
+  col_db_t db(100);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. The seal.
+  insert_rows(db, c, 0, 100);
+  REQUIRE(seal(db.ss, c));
+  const rgv_t v0 = rg_ids(db, c)[0];
+  sm3::rg_stats_t st;
+  db.begin();
+  REQUIRE(stats_in(db.ss, c, v0, st));
+  REQUIRE(st.sketches.size() == 2);
+  CHECK(st.sketches[0].first == 0);
+  CHECK(st.sketches[1].first == 1);
+  CHECK(st.rows.size() == 30);
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+  for (const auto &[rno, tuple] : st.rows) {
+    sm2::datum_t d;
+    bool null = true;
+    REQUIRE(sm2::tup_decode(sm3::tbl_def(t).desc, tuple, 0, d, null) == 0);
+    CHECK(sm2::datum_to_int32(d) == int32_t(rno));
   }
   sm3::tbl_close(t);
   db.commit();
+  // 2. The compaction, and a snapshot from before it.
+  delete_rows(db, c, 0, 10);
+  sm3::session_t *old = nullptr;
+  REQUIRE(sm3::session_open(db.cat, db.open(), old) == 0);
+  REQUIRE(sm3::begin(old, sm1::xctlevel_t::repeatable_read) == 0);
+  REQUIRE(rgs_in(old, c).size() == 1);
+  REQUIRE(compact(db.ss, c, v0));
+  const rgv_t v1{v0.rg_id, v0.ver + 1};
+  db.begin();
+  REQUIRE(stats_in(db.ss, c, v1, st));
+  CHECK(st.rows.size() == 27);
+  CHECK(!stats_in(db.ss, c, v0, st));
+  db.commit();
+  CHECK(stats_in(old, c, v0, st));
+  CHECK(st.rows.size() == 30);
+  REQUIRE(sm3::commit(old) == 0);
+  sm3::session_close(old);
+  // 3. The elimination.
+  REQUIRE(eliminate(db.ss, c, v1));
+  db.begin();
+  CHECK(!stats_in(db.ss, c, v1, st));
+  db.commit();
+  // 4. The rollbacks.
+  auto load = [&] {
+    sm3::table_t *w = nullptr;
+    REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, w) == 0);
+    sm3::loader_t *l = nullptr;
+    REQUIRE(sm3::tbl_load_open(w, l) == 0);
+    for (int i = 0; i < 100; i++) {
+      row_t row(1000 + i, "x");
+      uint64_t id = 0;
+      REQUIRE(sm3::tbl_load_add(l, row.d, row.null, id) == 0);
+    }
+    REQUIRE(sm3::tbl_load_close(l) == 0);
+    sm3::tbl_close(w);
+    const std::vector<rgv_t> rgs = rgs_in(db.ss, c);
+    REQUIRE(rgs.size() == 1);
+    REQUIRE(stats_in(db.ss, c, rgs[0], st));
+    return rgs[0];
+  };
+  db.begin();
+  const int mark = sm3::savepoint(db.ss);
+  REQUIRE(mark > 0);
+  const rgv_t undone = load();
+  REQUIRE(sm3::rollback(db.ss, mark) == 0);
+  CHECK(!stats_in(db.ss, c, undone, st));
+  db.commit();
+  db.begin();
+  const rgv_t aborted = load();
+  REQUIRE(sm3::abort(db.ss) == 0);
+  db.begin();
+  CHECK(!stats_in(db.ss, c, aborted, st));
+  db.commit();
+}
+
+// Verify the rows a row group stores for ANALYZE are drawn uniformly, and
+// a damaged stats key is refused.
+// 1. Load 200 row groups of 100 rows. Each stores 30 rows, no two the same.
+// 2. Each rno is drawn about 60 times: within 5 standard deviations.
+// 3. Encode a stats key's value and decode it: as it was. Cut short at any
+//    byte, or a byte too long, it is refused.
+TEST_CASE("a row group's stored rows are drawn uniformly") {
+  col_db_t db(100);
+  uint64_t c = make_ab(db, "drawn", sm2::type_int4.code);
+  // 1.
+  load_by(db, c, 20000, [](int i, sm2::datum_t *d, bool *) {
+    d[0] = d[1] = sm2::datum_from_int32(i);
+  });
+  std::vector<int> times(100, 0);
+  sm3::rg_stats_t st;
+  db.begin();
+  const std::vector<rgv_t> rgs = rgs_in(db.ss, c);
+  REQUIRE(rgs.size() == 200);
+  for (const rgv_t &rg : rgs) {
+    REQUIRE(stats_in(db.ss, c, rg, st));
+    std::set<uint32_t> rnos;
+    for (const auto &row : st.rows) {
+      REQUIRE(row.first < 100);
+      rnos.insert(row.first);
+      times[row.first]++;
+    }
+    REQUIRE(rnos.size() == 30);
+  }
+  db.commit();
+  // 2.
+  CHECK(*std::min_element(times.begin(), times.end()) > 60 - 33);
+  CHECK(*std::max_element(times.begin(), times.end()) < 60 + 33);
   // 3.
-  sm3::sample_t s = sample_of(db, c);
-  REQUIRE(s.sketch.size() == 2);
-  CHECK(s.sketch_whole);
-  CHECK(s.sketch[1] > 95);
-  CHECK(s.sketch[1] < 106);
+  std::string bytes;
+  sm3::rg_stats_encode(st, bytes);
+  sm3::rg_stats_t back;
+  REQUIRE(sm3::rg_stats_decode(bytes, back) == 0);
+  CHECK(back.sketches == st.sketches);
+  CHECK(back.rows == st.rows);
+  size_t refused = 0;
+  for (size_t n = 0; n < bytes.size(); n++) {
+    refused += sm3::rg_stats_decode({bytes.data(), n}, back) == -1;
+  }
+  CHECK(refused == bytes.size());
+  CHECK(sm3::rg_stats_decode(bytes + "x", back) == -1);
+}
+
+// Verify the histogram of a clustered column has no gap: every row group
+// has rows in the sample (dg issue 96).
+// 1. Load a = i into 300 row groups of 100 rows.
+// 2. ANALYZE at target 100: a sample of the 9,000 rows stored.
+// 3. Each of the 100 parts of a's histogram holds about 300 rows: 200 to
+//    400.
+TEST_CASE("ANALYZE's histogram of a clustered column has no gap") {
+  col_db_t db(100);
+  uint64_t c = make_ab(db, "gaps", sm2::type_int4.code);
+  auto row = [](int i, sm2::datum_t *d, bool *) {
+    d[0] = d[1] = sm2::datum_from_int32(i);
+  };
+  // 1. and 2.
+  load_by(db, c, 30000, row);
+  analyzed_distinct(db, c, 0, row, 1, 100);
+  // 3.
+  db.begin();
+  std::shared_ptr<const sm3::stats_t> st;
+  REQUIRE(sm3::cat_get_stats(db.ss, c, st) == 0);
+  REQUIRE(st != nullptr);
+  REQUIRE(st->stats.size() == 2);
+  const std::vector<std::string> &bounds = st->stats[0].bounds;
+  REQUIRE(bounds.size() == 101);
+  auto value = [&](size_t i) {
+    int32_t v;
+    memcpy(&v, bounds[i].data(), 4);
+    return v;
+  };
+  for (size_t i = 1; i < bounds.size(); i++) {
+    CHECK(value(i) - value(i - 1) > 200);
+    CHECK(value(i) - value(i - 1) < 400);
+  }
+  db.commit();
 }
 
 // Verify a column of few values keeps its count and its whole list of

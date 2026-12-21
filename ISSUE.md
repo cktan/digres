@@ -2268,7 +2268,8 @@ ranges overlap. Analyze at target 1, with a seed whose sample of
 300 rows sees no value twice. The estimator reports 100,000
 distinct values. The table has 50,000.
 
-**Cause.** [The plan's count rules][sketch-rule-order] inferred
+**Cause.** The plan's count rules (`sm/COLANALYZE_PLAN.md` in
+`b44b04a8`, §3.3) inferred
 uniqueness from a sample with no repeats before they considered
 the sketch from a full read.
 
@@ -2281,8 +2282,6 @@ sketch counts nine tenths of the rows that are not null or more
 every row counts values the sample saw once": it finds a seed
 whose sample sees no repeat, and gets about 50,000. Without the
 fix it gets 100,000.
-
-[sketch-rule-order]: sm/COLANALYZE_PLAN.md#33-how-the-count-is-used
 
 ### dg issue 69: the OLTP benchmark reports success after failed rounds
 

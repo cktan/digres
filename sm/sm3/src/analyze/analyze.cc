@@ -189,14 +189,13 @@ int analyze_table(table_t *table, int32_t target, std::mt19937_64 &rng,
     sm2::key_column_t key{col.type, col.typmod, col.collation, false, false};
     stat_t stat;
     bool valid = false;
-    // A sample of row groups misses the values of a clustered column
-    // (dg issue 37): its RG keys count them. A sketch counts those of
-    // the row groups read (../COLANALYZE_PLAN.md §3.3).
-    const double floor = c < s.rg_distinct.size() ? s.rg_distinct[c] : 0;
+    // A column store table's estimates are of the rows in its row
+    // groups, whose sketches count the values (../COLSTATS_PLAN.md
+    // §3.6).
+    const double rows = def.column_store ? s.rg_rows : s.live_rows;
     const double sketch = c < s.sketch.size() ? s.sketch[c] : 0;
     if (compute_scalar_stats(key, values, std::span(isnull.get(), n), target,
-                             s.live_rows, valid, stat, floor, sketch,
-                             s.sketch_whole) != 0) {
+                             rows, valid, stat, sketch) != 0) {
       return -1;
     }
     if (valid) {

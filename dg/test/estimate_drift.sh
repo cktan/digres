@@ -131,9 +131,9 @@ check() { # name tail
 check bulk ""
 check delta "ON CONFLICT DO NOTHING"
 
-# Verify ANALYZE counts a clustered column's distinct values from the RG
-# keys: a sample of row groups sees each value many times, and takes the
-# values it saw for all there are (dg issue 37).
+# Verify ANALYZE counts the distinct values of every row group, and samples
+# each: a sample of some of them sees a clustered column's values many
+# times, and takes the values it saw for all there are (dg issue 37).
 # 1. Make a column store table of 300,000 rows, 300 row groups of a debug
 #    build, and analyze it. clust = id / 20 has 15,001 values of 20 rows,
 #    50 a row group. r is shuffled: 50,000 values of 6 rows.
@@ -142,12 +142,14 @@ check delta "ON CONFLICT DO NOTHING"
 #    one of the most common values, whose estimate is the sample's share of
 #    the rows, and is planned as any other value is (dg issue 79).
 # 3. The estimate of the rows of r = -1, which no row has either, is within
-#    3 and 12, near the 6 of a value: no range of r is apart, and the
-#    sample's count stands.
+#    3 and 12, near the 6 of a value: a value in many row groups counts
+#    once.
 # 4. skew is 0 in every even row and g in each odd one, 150,001 values.
 #    The estimate of the rows of skew = 12345 is at most 3, near its 1:
-#    a sketch of the 100 row groups read counts about 51,000 values,
-#    where the sample alone gives about 27,000 and 5 rows (dg issue 53).
+#    the row groups' sketches count them, where the sample alone gives far
+#    fewer (dg issue 53).
+# 5. The estimate of each of 20 ranges of id, of 3,000 rows each, is within
+#    40% of them: no row group is a gap in the histogram (dg issue 96).
 q -c "CREATE TABLE clustered (id int NOT NULL, clust int, r int, skew int) WITH (storage = columnar)"
 q -c "INSERT INTO clustered SELECT g, g / 20, ((g::bigint * 7919) % 50000)::int, CASE WHEN g % 2 = 0 THEN 0 ELSE g END FROM generate_series(1, 300000) g"
 q -c "ANALYZE clustered"
@@ -160,5 +162,9 @@ got=$(plan_rows "SELECT * FROM clustered WHERE r = -1")
 (( got >= 3 && got <= 12 )) || { echo "r = -1: estimate $got, rows of a value 6"; exit 1; }
 got=$(plan_rows "SELECT * FROM clustered WHERE skew = 12345")
 (( got >= 1 && got <= 3 )) || { echo "skew = 12345: estimate $got, rows 1"; exit 1; }
+for lo in $(seq 5000 14500 280500); do
+  got=$(plan_rows "SELECT * FROM clustered WHERE id >= $lo AND id < $((lo + 3000))")
+  near "$got" 3000 40 || { echo "id from $lo: estimate $got, rows 3000"; exit 1; }
+done
 
 echo "estimate_drift: PASSED ($work)"

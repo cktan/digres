@@ -67,4 +67,29 @@ static inline void ty_hll_add(ty_hll_t *h, uint32_t hash) {
  */
 double ty_hll_estimate(const ty_hll_t *h);
 
+/* The widest state ty_hll_pack packs. */
+#define TY_HLL_PACK_WIDTH 11
+
+/* The most bytes ty_hll_pack writes for a state of width. */
+#define TY_HLL_PACK_MAX(width) (1 + ((size_t)5 << (width)) / 8)
+
+/*
+ * Write h's registers to out, for storage, in the smaller of two forms,
+ * and return the bytes written, or 0 if h's width is over
+ * TY_HLL_PACK_WIDTH. out has room for TY_HLL_PACK_MAX(width) bytes. The
+ * bytes do not depend on the machine:
+ * - The first byte is the width, and its top bit says which form follows.
+ * - The bit clear: two bytes, big-endian, for each register not 0, its
+ *   index times 32 plus the register, the indexes ascending.
+ * - The bit set: five bits for each register, in order, the low bit first.
+ */
+size_t ty_hll_pack(const ty_hll_t *h, uint8_t *out);
+
+/*
+ * Add to h the values of the packed state of n bytes at in: each register
+ * of h becomes the greater of the two. Bytes that ty_hll_pack does not
+ * write, or a width that is not h's, are TY_ERR_CORRUPT, with h as it was.
+ */
+int ty_hll_merge(ty_hll_t *h, const uint8_t *in, size_t n);
+
 #endif /* TY_HLL_H */

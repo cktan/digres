@@ -559,16 +559,12 @@ item points.
     a zone by name. The whole list ends the plan's §7.
 12. **`ANALYZE` of a column store table hashes the values it
     reads**: done (2026-12-21,
-    [`COLANALYZE_PLAN.md`](COLANALYZE_PLAN.md),
-    [`COLSTORE.md`](COLSTORE.md#121-analyze) §12.1). The rows
-    that the sample keeps are drawn before a row group (RG) is
-    read, and only they are decoded; every live value of the RGs
-    read goes into a HyperLogLog of 4 KB a column. On the release
-    build, at target 100, `ANALYZE` takes 55% to 57% fewer
-    instructions, at 80 to 1,000 RGs of 10,000 rows. A skewed
-    column's count is 97% of its true count at 80 RGs, and 28% to
-    49% at 300 to 1,000 RGs, where it was 3% to 12% (dg issue
-    53).
+    [`COLSTORE.md`](COLSTORE.md#121-analyze) §12.1), and then
+    replaced: each row group (RG) stores a sketch of each column
+    and 30 random rows, and `ANALYZE` merges those of every RG
+    and opens no file
+    ([`COLSTATS_PLAN.md`](COLSTATS_PLAN.md), dg issues 53 and
+    96).
 
 ---
 

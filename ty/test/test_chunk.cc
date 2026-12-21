@@ -23,6 +23,7 @@
 #include "crc.h"
 #include "doctest.h"
 #include "ty_chunk.h"
+#include "ty_hll.h"
 #include "ty_vec.h"
 
 namespace {
@@ -1226,4 +1227,69 @@ TEST_CASE("CRC32C is the Castagnoli polynomial's") {
     const uint32_t half = ty_internal::crc32c(0, s.data(), n / 2);
     REQUIRE(want == ty_internal::crc32c(half, s.data() + n / 2, n - n / 2));
   }
+}
+
+// Verify a chunk's sketch counts its distinct keys, by the hash the header
+// names, whatever filter the chunk has, an external value as one in place.
+// 1. Build chunks of int4: nulls alone, 5 values in 900 rows (an exact
+//    filter), and 1,000 values (a bloom filter). Each sketch has the
+//    registers of its distinct keys' hashes, and nulls add none.
+// 2. Build a chunk of text with 3 values in place, and one with the same
+//    3 values, two of them external, each twice: the sketches are equal.
+TEST_CASE("a chunk's sketch counts its distinct keys") {
+  // The packed sketch of keys.
+  auto sketch_of = [](const std::vector<std::string> &keys) {
+    ty_hll_t h;
+    REQUIRE(ty_hll_init(&h, TY_CHUNK_SKETCH_WIDTH) == 0);
+    for (const std::string &k : keys) {
+      ty_hll_add(&h, static_cast<uint32_t>(ty_chunk_key_hash(k) >> 32));
+    }
+    std::string p(TY_HLL_PACK_MAX(TY_CHUNK_SKETCH_WIDTH), '\0');
+    p.resize(ty_hll_pack(&h, reinterpret_cast<uint8_t *>(p.data())));
+    ty_hll_free(&h);
+    return p;
+  };
+  // 1. Each filter.
+  for (int distinct : {0, 5, 1000}) {
+    INFO(distinct);
+    const int rows = 5 == distinct ? 900 : 1000;
+    std::vector<std::string> d, keys;
+    std::vector<bool> null;
+    for (int i = 0; i < rows; i++) {
+      const std::string t = std::to_string(distinct ? i % distinct : 0);
+      d.push_back(datum(type_int4, t));
+      null.push_back(0 == distinct);
+      if (i < distinct) {
+        keys.push_back(key(type_int4, t));
+      }
+    }
+    ty_chunk_built_t b;
+    REQUIRE(ty_chunk_build(column(type_int4), values(d, null), b) == 0);
+    CHECK(filter_kind(b.filter) == (0 == distinct ? 0 : 5 == distinct ? 1 : 2));
+    CHECK(b.sketch == sketch_of(keys));
+  }
+  // 2. External values.
+  const std::vector<std::string> texts = {"a", std::string(3000, 'b'),
+                                          std::string(3000, 'c')};
+  std::vector<std::string> d, keys;
+  for (const std::string &t : texts) {
+    d.push_back(datum(type_text, t));
+    keys.push_back(key(type_text, t));
+  }
+  ty_chunk_built_t whole, ext;
+  REQUIRE(ty_chunk_build(column(type_text), values(d), whole) == 0);
+  std::vector<std::string> ptr, cut = keys;
+  std::vector<ty_chunk_value_t> v;
+  for (char i = 0; i < 4; i++) {
+    ptr.push_back(pointer(TY_CHUNK_EXT_TAG, TY_CHUNK_EXT_LEN, i));
+  }
+  for (size_t i = 0; i < 4; i++) {
+    std::string &k = cut[1 + i % 2];
+    k.resize(TY_CHUNK_MINMAX_MAX);
+    v.push_back({ptr[i], false, k, ty_chunk_key_hash(keys[1 + i % 2])});
+  }
+  v.push_back({d[0], false, {}, 0});
+  REQUIRE(ty_chunk_build(column(type_text), v, ext) == 0);
+  CHECK(whole.sketch == sketch_of(keys));
+  CHECK(ext.sketch == whole.sketch);
 }

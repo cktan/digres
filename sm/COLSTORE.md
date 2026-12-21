@@ -88,6 +88,7 @@ SELECT sum(amount) FROM ev WHERE kind = 'view';
 | cleanup | the job that erases an old version's markers and validmap, once no snapshot sees it |
 | RG key | the versioned key that holds a version's metadata and the statistics of its CGs |
 | filter key | the versioned key that holds one CG's bloom filter or exact set |
+| stats key | the versioned key that holds what `ANALYZE` reads of a version: a sketch of each column and a few random rows |
 | zonemap | a CG's statistics in the RG key: min, max, null count and flags |
 | key bytes | a datum in its type's order-preserving key encoding (`type_t::key_encode`), of a varlena's payload past its header; memcmp order is SQL order |
 | RG compaction | the rewrite of an RG with many dead rows into its next version |
@@ -126,7 +127,7 @@ annex.
 | `relpages` | the bytes of all CGs and of the delta store, divided by 8 KB | §7 |
 | an update or delete of a row in an RG | a delete marker at the row's newest place, plus a reinsert into the delta store for an update | §9 |
 | deleted rows | a marker for each, folded into the version's validmap, a plain bitmap, at 1% of its rows | §11.1 |
-| metadata keys | one RG key for each version; one filter key for each CG | §4.3 |
+| metadata keys | one RG key and one stats key for each version; one filter key for each CG | §4.3 |
 | pruning statistics | in RocksDB and in each file | §6 |
 | min and max | key bytes, cut to 32 bytes | §6.1 |
 | dictionary | for each CG, sorted in key order | §5.2 |
@@ -236,12 +237,13 @@ one byte:
 | relid `0x0003` | validmaps | `0x00 ‖ 0x0003 ‖ be64(rg_id) ‖ ver ‖ ~wts ‖ ~seq` | versioned |
 | relid `0x0004` | filter keys | `0x00 ‖ 0x0004 ‖ be64(rg_id) ‖ ver ‖ be16(attnum + 1) ‖ ~wts ‖ ~seq`; the `_id` CG's is 0 | versioned |
 | relid `0x0005` | RG lock names | `0x00 ‖ 0x0005 ‖ be64(rg_id)`; never written | a lock-table name only |
+| relid `0x0006` | stats keys | `0x00 ‖ 0x0006 ‖ be64(rg_id) ‖ ver ‖ ~wts ‖ ~seq` | versioned |
 | relid `0xFFFF` | TOAST of delta rows | as in a row store table | versioned |
 | class `0x05` | RG keys: sm1's file set keys | `0x05 ‖ be64(rg_id) ‖ ver ‖ ~wts ‖ ~seq` | versioned, of sm1's file set class |
 | class `0x06` | pending file sets: sm1's | `0x06 ‖ be64(rg_id) ‖ ver`; the value is `be64(xid)` of the writer | unversioned (§13) |
 
-- **RG keys and filter keys are apart**, so a scan of RG keys
-  reads no filter key.
+- **RG keys, filter keys and stats keys are apart**, so a scan of
+  RG keys reads no other.
 - **The class is `0x05`, past the pages' `0x04`.** sm1 takes
   every key below `0x04` for a row version: a store's emptiness,
   a rollback's range delete of a load, and the newest OLD id of
@@ -249,8 +251,8 @@ one byte:
   out of it.
 - **A snapshot's set of RGs is a scan of class `0x05` at the
   snapshot.** It needs no visibility rule of its own.
-- **An RG key and its filter keys are put once and erased
-  once.** The seal, a bulk load or RG compaction puts them. RG
+- **An RG key, its filter keys and its stats key are put once and
+  erased once.** The seal, a bulk load or RG compaction puts them. RG
   compaction or elimination erases them. Nothing changes them
   between.
   `TRUNCATE` and `DROP TABLE` erase no key: the table's old
@@ -488,10 +490,10 @@ goes row by row.
 | min, max | key bytes; finite values only for the types of `has_nan` and `has_*_inf` | `=`, `<`, `<=`, `>`, `>=`, `BETWEEN`, `IN` |
 | `min_cut`, `max_cut` | bits: min, or max, cut to 32 bytes; a cut min is still a lower bound; a cut max compares as its prefix's successor | keeps a long `text` from making the RG key large |
 | null count | `uint32`; has-null is `> 0`, all-null is `= row count` | `IS NULL`, `IS NOT NULL`, every strict predicate on an all-null CG |
-| distinct count | `uint32`, exact when the CG is written | nothing prunes by it; `ANALYZE` sums it for a clustered column (§12.1) |
+| distinct count | `uint32`, exact when the CG is written | nothing prunes by it |
 | `has_nan` | bit; `float4`, `float8` | `x = 'NaN'`, `x <> 'NaN'`, and ranges with finite min and max |
 | `has_pos_inf`, `has_neg_inf` | bits; the types of `has_nan`, and `date`, `timestamp`, `timestamptz`, `interval` | `x = 'infinity'`, and ranges with finite min and max |
-| special row counts | three `uint32`: the rows that are NaN, infinity and minus infinity; written only when one is not 0; 0 under a set flag is a CG of the old build, unknown | nothing prunes by them; `ANALYZE` proves a special value, or a finite one, is live after a delete (§12.1) |
+| special row counts | three `uint32`: the rows that are NaN, infinity and minus infinity; written only when one is not 0; 0 under a set flag is a CG of the old build, unknown | nothing prunes by them |
 | `sorted` | bit: the CG is in ascending key order; clear in a CG with an annex pointer | nothing reads it yet |
 | collation version | for each collated column | turns off pruning by value for a CG whose version is not the column's |
 
@@ -548,6 +550,31 @@ none, for a CG of nulls alone, which no equality matches.
   (`ty_chunk_key_hash`), as a cut key cannot be in an exact set.
 - **Every column has a filter.** There is no option and no GUC.
 
+### 6.4 The stats key of an RG
+
+Each version of an RG has one stats key, for `ANALYZE` (§12.1).
+No scan reads it. It holds, with a format version:
+
+| Field | For each |
+| --- | --- |
+| `be16(attnum)`, `be16(length)`, the sketch | CG but the `_id` CG |
+| `be32(rno)`, `be32(length)`, the row as a tuple | stored row |
+
+- **A sketch is a HyperLogLog** of 1,024 registers over the CG's
+  distinct keys, with the hash that the filter takes (§6.3). ty
+  makes it with the chunk, and packs it in at most 641 bytes.
+  The sketches of many RGs merge, and a value in many of them
+  counts once. An annexed value has the hash of its whole key, so
+  equal long values count once.
+- **A full RG stores 30 rows** (`rg_stats_rows`), drawn at random
+  when it is written. An RG of fewer rows stores its share,
+  rounded up. A long value is its annex pointer.
+- **The seal, a bulk load and RG compaction put it**, with the RG
+  key. RG compaction and elimination erase it.
+
+The reasons, the costs and what was rejected are in
+[`COLSTATS_PLAN.md`](COLSTATS_PLAN.md).
+
 ---
 
 ## 7. The size of an RG
@@ -584,7 +611,6 @@ of the version that it rewrites (§11.2).
   about 3.2 MB in place, so an RG has at least about 40 rows.
 - **An RG is a scan's unit**, as a page is to PostgreSQL's
   `heapgetpage()`: a scan reads an RG and applies its markers.
-  It is also the unit of `ANALYZE`'s sample.
 - **An RG is not a page of the cost model.** It holds 10k rows,
   and a page of PostgreSQL holds about 100. Counted as pages,
   RGs would make a scan look 100 times cheaper than it is, and
@@ -913,8 +939,8 @@ begins and ends.
    directory. Its long values went to its annex as the rows were
    added (§5.4). Before the first file, sm1 records `(rg_id, 0)`
    as pending (§13).
-5. Put the RG key, and a filter key for each CG. The new version
-   has no validmap.
+5. Put the RG key, a filter key for each CG, and the stats key
+   (§6.4). The new version has no validmap.
 6. Erase the TOAST chunks of the rows taken, at once. A
    snapshot older than the seal's commit still sees them.
 7. Commit. sm1 then erases the pending key.
@@ -1101,9 +1127,10 @@ of 0 to 2:
    a crash before the commit, the open unlinks the files of
    `(rg_id, v+1)`, and `(rg_id, v)` stays as it is.
 4. Put the RG key of `(rg_id, v+1)`, with its zonemap and
-   `D_{v+1}`, and its filter keys. The new version has no
-   validmap.
-5. Erase the RG key of `(rg_id, v)` and its filter keys.
+   `D_{v+1}`, its filter keys and its stats key. The new version
+   has no validmap.
+5. Erase the RG key of `(rg_id, v)`, its filter keys and its
+   stats key.
 6. Commit; then give the sealer a cleanup of `(rg_id, v)`
    (§11.4).
 
@@ -1137,7 +1164,7 @@ of 0 to 2:
    has, their chunks moved-in versions too: a writer older than
    the elimination erases them with no conflict. The rows count
    toward the next seal.
-5. Erase the version's RG key and its filter keys.
+5. Erase the version's RG key, its filter keys and its stats key.
 6. Commit; then give the sealer a cleanup of the version (§11.4).
 
 **A moved-in version** is a live version with the flags
@@ -1304,82 +1331,44 @@ A scan at a snapshot:
 
 ### 12.1 ANALYZE
 
+`ANALYZE` reads the stats key of every RG (§6.4), and opens no
+file.
+
 | Statistic | How |
 | --- | --- |
-| row count | exact: the row counts of the RG keys, less their dead rows, the bits of their validmaps and their markers, plus the delta store's count; no file is read |
-| null fraction | from the sample, as for a row store table |
-| distinct counts of a clustered column | from the RG keys: the sum of each RG's distinct count, less one for each RG that starts at the value the one before ends at; a floor under the sample's count; no file is read |
-| the sample, for most common values, histograms and distinct counts | up to 100 RGs at random from the RG keys; from each, a share of the rows wanted in proportion to its live rows, at random places; the delta store read whole, and its share of the rows wanted kept at random, in proportion to its share of the live rows |
-| the size, for `relpages` | the bytes of the delta store and of every CG, from the RG keys; no file is read |
+| row count | exact: the row counts of the RG keys, less their dead rows, the bits of their validmaps and their markers, plus the delta store's count |
+| distinct counts | the sketches of every RG, merged for each column |
+| null fraction, most common values, histogram, correlation | the rows that the RGs store, less the dead ones: all of them, or `300 * target` at random; their order is that of the RGs and of the `rno`s |
+| the size, for `relpages` | the bytes of the delta store and of every CG, from the RG keys |
 | the estimators | those of sm3, on the sample, as for a row store table |
 
-- **The cost of a sample is in RGs, not in rows.** A read of one
-  row of a CG reads and decompresses the whole CG.
-- **The delta store is read whole.** The seal keeps it at about
-  one RG's rows, so a whole read costs what a sample would, and
-  its row count is exact.
-- **Many RGs, few rows from each.** The rows of an RG were
-  inserted together, and are alike. At the default target of
-  100, three whole RGs give the 30,000 rows wanted, from three
-  places only, and the distinct counts come out low. One
-  hundred RGs of 300 rows each spread the sample over the
-  table.
-- **A clustered column's values are in the RG keys.** A sample of
-  100 RGs sees a value of a column that grows with the `_id` in
-  each of its rows, and takes the values it saw for all there
-  are: 3,000,000 rows of 3,001 values gave 1,004 (dg issue 37).
-  The RG keys of every RG give each CG's range and distinct
-  count. The RGs with a dead row have a stale range, as wide as
-  its rows once were, which can span others': it holds the values
-  that are left, and more room. Choose the ranges that are apart,
-  with the most distinct values in all: ranges apart hold values
-  apart, so their counts add, less one where a range starts at
-  the value the one before ends at. A range that overlaps another
-  may share its values with it, so it is not added to it. Add one
-  for each of NaN and the infinities that an RG has: they are in
-  an RG's count and not in its range, and count even if no range
-  has a finite value. The sum is a floor under the sample's. An
-  RG's count is less its dead rows, as each takes at most one
-  value, but one at least, if it has more rows of a finite value
-  than dead rows; a special value counts from an RG with more
-  rows of it than dead rows, by the counts of its rows (§6.1), or
-  with none dead. A column that is not clustered has ranges that
-  overlap, and its floor is low. A column with a long text, or
-  with no value, keeps the sample's count. A sample of every row
-  skips the pass: the row budget covers the rows, and every RG is
-  read, which is at most 100.
-- **The values of the RGs read are in a sketch**
-  ([`COLANALYZE_PLAN.md`](COLANALYZE_PLAN.md)). A sample of
-  30,000 rows sees few of the rare values of a skewed column, and
-  its count is low: a tenth of the true count or less (dg issue
-  53). Each RG read is decoded whole anyway, so each column's
-  live values go into a HyperLogLog. A dictionary CG adds its
-  entries, each one that a live row has. A type whose equal
-  values are equal bytes adds its bytes: bool, the integers,
-  date, time, the timestamps, uuid, and text, varchar and bytea
-  with no collation. Any other type adds its key, which folds the
-  values that the type calls equal. A value out of line, in an
-  annex or in TOAST, is not read, and each copy's pointer is its
-  own: a column with one has no sketch, and keeps the sample's
-  count (dg issue 86). An RG with no CG of a column added since
-  adds its missing value. A count known to be at most the true
-  one is the RG keys', or the sample's if every value in the
-  sample repeats or every RG was read. The estimator then takes,
-  in order:
-  1. A known count that the sketch's count is within three
-     standard errors of: that count if every RG was read; if not,
-     the sketch adds nothing. A column of few values keeps its
-     exact count and its whole list of most common values, and a
-     clustered column its count from the RG keys. A sketch past
-     its error saw other values (dg issue 87).
-  2. The sketch's count, if every RG was read, between the
-     sample's count and the rows that are not null. A sample with
-     no repeat stays unique if the sketch counts nine tenths of
-     the rows or more.
-  3. The sketch's count as a floor, if some RGs were not read. It
-     is not scaled up to the RGs not read: a column whose values
-     stop growing would be counted too high.
-  A sample of every row has no sketch.
+- **Every RG counts.** The rows of an RG were inserted together,
+  and are alike. A sample of some RGs leaves gaps in the
+  histogram of a column that grows with the `_id` (dg issue 96),
+  and misses the values of the other RGs (dg issues 37 and 53).
+- **The values in the delta store are left out.** The seal keeps
+  it at about one RG's rows. Its rows are counted, as the
+  planner's row count needs them, so it is read whole.
+- **A table with no RG gets no column statistics**, and the
+  planner uses its defaults. Its row count is recorded.
+- **A deleted value counts until its RG is compacted**, at a fifth
+  of its rows dead. A deleted row is not in the sample.
+- **An RG with no CG of a column added since** adds the column's
+  missing value to the sketch.
+- **A collation's new version makes new keys.** If an RG's keys of
+  a column are of another version, the column has no sketch, and
+  its count is the sample's.
+
+The estimator takes the distinct count in this order:
+
+1. No value repeats in the sample, and the sketch counts nine
+   tenths of the rows that are not null, or more: unique.
+2. Every value in the sample repeats, none is too wide to compare,
+   and the sketch is within three of its standard errors of the
+   sample's count: the sample's count. A column of few values
+   keeps its exact count and its whole list of common values.
+3. The sketch's count, at least the sample's distinct values, and
+   at most the rows that are not null.
 
 ### 12.2 The filter
 
@@ -1510,8 +1499,7 @@ datums, not tuple bytes. `sm.h` and digres do not change.
    column. `entry_from_row()` reads them too, but of an index's
    entries, not of an RG's rows.
 5. `tbl_scannxt()` with a `tuple` still gives the bytes, with a
-   ref or without. ANALYZE's sample and the index build use
-   them.
+   ref or without. The index build uses them.
 
 **What a datum points to.** A datum by reference points into
 the CG's decoded body (§5.5), not into a tuple. The rule of
@@ -1767,7 +1755,11 @@ CG refuses a pointer that is not an annex pointer with its key.
    and than two; the trigger at 20%; the fold; the cleanup; the
    elimination of version 3 and of an RG under half live, with
    writers older than it, by place and by `_id`.
-7. `ANALYZE`: the sample of RGs and of the delta store.
+7. `ANALYZE`: the sample of the rows that the RGs store; the stats
+   key over a seal, a load, a compaction, an elimination, an
+   abort and a savepoint's rollback; a uniform draw; distinct
+   counts from the sketches; a clustered column's histogram has
+   no gap; a table with no RG.
 8. DDL: `TRUNCATE`, `ADD COLUMN`, `DROP COLUMN` and a rewrite.
 9. A changed byte in a CG file fails a scan of its column, and
    not a scan of the others. A lookup by `_id` reads no CG of an
@@ -1784,8 +1776,8 @@ CG refuses a pointer that is not an annex pointer with its key.
     with seals and RG compactions between, runs on both; every
     50 steps a scan of each gives the model, and an old
     REPEATABLE READ snapshot gives the model as it was.
-13. `ANALYZE`'s null fraction counts the nulls of the RGs and of
-    the delta store.
+13. `ANALYZE`'s null fraction is of the RGs' rows, and its row
+    count has the delta store's too.
 14. With TOAST on, the seal reads each value out of line whole,
     erases its chunks, and a snapshot older than the seal still
     reads them.

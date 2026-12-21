@@ -9,7 +9,9 @@
  */
 #include <stdlib.h>
 
+#include <algorithm>
 #include <string>
+#include <vector>
 
 #include "doctest.h"
 #include "ty_hll.h"
@@ -142,4 +144,115 @@ TEST_CASE("hll ends, widths and errors") {
   CHECK(std::string(ty_errmsg()) ==
         "bit width must be between 4 and 16 inclusive");
   CHECK(-1 == ty_hll_init(&h, 17));
+}
+
+namespace {
+
+/* A state of width with the hashes of from to to - 1, freed at its end. */
+struct state_t {
+  ty_hll_t h;
+
+  state_t(int width, uint32_t from, uint32_t to) {
+    REQUIRE(0 == ty_hll_init(&h, width));
+    for (uint32_t i = from; i < to; i++) {
+      ty_hll_add(&h, mix(i));
+    }
+  }
+  ~state_t() { ty_hll_free(&h); }
+  state_t(const state_t &) = delete;
+  state_t &operator=(const state_t &) = delete;
+
+  /* The registers. */
+  std::vector<uint8_t> regs() const {
+    return std::vector<uint8_t>(h.reg, h.reg + h.nreg);
+  }
+  /* The packed state. */
+  std::vector<uint8_t> pack() const {
+    std::vector<uint8_t> p(TY_HLL_PACK_MAX(h.width));
+    p.resize(ty_hll_pack(&h, p.data()));
+    return p;
+  }
+};
+
+} // namespace
+
+// Verify that a packed state merges as if its values were added, whatever
+// form each state is packed in, and takes the space ty_hll.h says.
+// 1. For each width that packs and pairs of sets of 0 to 20,000 values,
+//    which overlap by half: pack both, and merge both into an empty state.
+// 2. Its registers are those of a state with both sets added.
+// 3. A packed state is at most TY_HLL_PACK_MAX bytes: with few values, a
+//    byte and two for each register in use.
+// 4. A width over TY_HLL_PACK_WIDTH packs to nothing.
+TEST_CASE("hll packed states merge to the state of both sets") {
+  for (int width = 4; width <= TY_HLL_PACK_WIDTH; width++) {
+    for (uint32_t n : {0u, 1u, 10u, 100u, 400u, 1000u, 20000u}) {
+      for (uint32_t m : {0u, 10u, 20000u}) {
+        INFO(width << " " << n << " " << m);
+        // 1. Two sets, packed, and merged.
+        const state_t a(width, 0, n), b(width, n / 2, n / 2 + m);
+        const std::vector<uint8_t> pa = a.pack(), pb = b.pack();
+        state_t both(width, 0, 0);
+        REQUIRE(0 == ty_hll_merge(&both.h, pa.data(), pa.size()));
+        REQUIRE(0 == ty_hll_merge(&both.h, pb.data(), pb.size()));
+        // 2. As if added.
+        state_t want(width, 0, n);
+        for (uint32_t i = n / 2; i < n / 2 + m; i++) {
+          ty_hll_add(&want.h, mix(i));
+        }
+        CHECK(want.regs() == both.regs());
+        // 3. Its size.
+        size_t used = 0;
+        for (uint8_t r : a.regs()) {
+          used += 0 != r;
+        }
+        CHECK(std::min(1 + 2 * used, TY_HLL_PACK_MAX(width)) == pa.size());
+      }
+    }
+  }
+  // 4. Too wide.
+  const state_t wide(TY_HLL_PACK_WIDTH + 1, 0, 10);
+  uint8_t byte = 0;
+  CHECK(0 == ty_hll_pack(&wide.h, &byte));
+}
+
+// Verify that a damaged packed state is refused, and changes nothing.
+// 1. Pack a state in each form.
+// 2. Refuse each: cut short, a byte too long, empty, of another width.
+// 3. Refuse a pair out of order, of rank 0, of a rank too high, and a
+//    register of a rank too high in the form with every register.
+// 4. The state merged into is as it was.
+TEST_CASE("hll refuses a damaged packed state") {
+  state_t h(10, 0, 50);
+  const std::vector<uint8_t> before = h.regs();
+  auto refused = [&](const std::vector<uint8_t> &p) {
+    const int rc = ty_hll_merge(&h.h, p.data(), p.size());
+    return -1 == rc && TY_ERR_CORRUPT == ty_errnum() && before == h.regs();
+  };
+  // 1. Both forms.
+  const std::vector<uint8_t> few = state_t(10, 100, 110).pack();
+  const std::vector<uint8_t> all = state_t(10, 0, 20000).pack();
+  REQUIRE(few.size() < 30);
+  REQUIRE(TY_HLL_PACK_MAX(10) == all.size());
+  for (const std::vector<uint8_t> &p : {few, all}) {
+    // 2. A wrong length or width.
+    std::vector<uint8_t> q(p.begin(), p.end() - 1);
+    CHECK(refused(q));
+    q = p;
+    q.push_back(0);
+    CHECK(refused(q));
+    q = p;
+    q[0] ^= 1;
+    CHECK(refused(q));
+  }
+  CHECK(refused({}));
+  // 3. Bad registers.
+  CHECK(refused({10, 0x01, 0x01, 0x00, 0x21}));
+  CHECK(refused({10, 0x01, 0x01, 0x01, 0x01}));
+  CHECK(refused({10, 0x01, 0x00}));
+  CHECK(refused({10, 0x01, 24}));
+  std::vector<uint8_t> high = all;
+  high.back() = 0xFF;
+  // 4. As it was: refused checks the registers.
+  CHECK(refused(high));
 }

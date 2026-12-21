@@ -32,6 +32,7 @@ constexpr uint16_t marker_relid = 2;
 constexpr uint16_t validmap_relid = 3;
 constexpr uint16_t filter_relid = 4;
 constexpr uint16_t rglock_relid = 5;
+constexpr uint16_t stats_relid = 6;
 
 /*
  * The rows of a row group (../COLSTORE.md §7): the most a test may set,
@@ -142,6 +143,37 @@ bool rg_map_rno(const rg_meta_t &from, uint32_t rno, const rg_meta_t &to,
 int rg_meta_encode(const rg_meta_t &meta, std::string &out);
 int rg_meta_decode(std::string_view in, rg_meta_t &meta);
 
+/*
+ * The rows a full row group stores in its stats key for ANALYZE; one of
+ * fewer rows stores its share, rounded up (../COLSTATS_PLAN.md §3.3).
+ */
+constexpr uint32_t rg_stats_rows = 30;
+
+/*
+ * What ANALYZE reads of a version of a row group: the value of its stats
+ * key (../COLSTATS_PLAN.md §3).
+ */
+struct rg_stats_t {
+  /* Each CG's attnum and its sketch (ty_chunk.h), but the _id CG's. */
+  std::vector<std::pair<int32_t, std::string>> sketches;
+  /* Rows drawn at random: each one's rno and tuple, by rno. */
+  std::vector<std::pair<uint32_t, std::string>> rows;
+};
+
+/*
+ * Encode and decode a stats key's value: decode returns 0, or -1 with
+ * SM_ERR_CORRUPT.
+ */
+void rg_stats_encode(const rg_stats_t &stats, std::string &out);
+int rg_stats_decode(std::string_view in, rg_stats_t &stats);
+
+/*
+ * Read the stats key of version ver of row group rg_id, which the
+ * transaction sees, into stats. Returns 0, or -1: SM_ERR_CORRUPT if the
+ * version has none, as each has one.
+ */
+int col_stats(table_t *table, uint64_t rg_id, uint32_t ver, rg_stats_t &stats);
+
 /* The file name of attnum's CG: "id" for -1, else the attnum. */
 std::string rg_file_name(int32_t attnum);
 
@@ -206,8 +238,9 @@ int row_bytes(const table_def_t &def, std::span<const sm2::datum_t> values,
 
 /*
  * Write the rows added since the last flush as one row group: draw
- * its rg_id, or take b.rg_id and b.ver, write its CG files, put its filter keys
- * and its RG key. Nothing to write is no error. Returns 0 or -1.
+ * its rg_id, or take b.rg_id and b.ver, write its CG files, put its filter
+ * keys, its stats key and its RG key. Nothing to write is no error. Returns 0
+ * or -1.
  */
 int rg_build_flush(rg_build_t &b);
 
@@ -490,9 +523,9 @@ extern std::function<void()> col_write_hook;
  * Compact version ver of row group rg_id of table, below the last, into its
  * next version (../COLSTORE.md §11.2), in the caller's transaction, at the
  * newest committed state: its live rows alone, in their order; then the
- * version's RG key and filter keys erased. A writer of the row group makes it
- * give up, done false, with nothing left written; a holder of a row's lock, on
- * its _id, does not. Returns 0 or -1.
+ * version's RG key, filter keys and stats key erased. A writer of the row group
+ * makes it give up, done false, with nothing left written; a holder of a row's
+ * lock, on its _id, does not. Returns 0 or -1.
  */
 int col_compact(table_t *table, uint64_t rg_id, uint32_t ver, bool &done);
 
@@ -505,7 +538,7 @@ using movein_fn = std::function<int(uint64_t id, std::span<const sm2::datum_t>,
  * (../COLSTORE.md §11.3), in the caller's transaction, at the newest
  * committed state: each live row given to movein, which puts it into
  * the delta store under its _id as a moved-in version; then the RG
- * key and filter keys erased. Its markers and validmap stay for the
+ * key, filter keys and stats key erased. Its markers and validmap stay for the
  * snapshots that see it. A writer of the row group, or a holder of a
  * live row's lock, makes it give up, done false, with nothing left
  * written. Returns 0 or -1.

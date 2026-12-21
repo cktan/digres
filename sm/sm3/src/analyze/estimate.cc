@@ -101,7 +101,7 @@ int analyze_mcv_list(const std::vector<int> &counts, int num_mcv,
  * HyperLogLog's, 1.04 n / sqrt(m).
  */
 double sketch_error(double n) {
-  const double m = static_cast<double>(1u << sm3::sketch_width);
+  const double m = static_cast<double>(1u << TY_CHUNK_SKETCH_WIDTH);
   const double t = n / m;
   const double lc = std::sqrt(m * (std::exp(t) - t - 1));
   return 3 * (t <= 2.5 ? lc : 1.04 * n / std::sqrt(m));
@@ -116,8 +116,7 @@ int compute_scalar_stats(const sm2::key_column_t &col,
                          std::span<const sm2::datum_t> values,
                          std::span<const bool> isnull, int32_t target,
                          double totalrows, bool &valid, stat_t &out,
-                         double distinct_floor, double sketch,
-                         bool sketch_whole) {
+                         double sketch) {
   valid = false;
   const sm2::type_t *type = col.type;
   const int samplerows = static_cast<int>(values.size());
@@ -250,50 +249,31 @@ int compute_scalar_stats(const sm2::key_column_t &col,
       stadistinct = std::min(std::max(stadistinct, static_cast<double>(d)), N);
       stadistinct = std::floor(stadistinct + 0.5);
     }
-    // A sketch's count of the values read, where the sample kept some
-    // of the rows and no value was too wide to count
-    // (../COLANALYZE_PLAN.md §3.3). A count known to be at most the
-    // true one is the RG keys', or the sample's if every value in it
-    // repeats or every row group was read.
-    // 1. Every row group read, a sample with no repeat and a sketch of
-    //    nine tenths of the rows that are not null or more: unique.
-    // 2. A known count that the sketch is within its error of: if
-    //    every row group was read, that count; if not, the sketch adds
-    //    nothing. It is exact for a column of few values, and keeps its
-    //    list of common values whole. A sketch past its error saw more
-    //    values (dg issue 87).
-    // 3. Every row group read: the sketch's count, between the sample's
-    //    and the rows that are not null.
-    // 4. Otherwise the sketch's count is a floor, as the RG keys' is.
-    if (sketch > 0 && toowide_cnt == 0 && samplerows < totalrows) {
+    // A sketch's count of every row's values, where the sample kept some
+    // of the rows (../COLSTATS_PLAN.md §3.6).
+    // 1. A sample with no repeat, and a sketch of nine tenths of the rows
+    //    that are not null or more: unique, as the sample says.
+    // 2. Every value in the sample repeats, none too wide to compare, and
+    //    the sketch is within its error of their count: that count. It is
+    //    exact for a column of few values, and keeps its list of common
+    //    values whole.
+    // 3. The sketch's count, between the sample's and the rows that are
+    //    not null.
+    if (sketch > 0 && samplerows < totalrows) {
       const double non_null = totalrows * (1.0 - out.null_frac);
-      double known = distinct_floor;
-      if (nmultiple == ndistinct || sketch_whole) {
-        known = std::max(known, static_cast<double>(ndistinct));
-      }
-      const bool confirmed = known > 0 && sketch <= known + sketch_error(known);
-      const bool unique = 0 == nmultiple && sketch >= 0.9 * non_null;
-      if (sketch_whole && unique) {
-        // 1. Unique, as the sample says.
-      } else if (sketch_whole && confirmed) {
-        // 2. The known count.
-        stadistinct = known;
-      } else if (sketch_whole) {
-        // 3. As the sketch says.
-        stadistinct = std::min(std::max(sketch, static_cast<double>(ndistinct)),
-                               non_null);
-        stadistinct = std::floor(stadistinct + 0.5);
-      } else if (!confirmed && stadistinct > 0) {
-        // 4. A floor.
+      const double seen = ndistinct;
+      if (0 == nmultiple && sketch >= 0.9 * non_null) {
+        // 1. Unique.
+        stadistinct = -1.0 * (1.0 - out.null_frac);
+      } else if (0 == toowide_cnt && nmultiple == ndistinct &&
+                 sketch <= seen + sketch_error(seen)) {
+        // 2. The sample's.
+        stadistinct = seen;
+      } else {
+        // 3. The sketch's.
         stadistinct =
-            std::max(stadistinct, std::min(std::floor(sketch + 0.5), non_null));
+            std::floor(std::min(std::max(sketch, seen), non_null) + 0.5);
       }
-    }
-    // A count the sample cannot see, as of a clustered column's
-    // row groups, is a floor. A unique column has the most already.
-    if (distinct_floor > 0 && stadistinct > 0) {
-      const double non_null = totalrows * (1.0 - out.null_frac);
-      stadistinct = std::max(stadistinct, std::min(distinct_floor, non_null));
     }
     // Over 10% of the rows, it scales with them.
     if (stadistinct > 0.1 * totalrows) {
@@ -381,13 +361,20 @@ int compute_scalar_stats(const sm2::key_column_t &col,
                                            (n * x2sum - xsum * xsum));
     }
   } else if (nonnull_cnt > 0) {
-    // Every non-null value too wide: a unique column.
+    // Every non-null value too wide: a unique column, or, by a sketch, of
+    // that many values, which scale with the rows over 10% of them.
     valid = true;
     out.null_frac = static_cast<float>(static_cast<double>(null_cnt) /
                                        static_cast<double>(samplerows));
     out.width = is_varwidth ? static_cast<int32_t>(total_width / nonnull_cnt)
                             : type->len;
     out.distinct = -1.0f * (1.0f - out.null_frac);
+    const double non_null = totalrows * (1.0 - out.null_frac);
+    if (sketch > 0 && sketch < 0.9 * non_null) {
+      const double d = std::max(1.0, std::floor(sketch + 0.5));
+      out.distinct =
+          static_cast<float>(d > 0.1 * totalrows ? -(d / totalrows) : d);
+    }
   } else if (null_cnt > 0) {
     // Only nulls: a column of nulls, its width and distinct unknown.
     valid = true;

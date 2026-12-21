@@ -32,6 +32,7 @@
 
 #include "crc.h"
 #include "error.h"
+#include "ty_hll.h"
 #include "ty_vec.h"
 
 #include <zstd.h>
@@ -817,9 +818,16 @@ int ty_chunk_build(const ty_chunk_desc_t &desc,
     put_be32(out.filter, nbits);
     out.filter.append(bits);
   };
+  // The sketch takes the hash of each distinct key, here too.
+  uint8_t reg[size_t{1} << TY_CHUNK_SKETCH_WIDTH] = {};
+  ty_hll_t hll = {TY_CHUNK_SKETCH_WIDTH, sizeof reg, 0, reg};
+  auto sketch = [&](uint64_t h) {
+    ty_hll_add(&hll, static_cast<uint32_t>(h >> 32));
+  };
   if (external) {
     std::vector<uint64_t> hs(hashes.begin(), hashes.end());
     std::sort(hs.begin(), hs.end());
+    std::for_each(hs.begin(), hs.end(), sketch);
     bloom(hs);
   } else {
     std::vector<std::string> fk(distinct.begin(), distinct.end());
@@ -835,15 +843,20 @@ int ty_chunk_build(const ty_chunk_desc_t &desc,
       put_be32(out.filter, static_cast<uint32_t>(fk.size()));
       for (const std::string &k : fk) {
         put_str(out.filter, k);
+        sketch(key_hash(k));
       }
     } else {
       std::vector<uint64_t> hs;
       for (const std::string &k : fk) {
         hs.push_back(key_hash(k));
       }
+      std::for_each(hs.begin(), hs.end(), sketch);
       bloom(hs);
     }
   }
+  out.sketch.resize(TY_HLL_PACK_MAX(TY_CHUNK_SKETCH_WIDTH));
+  out.sketch.resize(
+      ty_hll_pack(&hll, reinterpret_cast<uint8_t *>(out.sketch.data())));
   // 3. Each row's datum: its value, or its external pointer.
   std::vector<std::string> datums(n);
   for (size_t i = 0; i < n; i++) {
