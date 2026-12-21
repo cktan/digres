@@ -2285,14 +2285,13 @@ first failed run stops the server and ends the driver with status
 with no TPS, a failure with one, a success with none, and every
 round failed. No suite runs it, as none runs the benchmark.
 
-[oltp-workload]: bench.oltp/run.sh#L91
+[oltp-workload]: bench.oltp/run.sh#L153
 
 ### dg issue 70: overlapping OLTP runs remove each other's data
 
-**In progress (P3), on `wip-drift-oltp`,
-reproduced on `c079d48e` with stub commands.**
-Two runs with different ports still share one work directory.
-The second run deletes the first run's data and logs.
+**Closed 2026-12-21 (was P3), reproduced on `c079d48e` with stub
+commands.** Two runs with different ports still shared one work
+directory. The second run deleted the first run's data and logs.
 
 **Reproduction.** Pause the first run while it loads the
 database, after it creates its data directory. Put a marker
@@ -2303,17 +2302,21 @@ marker disappears while the first driver is still running.
 **Cause.** [Startup][oltp-workdir] removes `build/run` before
 creating a new workspace. Every invocation uses this path.
 
-**What closes it.** Give each invocation its own workspace
-or reject a concurrent run before removing existing files.
+**The fix.** The driver takes a lock on `build/lock` before it
+removes anything, and a second run is refused. Two runs at once
+would also slow each other, and measure that. The server holds
+the lock too: one that a killed driver left keeps its data.
 
-[oltp-workdir]: bench.oltp/run.sh#L50
+**Tests.** `bench.oltp/test/run_fails.sh`: a second run at
+another port, while the first waits in its load.
+
+[oltp-workdir]: bench.oltp/run.sh#L96
 
 ### dg issue 71: terminating the OLTP benchmark leaves its server running
 
-**In progress (P3), on `wip-drift-oltp`,
-reproduced on `c079d48e` with stub commands.**
-Terminating the benchmark driver can leave the server and
-socket directory behind.
+**Closed 2026-12-21 (was P3), reproduced on `c079d48e` with stub
+commands.** Terminating the benchmark driver could leave the
+server and socket directory behind.
 
 **Reproduction.** Pause a run during the load and send
 `SIGTERM` to the benchmark driver. The driver exits. The
@@ -2325,11 +2328,16 @@ server. It calls `stop()` on the normal path and selected
 errors. It has no signal or exit cleanup for the server
 or its socket directory.
 
-**What closes it.** Stop and wait for the owned server and
-remove its socket directory when the driver exits. Test
-termination during the load and during a measured round.
+**The fix.** An exit trap stops `pgbench` and the server, waits
+for them, and removes the socket directory. `SIGHUP`, `SIGINT`
+and `SIGTERM` exit through it. `pgbench` runs in the background,
+and the driver waits for it: bash holds a signal back until a
+foreground command ends.
 
-[oltp-server]: bench.oltp/run.sh#L57
+**Tests.** `bench.oltp/test/run_fails.sh`: `SIGTERM` in the load,
+and in a measured round. A real run of digres ended in 0.3 s.
+
+[oltp-server]: bench.oltp/run.sh#L103
 
 ### dg issue 72: ANALYZE drops the floor for columns with only special values
 
@@ -2939,10 +2947,9 @@ within 3%. The Column Store's keeps the polling check, within 8%.
 
 ### dg issue 95: the OLTP benchmark can report success with zero rounds
 
-**In progress (P3), on `wip-drift-oltp`,
-reproduced on `e1a84f61` with stub commands.**
-The OLTP benchmark prints an empty median table and exits
-with status 0 when the round count yields no rounds.
+**Closed 2026-12-21 (was P3), reproduced on `e1a84f61` with stub
+commands.** The OLTP benchmark printed an empty median table and
+exited with status 0 when the round count yielded no rounds.
 
 **Reproduction.** Run `ROUNDS=0 bench.oltp/run.sh pg` with
 the stubs from `bench.oltp/test/run_fails.sh`. The driver
@@ -2954,11 +2961,17 @@ with an error from `seq` on stderr.
 of `seq` without checking its status. When that output is
 empty, the reporting code accepts an empty results file.
 
-**What closes it.** Require a positive integer round count
-before starting the server. Check that the report has the
-requested number of measurements for each workload.
+**The fix.** Before it removes or starts anything, the driver
+refuses a `ROUNDS` that is not a positive integer, a `CLIENTS`
+that is not a list of them, and a system that is not `pg` or
+`dg`. The report then has every measurement: each run gives one,
+or ends the driver (dg issue 69).
 
-[oltp-round-loop]: bench.oltp/run.sh#L114
+**Tests.** `bench.oltp/test/run_fails.sh`: each wrong setting has
+a status that is not 0, starts no server, and keeps the data of
+the run before.
+
+[oltp-round-loop]: bench.oltp/run.sh#L175
 
 ## 4. RocksDB: known issues
 

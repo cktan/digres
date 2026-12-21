@@ -37,6 +37,25 @@ port=${PORT:-54483}
 which=${1:-both}
 scripts="tpcb-like simple-update select-only"
 
+# The settings, before anything is removed or started.
+case $which in
+both) systems="pg dg" ;;
+pg | dg) systems=$which ;;
+*)
+  echo "usage: bench.oltp/run.sh [pg|dg]" >&2
+  exit 2
+  ;;
+esac
+# No round or no client would give an empty table.
+if ! [[ $rounds =~ ^[1-9][0-9]*$ ]]; then
+  echo "run: ROUNDS is not a positive integer: '$rounds'" >&2
+  exit 2
+fi
+if ! [[ $clients =~ ^\ *[1-9][0-9]*(\ +[1-9][0-9]*)*\ *$ ]]; then
+  echo "run: CLIENTS is not a list of positive integers: '$clients'" >&2
+  exit 2
+fi
+
 # Only optimized builds are measured: digres without assertions, and
 # RocksDB its own static build.
 if [ "$which" != pg ] &&
@@ -46,6 +65,33 @@ if [ "$which" != pg ] &&
   "$digres" --build
   exit 1
 fi
+
+# One run at a time: another would share the work directory, and slow this
+# one. The lock is held until this script and its server have ended.
+mkdir -p build
+exec 9> build/lock
+if ! flock -n 9; then
+  echo "run: another run, or a server it left, uses $work" >&2
+  exit 1
+fi
+
+# However the script ends, stop what it runs and remove its sockets.
+server=
+client=
+sock=
+cleanup() {
+  trap '' HUP INT TERM
+  if [ -n "$client" ]; then
+    kill -TERM "$client" 2> /dev/null
+    wait "$client" 2> /dev/null
+  fi
+  stop
+  [ -z "$sock" ] || rm -rf "$sock"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 rm -rf "$work"
 mkdir -p "$work"
@@ -79,23 +125,40 @@ start() {
   exit 1
 }
 
-# Stop the server start() started, and wait for it.
+# Stop the server start() started, if one runs, and wait for it.
 stop() {
-  kill -INT "$server"
+  [ -n "$server" ] || return 0
+  kill -INT "$server" 2> /dev/null
   wait "$server" 2> /dev/null
+  server=
 }
 
-# The transactions a second of one run: $1 clients, built-in script $2,
-# pgbench's output to the log $3. Fails if pgbench does, as it does with a
-# tps when some of its clients abort, or if it gives no tps.
+# Run pgbench on the server with the arguments after $1, its output to the
+# log $1, and give its status. It runs in the background: bash holds a
+# signal back until a foreground command ends, but not from a wait.
+bench() {
+  local log=$1 rc
+  shift
+  "$pgbench" -h "$sock" -p "$port" "$@" postgres > "$log" 2>&1 &
+  client=$!
+  wait "$client"
+  rc=$?
+  client=
+  return "$rc"
+}
+
+# One run: $1 clients, built-in script $2, pgbench's output to the log $3,
+# and its transactions a second into tps. Fails if pgbench does, as it does
+# with a tps when some of its clients abort, or if it gives no tps.
 run() {
-  "$pgbench" -h "$sock" -p "$port" -n -M prepared -T "$secs" -c "$1" \
-    -j "$(($1 < 4 ? $1 : 4))" -b "$2" postgres > "$3" 2>&1 &&
-    sed -n 's/^tps = \([0-9.]*\).*/\1/p' "$3" | grep .
+  bench "$3" -n -M prepared -T "$secs" -c "$1" -j "$(($1 < 4 ? $1 : 4))" \
+    -b "$2" || return 1
+  tps=$(sed -n 's/^tps = \([0-9.]*\).*/\1/p' "$3")
+  [ -n "$tps" ]
 }
 
 # Load system $1 and run every script on it, into $work/$1.runs. A run
-# that fails stops the server and ends the script.
+# that fails ends the script.
 measure() {
   local log tps
   start "$1"
@@ -103,23 +166,19 @@ measure() {
   if [ "$1" = pg ] && [ "$("$psql" -X -A -t -h "$sock" -p "$port" \
     -d postgres -c 'show debug_assertions')" != off ]; then
     echo "run: PostgreSQL runs with assertions; see bench.old/CODE.md"
-    stop
     exit 1
   fi
   # Create and load pgbench's four tables with server-side generation:
   # digres refuses the COPY FREEZE of the client-side load.
-  "$pgbench" -h "$sock" -p "$port" -i -I dtGvp -s "$scale" postgres \
-    > "$work/$1.load" 2>&1 ||
-    { echo "run: pgbench -i failed on $1; see $work/$1.load"; stop; exit 1; }
+  bench "$work/$1.load" -i -I dtGvp -s "$scale" ||
+    { echo "run: pgbench -i failed on $1; see $work/$1.load"; exit 1; }
   for round in $(seq "$rounds"); do
     for c in $clients; do
       for st in $scripts; do
         log=$work/$1.$st.c$c.round$round.log
-        tps=$(run "$c" "$st" "$log") || {
+        run "$c" "$st" "$log" || {
           echo "run: $st failed on $1 with $c clients, round $round;" \
             "see $log" >&2
-          stop
-          rm -rf "$sock"
           exit 1
         }
         echo "$round $st $c $tps"
@@ -129,18 +188,9 @@ measure() {
   stop
 }
 
-case $which in
-both) systems="pg dg" ;;
-pg | dg) systems=$which ;;
-*)
-  echo "usage: bench.oltp/run.sh [pg|dg]" >&2
-  exit 2
-  ;;
-esac
 for sys in $systems; do
   measure "$sys"
 done
-rm -rf "$sock"
 
 # The report: the median tps of each script and clients, for each
 # system, and with both, digres's tps over PostgreSQL's.

@@ -21,6 +21,10 @@ The OLTP write mix of pgbench on PostgreSQL 18 and digres.
 - Each run is prepared (`-M prepared`). The table shows the
   median of the rounds. If a run fails, the script names it and
   its log, and exits with status 1 and no table.
+- One run at a time: a second one is refused, whatever its
+  `PORT`. It would share `build/run` with the first, and slow it.
+- A run that ends early, by an error, Ctrl-C or `SIGTERM`, stops
+  its server.
 - `PG18` names PostgreSQL 18's install. The default is
   `bench/build/pg18`, else `ext/pg18.6/install`.
 - digres must be `dg/build/digres-release` (`make -C dg release
@@ -32,5 +36,6 @@ The OLTP write mix of pgbench on PostgreSQL 18 and digres.
 ## Test
 
 `test/run_fails.sh` checks, with stubs for the server and
-pgbench, that a failed run gives no table. It takes a few
-seconds.
+pgbench, that a failed run gives no table, that a second run and
+wrong settings are refused, and that a run leaves nothing
+behind. It takes a few seconds.
