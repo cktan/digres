@@ -2592,7 +2592,7 @@ soon as the line is there, so a run that passes is no slower.
 
 ### dg issue 82: an incremental debug build can mix optimization levels
 
-**Open (P3), reproduced on `c2c7b51b`.** An existing debug
+**In progress (P3), reproduced on `c2c7b51b`.** An existing debug
 build can keep `-O0` objects after the switch to `-O1`.
 The build report can show `-O1` for the mixed binary.
 
