@@ -1683,8 +1683,9 @@ inserts, then 1 row, do not seal, and 20 more do.
 
 ### dg issue 53: ANALYZE undercounts a skewed column's values
 
-**Open (P3), measured 2026-12-20 on `f241c2e7`; better for a
-column store table since 2026-12-21.** `ANALYZE` can
+**In progress (P3), on `wip-dg-issue-53`, measured 2026-12-20 on
+`f241c2e7`; better for a column store table since 2026-12-21.**
+`ANALYZE` can
 record far too few distinct values for a column where a few
 values are common and many are rare. The planner then expects too
 many rows for a value that is not in the list of common values.
