@@ -2513,8 +2513,8 @@ debug build.
 
 ### dg issue 78: the parallel rel recipe splits temporary paths at spaces
 
-**In progress (P3), on `wip-dg-issue-78`, reproduced with the recipe
-from `0b1010b9`.** A space in `TMPDIR` can hide test output and create stray
+**Closed 2026-12-21 (was P3), reproduced with the recipe from
+`0b1010b9`.** A space in `TMPDIR` can hide test output and create stray
 directories while the rel target reports success.
 
 **Reproduction.** Run the recipe with `test_basic.rel` and
@@ -2527,8 +2527,11 @@ without spaces, the individual test result is printed.
 path for `mktemp` but leaves it unquoted in later commands
 that create directories and print results.
 
-**What closes it.** Quote every use of the per-test path.
-Verify the logs and the exit status with a space in `TMPDIR`.
+**What closed it.** The recipe now quotes every use of the
+per-test path. Checked with `TMPDIR` set to `data path`: the test
+prints its own result, no stray directory appears, and the
+directory is removed. A failing test keeps its directory, prints
+`FAILED; kept` and ends the target with an error.
 
 [rel-space-path]: sm/rel/Makefile#L73
 

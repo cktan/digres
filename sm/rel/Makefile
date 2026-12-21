@@ -92,12 +92,12 @@ test: $(BIN)
 	printf '%s\n' $(TESTS) | xargs -P $(REL_JOBS) -I{} sh -c ' \
 		t={}; \
 		[ -f "$$t" ] || exit 0; \
-		d=$$REL_BASE/$$(basename $$t .rel); \
-		mkdir -p $$d; \
-		if REL_TMP=$$d $(BIN) $$t > $$d.log 2>&1; then rc=0; else rc=1; fi; \
-		{ echo "Running $$t..."; cat $$d.log; \
-		  [ $$rc -eq 0 ] || echo "$$t: FAILED; kept $$d"; } > $$d.out; \
-		cat $$d.out; \
+		d="$$REL_BASE/$$(basename $$t .rel)"; \
+		mkdir -p "$$d"; \
+		if REL_TMP="$$d" $(BIN) $$t > "$$d.log" 2>&1; then rc=0; else rc=1; fi; \
+		{ echo "Running $$t..."; cat "$$d.log"; \
+		  [ $$rc -eq 0 ] || echo "$$t: FAILED; kept $$d"; } > "$$d.out"; \
+		cat "$$d.out"; \
 		[ $$rc -eq 0 ] || exit 255' && \
 	rm -rf "$$REL_BASE"
 	@echo "All rel tests passed."
