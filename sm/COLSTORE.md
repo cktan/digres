@@ -1330,6 +1330,35 @@ A scan at a snapshot:
   with no value, keeps the sample's count. A sample of every row
   skips the pass: the row budget covers the rows, and every RG is
   read, which is at most 100.
+- **The values of the RGs read are in a sketch**
+  ([`COLANALYZE_PLAN.md`](COLANALYZE_PLAN.md)). A sample of
+  30,000 rows sees few of the rare values of a skewed column, and
+  its count is low: a tenth of the true count or less (dg issue
+  53). Each RG read is decoded whole anyway, so each column's
+  live values go into a HyperLogLog. A dictionary CG adds its
+  entries, each one that a live row has. A type whose equal
+  values are equal bytes adds its bytes: bool, the integers,
+  date, time, the timestamps, uuid, and text, varchar and bytea
+  with no collation. Any other type adds its key, which folds
+  the values that the type calls equal. A value out of line adds
+  its pointer, and counts as distinct, as in the sample. An RG
+  with no CG of a column added since adds its missing value. A
+  count known to be at most the true one is the RG keys', or the
+  sample's if every value in the sample repeats or every RG was
+  read. The estimator then takes, in order:
+  1. A known count that the sketch's count is at most a tenth
+     above: that count if every RG was read; if not, the sketch
+     adds nothing. A column of few values keeps its exact count
+     and its whole list of most common values, and a clustered
+     column its count from the RG keys.
+  2. The sketch's count, if every RG was read, between the
+     sample's count and the rows that are not null. A sample with
+     no repeat stays unique if the sketch counts nine tenths of
+     the rows or more.
+  3. The sketch's count as a floor, if some RGs were not read. It
+     is not scaled up to the RGs not read: a column whose values
+     stop growing would be counted too high.
+  A sample of every row has no sketch.
 
 ### 12.2 The filter
 

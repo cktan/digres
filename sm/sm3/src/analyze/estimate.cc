@@ -102,7 +102,8 @@ int compute_scalar_stats(const sm2::key_column_t &col,
                          std::span<const sm2::datum_t> values,
                          std::span<const bool> isnull, int32_t target,
                          double totalrows, bool &valid, stat_t &out,
-                         double distinct_floor) {
+                         double distinct_floor, double sketch,
+                         bool sketch_whole) {
   valid = false;
   const sm2::type_t *type = col.type;
   const int samplerows = static_cast<int>(values.size());
@@ -234,6 +235,44 @@ int compute_scalar_stats(const sm2::key_column_t &col,
       stadistinct = N > 0 ? (n * d) / ((n - f1) + f1 * n / N) : 0;
       stadistinct = std::min(std::max(stadistinct, static_cast<double>(d)), N);
       stadistinct = std::floor(stadistinct + 0.5);
+    }
+    // A sketch's count of the values read, where the sample kept some
+    // of the rows and no value was too wide to count
+    // (../COLANALYZE_PLAN.md §3.3). A count known to be at most the
+    // true one is the RG keys', or the sample's if every value in it
+    // repeats or every row group was read.
+    // 1. Every row group read, a sample with no repeat and a sketch of
+    //    nine tenths of the rows that are not null or more: unique.
+    // 2. A known count that the sketch is at most a tenth above: if
+    //    every row group was read, that count; if not, the sketch adds
+    //    nothing. It is exact for a column of few values, and keeps its
+    //    list of common values whole.
+    // 3. Every row group read: the sketch's count, between the sample's
+    //    and the rows that are not null.
+    // 4. Otherwise the sketch's count is a floor, as the RG keys' is.
+    if (sketch > 0 && toowide_cnt == 0 && samplerows < totalrows) {
+      const double non_null = totalrows * (1.0 - out.null_frac);
+      double known = distinct_floor;
+      if (nmultiple == ndistinct || sketch_whole) {
+        known = std::max(known, static_cast<double>(ndistinct));
+      }
+      const bool confirmed = known > 0 && sketch <= 1.1 * known;
+      const bool unique = 0 == nmultiple && sketch >= 0.9 * non_null;
+      if (sketch_whole && unique) {
+        // 1. Unique, as the sample says.
+      } else if (sketch_whole && confirmed) {
+        // 2. The known count.
+        stadistinct = known;
+      } else if (sketch_whole) {
+        // 3. As the sketch says.
+        stadistinct = std::min(std::max(sketch, static_cast<double>(ndistinct)),
+                               non_null);
+        stadistinct = std::floor(stadistinct + 0.5);
+      } else if (!confirmed && stadistinct > 0) {
+        // 4. A floor.
+        stadistinct =
+            std::max(stadistinct, std::min(std::floor(sketch + 0.5), non_null));
+      }
     }
     // A count the sample cannot see, as of a clustered column's
     // row groups, is a floor. A unique column has the most already.

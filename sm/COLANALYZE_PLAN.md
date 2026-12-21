@@ -108,21 +108,28 @@ finalizer of splitmix64.
 ### 3.3 How the count is used
 
 `compute_scalar_stats` gets the sketch's count beside the floor,
-and the estimator's rules stay. Then:
+and the estimator's rules stay. A count that is known to be at
+most the true one is the floor from the RG keys, or the sample's
+count if every value in the sample repeats or every RG and the
+delta store were read. Then:
 
-1. **The sample saw no repeat**: the column is unique, as today.
-2. **Every value in the sample repeats, and the sketch is no more
-   than a tenth above the sample's count**: the sample's count.
-   It is exact for a column of few values, and it keeps the list
-   of common values complete.
-3. **Every RG and the delta store were read**: the sketch's count
+1. **The sketch is no more than a tenth above a known count**:
+   that count if every RG was read; if not, the sketch adds
+   nothing. It keeps a count exact where the sample or the RG
+   keys know it: a column of few values, with its whole list of
+   common values, and a clustered column.
+2. **Every RG and the delta store were read**: the sketch's count
    is the count, at least the sample's distinct values and at
-   most the rows that are not null. The sketch saw every value.
-4. **Otherwise**: the sketch's count is a floor under the
+   most the rows that are not null. The sketch saw every value. A
+   sample that saw no repeat stays unique if the sketch counts
+   nine tenths of the rows that are not null or more: a sample
+   without repeats is not enough to call a column unique when the
+   sketch has read every value (dg issue 68).
+3. **Otherwise**: the sketch's count is a floor under the
    estimator's, as the floor from the RG keys is. The higher of
    the two floors applies.
 
-**The sketch's count is not scaled up past the RGs read.** Rule 4
+**The sketch's count is not scaled up past the RGs read.** Rule 3
 can give a count that is too low. It gives one too high only by
 the error of the sketch: 2.2% at most in §6.1. §7 says why.
 
@@ -211,7 +218,7 @@ a delta store of 4,000 rows, with 12 columns of generated values:
 
 The distinct count that `ANALYZE` records at target 100, over 5
 samples. With the plan, the sketch has width 12. A table of 80
-RGs is read whole, by rule 3 of §3.3; a larger one has rule 4.
+RGs is read whole, by rule 2 of §3.3; a larger one has rule 3.
 
 | Column | RGs | True | Today | This plan |
 | --- | --- | --- | --- | --- |
@@ -230,7 +237,7 @@ The other columns are within 0.1% of today's count at every size:
 `unique_asc`, `clustered`, `nan_inf`, `overlap5`, `text2000`,
 `text_unique`, `low7` and `orders4`. The floor from the RG keys
 counts the clustered ones. `null90` and `late30` stay as low as
-today past 100 RGs. Rule 4 can only raise a count.
+today past 100 RGs. Rule 3 can only raise a count.
 
 After one delete in each RG, the counts are within a few percent
 of these, and `uniform100k` comes to 102.2% at 3,000 RGs. Today's
@@ -280,7 +287,7 @@ seen, and 1.1% to 3.0% at width 12, with 6.5% the worst.
   and `null90` 1.3 to 1.5 times, at 1,000 to 3,000 RGs. A cap at
   an integer column's range from the RG keys fixed `late30` and
   `null90`, and no other type. A count that is too high is no
-  safer for the planner than one too low. Rule 4 never makes a
+  safer for the planner than one too low. Rule 3 never makes a
   count worse than today's.
 - **Hash every value at each row.** The key of each row's value
   added 73% to today's cost. Hashing raw bytes and dictionary
@@ -317,7 +324,7 @@ seen, and 1.1% to 3.0% at width 12, with 6.5% the worst.
 ## 10. Steps
 
 1. **Draw the rows first** (§3.1). Tests, in
-   `sm3/test/test_sample.cc`: the rows kept from each RG are
+   `sm3/test/test_colstore.cc`: the rows kept from each RG are
    its share, uniform over its live rows, with none dead; the row
    count and the average width are as before.
 2. **The sketch** (§3.2, §3.3). Tests, in
@@ -326,8 +333,9 @@ seen, and 1.1% to 3.0% at width 12, with 6.5% the worst.
    `0`, and two NaNs, count once; strings that a
    non-deterministic collation calls equal count once; a column
    added with a default; a column of few values keeps its list of
-   common values. In `rel/test`: the skewed column, by
-   `(analyze)` and `(stats)`.
+   common values; a column of two rows a value, every RG read,
+   whose sample sees no repeat (dg issue 68). In `rel/test`: the
+   skewed column, by `(analyze)` and `(stats)`.
 3. **digres.** `../dg/test/estimate_drift.sh` gets a skewed
    column.
 4. **Documents.** [`COLSTORE.md`](COLSTORE.md#121-analyze) §12.1

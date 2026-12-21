@@ -190,10 +190,13 @@ int analyze_table(table_t *table, int32_t target, std::mt19937_64 &rng,
     stat_t stat;
     bool valid = false;
     // A sample of row groups misses the values of a clustered column
-    // (dg issue 37): its RG keys count them.
+    // (dg issue 37): its RG keys count them. A sketch counts those of
+    // the row groups read (../COLANALYZE_PLAN.md §3.3).
     const double floor = c < s.rg_distinct.size() ? s.rg_distinct[c] : 0;
+    const double sketch = c < s.sketch.size() ? s.sketch[c] : 0;
     if (compute_scalar_stats(key, values, std::span(isnull.get(), n), target,
-                             s.live_rows, valid, stat, floor) != 0) {
+                             s.live_rows, valid, stat, floor, sketch,
+                             s.sketch_whole) != 0) {
       return -1;
     }
     if (valid) {
