@@ -93,6 +93,20 @@ int analyze_mcv_list(const std::vector<int> &counts, int num_mcv,
   return num_mcv;
 }
 
+/*
+ * Three standard errors of a sketch's count of n values: a sketch past a
+ * count by more saw other values. A small count is the registers left
+ * empty, by linear counting, whose error is sqrt(m (e^t - t - 1)), t =
+ * n / m (Whang, Vander-Zanden and Taylor, 1990); a large one is
+ * HyperLogLog's, 1.04 n / sqrt(m).
+ */
+double sketch_error(double n) {
+  const double m = static_cast<double>(1u << sm3::sketch_width);
+  const double t = n / m;
+  const double lc = std::sqrt(m * (std::exp(t) - t - 1));
+  return 3 * (t <= 2.5 ? lc : 1.04 * n / std::sqrt(m));
+}
+
 } // namespace
 
 namespace sm3 {
@@ -243,10 +257,11 @@ int compute_scalar_stats(const sm2::key_column_t &col,
     // repeats or every row group was read.
     // 1. Every row group read, a sample with no repeat and a sketch of
     //    nine tenths of the rows that are not null or more: unique.
-    // 2. A known count that the sketch is at most a tenth above: if
+    // 2. A known count that the sketch is within its error of: if
     //    every row group was read, that count; if not, the sketch adds
     //    nothing. It is exact for a column of few values, and keeps its
-    //    list of common values whole.
+    //    list of common values whole. A sketch past its error saw more
+    //    values (dg issue 87).
     // 3. Every row group read: the sketch's count, between the sample's
     //    and the rows that are not null.
     // 4. Otherwise the sketch's count is a floor, as the RG keys' is.
@@ -256,7 +271,7 @@ int compute_scalar_stats(const sm2::key_column_t &col,
       if (nmultiple == ndistinct || sketch_whole) {
         known = std::max(known, static_cast<double>(ndistinct));
       }
-      const bool confirmed = known > 0 && sketch <= 1.1 * known;
+      const bool confirmed = known > 0 && sketch <= known + sketch_error(known);
       const bool unique = 0 == nmultiple && sketch >= 0.9 * non_null;
       if (sketch_whole && unique) {
         // 1. Unique, as the sample says.

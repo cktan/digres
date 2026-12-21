@@ -1344,18 +1344,21 @@ A scan at a snapshot:
   entries, each one that a live row has. A type whose equal
   values are equal bytes adds its bytes: bool, the integers,
   date, time, the timestamps, uuid, and text, varchar and bytea
-  with no collation. Any other type adds its key, which folds
-  the values that the type calls equal. A value out of line adds
-  its pointer, and counts as distinct, as in the sample. An RG
-  with no CG of a column added since adds its missing value. A
-  count known to be at most the true one is the RG keys', or the
-  sample's if every value in the sample repeats or every RG was
-  read. The estimator then takes, in order:
-  1. A known count that the sketch's count is at most a tenth
-     above: that count if every RG was read; if not, the sketch
-     adds nothing. A column of few values keeps its exact count
-     and its whole list of most common values, and a clustered
-     column its count from the RG keys.
+  with no collation. Any other type adds its key, which folds the
+  values that the type calls equal. A value out of line, in an
+  annex or in TOAST, is not read, and each copy's pointer is its
+  own: a column with one has no sketch, and keeps the sample's
+  count (dg issue 86). An RG with no CG of a column added since
+  adds its missing value. A count known to be at most the true
+  one is the RG keys', or the sample's if every value in the
+  sample repeats or every RG was read. The estimator then takes,
+  in order:
+  1. A known count that the sketch's count is within three
+     standard errors of: that count if every RG was read; if not,
+     the sketch adds nothing. A column of few values keeps its
+     exact count and its whole list of most common values, and a
+     clustered column its count from the RG keys. A sketch past
+     its error saw other values (dg issue 87).
   2. The sketch's count, if every RG was read, between the
      sample's count and the rows that are not null. A sample with
      no repeat stays unique if the sketch counts nine tenths of

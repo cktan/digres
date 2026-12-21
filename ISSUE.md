@@ -2528,8 +2528,10 @@ test.
 **Open (P3), seen 2026-12-21 on `c2c7b51b` with `wip-colanalyze`,
 in a run of every suite at once.** The check "after the last
 analyze" of `dg/test/estimate_drift.sh` expects `bulk_col` to be
-estimated within 3% of its 44,800 rows, and got 63,200. The same
-test passed six runs of six when run alone. Query results are
+estimated within 3% of its 44,800 rows, and got 63,200. It got
+61,600 in the dg suite alone, on `c0870fd1` with
+`wip-sketch-86-87`, whose stages run side by side. The test passed
+nine runs of nine when run by itself. Query results are
 correct.
 
 **Cause.** `column_store_rows()` in
@@ -2645,8 +2647,8 @@ or reject overlapping runs before removing their files.
 
 ### dg issue 86: ANALYZE counts equal annexed values as distinct
 
-**In progress (P3), on `wip-sketch-86-87`, reproduced on `345f8e24`.** A column store
-sketch can count separate copies of the same long value when
+**Closed 2026-12-21 (was P3), reproduced on `345f8e24`.** A
+column store sketch can count separate copies of the same long value when
 the row sample misses all the copies.
 
 **Reproduction.** Load 30 row groups of 1,000 rows, with
@@ -2664,12 +2666,22 @@ the sketch when those rows contain only short values.
 skip the sketch when it encounters an unresolved pointer.
 Test equal annexed values that the sample does not keep.
 
+**The fix.** A column with a value out of line in the rows read,
+an annex pointer or a TOAST pointer, has no sketch, and keeps the
+sample's count: 1 in the reproduction, where the sample sees one
+of the two values. Each copy's pointer is its own, and reading
+each value back costs an annex read for every long value of up to
+100 RGs.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`: the reproduction gives
+1, where it gave 41.
+
 [sketch-annex-pointers]: sm/sm3/src/analyze/sample.cc#L491
 
 ### dg issue 87: a full ANALYZE sketch can lose a rare value
 
-**In progress (P3), on `wip-sketch-86-87`, reproduced on `345f8e24`.** The estimator can
-keep the sampled distinct count when a sketch of every row
+**Closed 2026-12-21 (was P3), reproduced on `345f8e24`.** The
+estimator can keep the sampled distinct count when a sketch of every row
 shows an extra value.
 
 **Reproduction.** Load 30 row groups of 1,000 rows. Give
@@ -2686,6 +2698,15 @@ takes this path, even when the gap is real.
 **What closes it.** Preserve evidence of extra values from
 a full read. Test a column with a rare value outside the row
 sample as well as a column whose sample sees every value.
+
+**The fix.** A known count holds if the sketch is within three of
+its standard errors of it: linear counting's for a small count,
+0.15 at 12 values, and HyperLogLog's, 1.6%, for a large one. A
+sketch past that saw other values, and gives the count.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`: the reproduction gives
+13, where it gave 12. The test of overlapping row groups keeps
+its exact 195, where the sketch says 200.
 
 [sketch-confirmed-floor]: sm/sm3/src/analyze/estimate.cc#L255
 

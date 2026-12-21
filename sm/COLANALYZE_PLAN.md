@@ -113,11 +113,15 @@ most the true one is the floor from the RG keys, or the sample's
 count if every value in the sample repeats or every RG and the
 delta store were read. Then:
 
-1. **The sketch is no more than a tenth above a known count**:
+1. **The sketch is within three standard errors of a known
+   count**:
    that count if every RG was read; if not, the sketch adds
    nothing. It keeps a count exact where the sample or the RG
    keys know it: a column of few values, with its whole list of
-   common values, and a clustered column.
+   common values, and a clustered column. The error is linear
+   counting's for a small count, 0.15 at 12 values, and
+   HyperLogLog's, 1.6%, for a large one: a sketch past it saw
+   other values.
 2. **Every RG and the delta store were read**: the sketch's count
    is the count, at least the sample's distinct values and at
    most the rows that are not null. The sketch saw every value. A
@@ -151,7 +155,7 @@ byte for each register, as `ty_hll_t` does.
 | A collation, deterministic or not | hashed by key: strings it calls equal count once |
 | A collation's new version | no issue: the keys are made at `ANALYZE` from the values, and none is stored |
 | A value over 1 KB, in line | hashed. The estimator counts the column's too-wide values as distinct, and then takes no count from the sketch, as today it takes none from the sample |
-| An annexed value, a TOAST value in the delta store | its pointer is hashed, so each counts as distinct. Reading the value costs more than it gives. The sample counts it as distinct too |
+| An annexed value, a TOAST value in the delta store | the column has no sketch, and keeps the sample's count: each copy has a pointer of its own, and reading the value costs more than it gives |
 | `ADD COLUMN` with a default | an RG with no CG of the column adds the missing value once |
 | `DROP COLUMN` | passed over, as today |
 | `ALTER TYPE`, `CLUSTER`, RG compaction | new RGs, read as any other |

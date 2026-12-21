@@ -3502,14 +3502,14 @@ template <class F> void delete_if(col_db_t &db, uint64_t oid, F dead) {
   db.commit();
 }
 
-/* The sample of oid at target 10, seed 7. */
-sm3::sample_t sample_of(col_db_t &db, uint64_t oid) {
+/* The sample of oid at target, 10 by default, seed 7. */
+sm3::sample_t sample_of(col_db_t &db, uint64_t oid, int32_t target = 10) {
   db.begin(sm1::xctlevel_t::repeatable_read);
   sm3::table_t *t = nullptr;
   REQUIRE(sm3::tbl_open(db.ss, oid, sm1::SM_LOCKMODE_IS, t) == 0);
   std::mt19937_64 rng(7);
   sm3::sample_t s;
-  REQUIRE_MESSAGE(sm3::sample_table(t, 10, rng, s) == 0, sm1::errmsg());
+  REQUIRE_MESSAGE(sm3::sample_table(t, target, rng, s) == 0, sm1::errmsg());
   sm3::tbl_close(t);
   db.commit();
   return s;
@@ -3751,6 +3751,72 @@ TEST_CASE("ANALYZE's sketch counts an added column's missing value") {
   REQUIRE(s.sketch.size() == 3);
   CHECK(s.sketch[2] > 1.5);
   CHECK(s.sketch[2] < 2.5);
+}
+
+// Verify equal annexed values that the sample does not keep are not counted
+// once a copy: each copy has an annex pointer of its own, so a column with
+// one has no sketch, and keeps the sample's count (dg issue 86).
+// 1. Load 30 row groups of 1,000 rows of one short string, but for 40 rows
+//    of the first, which have one string of 3,000 bytes, annexed.
+// 2. The sample at target 1, seed 7, keeps none of the 40.
+// 3. ANALYZE at target 1, seed 7, counts the sample's 1 value, not 41.
+TEST_CASE("ANALYZE's sketch counts equal annexed values once") {
+  col_db_t db(1000);
+  uint64_t c = make_ab(db, "annexed", sm2::type_text.code);
+  // 1.
+  const std::string brief = sm2::make_varlena("brief");
+  const std::string wide = sm2::make_varlena(std::string(3000, 'w'));
+  auto is_wide = [](int i) { return i < 1000 && 3 == i % 25; };
+  load_by(db, c, 30000, [&](int i, sm2::datum_t *d, bool *) {
+    d[0] = sm2::datum_from_int32(i);
+    d[1] = sm2::datum_from_ptr((is_wide(i) ? wide : brief).data());
+  });
+  REQUIRE(row_groups(db, c) == 30);
+  // 2. Every row the sample keeps is as long as a brief one.
+  const sm3::sample_t s = sample_of(db, c, 1);
+  REQUIRE(s.rows.size() > 0);
+  for (const sm3::sample_row_t &row : s.rows) {
+    REQUIRE(row.tuple.size() == s.rows[0].tuple.size());
+  }
+  // 3.
+  const double got =
+      analyzed_distinct(db, c, 0, [](int, sm2::datum_t *, bool *) {}, 1, 1);
+  CHECK(got == 1);
+}
+
+// Verify a sketch of every row keeps a rare value the sample does not see,
+// though the count it knows is close (dg issue 87).
+// 1. Load 30 row groups of 1,000 rows: b = i % 12 in the last 29, and 0 in
+//    the first, but for its first row, which has 12.
+// 2. The sample at target 10, seed 7, does not keep b = 12.
+// 3. ANALYZE at target 10, seed 7, counts the 13 values, not 12.
+TEST_CASE("ANALYZE's sketch of every row keeps a rare value") {
+  col_db_t db(1000);
+  uint64_t c = make_ab(db, "rare", sm2::type_int4.code);
+  // 1.
+  load_by(db, c, 30000, [](int i, sm2::datum_t *d, bool *) {
+    d[0] = sm2::datum_from_int32(i);
+    d[1] = sm2::datum_from_int32(i >= 1000 ? i % 12 : 0 == i ? 12 : 0);
+  });
+  REQUIRE(row_groups(db, c) == 30);
+  // 2.
+  const sm3::sample_t s = sample_of(db, c);
+  REQUIRE(s.sketch_whole);
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+  for (const sm3::sample_row_t &row : s.rows) {
+    std::vector<sm2::datum_t> d(2);
+    bool null[2] = {false, false};
+    REQUIRE(sm2::tup_deform(sm3::tbl_def(t).desc, row.tuple, d, null) == 0);
+    REQUIRE(sm2::datum_to_int32(d[1]) != 12);
+  }
+  sm3::tbl_close(t);
+  db.commit();
+  // 3.
+  const double got =
+      analyzed_distinct(db, c, 0, [](int, sm2::datum_t *, bool *) {}, 1);
+  CHECK(got == 13);
 }
 
 // Verify a value in a row group's CG and in the delta store counts once:

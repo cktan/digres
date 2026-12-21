@@ -40,6 +40,13 @@ struct sample_row_t {
   std::string key;
 };
 
+/*
+ * The bits of a hash that pick a register of a column store table's
+ * sketch: 4,096 registers, 4 KB a column, an error of about 2%
+ * (../COLANALYZE_PLAN.md §9).
+ */
+constexpr int sketch_width = 12;
+
 /* A table's sample, and what reading it found. */
 struct sample_t {
   std::vector<sample_row_t> rows; /* kept, uniform, in key order */

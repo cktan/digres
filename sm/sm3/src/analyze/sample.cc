@@ -347,12 +347,6 @@ namespace {
 constexpr uint64_t sample_rgs = 100;
 
 /*
- * The bits of a hash that pick a sketch's register: 4,096 registers, 4 KB
- * a column, an error of about 2% (../COLANALYZE_PLAN.md §9).
- */
-constexpr int sketch_width = 12;
-
-/*
  * Whether a column's values that its type calls equal are equal bytes, so
  * that a sketch hashes the bytes, which costs less than the key. A float's
  * -0 and NaNs, a numeric's scale, a collation's equal strings are not.
@@ -404,21 +398,25 @@ inline uint64_t sketch_hash(const char *p, size_t n) {
   return h ^ (h >> 31);
 }
 
-/* A column's sketch of the distinct values read: a HyperLogLog. */
+/*
+ * A column's sketch of the distinct values read: a HyperLogLog. A value
+ * out of line, in an annex or in TOAST, is not read, and its pointer is
+ * no copy's but its own, so a column with one has no sketch: lost.
+ */
 struct sketch_t {
   ty_hll_t hll{};
-  bool raw = false; /* raw_equal: hash the bytes, not the key */
+  bool raw = false;  /* raw_equal: hash the bytes, not the key */
+  bool lost = false; /* a value out of line was read: no count */
 };
 
 /*
- * Add a value of col to s: b, its data, past a varlena's header, or an
- * out-of-line pointer, whole. s hashes the data if it is raw, else the
- * key, and a pointer as it is, so the value counts as distinct, as the
- * sample counts it. key is room for the key. Returns 0 or -1.
+ * Add a value of col to s: b, its data, past a varlena's header. s hashes
+ * the data if it is raw, else the key. key is room for the key. Returns 0
+ * or -1.
  */
 inline int sketch_data(const sm3::column_def_t &col, sketch_t &s,
-                       std::string_view b, bool pointer, std::string &key) {
-  if (!s.raw && !pointer) {
+                       std::string_view b, std::string &key) {
+  if (!s.raw) {
     key.clear();
     if (0 != col.type->key_encode(b, col.typmod, col.collation, key)) {
       return -1;
@@ -432,17 +430,19 @@ inline int sketch_data(const sm3::column_def_t &col, sketch_t &s,
 }
 
 /*
- * Add a value of col to s, its bytes as datum_bytes gives them. key is
- * room for a key. Returns 0 or -1.
+ * Add a value of col to s, its bytes as datum_bytes gives them; a value
+ * out of line loses s. key is room for a key. Returns 0 or -1.
  */
 int sketch_add(const sm3::column_def_t &col, sketch_t &s, std::string_view b,
                std::string &key) {
   if (col.type->len >= 0) {
-    return sketch_data(col, s, b, false, key);
+    return sketch_data(col, s, b, key);
   }
-  const bool pointer = sm2::varlena_is_toast(b);
-  return sketch_data(col, s, pointer ? b : sm2::varlena_payload(b), pointer,
-                     key);
+  if (sm2::varlena_is_toast(b)) {
+    s.lost = true;
+    return 0;
+  }
+  return sketch_data(col, s, sm2::varlena_payload(b), key);
 }
 
 /*
@@ -473,14 +473,16 @@ void sketch_fixed(sketch_t &s, const sm2::cg_vec_t &v,
  */
 int sketch_cg(const sm3::column_def_t &col, sketch_t &s, const sm2::cg_t *cg,
               const sm3::rg_read_t &r, std::string &key) {
+  if (s.lost) {
+    return 0;
+  }
   sm2::cg_vec_t v;
   sm2::cg_vec(cg, v);
   auto dead = [&](uint32_t i) { return i < r.deleted.size() && r.deleted[i]; };
   auto null = [&](uint32_t i) { return nullptr != v.flags && 0 != v.flags[i]; };
   // Add the value at index at of v.values. A fixed type's is len bytes.
   // A varlena's header is read here, as sm2.h lays it out: a 1-byte
-  // header, or a 4-byte one; an out-of-line pointer, rare, is left to
-  // datum_bytes.
+  // header, or a 4-byte one; an annex pointer, rare, loses s.
   const int32_t len = col.type->len;
   auto add = [&](uint32_t at) -> int {
     if (len >= 0) {
@@ -488,24 +490,20 @@ int sketch_cg(const sm3::column_def_t &col, sketch_t &s, const sm2::cg_t *cg,
           col, s,
           {static_cast<const char *>(v.values) + size_t(at) * len,
            static_cast<size_t>(len)},
-          false, key);
+          key);
     }
     const char *p = static_cast<const char *const *>(v.values)[at];
     const uint8_t b0 = static_cast<uint8_t>(p[0]);
     if (sm2::varlena_toast == p[0]) {
-      std::string_view whole;
-      if (0 != sm2::datum_bytes(col.type, col.typmod, sm2::datum_from_ptr(p),
-                                whole)) {
-        return -1;
-      }
-      return sketch_data(col, s, whole, true, key);
+      s.lost = true;
+      return 0;
     }
     if (0 != (b0 & 1)) {
-      return sketch_data(col, s, {p + 1, size_t(b0 >> 1) - 1}, false, key);
+      return sketch_data(col, s, {p + 1, size_t(b0 >> 1) - 1}, key);
     }
     uint32_t word;
     memcpy(&word, p, 4);
-    return sketch_data(col, s, {p + 4, size_t(word >> 2) - 4}, false, key);
+    return sketch_data(col, s, {p + 4, size_t(word >> 2) - 4}, key);
   };
   // 1. A dictionary.
   if (nullptr != v.codes) {
@@ -750,7 +748,7 @@ int sample_columnar(sm3::table_t *table, uint64_t want, std::mt19937_64 &rng,
     if (def.columns[c].dropped) {
       continue;
     }
-    if (0 != ty_hll_init(&sketches[c].hll, sketch_width)) {
+    if (0 != ty_hll_init(&sketches[c].hll, sm3::sketch_width)) {
       return sm1::seterr(sm1::SM_ERR_INVALID, ty_errmsg());
     }
     sketches[c].raw = raw_equal(def.columns[c]);
@@ -897,8 +895,9 @@ int sample_columnar(sm3::table_t *table, uint64_t want, std::mt19937_64 &rng,
   bytes += dres.bytes;
   // 6. The counts, and _id order.
   for (size_t k = 0; partial && k < ncols; k++) {
-    out.sketch.push_back(
-        def.columns[k].dropped ? 0 : ty_hll_estimate(&sketches[k].hll));
+    out.sketch.push_back(def.columns[k].dropped || sketches[k].lost
+                             ? 0
+                             : ty_hll_estimate(&sketches[k].hll));
   }
   out.sketch_whole = partial && pick.size() == rgs.size();
   out.live_rows = static_cast<double>(total);
