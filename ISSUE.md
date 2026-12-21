@@ -1683,9 +1683,10 @@ inserts, then 1 row, do not seal, and 20 more do.
 
 ### dg issue 53: ANALYZE undercounts a skewed column's values
 
-**In progress (P3), on `wip-dg-issue-53`, measured 2026-12-20 on
-`f241c2e7`; better for a column store table since 2026-12-21.**
-`ANALYZE` can
+**Open (P3), measured 2026-12-20 on `f241c2e7`; better for a
+column store table since 2026-12-21. Measured against PostgreSQL
+and at higher targets on 2026-12-21; the fix waits for a
+decision (see "Measured again").** `ANALYZE` can
 record far too few distinct values for a column where a few
 values are common and many are rare. The planner then expects too
 many rows for a value that is not in the list of common values.
@@ -1703,12 +1704,12 @@ Query results are correct.
 **Cause.** The sample has 30,000 rows, and most rare values are
 not in it. The estimator is PostgreSQL's
 (`compute_scalar_stats()` in `sm/sm3/src/analyze/estimate.cc`),
-so PostgreSQL should have the same error; this was not measured.
+so PostgreSQL has the same error: measured on 2026-12-21 below.
 The floor from the RG keys does not help: the ranges of all RGs
 overlap.
 
 **Workaround.** A higher `default_statistics_target` for the
-`ANALYZE`. It samples more rows; its effect was not measured.
+`ANALYZE` helps a row store table: see "Measured again".
 
 **Status.** A column store table's `ANALYZE` hashes every value
 of the RGs it reads into a sketch of each column
@@ -1726,11 +1727,37 @@ A table of 100 RGs or fewer is fixed. A larger one is better,
 but still low: the sketch's count is a floor, of the 100 RGs read.
 A row store table is not changed.
 
+**Measured again 2026-12-21**, on the data of the reproduction, 5
+`ANALYZE` runs for each target. PostgreSQL 18.6 is `ext/pg18.6`,
+the stock server. digres is `build/digres-release` for the column
+store, and the same table for the row store:
+
+| Target | PostgreSQL 18.6 | digres row store | digres column store |
+| --- | --- | --- | --- |
+| 100 | 23,299 to 23,776 | 23,613 to 23,990 | 217,236 to 225,133 |
+| 300 | 51,394 to 52,806 | 51,327 to 52,276 | 216,520 to 220,732 |
+| 1,000 | 117,431 to 118,176 | 118,053 to 118,641 | 218,070 to 224,142 |
+| true | 446,201 | 446,439 | 446,845 |
+
+- **A row store table has the error of PostgreSQL.** The two
+  match at each target: the estimator is the same. The error is
+  in the estimator, not in digres.
+- **A higher target helps a row store table, slowly.** Ten times
+  the sample, 1,000, gives 26% of the true count. The `ANALYZE`
+  reads ten times the rows.
+- **A higher target does not help a column store table.** The
+  count stays at 220,000, about half of the true count, at each
+  target. Why it stays was not looked at.
+
 **What closes it.** For a larger column store table, a sketch of
 each column in each RG gives 416,576 at 300 RGs, for 1.5% more
-disk ([`sm/COLSKETCH_PLAN.md`](sm/COLSKETCH_PLAN.md)); it is
-deferred until a workload needs it. No fix is designed for a row
-store table.
+disk ([`sm/COLSKETCH_PLAN.md`](sm/COLSKETCH_PLAN.md)). It changes
+the format of an RG, and costs disk and load time, so it is not
+built without a decision: the plan defers it until a workload
+needs it. No fix is designed for a row store table, where the
+error is PostgreSQL's too. To decide: whether to build the sketch,
+or to accept the error and close this issue as won't fix, as for
+dg issues 44 and 92.
 
 ### dg issue 54: RELEASE can report success after sm aborts
 
