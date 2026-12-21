@@ -114,8 +114,13 @@ $(BUILD)/test/%.o: test/%.cc $(FLAGS_FILE)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
+# STORE=col runs only the Column Store's test files, STORE=row all the
+# others, and neither all of them (../../TESTING.md).
+COL_TEST_FILES := *test_colstore.cc
+STORE_ARGS := $(if $(filter col,$(STORE)),-sf="$(COL_TEST_FILES)")$(if $(filter row,$(STORE)),-sfe="$(COL_TEST_FILES)")
+
 test: all
-	$(RUN) $(TEST_BIN) -E $(TEST_ARGS)
+	$(RUN) $(TEST_BIN) -E $(STORE_ARGS) $(TEST_ARGS)
 
 # The reapers' tests under the thread sanitizer, the btree reaper's and the
 # pool's row pass, on a RocksDB built with it, as sm2's tree tests are.

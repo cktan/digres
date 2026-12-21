@@ -125,8 +125,13 @@ $(BUILD)/test/%.o: test/%.cc $(FLAGS_FILE)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
+# STORE=col runs only the Column Store's test files, STORE=row all the
+# others, and neither all of them (../../TESTING.md).
+COL_TEST_FILES := *test_annex.cc,*test_cg.cc
+STORE_ARGS := $(if $(filter col,$(STORE)),-sf="$(COL_TEST_FILES)")$(if $(filter row,$(STORE)),-sfe="$(COL_TEST_FILES)")
+
 test: all
-	$(RUN) $(TEST_BIN) -E $(TEST_ARGS)
+	$(RUN) $(TEST_BIN) -E $(STORE_ARGS) $(TEST_ARGS)
 
 # The B+tree's tests, whose threads share pages and the buffer
 # pool's frames, built apart under the thread sanitizer, against the

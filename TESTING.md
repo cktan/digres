@@ -53,6 +53,34 @@ pgregress: PASSED (178 s)
 server: PASSED (192 s)
 ```
 
+The Column Store and the row store are tested apart, so that a
+change to one runs the tests of that one:
+
+```
+./test.sh --store col     # the Column Store's tests only
+./test.sh --store row     # all but the Column Store's tests
+./test.sh --changed       # pick from the paths that changed
+```
+
+- The Column Store's tests are sm2's `test_annex.cc` and
+  `test_cg.cc`, sm3's `test_colstore.cc`, rel's `test_col*.rel`,
+  all of fx, dg's `columnar*.sql`, `fx_scan.sh` and
+  `colcursor.sh`. `server.sh` and the drift check test both
+  stores and run in each.
+- A part's `make test` takes `STORE=col` or `STORE=row` for the
+  same: `make -C sm/sm3 test STORE=col`. ty, sm0, sm1, sq and aa
+  have no Column Store test; they run in `row`, and not in `col`.
+- `--changed` reads the paths that differ from `origin/main`,
+  and the files not committed. It picks each part and its store,
+  and prints them. A change in `col` code runs the Column Store's
+  tests of sm2, sm3, rel and dg, and fx's. A change in sm2, sm3
+  or rel outside the Column Store runs their row tests, aa and
+  dg's row stages. A change in ty, sm0 or sm1, or a path it does
+  not know, runs everything it builds on.
+- The split trusts that the Column Store does not depend on row
+  code that its tests do not reach. Before a merge into `main`,
+  run every test, with no option.
+
 The test binaries of sm's levels and of aa do not sync files
 (`ext/doctest/doctest_nosync.h`): their `fsync()` and
 `fdatasync()` return at once. A power loss is not a thing a

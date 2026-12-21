@@ -76,6 +76,10 @@ fi
 
 for sql in test/*.sql; do
   name=$(basename "$sql" .sql)
+  # STORE=col runs only the Column Store's files, columnar*.sql, STORE=row
+  # all the others, and neither all of them.
+  [ "$STORE" = col ] && [[ $name != columnar* ]] && continue
+  [ "$STORE" = row ] && [[ $name == columnar* ]] && continue
   run_file "$sql" > "build/test/$name.out"
   count=$((count + 1))
   if [ "$1" = "--accept" ]; then

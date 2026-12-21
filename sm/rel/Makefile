@@ -55,6 +55,14 @@ TESTS := $(sort $(wildcard test/*.rel))
 else
 TESTS := $(filter-out $(DEBUG_ONLY),$(sort $(wildcard test/*.rel)))
 endif
+# STORE=col runs only the Column Store's tests, test_col*.rel, STORE=row
+# all the others, and neither all of them (../../TESTING.md).
+ifeq ($(STORE),col)
+TESTS := $(filter test/test_col%,$(TESTS))
+endif
+ifeq ($(STORE),row)
+TESTS := $(filter-out test/test_col%,$(TESTS))
+endif
 
 # The tests run REL_JOBS at a time: most of a test's time is waiting for
 # the disk. Each test has a directory of its own, REL_TMP, which it makes

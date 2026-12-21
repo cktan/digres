@@ -14,6 +14,9 @@
 # script says so. The binaries they need (build/digres, build/numbin,
 # build/slt, sm's rel) are built before this script starts.
 # A log is build/test/stages/STAGE.log; a failed stage's log is printed.
+# STORE=col runs the stages that test the Column Store, STORE=row the
+# others; a stage that tests both runs in each, and run.sh runs only its
+# files of that store. With STORE not set, every stage runs.
 # 1. Start each stage in the background, the longest first, so that a
 #    long stage does not start last and leave the cores idle at the end.
 # 2. As each ends, say whether it passed, and how long it took.
@@ -27,25 +30,28 @@ rm -rf "$logs"
 mkdir -p "$logs"
 start=$SECONDS
 
-# Stage NAME runs the command given, to the log of its own.
+# Stage NAME of STORE (col, row or both) runs the command given, to the
+# log of its own, unless the STORE of this run is the other store.
 declare -A pid_stage
 stage() {
-  local name=$1
-  shift
+  local name=$1 store=$2
+  shift 2
+  [ -n "$STORE" ] && [ "$store" != both ] && [ "$store" != "$STORE" ] &&
+    return
   "$@" > "$logs/$name.log" 2>&1 &
   pid_stage[$!]=$name
 }
 
 # 1. Each stage, the longest first.
-stage pgregress test/pgregress/pgregress.py -j 4 test
-stage server test/server.sh
-stage fx_scan test/fx_scan.sh
-stage run test/run.sh
-stage estimate_drift test/estimate_drift.sh
-stage slt test/slt.sh "$@"
-stage initdb test/initdb.sh
-stage colcursor test/colcursor.sh
-stage sq_parse env SQ_PARSE="$PWD/build/digres --parse" "$sq_dir/test/run.sh"
+stage pgregress row test/pgregress/pgregress.py -j 4 test
+stage server both test/server.sh
+stage fx_scan col test/fx_scan.sh
+stage run both test/run.sh
+stage estimate_drift both test/estimate_drift.sh
+stage slt row test/slt.sh "$@"
+stage initdb row test/initdb.sh
+stage colcursor col test/colcursor.sh
+stage sq_parse row env SQ_PARSE="$PWD/build/digres --parse" "$sq_dir/test/run.sh"
 
 # 2. Each stage as it ends.
 failed=()
