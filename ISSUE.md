@@ -2639,7 +2639,7 @@ or reject overlapping runs before removing their files.
 
 ### dg issue 86: ANALYZE counts equal annexed values as distinct
 
-**Open (P3), reproduced on `345f8e24`.** A column store
+**In progress (P3), on `wip-sketch-86-87`, reproduced on `345f8e24`.** A column store
 sketch can count separate copies of the same long value when
 the row sample misses all the copies.
 
@@ -2662,7 +2662,7 @@ Test equal annexed values that the sample does not keep.
 
 ### dg issue 87: a full ANALYZE sketch can lose a rare value
 
-**Open (P3), reproduced on `345f8e24`.** The estimator can
+**In progress (P3), on `wip-sketch-86-87`, reproduced on `345f8e24`.** The estimator can
 keep the sampled distinct count when a sketch of every row
 shows an extra value.
 
