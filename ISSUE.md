@@ -2718,6 +2718,47 @@ with a usage error. Test that invocation without a timeout.
 
 [store-option-shift]: test.sh#L47
 
+### dg issue 90: pgregress does not test the Column Store
+
+**Open (P2), found on `5fde5272`.** `dg/test/pgregress` runs
+the 231 ported PostgreSQL files on row store tables only. No
+test of the Column Store runs the breadth of SQL that these
+files cover.
+
+**Cause.** A table is a Column Store table only through
+`CREATE TABLE ... WITH (storage = columnar)`. No setting makes
+it the default, and the ported files do not give the option.
+PostgreSQL 18's expected output also does not fit a Column
+Store table. Its `PRIMARY KEY`, `UNIQUE`, `FOREIGN KEY` and
+`CREATE INDEX` are ignored with a warning
+([`COLSTORE.md`](sm/COLSTORE.md#141-keys-indexes-and-constraints)
+§14.1), so an error it expects does not come, and the warning
+adds a line.
+
+**What closes it.**
+1. Add a setting `default_table_storage`, `row` or `columnar`,
+   as PostgreSQL's `default_table_access_method` is. A
+   `CREATE TABLE` with no `storage` option takes it.
+2. Add a differential run to `pgregress.py`. It runs each file
+   on digres twice, once on row store tables and once on Column
+   Store tables, and compares the two outputs. It does not use
+   PostgreSQL 18's output for the Column Store side.
+3. Skip the known differences: the warnings, and the errors of
+   a key that the Column Store ignores. Compare rows as sets,
+   with the sort helper that the runner has.
+4. Start with the files that are analytics: aggregates, joins,
+   windows, subqueries, and the `select_*` files. Add the other
+   files as their differences are named.
+5. Tag the run `col` in `dg/test/stages.sh`, so that
+   `./test.sh --store row` skips it. Add its paths to
+   `--changed`.
+6. Later, add a mixed run, with some tables in each store, for
+   example the setup tables in the row store and the others in
+   the Column Store.
+
+**Cost.** About 1 to 2 minutes of CPU for the analytics files.
+The setting is the only change to the server.
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
