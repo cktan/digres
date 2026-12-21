@@ -2457,7 +2457,7 @@ when a fixed port is requested.
 
 ### dg issue 77: a standalone rel build can relink against stale sm objects
 
-**In progress (P2), on `wip-dg-77`, reproduced on
+**Closed 2026-12-21 (was P2), reproduced on
 `4a22bb16`.** A standalone rel test build can pair new ty code with an old `libsm.a` after
 the column statistics layout changes.
 
@@ -2472,8 +2472,14 @@ column store byte-limit tests segfault. Rebuild with
 through its make rule. It uses `libsm.a` as a file dependency
 without asking the storage Makefile to refresh it.
 
-**What closes it.** Make the standalone rel build refresh
-the storage archive before relinking with a changed ty.
+**The fix.** [The rel Makefile][rel-stale-sm] now asks
+`sm/Makefile` to refresh `build/libsm.a` before it links.
+`sm/Makefile` passes `SM_LIB_FRESH=1`, as it has just built the
+archive. A `BUILD` other than `../build` is not refreshed.
+
+**Tests.** After a `touch` of an sm2 source, `make -C sm/rel`
+rebuilds the archive and relinks. The rel suite passes on the
+debug build.
 
 [rel-stale-sm]: sm/rel/Makefile#L47
 

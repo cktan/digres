@@ -57,7 +57,7 @@ LEVEL_LIBS := sm0/$(BUILD)/libsm0.a sm1/$(BUILD)/libsm1.a \
 all: $(LIB)
 
 rel: $(LIB)
-	$(MAKE) -C rel
+	$(MAKE) -C rel SM_LIB_FRESH=1
 
 $(LEVELS):
 	$(MAKE) -C $@
@@ -115,7 +115,7 @@ test: rel
 	@for d in $(LEVELS); do \
 	  $(MAKE) -C $$d $@ || exit 1; \
 	done
-	$(MAKE) -C rel test
+	$(MAKE) -C rel test SM_LIB_FRESH=1
 
 clean:
 	@for d in $(LEVELS); do \

@@ -43,6 +43,20 @@ $(OBJDIR)/%.o: src/%.cc $(FLAGS_FILE)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
+# libsm.a is the storage Makefile's (../Makefile), which knows the
+# levels' sources: ask it to refresh the archive before the link, so
+# a standalone "make -C sm/rel test" never pairs a rebuilt libty with a
+# stale archive. ../Makefile sets SM_LIB_FRESH, as it has just built
+# the archive; a BUILD of another place is the caller's to refresh.
+ifneq ($(SM_LIB_FRESH),1)
+ifeq ($(BUILD),../build)
+.PHONY: sm_lib
+sm_lib:
+	$(MAKE) -C .. build/libsm.a
+$(BUILD)/libsm.a: sm_lib ;
+endif
+endif
+
 $(BIN): $(OBJS) $(BUILD)/libsm.a $(ROCKSDB_REL) $(TY_LIB)
 	@mkdir -p $(dir $@)
 	$(CXX) -o $@ $(OBJS) $(BUILD)/libsm.a $(LDLIBS)
