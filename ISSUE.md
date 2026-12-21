@@ -2259,7 +2259,8 @@ fix it gets 100,000.
 
 ### dg issue 69: the OLTP benchmark reports success after failed rounds
 
-**Open (P3), reproduced on `c079d48e` with stub commands.**
+**In progress (P3), on `wip-oltp-69`, reproduced on `c079d48e`
+with stub commands.**
 The OLTP benchmark can report a median from fewer rounds than
 requested and exit successfully. It discards the client error.
 
