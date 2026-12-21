@@ -14495,3 +14495,64 @@ measures of the moves into ty, steps 458 to 464.
   own, from `DG_TEST_PORT` plus 10 times its place in the list.
 - **Test**: `DG_TEST_PORT=45200 make -C dg test`, which failed in
   `run` and `initdb`.
+
+## Step 503: the SQL test summary names its session counts
+
+- **Before**: `run.sh` said every file ran alone and in 8 sessions,
+  though five files ran in 2 (dg issue 93).
+- **Now**: the runner counts each file by its sessions, and the
+  summary gives both counts.
+- **Test**: `STORE=col` (4 files, all in 2) and `STORE=row` (64 in
+  8, 1 in 2).
+
+## Step 504: the parallel rel recipe quotes its per-test path
+
+- **Before**: a space in `TMPDIR` split the path in the recipe. It
+  made stray directories, lost the logs and said all tests passed
+  (dg issue 78).
+- **Now**: every use of the path is quoted.
+- **Test**: `TMPDIR` set to `data path`, with a passing test and
+  with a failing one.
+
+## Step 505: server.sh rejects a run that overlaps another
+
+- **Before**: the driver removed every group's files, so it
+  removed those of a group that ran alone (dg issue 85).
+- **Now**: `flock` locks in `build/test`: the driver holds the lock
+  of all groups, exclusive, and a group or a serial run holds it
+  shared, with the lock of its own directory, exclusive. The run
+  that starts second fails at once, exit status 2.
+- **Test**: a driver beside a group, two of one group, two groups
+  side by side, and a group, a second driver and a serial run
+  beside a driver. The full driver passes.
+
+## Step 506: the retry test counts the transaction's functions
+
+- **Before**: the test of dg issue 67 counted the owners of one
+  vector, which stays at two with 50 functions on the transaction
+  (dg issue 83).
+- **Now**: `sm1::on_commit_count()` gives the functions on the
+  transaction, and the test checks one after 50 failed prepares.
+- **Test**: with `!s->prepare_held` taken out of `prepare()`, the
+  test fails: `50 == 1`.
+
+## Step 507: a seal job counts a commit its scan saw once
+
+- **Before**: a commit that was visible to a seal job's scan, and
+  reported its count after the scan, counted twice. A second job
+  and a fifth of a row group off the count followed (dg issue 91).
+- **Now**: a count has the `commit_ts` of its transaction
+  (`sm1::committed_ts()`). A job sets a cut for the table, from
+  `sm1::visible_ts()`, when it clears the count, and a count at or
+  below the cut is dropped. A gap of microseconds is left, in
+  ISSUE.md.
+- **Test**: `test_colstore.cc` releases the worker from an sm1
+  commit callback; with the cut off it fails. `test_xct.cc` tests
+  the two calls. The full suite passes.
+
+## Step 508: dg issue 53 measured against PostgreSQL
+
+- **Measured**: a row store table has PostgreSQL 18.6's error at
+  targets 100, 300 and 1,000. A higher target does not help a
+  column store table. The sketch of COLSKETCH_PLAN.md is not built:
+  it waits for a decision (ISSUE.md).
