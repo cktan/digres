@@ -2807,17 +2807,17 @@ The setting is the only change to the server.
 
 ### dg issue 91: a queued seal can count the same committed rows twice
 
-**Closed 2026-12-21 (was P3), reproduced on `05b14517`.** Commits made while
-a seal job is queued can make it retry early and delay the
-next eligible seal.
+**Open (P3), reproduced again on `671f58c7`.** A seal can count
+the same rows in its scan and in the commit's count. This can
+make it retry early and delay the next eligible seal.
 
-**Reproduction.** Set the row group size to 100 and pause
-the worker before its first job. Commit 100 rows, delete
-four, then commit two more. Release the worker. It runs two
-jobs with 98 live rows. Insert two more rows. No row group
-seals. In a control run, delete only two rows and make no
-insert while the job waits. The worker runs one job, and
-the final insert of two rows seals a group.
+**Original reproduction on `05b14517`.** Set the row group size
+to 100 and pause the worker before its first job. Commit 100
+rows, delete four, then commit two more. Release the worker.
+It runs two jobs with 98 live rows. Insert two more rows. No
+row group seals. In a control run, delete only two rows and
+make no insert while the job waits. The worker runs one job,
+and the final insert of two rows seals a group.
 
 **Cause.** [The count restore][seal-found-overlap] adds the
 98 rows it saw to the two already counted after enqueue.
@@ -2825,19 +2825,28 @@ Those two were visible to the scan. The sum of 100 queues
 a second job. That job finds the same 98 rows and subtracts
 20 from the count, so the next two inserts do not trigger it.
 
-**The fix.** The job clears the count before each seal. Each
-commit the count holds is committed already, so the seal's scan
-sees it, and the rows it found hold it. After the job, the count
-holds only the commits made after the job began, which the scan did
-not see. A commit made between the clear and the scan's snapshot is
-still counted twice: it is a short window, and the count is too
-high only by those rows.
+**Partial fix.** In `671f58c7`, the job clears the count before
+each seal. The original reproduction now runs one job, and the
+next two inserts seal. The new sm3 test covers it. A commit
+between the clear and the snapshot can still count twice.
 
-**Tests.** `sm/sm3/test/test_colstore.cc`: the reproduction of this
-issue runs one job and the next two inserts seal, where the second
-job delayed the seal.
+**Remaining reproduction.** Use the same 100-row threshold.
+Pause the worker, commit 100 rows, and delete four. For the
+next two inserts, release the worker from an sm1 commit
+callback and wait for it to finish. The rows are visible, and
+[sm3 has yet to apply their count][seal-apply-counts]. The job
+restores the 98 rows it saw. When the callback returns, sm3
+adds two and queues a second job. That job finds 98 again and
+subtracts 20. After two more inserts, all 100 rows stay in the
+delta store. With the count applied before the worker starts,
+one job runs at 98 and the final two inserts seal a group.
 
-[seal-found-overlap]: sm/sm3/src/colstore/sealer.cc#L133
+**What closes it.** Add only rows outside the seal scan's
+snapshot to the restored count. Test when the commit is
+visible before the scan and its count arrives after the scan.
+
+[seal-found-overlap]: sm/sm3/src/colstore/sealer.cc#L134
+[seal-apply-counts]: sm/sm3/src/catalog/session.cc#L748
 
 ### dg issue 92: a row lock can still make a seal lose its count
 
