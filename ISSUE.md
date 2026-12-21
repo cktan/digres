@@ -2788,7 +2788,7 @@ The setting is the only change to the server.
 
 ### dg issue 91: a queued seal can count the same committed rows twice
 
-**Open (P3), reproduced on `05b14517`.** Commits made while
+**In progress (P3), on `wip-dg-issues-91-92`, reproduced on `05b14517`.** Commits made while
 a seal job is queued can make it retry early and delay the
 next eligible seal.
 
@@ -2814,7 +2814,7 @@ and before the scan.
 
 ### dg issue 92: a row lock can still make a seal lose its count
 
-**Open (P3), reproduced on `05b14517`.** A failed seal can
+**In progress (P3), on `wip-dg-issues-91-92`, reproduced on `05b14517`.** A failed seal can
 lose the count when the worker saw a full group but could
 not lock enough rows to take it.
 
