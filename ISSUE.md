@@ -2910,8 +2910,8 @@ the row stays locked, for a delay of bounded cost.
 
 ### dg issue 93: the SQL test summary overstates concurrent coverage
 
-**Open (P3), reproduced on `05b14517` with stub commands.**
-`run.sh` still reports eight sessions for all files after
+**In progress (P3), on `wip-dg-issue-93`, reproduced on `05b14517`
+with stub commands.** `run.sh` still reports eight sessions for all files after
 five files moved to two concurrent sessions.
 
 **Reproduction.** Run one `columnar.sql` fixture and one
