@@ -15,10 +15,10 @@
 # 3. Confirm each estimate is within 3% of the true row count.
 # 4. Delete a tenth of the rows, then more, up to six tenths, and confirm
 #    no estimate has grown past the rows inserted.
-# 5. Analyze again, and confirm each estimate comes within 8% of the true
-#    row count, once the sealer has compacted the row groups: until then the
-#    estimate is no less than four fifths of the rows sealed, the deleted ones
-#    counted (dg issue 80).
+# 5. Analyze again, and confirm the row store's estimate is within 3% of the
+#    true row count, and the column store's comes within 8%, once the sealer
+#    has compacted the row groups: until then it is no less than four fifths
+#    of the rows sealed, the deleted ones counted (dg issue 80).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 digres=${DIGRES:-$root/dg/build/digres}
@@ -126,7 +126,7 @@ check() { # name tail
   # 5.
   q -c "ANALYZE $c" -c "ANALYZE $r"
   expect_settled $c 44800 "after the last analyze"
-  expect_settled $r 44800 "after the last analyze"
+  expect_near $r 44800 "after the last analyze"
 }
 check bulk ""
 check delta "ON CONFLICT DO NOTHING"

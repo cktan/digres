@@ -2919,9 +2919,8 @@ runner used for the selected files.
 
 ### dg issue 94: the drift test accepts a larger row store estimate error
 
-**In progress (P3), on `wip-drift-oltp`,
-confirmed on `e1a84f61` with a stub estimate.**
-The final row store check now allows an 8% error after
+**Closed 2026-12-21 (was P3), confirmed on `e1a84f61` with a stub
+estimate.** The final row store check allowed an 8% error after
 `ANALYZE`. It used to allow 3%.
 
 **Reproduction.** Return an estimate of 48,000 for
@@ -2933,10 +2932,10 @@ prior check fails.
 `expect_settled`, which waits for Column Store row groups
 to compact. The row store estimate has no row group floor.
 
-**What closes it.** Keep the 3% check for the row store.
-Use the polling check for the Column Store.
+**The fix.** The row store's final check is `expect_near` again,
+within 3%. The Column Store's keeps the polling check, within 8%.
 
-[drift-final-checks]: dg/test/estimate_drift.sh#L127
+[drift-final-checks]: dg/test/estimate_drift.sh#L128
 
 ### dg issue 95: the OLTP benchmark can report success with zero rounds
 
