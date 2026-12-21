@@ -2732,7 +2732,7 @@ its exact 195, where the sketch says 200.
 
 ### dg issue 88: the changed-test selector skips the Column Store sampler tests
 
-**Open (P2), reproduced on `345f8e24`.** A change to the
+**In progress (P2), reproduced on `345f8e24`.** A change to the
 Column Store sampler selects the row store tests and skips
 the sm3 and rel tests for the sampler.
 
