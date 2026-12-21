@@ -20,7 +20,10 @@
 # group's number, at port DG_TEST_PORT + N, or if that is not set one the
 # kernel finds free, so runs side by side, by one user or two, do not meet.
 # Its log and each check's output are left in build/test/serverN/, and the
-# group's output in build/test/serverN.log. DIGRES names the server to run,
+# group's output in build/test/serverN.log. Two runs that would share a
+# directory do not run at once: the one that starts second fails at once,
+# with its files left alone (the locks are build/test/lock-server-*).
+# DIGRES names the server to run,
 # build/digres if it is not set: "make tsan" sets it to the build under the
 # thread sanitizer, runs every check on one server, and then a report in
 # the log fails.
@@ -42,6 +45,40 @@ export PATH=$PWD/../ext/pg18.6/install/bin:$PATH
 if ! command -v psql > /dev/null; then
   echo "server: SKIPPED (no psql to connect with)"
   exit 0
+fi
+# Keep two runs from sharing a work directory in build/test: the driver
+# removes the directory of every group, and a group removes its own.
+# 1. The driver takes the lock of all groups, exclusive, and says so to the
+#    groups it starts, which then skip that lock.
+# 2. A group or a serial run, if its driver does not hold it, takes the
+#    lock of all groups, shared, so that no driver starts while it runs.
+# 3. A group or a serial run takes the lock of its own directory, exclusive.
+# 4. A run that cannot take a lock fails at once: one that waits would
+#    remove the files of the run that holds it. A group's copy of this
+#    script, and a server it starts, keep the locks its parent took.
+if [ -z "${SERVER_FILTERED:-}" ]; then
+  mkdir -p build/test
+  if [ -z "${SERVER_GROUP:-}" ] && [ -z "${SERVER_SERIAL:-}" ]; then
+    exec {lock_fd}> build/test/lock-server-all
+    flock -n -x $lock_fd || {
+      echo "server: FAILED (another run is using build/test; wait for it)" >&2
+      exit 2
+    }
+    export SERVER_DRIVER_LOCKED=1
+  else
+    if [ -z "${SERVER_DRIVER_LOCKED:-}" ]; then
+      exec {lock_fd}> build/test/lock-server-all
+      flock -n -s $lock_fd || {
+        echo "server: FAILED (the driver is using build/test; wait for it)" >&2
+        exit 2
+      }
+    fi
+    exec {group_fd}> "build/test/lock-server-${SERVER_GROUP:-0}"
+    flock -n -x $group_fd || {
+      echo "server: FAILED (group ${SERVER_GROUP:-0} is already running)" >&2
+      exit 2
+    }
+  fi
 fi
 if [ -z "${SERVER_GROUP:-}" ] && [ -z "${SERVER_SERIAL:-}" ]; then
   # The driver: run each group at once, and report each as it ends.

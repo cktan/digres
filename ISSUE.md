@@ -2672,7 +2672,7 @@ that is not 1 to 4, before it makes a script or starts a server.
 
 ### dg issue 85: the grouped server suite can delete an active group's files
 
-**In progress (P3), on `wip-dg-issue-85`, reproduced with a copy of
+**Closed 2026-12-21 (was P3), reproduced with a copy of
 `server.sh` from `c7bf88ab`.** Separate ports do not protect the work of an
 active group when two invocations share the test root.
 
@@ -2685,8 +2685,18 @@ gone while the standalone group is still running.
 `build/test/serverN` directory and log before launching its
 groups. The standalone run uses those same paths.
 
-**What closes it.** Use a separate workspace for each run,
-or reject overlapping runs before removing their files.
+**What closed it.** `server.sh` rejects an overlapping run
+before it removes files, as the issue allowed. It takes locks on
+files in `build/test` with `flock -n`, so the run that starts
+second fails at once, exit status 2, and leaves the other's files:
+1. The driver holds the lock of all groups, exclusive.
+2. A group or a serial run holds it shared, unless its driver
+   does, and holds the lock of its own directory, exclusive.
+
+Checked: with group 1 running, a driver and a second group 1 are
+rejected, the marker file stays, and group 2 runs beside it. With
+a driver running, a group, a second driver and a serial run are
+rejected. The full driver passes.
 
 [server-group-work]: dg/test/server.sh#L53
 
