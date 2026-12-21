@@ -281,7 +281,7 @@ tsan: $(LIBSQ) $(LIBTY) $(LIBFX) $(LIBSM_TSAN) $(LIBAA_TSAN) $(ROCKSDB_TSAN)
 	$(MAKE) server FLAVOR=tsan
 	DIGRES="setarch $$(uname -m) -R build/digres-tsan" test/run.sh
 	$(MAKE) build/numbin
-	DIGRES="setarch $$(uname -m) -R build/digres-tsan" test/server.sh
+	SERVER_SERIAL=1 DIGRES="setarch $$(uname -m) -R build/digres-tsan" test/server.sh
 
 # The parser is sq (src/backend/parser/parser.c), whose nodes are digres's. sq's
 # tests keep what PostgreSQL's parser printed for each of their files;

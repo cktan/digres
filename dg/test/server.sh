@@ -7,15 +7,27 @@
 #
 #   test/server.sh
 #
-# The server listens on 127.0.0.1 and on a socket in build/test/server,
-# at port DG_TEST_PORT, or if that is not set one the kernel finds free,
-# so runs side by side, by one user or two, do not meet. Its log and each
-# check's output are left in build/test/server/. DIGRES names the server
-# to run, build/digres if it is not set: "make tsan" sets it to the build
-# under the thread sanitizer, and then a report in the log fails.
+# The checks run in four groups at once, each on a server of its own, a data
+# directory of its own and a port of its own: a line "#@ groups 1 2" before a
+# check says in which groups it runs, "all" in every one, and the lines that
+# follow it, up to the next such line, are of those groups. A check that
+# needs what an earlier one made is in its group, or in the groups of both.
+# The lines before the first such line are in every group. Each group runs a
+# copy of this script with the lines of the other groups left out.
+#   SERVER_SERIAL=1 test/server.sh   every check on one server, as before
+#   SERVER_GROUP=N test/server.sh    the group N alone
+# A server listens on 127.0.0.1 and on a socket in build/test/serverN, N the
+# group's number, at port DG_TEST_PORT + N, or if that is not set one the
+# kernel finds free, so runs side by side, by one user or two, do not meet.
+# Its log and each check's output are left in build/test/serverN/, and the
+# group's output in build/test/serverN.log. DIGRES names the server to run,
+# build/digres if it is not set: "make tsan" sets it to the build under the
+# thread sanitizer, runs every check on one server, and then a report in
+# the log fails.
 # This script, by a path that holds after the cd below: check_titles reads it.
 self=$(realpath "$0")
-cd "$(dirname "$0")/.." || exit 1
+# SERVER_ROOT: the directory of dg, for the copy of this script a group runs.
+cd "${SERVER_ROOT:-$(dirname "$0")/..}" || exit 1
 # PostgreSQL 18.6's psql, built in ../ext, before any other: an older one
 # fails on \d+.
 export PATH=$PWD/../ext/pg18.6/install/bin:$PATH
@@ -23,11 +35,69 @@ if ! command -v psql > /dev/null; then
   echo "server: SKIPPED (no psql to connect with)"
   exit 0
 fi
-work=$PWD/build/test/server
-# A free port: the kernel's pick for a socket bound to port 0, released
-# before the server binds it.
-port=${DG_TEST_PORT:-$(python3 -c 'import socket; s = socket.socket()
-s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')}
+if [ -z "${SERVER_GROUP:-}" ] && [ -z "${SERVER_SERIAL:-}" ]; then
+  # The driver: run each group at once, and report each as it ends.
+  # 1. Remove what an earlier run left.
+  # 2. Start each group, as a copy of this script, to a log of its own.
+  # 3. As each ends, say whether it passed, and how long it took.
+  # 4. Print the log of each that failed.
+  # 5. Fail if one failed.
+  rm -rf build/test/server build/test/server[0-9]*
+  mkdir -p build/test
+  start=$SECONDS
+  declare -A group_pid
+  for g in 1 2 3 4; do
+    SERVER_GROUP=$g "$self" > "build/test/server$g.log" 2>&1 &
+    group_pid[$!]=$g
+  done
+  failed_groups=()
+  while [ ${#group_pid[@]} -gt 0 ]; do
+    wait -n -p done_pid "${!group_pid[@]}"
+    rc=$?
+    g=${group_pid[$done_pid]}
+    unset "group_pid[$done_pid]"
+    if [ $rc -eq 0 ]; then
+      echo "server group $g: PASSED ($((SECONDS - start)) s)"
+    else
+      echo "server group $g: FAILED ($((SECONDS - start)) s; see build/test/server$g.log)"
+      failed_groups+=("$g")
+    fi
+  done
+  for g in "${failed_groups[@]}"; do
+    echo "==== server group $g ===="
+    cat "build/test/server$g.log"
+  done
+  [ ${#failed_groups[@]} -eq 0 ] && echo "server: PASSED"
+  [ ${#failed_groups[@]} -eq 0 ]
+  exit
+fi
+if [ -n "${SERVER_GROUP:-}" ] && [ -z "${SERVER_FILTERED:-}" ]; then
+  # A group: run a copy of this script with the lines of the other groups
+  # left out, in its place, so that its checks are numbered as it runs them.
+  # 1. Keep each line whose "#@ groups" line names this group, or all.
+  # 2. Run the copy.
+  gen=$PWD/build/test/server$SERVER_GROUP.sh
+  mkdir -p build/test
+  awk -v g="$SERVER_GROUP" '
+    BEGIN { keep = 1 }
+    /^#@ groups / {
+      keep = 0
+      for (i = 3; i <= NF; i++) if ($i == "all" || $i == g) keep = 1
+      next
+    }
+    keep { print }
+  ' "$self" > "$gen"
+  SERVER_FILTERED=1 SERVER_ROOT=$PWD exec bash "$gen"
+fi
+work=$PWD/build/test/server${SERVER_GROUP:-}
+if [ -n "${DG_TEST_PORT:-}" ]; then
+  port=$((DG_TEST_PORT + ${SERVER_GROUP:-0}))
+else
+  # A free port: the kernel's pick for a socket bound to port 0, released
+  # before the server binds it.
+  port=$(python3 -c 'import socket; s = socket.socket()
+s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+fi
 digres=${DIGRES:-build/digres}
 rm -rf "$work"
 mkdir -p "$work"
@@ -194,6 +264,28 @@ wait_state() {
   echo stuck
 }
 
+# Rows of the plan of the statement $1, as EXPLAIN estimates them.
+rows_of() {
+  local_psql -c "explain $1" 2>&1 | grep -o 'rows=[0-9]*' | head -1 |
+    cut -d= -f2
+}
+
+# Whether $1 is within $3 percent of $2.
+within() {
+  [ "$1" -ge $(($2 - $2 * $3 / 100)) ] && [ "$1" -le $(($2 + $2 * $3 / 100)) ]
+}
+
+# Whether $1 is from $2 to $3.
+between() {
+  [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
+}
+
+# Whether the statement $1 is refused as one of $2, which are not supported.
+refused() {
+  local_psql -v VERBOSITY=verbose -c "$1" 2>&1 |
+    grep -q "ERROR:  0A000: $2 are not supported"
+}
+
 # Verify that the server starts on what initdb made, and takes connections.
 # 1. Make a data directory whose superuser has a password.
 # 2. Start the server on it.
@@ -213,6 +305,7 @@ echo leftover > "$work/data/base/pgsql_tmp/pgsql_tmp99.0"
 server=$!
 server_ready $server "$work/log" || fail "start"
 
+#@ groups 1
 # Verify that a second server on the same data directory stops at its
 # postmaster.pid, before it attaches sm.
 # 1. Start another server on the running one's data directory.
@@ -2608,6 +2701,7 @@ local_psql -c 'drop table id1' -c "select nextval('id1_id_seq')" 2>&1 |
   grep -q 'relation "id1_id_seq" does not exist' ||
   fail "a table's drop takes its identity sequence"
 
+#@ groups 2
 # Verify that ANALYZE is sm's, and that the planner sizes a table by it:
 # never analyzed, ten pages; analyzed, its live rows, growing with it.
 # 1. Make t13 with 20,000 rows: a scan is estimated under 5,000 rows.
@@ -2617,10 +2711,6 @@ local_psql -c 'drop table id1' -c "select nextval('id1_id_seq')" 2>&1 |
 #    analyze since.
 # 5. A bare ANALYZE VERBOSE reports t13 and a table in another schema;
 #    a sequence is passed over with a warning; a column list is refused.
-rows_of() {
-  local_psql -c "explain $1" 2>&1 | grep -o 'rows=[0-9]*' | head -1 |
-    cut -d= -f2
-}
 local_psql -c 'create table t13 (a int4, b int8)' \
   -c 'insert into t13 select g, g % 10 from generate_series(1, 20000) g' \
   > "$work/analyze.out" 2>&1
@@ -2660,9 +2750,6 @@ local_psql -c 'create table t14 (a int4, b int8, c int2)' \
 [ "$(rows_of 'select * from t14 where b = 0')" -lt 100 ] ||
   fail "no statistics before analyze"
 local_psql -c 'analyze t14' >> "$work/stats.out" 2>&1
-within() {
-  [ "$1" -ge $(($2 - $2 * $3 / 100)) ] && [ "$1" -le $(($2 + $2 * $3 / 100)) ]
-}
 n=$(rows_of 'select * from t14 where b = 0')
 within "$n" 5000 10 || fail "b = 0 by the common values: $n"
 n=$(rows_of 'select * from t14 where b <> 0')
@@ -2797,9 +2884,6 @@ col_rows="select i, i / 1000, (random() * 1000000)::int4, 'v' || i % 500"
 # The row groups' versions written so far: each has one _id file.
 rg_files() {
   find "$work/data" -path '*/colstore/*' -name '*.id' | wc -l
-}
-between() {
-  [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
 }
 local_psql -v ON_ERROR_STOP=1 -c "create table tcolrows (id int4, c int4, u int4, t text)
     with (storage = columnar)" \
@@ -3480,6 +3564,7 @@ grep -q "ERROR:  ALTER TABLE supports only ADD COLUMN, DROP COLUMN, ALTER COLUMN
   grep -q 'ERROR:  ALTER INDEX is not supported yet' "$work/alter3.out" ||
   fail "ALTER refused"
 
+#@ groups 3
 # Verify that ALTER TABLE and the statements around it wait for each other
 # in sm, and that a statement that waited reads the new definition, as
 # PostgreSQL's relation locks make it (lmgr.c, smstore_lock_relation()).
@@ -5438,33 +5523,35 @@ local_psql -c 'create table t12 (a int4, b int4)' \
 
 # Verify that = finds rows, and that DROP TABLE removes a table for good,
 # even from a session that had used it.
-# 1. Confirm WHERE a = 2 finds the one row.
-# 2. In a session of its own, scan t1; drop t1 from another, and create it
+# 1. Make tdr with two rows, and confirm WHERE a = 2 finds the one row.
+# 2. In a session of its own, scan tdr; drop tdr from another, and create it
 #    again with other columns and a row; scan again in the first session:
 #    it sees the new table.
 # 3. Confirm dropping a table that is gone fails, and IF EXISTS passes.
-[ "$(local_psql -c 'select b from t1 where a = 2' 2>&1)" = 20 ] ||
+local_psql -c 'create table tdr (a int2, b int4)' \
+  -c 'insert into tdr values (1, 10), (2, 20)' > /dev/null 2>&1
+[ "$(local_psql -c 'select b from tdr where a = 2' 2>&1)" = 20 ] ||
   fail "where a = 2"
 mkfifo "$work/drop.in"
 local_psql < "$work/drop.in" > "$work/drop.out" 2>&1 &
 dropper=$!
 exec 4> "$work/drop.in"
-echo "select a from t1 where a = 1;" >&4
+echo "select a from tdr where a = 1;" >&4
 for _ in $(seq 50); do
   grep -qx 1 "$work/drop.out" && break
   sleep 0.1
 done
-local_psql -c 'drop table t1' > /dev/null 2>&1
-local_psql -c 'create table t1 (x int8)' > /dev/null 2>&1
-local_psql -c 'insert into t1 values (77)' > /dev/null 2>&1
-echo "select * from t1;" >&4
+local_psql -c 'drop table tdr' > /dev/null 2>&1
+local_psql -c 'create table tdr (x int8)' > /dev/null 2>&1
+local_psql -c 'insert into tdr values (77)' > /dev/null 2>&1
+echo "select * from tdr;" >&4
 exec 4>&-
 wait $dropper
 [ "$(tr '\n' ' ' < "$work/drop.out")" = "1 77 " ] || fail "drop table"
-local_psql -c 'drop table t1' > /dev/null 2>&1
-local_psql -c 'drop table t1' > "$work/drop2.out" 2>&1
-grep -q 'table "t1" does not exist' "$work/drop2.out" || fail "drop twice"
-local_psql -c 'drop table if exists t1' > "$work/drop2.out" 2>&1
+local_psql -c 'drop table tdr' > /dev/null 2>&1
+local_psql -c 'drop table tdr' > "$work/drop2.out" 2>&1
+grep -q 'table "tdr" does not exist' "$work/drop2.out" || fail "drop twice"
+local_psql -c 'drop table if exists tdr' > "$work/drop2.out" 2>&1
 grep -q 'does not exist, skipping' "$work/drop2.out" || fail "drop if exists"
 
 # Verify that DROP TABLE and TRUNCATE free a table's files before they
@@ -5799,10 +5886,6 @@ local_psql -c 'drop table tk1' > /dev/null 2>&1
 # 3. A text whose second statement is refused runs neither: the table its
 #    first would make is not there after.
 # 4. The same kinds of statement naming a table run.
-refused() {
-  local_psql -v VERBOSITY=verbose -c "$1" 2>&1 |
-    grep -q "ERROR:  0A000: $2 are not supported"
-}
 refused 'create publication p for all tables' publications ||
   fail "create publication is refused"
 refused 'alter publication p add table t' publications ||
@@ -6603,6 +6686,7 @@ wait "${pids[@]}"
 [ "$(cat "$work"/cv.*.out | awk '/^n / && $2 == $3 { n++ } END { print n }')" = 400 ] ||
   fail "a commit is visible to its session's next statement"
 
+#@ groups all
 # Verify that SIGUSR1 and SIGUSR2 are ignored: there is no log rotation, nor
 # pmsignal, and no child to reserve SIGUSR2 for.
 # 1. Send the server SIGUSR1 and SIGUSR2.
@@ -6647,6 +6731,29 @@ grep -q "terminating connection due to administrator command" "$work/log" ||
 exec 3>&-
 wait $idle
 
+#@ groups 3
+# Verify that a role and its attributes outlive the restart, and an owner:
+# pg_global's rows, read again at the start (aa/ROLE.md section 3).
+# 1. Start the server again.
+# 2. rr1, made above and made NOLOGIN, is there, still NOLOGIN.
+# 3. so.t, given to ro2 above, is still ro2's.
+# 4. gk's ACL, which a failed REVOKE left be, still grants rg2 SELECT.
+# 5. Stop the server.
+$digres -D "$work/data" -k "$work" -p "$port" > "$work/log13" 2>&1 &
+server=$!
+server_ready $server "$work/log13" || fail "restart: start"
+[ "$(local_psql -c "select rolcanlogin from pg_roles where rolname = 'rr1'" \
+  2> "$work/rolekept.err")" = f ] || fail "role DDL: kept across a restart"
+[ "$(local_psql -c "select pg_get_userbyid(relowner) from pg_class
+                     where oid = 'so.t'::regclass" 2> "$work/ownkept.err")" = \
+  ro2 ] || fail "owners: kept across a restart"
+[ "$(local_psql -c "select relacl from pg_class where relname = 'gk'" \
+  2> "$work/aclkept.err")" = "{$me=arwdDxtm/$me,rg2=r/$me}" ] ||
+  fail "grant: an ACL, and a failed REVOKE's, kept across a restart"
+kill -INT $server
+wait $server || fail "restart: shutdown status"
+
+#@ groups 4
 # Verify that max_connections holds as many sessions as the session registry
 # takes, which PGPROC's free list did before (WORKNOTE.md step 159).
 # 1. Start the server again with max_connections = 3, none reserved.
@@ -6659,19 +6766,6 @@ $digres -D "$work/data" -k "$work" -p "$port" -c max_connections=3 \
   > "$work/log2" 2>&1 &
 server=$!
 server_ready $server "$work/log2" || fail "max_connections: start"
-# Verify that a role and its attributes outlive the restart, and an owner:
-# pg_global's rows, read again at the start (aa/ROLE.md section 3).
-# 1. rr1, made above and made NOLOGIN, is there, still NOLOGIN.
-# 2. so.t, given to ro2 above, is still ro2's.
-# 3. gk's ACL, which a failed REVOKE left be, still grants rg2 SELECT.
-[ "$(local_psql -c "select rolcanlogin from pg_roles where rolname = 'rr1'" \
-  2> "$work/rolekept.err")" = f ] || fail "role DDL: kept across a restart"
-[ "$(local_psql -c "select pg_get_userbyid(relowner) from pg_class
-                     where oid = 'so.t'::regclass" 2> "$work/ownkept.err")" = \
-  ro2 ] || fail "owners: kept across a restart"
-[ "$(local_psql -c "select relacl from pg_class where relname = 'gk'" \
-  2> "$work/aclkept.err")" = "{$me=arwdDxtm/$me,rg2=r/$me}" ] ||
-  fail "grant: an ACL, and a failed REVOKE's, kept across a restart"
 for n in 1 2 3; do
   held_start "conn$n"
   held_send "conn$n" "select 'up $n';"
@@ -7102,13 +7196,14 @@ timeout 60 $digres -D "$work/data" -k "$work" -p "$port" \
 grep -q 'group "no_such_group" does not exist' "$work/log12" ||
   fail "unix_socket_group: the group named"
 
-grep -q "terminated by signal" "$work/log" "$work/log2" "$work/log3" \
+#@ groups all
+grep -sq "terminated by signal" "$work/log" "$work/log2" "$work/log3" \
   "$work/log4" "$work/log5" "$work/log6" "$work/log7" "$work/log8" \
-  "$work/log9" "$work/log10" "$work/log11" &&
+  "$work/log9" "$work/log10" "$work/log11" "$work/log13" &&
   fail "a process crashed"
-grep -q "ThreadSanitizer" "$work/log" "$work/log2" "$work/log3" \
+grep -sq "ThreadSanitizer" "$work/log" "$work/log2" "$work/log3" \
   "$work/log4" "$work/log5" "$work/log6" "$work/log7" "$work/log8" \
-  "$work/log9" "$work/log10" "$work/log11" &&
+  "$work/log9" "$work/log10" "$work/log11" "$work/log13" &&
   fail "a thread sanitizer report"
 
 [ $failed = 0 ] && echo "server: PASSED"
