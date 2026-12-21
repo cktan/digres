@@ -2914,6 +2914,48 @@ runner used for the selected files.
 
 [run-session-summary]: dg/test/run.sh#L164
 
+### dg issue 94: the drift test accepts a larger row store estimate error
+
+**Open (P3), confirmed on `e1a84f61` with a stub estimate.**
+The final row store check now allows an 8% error after
+`ANALYZE`. It used to allow 3%.
+
+**Reproduction.** Return an estimate of 48,000 for
+`bulk_row` after the last `ANALYZE`, with 44,800 live rows.
+The new check accepts the 7.1% error on its first poll. The
+prior check fails.
+
+**Cause.** [Both final checks][drift-final-checks] use
+`expect_settled`, which waits for Column Store row groups
+to compact. The row store estimate has no row group floor.
+
+**What closes it.** Keep the 3% check for the row store.
+Use the polling check for the Column Store.
+
+[drift-final-checks]: dg/test/estimate_drift.sh#L127
+
+### dg issue 95: the OLTP benchmark can report success with zero rounds
+
+**Open (P3), reproduced on `e1a84f61` with stub commands.**
+The OLTP benchmark prints an empty median table and exits
+with status 0 when the round count yields no rounds.
+
+**Reproduction.** Run `ROUNDS=0 bench.oltp/run.sh pg` with
+the stubs from `bench.oltp/test/run_fails.sh`. The driver
+loads the data, starts no measured workload, and prints a
+table with no TPS values. `ROUNDS=typo` has the same result,
+with an error from `seq` on stderr.
+
+**Cause.** [The round loop][oltp-round-loop] uses the output
+of `seq` without checking its status. When that output is
+empty, the reporting code accepts an empty results file.
+
+**What closes it.** Require a positive integer round count
+before starting the server. Check that the report has the
+requested number of measurements for each workload.
+
+[oltp-round-loop]: bench.oltp/run.sh#L114
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
