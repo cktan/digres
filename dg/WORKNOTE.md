@@ -14473,3 +14473,15 @@ measures of the moves into ty, steps 458 to 464.
   commit.
 - **Test**: `sm/sm3/test/test_colstore.cc`, the reproduction of the
   issue, and a table that hovers.
+
+## Step 501: a seal job clears the count when it begins
+
+- **Before**: the count held commits made after the trigger, which
+  the job's scan saw too. The job added what it found to them, so
+  the same rows counted twice, and a second job followed (dg
+  issue 91).
+- **Now**: the job clears the count before each seal. A seal that
+  rows locked made short keeps no count: a seal is best effort
+  (dg issue 92, won't fix).
+- **Test**: `sm/sm3/test/test_colstore.cc`, the reproduction of
+  dg issue 91.

@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <map>
 #include <optional>
 #include <random>
@@ -3990,6 +3991,77 @@ TEST_CASE("a table under a full row group is not looked at for each commit") {
   CHECK(row_groups(db, c) == 0);
   // 5. 20 more rows.
   insert_rows(db, c, 100, 120);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, c) == 1);
+  sm3::sealer_detach(db.cat);
+}
+
+/* The _ids of table c, in order. */
+std::vector<uint64_t> table_ids(col_db_t &db, uint64_t c) {
+  std::vector<uint64_t> all;
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+  sm3::scan_t *scan = nullptr;
+  REQUIRE(sm3::tbl_scan_rows(t, scan) == 0);
+  uint64_t id;
+  std::string_view tuple;
+  while (sm3::tbl_scannxt(scan, id, tuple) == 0) {
+    all.push_back(id);
+  }
+  sm3::tbl_scanend(scan);
+  sm3::tbl_close(t);
+  db.commit();
+  std::sort(all.begin(), all.end());
+  return all;
+}
+
+/* Delete the rows ids of table c, in a transaction of their own. */
+void delete_ids(col_db_t &db, uint64_t c, const std::vector<uint64_t> &ids) {
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  for (uint64_t id : ids) {
+    REQUIRE_MESSAGE(sm3::tbl_delete(t, id) == 0, sm1::errmsg());
+  }
+  sm3::tbl_close(t);
+  db.commit();
+}
+
+// Verify rows committed while a seal job waits are counted once (dg issue
+// 91).
+// 1. Attach a sealer, with row groups of 100 rows, whose worker waits at a
+//    gate before its first job.
+// 2. Commit 100 rows, which queues the seal. Delete four. Commit two more.
+// 3. Open the gate, and wait for the sealer: it runs one job, which finds 98
+//    live rows.
+// 4. Commit two rows: 100 are live, and the table is sealed.
+TEST_CASE("rows committed while a seal job waits are counted once") {
+  col_db_t db(100);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  sm1::env_t *env = db.env();
+  // 1. The gate.
+  std::promise<void> open_gate;
+  std::shared_future<void> gate = open_gate.get_future().share();
+  REQUIRE(sm3::sealer_attach(db.cat, [env, gate]() -> sm1::session_t * {
+            gate.wait();
+            sm1::session_t *s = nullptr;
+            return sm1::opendb(env, "db", s) == 0 ? s : nullptr;
+          }) == 0);
+  // 2. The rows.
+  insert_rows(db, c, 0, 100);
+  delete_ids(db, c,
+             {table_ids(db, c)[0], table_ids(db, c)[1], table_ids(db, c)[2],
+              table_ids(db, c)[3]});
+  insert_rows(db, c, 100, 102);
+  // 3. The job.
+  open_gate.set_value();
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, c) == 0);
+  // 4. Two rows.
+  insert_rows(db, c, 102, 104);
   sm3::sealer_wait_idle(db.cat);
   CHECK(row_groups(db, c) == 1);
   sm3::sealer_detach(db.cat);

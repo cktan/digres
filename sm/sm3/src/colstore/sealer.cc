@@ -111,7 +111,8 @@ bool count_full(const catalog_t *cat, const col_delta_t &n) {
  * holds found (dg issue 52: a delete of a delta row does not take its
  * row from the count). after_seal is true when the job sealed a row
  * group before: its rows left over are no sign of a hovering table.
- * 1. Add found to the count: the rows put since the trigger are in it.
+ * 1. Add found to the count: the count holds only the rows put after
+ *    the job began (dg issue 91), which found does not hold.
  * 2. After a second job in a row with too few rows, the table hovers
  *    just under a full row group, and a commit would start a job each
  *    time: take a fifth of a row group off the count, so the next job
@@ -144,7 +145,9 @@ void count_found(sealer_t *z, uint64_t oid, const col_delta_t &found,
  * Seal table oid until its delta store has too few rows, each row
  * group in a transaction of its own (tbl_seal); a retryable failure
  * tries the row group again, once. A table dropped since ends the job.
- * Too few rows are the count again (count_found).
+ * Too few rows are the count again (count_found). Before each seal the
+ * count is cleared: the rows it holds are committed, so the seal's scan
+ * sees them, and count_found would count them twice (dg issue 91).
  */
 void seal_table(sealer_t *z, session_t *ss, uint64_t oid) {
   int retries = 1;
@@ -152,6 +155,10 @@ void seal_table(sealer_t *z, session_t *ss, uint64_t oid) {
   for (;;) {
     bool sealed = false;
     col_delta_t found;
+    {
+      std::lock_guard<std::mutex> h(z->mu);
+      z->counts.erase(oid);
+    }
     if (tbl_seal(ss, oid, sealed, found) == 0) {
       if (!sealed) {
         count_found(z, oid, found, any_sealed);

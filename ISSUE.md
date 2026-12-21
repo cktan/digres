@@ -2791,7 +2791,7 @@ The setting is the only change to the server.
 
 ### dg issue 91: a queued seal can count the same committed rows twice
 
-**In progress (P3), on `wip-dg-issues-91-92`, reproduced on `05b14517`.** Commits made while
+**Closed 2026-12-21 (was P3), reproduced on `05b14517`.** Commits made while
 a seal job is queued can make it retry early and delay the
 next eligible seal.
 
@@ -2809,15 +2809,23 @@ Those two were visible to the scan. The sum of 100 queues
 a second job. That job finds the same 98 rows and subtracts
 20 from the count, so the next two inserts do not trigger it.
 
-**What closes it.** Add only commits outside the seal scan's
-view to the restored count. Test inserts made after enqueue
-and before the scan.
+**The fix.** The job clears the count before each seal. Each
+commit the count holds is committed already, so the seal's scan
+sees it, and the rows it found hold it. After the job, the count
+holds only the commits made after the job began, which the scan did
+not see. A commit made between the clear and the scan's snapshot is
+still counted twice: it is a short window, and the count is too
+high only by those rows.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`: the reproduction of this
+issue runs one job and the next two inserts seal, where the second
+job delayed the seal.
 
 [seal-found-overlap]: sm/sm3/src/colstore/sealer.cc#L133
 
 ### dg issue 92: a row lock can still make a seal lose its count
 
-**In progress (P3), on `wip-dg-issues-91-92`, reproduced on `05b14517`.** A failed seal can
+**Won't fix (P3), reproduced on `05b14517`.** A failed seal can
 lose the count when the worker saw a full group but could
 not lock enough rows to take it.
 
@@ -2832,9 +2840,14 @@ too few rows. [The later return][seal-lock-short] also says
 the seal found too few rows, but leaves `found` at zero
 when the build fell short after skipping a locked row.
 
-**What closes it.** Keep enough information to retry a
-short seal after locked rows become available. Test that a
-later insert can trigger the retry without extra reads.
+**Why it stays.** A seal is best effort. It passes over a row
+that is locked, or changed since the scan, and takes the next one.
+With too few rows left, it takes none, and the table waits for the
+next row group's worth of rows, or for a scan of the delta store
+(`COLSTORE.md` §10.4). The delay is one row group of rows at most,
+and the rows are read as those of a row store table meanwhile. A
+count that keeps the lost seal would add a job at each commit while
+the row stays locked, for a delay of bounded cost.
 
 [seal-lock-short]: sm/sm3/src/table/table.cc#L2376
 

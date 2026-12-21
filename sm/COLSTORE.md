@@ -1008,7 +1008,12 @@ no rw-edge.
   few rows: it then puts the rows it found back into the count,
   and a table that has two such jobs in a row has a fifth of a row
   group taken off the count, so that it is not read at each
-  commit (dg issue 52). A prepared
+  commit (dg issue 52). The job clears the count when it begins,
+  as the rows the count holds are committed, and its scan sees
+  them (dg issue 91). A seal is best effort: it passes over a row
+  that is locked or changed since the scan, and a job with too few
+  rows left takes none, and keeps no count of the lock (dg issue
+  92). A prepared
   transaction's counts go with it, in a function that sm1 runs
   when its `COMMIT PREPARED` commits it (`sm3::commit_prepared`),
   added once to a transaction, though its prepare fail and be
