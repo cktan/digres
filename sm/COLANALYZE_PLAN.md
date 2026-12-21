@@ -274,8 +274,9 @@ The bytes read do not change: the same CGs of the same RGs.
 
 **The width.** At 300 RGs: 2,203 million instructions at width
 10, 2,212 at 12, and 2,245 at 14. The error of a sketch alone,
-measured for [`COLSKETCH_PLAN.md`](COLSKETCH_PLAN.md#61-accuracy)
-§6.1, is 2.3% to 3.2% (RMS) at width 10, with 11.0% the worst
+measured for
+[`COLSTATS_PLAN.md`](COLSTATS_PLAN.md#62-distinct-counts-from-stored-sketches)
+§6.2, is 2.3% to 3.2% (RMS) at width 10, with 11.0% the worst
 seen, and 1.1% to 3.0% at width 12, with 6.5% the worst.
 
 ---
@@ -297,12 +298,11 @@ seen, and 1.1% to 3.0% at width 12, with 6.5% the worst.
   added 73% to today's cost. Hashing raw bytes and dictionary
   entries added 7%.
 - **A sketch for each column in each RG, stored at the seal**
-  ([`COLSKETCH_PLAN.md`](COLSKETCH_PLAN.md)). It counts the
-  values of every RG, and gives 93% for `skewed` at 300 RGs. It
-  costs 1.5% more disk, a key for each RG version, and work at
-  each seal and load. This plan stores nothing. The two do not
-  conflict: if that plan is built, its merged sketch replaces
-  this plan's hashing, and §3.1 stays.
+  ([`COLSTATS_PLAN.md`](COLSTATS_PLAN.md)). It counts the values
+  of every RG, and gives 93% for `skewed` at 300 RGs. It costs
+  1.5% more disk, a key for each RG version, and work at each
+  seal and load. This plan stores nothing. That plan is proposed,
+  and replaces this one when it is built.
 - **Read every RG, as DuckDB's `ANALYZE` does.** The cost of
   `ANALYZE` would grow with the table, without a limit.
 

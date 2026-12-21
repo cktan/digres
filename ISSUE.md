@@ -1683,10 +1683,11 @@ inserts, then 1 row, do not seal, and 20 more do.
 
 ### dg issue 53: ANALYZE undercounts a skewed column's values
 
-**Open (P3), measured 2026-12-20 on `f241c2e7`; better for a
-column store table since 2026-12-21. Measured against PostgreSQL
-and at higher targets on 2026-12-21; the fix waits for a
-decision (see "Measured again").** `ANALYZE` can
+**In progress since 2026-12-21 (P3), measured 2026-12-20 on
+`f241c2e7`; better for a column store table since 2026-12-21.
+Measured against PostgreSQL and at higher targets on 2026-12-21;
+the fix is planned in
+[`sm/COLSTATS_PLAN.md`](sm/COLSTATS_PLAN.md).** `ANALYZE` can
 record far too few distinct values for a column where a few
 values are common and many are rare. The planner then expects too
 many rows for a value that is not in the list of common values.
@@ -1747,17 +1748,15 @@ store, and the same table for the row store:
   reads ten times the rows.
 - **A higher target does not help a column store table.** The
   count stays at 220,000, about half of the true count, at each
-  target. Why it stays was not looked at.
+  target: `ANALYZE` reads 100 RGs at most (`sample_rgs` in
+  `sm/sm3/src/analyze/sample.cc`), and the sketch counts their
+  values.
 
 **What closes it.** For a larger column store table, a sketch of
 each column in each RG gives 416,576 at 300 RGs, for 1.5% more
-disk ([`sm/COLSKETCH_PLAN.md`](sm/COLSKETCH_PLAN.md)). It changes
-the format of an RG, and costs disk and load time, so it is not
-built without a decision: the plan defers it until a workload
-needs it. No fix is designed for a row store table, where the
-error is PostgreSQL's too. To decide: whether to build the sketch,
-or to accept the error and close this issue as won't fix, as for
-dg issues 44 and 92.
+disk. [`sm/COLSTATS_PLAN.md`](sm/COLSTATS_PLAN.md) stores it with
+a few random rows of the RG. No fix is designed for a row store
+table, where the error is PostgreSQL's too.
 
 ### dg issue 54: RELEASE can report success after sm aborts
 
@@ -3043,6 +3042,33 @@ a status that is not 0, starts no server, and keeps the data of
 the run before.
 
 [oltp-round-loop]: bench.oltp/run.sh#L175
+
+### dg issue 96: a range of a clustered column is estimated badly
+
+**In progress for the column store since 2026-12-21 (P3),
+measured 2026-12-21 on the release build of 2026-12-20.** The planner's estimate of a range can be far from
+the true rows, for a column that grows with the row number.
+
+**Reproduction.** Make a table of 3,000,000 rows with a column
+that grows at a rate that changes every 10,000 rows. Run `ANALYZE`
+at target 100, and `EXPLAIN` 60 ranges of 30,000 rows each. The
+estimate over the true rows, for 5 runs of `ANALYZE`:
+
+| System | 5th percentile | Median | 95th percentile |
+| --- | --- | --- | --- |
+| digres, column store | 0.12 | 0.90 | 2.08 |
+| digres, row store | 0.05 | 0.54 | 3.85 |
+| PostgreSQL 18.6 | 0.40 | 1.02 | 1.48 |
+
+**Cause.** `ANALYZE` of a column store table reads 100 of the 300
+row groups, and the others leave gaps in the histogram. The cause
+for the row store was not looked at. Its sample is of runs of
+rows, not of rows drawn one by one
+([`sm/STATISTICS.md`](sm/STATISTICS.md#94-the-sample) §9.4).
+
+**What closes it.** For the column store,
+[`sm/COLSTATS_PLAN.md`](sm/COLSTATS_PLAN.md): random rows of each
+row group. For the row store, find the cause first.
 
 ## 4. RocksDB: known issues
 
