@@ -559,6 +559,23 @@ int on_commit(session_t* session, std::function<void()> fn);
 size_t on_commit_count(session_t* session);
 
 /*
+ * The commit_ts of the transaction this thread last committed, with
+ * sm1::commit or sm1::commit_prepared, or 0 if it wrote nothing. A
+ * snapshot sees the transaction if and only if its snapshot_ts is at
+ * least this. It is meant for an on_commit function, which sees the
+ * commit_ts of the transaction that runs it, and for the caller of
+ * sm1::commit just after it returns, whatever the functions committed.
+ */
+uint64_t committed_ts();
+
+/*
+ * The newest snapshot a transaction of session's database can take now:
+ * every commit with a commit_ts at or below it is visible, and the next
+ * commit_ts is above it.
+ */
+uint64_t visible_ts(session_t* session);
+
+/*
  * Whether session prepared a transaction that no session has
  * resolved yet: then sm1::commit and sm1::abort on it resolve
  * that prepared transaction, not an active one. A caller that

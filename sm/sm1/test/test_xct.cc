@@ -78,6 +78,44 @@ int commit_one(sm1::session_t *s, uint64_t store, const std::string &key) {
 
 } // namespace
 
+TEST_CASE("committed_ts is the commit_ts of the thread's last commit") {
+  // Verify sm1::committed_ts and sm1::visible_ts.
+  // 1. A commit that wrote: committed_ts is above the visible_ts before
+  //    it, and visible_ts has reached it.
+  // 2. An on_commit function sees its transaction's committed_ts, though
+  //    a newer function committed another transaction: that one's is
+  //    higher. The caller sees its own after the call returns.
+  // 3. A commit that wrote nothing: 0.
+  xct_fixture_t f;
+  sm1::session_t *s = f.first();
+  sm1::session_t *other = f.open();
+  // 1. The write.
+  const uint64_t before = sm1::visible_ts(s);
+  REQUIRE(commit_one(s, f.store(), "k1") == 0);
+  const uint64_t ts1 = sm1::committed_ts();
+  CHECK(ts1 > before);
+  CHECK(sm1::visible_ts(s) >= ts1);
+  // 2. The functions: the newer one runs first, and commits on another
+  //    session.
+  uint64_t seen = 0, inner = 0;
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::repeatable_read) == 0);
+  REQUIRE(sm1::insert(s, f.store(), "k2", "v") == 0);
+  REQUIRE(sm1::on_commit(s, [&] { seen = sm1::committed_ts(); }) == 0);
+  REQUIRE(sm1::on_commit(s, [&] {
+            REQUIRE(commit_one(other, f.store(), "k3") == 0);
+            inner = sm1::committed_ts();
+          }) == 0);
+  REQUIRE(sm1::commit(s) == 0);
+  const uint64_t ts2 = sm1::committed_ts();
+  CHECK(ts2 > ts1);
+  CHECK(seen == ts2);
+  CHECK(inner > ts2);
+  // 3. The read-only commit.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::repeatable_read, true) == 0);
+  REQUIRE(sm1::commit(s) == 0);
+  CHECK(sm1::committed_ts() == 0);
+}
+
 TEST_CASE("on_commit functions run after the commit, newest first, once") {
   // Verify when sm1::on_commit's functions run, and when they do not.
   // 1. A then B are added and the transaction commits: B ran before

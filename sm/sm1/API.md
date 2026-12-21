@@ -879,6 +879,20 @@ is not built.
 Errors: `SM_ERR_NOTRANS`, `SM_ERR_PREPARED`,
 `SM_ERR_INVALID` (no function).
 
+### uint64_t sm1::committed_ts()
+
+The `commit_ts` of the transaction this thread last committed, with
+`sm1::commit` or `sm1::commit_prepared`, or 0 if it wrote nothing.
+A snapshot sees the transaction if and only if its `snapshot_ts` is
+at least this. An `on_commit` function sees the `commit_ts` of the
+transaction that runs it. The caller of `sm1::commit` sees it just
+after the call returns, whatever the functions committed.
+
+### uint64_t sm1::visible_ts(sm1::session_t* session)
+
+The newest snapshot a transaction of the database can take now.
+Every commit with a `commit_ts` at or below it is visible.
+
 ### size_t sm1::on_commit_count(sm1::session_t* session)
 
 The functions `on_commit` has put on the active transaction:

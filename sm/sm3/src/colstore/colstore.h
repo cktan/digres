@@ -517,8 +517,13 @@ int col_eliminate(table_t *table, uint64_t rg_id, uint32_t ver,
  * Count rows put into table oid's delta store, and their bytes as
  * row_bytes counts them; at a full row group's rows or bytes the
  * table is queued for its seal (sealer.cc). A no-op with no sealer.
+ * commit_ts is the commit_ts of the transaction that put the rows
+ * (sm1::committed_ts), 0 if not known. A seal job's scan sees the rows
+ * of a commit_ts at or below its cut, and counts them itself, so they
+ * are not counted again (dg issue 91).
  */
-void sealer_count(const catalog_t *cat, uint64_t oid, const col_delta_t &d);
+void sealer_count(const catalog_t *cat, uint64_t oid, const col_delta_t &d,
+                  uint64_t commit_ts);
 
 /*
  * tbl_seal (sm3.h), and with too few rows, found is the rows, bytes and

@@ -135,10 +135,14 @@ sm3::col_counts_t take_counts(sm3::session_t *s) {
   return merged_counts(s->col_counts);
 }
 
-/* Give the sealer of cat the counts of a transaction that committed. */
-void apply_counts(const sm3::catalog_t *cat, const sm3::col_counts_t &c) {
+/*
+ * Give the sealer of cat the counts of a transaction that committed at
+ * commit_ts, as sm1::committed_ts gives it.
+ */
+void apply_counts(const sm3::catalog_t *cat, const sm3::col_counts_t &c,
+                  uint64_t commit_ts) {
   for (const auto &[oid, d] : c.inserts) {
-    sm3::sealer_count(cat, oid, d);
+    sm3::sealer_count(cat, oid, d, commit_ts);
   }
   for (const auto &[key, n] : c.marks) {
     const auto &[oid, rg_id, ver] = key;
@@ -753,6 +757,9 @@ int commit(session_t *s) {
   if (commit_txn(s) != 0) {
     return -1;
   }
+  // The commit's own, before anything commits again on this thread: the
+  // seal's scan may have seen its rows already (dg issue 91).
+  const uint64_t commit_ts = sm1::committed_ts();
   // The stores its DDL dropped go now, outside the catalog's mutex:
   // the table-oid lock kept every reader out until the commit, and
   // one after it finds no table (../../GC.md §6). The commit stands
@@ -761,7 +768,7 @@ int commit(session_t *s) {
     sm0::log_msg(sm1::loglevel_t::warn, "drop after commit: {}", sm1::errmsg());
   }
   // The rows are committed: they count toward each table's seal.
-  apply_counts(s->cat, counts);
+  apply_counts(s->cat, counts, commit_ts);
   // The drop is durable; a sequence it missed is dropped now.
   if (!nsps.empty()) {
     reap_after_commit(s, nsps);
@@ -795,7 +802,7 @@ int prepare(session_t *s, std::string_view gid) {
     auto held = std::make_shared<std::vector<col_counts_t>>();
     const catalog_t *cat = s->cat;
     if (sm1::on_commit(s->sm1, [held, cat] {
-          apply_counts(cat, merged_counts(*held));
+          apply_counts(cat, merged_counts(*held), sm1::committed_ts());
         }) != 0) {
       return -1;
     }

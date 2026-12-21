@@ -565,7 +565,8 @@ TEST_CASE("concurrent writers of a row of a row group") {
 namespace {
 
 /* Insert rows a = from .. to - 1 into c, one at a time, in one transaction. */
-void insert_rows(col_db_t &db, uint64_t c, int from, int to) {
+void insert_rows(col_db_t &db, uint64_t c, int from, int to,
+                 std::function<void()> after_visible = nullptr) {
   db.begin();
   sm3::table_t *t = nullptr;
   REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
@@ -575,6 +576,10 @@ void insert_rows(col_db_t &db, uint64_t c, int from, int to) {
     REQUIRE(sm3::tbl_insert(t, r.d, r.null, id) == 0);
   }
   sm3::tbl_close(t);
+  // after_visible runs when the commit is visible, before sm3 counts it.
+  if (after_visible) {
+    REQUIRE(sm1::on_commit(db.ss->sm1, std::move(after_visible)) == 0);
+  }
   db.commit();
 }
 
@@ -4064,6 +4069,48 @@ TEST_CASE("rows committed while a seal job waits are counted once") {
   // 3. The job.
   open_gate.set_value();
   sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, c) == 0);
+  // 4. Two rows.
+  insert_rows(db, c, 102, 104);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, c) == 1);
+  sm3::sealer_detach(db.cat);
+}
+
+// Verify rows a seal job's scan sees, whose count arrives after the scan,
+// are counted once (dg issue 91).
+// 1. Attach a sealer, with row groups of 100 rows, whose worker waits at a
+//    gate before its first job.
+// 2. Commit 100 rows, which queues the seal. Delete four.
+// 3. Commit two more rows, and when the commit is visible, and sm3 has not
+//    counted it, open the gate and wait for the sealer: the job sees 98
+//    live rows, and finds too few.
+// 4. Commit two rows: 100 are live, and the table is sealed.
+TEST_CASE("rows a seal job saw are not counted again when their commit "
+          "reports") {
+  col_db_t db(100);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  sm1::env_t *env = db.env();
+  // 1. The gate.
+  std::promise<void> open_gate;
+  std::shared_future<void> gate = open_gate.get_future().share();
+  REQUIRE(sm3::sealer_attach(db.cat, [env, gate]() -> sm1::session_t * {
+            gate.wait();
+            sm1::session_t *s = nullptr;
+            return sm1::opendb(env, "db", s) == 0 ? s : nullptr;
+          }) == 0);
+  // 2. The rows.
+  insert_rows(db, c, 0, 100);
+  delete_ids(db, c,
+             {table_ids(db, c)[0], table_ids(db, c)[1], table_ids(db, c)[2],
+              table_ids(db, c)[3]});
+  // 3. The job, between the commit and its count.
+  insert_rows(db, c, 100, 102, [&] {
+    open_gate.set_value();
+    sm3::sealer_wait_idle(db.cat);
+  });
   CHECK(row_groups(db, c) == 0);
   // 4. Two rows.
   insert_rows(db, c, 102, 104);

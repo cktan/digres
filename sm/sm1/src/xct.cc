@@ -68,6 +68,12 @@ bool pending_prepared(sm1::session_t *s);
 thread_local std::vector<std::function<void()>> committed_fns;
 
 /*
+ * The commit_ts of the transaction this thread has just committed, 0 if
+ * it wrote nothing (sm1::committed_ts).
+ */
+thread_local uint64_t committed_ts = 0;
+
+/*
  * The stores the transaction this thread has just committed dropped
  * with locked (sm1::rmstore), for its entry point to hand to the
  * calling session's sm1::finish_drops.
@@ -93,9 +99,14 @@ void run_committed_fns() {
   // Take them first: one may commit a transaction of its own.
   std::vector<std::function<void()>> fns;
   fns.swap(committed_fns);
+  // A function that commits another transaction changes committed_ts:
+  // each function sees this commit's, and the caller after them.
+  const uint64_t ts = committed_ts;
   for (auto fn = fns.rbegin(); fn != fns.rend(); ++fn) {
+    committed_ts = ts;
     (*fn)();
   }
+  committed_ts = ts;
 }
 
 /*
@@ -818,6 +829,8 @@ int commit(sm1::session_t *s) {
     lock_release_all(s);
     // Keep its on_commit functions for the entry point to run.
     committed_fns.swap(s->on_commit);
+    // It wrote nothing: no commit_ts.
+    committed_ts = 0;
     // Forget the transaction.
     reset(s);
     return 0;
@@ -1044,8 +1057,10 @@ int finish_commit(sm1::session_t *s, bool prepared) {
   if (lead) {
     lead_batch(db, &e);
   }
-  // Keep its on_commit functions for the entry point to run.
+  // Keep its on_commit functions for the entry point to run, and its
+  // commit_ts for sm1::committed_ts.
   committed_fns.swap(s->on_commit);
+  committed_ts = e.commit_ts;
   // Past the commit point, and visible: release, and report success.
   publish_commit(s, e.commit_ts);
   return 0;
@@ -1976,6 +1991,14 @@ int sm1::on_commit(sm1::session_t *session, std::function<void()> fn) {
   // Last added runs first.
   session->on_commit.push_back(std::move(fn));
   return 0;
+}
+
+/* The commit_ts of this thread's last commit; see sm1.h. */
+uint64_t sm1::committed_ts() { return ::committed_ts; }
+
+/* The newest snapshot any transaction can take; see sm1.h. */
+uint64_t sm1::visible_ts(sm1::session_t *session) {
+  return session->db->visible_ts.load();
 }
 
 /* The functions on the active transaction; see sm1.h. */

@@ -68,6 +68,11 @@ struct sealer_t {
      (../../COLSTORE.md §11.4): tried each second. */
   std::set<tbl_ver_t> cleanups;
   std::unordered_map<uint64_t, col_delta_t> counts; /* delta rows put */
+  /* The newest snapshot the seal scan of a table did or will see, from
+     the start of its last scan: the rows of a commit_ts at or below
+     it, which the scan counts, are not counted when their commit
+     reports (dg issue 91). */
+  std::unordered_map<uint64_t, uint64_t> cut;
   /* Jobs of a table in a row that found too few rows (dg issue 52). */
   std::unordered_map<uint64_t, uint32_t> fruitless;
   bool stop = false;
@@ -145,9 +150,18 @@ void count_found(sealer_t *z, uint64_t oid, const col_delta_t &found,
  * Seal table oid until its delta store has too few rows, each row
  * group in a transaction of its own (tbl_seal); a retryable failure
  * tries the row group again, once. A table dropped since ends the job.
- * Too few rows are the count again (count_found). Before each seal the
- * count is cleared: the rows it holds are committed, so the seal's scan
- * sees them, and count_found would count them twice (dg issue 91).
+ * Too few rows are the count again (count_found). The rows the count
+ * holds, and those whose commit is visible but not counted yet, are in
+ * the seal's scan, and count_found would count them twice (dg issue 91):
+ * before each seal, in one hold of z->mu,
+ * 1. Clear the count: its rows are committed before the next step.
+ * 2. Read the newest snapshot, which the scan sees at least. Set the
+ *    cut to it, so that a commit at or below it that reports later is
+ *    not counted. A commit above it counts, though the scan may see it
+ *    too, if it is visible before the scan takes its snapshot: a gap of
+ *    a few microseconds.
+ * A seal that fails for good gives back the cut: its scan did not give
+ * its rows to the count.
  */
 void seal_table(sealer_t *z, session_t *ss, uint64_t oid) {
   int retries = 1;
@@ -155,9 +169,13 @@ void seal_table(sealer_t *z, session_t *ss, uint64_t oid) {
   for (;;) {
     bool sealed = false;
     col_delta_t found;
+    uint64_t was_cut = 0;
     {
       std::lock_guard<std::mutex> h(z->mu);
       z->counts.erase(oid);
+      uint64_t &cut = z->cut[oid];
+      was_cut = cut;
+      cut = std::max(cut, sm1::visible_ts(ss->sm1));
     }
     if (tbl_seal(ss, oid, sealed, found) == 0) {
       if (!sealed) {
@@ -174,6 +192,8 @@ void seal_table(sealer_t *z, session_t *ss, uint64_t oid) {
                    sm1::errmsg());
     }
     if (!again) {
+      std::lock_guard<std::mutex> h(z->mu);
+      z->cut[oid] = was_cut;
       return;
     }
   }
@@ -521,13 +541,19 @@ void sealer_detach(catalog_t *cat) {
 }
 
 /* Count rows put into a delta store; see colstore.h. */
-void sealer_count(const catalog_t *cat, uint64_t oid, const col_delta_t &d) {
+void sealer_count(const catalog_t *cat, uint64_t oid, const col_delta_t &d,
+                  uint64_t commit_ts) {
   std::lock_guard<std::mutex> g(g_mu);
   sealer_t *z = sealer_of(cat);
   if (!z) {
     return;
   }
   std::lock_guard<std::mutex> h(z->mu);
+  // A seal's scan saw these rows, and counted them: dg issue 91.
+  auto cut = z->cut.find(oid);
+  if (commit_ts != 0 && cut != z->cut.end() && commit_ts <= cut->second) {
+    return;
+  }
   col_delta_t &n = z->counts[oid];
   n.rows += d.rows;
   n.bytes += d.bytes;

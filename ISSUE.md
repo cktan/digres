@@ -2854,8 +2854,8 @@ The setting is the only change to the server.
 
 ### dg issue 91: a queued seal can count the same committed rows twice
 
-**In progress (P3), on `wip-dg-issue-91`, reproduced again on
-`671f58c7`.** A seal can count
+**Closed 2026-12-21 (was P3), reproduced again on `671f58c7`.**
+A seal can count
 the same rows in its scan and in the commit's count. This can
 make it retry early and delay the next eligible seal.
 
@@ -2889,9 +2889,32 @@ subtracts 20. After two more inserts, all 100 rows stay in the
 delta store. With the count applied before the worker starts,
 one job runs at 98 and the final two inserts seal a group.
 
-**What closes it.** Add only rows outside the seal scan's
-snapshot to the restored count. Test when the commit is
-visible before the scan and its count arrives after the scan.
+**What closed it.** A count carries the `commit_ts` of its
+transaction, and a seal job sets a cut for the table. A snapshot
+sees a transaction if and only if its `snapshot_ts` is at least the
+`commit_ts`, so this is exact:
+1. sm1 gives `sm1::committed_ts()`, the `commit_ts` of the thread's
+   last commit, and `sm1::visible_ts()`, the newest snapshot.
+2. Before each seal, in one hold of the sealer's mutex, the job
+   clears the count and sets the cut of the table to
+   `sm1::visible_ts()`. The scan's snapshot is at least that.
+3. A count with a `commit_ts` at or below the cut is dropped: the
+   scan has counted its rows, in what it found.
+4. A job that fails for good gives back the cut.
+
+**Remaining gap.** A commit that becomes visible between the read
+of the cut and the scan's snapshot has a `commit_ts` above the cut,
+and counts twice. The gap is a few microseconds.
+
+**Choices.** Taking the scan's own snapshot, so as to have no
+gap, needs a call of sm1 and sm2 to give it out of a cursor. It
+was not made. A job that fails for good can lose the counts of
+commits that reported during it; a scan queues the table later.
+
+**Tests.** `test_colstore.cc` runs the remaining reproduction: the
+worker is released from an sm1 commit callback, and the table
+seals after two more inserts. With the cut off, the test fails.
+`test_xct.cc` tests the two calls of sm1.
 
 [seal-found-overlap]: sm/sm3/src/colstore/sealer.cc#L134
 [seal-apply-counts]: sm/sm3/src/catalog/session.cc#L748
