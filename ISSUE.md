@@ -1677,8 +1677,8 @@ is the fault of dg issue 48 without a rollback.
 
 ### dg issue 53: ANALYZE undercounts a skewed column's values
 
-**In progress (P3), on `wip-colanalyze` (`sm/NEXT.md` item 12),
-measured 2026-12-20 on `f241c2e7`.** `ANALYZE` can
+**Open (P3), measured 2026-12-20 on `f241c2e7`; better for a
+column store table since 2026-12-21.** `ANALYZE` can
 record far too few distinct values for a column where a few
 values are common and many are rare. The planner then expects too
 many rows for a value that is not in the list of common values.
@@ -1703,15 +1703,27 @@ overlap.
 **Workaround.** A higher `default_statistics_target` for the
 `ANALYZE`. It samples more rows; its effect was not measured.
 
-**What closes it.** For a column store table,
-[`sm/COLANALYZE_PLAN.md`](sm/COLANALYZE_PLAN.md) hashes every
-value of the RGs `ANALYZE` reads, for no disk, and halves the
-cost of `ANALYZE`: 98% of the true count in 80 RGs, and 23% to
-51% in 300 to 3,000 RGs, in a prototype. A sketch of each column
-in each RG gives 416,576 at 300 RGs, for 1.5% more disk
-([`sm/COLSKETCH_PLAN.md`](sm/COLSKETCH_PLAN.md)); it is deferred
-until a workload needs it. No fix is designed for a row store
-table.
+**Status.** A column store table's `ANALYZE` hashes every value
+of the RGs it reads into a sketch of each column
+([`sm/COLANALYZE_PLAN.md`](sm/COLANALYZE_PLAN.md),
+[`sm/COLSTORE.md`](sm/COLSTORE.md#121-analyze) §12.1). Measured
+on the release build, at target 100, over 5 samples:
+
+| RGs | Recorded | True |
+| --- | --- | --- |
+| 80, read whole | 186,225 | 191,656 |
+| 300 | 220,955 to 221,499 | 446,713 |
+| 1,000 | 218,533 to 225,610 | 774,218 |
+
+A table of 100 RGs or fewer is fixed. A larger one is better,
+but still low: the sketch's count is a floor, of the 100 RGs read.
+A row store table is not changed.
+
+**What closes it.** For a larger column store table, a sketch of
+each column in each RG gives 416,576 at 300 RGs, for 1.5% more
+disk ([`sm/COLSKETCH_PLAN.md`](sm/COLSKETCH_PLAN.md)); it is
+deferred until a workload needs it. No fix is designed for a row
+store table.
 
 ### dg issue 54: RELEASE can report success after sm aborts
 
@@ -2213,27 +2225,31 @@ adds one again, and its counts seal a row group.
 
 ### dg issue 68: the proposed ANALYZE estimator can ignore a full sketch
 
-**In progress (P3), on `wip-colanalyze` (`sm/NEXT.md` item
-12), design finding in `b44b04a8`.** The proposed
-estimator can report a column as unique even when the sketch
-has read every value and shows repeats.
+**Closed 2026-12-21 (was P3), a design finding in `b44b04a8`.**
+The proposed estimator could report a column as unique even when
+the sketch had read every value and showed repeats.
 
 **Reproduction.** In the debug build, load 100 row groups of
-1,000 rows, with two rows per integer value. Analyze at
-target 1 with seed 7. The sampler reads every group but keeps
-only 300 rows. The current estimator reports 100,000 distinct
-values on `dbcf28c9`. The table has 50,000.
+1,000 rows, with two rows per integer value, in row groups whose
+ranges overlap. Analyze at target 1, with a seed whose sample of
+300 rows sees no value twice. The estimator reports 100,000
+distinct values. The table has 50,000.
 
-**Cause.** [The plan's count rules][sketch-rule-order] infer
-uniqueness from a sample with no repeats before they consider
-the sketch from a full read. This leaves the same error even
-if the sketch counts about 50,000 values.
+**Cause.** [The plan's count rules][sketch-rule-order] inferred
+uniqueness from a sample with no repeats before they considered
+the sketch from a full read.
 
-**What closes it.** Let the sketch from a full read determine
-the distinct estimate even when the sample sees no repeats.
-Test this separately from the list of most common values.
+**The fix.** When every row group was read, the sketch's count is
+the count, and a sample with no repeat stays unique only if the
+sketch counts nine tenths of the rows that are not null or more
+(`compute_scalar_stats()` in `sm/sm3/src/analyze/estimate.cc`).
 
-[sketch-rule-order]: sm/COLANALYZE_PLAN.md#L108
+**Tests.** `sm/sm3/test/test_colstore.cc`, "ANALYZE's sketch of
+every row counts values the sample saw once": it finds a seed
+whose sample sees no repeat, and gets about 50,000. Without the
+fix it gets 100,000.
+
+[sketch-rule-order]: sm/COLANALYZE_PLAN.md#33-how-the-count-is-used
 
 ### dg issue 69: the OLTP benchmark reports success after failed rounds
 
@@ -2470,6 +2486,67 @@ that create directories and print results.
 Verify the logs and the exit status with a space in `TMPDIR`.
 
 [rel-space-path]: sm/rel/Makefile#L73
+
+### dg issue 79: the drift test's clustered check fails about one run in 40
+
+**Open (P3), measured 2026-12-21 on `0b1010b9`.** The last check
+of `dg/test/estimate_drift.sh` expects 10 to 40 rows for
+`clust = 1500`, and can get 120. The stage then fails. Query
+results are correct.
+
+**Reproduction.** In sm3, load the test's 300,000 rows into a
+column store table of the debug build, and analyze it at target
+100 with 40 seeds. The value 1500 is one of the 100 most common
+values in 1 of the 40, with the draw of rows before the read and
+with the reservoir before it.
+
+**Cause.** `clust = id / 20` has 15,001 values of 20 rows. A
+sample of 300 rows of each row group read sees each value about 6
+times, and the 100 values it sees most, 11 times or more, become
+the most common values. The estimate of such a value is its
+sample's share of the rows, about 120. `ANALYZE` takes a random
+seed (`fresh_rng()` in `sm/sm3/src/analyze/analyze.cc`), so the
+check fails at random.
+
+**What closes it.** Ask for a value that cannot be common, or
+accept up to the estimate of a common value. The fix is in the
+test.
+
+### dg issue 80: the drift test's last estimate can wait on a compaction
+
+**Open (P3), seen 2026-12-21 on `c2c7b51b` with `wip-colanalyze`,
+in a run of every suite at once.** The check "after the last
+analyze" of `dg/test/estimate_drift.sh` expects `bulk_col` to be
+estimated within 3% of its 44,800 rows, and got 63,200. The same
+test passed six runs of six when run alone. Query results are
+correct.
+
+**Cause.** `column_store_rows()` in
+`dg/src/backend/access/sm/smstore.c` takes no less than four
+fifths of the sealed rows, as a row group a fifth dead is
+compacted. The test deletes six tenths of the rows, and reads the
+estimate before the sealer compacts the row groups: 63,200 is four
+fifths of 79,000 sealed rows. Under load, the sealer is late.
+
+**What closes it.** The test waits for the compaction before it
+reads the estimate, or the floor counts only the row groups that
+are less than a fifth dead.
+
+### dg issue 81: server.sh's open insert into tcolload can miss its wait
+
+**Open (P3), seen 2026-12-21 on `c7bf88ab` with `wip-colanalyze`,
+twice in runs of every suite at once.** The check "an open insert
+into tcolload" of `dg/test/server.sh` fails: a held session's
+insert of 20,000 rows prints `loaded` after the 5 seconds that
+`held_wait` waits. The dg suite alone passes. Query results are
+correct.
+
+**Cause.** `held_wait` waits 50 times 0.1 seconds. The debug
+build's insert of 20,000 rows into a column store table takes
+longer when every suite runs at once.
+
+**What closes it.** A longer wait for this insert, or a smaller
+insert. The fix is in the test.
 
 ## 4. RocksDB: known issues
 

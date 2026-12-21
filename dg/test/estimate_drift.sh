@@ -124,8 +124,12 @@ check delta "ON CONFLICT DO NOTHING"
 #    its 20: the sample alone gives 60.
 # 3. The estimate of the rows of r = 1500 is within 3 and 12, near its 6:
 #    no range of r is apart, and the sample's count stands.
-q -c "CREATE TABLE clustered (id int NOT NULL, clust int, r int) WITH (storage = columnar)"
-q -c "INSERT INTO clustered SELECT g, g / 20, ((g::bigint * 7919) % 50000)::int FROM generate_series(1, 300000) g"
+# 4. skew is 0 in every even row and g in each odd one, 150,001 values.
+#    The estimate of the rows of skew = 12345 is at most 3, near its 1:
+#    a sketch of the 100 row groups read counts about 51,000 values,
+#    where the sample alone gives about 27,000 and 5 rows (dg issue 53).
+q -c "CREATE TABLE clustered (id int NOT NULL, clust int, r int, skew int) WITH (storage = columnar)"
+q -c "INSERT INTO clustered SELECT g, g / 20, ((g::bigint * 7919) % 50000)::int, CASE WHEN g % 2 = 0 THEN 0 ELSE g END FROM generate_series(1, 300000) g"
 q -c "ANALYZE clustered"
 plan_rows() { # statement
   q -c "EXPLAIN $1" | sed -n 's/.*rows=\([0-9]*\) .*/\1/p' | head -n 1
@@ -134,5 +138,7 @@ got=$(plan_rows "SELECT * FROM clustered WHERE clust = 1500")
 (( got >= 10 && got <= 40 )) || { echo "clust = 1500: estimate $got, rows 20"; exit 1; }
 got=$(plan_rows "SELECT * FROM clustered WHERE r = 1500")
 (( got >= 3 && got <= 12 )) || { echo "r = 1500: estimate $got, rows 6"; exit 1; }
+got=$(plan_rows "SELECT * FROM clustered WHERE skew = 12345")
+(( got >= 1 && got <= 3 )) || { echo "skew = 12345: estimate $got, rows 1"; exit 1; }
 
 echo "estimate_drift: PASSED ($work)"

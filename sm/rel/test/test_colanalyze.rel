@@ -1,0 +1,65 @@
+# test_colanalyze.rel -- ANALYZE of a column store table through
+# sm.h counts a skewed column's values with a sketch of the row
+# groups it reads (../../COLANALYZE_PLAN.md §3.3, dg issue 53).
+# Its row groups are of 100 rows.
+#
+# 1. b is 0 in every even row and i in each odd one, a skewed
+#    column: 90 row groups in few, 300 in many.
+# 2. ANALYZE few at target 10 reads its 90 row groups whole, and
+#    samples 3,000 rows: b's count is about the true 4,501, where
+#    the sample alone gives about 2,250.
+# 3. ANALYZE many reads 100 row groups: b's count is at least their
+#    5,001 values, and short of the true 15,001.
+
+(def test-dir (string (or (os/getenv "REL_TMP") "/tmp")
+                      "/sm_rel_test_colanalyze"))
+(rm-rf test-dir)
+(env-init test-dir)
+(env-attach test-dir)
+(db-create "cadb")
+(db-open "cadb")
+(set-rg-rows 100)
+
+# b's distinct values in the statistics st as the planner reads
+# them: a negative count is a fraction of the live rows.
+(defn distinct-of [st]
+  (def d (((st :columns) "b") :distinct))
+  (if (< d 0) (* (- d) (st :live-rows)) d))
+
+# 1.
+(defn skewed [n] (map (fn [i] [i (if (even? i) 0 i)]) (range n)))
+(begin :rc)
+    (table-create few (columns (a :int4 :not-null) (b :int8)) :column-store)
+    (table-create many (columns (a :int4 :not-null) (b :int8))
+      :column-store)
+(commit)
+(begin :rc)
+    (load few (skewed 9000))
+    (load many (skewed 30000))
+(commit)
+
+# 2.
+(begin :rc)
+    (analyze few 10)
+(commit)
+(begin :rc)
+    (def d (distinct-of (stats few)))
+    (assert-eq (> d (* 0.96 4501)) true "a whole read counts every value")
+    (assert-eq (< d (* 1.04 4501)) true "and no more")
+(commit)
+
+# 3.
+(begin :rc)
+    (analyze many 10)
+(commit)
+(begin :rc)
+    (def d (distinct-of (stats many)))
+    (assert-eq (> d (* 0.96 5001)) true "the values of the row groups read")
+    (assert-eq (< d 15001) true "fewer than the table has")
+(commit)
+
+(db-close)
+(env-detach)
+(rm-rf test-dir)
+
+(print "test_colanalyze.rel: PASSED")

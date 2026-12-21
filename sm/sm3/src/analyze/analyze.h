@@ -57,6 +57,15 @@ struct sample_t {
    * as its RG keys say: 0 where they cannot (../COLSTORE.md §12.1).
    */
   std::vector<double> rg_distinct;
+  /*
+   * A column store table's distinct non-null values of each column, by
+   * position, as a sketch of every value read counts them
+   * (../COLANALYZE_PLAN.md §3.2): empty if the sample keeps every row.
+   * sketch_whole: every row group was read, so the sketch saw every
+   * value.
+   */
+  std::vector<double> sketch;
+  bool sketch_whole = false;
 };
 
 /*
@@ -99,13 +108,17 @@ std::vector<uint64_t> floyd(uint64_t n, uint64_t k, std::mt19937_64 &rng);
  * out then says nothing; out's index and position are the caller's
  * to set. distinct_floor, if over 0, is a count of the column's
  * distinct non-null values that the sample need not have seen: the
- * result is at least it, less than the rows.
+ * result is at least it, less than the rows. sketch, if over 0, is a
+ * sketch's count of the column's distinct non-null values over the rows
+ * read, and sketch_whole says the rows read were every row
+ * (../COLANALYZE_PLAN.md §3.3).
  */
 int compute_scalar_stats(const sm2::key_column_t &col,
                          std::span<const sm2::datum_t> values,
                          std::span<const bool> isnull, int32_t target,
                          double totalrows, bool &valid, stat_t &out,
-                         double distinct_floor = 0);
+                         double distinct_floor = 0, double sketch = 0,
+                         bool sketch_whole = false);
 
 /*
  * tbl_analyze, with the sample's draws made by rng, in the table's

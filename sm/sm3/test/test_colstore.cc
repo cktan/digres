@@ -3453,6 +3453,371 @@ TEST_CASE("ANALYZE's count from the RG keys is not hidden by a float range") {
   CHECK(got >= 200.0);
 }
 
+namespace {
+
+/* Load rows into the column store table oid by a bulk load, row i by row_of(i,
+ * d, null). */
+template <class F>
+void load_by(col_db_t &db, uint64_t oid, int rows, F row_of) {
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, oid, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::loader_t *l = nullptr;
+  REQUIRE(sm3::tbl_load_open(t, l) == 0);
+  for (int i = 0; i < rows; i++) {
+    sm2::datum_t d[4] = {};
+    bool null[4] = {false, false, false, false};
+    row_of(i, d, null);
+    uint64_t id = 0;
+    REQUIRE(sm3::tbl_load_add(l, d, null, id) == 0);
+  }
+  REQUIRE(sm3::tbl_load_close(l) == 0);
+  sm3::tbl_close(t);
+  db.commit();
+}
+
+/* Delete each row of oid whose int4 first column dead says yes to. */
+template <class F> void delete_if(col_db_t &db, uint64_t oid, F dead) {
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, oid, sm1::SM_LOCKMODE_IX, t) == 0);
+  std::vector<std::pair<sm3::place_t, uint64_t>> doomed;
+  sm3::scan_t *scan = nullptr;
+  REQUIRE(sm3::tbl_scan_rows(t, scan) == 0);
+  uint64_t id;
+  std::string_view tuple;
+  while (sm3::tbl_scannxt(scan, id, tuple) == 0) {
+    sm2::datum_t d;
+    bool null;
+    REQUIRE(sm2::tup_decode(sm3::tbl_def(t).desc, tuple, 0, d, null) == 0);
+    if (dead(sm2::datum_to_int32(d))) {
+      doomed.push_back({sm3::tbl_scan_place(scan), id});
+    }
+  }
+  sm3::tbl_scanend(scan);
+  for (const auto &[at, gone] : doomed) {
+    REQUIRE_MESSAGE(sm3::tbl_delete_at(t, at, gone) == 0, sm1::errmsg());
+  }
+  sm3::tbl_close(t);
+  db.commit();
+}
+
+/* The sample of oid at target 10, seed 7. */
+sm3::sample_t sample_of(col_db_t &db, uint64_t oid) {
+  db.begin(sm1::xctlevel_t::repeatable_read);
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, oid, sm1::SM_LOCKMODE_IS, t) == 0);
+  std::mt19937_64 rng(7);
+  sm3::sample_t s;
+  REQUIRE_MESSAGE(sm3::sample_table(t, 10, rng, s) == 0, sm1::errmsg());
+  sm3::tbl_close(t);
+  db.commit();
+  return s;
+}
+
+/* Make the column store table name (a int4, b of type code) in public. */
+uint64_t make_ab(col_db_t &db, const char *name, uint8_t code,
+                 std::optional<uint64_t> collation = std::nullopt) {
+  std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true},
+                                          {"b", code, -1, false}};
+  uint64_t oid = 0;
+  db.begin();
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, name, cols, oid, true) ==
+          0);
+  // A column takes its collation in the table's record.
+  if (collation) {
+    sm3::table_rec_t rec;
+    REQUIRE(sm3::cat_get_table_rec(db.ss, oid, rec) == 0);
+    rec.columns[1].collation = collation;
+    REQUIRE_MESSAGE(sm3::cat_put_table(db.ss, oid, rec) == 0, sm1::errmsg());
+  }
+  db.commit();
+  return oid;
+}
+
+} // namespace
+
+// Verify ANALYZE counts a skewed column's values with a sketch of the
+// row groups it reads (dg issue 53, ../COLANALYZE_PLAN.md §3.3).
+// 1. Load b = 0 in every even row and b = i in each odd one, into 90
+//    row groups of 100 rows, and into 300.
+// 2. ANALYZE at target 10: 3,000 rows of 90 row groups, and of 100 of
+//    the 300. The sample's count, by Duj1, is about 2,250 and 2,730.
+// 3. 90 row groups are read whole: the count is the sketch's, about
+//    the true 4,501.
+// 4. Of 300, the 100 read have about 5,001 values: the count is at
+//    least that, short of the true 15,001.
+TEST_CASE("ANALYZE's sketch counts a skewed column's values") {
+  col_db_t db(100);
+  auto skewed = [](int i, sm2::datum_t *d, bool *) {
+    d[0] = sm2::datum_from_int32(i);
+    d[1] = sm2::datum_from_int64(i % 2 == 0 ? 0 : i);
+  };
+  // 1. to 3. The table read whole.
+  uint64_t few = make_ab(db, "few", sm2::type_int8.code);
+  load_by(db, few, 9000, skewed);
+  const double whole = analyzed_distinct(db, few, 0, skewed);
+  CHECK(whole > 0.96 * 4501);
+  CHECK(whole < 1.04 * 4501);
+  // 4. The table read in part.
+  uint64_t many = make_ab(db, "many", sm2::type_int8.code);
+  load_by(db, many, 30000, skewed);
+  const double part = analyzed_distinct(db, many, 0, skewed);
+  CHECK(part > 0.96 * 5001);
+  CHECK(part < 15001);
+}
+
+// Verify a column whose values all repeat keeps its count when every
+// row group is read, though the sample sees no value twice, which alone
+// would call the column unique (dg issue 68).
+// 1. Load b = i * 7919 % 50,000 into 100 row groups of 1,000 rows:
+//    50,000 values, two rows each, in row groups whose ranges overlap,
+//    so the RG keys cannot count them.
+// 2. Find a seed whose sample at target 1, 300 of the 100,000 rows from
+//    every row group, sees no value twice.
+// 3. ANALYZE at target 1 with that seed: the count is the sketch's,
+//    about 50,000, not 100,000.
+TEST_CASE("ANALYZE's sketch of every row counts values the sample saw once") {
+  col_db_t db(1000);
+  uint64_t c = make_ab(db, "pairs", sm2::type_int4.code);
+  // 1.
+  load_by(db, c, 100000, [](int i, sm2::datum_t *d, bool *) {
+    d[0] = sm2::datum_from_int32(i);
+    d[1] = sm2::datum_from_int32(int32_t(int64_t(i) * 7919 % 50000));
+  });
+  REQUIRE(row_groups(db, c) == 100);
+  // 2.
+  db.begin(sm1::xctlevel_t::repeatable_read);
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+  uint64_t seed = 0;
+  for (uint64_t k = 1; 0 == seed && k <= 20; k++) {
+    std::mt19937_64 rng(k);
+    sm3::sample_t s;
+    REQUIRE(sm3::sample_table(t, 1, rng, s) == 0);
+    REQUIRE(s.sketch_whole);
+    std::set<int32_t> seen;
+    for (const sm3::sample_row_t &row : s.rows) {
+      sm2::datum_t d;
+      bool null;
+      REQUIRE(sm2::tup_decode(sm3::tbl_def(t).desc, row.tuple, 1, d, null) ==
+              0);
+      seen.insert(sm2::datum_to_int32(d));
+    }
+    if (seen.size() == s.rows.size()) {
+      seed = k;
+    }
+  }
+  REQUIRE(0 != seed);
+  // 3.
+  std::mt19937_64 rng(seed);
+  REQUIRE_MESSAGE(sm3::analyze_table(t, 1, rng) == 0, sm1::errmsg());
+  sm3::tbl_close(t);
+  db.commit();
+  db.begin();
+  std::shared_ptr<const sm3::stats_t> st;
+  REQUIRE(sm3::cat_get_stats(db.ss, c, st) == 0);
+  REQUIRE(st != nullptr);
+  REQUIRE(st->stats.size() == 2);
+  const double d = st->stats[1].distinct;
+  const double got = d < 0 ? -d * st->live_rows : d;
+  db.commit();
+  CHECK(got > 0.96 * 50000);
+  CHECK(got < 1.04 * 50000);
+}
+
+// Verify a sketch leaves out the values that only deleted rows of a
+// dictionary CG have.
+// 1. Load 150 row groups of 100 rows: b = 2k in 90 rows of row group
+//    k, and 2k + 1 in the other 10, a dictionary of two.
+// 2. The sketch of 100 row groups counts about 200 values.
+// 3. Delete the rows of b = 2k + 1: the sketch counts about 100.
+TEST_CASE("ANALYZE's sketch leaves out a dictionary's deleted values") {
+  col_db_t db(100);
+  uint64_t c = make_ab(db, "dict", sm2::type_int4.code);
+  // 1.
+  load_by(db, c, 15000, [](int i, sm2::datum_t *d, bool *) {
+    d[0] = sm2::datum_from_int32(i);
+    d[1] = sm2::datum_from_int32(2 * (i / 100) + (i % 10 == 0));
+  });
+  REQUIRE(row_groups(db, c) == 150);
+  // 2.
+  sm3::sample_t s = sample_of(db, c);
+  REQUIRE(s.sketch.size() == 2);
+  CHECK(!s.sketch_whole);
+  CHECK(s.sketch[1] > 190);
+  CHECK(s.sketch[1] < 210);
+  // 3.
+  delete_if(db, c, [](int32_t a) { return a % 10 == 0; });
+  s = sample_of(db, c);
+  REQUIRE(s.sketch.size() == 2);
+  CHECK(s.sketch[1] > 95);
+  CHECK(s.sketch[1] < 105);
+}
+
+// Verify a sketch counts the values its type calls equal once: a float's
+// -0 and 0, and its NaNs, whatever their bits.
+// 1. Load 150 row groups of 100 rows: row group k has 1000 + k, 0, -0,
+//    and a NaN of its own bits.
+// 2. The sketch of 100 row groups counts about 102 values: 100 of its
+//    own, 0 and NaN. Bytes would count about 201.
+TEST_CASE("ANALYZE's sketch counts -0 and 0, and every NaN, once") {
+  col_db_t db(100);
+  uint64_t c = make_ab(db, "floats", sm2::type_float8.code);
+  // 1.
+  load_by(db, c, 15000, [](int i, sm2::datum_t *d, bool *) {
+    const int k = i / 100;
+    uint64_t bits = 0x7ff8000000000000ull | uint64_t(k + 1);
+    double nan;
+    memcpy(&nan, &bits, 8);
+    const double v[4] = {1000.0 + k, 0.0, -0.0, nan};
+    d[0] = sm2::datum_from_int32(i);
+    d[1] = sm2::datum_from_double(v[i % 4]);
+  });
+  // 2.
+  sm3::sample_t s = sample_of(db, c);
+  REQUIRE(s.sketch.size() == 2);
+  CHECK(s.sketch[1] > 99);
+  CHECK(s.sketch[1] < 106);
+}
+
+// Verify a sketch counts the strings a non-deterministic collation calls
+// equal once.
+// 1. Load 150 row groups of 100 rows under a case-blind collation: row
+//    group k has "v" k and "V" k.
+// 2. The sketch of 100 row groups counts about 100 values, not 200.
+TEST_CASE("ANALYZE's sketch counts strings a collation calls equal once") {
+  col_db_t db(100);
+  uint64_t ci = 0;
+  db.begin();
+  REQUIRE(sm3::create_collation(db.ss, sm3::nsp_public, "ci", "und-u-ks-level2",
+                                false, ci) == 0);
+  db.commit();
+  uint64_t c = make_ab(db, "strings", sm2::type_text.code, ci);
+  // 1.
+  std::vector<std::string> texts;
+  for (int k = 0; k < 150; k++) {
+    texts.push_back(sm2::make_varlena("v" + std::to_string(k)));
+    texts.push_back(sm2::make_varlena("V" + std::to_string(k)));
+  }
+  load_by(db, c, 15000, [&](int i, sm2::datum_t *d, bool *) {
+    d[0] = sm2::datum_from_int32(i);
+    d[1] = sm2::datum_from_ptr(texts[2 * (i / 100) + i % 2].data());
+  });
+  // 2.
+  sm3::sample_t s = sample_of(db, c);
+  REQUIRE(s.sketch.size() == 2);
+  CHECK(s.sketch[1] > 95);
+  CHECK(s.sketch[1] < 105);
+}
+
+// Verify a sketch counts a column added since a row group was made by
+// its missing value, and the delta store's values by theirs.
+// 1. Load 150 row groups of 100 rows, then add z int8 with a missing
+//    value of -7.
+// 2. Insert 10 rows into the delta store with z = 5.
+// 3. The sketch counts z's 2 values.
+TEST_CASE("ANALYZE's sketch counts an added column's missing value") {
+  col_db_t db(100);
+  uint64_t c = make_ab(db, "added", sm2::type_int4.code);
+  // 1.
+  load_by(db, c, 15000, [](int i, sm2::datum_t *d, bool *) {
+    d[0] = sm2::datum_from_int32(i);
+    d[1] = sm2::datum_from_int32(i);
+  });
+  const int64_t v = -7;
+  const std::string missing(reinterpret_cast<const char *>(&v), sizeof(v));
+  db.begin();
+  REQUIRE_MESSAGE(sm3::add_column(db.ss, c,
+                                  {"z", sm2::type_int8.code, -1, false},
+                                  std::string_view(missing)) == 0,
+                  sm1::errmsg());
+  db.commit();
+  // 2.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  for (int i = 0; i < 10; i++) {
+    sm2::datum_t d[3] = {sm2::datum_from_int32(20000 + i),
+                         sm2::datum_from_int32(i), sm2::datum_from_int64(5)};
+    bool null[3] = {false, false, false};
+    uint64_t id = 0;
+    REQUIRE_MESSAGE(sm3::tbl_insert(t, d, null, id) == 0, sm1::errmsg());
+  }
+  sm3::tbl_close(t);
+  db.commit();
+  // 3.
+  sm3::sample_t s = sample_of(db, c);
+  REQUIRE(s.sketch.size() == 3);
+  CHECK(s.sketch[2] > 1.5);
+  CHECK(s.sketch[2] < 2.5);
+}
+
+// Verify a value in a row group's CG and in the delta store counts once:
+// both are hashed alike.
+// 1. Load 90 row groups of 100 rows, b = i % 100: each row group has b
+//    0 to 99, a flat CG of an int4.
+// 2. Insert 50 rows into the delta store with b 0 to 49.
+// 3. The sketch counts about 100 values, not 150.
+TEST_CASE(
+    "ANALYZE's sketch counts a value of a row group and a delta row once") {
+  col_db_t db(100);
+  uint64_t c = make_ab(db, "both", sm2::type_int4.code);
+  // 1.
+  load_by(db, c, 9000, [](int i, sm2::datum_t *d, bool *) {
+    d[0] = sm2::datum_from_int32(i);
+    d[1] = sm2::datum_from_int32(i % 100);
+  });
+  REQUIRE(row_groups(db, c) == 90);
+  // 2.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  for (int i = 0; i < 50; i++) {
+    sm2::datum_t d[2] = {sm2::datum_from_int32(10000 + i),
+                         sm2::datum_from_int32(i)};
+    bool null[2] = {false, false};
+    uint64_t id = 0;
+    REQUIRE_MESSAGE(sm3::tbl_insert(t, d, null, id) == 0, sm1::errmsg());
+  }
+  sm3::tbl_close(t);
+  db.commit();
+  // 3.
+  sm3::sample_t s = sample_of(db, c);
+  REQUIRE(s.sketch.size() == 2);
+  CHECK(s.sketch_whole);
+  CHECK(s.sketch[1] > 95);
+  CHECK(s.sketch[1] < 106);
+}
+
+// Verify a column of few values keeps its count and its whole list of
+// common values, which a sketch's error would cost it.
+// 1. Load b = i % 7 into 300 row groups of 100 rows.
+// 2. ANALYZE at target 10.
+// 3. b has 7 distinct values, each a common value.
+TEST_CASE("ANALYZE's sketch keeps a column of few values exact") {
+  col_db_t db(100);
+  uint64_t c = make_ab(db, "seven", sm2::type_int4.code);
+  // 1. and 2.
+  auto seven = [](int i, sm2::datum_t *d, bool *) {
+    d[0] = sm2::datum_from_int32(i);
+    d[1] = sm2::datum_from_int32(i % 7);
+  };
+  load_by(db, c, 30000, seven);
+  CHECK(analyzed_distinct(db, c, 0, seven) == 7.0);
+  // 3.
+  db.begin();
+  std::shared_ptr<const sm3::stats_t> st;
+  REQUIRE(sm3::cat_get_stats(db.ss, c, st) == 0);
+  REQUIRE(st != nullptr);
+  for (const sm3::stat_t &stat : st->stats) {
+    if (1 == stat.position) {
+      CHECK(stat.mcv.size() == 7);
+    }
+  }
+  db.commit();
+}
+
 // Verify the seal counts of deep savepoints are added to the depth above
 // once each, not again at every level (dg issue 55).
 // 1. Put an entry for each depth 0 to 256 in a session's count stack, each
