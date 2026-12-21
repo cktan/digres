@@ -66,7 +66,8 @@ rules):
   acquire for `lwWaiting`.
 - **`test/run.sh` runs each file alone, and in 8 sessions at
   once.** Each session is a thread of one server, and each must
-  print the same output.
+  print the same output. The five files that take longest run in
+  2 sessions.
 
 ## 2. How it got there
 

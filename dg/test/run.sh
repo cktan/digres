@@ -4,7 +4,8 @@
 
 # run.sh -- run each test/NAME.sql in a session of a server, with psql,
 # and compare what it prints with test/expected/NAME.out. Each is run
-# again in 8 sessions at once, and each must print the same.
+# again in 8 sessions at once (2 for the five that take longest), and each
+# must print the same.
 #
 #   test/run.sh            run the tests
 #   test/run.sh --accept   write what is printed now as expected
@@ -17,7 +18,7 @@
 # the thread sanitizer, and then a report in the log fails.
 #
 # What differs is left in build/test/NAME.out and NAME.diff, and in
-# NAME.threadN.out and NAME.threadN.diff for each of the 8 sessions.
+# NAME.threadN.out and NAME.threadN.diff for each of the sessions.
 cd "$(dirname "$0")/.." || exit 1
 # PostgreSQL 18.6's psql, built in ../ext, before any other: an older one
 # fails on \d+.
@@ -88,14 +89,21 @@ for sql in test/*.sql; do
   fi
   check "$name" "$name"
   # The same in 8 sessions at once, each of them a thread of the server;
-  # waiting for those alone, not the server.
+  # waiting for those alone, not the server. The files that take the
+  # longest run in 2: their time, eight times over, was most of this
+  # script's, and two sessions still run at once.
+  sessions=8
+  case $name in
+    columnar_annex | select_sort_abbrev | columnar_jobs | columnar | \
+      columnar_filter) sessions=2 ;;
+  esac
   pids=()
-  for i in $(seq 8); do
+  for i in $(seq $sessions); do
     run_file "$sql" > "build/test/$name.thread$i.out" &
     pids+=($!)
   done
   wait "${pids[@]}"
-  for i in $(seq 8); do
+  for i in $(seq $sessions); do
     check "$name" "$name.thread$i"
   done
 done
