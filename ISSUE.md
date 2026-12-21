@@ -1650,7 +1650,7 @@ list, still gets its floor (2,000 values, where the sample sees
 
 ### dg issue 52: a DELETE in the delta store can delay a seal
 
-**Open (P3), reproduced 2026-12-20.** The count toward
+**In progress (P3), on `wip-dg-issue-52`, reproduced 2026-12-20.** The count toward
 a seal never goes down when a transaction deletes a row of the
 delta store. The sealer can then start a seal too early, find
 too few rows, and start its count again at 0. A full row group
