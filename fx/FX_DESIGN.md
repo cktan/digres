@@ -222,9 +222,9 @@ PostgreSQL, so it waits for ty's decimal.
 1. **A source on sm for varlena columns.** `sm_vec_scannxt`
    gives fixed-width columns as ty vectors with a delete mask.
    Text, bytea and numeric need a vector of varlena pointers.
-2. **More of PostgreSQL's plan in dg**: more quals, float
-   filters, two keys, `avg`, `sum` of int8 and floats, a scan
-   under a join.
+2. **More of PostgreSQL's plan in dg**: float filters, two
+   keys, text keys, `avg`, `sum` of int8 and floats, decimal128
+   columns, a scan under a join.
 3. **The hash join in dg**: the planner gives fx the two scans
    of a join. The join itself is built
    ([`JOIN_PLAN.md`](JOIN_PLAN.md)). Then sort.
@@ -312,10 +312,19 @@ runs on fx. Any other statement stays on PostgreSQL's executor.
 1. **Plan time.** The planner hook looks at an aggregate over
    one column store table. It accepts `count(*)`, `count(c)`,
    `sum(c)` of an int2 or int4, `min(c)` and `max(c)` of an
-   int2, int4, int8, float4 or float8, with at most one qual
-   `c <op> constant` on an integer column, and a `GROUP BY` of
-   one int2, int4, int8 or bool column. The columns may be
-   different columns. It writes the plan's text, with a
+   int2, int4, int8, float4 or float8, and a `GROUP BY` of
+   one int2, int4, int8, bool or date column. The columns may be
+   different columns. The quals are joined by AND. Each is
+   `c <op> constant` of an integer column, of a date column
+   (with a date or a timestamp constant), or of a decimal64
+   column (with a decimal64 constant of any scale). A decimal64
+   column also gives `sum`, `min` and `max`, and a decimal
+   expression of columns and constants with `+`, `-` and `*`
+   gives `count`, `sum`, `min` and `max`: the translator keeps
+   the scale of each expression, makes a calc of it, and
+   declines where it cannot show that the program fails only
+   where decimal64's own operator does. It writes the plan's
+   text, with a
    column for each table column it reads, and a map from the
    columns of the scan to the columns fx gives (fx gives the
    key, then the aggregates; the target may have them in any
@@ -329,7 +338,9 @@ runs on fx. Any other statement stays on PostgreSQL's executor.
    the source read, as `FX batches read`.
 3. **The source** reads `sm_vec_scannxt` and fills a batch:
    a ty vector for each column, and a dead byte for each
-   deleted row.
+   deleted row. A decimal64 column of sm holds
+   `(value << 5) | scale` a row: the source shifts it to the
+   value, which is fx's d64.
 4. **The result.** Without a key it is one row, which the scan
    copies into the slot. With a key, fx gives batches of
    groups, and the scan puts each row in a tuplestore. It

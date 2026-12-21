@@ -706,8 +706,9 @@ struct sm_vec_scan_t;
 /*
  * Open a batch scan, at the table's snapshot, of the live columns
  * attnums[0..nattnums) of a column store table, from 0. Each is of a
- * fixed-width type (bool, int2, int4, int8, float4 or float8), and none
- * is twice. Each bound, nbounds of them (see sm_col_bound_t), prunes the
+ * fixed-width type of 8 bytes or fewer (bool, int2, int4, int8, float4,
+ * float8, date or decimal64; a decimal64's vector is the values alone,
+ * its scale being the column's), and none is twice. Each bound, nbounds of them (see sm_col_bound_t), prunes the
  * row groups whose zonemaps hold no row that meets it, and drops no row:
  * the caller tests each row of the batches. A column that is not as above
  * or a bound on no live column is SM_ERR_INVALID.

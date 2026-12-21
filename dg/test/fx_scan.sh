@@ -192,6 +192,7 @@ explain() { # statement
 }
 for stmt in \
   "SELECT count(*), sum(x) FROM fx_rows WHERE x < 20000" \
+  "SELECT count(*) FROM fx_rows WHERE x < 5 AND id > 2" \
   "SELECT min(x), max(x), count(x) FROM fx_delta" \
   "SELECT count(*) FROM fx_dict WHERE x > -2147483648" \
   "SELECT x, count(*), sum(x) FROM fx_rows WHERE x < 20000 GROUP BY x" \
@@ -216,7 +217,6 @@ for stmt in \
   "SELECT count(*) FROM fx_row_store WHERE x < 2" \
   "SELECT sum(x::bigint) FROM fx_rows" \
   "SELECT count(DISTINCT x) FROM fx_rows" \
-  "SELECT count(*) FROM fx_rows WHERE x < 5 AND id > 2" \
   "SELECT x, id, count(*) FROM fx_rows GROUP BY x, id" \
   "SELECT x, count(*) FROM fx_rows GROUP BY x HAVING count(*) > 1" \
   "SELECT x + 1, count(*) FROM fx_delta GROUP BY x + 1" \

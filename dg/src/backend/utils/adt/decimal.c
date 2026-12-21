@@ -135,21 +135,6 @@ static char *dec_text(i128 v, int scale) {
  * ----------------------------------------------------------------------
  */
 
-/* Whether typmod names a precision and scale. */
-static bool is_valid_numeric_typmod(int32 typmod) {
-  return typmod >= (int32)VARHDRSZ;
-}
-
-/* typmod's precision. */
-static int numeric_typmod_precision(int32 typmod) {
-  return ((typmod - VARHDRSZ) >> 16) & 0xffff;
-}
-
-/* typmod's scale. */
-static int numeric_typmod_scale(int32 typmod) {
-  return (((typmod - VARHDRSZ) & 0x7ff) ^ 1024) - 1024;
-}
-
 /*
  * *v rounded to typmod's scale and checked against its precision, as an
  * assignment to numeric(p, s) does: ty rounds it; false with the error saved
