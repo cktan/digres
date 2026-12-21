@@ -1,16 +1,14 @@
 # COLSTATS_PLAN: statistics stored with each row group
 
-Status: in progress. For column store tables, it fixes dg issues 53
-and 96 ([`../ISSUE.md`](../ISSUE.md)). When it is
-built, it replaces [`COLANALYZE_PLAN.md`](COLANALYZE_PLAN.md) and
-the floor from the RG keys ([`COLSTORE.md`](COLSTORE.md#121-analyze)
-§12.1).
+Status: built. The code is `sm3/src/colstore/colstore.cc` (the
+stats key), `sm3/src/analyze/` (`ANALYZE`) and ty's `ty_hll.h`.
+For column store tables it fixes dg issues 53 and 96
+([`../ISSUE.md`](../ISSUE.md)).
 
-`ANALYZE` of a column store table reads 100 row groups (RGs). It
-sees nothing of the others. This plan stores a sketch of each
-column and a few random rows with each RG, when the RG is
-written. `ANALYZE` then merges what is stored, of every RG, and
-opens no file of a column group (CG).
+Each row group (RG) of a column store table stores a sketch of
+each column and a few random rows, when it is written. `ANALYZE`
+merges what is stored, of every RG, and opens no file of a column
+group (CG).
 
 It is a first version, made to be simple. §8 lists what can
 follow.
@@ -51,7 +49,7 @@ the rare ones.
 | `rno` | a row's number in a version of an RG |
 | sketch | the registers of a HyperLogLog, as `ty_hll.h` has them |
 | width | the bits of a hash that pick the register; 10 gives 1,024 registers |
-| stored rows | the random rows of an RG version that this plan stores |
+| stored rows | the random rows of an RG version that its stats key holds |
 | stats key | the versioned key that holds the sketches and the stored rows of one version of an RG |
 
 ---
@@ -99,8 +97,8 @@ of distinct keys already, and for a bloom filter their hashes.
 
 - **A full RG stores 30 rows.** An RG of fewer rows, as one that
   is full by its bytes or was compacted, stores its share: 30 for
-  each `rg_rows`, rounded up. So a row of a small RG does not
-  weigh more than a row of a full one.
+  each `rg_rows`, rounded up. So a row of a small RG weighs about
+  as much as a row of a full one.
 - **They are drawn by `floyd()`**, from a generator seeded by the
   `rg_id` and `ver`. The writer has every row in memory, so the
   draw reads nothing.
@@ -108,7 +106,7 @@ of distinct keys already, and for a bloom filter their hashes.
   form. A tuple older than an `ADD COLUMN` reads the column's
   missing value, as it does in a row store table.
 - **An annexed value is stored as its annex pointer**, and counts
-  as a wide value, as it does today.
+  as a wide value.
 
 ### 3.4 What ANALYZE does
 
@@ -147,16 +145,15 @@ In this order:
 
 1. No value repeats in the sample, and the sketch counts nine
    tenths of the rows that are not null, or more: unique (`-1`).
-2. Every value in the sample repeats, and the sketch is within
-   three of its standard errors of the sample's count: the
-   sample's count. A column of few values stays exact, with its
-   whole list of common values.
+2. Every value in the sample repeats, none is too wide to
+   compare, and the sketch is within three of its standard errors
+   of the sample's count: the sample's count. A column of few
+   values stays exact, with its whole list of common values.
 3. Otherwise the sketch's count, at least the sample's distinct
    values and at most the rows that are not null.
 
-These are the rules of today's estimator for a table whose every
-RG was read. The rules for a table read in part go, and so does
-the floor from the RG keys.
+The counts are of the rows in RGs. A count over a tenth of them
+is recorded as a fraction, which scales with the table.
 
 ---
 
@@ -186,11 +183,16 @@ the floor from the RG keys.
 
 ## 5. What it changes
 
-| | Today | With this plan |
+Against an `ANALYZE` that opens the files of 100 RGs, hashes
+their values into a sketch in memory, and takes a floor for the
+distinct count from the RG keys (`f414ac1b`), at 300 RGs:
+
+| | 100 RGs read | Stored in each RG |
 | --- | --- | --- |
 | RGs that count | 100 | all |
-| skewed column, 300 RGs (dg issue 53) | half of the true count | 93% |
-| a range of a clustered column (§6.1) | 0.12 to 2.08 of the true rows | 0.55 to 1.36, simulated |
+| skewed column (dg issue 53) | half of the true count | 99% |
+| a range of a clustered column (§6.1) | 0.16 to 2.2 of the true rows | 0.37 to 1.44 |
+| instructions of `ANALYZE` (§6.3) | 3,184 million | 323 million |
 | rows in the sample, at target 100 | 30,000 | 30 for each RG, at most 30,000 |
 | equal long values (dg issue 86) | the sample's count | counted once |
 
@@ -201,12 +203,15 @@ the floor from the RG keys.
   rows.
 - **A higher target does not make the sample larger** than the
   rows that are stored.
-- **A deleted value counts until its RG is compacted.** Today's
-  floor and sketch leave it out (dg issue 57). If each RG has ten
+- **A deleted value counts until its RG is compacted** (dg issue
+  57). If each RG has ten
   values in a tenth of its rows, and they are deleted, the count
   is 11 and not 1.
-- **A clustered column's count has the sketch's error**, up to 4%
-  in §6.2. The floor of today is within 0.4%.
+- **A clustered column's count has the sketch's error**, 3%
+  typically, and 7% in §6.2. The floor from the RG keys is exact
+  there.
+- **A rare value can be lost.** Two values that share a register
+  count as one: of 13 values, two do so in 7% of the cases.
 - **A small column store table has no column statistics.** A
   filter on it is estimated by the planner's defaults, 0.5% of
   the rows for an equality. A join with a large table can get a
@@ -226,13 +231,14 @@ estimate, over the true rows:
 
 | System | 5th percentile | Median | 95th percentile |
 | --- | --- | --- | --- |
-| digres, column store | 0.12 | 0.90 | 2.08 |
-| digres, row store | 0.05 | 0.54 | 3.85 |
+| digres, column store | 0.37 | 1.00 | 1.44 |
+| the same, 100 stored rows for each RG | 0.38 | 1.00 | 1.42 |
+| the same, 100 RGs read (`f414ac1b`) | 0.16 to 0.17 | 0.91 to 0.99 | 2.18 to 2.23 |
 | PostgreSQL 18.6 | 0.40 | 1.02 | 1.48 |
 
-**The cause for the column store is the 100 RGs.** The other 200
-leave gaps in the histogram. The row store's error is not this
-plan's.
+**30 stored rows are enough here.** A histogram has 100 parts,
+each of 1% of the rows. The rate changes within a part, and more
+rows do not show it.
 
 A simulation of the same kind of ranges, 5th to 95th percentile:
 
@@ -246,20 +252,17 @@ A simulation of the same kind of ranges, 5th to 95th percentile:
 
 ### 6.2 Distinct counts from stored sketches
 
-Measured in a prototype of the sketches alone, on `2d1806e0`:
-3,004,000 rows, 300 RGs, 12 columns. "Before" is `f241c2e7`,
-which had the floor and no sketch.
+3,004,000 rows, 300 RGs, 12 columns, target 100:
 
-| Column | True | Before | Width 8 | Width 10 | Width 12 |
-| --- | --- | --- | --- | --- | --- |
-| `nan_inf`: NaN and the infinities in each RG | 304 | 303 | 279 | 309 | 309 |
-| `overlap5`: 1 RG in 20 of the same 100 values | 386 | 385 | 394 | 372 | 374 |
-| `late30`: grows, 30 values of disorder | 3,034 | 2,347 to 2,529 | 3,129 | 3,049 | 3,013 |
-| `skewed`: log-uniform to 1,000,000 | 446,713 | 23,229 to 23,873 | 409,638 | 416,576 | 435,743 |
-| `null90`: nine tenths null | 49,887 | 39,624 to 47,222 | 49,304 | 49,989 | 49,652 |
-| `uniform100k` | 100,000 | 94,344 to 99,100 | 90,990 | 95,868 | 97,934 |
-| `clustered`: dg issue 37 | 3,004 | 3,000 | 3,129 | 3,024 | 2,982 |
-| `orders4`: 4 rows a value, ascending | 751,000 | 750,000 | 726,684 | 735,191 | 752,877 |
+| Column | True | 100 RGs read (`f414ac1b`) | Stored sketches |
+| --- | --- | --- | --- |
+| `skew`: log-uniform to 1,000,000 | 446,873 | 221,508 | 444,064 |
+| `null90`: nine tenths null | 49,877 | 44,105 | 49,059 |
+| `uni`: uniform | 100,001 | 99,864 | 96,633 |
+| `clust`: 1,000 rows a value, ascending | 3,004 | 3,000 | 3,222 |
+| `orders4`: 4 rows a value, ascending | 751,000 | 750,000 | 706,766 |
+| `txt` | 500 | 500 | 500 |
+| `seven` | 7 | 7 | 7 |
 
 The error of a sketch alone, over 100 to 2,000 random sets of
 each size from 100 to 1,000,000 values:
@@ -272,17 +275,23 @@ each size from 100 to 1,000,000 values:
 
 ### 6.3 Costs
 
-| Cost | Sketches, width 10 | 30 stored rows |
+On the table of §6.2, on the release build:
+
+| Cost | Without | With |
 | --- | --- | --- |
-| disk, of the RGs' bytes | +1.5%, measured | about +1%, estimated |
-| a bulk load, instructions | +0.3%, measured | not measured |
-| a seal, instructions | less than its variation, measured | not measured |
+| a bulk load, million instructions | 172,610 | 174,653 (+1.2%) |
+| `ANALYZE`, million instructions | 3,184 | 323 (-90%); 799 with 100 stored rows |
+| `ANALYZE`, time | 288 to 301 ms | 39 to 44 ms |
+| a stats key, before RocksDB compresses it | none | 6.5 KB of sketches and 3.0 KB of rows |
+| disk, of the CGs' 148 MB | none | at most +1.9% |
+
+A seal of the delta store was not measured. It writes an RG as a
+bulk load does.
 
 **`ANALYZE` reads every stats key**, so its cost grows with the
-table. For the 12 columns of §6.2, a key has 4.7 KB of sketches,
-measured, and about 3 KB of rows, estimated. 300 RGs are 2 MB.
-100,000 RGs, a billion rows, are about 800 MB. In memory, a merge
-of a million sketches of 10,000 values took 1.3 s.
+table. 300 RGs are 2.8 MB. 100,000 RGs, a billion rows, are about
+950 MB, by the same rate. In memory, a merge of a million
+sketches of 10,000 values took 1.3 s.
 
 ---
 
@@ -317,57 +326,12 @@ of a million sketches of 10,000 values took 1.3 s.
 
 Each is left out until a measure asks for it:
 
-1. More stored rows: 100 would cost about 3% of disk.
-2. A histogram for each CG.
+1. More stored rows. 100 are 10 KB for each RG, and make small
+   tables more exact. They do not help a range (§6.1).
+2. A histogram for each CG, for ranges.
 3. A merged result that `ANALYZE` keeps, so that the next one
    reads only the stats keys of new RGs. It is for a table of
    about 100,000 RGs.
 4. A plan that merges the stats keys with no `ANALYZE` run by the
    user. digres has no autovacuum, so statistics get old.
 5. Statistics of several columns together, from the stored rows.
-
----
-
-## 9. To decide
-
-1. **The tests that change** (§10, step 3). They check counts
-   that §5 gives up. They need approval before an edit.
-2. **30 rows or 100.** Recommended: start at 30. Step 2 measures
-   both. The number is not part of the format, so a later change
-   is for the RGs written after it.
-
-## 10. Steps
-
-1. **Sketches in ty.** `ty_hll.h` gets a pack, and a merge of
-   packed registers. `ty_chunk_build` makes the sketch. Tests, in
-   `ty/test`: a merge of two sketches equals the sketch of both
-   sets, in both forms; a damaged sketch is refused.
-2. **The stats key in sm3.** `rg_build_flush` writes it, and
-   `rg_job_t::end` erases it. Measure the disk, a load and a
-   seal, at 30 and 100 rows. Tests, in `test_colstore.cc`: the
-   key after a seal, a load, a compaction, an elimination, an
-   abort and a savepoint's rollback; the draw is uniform; an RG
-   of fewer rows stores its share.
-3. **`ANALYZE` reads the stats keys.** The rest of
-   `sample_columnar`, `rg_distinct_of`, and the sketch in memory
-   go. Tests, in `test_colstore.cc`: a skewed column, a range of
-   a clustered column, a deleted stored row, an added and a
-   dropped column, equal annexed values, and a table with no RG.
-   The tests that change:
-   - `test_colstore.cc`: the row shares of "ANALYZE samples a
-     column store table's row groups and delta" and "ANALYZE's
-     null fraction counts row groups and the delta"; the bounds
-     of the "ANALYZE's count from the RG keys" and "ANALYZE's
-     sketch" tests; "leaves out deleted values" and "leaves out a
-     dictionary's deleted values", whose rule goes.
-   - `sm/rel/test/test_colanalyze.rel`, and the column store
-     parts of the other `.rel` files that analyze.
-4. **digres.** `dg/test/estimate_drift.sh` gets a range of a
-   clustered column. `server.sh` and `fx_scan.sh` analyze small
-   column store tables: check what their plans need. Measure
-   `ANALYZE` against today's.
-5. **Documents.** `COLSTORE.md` §4.3, §11 and §12.1 get the
-   design. `COLANALYZE_PLAN.md` goes. dg issue 53 gets its
-   status.
-
-`sm1/mvcc` gets no scenario: sm1 knows no RG and no statistics.

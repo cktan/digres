@@ -1683,11 +1683,9 @@ inserts, then 1 row, do not seal, and 20 more do.
 
 ### dg issue 53: ANALYZE undercounts a skewed column's values
 
-**In progress since 2026-12-21 (P3), measured 2026-12-20 on
-`f241c2e7`; better for a column store table since 2026-12-21.
-Measured against PostgreSQL and at higher targets on 2026-12-21;
-the fix is planned in
-[`sm/COLSTATS_PLAN.md`](sm/COLSTATS_PLAN.md).** `ANALYZE` can
+**Open for a row store table (P3), where PostgreSQL has the same
+error; fixed for a column store table on 2026-12-21. Measured
+2026-12-20 on `f241c2e7`.** `ANALYZE` can
 record far too few distinct values for a column where a few
 values are common and many are rare. The planner then expects too
 many rows for a value that is not in the list of common values.
@@ -1710,25 +1708,15 @@ The floor from the RG keys does not help: the ranges of all RGs
 overlap.
 
 **Workaround.** A higher `default_statistics_target` for the
-`ANALYZE` helps a row store table: see "Measured again".
+`ANALYZE` helps a row store table: see the measures below.
 
-**Status.** A column store table's `ANALYZE` hashes every value
-of the RGs it reads into a sketch of each column
-([`sm/COLANALYZE_PLAN.md`](sm/COLANALYZE_PLAN.md),
-[`sm/COLSTORE.md`](sm/COLSTORE.md#121-analyze) §12.1). Measured
-on the release build, at target 100, over 5 samples:
+**Status.** Each row group of a column store table stores a
+sketch of each column, and `ANALYZE` merges those of every row
+group ([`sm/COLSTATS_PLAN.md`](sm/COLSTATS_PLAN.md)). At 300 row
+groups it records 444,064 of 446,873 values. A row store table is
+not changed.
 
-| RGs | Recorded | True |
-| --- | --- | --- |
-| 80, read whole | 186,225 | 191,656 |
-| 300 | 220,955 to 221,499 | 446,713 |
-| 1,000 | 218,533 to 225,610 | 774,218 |
-
-A table of 100 RGs or fewer is fixed. A larger one is better,
-but still low: the sketch's count is a floor, of the 100 RGs read.
-A row store table is not changed.
-
-**Measured again 2026-12-21**, on the data of the reproduction, 5
+**Measured 2026-12-21, before the fix**, on the data of the reproduction, 5
 `ANALYZE` runs for each target. PostgreSQL 18.6 is `ext/pg18.6`,
 the stock server. digres is `build/digres-release` for the column
 store, and the same table for the row store:
@@ -1752,11 +1740,9 @@ store, and the same table for the row store:
   `sm/sm3/src/analyze/sample.cc`), and the sketch counts their
   values.
 
-**What closes it.** For a larger column store table, a sketch of
-each column in each RG gives 416,576 at 300 RGs, for 1.5% more
-disk. [`sm/COLSTATS_PLAN.md`](sm/COLSTATS_PLAN.md) stores it with
-a few random rows of the RG. No fix is designed for a row store
-table, where the error is PostgreSQL's too.
+**What closes it.** No fix is designed for a row store table,
+where the error is PostgreSQL's too. To decide: whether to accept
+it and close this issue as won't fix, as for dg issues 44 and 92.
 
 ### dg issue 54: RELEASE can report success after sm aborts
 
@@ -1865,6 +1851,12 @@ they gave 1,000.
 **Closed 2026-12-20 (was P3), reproduced on `f241c2e7`.** The new
 overlap rule can raise the distinct estimate for an unclustered
 column using values that every row group has lost.
+
+**Since 2026-12-21** a deleted value counts again until its row
+group is compacted, at a fifth of its rows dead: the count is
+from the sketch that the row group stored when it was written
+([`sm/COLSTATS_PLAN.md`](sm/COLSTATS_PLAN.md) §5). This is
+accepted.
 
 **Reproduction.** In the debug build, load 120 row groups
 of 1,000 rows each. In each group, put one row for each
@@ -3044,8 +3036,8 @@ the run before.
 
 ### dg issue 96: a range of a clustered column is estimated badly
 
-**In progress for the column store since 2026-12-21 (P3),
-measured 2026-12-21 on the release build of 2026-12-20.** The planner's estimate of a range can be far from
+**Open for a row store table (P3); fixed for a column store table
+on 2026-12-21.** The planner's estimate of a range can be far from
 the true rows, for a column that grows with the row number.
 
 **Reproduction.** Make a table of 3,000,000 rows with a column
@@ -3055,19 +3047,27 @@ estimate over the true rows, for 5 runs of `ANALYZE`:
 
 | System | 5th percentile | Median | 95th percentile |
 | --- | --- | --- | --- |
-| digres, column store | 0.12 | 0.90 | 2.08 |
+| digres, column store, before the fix (`f414ac1b`) | 0.16 | 0.99 | 2.18 |
+| digres, column store, fixed | 0.37 | 1.00 | 1.44 |
 | digres, row store | 0.05 | 0.54 | 3.85 |
 | PostgreSQL 18.6 | 0.40 | 1.02 | 1.48 |
 
-**Cause.** `ANALYZE` of a column store table reads 100 of the 300
-row groups, and the others leave gaps in the histogram. The cause
+**Cause.** `ANALYZE` of a column store table read 100 of the 300
+row groups, and the others left gaps in the histogram. The cause
 for the row store was not looked at. Its sample is of runs of
 rows, not of rows drawn one by one
 ([`sm/STATISTICS.md`](sm/STATISTICS.md#94-the-sample) §9.4).
 
-**What closes it.** For the column store,
-[`sm/COLSTATS_PLAN.md`](sm/COLSTATS_PLAN.md): random rows of each
-row group. For the row store, find the cause first.
+**The fix.** Each row group stores 30 random rows, and `ANALYZE`
+samples those of every row group
+([`sm/COLSTATS_PLAN.md`](sm/COLSTATS_PLAN.md)). The error left is
+that of a histogram of 100 parts, as PostgreSQL's is.
+
+**What closes it.** For the row store, find the cause first.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`, "ANALYZE's histogram of
+a clustered column has no gap", and the ranges of
+`dg/test/estimate_drift.sh`.
 
 ## 4. RocksDB: known issues
 
