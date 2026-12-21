@@ -349,6 +349,89 @@ template <typename T, typename U> struct fp_div_op_t : fp_op_t<T, U> {
   }
 };
 
+/*
+ * The decimal64 operations, on the values alone: a vector holds the integers
+ * of one column, and its scale is the column's. A computed row holds at most
+ * 17 digits, so a sum of two cannot wrap, and a result fails if it has more
+ * than 17 digits (TY_DEC64_MAX_VALUE), as ty_dec64_add() fails.
+ */
+constexpr int64_t dec64_max = TY_DEC64_MAX_VALUE;
+
+/*
+ * a + b of two decimal64 of one scale. A result is in range if r + MAX, as
+ * an unsigned, is at most 2 * MAX: one compare finds both ends.
+ */
+struct dec64_add_op_t : lanes_t<int64_t, uint64_t> {
+  static constexpr uint64_t bad_bits = uint64_t(-1);
+  static constexpr bool undoes = true;
+  static vec_t vec(vec_t a, vec_t b, vec_t *bad) {
+    vec_t r = a + b;
+    *bad = (vec_t)((r + (vec_t){uint64_t(dec64_max), uint64_t(dec64_max)}) >
+                   (vec_t){uint64_t(2 * dec64_max), uint64_t(2 * dec64_max)});
+    return r;
+  }
+  static ty_errnum_t one(int64_t a, int64_t b, int64_t *r) {
+    return __builtin_add_overflow(a, b, r) || *r > dec64_max || *r < -dec64_max
+               ? TY_ERR_RANGE
+               : TY_OK;
+  }
+  static int64_t undo_a(int64_t r, int64_t b) {
+    return int64_t(uint64_t(r) - uint64_t(b));
+  }
+  static int64_t undo_b(int64_t r, int64_t a) {
+    return int64_t(uint64_t(r) - uint64_t(a));
+  }
+};
+
+/* a - b of two decimal64 of one scale, checked as the sum is. */
+struct dec64_sub_op_t : lanes_t<int64_t, uint64_t> {
+  static constexpr uint64_t bad_bits = uint64_t(-1);
+  static constexpr bool undoes = true;
+  static vec_t vec(vec_t a, vec_t b, vec_t *bad) {
+    vec_t r = a - b;
+    *bad = (vec_t)((r + (vec_t){uint64_t(dec64_max), uint64_t(dec64_max)}) >
+                   (vec_t){uint64_t(2 * dec64_max), uint64_t(2 * dec64_max)});
+    return r;
+  }
+  static ty_errnum_t one(int64_t a, int64_t b, int64_t *r) {
+    return __builtin_sub_overflow(a, b, r) || *r > dec64_max || *r < -dec64_max
+               ? TY_ERR_RANGE
+               : TY_OK;
+  }
+  static int64_t undo_a(int64_t r, int64_t b) {
+    return int64_t(uint64_t(r) + uint64_t(b));
+  }
+  static int64_t undo_b(int64_t r, int64_t a) {
+    return int64_t(uint64_t(a) - uint64_t(r));
+  }
+};
+
+/*
+ * a * b of two decimal64, a decimal64: the product is made in 128 bits, one
+ * lane at a time, as neither NEON nor SSE multiplies 64 bits by 64 bits,
+ * and fails if it has more than 17 digits.
+ */
+struct dec64_mul_op_t : lanes_t<int64_t, uint64_t> {
+  static constexpr uint64_t bad_bits = 1;
+  static constexpr bool undoes = false;
+  /* The product in *r, and 1 if it has more than 17 digits. */
+  static uint64_t lane(int64_t a, int64_t b, int64_t *r) {
+    const ty_int128_t p = (ty_int128_t)a * b;
+    *r = int64_t(p);
+    return p > dec64_max || p < -dec64_max;
+  }
+  static vec_t vec(vec_t a, vec_t b, vec_t *bad) {
+    int64_t r0, r1;
+    const uint64_t o0 = lane(int64_t(a[0]), int64_t(b[0]), &r0);
+    const uint64_t o1 = lane(int64_t(a[1]), int64_t(b[1]), &r1);
+    *bad = (vec_t){o0, o1};
+    return (vec_t){uint64_t(r0), uint64_t(r1)};
+  }
+  static ty_errnum_t one(int64_t a, int64_t b, int64_t *r) {
+    return lane(a, b, r) ? TY_ERR_RANGE : TY_OK;
+  }
+};
+
 /* 16 rows' bytes in a vector. */
 typedef uint8_t bytes_t __attribute__((vector_size(16)));
 
@@ -836,6 +919,237 @@ int tyvec_fp64_div(uint32_t n, uint8_t *flag_a, const double *a,
                    std::vector<ty_rowerr_t> &err) {
   return arith_vec<fp_div_op_t<double, uint64_t>>(n, flag_a, a, flag_b, b, out,
                                                   err);
+}
+
+/* out = a + b of each row computed, of decimal64 of one scale; see ty_vec.h. */
+int tyvec_dec64_add(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                    const uint8_t *flag_b, const int64_t *b, int64_t *out,
+                    std::vector<ty_rowerr_t> &err) {
+  return arith_vec<dec64_add_op_t>(n, flag_a, a, flag_b, b, out, err);
+}
+
+/* out = a - b of each row computed, of decimal64 of one scale. */
+int tyvec_dec64_sub(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                    const uint8_t *flag_b, const int64_t *b, int64_t *out,
+                    std::vector<ty_rowerr_t> &err) {
+  return arith_vec<dec64_sub_op_t>(n, flag_a, a, flag_b, b, out, err);
+}
+
+/* out = a * b of each row computed, a decimal64 of at most 17 digits. */
+int tyvec_dec64_mul(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                    const uint8_t *flag_b, const int64_t *b, int64_t *out,
+                    std::vector<ty_rowerr_t> &err) {
+  return arith_vec<dec64_mul_op_t>(n, flag_a, a, flag_b, b, out, err);
+}
+
+/*
+ * out = a * b of each row, exact, in 128 bits: two decimal64 of 17 digits
+ * have a product of at most 34, so no row fails and every row is computed.
+ * 1. Merge flag_b into flag_a, 16 rows at a time.
+ * 2. Multiply each pair to 128 bits: on aarch64, one mul and one smulh.
+ */
+int tyvec_dec64_widemul(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                        const uint8_t *flag_b, const int64_t *b,
+                        ty_int128_t *out) {
+  if (nullptr != flag_b) {
+    ty_bitor_vec(n, flag_a, flag_b, nullptr);
+  }
+  for (uint32_t i = 0; i < n; i++) {
+    out[i] = (ty_int128_t)a[i] * b[i];
+  }
+  return 0;
+}
+
+/* out = a, each row's value as a decimal128 of the same scale. */
+int tyvec_dec64_to_dec128(uint32_t n, const int64_t *a, ty_int128_t *out) {
+  for (uint32_t i = 0; i < n; i++) {
+    out[i] = a[i];
+  }
+  return 0;
+}
+
+namespace {
+
+/*
+ * An operation OP on two vectors of decimal128, one row at a time: 128 bits
+ * have no vector instruction. OP::one() gives a row's result and whether it
+ * fails. A row is computed whatever its flags: it cannot trap. A failing row
+ * is marked if it is computed, which a branch no row takes finds.
+ */
+template <typename OP>
+int wide_vec(uint32_t n, uint8_t *flag, const ty_int128_t *a,
+             const uint8_t *flag_b, const ty_int128_t *b, ty_int128_t *out,
+             std::vector<ty_rowerr_t> &err) {
+  int marked = 0;
+  for (uint32_t i = 0; i < n; i++) {
+    if (nullptr != flag_b) {
+      flag[i] |= flag_b[i];
+    }
+    ty_int128_t r;
+    const bool fails = OP::one(a[i], b[i], &r);
+    out[i] = r;
+    if (TY_UNLIKELY(fails && 0 == (flag[i] & TY_VEC_SKIP))) {
+      flag[i] |= TY_VEC_ERROR;
+      err.push_back({i, uint8_t(TY_ERR_RANGE)});
+      marked = 1;
+    }
+  }
+  return marked;
+}
+
+/* Whether v has more than 36 digits. */
+inline bool dec128_out(ty_int128_t v) {
+  return v > TY_DEC128_MAX_VALUE || v < -TY_DEC128_MAX_VALUE;
+}
+
+struct dec128_add_op_t {
+  static bool one(ty_int128_t a, ty_int128_t b, ty_int128_t *r) {
+    return __builtin_add_overflow(a, b, r) | dec128_out(*r);
+  }
+};
+struct dec128_sub_op_t {
+  static bool one(ty_int128_t a, ty_int128_t b, ty_int128_t *r) {
+    return __builtin_sub_overflow(a, b, r) | dec128_out(*r);
+  }
+};
+struct dec128_mul_op_t {
+  static bool one(ty_int128_t a, ty_int128_t b, ty_int128_t *r) {
+    return __builtin_mul_overflow(a, b, r) | dec128_out(*r);
+  }
+};
+
+} // namespace
+
+/* out = a + b of each row computed, of decimal128 of one scale. */
+int tyvec_dec128_add(uint32_t n, uint8_t *flag_a, const ty_int128_t *a,
+                     const uint8_t *flag_b, const ty_int128_t *b,
+                     ty_int128_t *out, std::vector<ty_rowerr_t> &err) {
+  return wide_vec<dec128_add_op_t>(n, flag_a, a, flag_b, b, out, err);
+}
+
+/* out = a - b of each row computed, of decimal128 of one scale. */
+int tyvec_dec128_sub(uint32_t n, uint8_t *flag_a, const ty_int128_t *a,
+                     const uint8_t *flag_b, const ty_int128_t *b,
+                     ty_int128_t *out, std::vector<ty_rowerr_t> &err) {
+  return wide_vec<dec128_sub_op_t>(n, flag_a, a, flag_b, b, out, err);
+}
+
+/* out = a * b of each row computed, a decimal128 of at most 36 digits. */
+int tyvec_dec128_mul(uint32_t n, uint8_t *flag_a, const ty_int128_t *a,
+                     const uint8_t *flag_b, const ty_int128_t *b,
+                     ty_int128_t *out, std::vector<ty_rowerr_t> &err) {
+  return wide_vec<dec128_mul_op_t>(n, flag_a, a, flag_b, b, out, err);
+}
+
+/* out = a op b, a bool, of decimal128 of one scale, in every row. */
+#define CMP128_FN(NAME, OP)                                                    \
+  int tyvec_dec128_##NAME(uint32_t n, uint8_t * /* flag */,                    \
+                          const ty_int128_t *a, const ty_int128_t *b,          \
+                          uint8_t *out) {                                      \
+    for (uint32_t i = 0; i < n; i++) {                                         \
+      out[i] = a[i] OP b[i];                                                   \
+    }                                                                          \
+    return 0;                                                                  \
+  }
+CMP128_FN(eq, ==)
+CMP128_FN(ne, !=)
+CMP128_FN(lt, <)
+CMP128_FN(le, <=)
+CMP128_FN(gt, >)
+CMP128_FN(ge, >=)
+
+/*
+ * *sum += the sum of the rows counted, those with neither TY_VEC_NOTVALID
+ * nor TY_VEC_NULL; *count += their number. A decimal64's value has at most
+ * 17 digits, so the sum of 2^32 rows has at most 27: it never fails.
+ * 1. Add each vector of 2 values to a vector of 2 sums, in 64 bits. A
+ *    value is below 10^17, under 2^57, so 64 adds to a lane stay under
+ *    2^63: after 8 groups of 16 rows, add the 2 sums to the total, in 128
+ *    bits, and clear them.
+ * 2. A group of 16 rows, none of them not counted, which two words of its
+ *    flags show, is added whole. Another group has the value of each row
+ *    not counted zeroed first, by a mask that for_lanes() makes of its
+ *    flags; the rows counted are counted by the same mask.
+ * 3. The rows past the last 16, one at a time.
+ */
+int tyvec_dec64_sum(uint32_t n, const uint8_t *flag, const int64_t *a,
+                    ty_int128_t *sum, uint64_t *count) {
+  typedef uint64_t vec_t __attribute__((vector_size(16)));
+  typedef int64_t svec_t __attribute__((vector_size(16)));
+  constexpr uint64_t not_counted = 0x0303030303030303ull;
+  constexpr size_t groups_per_flush = 8;
+  svec_t acc = {};
+  vec_t masked_rows = {};
+  ty_int128_t total = 0;
+  uint64_t rows = 0;
+  size_t i = 0;
+  const size_t whole = n - n % 16;
+  for (size_t g = 0; i < whole; i += 16) {
+    uint64_t w0, w1;
+    memcpy(&w0, flag + i, 8);
+    memcpy(&w1, flag + i + 8, 8);
+    if (0 == ((w0 | w1) & not_counted)) {
+      for (size_t k = 0; k < 16; k += 2) {
+        svec_t v;
+        memcpy(&v, a + i + k, 16);
+        acc += v;
+      }
+      rows += 16;
+    } else {
+      bytes_t f;
+      memcpy(&f, flag + i, 16);
+      const bytes_t counted =
+          (bytes_t)((f & uint8_t(TY_VEC_NOTVALID | TY_VEC_NULL)) == 0);
+      for_lanes<sizeof(int64_t)>(counted, i,
+                                 [&](bytes_t mask, size_t row)
+                                     __attribute__((always_inline)) {
+                                       vec_t v;
+                                       memcpy(&v, a + row, 16);
+                                       const vec_t m = (vec_t)mask;
+                                       acc += (svec_t)(v & m);
+                                       masked_rows += m & 1;
+                                     });
+    }
+    if (++g == groups_per_flush) {
+      total += (ty_int128_t)acc[0] + acc[1];
+      acc = svec_t{};
+      g = 0;
+    }
+  }
+  total += (ty_int128_t)acc[0] + acc[1];
+  rows += masked_rows[0] + masked_rows[1];
+  for (; i < n; i++) {
+    if (0 == (flag[i] & (TY_VEC_NOTVALID | TY_VEC_NULL))) {
+      total += a[i];
+      rows++;
+    }
+  }
+  *sum += total;
+  *count += rows;
+  return 0;
+}
+
+/*
+ * *sum += the sum of the rows counted, and *count += their number, of
+ * decimal128. Fails with RANGE, and leaves both as they were, if the sum has
+ * more than 36 digits: 128 bits wrap, so each add is checked.
+ */
+int tyvec_dec128_sum(uint32_t n, const uint8_t *flag, const ty_int128_t *a,
+                     ty_int128_t *sum, uint64_t *count) {
+  ty_int128_t total = *sum;
+  uint64_t c = 0;
+  bool wrapped = false;
+  for (uint32_t i = 0; i < n; i++) {
+    const bool counted = 0 == (flag[i] & (TY_VEC_NOTVALID | TY_VEC_NULL));
+    wrapped |= __builtin_add_overflow(total, counted ? a[i] : 0, &total);
+    c += counted;
+  }
+  if (TY_UNLIKELY(wrapped || dec128_out(total))) {
+    return ty_err_range();
+  }
+  *sum = total;
+  *count += c;
+  return 0;
 }
 
 /* out = 1 for each null row, and 0 for another; see ty_vec.h. */

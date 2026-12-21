@@ -1564,3 +1564,313 @@ TEST_CASE("a vector compare of bools over its input") {
     }
   }
 }
+
+namespace {
+
+/* A decimal64's largest value, and a decimal128's. */
+const int64_t dec64_max = TY_DEC64_MAX_VALUE;
+const ty_int128_t dec128_max = TY_DEC128_MAX_VALUE;
+
+/*
+ * The operations on decimal64 values at scale 2 (a product has scale 4), as
+ * check_rows() takes them: the vector's, which marks its failing rows, and
+ * the scalar's.
+ */
+#define DEC_OP(NAME, T, TYPE, DT, SCALE)                                       \
+  struct TYPE##_##NAME##_op {                                                  \
+    static int mark(uint32_t n, uint8_t *f, const T *a, const uint8_t *g,      \
+                    const T *b, T *out, std::vector<ty_rowerr_t> &err) {       \
+      return tyvec_##TYPE##_##NAME(n, f, a, g, b, out, err);                   \
+    }                                                                          \
+    static int one(T a, T b, T *r) {                                           \
+      DT x{a, 2}, y{b, 2}, z{0, 0};                                            \
+      const int rc = ty_##TYPE##_##NAME(&x, &y, &z);                           \
+      *r = z.value;                                                            \
+      return rc;                                                               \
+    }                                                                          \
+  };
+DEC_OP(add, int64_t, dec64, ty_dec64_t, 2)
+DEC_OP(sub, int64_t, dec64, ty_dec64_t, 2)
+DEC_OP(mul, int64_t, dec64, ty_dec64_t, 4)
+DEC_OP(add, ty_int128_t, dec128, ty_dec128_t, 2)
+DEC_OP(sub, ty_int128_t, dec128, ty_dec128_t, 2)
+DEC_OP(mul, ty_int128_t, dec128, ty_dec128_t, 4)
+
+/* A random value of at most max in magnitude: small, large, or an edge. */
+template <typename T> T dec_value(std::mt19937_64 &rng, T max) {
+  switch (rng() % 6) {
+  case 0:
+    return max;
+  case 1:
+    return -max;
+  case 2:
+    return T(rng() % 3) - 1;
+  case 3:
+    return T((max / 3) * (T(rng() % 7) - 3) / 3);
+  case 4:
+    return T(int64_t(rng() % 20001) - 10000);
+  default: {
+    ty_int128_t r = ty_int128_t(rng()) << 64 | rng();
+    r = (r < 0 ? -(r + 1) : r) % (ty_int128_t(max) + 1);
+    return T(rng() % 2 ? -r : r);
+  }
+  }
+}
+
+/*
+ * OP agrees with the scalar decimal operation on random rows, some of which
+ * fail with RANGE, at each place of the results.
+ * 1. For sizes around 16 rows and the blocks of 256: rows of valid
+ *    decimals, near and far from the edge; a row in five not valid, another
+ *    in five null, and another in nine failed, with any value.
+ * 2. Check the rows at each place.
+ * 3. Some runs failed, and some did not.
+ */
+template <typename OP, typename T> void check_dec_random(T max, bool one_ok) {
+  std::mt19937_64 rng(31);
+  int failed = 0, passed = 0;
+  for (uint32_t n : {0u, 1u, 15u, 16u, 17u, 33u, 255u, 256u, 257u, 1003u}) {
+    for (uint32_t pass = 0; pass < 4; pass++) {
+      std::vector<T> a(n), b(n);
+      std::vector<uint8_t> flag(n);
+      for (uint32_t i = 0; i < n; i++) {
+        flag[i] = (0 == rng() % 5 ? TY_VEC_NOTVALID : 0) |
+                  (0 == rng() % 5 ? TY_VEC_NULL : 0) |
+                  (0 == rng() % 9 ? TY_VEC_ERROR : 0);
+        const bool any = 0 != flag[i];
+        // A computed row is a valid decimal; others hold anything.
+        a[i] =
+            any ? T(ty_int128_t(rng()) << 64 | rng()) : dec_value<T>(rng, max);
+        b[i] =
+            any ? T(ty_int128_t(rng()) << 64 | rng()) : dec_value<T>(rng, max);
+      }
+      for (place_t place : {OWN, INTO_A, INTO_B, ONE}) {
+        if (ONE == place && !one_ok) {
+          continue;
+        }
+        (check_rows<OP, T>(a, b, flag, place) < 0 ? passed : failed)++;
+      }
+    }
+  }
+  CHECK(passed > 10);
+  CHECK(failed > 10);
+}
+
+} // namespace
+
+// Verify that decimal64's add, sub and mul fail as the scalars do.
+// 1. Random rows of valid decimals, at each place of the results.
+// 2. The edges: MAX + 1, -MAX - 1, MAX - -1 and MAX * 2 fail; MAX + 0,
+//    MAX - MAX and MAX * 1 fit; 10^9 * 10^8 fails, 10^8 * 10^8 fits.
+TEST_CASE(
+    "a vector of decimal64 adds, subtracts and multiplies as the scalars") {
+  // 1. Random rows. The sum of two, with add and sub; in place, but add's
+  //    one array for all.
+  check_dec_random<dec64_add_op, int64_t>(dec64_max, false);
+  check_dec_random<dec64_sub_op, int64_t>(dec64_max, true);
+  check_dec_random<dec64_mul_op, int64_t>(dec64_max, true);
+  // 2. The edges, at each place among 37 rows.
+  check_pair<dec64_add_op, int64_t>(dec64_max, 1, false);
+  check_pair<dec64_add_op, int64_t>(-dec64_max, -1, false);
+  check_pair<dec64_add_op, int64_t>(dec64_max, 0, true);
+  check_pair<dec64_add_op, int64_t>(dec64_max, -dec64_max, true);
+  check_pair<dec64_sub_op, int64_t>(dec64_max, -1, false);
+  check_pair<dec64_sub_op, int64_t>(-dec64_max, 1, false);
+  check_pair<dec64_sub_op, int64_t>(dec64_max, dec64_max, true);
+  check_pair<dec64_mul_op, int64_t>(dec64_max, 2, false);
+  check_pair<dec64_mul_op, int64_t>(dec64_max, 1, true);
+  check_pair<dec64_mul_op, int64_t>(-dec64_max, 1, true);
+  check_pair<dec64_mul_op, int64_t>(1000000000, 100000000, false);
+  check_pair<dec64_mul_op, int64_t>(100000000, 100000000, true);
+  check_pair<dec64_mul_op, int64_t>(100000000, -999999999, true);
+  check_pair<dec64_mul_op, int64_t>(dec64_max, dec64_max, false);
+}
+
+// Verify that decimal128's add, sub and mul fail as the scalars do.
+// 1. Random rows of valid decimals, at each place of the results.
+// 2. The edges: MAX + 1 and MAX * 2 fail; MAX + 0, MAX - MAX and MAX * 1
+//    fit; 10^18 * 10^18 fails, 10^18 * 10^17 fits.
+TEST_CASE(
+    "a vector of decimal128 adds, subtracts and multiplies as the scalars") {
+  const ty_int128_t e18 = 1000000000000000000LL;
+  check_dec_random<dec128_add_op, ty_int128_t>(dec128_max, false);
+  check_dec_random<dec128_sub_op, ty_int128_t>(dec128_max, true);
+  check_dec_random<dec128_mul_op, ty_int128_t>(dec128_max, true);
+  check_pair<dec128_add_op, ty_int128_t>(dec128_max, 1, false);
+  check_pair<dec128_add_op, ty_int128_t>(-dec128_max, -1, false);
+  check_pair<dec128_add_op, ty_int128_t>(dec128_max, -dec128_max, true);
+  check_pair<dec128_sub_op, ty_int128_t>(dec128_max, -1, false);
+  check_pair<dec128_sub_op, ty_int128_t>(dec128_max, dec128_max, true);
+  check_pair<dec128_mul_op, ty_int128_t>(dec128_max, 2, false);
+  check_pair<dec128_mul_op, ty_int128_t>(dec128_max, 1, true);
+  check_pair<dec128_mul_op, ty_int128_t>(e18, e18, false);
+  check_pair<dec128_mul_op, ty_int128_t>(e18, e18 / 10, true);
+  check_pair<dec128_mul_op, ty_int128_t>(dec128_max, dec128_max, false);
+}
+
+// Verify the exact product of two decimal64, and the widening.
+// 1. Rows of valid values, with flags in each input: the product is exact,
+//    and flag_a gets flag_b's bits ORed in; flag_b stays.
+// 2. The extremes: MAX * MAX and MAX * -MAX are exact in 128 bits.
+// 3. to_dec128 keeps each value.
+TEST_CASE("decimal64 widens, and its product in 128 bits is exact") {
+  std::mt19937_64 rng(37);
+  for (uint32_t n : {0u, 1u, 15u, 16u, 17u, 257u, 1003u}) {
+    std::vector<int64_t> a(n), b(n);
+    std::vector<uint8_t> f(n), g(n);
+    for (uint32_t i = 0; i < n; i++) {
+      a[i] = dec_value<int64_t>(rng, dec64_max);
+      b[i] = dec_value<int64_t>(rng, dec64_max);
+      f[i] = rng() % 7 == 0 ? TY_VEC_NULL : 0;
+      g[i] = rng() % 5 == 0 ? TY_VEC_NOTVALID : 0;
+    }
+    a.push_back(dec64_max), b.push_back(dec64_max);
+    f.push_back(0), g.push_back(0);
+    std::vector<ty_int128_t> out(n + 2, 77), wide(n + 2, 77);
+    std::vector<uint8_t> want = f, g_was = g;
+    for (uint32_t i = 0; i < n + 1; i++) {
+      want[i] |= g[i];
+    }
+    // 1. and 2.
+    REQUIRE(0 == tyvec_dec64_widemul(n + 1, f.data(), a.data(), g.data(),
+                                     b.data(), out.data()));
+    CHECK(f == want);
+    CHECK(g == g_was);
+    for (uint32_t i = 0; i < n + 1; i++) {
+      CHECK(out[i] == (ty_int128_t)a[i] * b[i]);
+    }
+    CHECK(out[n] == (ty_int128_t)dec64_max * dec64_max);
+    CHECK(out[n + 1] == 77);
+    // 3.
+    REQUIRE(0 == tyvec_dec64_to_dec128(n + 1, a.data(), wide.data()));
+    for (uint32_t i = 0; i < n + 1; i++) {
+      CHECK(wide[i] == a[i]);
+    }
+    CHECK(wide[n + 1] == 77);
+  }
+  // 2. No flag_b.
+  int64_t x[2] = {-dec64_max, 3}, y[2] = {dec64_max, -4};
+  uint8_t fl[2] = {0, 0};
+  ty_int128_t r[2];
+  REQUIRE(0 == tyvec_dec64_widemul(2, fl, x, nullptr, y, r));
+  CHECK(r[0] == -(ty_int128_t)dec64_max * dec64_max);
+  CHECK(r[1] == -12);
+}
+
+// Verify the decimal128 compares against the integers' order.
+// 1. Pairs of values, equal and one apart, at the ends and across the
+//    64-bit halves.
+// 2. Each compare gives the answer of the C operator, at every row.
+TEST_CASE("a vector compare of decimal128 is the order of the values") {
+  std::vector<ty_int128_t> vals = {0,
+                                   1,
+                                   -1,
+                                   dec128_max,
+                                   -dec128_max,
+                                   ty_int128_t(1) << 64,
+                                   (ty_int128_t(1) << 64) - 1,
+                                   -(ty_int128_t(1) << 64),
+                                   -(ty_int128_t(1) << 64) + 1,
+                                   ty_int128_t(1) << 63,
+                                   -(ty_int128_t(1) << 63)};
+  std::vector<ty_int128_t> a, b;
+  for (ty_int128_t x : vals) {
+    for (ty_int128_t y : vals) {
+      a.push_back(x), b.push_back(y);
+    }
+  }
+  const uint32_t n = uint32_t(a.size());
+  std::vector<uint8_t> flag(n, 0), out(n + 1, 9);
+  struct fn_t {
+    int (*vec)(uint32_t, uint8_t *, const ty_int128_t *, const ty_int128_t *,
+               uint8_t *);
+    bool (*one)(ty_int128_t, ty_int128_t);
+  };
+  const fn_t fns[] = {
+      {tyvec_dec128_eq, [](ty_int128_t x, ty_int128_t y) { return x == y; }},
+      {tyvec_dec128_ne, [](ty_int128_t x, ty_int128_t y) { return x != y; }},
+      {tyvec_dec128_lt, [](ty_int128_t x, ty_int128_t y) { return x < y; }},
+      {tyvec_dec128_le, [](ty_int128_t x, ty_int128_t y) { return x <= y; }},
+      {tyvec_dec128_gt, [](ty_int128_t x, ty_int128_t y) { return x > y; }},
+      {tyvec_dec128_ge, [](ty_int128_t x, ty_int128_t y) { return x >= y; }},
+  };
+  for (const fn_t &fn : fns) {
+    REQUIRE(0 == fn.vec(n, flag.data(), a.data(), b.data(), out.data()));
+    for (uint32_t i = 0; i < n; i++) {
+      CHECK(out[i] == fn.one(a[i], b[i]));
+    }
+    CHECK(out[n] == 9);
+  }
+}
+
+// Verify the sums of decimal64 and decimal128.
+// 1. Random rows and flags at many sizes: the sum and the count are those
+//    of the rows with neither bit NOTVALID nor NULL, and they add to what
+//    the caller had.
+// 2. Many rows of the largest values: the sum is exact, past 64 bits.
+// 3. A decimal128 sum past 36 digits fails with RANGE, and changes neither
+//    its sum nor its count; a sum that wraps 128 bits fails too.
+TEST_CASE("the sum of a decimal vector is exact in 128 bits") {
+  std::mt19937_64 rng(41);
+  for (uint32_t n : {0u, 1u, 15u, 16u, 17u, 31u, 255u, 256u, 1003u, 5000u}) {
+    // 1. Random rows.
+    std::vector<int64_t> a(n);
+    std::vector<ty_int128_t> w(n);
+    std::vector<uint8_t> flag(n);
+    ty_int128_t want = 5;
+    uint64_t want_count = 3;
+    for (uint32_t i = 0; i < n; i++) {
+      a[i] = dec_value<int64_t>(rng, dec64_max);
+      w[i] = dec_value<ty_int128_t>(rng, dec128_max / 100000);
+      flag[i] = (0 == rng() % 4 ? TY_VEC_NOTVALID : 0) |
+                (0 == rng() % 4 ? TY_VEC_NULL : 0) |
+                (0 == rng() % 9 ? TY_VEC_ERROR : 0);
+    }
+    ty_int128_t want_w = want;
+    for (uint32_t i = 0; i < n; i++) {
+      if (0 == (flag[i] & (TY_VEC_NOTVALID | TY_VEC_NULL))) {
+        want += a[i], want_w += w[i];
+        want_count++;
+      }
+    }
+    ty_int128_t sum = 5, sum_w = 5;
+    uint64_t count = 3, count_w = 3;
+    REQUIRE(0 == tyvec_dec64_sum(n, flag.data(), a.data(), &sum, &count));
+    REQUIRE(0 == tyvec_dec128_sum(n, flag.data(), w.data(), &sum_w, &count_w));
+    CHECK(sum == want);
+    CHECK(count == want_count);
+    CHECK(sum_w == want_w);
+    CHECK(count_w == want_count);
+  }
+  // 2. 1,000,000 rows of MAX, and of -MAX, with the rows not counted at
+  //    a different value.
+  const uint32_t big = 1000003;
+  std::vector<int64_t> top(big, dec64_max);
+  std::vector<uint8_t> none(big, 0);
+  top[7] = -dec64_max;
+  none[5] = TY_VEC_NULL;
+  none[big - 1] = TY_VEC_NOTVALID;
+  ty_int128_t s = 0;
+  uint64_t c = 0;
+  REQUIRE(0 == tyvec_dec64_sum(big, none.data(), top.data(), &s, &c));
+  CHECK(s == ty_int128_t(dec64_max) * (big - 3) - dec64_max);
+  CHECK(c == big - 2);
+  // 3. A decimal128 sum past 36 digits, and one that wraps.
+  std::vector<ty_int128_t> two = {dec128_max, 1};
+  std::vector<uint8_t> f2 = {0, 0};
+  ty_int128_t s2 = 9;
+  uint64_t c2 = 4;
+  CHECK(-1 == tyvec_dec128_sum(2, f2.data(), two.data(), &s2, &c2));
+  CHECK(TY_ERR_RANGE == ty_errnum());
+  CHECK(s2 == 9);
+  CHECK(c2 == 4);
+  std::vector<ty_int128_t> wrap(500, dec128_max);
+  std::vector<uint8_t> f3(500, 0);
+  CHECK(-1 == tyvec_dec128_sum(500, f3.data(), wrap.data(), &s2, &c2));
+  CHECK(s2 == 9);
+  // The same rows, each hiding in a row not counted, add nothing.
+  std::vector<uint8_t> f4(2, TY_VEC_NULL);
+  CHECK(0 == tyvec_dec128_sum(2, f4.data(), two.data(), &s2, &c2));
+  CHECK(s2 == 9);
+  CHECK(c2 == 4);
+}

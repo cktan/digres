@@ -375,7 +375,7 @@ int  ty_run(ty_run_t *run, uint32_t n, const ty_arg_t *args,
 
 | Part | Why not now |
 | --- | --- |
-| decimals, dates, text | they have no vector operations yet; text needs memory for its results |
+| dates, text | they have no vector operations yet; text needs memory for its results. The decimals have `tyvec_dec64_*` and `tyvec_dec128_*` (DESIGN.md §21), but no program of this plan names them yet |
 | vector-with-constant operations | `splat` serves; one costs a copy of `n` values |
 | aggregates | a program is an expression; an aggregate keeps a state across batches |
 | a caller in sm or in digres | the step after; this plan makes the engine and its tests |

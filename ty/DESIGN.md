@@ -1131,6 +1131,35 @@ compares, and the flag and bool operations are built.
   codes do not change, so the dictionary keeps its order, and
   the CG's dictionary is not written.
 
+- **The decimals are on the values alone**: `tyvec_dec64_add`,
+  `_sub` and `_mul`, and `tyvec_dec128_add`, `_sub` and `_mul`.
+  A decimal's vector is its integers, as a column's scale is
+  static. The caller puts both operands to one scale for add and
+  sub, and adds the scales for mul. A result with more digits
+  than the type holds, 17 or 36, is RANGE, as the scalars of §6
+  and the decimal header fail. The compares of a decimal64 are
+  the int64's, as the values order as the decimals do;
+  `tyvec_dec128_eq` and the others are for a decimal128.
+- **Add and sub of a decimal64 run on vector instructions.** The
+  sum of two values of 17 digits cannot wrap, so one unsigned
+  compare of `r + MAX` against `2 * MAX` finds both ends. A
+  product is one row at a time, in 128 bits, as the int64's is.
+  Everything of 128 bits is one row at a time: neither NEON nor
+  SSE has 128-bit integers.
+- **`tyvec_dec64_widemul` is the exact product in 128 bits**: two
+  values of 17 digits have a product of at most 34. It cannot
+  fail, so a plan that must not fail on a product multiplies in
+  128 bits, as DuckDB does. `tyvec_dec64_to_dec128` widens.
+- **The sums are `tyvec_dec64_sum` and `tyvec_dec128_sum`**:
+  `*sum += ` the rows counted, `*count += ` their number, for a
+  batch of a hash aggregate. A decimal64's adds 2 values to 2
+  sums in 64 bits, as 64 values under 10^17 cannot overflow,
+  and adds those to the 128-bit total every 128 rows. A group of
+  16 rows with none not counted takes no mask. On Neoverse-V2 at
+  `-O3`: 0.17 ns a row, against 0.50 for a scalar loop in 128
+  bits. A decimal128's fails with RANGE past 36 digits, and
+  changes nothing then.
+
 The tests are `test/test_vec.cc`: each row against the scalar
 `ty_intN_add`, `_sub`, `_mul`, `_div` and `_mod`, at sizes around
 the vector's lanes and the loop's blocks; each failing row marked

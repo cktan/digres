@@ -56,6 +56,44 @@
  *       dividend is not and the divisor is finite; DIVZERO on one divided
  *       by 0, unless a[i] is NaN. out may be a, b or both.
  *
+ *
+ * The decimals, on the values alone. A decimal64's vector is an int64_t array
+ * of values, a decimal128's an array of ty_int128_t; the scale is the
+ * column's, so the caller adds the scales of a product, puts an operand of
+ * add, sub or a compare to the other's scale first, and checks that a scale
+ * fits (17 for a decimal64, 36 for a decimal128). A computed row holds at
+ * most 17 digits (decimal64) or 36 (decimal128).
+ *
+ *   tyvec_dec64_add(n, flag_a, a, flag_b, b, out, err), and _sub, _mul
+ *       out[i] = a[i] + b[i], a[i] - b[i] or a[i] * b[i] of two decimal64 of
+ *       one scale (a product has the sum of the scales): RANGE on a row
+ *       whose result has more than 17 digits, as ty_dec64_add() and
+ *       ty_dec64_mul() fail. Add and sub run on vector instructions; mul
+ *       multiplies in 128 bits, a row at a time. out may be a or b.
+ *   tyvec_dec64_widemul(n, flag_a, a, flag_b, b, out)
+ *       out[i] = a[i] * b[i] as a decimal128 value: exact, as two values of
+ *       17 digits have a product of 34. It cannot fail, computes every row,
+ *       and returns 0. The scale of the result is the sum of the scales.
+ *   tyvec_dec64_to_dec128(n, a, out)
+ *       out[i] = a[i]: the same value and scale, widened. Returns 0.
+ *   tyvec_dec128_add(n, flag_a, a, flag_b, b, out, err), and _sub, _mul
+ *       The same of decimal128: RANGE on a row whose result has more than 36
+ *       digits, as ty_dec128_add() and ty_dec128_mul() fail. A row at a
+ *       time: neither NEON nor SSE has 128-bit integers.
+ *   tyvec_dec128_eq(n, flag, a, b, out), and _ne, _lt, _le, _gt, _ge
+ *       As the compares of the integers, of decimal128 of one scale. Those
+ *       of decimal64 are tyvec_int64_eq and the others: the values order as
+ *       the decimals do.
+ *   tyvec_dec64_sum(n, flag, a, sum, count)
+ *   tyvec_dec128_sum(n, flag, a, sum, count)
+ *       *sum += the sum of the rows with neither TY_VEC_NOTVALID nor
+ *       TY_VEC_NULL, in 128 bits, and *count += their number: a hash
+ *       aggregate calls it for each batch. A decimal64's runs on vector
+ *       instructions, adds the low and the high 32 bits of each value apart,
+ *       and cannot fail. A decimal128's fails with RANGE, and changes
+ *       neither, if the sum has more than 36 digits. No row may have
+ *       failed: a caller raises the errors first, as for tyvec_squeeze.
+ *
  *   tyvec_flag_error(n, flag, err)
  *       -1, with ty_errnum(), ty_errmsg() and ty_erridx() of the lowest row
  *       that is valid and failed, by its entry in err; 0 if there is none.
@@ -248,6 +286,32 @@ int tyvec_fp32_div(uint32_t n, uint8_t *flag_a, const float *a,
 int tyvec_fp64_div(uint32_t n, uint8_t *flag_a, const double *a,
                    const uint8_t *flag_b, const double *b, double *out,
                    std::vector<ty_rowerr_t> &err);
+int tyvec_dec64_add(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                    const uint8_t *flag_b, const int64_t *b, int64_t *out,
+                    std::vector<ty_rowerr_t> &err);
+int tyvec_dec64_sub(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                    const uint8_t *flag_b, const int64_t *b, int64_t *out,
+                    std::vector<ty_rowerr_t> &err);
+int tyvec_dec64_mul(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                    const uint8_t *flag_b, const int64_t *b, int64_t *out,
+                    std::vector<ty_rowerr_t> &err);
+int tyvec_dec64_widemul(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                        const uint8_t *flag_b, const int64_t *b,
+                        ty_int128_t *out);
+int tyvec_dec64_to_dec128(uint32_t n, const int64_t *a, ty_int128_t *out);
+int tyvec_dec128_add(uint32_t n, uint8_t *flag_a, const ty_int128_t *a,
+                     const uint8_t *flag_b, const ty_int128_t *b,
+                     ty_int128_t *out, std::vector<ty_rowerr_t> &err);
+int tyvec_dec128_sub(uint32_t n, uint8_t *flag_a, const ty_int128_t *a,
+                     const uint8_t *flag_b, const ty_int128_t *b,
+                     ty_int128_t *out, std::vector<ty_rowerr_t> &err);
+int tyvec_dec128_mul(uint32_t n, uint8_t *flag_a, const ty_int128_t *a,
+                     const uint8_t *flag_b, const ty_int128_t *b,
+                     ty_int128_t *out, std::vector<ty_rowerr_t> &err);
+int tyvec_dec64_sum(uint32_t n, const uint8_t *flag, const int64_t *a,
+                    ty_int128_t *sum, uint64_t *count);
+int tyvec_dec128_sum(uint32_t n, const uint8_t *flag, const ty_int128_t *a,
+                     ty_int128_t *sum, uint64_t *count);
 int tyvec_flag_isnull(uint32_t n, uint8_t *flag, uint8_t *out);
 int tyvec_flag_isnotnull(uint32_t n, uint8_t *flag, uint8_t *out);
 int tyvec_bool_istrue(uint32_t n, uint8_t *flag, const uint8_t *vec,
@@ -318,5 +382,17 @@ TYVEC_CMP_FNS(bool, uint8_t)
 
 #undef TYVEC_CMP_FNS
 #undef TYVEC_CMP_FN
+
+/* The six compares of decimal128 of one scale: an int128 has no SIMD form. */
+#define TYVEC_CMP128_FN(NAME)                                                  \
+  int tyvec_dec128_##NAME(uint32_t n, uint8_t *flag, const ty_int128_t *a,     \
+                          const ty_int128_t *b, uint8_t *out);
+TYVEC_CMP128_FN(eq)
+TYVEC_CMP128_FN(ne)
+TYVEC_CMP128_FN(lt)
+TYVEC_CMP128_FN(le)
+TYVEC_CMP128_FN(gt)
+TYVEC_CMP128_FN(ge)
+#undef TYVEC_CMP128_FN
 
 #endif
