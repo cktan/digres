@@ -2637,6 +2637,87 @@ or reject overlapping runs before removing their files.
 
 [server-group-work]: dg/test/server.sh#L46
 
+### dg issue 86: ANALYZE counts equal annexed values as distinct
+
+**Open (P3), reproduced on `345f8e24`.** A column store
+sketch can count separate copies of the same long value when
+the row sample misses all the copies.
+
+**Reproduction.** Load 30 row groups of 1,000 rows, with
+the same short string in all rows but 40 of the first group.
+Put the same 3,000-byte string in those 40 rows, outside the
+sample's draw at target 1 and seed 7. The column has two
+distinct values. `ANALYZE` estimates 41.
+
+**Cause.** [The sketch][sketch-annex-pointers] hashes each
+annex pointer. Each copy has its own pointer. The estimator
+checks for wide values in the sampled rows, so it still uses
+the sketch when those rows contain only short values.
+
+**What closes it.** Count equal wide values equally, or
+skip the sketch when it encounters an unresolved pointer.
+Test equal annexed values that the sample does not keep.
+
+[sketch-annex-pointers]: sm/sm3/src/analyze/sample.cc#L491
+
+### dg issue 87: a full ANALYZE sketch can lose a rare value
+
+**Open (P3), reproduced on `345f8e24`.** The estimator can
+keep the sampled distinct count when a sketch of every row
+shows an extra value.
+
+**Reproduction.** Load 30 row groups of 1,000 rows. Give
+groups 2 to 30 the integer values 0 to 11. Give group 1
+the value 0 except in its first row, which has value 12.
+Analyze at target 10 with seed 7. The row sample misses
+value 12. The table has 13 values and the estimate is 12.
+
+**Cause.** [The estimator][sketch-confirmed-floor] treats a
+known lower bound as exact when the sketch is at most 10%
+above it. A whole-table sketch of 13 with a floor of 12
+takes this path, even when the gap is real.
+
+**What closes it.** Preserve evidence of extra values from
+a full read. Test a column with a rare value outside the row
+sample as well as a column whose sample sees every value.
+
+[sketch-confirmed-floor]: sm/sm3/src/analyze/estimate.cc#L255
+
+### dg issue 88: the changed-test selector skips the Column Store sampler tests
+
+**Open (P2), reproduced on `345f8e24`.** A change to the
+Column Store sampler selects the row store tests and skips
+the sm3 and rel tests for the sampler.
+
+**Reproduction.** With `sm/sm3/src/analyze/sample.cc` as
+the only changed path, run `./test.sh --changed`. The driver
+selects `sm/sm3(row)`, `sm/rel(row)`, `aa` and `dg(row)`.
+It passes `STORE=row` to sm3 and rel, which exclude
+`test_colstore.cc` and `test_colanalyze.rel`.
+
+**Cause.** [The selector][changed-store-path] treats
+everything in sm3 outside the listed column store paths as
+row store code. `sample.cc` serves both stores.
+
+**What closes it.** Run tests of both stores for shared sm3
+code. Test selection with a change only to `sample.cc`.
+
+[changed-store-path]: test.sh#L107
+
+### dg issue 89: the test runner hangs when --store has no value
+
+**Open (P3), reproduced on `345f8e24`.** `./test.sh --store`
+loops in the argument parser before any tests start.
+
+**Cause.** [The parser][store-option-shift] reads the missing
+value and calls `shift 2` with one argument left. The failed
+shift leaves the same option at the front of the list.
+
+**What closes it.** Reject `--store` with no value and exit
+with a usage error. Test that invocation without a timeout.
+
+[store-option-shift]: test.sh#L47
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
