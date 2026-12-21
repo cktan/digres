@@ -2668,8 +2668,8 @@ that is not 1 to 4, before it makes a script or starts a server.
 
 ### dg issue 85: the grouped server suite can delete an active group's files
 
-**Open (P3), reproduced with a copy of `server.sh` from
-`c7bf88ab`.** Separate ports do not protect the work of an
+**In progress (P3), on `wip-dg-issue-85`, reproduced with a copy of
+`server.sh` from `c7bf88ab`.** Separate ports do not protect the work of an
 active group when two invocations share the test root.
 
 **Reproduction.** Pause a standalone group 1 after work
