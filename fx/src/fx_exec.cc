@@ -106,6 +106,55 @@ struct fx_exec_t {
 
 namespace {
 
+/* A decimal column's value as a type of its own, so that the aggregates tell
+ * a d64 from an int8 and keep the sum in 128 bits. */
+struct d64_v {
+  int64_t v;
+};
+struct d128_v {
+  ty_int128_t v;
+};
+
+/* Add the decimal v to the cell c of an aggregate of kind: a sum in 128 bits,
+ * or a min or a max. A d128's sum fails past 36 digits. */
+template <class T> inline int add_decimal(fx_agg_kind_t kind, cell_t &c, T d) {
+  const ty_int128_t v = d.v;
+  switch (kind) {
+  case FX_AGG_SUM: {
+    ty_int128_t s = cell_wide(c);
+    if constexpr (std::is_same_v<T, d128_v>) {
+      if (__builtin_add_overflow(s, v, &s) || s > TY_DEC128_MAX_VALUE ||
+          s < -TY_DEC128_MAX_VALUE) {
+        ty_err_range();
+        return fx_error_from_ty();
+      }
+    } else {
+      // Under 2^63 rows of 17 digits cannot reach 128 bits.
+      s += v;
+    }
+    set_cell_wide(c, s);
+    break;
+  }
+  case FX_AGG_MIN:
+  case FX_AGG_MAX: {
+    const ty_int128_t cur = cell_wide(c);
+    if (0 == c.count || (FX_AGG_MIN == kind ? v < cur : v > cur))
+      set_cell_wide(c, v);
+    break;
+  }
+  default:
+    break;
+  }
+  ++c.count;
+  return 0;
+}
+inline int add_value(fx_agg_kind_t kind, cell_t &c, d64_v v) {
+  return add_decimal(kind, c, v);
+}
+inline int add_value(fx_agg_kind_t kind, cell_t &c, d128_v v) {
+  return add_decimal(kind, c, v);
+}
+
 /* Add the value v to the cell c of an aggregate of kind. Returns 0, or -1
  * with the error set, for a sum past an int8. */
 template <class T> inline int add_value(fx_agg_kind_t kind, cell_t &c, T v) {
@@ -215,6 +264,10 @@ int squeeze_type(fx_type_t type, uint32_t n, uint8_t *flags, void *values) {
     return tyvec_squeeze(n, flags, static_cast<double *>(values));
   case TY_EVAL_BOOL:
     return tyvec_squeeze(n, flags, static_cast<uint8_t *>(values));
+  case TY_EVAL_D64:
+    return tyvec_squeeze(n, flags, static_cast<int64_t *>(values));
+  case TY_EVAL_D128:
+    return tyvec_squeeze(n, flags, static_cast<ty_int128_t *>(values));
   }
   return 0;
 }
@@ -234,6 +287,31 @@ int accumulate_type(agg_state_t &s, fx_type_t type, uint32_t n,
     return accumulate(s, n, static_cast<const float *>(values), m);
   case TY_EVAL_F64:
     return accumulate(s, n, static_cast<const double *>(values), m);
+  case TY_EVAL_D64:
+    if (FX_AGG_SUM == s.agg.kind) {
+      // The batch's sum in one call, on vector instructions: m has no bit but
+      // NOTVALID and NULL, the rows not counted.
+      ty_int128_t total = cell_wide(s.cell);
+      uint64_t rows = 0;
+      tyvec_dec64_sum(n, m, static_cast<const int64_t *>(values), &total,
+                      &rows);
+      set_cell_wide(s.cell, total);
+      s.cell.count += static_cast<int64_t>(rows);
+      return 0;
+    }
+    return accumulate(s, n, static_cast<const d64_v *>(values), m);
+  case TY_EVAL_D128:
+    if (FX_AGG_SUM == s.agg.kind) {
+      ty_int128_t total = cell_wide(s.cell);
+      uint64_t rows = 0;
+      if (0 != tyvec_dec128_sum(n, m, static_cast<const ty_int128_t *>(values),
+                                &total, &rows))
+        return fx_error_from_ty();
+      set_cell_wide(s.cell, total);
+      s.cell.count += static_cast<int64_t>(rows);
+      return 0;
+    }
+    return accumulate(s, n, static_cast<const d128_v *>(values), m);
   case TY_EVAL_BOOL:
     break;
   }
@@ -258,6 +336,13 @@ int load_column(fx_exec_t &x, int32_t c) {
   col.flags = vec.flags;
   if (0 == vec.dict_n) {
     col.values = vec.values;
+    if (TY_EVAL_D128 == x.plan.columns[c] &&
+        0 != (reinterpret_cast<uintptr_t>(vec.values) & 15)) {
+      // 128-bit values are read through ty_int128_t, which wants 16 bytes.
+      col.flat.resize(static_cast<size_t>(16) * x.batch.n);
+      memcpy(col.flat.data(), vec.values, col.flat.size());
+      col.values = col.flat.data();
+    }
     return 0;
   }
   if (nullptr == vec.codes)
@@ -277,6 +362,10 @@ int load_column(fx_exec_t &x, int32_t c) {
   case 4:
     rc = gather<uint32_t>(x.batch.n, vec.codes, vec.dict_n, vec.values,
                           col.flat.data());
+    break;
+  case 16:
+    rc = gather<ty_int128_t>(x.batch.n, vec.codes, vec.dict_n, vec.values,
+                             col.flat.data());
     break;
   default:
     rc = gather<uint64_t>(x.batch.n, vec.codes, vec.dict_n, vec.values,
@@ -407,6 +496,14 @@ int accumulate_group_type(const fx_exec_t &x, size_t k, uint32_t m) {
     return accumulate_rows(x.groups, k, s.agg.kind,
                            static_cast<const double *>(col.values), col.flags,
                            sel, m, addr);
+  case TY_EVAL_D64:
+    return accumulate_rows(x.groups, k, s.agg.kind,
+                           static_cast<const d64_v *>(col.values), col.flags,
+                           sel, m, addr);
+  case TY_EVAL_D128:
+    return accumulate_rows(x.groups, k, s.agg.kind,
+                           static_cast<const d128_v *>(col.values), col.flags,
+                           sel, m, addr);
   case TY_EVAL_BOOL:
     break;
   }
@@ -531,6 +628,16 @@ void write_cell(const agg_state_t &s, const cell_t &c, uint8_t *out,
   case TY_EVAL_F64:
     memcpy(out, &c.d, sizeof(c.d));
     break;
+  case TY_EVAL_D64: {
+    const int64_t v = static_cast<int64_t>(cell_wide(c));
+    memcpy(out, &v, sizeof(v));
+    break;
+  }
+  case TY_EVAL_D128: {
+    const ty_int128_t v = cell_wide(c);
+    memcpy(out, &v, sizeof(v));
+    break;
+  }
   case TY_EVAL_BOOL:
     break;
   }

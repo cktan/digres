@@ -9,6 +9,9 @@
 #ifndef FX_INTERNAL_H
 #define FX_INTERNAL_H
 
+#include <stddef.h>
+#include <string.h>
+
 #include "fx.h"
 
 /* What one aggregate holds for one group while rows go by. All zero is
@@ -20,10 +23,23 @@ struct cell_t {
   double d; /* a min or a max of floats */
 };
 
+/* A 128-bit value in a cell: a decimal's sum, min or max. It is kept in i
+ * and d, which are adjacent: 16 bytes, so the cell stays 24 bytes. */
+static_assert(offsetof(cell_t, d) == offsetof(cell_t, i) + 8,
+              "a cell's i and d are adjacent");
+static inline ty_int128_t cell_wide(const cell_t &c) {
+  ty_int128_t v;
+  memcpy(&v, reinterpret_cast<const uint8_t *>(&c) + offsetof(cell_t, i), 16);
+  return v;
+}
+static inline void set_cell_wide(cell_t &c, ty_int128_t v) {
+  memcpy(reinterpret_cast<uint8_t *>(&c) + offsetof(cell_t, i), &v, 16);
+}
+
 /* Record the calling thread's ty error as an FX_ERR_EVAL, and return -1. */
 int fx_error_from_ty(void);
 
-/* The bytes of one value of a type: 2, 4, 8, 4, 8 and 1. */
+/* The bytes of one value of a type: 2, 4, 8, 4, 8, 1, 8 and 16. */
 static inline uint32_t fx_type_width(fx_type_t type) {
   switch (type) {
   case TY_EVAL_I16:
@@ -33,7 +49,10 @@ static inline uint32_t fx_type_width(fx_type_t type) {
     return 4;
   case TY_EVAL_I64:
   case TY_EVAL_F64:
+  case TY_EVAL_D64:
     return 8;
+  case TY_EVAL_D128:
+    return 16;
   case TY_EVAL_BOOL:
     return 1;
   }

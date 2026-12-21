@@ -145,14 +145,16 @@ bool is_atom(const node_t &n, const char *text) {
   return node_t::ATOM == n.kind && n.atom == text;
 }
 
-/* The type a name says: "i16", "i32", "i64", "f32", "f64" or "bool". */
+/* The type a name says: "i16", "i32", "i64", "f32", "f64", "bool", "d64" or
+ * "d128". */
 bool type_of(const std::string &name, fx_type_t &out) {
   static const struct {
     const char *name;
     fx_type_t type;
   } types[] = {{"i16", TY_EVAL_I16}, {"i32", TY_EVAL_I32},
                {"i64", TY_EVAL_I64}, {"f32", TY_EVAL_F32},
-               {"f64", TY_EVAL_F64}, {"bool", TY_EVAL_BOOL}};
+               {"f64", TY_EVAL_F64}, {"bool", TY_EVAL_BOOL},
+               {"d64", TY_EVAL_D64}, {"d128", TY_EVAL_D128}};
   for (const auto &t : types) {
     if (name == t.name) {
       out = t.type;
@@ -177,6 +179,10 @@ const char *type_name(fx_type_t type) {
     return "f64";
   case TY_EVAL_BOOL:
     return "bool";
+  case TY_EVAL_D64:
+    return "d64";
+  case TY_EVAL_D128:
+    return "d128";
   }
   return "";
 }

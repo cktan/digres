@@ -22,6 +22,7 @@ struct mem_col_t {
   std::vector<uint16_t> codes;
   uint32_t dict_n = 0;
   uint32_t n = 0;
+  uint32_t skew = 0; /* the values start this many bytes into the vector */
 };
 
 struct mem_batch_t {
@@ -78,7 +79,7 @@ inline int mem_next(void *ctx, uint32_t, fx_batch_t &out) {
   for (size_t c = 0; c < b.cols.size(); ++c) {
     const mem_col_t &m = b.cols[c];
     out.cols[c].n = m.n;
-    out.cols[c].values = m.values.data();
+    out.cols[c].values = m.values.data() + m.skew;
     out.cols[c].codes = m.codes.empty() ? nullptr : m.codes.data();
     out.cols[c].dict_n = m.dict_n;
     out.cols[c].flags = m.flags.empty() ? nullptr : m.flags.data();

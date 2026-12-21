@@ -32,8 +32,13 @@ static int agg_type(const fx_plan_t &plan, const fx_agg_t &agg,
     out = TY_EVAL_I64;
     return 0;
   case FX_AGG_SUM:
-    // Of an int8, PostgreSQL's sum is a numeric: not yet. Of a float, it
-    // is the float's own addition, in row order: not yet.
+    // Of a decimal, the sum is a d128 at the column's scale. Of an int8,
+    // PostgreSQL's sum is a numeric: not yet. Of a float, it is the float's
+    // own addition, in row order: not yet.
+    if (TY_EVAL_D64 == type || TY_EVAL_D128 == type) {
+      out = TY_EVAL_D128;
+      return 0;
+    }
     if (TY_EVAL_I16 != type && TY_EVAL_I32 != type)
       return fx_set_error(FX_ERR_UNSUPPORTED,
                           "sum of this type is not supported");
@@ -80,6 +85,10 @@ int fx_plan_check(const fx_plan_t &plan) {
     if (TY_EVAL_F32 == plan.columns[col] || TY_EVAL_F64 == plan.columns[col])
       return fx_set_error(FX_ERR_UNSUPPORTED,
                           "a key of a float is not supported");
+    // A decimal's key: the columns' scales may differ, a rule of the caller.
+    if (TY_EVAL_D64 == plan.columns[col] || TY_EVAL_D128 == plan.columns[col])
+      return fx_set_error(FX_ERR_UNSUPPORTED,
+                          "a key of a decimal is not supported");
   }
   for (int32_t col : plan.out_cols) {
     if (!column_ok(plan, col))

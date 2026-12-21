@@ -93,7 +93,12 @@ int fx_set_error(fx_errnum_t code, const char *msg);
 
 /* ---- the source ---- */
 
-/* The types of a column: ty_eval.h's, as the C types of their vectors. */
+/*
+ * The types of a column: ty_eval.h's, as the C types of their vectors. A d64
+ * or a d128 is a decimal's integer value, int64_t or ty_int128_t (16-byte
+ * aligned, or fx copies the column); its scale is the caller's, so a sum of
+ * a column has the column's scale. A decimal is no key.
+ */
 typedef ty_eval_type_t fx_type_t;
 
 /*
@@ -166,7 +171,7 @@ typedef struct fx_spill_t {
 typedef enum fx_agg_kind_t {
   FX_AGG_COUNT_STAR, /* count(*): int64 */
   FX_AGG_COUNT,      /* count(col): int64 */
-  FX_AGG_SUM, /* sum(col): of i16 and i32, an i64; of f32, f64: the same */
+  FX_AGG_SUM, /* sum(col): of i16 and i32, an i64; of d64 and d128, a d128 */
   FX_AGG_MIN, /* min(col): the column's type; NaN above every number */
   FX_AGG_MAX  /* max(col) */
 } fx_agg_kind_t;
