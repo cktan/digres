@@ -2912,8 +2912,8 @@ the row stays locked, for a delay of bounded cost.
 
 ### dg issue 93: the SQL test summary overstates concurrent coverage
 
-**In progress (P3), on `wip-dg-issue-93`, reproduced on `05b14517`
-with stub commands.** `run.sh` still reports eight sessions for all files after
+**Closed 2026-12-21 (was P3), reproduced on `05b14517` with stub
+commands.** `run.sh` still reports eight sessions for all files after
 five files moved to two concurrent sessions.
 
 **Reproduction.** Run one `columnar.sql` fixture and one
@@ -2925,8 +2925,10 @@ and in eight sessions.
 a fixed session count. The test loop now picks the count
 by file name.
 
-**What closes it.** Report the session counts that the
-runner used for the selected files.
+**What closed it.** The runner counts each file by the sessions
+it ran in. The summary now says how many files ran in 8 sessions
+and how many in 2. Checked with `STORE=col` (4 files, all in 2)
+and `STORE=row` (64 in 8, 1 in 2).
 
 [run-session-summary]: dg/test/run.sh#L164
 

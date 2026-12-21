@@ -37,6 +37,7 @@ rm -rf "$work"
 mkdir -p "$work"
 failed=0
 count=0
+files_in=()
 
 # Run the file FILE in a session of the server, with psql, what it prints
 # and its errors on standard output; more arguments go to psql.
@@ -97,6 +98,8 @@ for sql in test/*.sql; do
     columnar_annex | select_sort_abbrev | columnar_jobs | columnar | \
       columnar_filter) sessions=2 ;;
   esac
+  # Count the files by the sessions they ran in, for the summary.
+  files_in[$sessions]=$(( ${files_in[$sessions]:-0} + 1 ))
   pids=()
   for i in $(seq $sessions); do
     run_file "$sql" > "build/test/$name.thread$i.out" &
@@ -161,6 +164,6 @@ fi
 if [ "$1" = "--accept" ]; then
   echo "run: accepted $count files as expected"
 elif [ $failed = 0 ]; then
-  echo "run: PASSED ($count files, alone and in 8 sessions)"
+  echo "run: PASSED ($count files alone; ${files_in[8]:-0} also in 8 sessions, ${files_in[2]:-0} also in 2)"
 fi
 exit $failed
