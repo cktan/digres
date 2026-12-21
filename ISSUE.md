@@ -2420,9 +2420,9 @@ Without system RocksDB headers, that include cannot resolve.
 with `prepare_held.use_count()`, a field of sm3's own
 `session_t`, and no longer includes sm1's `session.h`.
 
-**Tests.** The test of dg issue 67 builds without a RocksDB
-header of sm1 in it, and still fails if a failed prepare adds a
-function.
+**Tests.** The test of dg issue 67 builds without sm1's
+internal header. Its check of the callback count has a gap
+described in dg issue 83.
 
 [sm3-rocksdb-test]: sm/sm3/test/test_colstore.cc#L11
 
@@ -2437,6 +2437,11 @@ its stages pass on their own.
 They use `DG_TEST_PORT` for their TCP listeners. In a local
 smoke test with separate data and socket directories, the
 second server failed with `Address already in use`.
+
+**After `3f65cba6`.** The four `server.sh` groups use offsets
+from `DG_TEST_PORT`. `run`, `slt`, and `initdb` still use the
+same port. `SERVER_SERIAL=1` also puts `server.sh` on that
+port.
 
 **What closes it.** Make the parallel runner give the
 stages separate ports or run the port-sharing stages serially
@@ -2547,6 +2552,90 @@ longer when every suite runs at once.
 
 **What closes it.** A longer wait for this insert, or a smaller
 insert. The fix is in the test.
+
+### dg issue 82: an incremental debug build can mix optimization levels
+
+**Open (P3), reproduced on `c2c7b51b`.** An existing debug
+build can keep `-O0` objects after the switch to `-O1`.
+The build report can show `-O1` for the mixed binary.
+
+**Reproduction.** Keep the objects from a debug build before
+`b496e85e` and run the normal build after pulling it. The
+build recompiles `main.o` at `-O1` but keeps `costsize.o`,
+whose DWARF producer still records `-O0`. `digres --build`
+reports `-O1`. After building sq at `-O1`, asking for
+`OPT="-O0 -g"` also leaves its up-to-date objects at `-O1`.
+
+**Cause.** The [dg object rule][dg-opt-dep] and
+[sq object rules][sq-opt-dep] have no dependency on the
+effective compiler flags. dg reports flags compiled into
+`main.o`, even when other objects keep the old flags.
+
+**What closes it.** Track the effective flags as build
+dependencies. Verify an incremental switch in both directions
+with debug assertions enabled.
+
+[dg-opt-dep]: dg/Makefile#L263
+[sq-opt-dep]: sq/Makefile#L102
+
+### dg issue 83: the prepare retry test can pass with 50 callbacks
+
+**Open (P3), reproduced on `c7bf88ab` with a test mutation.**
+The retry test can miss the extra callbacks from dg issue 67.
+
+**Reproduction.** In a separate copy of `session.cc`, make
+`prepare()` register a new callback on every attempt again.
+Run the existing test of 50 failed prepares. The transaction
+holds 50 callbacks and the test still passes.
+
+**Cause.** [The assertion][prepare-callback-test] counts
+the owners of the session's latest shared vector. Each older
+callback holds a different vector, so that assertion stays
+at two when the transaction has 50 callbacks.
+
+**What closes it.** Check the number of callbacks registered
+on the transaction. Verify that the test fails if a retry
+registers a callback with a separate vector.
+
+[prepare-callback-test]: sm/sm3/test/test_colstore.cc#L3205
+
+### dg issue 84: an invalid server test group can report success
+
+**Open (P3), reproduced on `c7bf88ab`.** A group that does
+not exist can make `server.sh` report a passing test group.
+
+**Reproduction.** Run `SERVER_GROUP=5 dg/test/server.sh`.
+It runs the three checks shared by all groups, prints
+`server: PASSED`, and exits with status zero. It runs no
+group-specific check.
+
+**Cause.** [The group filter][server-group-filter] does not
+validate the group. It always keeps the common checks.
+
+**What closes it.** Reject group numbers outside 1 to 4
+before generating a script or starting a server.
+
+[server-group-filter]: dg/test/server.sh#L74
+
+### dg issue 85: the grouped server suite can delete an active group's files
+
+**Open (P3), reproduced with a copy of `server.sh` from
+`c7bf88ab`.** Separate ports do not protect the work of an
+active group when two invocations share the test root.
+
+**Reproduction.** Pause a standalone group 1 after work
+directory setup and mark its directory. Start the default
+four-group run with a different port base. The marker is
+gone while the standalone group is still running.
+
+**Cause.** [The driver][server-group-work] deletes every
+`build/test/serverN` directory and log before launching its
+groups. The standalone run uses those same paths.
+
+**What closes it.** Use a separate workspace for each run,
+or reject overlapping runs before removing their files.
+
+[server-group-work]: dg/test/server.sh#L46
 
 ## 4. RocksDB: known issues
 
