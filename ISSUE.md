@@ -2871,10 +2871,9 @@ The setting is the only change to the server.
 
 ### dg issue 91: a queued seal can count the same committed rows twice
 
-**Closed 2026-12-21 (was P3), reproduced again on `671f58c7`.**
-A seal can count
-the same rows in its scan and in the commit's count. This can
-make it retry early and delay the next eligible seal.
+**Open (P3), reproduced again on `10efbe2c`.** A seal can
+count the same rows in its scan and in the commit's count.
+This can make it retry early and delay the next eligible seal.
 
 **Original reproduction on `05b14517`.** Set the row group size
 to 100 and pause the worker before its first job. Commit 100
@@ -2906,10 +2905,9 @@ subtracts 20. After two more inserts, all 100 rows stay in the
 delta store. With the count applied before the worker starts,
 one job runs at 98 and the final two inserts seal a group.
 
-**What closed it.** A count carries the `commit_ts` of its
-transaction, and a seal job sets a cut for the table. A snapshot
-sees a transaction if and only if its `snapshot_ts` is at least the
-`commit_ts`, so this is exact:
+**Partial fix in `2a5af04c`.** A count carries the `commit_ts`
+of its transaction, and a seal job sets a cut for the table.
+The cut covers commits visible when the job sets it:
 1. sm1 gives `sm1::committed_ts()`, the `commit_ts` of the thread's
    last commit, and `sm1::visible_ts()`, the newest snapshot.
 2. Before each seal, in one hold of the sealer's mutex, the job
@@ -2919,22 +2917,34 @@ sees a transaction if and only if its `snapshot_ts` is at least the
    scan has counted its rows, in what it found.
 4. A job that fails for good gives back the cut.
 
-**Remaining gap.** A commit that becomes visible between the read
-of the cut and the scan's snapshot has a `commit_ts` above the cut,
-and counts twice. The gap is a few microseconds.
+**Reproduction with a table lock.** Pause a seal job before
+it sets the cut. Leave 96 live rows. Take the exclusive
+table lock and insert two rows in the same transaction.
+Release the worker and wait for its request for the table
+lock. Hold the lock for 250 ms, then commit. The sealer
+runs two jobs at 98 live rows and leaves all 100 in the
+delta store after two more inserts. In the control, commit
+before releasing the worker. It runs one job at 98 and the
+final two inserts seal a group.
 
-**Choices.** Taking the scan's own snapshot, so as to have no
-gap, needs a call of sm1 and sm2 to give it out of a cursor. It
-was not made. A job that fails for good can lose the counts of
-commits that reported during it; a scan queues the table later.
+**Cause.** The job sets the cut before [taking the table
+lock][seal-table-lock]. The READ COMMITTED scan takes its
+snapshot after the wait. It sees the two rows, whose
+`commit_ts` is above the cut, so the commit also counts
+them. The gap can last as long as the lock wait.
 
-**Tests.** `test_colstore.cc` runs the remaining reproduction: the
-worker is released from an sm1 commit callback, and the table
-seals after two more inserts. With the cut off, the test fails.
-`test_xct.cc` tests the two calls of sm1.
+**What closes it.** Apply the scan's own snapshot to the
+commit counts. Test a commit that releases the table lock
+after the sealer starts to wait.
 
-[seal-found-overlap]: sm/sm3/src/colstore/sealer.cc#L134
-[seal-apply-counts]: sm/sm3/src/catalog/session.cc#L748
+**Tests.** `test_colstore.cc` checks a commit visible before
+the cut whose count arrives after the scan. With the cut
+disabled, that test fails. `test_xct.cc` tests the two sm1
+calls.
+
+[seal-found-overlap]: sm/sm3/src/colstore/sealer.cc#L139
+[seal-apply-counts]: sm/sm3/src/catalog/session.cc#L752
+[seal-table-lock]: sm/sm3/src/table/table.cc#L2414
 
 ### dg issue 92: a row lock can still make a seal lose its count
 
@@ -3068,6 +3078,134 @@ that of a histogram of 100 parts, as PostgreSQL's is.
 **Tests.** `sm/sm3/test/test_colstore.cc`, "ANALYZE's histogram of
 a clustered column has no gap", and the ranges of
 `dg/test/estimate_drift.sh`.
+### dg issue 97: a failed seal retry can discard a commit's count later
+
+**Open (P3), reproduced on `10efbe2c` with injected errors.**
+After both seal attempts fail, a commit that reports its
+count after the job ends can still lose that count.
+
+**Reproduction.** Queue a seal and remove its rows while the
+worker waits. Commit 99 fresh rows with a threshold of 100.
+Run the seal job from the commit callback before sm3 hands
+over the count. Inject a retryable error before the first
+scan and a terminal error before the retry scan. After the
+job ends, let the commit report its count and insert one
+more row. All 100 rows stay in the delta store. With a
+single terminal error, the last insert seals the group.
+
+**Cause.** [The retry][seal-retry-cut] saves the first failed
+attempt's cut as `was_cut`. The terminal error restores that
+cut. A commit at or below it is still filtered, though no
+scan covered it.
+
+A failed seal can also lose counts that arrive while its
+attempts are in flight. A later scan can queue the seal
+again in either case.
+
+**What closes it.** Restore the last cut from before the
+failed attempts. Test a count that arrives after both
+attempts have failed.
+
+[seal-retry-cut]: sm/sm3/src/colstore/sealer.cc#L169
+
+### dg issue 98: ANALYZE fails on row groups written before stats keys
+
+**Open (P2), reproduced on `95375b3b`.** The server opens a
+column store table written before the stats key change.
+Reads work, but `ANALYZE` reports a missing stats key.
+
+**Reproduction.** With the old executable, create a column
+store table from `generate_series(1, 3000)` and analyze it.
+Restart the same data directory with `95375b3b`. A count
+returns 3,000. `ANALYZE` fails with `no stats key of row group 1
+version 0`. An equivalent table made on the new build analyzes.
+
+**Cause.** [The stats reader][rg-stats-read] treats a missing
+key as corruption. The row group has no format marker that
+tells the reader that the old writer made it without the key.
+
+**What closes it.** Handle row groups written without stats
+keys or detect the format and report the required rebuild.
+Test a data directory made before the stats key change.
+
+[rg-stats-read]: sm/sm3/src/colstore/colstore.cc#L294
+
+### dg issue 99: collecting row group stats can reject a wide bulk load
+
+**Open (P2), reproduced on `95375b3b`.** A column store bulk
+load can fail when it tries to store a sample from a row
+whose values fit in the column groups.
+
+**Reproduction.** In a debug build, `COPY` 32 CSV rows into
+an empty column store table with 40 text columns. Each field
+has 1,800 bytes. The load fails at line 15 with `a row of 72242
+bytes is longer than 65535`. The old build loads all 32 rows
+and can read a projected column. A 36-column control loads
+on both builds.
+
+**Cause.** [The stats sample][rg-stats-sample] encodes every
+selected row as a single sm2 tuple. Each value fits inline,
+but the complete sample tuple exceeds the 65,535-byte limit.
+The encoder error aborts the bulk load.
+
+**What closes it.** Store statistics without applying the
+row store tuple limit to the column store write. Test a
+bulk load with inline values that exceed the limit together.
+
+[rg-stats-sample]: sm/sm3/src/colstore/colstore.cc#L483
+
+### dg issue 100: FX grouping fails on a short text key stored out of line
+
+**Open (P2), reproduced on `06f930ba`.** FX can reject
+`GROUP BY` on a `varchar(64)` key after an insert puts the
+key out of line in the delta store.
+
+**Reproduction.** Make a column store table with a
+`varchar(64)` column `k` and 35 text columns. Insert 1,000 rows
+with the same 64-byte key and nulls in the other columns.
+Run `ANALYZE`. Insert one row with a different 64-byte key
+and 63 bytes in each text column. Now `SELECT k, count(*)
+FROM t GROUP BY k` takes FX and fails with `a key of a
+column store table is out of line`. The previous build
+returns the two groups, as does grouping by `k || ''` on
+the new build.
+
+**Cause.** A wide delta row can put a short key in TOAST.
+The planner checks the key's declared length, and the batch
+passes the pointer to [the FX text reader][fx-text-toast].
+The reader rejects it.
+
+**What closes it.** Read the key's value before grouping,
+or use a path that can read it. Test both sealed and delta
+rows, with a short key that a wide delta row puts in TOAST.
+
+[fx-text-toast]: dg/src/backend/access/sm/fx_scan.c#L100
+
+### dg issue 101: a decimal128 sum can fail before values cancel
+
+**Open (P3), reproduced in libfx on `06f930ba`.** A
+decimal128 sum can report a range error for a result that
+fits in 36 digits. Row order and batch boundaries can
+change the result.
+
+**Reproduction.** Let `M` be `10^36 - 1`. Sum `M, 1, -1`
+in one group and one batch. The grouped sum fails. The
+ungrouped sum and the grouped sum of `M, -1, 1` return
+`M`. The ungrouped sum fails if its first batch ends after
+`M, 1`. In one ungrouped batch, 200 copies of `M` followed
+by 199 copies of `-M` also fail.
+
+**Cause.** [The grouped sum][fx-d128-group-sum] checks
+the 36-digit limit after each add. [The batch sum][ty-d128-sum]
+checks the 36-digit limit at each batch boundary and reports
+any overflow of its signed 128-bit running total. Both can
+fail before later values cancel earlier ones.
+
+**What closes it.** Make the range decision on the final
+sum. Test cancellation across row orders and batches.
+
+[fx-d128-group-sum]: fx/src/fx_exec.cc#L125
+[ty-d128-sum]: ty/src/vec.cc#L1137
 
 ## 4. RocksDB: known issues
 
