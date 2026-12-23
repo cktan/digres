@@ -698,6 +698,93 @@ join exits.
 [fx-join-skip]: fx/src/fx_join.cc#L814
 [fx-concat-dtor]: fx/src/fx_join.cc#L139
 
+### 1.21 `columnar_values()` skips type-length checks on stats rows
+
+**Open (P2), found by inspection of `397f983e`.** A corrupt stats
+row can make `ANALYZE` read out of bounds past its aligned
+scratch buffer instead of returning `SM_ERR_CORRUPT`.
+
+**Cause.** [`rg_row_next()`][rg-row-next] checks only that the
+2-byte length fits in `cur.rest`, and
+[`columnar_values()`][col-vals] copies the slice into `own` and
+passes it to [`to_datum()`][col-to-datum] with no type check:
+
+1. Fixed-width columns (`col.type->len >= 0`): `bytes[i].size()`
+   is not compared against `col.type->len`. A corrupt short value
+   for a by-reference fixed type (`decimal128`, `interval`,
+   `uuid`) leaves fewer than `len` bytes in `own`, and
+   `sm2::datum_bytes()` reads `len` bytes past `own`. A
+   wrong-size `byval` value silently decodes the wrong width.
+2. Varlena columns (`col.type->len < 0`): `bytes[i]` is not
+   checked to be non-empty or to match its varlena header length.
+   A corrupt 0-byte value or oversized header makes
+   `sm2::datum_bytes()` read past `own`.
+3. Trailing data: neither `rg_stats_decode()` nor
+   `analyze_table()` checks that `cur[i].rest` is empty after the
+   last column.
+
+Previously, `sm2::tup_decode()` validated fixed widths and
+varlena bounds before returning a datum.
+
+**What closes it.** Validate fixed widths and varlena framing in
+`columnar_values()`, return `SM_ERR_CORRUPT` on any mismatch or
+trailing bytes after the last column, and add corruption tests in
+`sm/sm3/test/test_colstore.cc`.
+
+[rg-row-next]: sm/sm3/src/colstore/colstore.cc#L259
+[col-vals]: sm/sm3/src/analyze/analyze.cc#L135
+[col-to-datum]: sm/sm3/src/colstore/colstore.cc#L132
+
+### 1.22 `estimate_drift.sh` wide-row check fails when `sm` has `NDEBUG`
+
+**Open (P3), found by inspection of `397f983e`.** Running
+`dg/test/estimate_drift.sh` against a release build (or a `dg`
+build linked against an `sm` built without `DEBUG=1`) fails on
+the new wide-row check.
+
+**Cause.** [The wide-row check][drift-wide] loads 32 rows of
+72 KB (2.3 MiB) and expects `pg_stats('wide')` to return
+`40 true`. That relies on debug
+[`rg_default_bytes`][rg-def-bytes] (1 MiB) sealing two row
+groups. Under `NDEBUG`, `rg_default_bytes` is 128 MiB, so all 32
+rows stay in the delta store, `ANALYZE` writes no column
+statistics, and the check fails with `0 ` instead of `40 true`.
+
+**What closes it.** Gate the check on a debug `sm` build, or set
+a smaller `rg_bytes` for the test so `estimate_drift.sh` passes
+on both debug and release builds.
+
+[drift-wide]: dg/test/estimate_drift.sh#L177
+[rg-def-bytes]: sm/sm3/src/colstore/colstore.h#L71
+
+### 1.23 `sq` shares one `.flags` stamp across debug and release, and `.flags` omits `CXX`
+
+**Open (P3), found by inspection of `ccd759be`.** The new flag
+stamps in `dg/Makefile` and `sq/Makefile` can trigger needless
+rebuilds across flavors and miss compiler switches.
+
+**Cause.** Three gaps remain in the stamp rules:
+
+1. [`sq/Makefile`][sq-flags] makes `$(LIB_OBJS)`, `$(TEST_OBJS)`,
+   and `$(REL_OBJS)` share one `build/.flags` file. Alternating
+   `make -C sq OPT="-O0 -g"` and `make -C dg release` rewrites
+   `build/.flags` on every switch and rebuilds the unchanged
+   flavor.
+2. [`REL_LIB_CXXFLAGS`][sq-rel-flags] strips only `-O1 -g` from
+   `LIB_CXXFLAGS`, so other flags passed in `OPT` leak into
+   release objects.
+3. Neither [`dg/Makefile`][dg-flags] nor
+   [`sq/Makefile`][sq-flags] includes `$(CXX)` in its stamp, so
+   switching compilers reuses objects built by the old compiler.
+
+**What closes it.** Give `sq`'s release objects a separate
+`build/rel/.flags` built without `OPT`, and include `$(CXX)` in
+both `dg` and `sq` flag stamps.
+
+[sq-flags]: sq/Makefile#L122
+[sq-rel-flags]: sq/Makefile#L114
+[dg-flags]: dg/Makefile#L267
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/privcheck.sh`, not by a review.
