@@ -3842,9 +3842,10 @@ counts an added column's missing value"; the 32 rows in
 
 ### dg issue 100: FX grouping fails on a short text key stored out of line
 
-**Open (P2), reproduced on `06f930ba`.** FX can reject
-`GROUP BY` on a `varchar(64)` key after an insert puts the
-key out of line in the delta store.
+**In progress since 2026-12-23 (P2), reproduced on `06f930ba`
+and `631bc4a8`.** FX can reject `GROUP BY` on a `varchar(64)`
+key after an insert puts the key out of line in the delta
+store.
 
 **Reproduction.** Make a column store table with a
 `varchar(64)` column `k` and 35 text columns. Insert 1,000 rows
