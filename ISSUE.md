@@ -590,11 +590,32 @@ annex pointer without damaging the store's files.
 
 ### 1.13 Chunk varlena decode relies on `std::string` avoiding SSO on move
 
-**In progress (P3), found by inspection of `12acd6db`.**
+**Closed 2026-12-23 (was P3), found by inspection of `12acd6db`.**
 `ty_chunk_open()` stores raw pointers into a stack-local
 `std::string body` and then moves `body` into `chunk->body`.
 
 **Cause.** [`get_varlenas()`][chunk-varlena] populates
+`chunk->ptrs` with addresses inside the local `body`, before
+[moving `body` into `chunk`][chunk-move]. On libstdc++ this
+avoids dangling pointers only because `rawlen + body_spare` is
+at least 19 bytes (above libstdc++'s 15-byte SSO buffer). Under
+libc++ (22-byte SSO) or a smaller `body_spare`, the move copies
+inline bytes and leaves dangling pointers into the stack frame.
+
+**The fix.** `ty_chunk_open()` makes the chunk first and
+decompresses the body into `chunk->body`. The chunk lives on the
+heap and never moves, so the pointers stay valid under any
+string implementation. A fixed type, whose values are copied out,
+frees the body at the end.
+
+**Test.** `test_chunk.cc` reads back plain and dictionary text
+chunks of 0 to 4 rows of 0 to 2 bytes. This test cannot fail
+before the fix on libstdc++: no body there is short enough to
+stay inline while it holds a varlena, as the issue says. It
+guards a build on libc++, or a smaller `body_spare`. The whole
+`ty` suite passes.
+
+[chunk-varlena] populates
 `chunk->ptrs` with addresses inside the local `body`, before
 [moving `body` into `chunk`][chunk-move]. On libstdc++ this
 avoids dangling pointers only because `rawlen + body_spare` is

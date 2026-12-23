@@ -1031,7 +1031,12 @@ int ty_chunk_open(std::string_view file, const ty_chunk_type_t &type,
   if (uint64_t(zlen) + slen + flen + tail_size != file.size()) {
     return corrupt("part sizes do not add up");
   }
-  std::string body(rawlen + body_spare, '\0');
+  // The chunk is made first, and the body decompressed into the chunk's own
+  // string: the varlenas' pointers go into it, and a string that is moved can
+  // keep its bytes inline and leave the pointers where they were.
+  std::unique_ptr<ty_chunk_t> chunk(new ty_chunk_t);
+  std::string &body = chunk->body;
+  body.assign(rawlen + body_spare, '\0');
   size_t got = ZSTD_decompress(body.data(), rawlen, file.data(), zlen);
   if (ZSTD_isError(got) || got != rawlen) {
     return corrupt("bad zstd body");
@@ -1050,7 +1055,6 @@ int ty_chunk_open(std::string_view file, const ty_chunk_type_t &type,
   if (n > TY_CHUNK_READ_MAX) {
     return corrupt("too many rows");
   }
-  std::unique_ptr<ty_chunk_t> chunk(new ty_chunk_t);
   chunk->type = type;
   chunk->n = n;
   // 2. The flag bytes.
@@ -1110,9 +1114,9 @@ int ty_chunk_open(std::string_view file, const ty_chunk_type_t &type,
   } else {
     return corrupt("unknown encoding");
   }
-  // 4. The body.
-  if (type.len < 0) {
-    chunk->body = std::move(body);
+  // 4. Keep the body if the values are in it: a fixed type's are copied out.
+  if (type.len >= 0) {
+    std::string().swap(chunk->body);
   }
   out = chunk.release();
   return 0;

@@ -809,6 +809,26 @@ TEST_CASE("a chunk's long varlenas are aligned to 4") {
   }
 }
 
+// Verify a chunk of few, tiny varlenas reads back: its body is short, so a
+// std::string that held it inline would move the bytes the chunk's pointers
+// name (ISSUE.md 1.13). A library whose strings keep 22 bytes inline has the
+// bytes in the chunk then, and the pointers must be into the chunk's own.
+// 1. Plain text chunks of 0 to 4 rows of 0 to 2 bytes each.
+// 2. The same, in a dictionary.
+TEST_CASE("a chunk of a few tiny varlenas reads back") {
+  for (int rows = 0; rows <= 4; rows++) {
+    for (int len = 0; len <= 2; len++) {
+      std::vector<std::string> d;
+      for (int i = 0; i < rows; i++)
+        d.push_back(make_varlena(std::string(len, 'a' + i)));
+      ty_chunk_built_t b = round_trip(column(type_text), values(d));
+      // 2. A dictionary: one value, many rows.
+      std::vector<std::string> same(40, make_varlena(std::string(len, 'z')));
+      round_trip(column(type_text), values(same));
+    }
+  }
+}
+
 // Verify that a badly made chunk, whose CRC32C is right, fails to open.
 // 1. Plain int4: a length that is not 4; a flag byte that is none; a null
 //    row with a length; another type's width.
