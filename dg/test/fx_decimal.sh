@@ -10,6 +10,7 @@
 #    store copy of it, which never takes the fx path, and compare.
 # 3. Verify which statements take the fx path and which stay.
 # 4. Verify an error of a row the filter keeps, and none of a row it drops.
+# 5. Verify a short key that a wide delta row keeps out of line is grouped.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 digres=${DIGRES:-$root/dg/build/digres}
@@ -232,5 +233,32 @@ on=$(fail "${stmt//@T/fx_big}")
 off=$(fail "${stmt//@T/rs_big}")
 [[ -n $on && $on == "$off" ]] || { echo "error differs: '$on' and '$off'"; exit 1; }
 [[ $(explain "${stmt//@T/fx_big}") == 1 ]]
+
+# 5. A short text key that a wide row keeps out of line is grouped on fx
+#    (dg issue 100).
+# 1. Load 2,000 rows of a varchar(64) key and 35 text columns of 63 bytes
+#    into an empty table: the row groups that fill are sealed, and hold
+#    each key in line; a debug build's fill by bytes.
+# 2. Insert 3 such rows with a third key: each is past 2,000 bytes in the
+#    delta store, which keeps its key, the longest value, out of line.
+# 3. Confirm GROUP BY k is on fx, and gives the groups, as the row store.
+cols=$(for i in $(seq 35); do printf ', t%d text' "$i"; done)
+vals=$(for i in $(seq 35); do printf ", repeat('v', 63)"; done)
+for t in fx_wide rs_wide; do
+  with=; [[ $t == fx_wide ]] && with='WITH (storage = columnar)'
+  q <<SQL
+CREATE TABLE $t (k varchar(64) $cols) $with;
+INSERT INTO $t SELECT repeat(CASE WHEN i % 2 = 0 THEN 'a' ELSE 'b' END, 64) $vals
+FROM generate_series(1, 2000) AS src(i);
+ANALYZE $t;
+INSERT INTO $t SELECT repeat('c', 64) $vals FROM generate_series(1, 3);
+SQL
+done
+stmt="SELECT k, count(*) FROM @T GROUP BY k"
+[[ $(explain "${stmt//@T/fx_wide}") == 1 ]]
+groups() { q -c "$1" | sort | sed -E 's/^(.)\1{63}\|/\1|/' | tr '\n' ' '; }
+on=$(groups "${stmt//@T/fx_wide}")
+[[ $on == 'a|1000 b|1000 c|3 ' ]] || { echo "fx_wide's groups: '$on'"; exit 1; }
+[[ $(groups "${stmt//@T/rs_wide}") == "$on" ]]
 
 echo "fx_decimal: PASSED ($work)"

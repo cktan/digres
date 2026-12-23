@@ -3844,10 +3844,9 @@ counts an added column's missing value"; the 32 rows in
 
 ### dg issue 100: FX grouping fails on a short text key stored out of line
 
-**In progress since 2026-12-23 (P2), reproduced on `06f930ba`
-and `631bc4a8`.** FX can reject `GROUP BY` on a `varchar(64)`
-key after an insert puts the key out of line in the delta
-store.
+**Closed 2026-12-23 (was P2), reproduced on `06f930ba` and
+`631bc4a8`.** FX rejected `GROUP BY` on a `varchar(64)` key
+after an insert put the key out of line in the delta store.
 
 **Reproduction.** Make a column store table with a
 `varchar(64)` column `k` and 35 text columns. Insert 1,000 rows
@@ -3864,11 +3863,20 @@ The planner checks the key's declared length, and the batch
 passes the pointer to [the FX text reader][fx-text-toast].
 The reader rejects it.
 
-**What closes it.** Read the key's value before grouping,
-or use a path that can read it. Test both sealed and delta
-rows, with a short key that a wide delta row puts in TOAST.
+**Fix.** [The FX text reader][fx-text-toast] reads the value
+of a key that is sm's TOAST pointer before it interns the key.
+Only an out-of-line key costs a fetch. A sealed row needs no
+fetch: the seal stores a value of at most 2,048 bytes in line.
 
-[fx-text-toast]: dg/src/backend/access/sm/fx_scan.c#L100
+**Tests.** `dg/test/fx_decimal.sh`, step 5: a load of 2,000
+wide rows seals row groups, and 3 wide rows in the delta store
+keep their key out of line. `GROUP BY k` is on FX and gives the
+row store's groups. The step fails on the old code with the
+error above. sm passes the pointer as it is documented, so no
+sm test changes; no concurrency is involved, so no mvcc
+scenario.
+
+[fx-text-toast]: dg/src/backend/access/sm/fx_scan.c#L104
 
 ### dg issue 101: a decimal128 sum can fail before values cancel
 

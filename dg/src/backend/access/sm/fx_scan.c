@@ -96,13 +96,28 @@ namespace {
     std::deque<std::string> values;
     std::unordered_map<std::string_view, int32_t> numbers;
 
-    /* The number of the varlena at p, a new one if it is new. */
+    /*
+     * The number of the varlena at p, a new one if it is new. A delta row
+     * of many columns can keep even a short key out of line, as sm's TOAST
+     * pointer: its value is read first.
+     */
     int32_t number_of(const char *p) {
+      if (VARATT_IS_EXTERNAL_SM(p)) {
+        struct varlena *v = smstore_fetch_toast((struct varlena *)p);
+        const int32_t n =
+            number_of(std::string_view(VARDATA(v), VARSIZE(v) - VARHDRSZ));
+        pfree(v);
+        return n;
+      }
       if (VARATT_IS_EXTERNAL(p) || VARATT_IS_COMPRESSED(p))
         ereport(ERROR,
                 (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
                  errmsg("a key of a column store table is out of line")));
-      const std::string_view v(VARDATA_ANY(p), VARSIZE_ANY_EXHDR(p));
+      return number_of(std::string_view(VARDATA_ANY(p), VARSIZE_ANY_EXHDR(p)));
+    }
+
+    /* The number of the value v, a new one if it is new. */
+    int32_t number_of(std::string_view v) {
       auto it = numbers.find(v);
       if (it != numbers.end())
         return it->second;
