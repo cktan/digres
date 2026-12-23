@@ -328,6 +328,241 @@ failure. See [spill construction and cleanup](sm/sm0/src/spill.cc).
 fails each allocation of an open and 40 puts in turn, and
 checks that no file is left. On the old code it aborts.
 
+### File set listing does not pin the statement snapshot
+
+**Open (P1), found by inspection of `12acd6db`.**
+`sm1::fileset_list()` calls `xct_view()` instead of
+`xct_read_view()`. Under READ COMMITTED with a statement
+boundary, a statement whose first read is `fileset_list()` does
+not pin `stmt_snapshot_ts`. The next `sm1::read()` or
+`sm1::scan()` pins a newer snapshot.
+
+**Cause.** [The file set listing][fs-list-view] reads at
+`xct_view(s)`. Two concrete failures follow:
+
+1. In [a column store filter][filter-open-order],
+   `col_scan_open()` lists RGs before `tbl_scan_delta()` pins
+   the statement snapshot. Rows sealed between the two calls
+   vanish from the scan.
+2. In [columnar ANALYZE][sample-col-list], `sample_columnar()`
+   lists RGs before `col_stats()` pins the snapshot. A
+   concurrent compaction or elimination erases the stats key,
+   and `col_stats()` fails with `SM_ERR_CORRUPT`.
+
+Without a statement boundary, `tbl_filter_open()` and
+`tbl_scan_columns()` also open the RG list and delta cursor in
+opposite orders, risking missing or duplicate rows on a
+concurrent seal.
+
+**What closes it.** Call `xct_read_view()` in
+`sm1::fileset_list()` when `view_latest` is false. Test a
+READ COMMITTED statement that starts with `fileset_list()`
+across a concurrent seal and a concurrent compaction.
+
+[fs-list-view]: sm/sm1/src/fileset.cc#L861
+[filter-open-order]: sm/sm3/src/colstore/filter.cc#L865
+[sample-col-list]: sm/sm3/src/analyze/sample.cc#L428
+
+### Write by `_id` races with concurrent compaction and elimination
+
+**Open (P1), found by inspection of `12acd6db`.**
+`col_write()` looks up a row's place and reads the old row
+without locks, then runs `shadow_seen()` and `hide_sealed()`
+unconditionally after `tbl_delete_at()` or `tbl_update_at()`.
+
+**Cause.** Three races occur in [the write-by-`_id`
+path][col-write-race]:
+
+1. **Double shadow marker (`SM_ERR_DUPKEY`).** `col_find_latest`
+   finds `place` on a compacted version while the snapshot sees
+   an older version. If elimination runs before `mark_deleted()`,
+   `eliminated_write()` calls `col_write()` recursively, which
+   writes the moved-in row and inserts the shadow marker. The
+   outer `col_write()` calls `shadow_seen()` again; the running
+   statement does not see its own marker and fails with
+   `SM_ERR_DUPKEY`.
+2. **Double tombstone on a delete older than the seal.** If
+   `sealed && !values` and elimination runs before
+   `mark_deleted()`, `eliminated_write()` deletes the moved-in
+   delta row. The outer `col_write()` then calls
+   `hide_sealed()`, which tries to write a second tombstone in
+   the same statement (`SM_ERR_SELFMODIFIED` or `SM_ERR_DUPKEY`).
+3. **Unlocked `col_read()` TOCTOU.** When `ref` is set,
+   `col_read()` runs before taking the `_id` lock or RG IX
+   lock. If elimination or another writer removes the row from
+   the RG first, `col_write()` returns `SM_ERR_NOTFOUND`
+   instead of following the moved-in row or returning
+   `SM_ERR_CONFLICT` or `SM_ERR_UPDATED`.
+
+**What closes it.** Lock the row's `_id` before reading the old
+row, and skip outer `shadow_seen()` and `hide_sealed()` when
+`eliminated_write()` handled the write. Add tests that inject
+compaction and elimination at those points.
+
+[col-write-race]: sm/sm3/src/table/table.cc#L1855
+
+### Batch scan breaks varlena alignment and over-reads by-ref fixed types
+
+**Open (P2), found by inspection of `12acd6db`.**
+`tbl_vec_batch_next()` copies delta rows into vector buffers
+without aligning 4-byte varlena headers, and reads fixed-width
+values from `&value` even for pass-by-reference types.
+
+**Cause.** In [the delta batch packer][vec-batch-delta]:
+
+1. Varlenas are appended back to back into `b.bytes` with no
+   padding, violating [`ty_chunk_vec_t`][ty-vec-align]'s rule
+   that 4-byte varlena headers are 4-byte aligned.
+2. Fixed-width values copy `widths[i]` bytes from `&value`, an
+   8-byte `sm2::datum_t`. For pass-by-reference fixed types
+   (`decimal128`, `uuid`, `interval`, `name`), `value` is a
+   pointer and `widths[i] > 8`. This copies pointer bytes plus
+   8 to 56 bytes past the stack variable. `sm_vec_scanopen()`
+   currently hides this by whitelisting only 8-byte-or-smaller
+   fixed types.
+3. For sealed RGs, `std::exchange(rg.cgs[attnum], nullptr)`
+   turns any duplicate `attnum` from a direct `sm3` caller into
+   a `missing_vec` of nulls or missing values.
+
+**What closes it.** Align 4-byte varlena headers to 4 bytes in
+`b.bytes`, check `type->byval` and zero-fill nulls for fixed
+types, and reject or share duplicate `attnums`. Test mixed
+1-byte and 4-byte delta varlenas and `decimal128` delta rows.
+
+[vec-batch-delta]: sm/sm3/src/table/table.cc#L3620
+[ty-vec-align]: ty/include/ty_chunk.h#L153
+
+### Temporary column store tables leak unput annex files on commit
+
+**Open (P2), found by inspection of `12acd6db`.** A bulk load
+into a temporary column store table that spills annexed rows
+(`> 2,048` bytes) to the delta store leaks its `annex.*` files
+until the table is dropped or the session closes.
+
+**Cause.** [The pending-key writer][fs-pending-temp] returns
+early for temporary stores (`st.owner != nullptr`) without
+adding the set to `s->fs_pending`. [Commit cleanup][fs-commit]
+unlinks unput file sets only from `s->fs_pending`. For
+permanent tables too, `rg_build_to_delta()` leaves abandoned
+annex file descriptors open in `s->fs_appends` until commit or
+abort.
+
+**What closes it.** Close and unlink abandoned annex files when
+`rg_build_to_delta()` finishes, or track unput temporary file
+sets for commit cleanup. Test a temporary table bulk load with
+long values that spills to the delta store and commits.
+
+[fs-pending-temp]: sm/sm1/src/fileset.cc#L188
+[fs-commit]: sm/sm1/src/fileset.cc#L366
+
+### Interleaved file sets across a savepoint can erase a live pending key
+
+**Open (P2), found by inspection of `12acd6db`.** Rolling back
+to a savepoint can erase the pending key of a file set whose
+pre-savepoint files remain on disk.
+
+**Cause.** [The pending-key writer][fs-pending-dedup] checks
+only `s->fs_pending.back()`. If a transaction writes to set A,
+creates a savepoint, writes to set B, and writes another file
+to set A, it appends a duplicate entry for A past the
+savepoint. Rolling back to the savepoint calls
+[file set discard][fs-discard], which erases A's pending key in
+RocksDB while A's earlier files stay on disk unguarded against
+a crash.
+
+**What closes it.** Check `made_files()` instead of only
+`s->fs_pending.back()` before recording a pending key. Add an
+sm1 test with interleaved file sets across a savepoint rollback.
+
+[fs-pending-dedup]: sm/sm1/src/fileset.cc#L191
+[fs-discard]: sm/sm1/src/fileset.cc#L340
+
+### File set erase ignores RocksDB iterator errors
+
+**Open (P3), found by inspection of `12acd6db`.** An I/O error
+during `sm1::fileset_erase()` is reported as `SM_ERR_NOTFOUND`.
+
+**Cause.** [The file set erase loop][fs-erase-iter] never
+checks `it->status()` after iterating. When RocksDB stops early
+on an error, `live` stays false and the call returns
+`SM_ERR_NOTFOUND`.
+
+**What closes it.** Check `it->status()` after the loop and
+return `set_status_error()`.
+
+[fs-erase-iter]: sm/sm1/src/fileset.cc#L728
+
+### Annex reader does not validate pointer fields before reserving memory
+
+**Open (P2), found by inspection of `12acd6db`.** A corrupt
+annex pointer can make `annex_read()` request up to 4 GB and
+abort the process via `sm0::fatal()`, or truncate the annex
+file number.
+
+**Cause.** Neither [`parse_annex_ptr()`][annex-parse] nor
+[`annex_read()`][annex-read] checks `p.size <= annex_max_value`,
+`p.ver <= sm1::fileset_last_ver`, or `p.address` overflow
+before calling `record.reserve(4 + p.size)` and computing
+`static_cast<uint32_t>(address / file_bytes)`.
+
+**What closes it.** Validate `p.size`, `p.ver`, and `p.address`
+before allocating, and fail with `SM_ERR_CORRUPT`. Add unit
+tests in `sm2/test/test_annex.cc` with corrupt pointers.
+
+[annex-parse]: sm/sm2/src/col/annex.cc#L130
+[annex-read]: sm/sm2/src/col/annex.cc#L185
+
+### Chunk varlena decode relies on `std::string` avoiding SSO on move
+
+**Open (P3), found by inspection of `12acd6db`.**
+`ty_chunk_open()` stores raw pointers into a stack-local
+`std::string body` and then moves `body` into `chunk->body`.
+
+**Cause.** [`get_varlenas()`][chunk-varlena] populates
+`chunk->ptrs` with addresses inside the local `body`, before
+[moving `body` into `chunk`][chunk-move]. On libstdc++ this
+avoids dangling pointers only because `rawlen + body_spare` is
+at least 19 bytes (above libstdc++'s 15-byte SSO buffer). Under
+libc++ (22-byte SSO) or a smaller `body_spare`, the move copies
+inline bytes and leaves dangling pointers into the stack frame.
+
+**What closes it.** Decompress directly into `chunk->body`, or
+store the body in `std::unique_ptr<char[]>` as `chunk->fixed`
+does.
+
+[chunk-varlena]: ty/src/chunk.cc#L588
+[chunk-move]: ty/src/chunk.cc#L1114
+
+### Column store filter, stats, and sealer validation gaps
+
+**Open (P3), found by inspection of `12acd6db`.** Four small
+validation and concurrency gaps remain in `sm3`:
+
+1. [The code-width assertion][filter-code-assert] checks
+   `TY_CHUNK_READ_MAX <= 32768`, off by one: `cr.hi` can equal
+   `dict_n == TY_CHUNK_READ_MAX` and is cast to `int16_t` (max
+   32,767).
+2. [`tbl_scan_pruned()`][scan-pruned-bounds] does not check
+   `filters.size() <= def.columns.size()` or dropped columns,
+   unlike `open_by_filters()`.
+3. [`draw_rows()`][stats-draw-rows] picks
+   `ceil(n * rg_stats_rows / rg_rows)` rows per RG. Wide-row
+   RGs capped by bytes (small `n`) are oversampled relative to
+   full-row RGs in `ANALYZE`.
+4. [`sealer_wait_idle()`][sealer-wait-uaf] releases `g_mu`
+   before locking `z->mu`, racing with `sealer_detach()`
+   deleting `z`.
+
+**What closes it.** Tighten the `static_assert` to `32767`,
+validate `filters` in `tbl_scan_pruned()`, account for mixed RG
+sizes in sampling, and keep `sealer_t` alive across
+`sealer_wait_idle()`.
+
+[filter-code-assert]: sm/sm3/src/colstore/filter.cc#L85
+[scan-pruned-bounds]: sm/sm3/src/colstore/filter.cc#L1161
+[stats-draw-rows]: sm/sm3/src/colstore/colstore.cc#L488
+[sealer-wait-uaf]: sm/sm3/src/colstore/sealer.cc#L628
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/privcheck.sh`, not by a review.
@@ -713,6 +948,74 @@ bounded when one database creates and drops stores.
 
 [fs-dir-cache-add]: sm/sm1/src/fileset.cc#L141
 [fs-dir-cache-drop]: sm/sm1/src/fileset.cc#L314
+
+### 2.8 Row group updates and deletes scan every RG key per row
+
+**Open (P2), found by inspection of `12acd6db`.** Every
+`UPDATE` or `DELETE` of a row in a row group scans all RG keys
+in the table. Modifying `M` rows in a table of `R` row groups
+costs `O(M * R)` RocksDB scans and allocations.
+
+**Cause.** `mark_deleted()` calls `newest_place()`, which calls
+[`col_newest_version()`][col-newest-ver]. After one point read
+of the `_id` filter key confirms `ver` is still live,
+`col_newest_version()` calls `col_meta_seen()`, which calls
+`sm1::fileset_list()` and scans every RG key in the store.
+[`newest_place()`][newest-place-discard] then discards the
+decoded metadata whenever `ver == place.ver`.
+
+**What closes it.** Return immediately from
+`col_newest_version()` when `ver` is unchanged and metadata is
+not needed, and add a point read (`sm1::fileset_get()`) for the
+version-changed path.
+
+[col-newest-ver]: sm/sm3/src/colstore/colstore.cc#L1259
+[newest-place-discard]: sm/sm3/src/table/table.cc#L2074
+
+### 2.9 Sealer misses wide-row RGs on commit and retains retired entries
+
+**Open (P3), found by inspection of `12acd6db`.** Deleting rows
+from a wide-row RG never triggers commit-time fold or
+compaction, and the sealer's in-memory maps grow without bound
+over server uptime.
+
+**Cause.** [`sealer_count_marks()`][sealer-marks] compares
+marker counts against `rg_rows(cat) / 5` (2,000) and
+`rg_rows(cat) / 100` (100), not the RG's actual row count. A
+wide-row RG capped by `rg_bytes` or `rg_total_bytes` holds only
+tens or hundreds of rows and never crosses the threshold on
+commit. In addition, [`sealer_t`'s maps][sealer-maps]
+(`counts`, `cut`, `fruitless`, `marks`, `fold_marks`) are never
+pruned when a table is dropped or an RG version is retired.
+
+**What closes it.** Trigger fold and compaction against each
+RG's actual row count (or byte share) and evict map entries on
+table drop and RG retirement.
+
+[sealer-marks]: sm/sm3/src/colstore/sealer.cc#L582
+[sealer-maps]: sm/sm3/src/colstore/sealer.cc#L65
+
+### 2.10 Pruning reads filter keys before zonemaps, and plain fixed chunks prefix each value
+
+**Open (P3), found by inspection of `12acd6db`.** Two avoidable
+per-RG overheads remain on the scan and encode paths:
+
+1. [`may_hold()`][may-hold-order] reads the filter key from
+   RocksDB before testing the in-memory zonemap, paying a
+   RocksDB read on RGs that min/max already prune.
+2. [`enc_plain`][chunk-plain-fixed] writes a 4-byte length
+   prefix (`put_str`) for every fixed-width value and verifies
+   it per row on decode, while [the dictionary
+   heuristic][dict-est] omits those 4 bytes for fixed types.
+
+**What closes it.** Test the zonemap before reading the filter
+key in `may_hold()`. Align the dictionary size heuristic, and
+consider omitting per-value lengths for fixed-width plain
+chunks in the next chunk format version.
+
+[may-hold-order]: sm/sm3/src/colstore/colstore.cc#L938
+[chunk-plain-fixed]: ty/src/chunk.cc#L952
+[dict-est]: ty/src/chunk.cc#L889
 
 ## 3. digres: known issues
 
