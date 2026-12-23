@@ -11,9 +11,11 @@
  */
 
 #include "analyze.h"
+#include "../colstore/colstore.h"
 #include "catalog.h"
 #include "internal.h"
 
+#include <cstring>
 #include <memory>
 
 namespace {
@@ -121,6 +123,57 @@ int analyze_index(sm3::table_t *table, const sm3::table_def_t &def,
   return 0;
 }
 
+/*
+ * Column c's values over the sample of a column store table, whose rows
+ * are what its stats keys store: each one read at its cursor in cur,
+ * which moves past it (dg issue 99). Those by reference are copied into
+ * own, aligned. A row with no value of the column has its missing value.
+ * 1. Read each row's value at its cursor.
+ * 2. Copy each one by reference into own, at an offset aligned to 8.
+ * 3. Make the datums.
+ */
+int columnar_values(const sm3::column_def_t &col,
+                    std::vector<sm3::rg_row_cursor_t> &cur,
+                    std::vector<sm2::datum_t> &values, bool *isnull,
+                    std::unique_ptr<uint64_t[]> &own) {
+  // 1. The values.
+  const size_t n = cur.size();
+  std::vector<std::string_view> bytes(n);
+  size_t words = 0;
+  for (size_t i = 0; i < n; i++) {
+    bool absent = false;
+    if (sm3::rg_row_next(cur[i], bytes[i], isnull[i], absent) != 0) {
+      return -1;
+    }
+    if (absent) {
+      isnull[i] = !col.missing.has_value();
+      bytes[i] = isnull[i] ? std::string_view() : *col.missing;
+    }
+    if (!isnull[i] && !col.dropped && !col.type->byval) {
+      words += (bytes[i].size() + 7) / 8;
+    }
+  }
+  if (col.dropped) {
+    return 0;
+  }
+  // 2. and 3. The copies and the datums.
+  own.reset(new uint64_t[words]);
+  uint64_t *p = own.get();
+  for (size_t i = 0; i < n; i++) {
+    if (isnull[i]) {
+      values[i] = 0;
+    } else if (col.type->byval) {
+      values[i] = sm3::to_datum(col.type, bytes[i]);
+    } else {
+      memcpy(p, bytes[i].data(), bytes[i].size());
+      values[i] = sm3::to_datum(
+          col.type, {reinterpret_cast<const char *>(p), bytes[i].size()});
+      p += (bytes[i].size() + 7) / 8;
+    }
+  }
+  return 0;
+}
+
 } // namespace
 
 namespace sm3 {
@@ -171,16 +224,28 @@ int analyze_table(table_t *table, int32_t target, std::mt19937_64 &rng,
     st.indexes.push_back(ix);
   }
   // Each live column's values over the sample, in its order; the
-  // datums point into the sample's tuples.
+  // datums point into the sample's tuples, or a column store table's
+  // copies in own, read at a cursor over each row, a column at a time.
   size_t n = s.rows.size();
   std::vector<sm2::datum_t> values(n);
   std::unique_ptr<bool[]> isnull(new bool[n]);
+  std::vector<rg_row_cursor_t> cur;
+  std::unique_ptr<uint64_t[]> own;
+  if (def.column_store) {
+    for (const sample_row_t &r : s.rows) {
+      cur.push_back({r.tuple});
+    }
+  }
   for (size_t c = 0; c < def.columns.size(); c++) {
     const column_def_t &col = def.columns[c];
+    if (def.column_store &&
+        columnar_values(col, cur, values, isnull.get(), own) != 0) {
+      return -1;
+    }
     if (col.dropped) {
       continue;
     }
-    for (size_t i = 0; i < n; i++) {
+    for (size_t i = 0; i < n && !def.column_store; i++) {
       if (sm2::tup_decode(def.desc, s.rows[i].tuple, c, values[i], isnull[i]) !=
           0) {
         return -1;

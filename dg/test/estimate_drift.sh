@@ -19,6 +19,8 @@
 #    true row count, and the column store's comes within 8%, once the sealer
 #    has compacted the row groups: until then it is no less than four fifths
 #    of the rows sealed, the deleted ones counted (dg issue 80).
+# Then the estimates of values and ranges of a clustered column, and
+# ANALYZE of rows too wide for a tuple: see each one's own steps below.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 digres=${DIGRES:-$root/dg/build/digres}
@@ -166,5 +168,18 @@ for lo in $(seq 5000 14500 280500); do
   got=$(plan_rows "SELECT * FROM clustered WHERE id >= $lo AND id < $((lo + 3000))")
   near "$got" 3000 40 || { echo "id from $lo: estimate $got, rows 3000"; exit 1; }
 done
+
+# Verify ANALYZE samples a column store table whose rows are too wide for
+# a tuple, though each value fits in place (dg issue 99).
+# 1. Load 32 rows of 40 values of 1,800 bytes: 72,000 bytes a row, past a
+#    tuple's 65,535. A debug build's row groups are full at about 14 of
+#    them, and each stores some for ANALYZE.
+# 2. ANALYZE, and confirm each of the 40 columns has a width of 1,800
+#    bytes or more.
+q -c "CREATE TABLE wide (c1 text, c2 text, c3 text, c4 text, c5 text, c6 text, c7 text, c8 text, c9 text, c10 text, c11 text, c12 text, c13 text, c14 text, c15 text, c16 text, c17 text, c18 text, c19 text, c20 text, c21 text, c22 text, c23 text, c24 text, c25 text, c26 text, c27 text, c28 text, c29 text, c30 text, c31 text, c32 text, c33 text, c34 text, c35 text, c36 text, c37 text, c38 text, c39 text, c40 text) WITH (storage = columnar)"
+q -c "INSERT INTO wide SELECT r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r FROM (SELECT left((SELECT string_agg(md5(g || ':' || k), '') FROM generate_series(1, 57) k), 1800) r FROM generate_series(1, 32) g) s"
+q -c "ANALYZE wide"
+got=$(q -c "SELECT count(*) || ' ' || (min(avg_width) >= 1800) FROM pg_stats('wide')")
+[[ $got == "40 true" ]] || { echo "wide: columns and widths $got, want 40 true"; exit 1; }
 
 echo "estimate_drift: PASSED ($work)"

@@ -25,7 +25,10 @@ namespace {
 constexpr uint32_t rg_meta_version = 3;
 
 /* The version of a stats key's value. */
-constexpr uint32_t rg_stats_version = 1;
+constexpr uint32_t rg_stats_version = 2;
+
+/* The length of a null value in a stored row. */
+constexpr uint16_t rg_row_null = 0xffff;
 
 /* "row group rg_id version ver", for a message. */
 std::string rg_ver_name(uint64_t rg_id, uint32_t ver) {
@@ -115,7 +118,17 @@ std::string id_bytes(uint64_t id) {
   return d;
 }
 
-/* A datum_t of type for its bytes b, which it views if by reference. */
+/* Append a 32-bit length, then the bytes of s. */
+void put_str(std::string &out, std::string_view s) {
+  sm0::put_be32(out, static_cast<uint32_t>(s.size()));
+  out.append(s.data(), s.size());
+}
+
+} // namespace
+
+namespace sm3 {
+
+/* A datum_t of type for its bytes b; see colstore.h. */
 sm2::datum_t to_datum(const sm2::type_t *type, std::string_view b) {
   if (!type->byval) {
     return reinterpret_cast<sm2::datum_t>(b.data());
@@ -141,16 +154,6 @@ sm2::datum_t to_datum(const sm2::type_t *type, std::string_view b) {
   }
   }
 }
-
-/* Append a 32-bit length, then the bytes of s. */
-void put_str(std::string &out, std::string_view s) {
-  sm0::put_be32(out, static_cast<uint32_t>(s.size()));
-  out.append(s.data(), s.size());
-}
-
-} // namespace
-
-namespace sm3 {
 
 /* The file name of attnum's CG; see colstore.h. */
 std::string rg_file_name(int32_t attnum) {
@@ -234,7 +237,7 @@ int rg_meta_decode(std::string_view in, rg_meta_t &meta) {
  * Encode a stats key's value; see colstore.h. Its layout: the format
  * version; the count of sketches, and for each be16(attnum),
  * be16(length) and its bytes; the count of rows, and for each be32(rno),
- * be32(length) and its tuple.
+ * be32(length) and its values (rg_row_next).
  */
 void rg_stats_encode(const rg_stats_t &stats, std::string &out) {
   out.clear();
@@ -250,6 +253,35 @@ void rg_stats_encode(const rg_stats_t &stats, std::string &out) {
     sm0::put_be32(out, rno);
     put_str(out, tuple);
   }
+}
+
+/* Read the next value of a stored row; see colstore.h. */
+int rg_row_next(rg_row_cursor_t &cur, std::string_view &b, bool &null,
+                bool &absent) {
+  b = {};
+  null = false;
+  absent = cur.rest.empty();
+  if (absent) {
+    return 0;
+  }
+  const char *cut = "a stored row of a stats key is cut short";
+  if (cur.rest.size() < 2) {
+    return corrupt(cut);
+  }
+  const uint32_t len =
+      static_cast<uint32_t>(static_cast<unsigned char>(cur.rest[0])) << 8 |
+      static_cast<unsigned char>(cur.rest[1]);
+  cur.rest.remove_prefix(2);
+  if (rg_row_null == len) {
+    null = true;
+    return 0;
+  }
+  if (cur.rest.size() < len) {
+    return corrupt(cut);
+  }
+  b = cur.rest.substr(0, len);
+  cur.rest.remove_prefix(len);
+  return 0;
 }
 
 /* Decode a stats key's value; see colstore.h. */
@@ -478,10 +510,11 @@ namespace {
  * 1. Take a full row group's rows, by b's share of one, rounded up.
  * 2. Draw their rnos by Floyd's algorithm, from a seed of the version's
  *    own: a sample need not differ from run to run.
- * 3. Encode each as a tuple. An annexed value is its annex pointer.
+ * 3. Encode each as its values (rg_row_next), with no limit on the row
+ *    as a tuple has (dg issue 99). An annexed value is its annex pointer.
  */
-int draw_rows(const rg_build_t &b, uint64_t rg_id, uint32_t ver,
-              rg_stats_t &stats) {
+void draw_rows(const rg_build_t &b, uint64_t rg_id, uint32_t ver,
+               rg_stats_t &stats) {
   const table_def_t &def = tbl_def(b.table);
   const uint64_t n = b.ids.size();
   // 1. The share.
@@ -489,24 +522,21 @@ int draw_rows(const rg_build_t &b, uint64_t rg_id, uint32_t ver,
   const uint64_t want = std::min(n, (n * rg_stats_rows + full - 1) / full);
   // 2. The rnos.
   std::mt19937_64 rng(rg_id << 8 | ver);
-  const size_t ncols = def.columns.size();
-  std::vector<sm2::datum_t> values(ncols);
-  std::unique_ptr<bool[]> isnull(new bool[ncols]);
   for (uint64_t r : floyd(n, want, rng)) {
-    // 3. The tuple.
-    for (size_t c = 0; c < ncols; c++) {
-      isnull[c] = b.nulls[c][r];
-      values[c] = isnull[c] ? 0 : to_datum(def.columns[c].type, b.vals[c][r]);
+    // 3. The row: each column's bytes, as its CG holds them, at most
+    //    col_max_value; a dropped column's as null.
+    std::string row;
+    for (size_t c = 0; c < def.columns.size(); c++) {
+      if (def.columns[c].dropped || b.nulls[c][r]) {
+        put_be16(row, rg_row_null);
+      } else {
+        const std::string &v = b.vals[c][r];
+        put_be16(row, static_cast<uint16_t>(v.size()));
+        row.append(v);
+      }
     }
-    std::string tuple;
-    if (0 != sm2::tup_encode(def.desc, values,
-                             std::span<const bool>(isnull.get(), ncols),
-                             tuple)) {
-      return -1;
-    }
-    stats.rows.emplace_back(static_cast<uint32_t>(r), std::move(tuple));
+    stats.rows.emplace_back(static_cast<uint32_t>(r), std::move(row));
   }
-  return 0;
 }
 
 } // namespace
@@ -590,9 +620,7 @@ int rg_build_flush(rg_build_t &b) {
   }
   // 3. The stats key.
   std::string payload;
-  if (draw_rows(b, rg_id, ver, stats) != 0) {
-    return -1;
-  }
+  draw_rows(b, rg_id, ver, stats);
   rg_stats_encode(stats, payload);
   if (sm1::insert_new(s, def.storeid, rg_stats_key(rg_id, ver), payload) != 0) {
     return -1;

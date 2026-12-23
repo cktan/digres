@@ -156,9 +156,31 @@ constexpr uint32_t rg_stats_rows = 30;
 struct rg_stats_t {
   /* Each CG's attnum and its sketch (ty_chunk.h), but the _id CG's. */
   std::vector<std::pair<int32_t, std::string>> sketches;
-  /* Rows drawn at random: each one's rno and tuple, by rno. */
+  /* Rows drawn at random: each one's rno and values (rg_row_next). */
   std::vector<std::pair<uint32_t, std::string>> rows;
 };
+
+/*
+ * A cursor over the values of a row that a stats key stores, by column:
+ * each one be16(length) and its bytes as its CG holds them, or 0xffff for
+ * null. A row ends before the columns added after its RG was written.
+ */
+struct rg_row_cursor_t {
+  std::string_view rest; /* the values of the columns not read yet */
+};
+
+/*
+ * Read the next column's value at cur: its bytes in b, or null; absent
+ * past the row's values. Returns 0, or -1 with SM_ERR_CORRUPT.
+ */
+int rg_row_next(rg_row_cursor_t &cur, std::string_view &b, bool &null,
+                bool &absent);
+
+/*
+ * A datum_t of type for its bytes b, as a CG holds them, which it views if
+ * by reference: b must then be aligned for type.
+ */
+sm2::datum_t to_datum(const sm2::type_t *type, std::string_view b);
 
 /*
  * Encode and decode a stats key's value: decode returns 0, or -1 with

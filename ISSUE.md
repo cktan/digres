@@ -3612,9 +3612,9 @@ attempts have failed.
 
 ### dg issue 99: collecting row group stats can reject a wide bulk load
 
-**In progress since 2026-12-23 (P2), reproduced on `95375b3b`.**
-A column store bulk load can fail when it tries to store a sample from a row
-whose values fit in the column groups.
+**Closed 2026-12-23 (was P2), reproduced on `95375b3b`.** A column
+store bulk load failed when it stored a sample of a row whose values
+fit in the column groups.
 
 **Reproduction.** In a debug build, `COPY` 32 CSV rows into
 an empty column store table with 40 text columns. Each field
@@ -3623,16 +3623,25 @@ bytes is longer than 65535`. The old build loads all 32 rows
 and can read a projected column. A 36-column control loads
 on both builds.
 
-**Cause.** [The stats sample][rg-stats-sample] encodes every
+**Cause.** [The stats sample][rg-stats-sample] encoded every
 selected row as a single sm2 tuple. Each value fits inline,
 but the complete sample tuple exceeds the 65,535-byte limit.
 The encoder error aborts the bulk load.
 
-**What closes it.** Store statistics without applying the
-row store tuple limit to the column store write. Test a
-bulk load with inline values that exceed the limit together.
+**Fix.** A stored row is its values, each one with a length of
+2 bytes, as its CG holds it: at most 2,048 bytes, or its annex
+pointer. `ANALYZE` reads them a column at a time, and copies each
+value by reference to an aligned place
+([`sm/COLSTATS_PLAN.md`](sm/COLSTATS_PLAN.md) §3.3).
 
-[rg-stats-sample]: sm/sm3/src/colstore/colstore.cc#L483
+**Tests.** `sm/sm3/test/test_colstore.cc`, "a bulk load of rows
+too wide for a tuple stores them for ANALYZE" (it fails on the
+old code at the first row group's flush), and "ANALYZE's sketch
+counts an added column's missing value"; the 32 rows in
+`dg/test/columnar_annex.sql`, and their `ANALYZE` in
+`dg/test/estimate_drift.sh`.
+
+[rg-stats-sample]: sm/sm3/src/colstore/colstore.cc#L516
 
 ### dg issue 100: FX grouping fails on a short text key stored out of line
 

@@ -34,7 +34,8 @@ constexpr uint64_t budget_factor = 10;
  * One sampled row: its _id and its tuple, as sm2 encodes it; in a
  * table with a primary key, its key too, the sample's order. A column
  * store table's has its place among the rows its row groups store for
- * its _id, the sample's order.
+ * its _id, the sample's order, and its values as its stats key stores
+ * them for its tuple (rg_row_next).
  */
 struct sample_row_t {
   uint64_t id;

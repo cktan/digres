@@ -11,6 +11,11 @@
 -- 4. An UPDATE that leaves the long column alone: each long value
 --    reads back the same.
 -- 5. A row of 40 values of 10,000 bytes reads back whole.
+-- 6. INSERT ... SELECT loads 32 rows of 40 values of 1,800 bytes, each
+--    in place: 72,000 bytes a row, past a tuple's 65,535 (dg issue 99).
+--    Each full row group stores some of them for ANALYZE, and the rest go
+--    to the delta store. ANALYZE of them is in estimate_drift.sh: a
+--    temporary table is not analyzed.
 create temp table annex_c (id int, b text) with (storage = columnar);
 create temp view annex_want as
   select g as id,
@@ -70,6 +75,25 @@ select length(c1) + length(c20) + length(c40), md5(c33) = md5(repeat('w', 10000)
 (1 row)
 
 drop table annex_w;
+create temp table annex_s (c1 text, c2 text, c3 text, c4 text, c5 text,
+  c6 text, c7 text, c8 text, c9 text, c10 text, c11 text, c12 text,
+  c13 text, c14 text, c15 text, c16 text, c17 text, c18 text, c19 text,
+  c20 text, c21 text, c22 text, c23 text, c24 text, c25 text, c26 text,
+  c27 text, c28 text, c29 text, c30 text, c31 text, c32 text, c33 text,
+  c34 text, c35 text, c36 text, c37 text, c38 text, c39 text, c40 text)
+  with (storage = columnar);
+insert into annex_s select r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r,
+  r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r, r
+  from (select left((select string_agg(md5(g || ':' || k), '')
+                       from generate_series(1, 57) k), 1800) r
+          from generate_series(1, 32) g) s;
+select count(*), sum(length(c40)) from annex_s;
+ count |  sum  
+-------+-------
+    32 | 57600
+(1 row)
+
+drop table annex_s;
 drop table annex_r;
 drop view annex_want;
 drop table annex_c;

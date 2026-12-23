@@ -70,7 +70,8 @@ Its value:
 | --- | --- |
 | format version | RG |
 | `be16(attnum)`, `be16(length)`, the sketch | CG but the `_id` CG |
-| `be32(rno)`, `be32(length)`, the row as a tuple | stored row |
+| `be32(rno)`, `be32(length)`, the row's values | stored row |
+| `be16(length)` and the bytes, or `0xffff` for null | value of a stored row, by column |
 
 - **`rg_build_flush` puts it**, with the RG key and the filter
   keys, in the same transaction. So the seal, a bulk load, RG
@@ -102,9 +103,13 @@ of distinct keys already, and for a bloom filter their hashes.
 - **They are drawn by `floyd()`**, from a generator seeded by the
   `rg_id` and `ver`. The writer has every row in memory, so the
   draw reads nothing.
-- **A stored row is a tuple**, as a row of the table's row store
-  form. A tuple older than an `ADD COLUMN` reads the column's
-  missing value, as it does in a row store table.
+- **A stored row is its values, by column**, each one as its CG
+  holds it, at most `col_max_value` (2,048 bytes). It is not a
+  tuple, so it has no limit of 65,535 bytes for the row (dg issue
+  99). A dropped column's value is stored as null.
+- **A row ends at the columns its RG had.** For a column added
+  since, `ANALYZE` takes the column's missing value, as a scan
+  does.
 - **An annexed value is stored as its annex pointer**, and counts
   as a wide value.
 

@@ -35,6 +35,20 @@
 
 namespace {
 
+/* Column c's int4 value of a row a stats key stores; null fails. */
+int32_t stored_int4(std::string_view row, size_t c) {
+  sm3::rg_row_cursor_t cur{row};
+  std::string_view b;
+  bool null = false, absent = false;
+  for (size_t k = 0; k <= c; k++) {
+    REQUIRE(sm3::rg_row_next(cur, b, null, absent) == 0);
+  }
+  REQUIRE(!null);
+  REQUIRE(!absent);
+  REQUIRE(b.size() == 4);
+  return sm2::datum_to_int32(sm3::to_datum(&sm2::type_int4, b));
+}
+
 /*
  * A version of a row group, as the tests name one: (rg_id, ver). + n
  * is the version n past it, of the same row group.
@@ -263,7 +277,7 @@ void load_rows(col_db_t &db, uint64_t c, int n, bool commit = true) {
     uint64_t id = 0;
     REQUIRE_MESSAGE(sm3::tbl_load_add(l, d, null, id) == 0, sm1::errmsg());
   }
-  REQUIRE_MESSAGE(sm3::tbl_load_close(l) == 0, sm1::errmsg());
+  REQUIRE_MESSAGE(sm3::tbl_load_close(l) == 0, std::string(sm1::errmsg()));
   sm3::tbl_close(t);
   if (commit) {
     db.commit();
@@ -1559,7 +1573,7 @@ TEST_CASE("a prepared bulk load's row groups survive a restart") {
       REQUIRE_MESSAGE(sm3::tbl_load_add(l, r.d, r.null, id) == 0,
                       sm1::errmsg());
     }
-    REQUIRE_MESSAGE(sm3::tbl_load_close(l) == 0, sm1::errmsg());
+    REQUIRE_MESSAGE(sm3::tbl_load_close(l) == 0, std::string(sm1::errmsg()));
     sm3::tbl_close(t);
     REQUIRE_MESSAGE(sm3::prepare(ss2, gid) == 0, sm1::errmsg());
     sm3::session_close(ss2);
@@ -1971,10 +1985,7 @@ TEST_CASE("ANALYZE samples the rows a column store table's row groups store") {
   CHECK(s.rows.size() == 2 * sm3::rg_stats_rows - stored_gone);
   int32_t last = -1;
   for (const sm3::sample_row_t &row : s.rows) {
-    sm2::datum_t d;
-    bool null = true;
-    REQUIRE(sm2::tup_decode(sm3::tbl_def(t).desc, row.tuple, 0, d, null) == 0);
-    const int32_t a = sm2::datum_to_int32(d);
+    const int32_t a = stored_int4(row.tuple, 0);
     CHECK(gone.count(a) == 0);
     CHECK(a > last);
     CHECK(a < 2 * rg_n);
@@ -3727,11 +3738,7 @@ TEST_CASE("ANALYZE's sketch of every row counts values the sample saw once") {
     REQUIRE(sm3::sample_table(t, 1, rng, s) == 0);
     std::set<int32_t> seen;
     for (const sm3::sample_row_t &row : s.rows) {
-      sm2::datum_t d;
-      bool null;
-      REQUIRE(sm2::tup_decode(sm3::tbl_def(t).desc, row.tuple, 1, d, null) ==
-              0);
-      seen.insert(sm2::datum_to_int32(d));
+      seen.insert(stored_int4(row.tuple, 1));
     }
     if (seen.size() == s.rows.size()) {
       seed = k;
@@ -3839,11 +3846,13 @@ TEST_CASE("ANALYZE's sketch counts strings a collation calls equal once") {
 }
 
 // Verify a sketch counts a column added since a row group was made by
-// its missing value, and that of a row group made since by its own.
+// its missing value, and that of a row group made since by its own; and
+// that a row the older row groups store has the missing value.
 // 1. Load 150 row groups of 100 rows, then add z int8 with a missing
 //    value of -7.
 // 2. Load a row group with z = 5.
 // 3. The sketch counts z's 2 values.
+// 4. ANALYZE: z has no null, 2 values, and -7 is the most common.
 TEST_CASE("ANALYZE's sketch counts an added column's missing value") {
   col_db_t db(100);
   uint64_t c = make_ab(db, "added", sm2::type_int4.code);
@@ -3872,6 +3881,28 @@ TEST_CASE("ANALYZE's sketch counts an added column's missing value") {
   REQUIRE(s.sketch.size() == 3);
   CHECK(s.sketch[2] > 1.5);
   CHECK(s.sketch[2] < 2.5);
+  // 4.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+  std::mt19937_64 rng(7);
+  REQUIRE_MESSAGE(sm3::analyze_table(t, 10, rng) == 0, sm1::errmsg());
+  sm3::tbl_close(t);
+  db.commit();
+  db.begin();
+  std::shared_ptr<const sm3::stats_t> st;
+  REQUIRE(sm3::cat_get_stats(db.ss, c, st) == 0);
+  REQUIRE(st != nullptr);
+  const sm3::stat_t *z = nullptr;
+  for (const sm3::stat_t &stat : st->stats) {
+    z = 2 == stat.position ? &stat : z;
+  }
+  REQUIRE(z != nullptr);
+  CHECK(z->null_frac == 0);
+  CHECK(z->distinct == 2);
+  REQUIRE(z->mcv.size() == 2);
+  CHECK(z->mcv[0] == missing);
+  db.commit();
 }
 
 // Verify equal annexed values count once, and not once a copy, though each
@@ -3923,21 +3954,76 @@ TEST_CASE("ANALYZE's sketch of every row keeps a rare value") {
   REQUIRE(row_groups(db, c) == 30);
   // 2.
   const sm3::sample_t s = sample_of(db, c);
-  db.begin();
-  sm3::table_t *t = nullptr;
-  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
   for (const sm3::sample_row_t &row : s.rows) {
-    std::vector<sm2::datum_t> d(2);
-    bool null[2] = {false, false};
-    REQUIRE(sm2::tup_deform(sm3::tbl_def(t).desc, row.tuple, d, null) == 0);
-    REQUIRE(sm2::datum_to_int32(d[1]) != 999);
+    REQUIRE(stored_int4(row.tuple, 1) != 999);
   }
-  sm3::tbl_close(t);
-  db.commit();
   // 3.
   const double got =
       analyzed_distinct(db, c, 0, [](int, sm2::datum_t *, bool *) {}, 1);
   CHECK(got == 13);
+}
+
+// Verify a bulk load of rows too wide for one tuple, each value in place,
+// stores them for ANALYZE, which samples them (dg issue 99).
+// 1. Make a column store table of 40 text columns, and load 32 rows of
+//    1,800 bytes in each column: 72,000 bytes a row, past a tuple's 65,535.
+//    Each value fits in a CG, under col_max_value.
+// 2. The load commits: 2 row groups full by their bytes of 1,000,000, and
+//    the delta store.
+// 3. ANALYZE: 32 rows, and each column's width is 1,800 bytes and more.
+TEST_CASE("a bulk load of rows too wide for a tuple stores them for ANALYZE") {
+  // TOAST on, as digres has it: the rows past the last row group go into
+  // the delta store, which moves their long values out of line.
+  col_db_t db(0, true);
+  // About 13 rows fill a row group, as in a debug build of digres.
+  REQUIRE(sm3::cat_set_rg_bytes(db.cat, 1000000) == 0);
+  // 1. The table.
+  std::vector<sm3::column_spec_t> cols;
+  for (int c = 0; c < 40; c++) {
+    cols.push_back({"c" + std::to_string(c), sm2::type_text.code, -1, false});
+  }
+  uint64_t oid = 0;
+  db.begin();
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "wide", cols, oid, true) ==
+          0);
+  db.commit();
+  // 2. The load.
+  std::vector<std::string> v;
+  for (int r = 0; r < 32; r++) {
+    v.push_back(sm2::make_varlena(std::string(1800, char('a' + r % 26))));
+  }
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, oid, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::loader_t *l = nullptr;
+  REQUIRE(sm3::tbl_load_open(t, l) == 0);
+  for (int r = 0; r < 32; r++) {
+    std::vector<sm2::datum_t> d(40, sm2::datum_from_ptr(v[r].data()));
+    bool null[40] = {};
+    uint64_t id = 0;
+    REQUIRE_MESSAGE(sm3::tbl_load_add(l, d, null, id) == 0, sm1::errmsg());
+  }
+  REQUIRE_MESSAGE(sm3::tbl_load_close(l) == 0, std::string(sm1::errmsg()));
+  sm3::tbl_close(t);
+  db.commit();
+  REQUIRE(row_groups(db, oid) == 2);
+  // 3. ANALYZE.
+  db.begin();
+  REQUIRE(sm3::tbl_open(db.ss, oid, sm1::SM_LOCKMODE_IS, t) == 0);
+  std::mt19937_64 rng(7);
+  REQUIRE_MESSAGE(sm3::analyze_table(t, 10, rng) == 0, sm1::errmsg());
+  sm3::tbl_close(t);
+  db.commit();
+  db.begin();
+  std::shared_ptr<const sm3::stats_t> st;
+  REQUIRE(sm3::cat_get_stats(db.ss, oid, st) == 0);
+  REQUIRE(st != nullptr);
+  CHECK(st->live_rows == 32.0);
+  CHECK(st->stats.size() == 40);
+  for (const sm3::stat_t &stat : st->stats) {
+    CHECK(stat.width >= 1800);
+  }
+  db.commit();
 }
 
 // Verify a table with no row group gets no column statistics, and its row
@@ -4035,15 +4121,9 @@ TEST_CASE("a row group's stats key comes and goes with its RG key") {
   CHECK(st.sketches[0].first == 0);
   CHECK(st.sketches[1].first == 1);
   CHECK(st.rows.size() == 30);
-  sm3::table_t *t = nullptr;
-  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
-  for (const auto &[rno, tuple] : st.rows) {
-    sm2::datum_t d;
-    bool null = true;
-    REQUIRE(sm2::tup_decode(sm3::tbl_def(t).desc, tuple, 0, d, null) == 0);
-    CHECK(sm2::datum_to_int32(d) == int32_t(rno));
+  for (const auto &[rno, row] : st.rows) {
+    CHECK(stored_int4(row, 0) == int32_t(rno));
   }
-  sm3::tbl_close(t);
   db.commit();
   // 2. The compaction, and a snapshot from before it.
   delete_rows(db, c, 0, 10);
@@ -5086,7 +5166,7 @@ void load_values(col_db_t &db, uint64_t c, int from, int to,
     uint64_t id = 0;
     REQUIRE_MESSAGE(sm3::tbl_load_add(l, r.d, r.null, id) == 0, sm1::errmsg());
   }
-  REQUIRE_MESSAGE(sm3::tbl_load_close(l) == 0, sm1::errmsg());
+  REQUIRE_MESSAGE(sm3::tbl_load_close(l) == 0, std::string(sm1::errmsg()));
   sm3::tbl_close(t);
   db.commit();
 }
@@ -7526,7 +7606,7 @@ TEST_CASE("a commit seals at a row group's bytes; a load writes them") {
     uint64_t id = 0;
     REQUIRE_MESSAGE(sm3::tbl_load_add(l, r.d, r.null, id) == 0, sm1::errmsg());
   }
-  REQUIRE_MESSAGE(sm3::tbl_load_close(l) == 0, sm1::errmsg());
+  REQUIRE_MESSAGE(sm3::tbl_load_close(l) == 0, std::string(sm1::errmsg()));
   sm3::tbl_close(t);
   db.commit();
   CHECK(row_groups(db, d) == 2);

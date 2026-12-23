@@ -558,7 +558,8 @@ No scan reads it. It holds, with a format version:
 | Field | For each |
 | --- | --- |
 | `be16(attnum)`, `be16(length)`, the sketch | CG but the `_id` CG |
-| `be32(rno)`, `be32(length)`, the row as a tuple | stored row |
+| `be32(rno)`, `be32(length)`, the row's values | stored row |
+| `be16(length)` and the bytes, or `0xffff` for null | value of a stored row, by column |
 
 - **A sketch is a HyperLogLog** of 1,024 registers over the CG's
   distinct keys, with the hash that the filter takes (§6.3). ty
@@ -568,7 +569,9 @@ No scan reads it. It holds, with a format version:
   equal long values count once.
 - **A full RG stores 30 rows** (`rg_stats_rows`), drawn at random
   when it is written. An RG of fewer rows stores its share,
-  rounded up. A long value is its annex pointer.
+  rounded up. A stored row is its values as the CGs hold them,
+  not a tuple, so it has no limit for the row's bytes. A long
+  value is its annex pointer.
 - **The seal, a bulk load and RG compaction put it**, with the RG
   key. RG compaction and elimination erase it.
 
