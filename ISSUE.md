@@ -365,7 +365,8 @@ across a concurrent seal and a concurrent compaction.
 
 ### 1.7 Write by `_id` races with concurrent compaction and elimination
 
-**Open (P1), found by inspection of `12acd6db`.**
+**In progress since 2026-12-23 (P1), found by inspection of
+`12acd6db`.**
 `col_write()` looks up a row's place and reads the old row
 without locks, then runs `shadow_seen()` and `hide_sealed()`
 unconditionally after `tbl_delete_at()` or `tbl_update_at()`.
