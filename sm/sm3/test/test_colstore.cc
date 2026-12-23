@@ -8959,16 +8959,18 @@ TEST_CASE("a batch of delta rows packs a uuid and aligns its varlenas") {
 
 // Verify a batch scan that names a column twice gives both its vector
 // (ISSUE.md 1.8).
-// 1. Load a row group of c, and scan the column a twice.
-// 2. Both vectors have the row group's rows, and the same values.
+// 1. Load a row group and 5 delta rows of c, and scan column a twice.
+// 2. Both sealed vectors share the same owner and values.
+// 3. Both delta vectors share the same owner and values.
 TEST_CASE("a batch scan of one column twice gives it twice") {
   col_db_t db;
   db.begin();
   const uint64_t c = make(db, "twice", true);
   db.commit();
-  // 1. The row group.
+  // 1. The row group and delta rows.
   load_rows(db, c, rg_n);
   REQUIRE(row_groups(db, c) == 1);
+  insert_rows(db, c, rg_n, rg_n + 5);
   db.begin();
   sm3::table_t *t = nullptr;
   REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
@@ -8980,17 +8982,29 @@ TEST_CASE("a batch scan of one column twice gives it twice") {
   std::shared_ptr<const void> owners[2];
   std::vector<bool> dead;
   REQUIRE(sm3::tbl_vec_batch_next(scan, cols, 10, vecs, owners, dead) == 0);
-  // 2. The same rows.
+  // 2. The sealed rows share the vector.
   REQUIRE(vecs[0].n == static_cast<uint32_t>(rg_n));
   REQUIRE(vecs[1].n == static_cast<uint32_t>(rg_n));
+  CHECK(owners[0] == owners[1]);
+  CHECK(vecs[0].values == vecs[1].values);
   CHECK(vecs[1].flags == nullptr);
-  CHECK(0 == memcmp(vecs[0].values, vecs[1].values, sizeof(int32_t) * rg_n));
   int32_t last;
   memcpy(&last,
          static_cast<const uint8_t *>(vecs[1].values) +
              sizeof(int32_t) * (rg_n - 1),
          sizeof(last));
   CHECK(last == rg_n - 1);
+  // 3. The delta rows share the vector too.
+  REQUIRE(sm3::tbl_vec_batch_next(scan, cols, 10, vecs, owners, dead) == 0);
+  REQUIRE(vecs[0].n == 5);
+  REQUIRE(vecs[1].n == 5);
+  CHECK(owners[0] == owners[1]);
+  CHECK(vecs[0].values == vecs[1].values);
+  CHECK(vecs[1].flags == nullptr);
+  memcpy(&last,
+         static_cast<const uint8_t *>(vecs[1].values) + sizeof(int32_t) * 4,
+         sizeof(last));
+  CHECK(last == rg_n + 4);
   sm3::tbl_scanend(scan);
   sm3::tbl_close(t);
   db.commit();

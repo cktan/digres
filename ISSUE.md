@@ -371,25 +371,7 @@ call, so they have no test of their own.
 **Not closed.** Without a statement boundary, `tbl_filter_open()`
 and `tbl_scan_columns()` still open the RG list and the delta
 cursor in opposite orders. A concurrent seal can then show a
-row twice or not at all. It needs a change of order in those
-two functions, and a test of its own.
-
-[fs-list-view] reads at
-`xct_view(s)`. Two concrete failures follow:
-
-1. In [a column store filter][filter-open-order],
-   `col_scan_open()` lists RGs before `tbl_scan_delta()` pins
-   the statement snapshot. Rows sealed between the two calls
-   vanish from the scan.
-2. In [columnar ANALYZE][sample-col-list], `sample_columnar()`
-   lists RGs before `col_stats()` pins the snapshot. A
-   concurrent compaction or elimination erases the stats key,
-   and `col_stats()` fails with `SM_ERR_CORRUPT`.
-
-Without a statement boundary, `tbl_filter_open()` and
-`tbl_scan_columns()` also open the RG list and delta cursor in
-opposite orders, risking missing or duplicate rows on a
-concurrent seal.
+row twice or not at all. Tracked as issue `1.24`.
 
 **What closes it.** Call `xct_read_view()` in
 `sm1::fileset_list()` when `view_latest` is false. Test a
@@ -482,22 +464,6 @@ wrong, a header was misaligned, and the second vector was null.
 `sm_vec_scanopen()` still takes only fixed types of 8 bytes or
 less, so no test reaches this from `sm.h` or from dg; its
 whitelist is unchanged.
-
-[vec-batch-delta]:
-
-1. Varlenas are appended back to back into `b.bytes` with no
-   padding, violating [`ty_chunk_vec_t`][ty-vec-align]'s rule
-   that 4-byte varlena headers are 4-byte aligned.
-2. Fixed-width values copy `widths[i]` bytes from `&value`, an
-   8-byte `sm2::datum_t`. For pass-by-reference fixed types
-   (`decimal128`, `uuid`, `interval`, `name`), `value` is a
-   pointer and `widths[i] > 8`. This copies pointer bytes plus
-   8 to 56 bytes past the stack variable. `sm_vec_scanopen()`
-   currently hides this by whitelisting only 8-byte-or-smaller
-   fixed types.
-3. For sealed RGs, `std::exchange(rg.cgs[attnum], nullptr)`
-   turns any duplicate `attnum` from a direct `sm3` caller into
-   a `missing_vec` of nulls or missing values.
 
 **What closes it.** Align 4-byte varlena headers to 4 bytes in
 `b.bytes`, check `type->byval` and zero-fill nulls for fixed
@@ -3363,11 +3329,6 @@ and a build after it compiled nothing. dg: the same switch on
 reported `-O0`, then `-O1`; the second build compiled only
 `rocksdb_build.o`, which the link rule always compiles. The sq
 and dg suites ran, as both Makefiles changed.
-
-[dg-opt-dep] and
-[sq object rules][sq-opt-dep] have no dependency on the
-effective compiler flags. dg reports flags compiled into
-`main.o`, even when other objects keep the old flags.
 
 **What closes it.** Track the effective flags as build
 dependencies. Verify an incremental switch in both directions

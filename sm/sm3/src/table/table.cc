@@ -3620,9 +3620,17 @@ int tbl_vec_batch_next(scan_t *scan, std::span<const int32_t> attnums,
   }
 
   // The delta rows: each row's tuple is decoded once, for every column.
+  // A column named twice shares its first vector.
+  std::vector<size_t> first_col(attnums.size());
   std::vector<fixed_batch_t> blocks(attnums.size());
   std::vector<size_t> widths(attnums.size());
   for (size_t i = 0; i < attnums.size(); ++i) {
+    size_t first = 0;
+    while (attnums[first] != attnums[i])
+      ++first;
+    first_col[i] = first;
+    if (first < i)
+      continue;
     widths[i] = def.columns[attnums[i]].type->len;
     // A variable-width column's width is -1: it is read as varlenas.
     if (def.columns[attnums[i]].type->len >= 0)
@@ -3640,6 +3648,8 @@ int tbl_vec_batch_next(scan_t *scan, std::span<const int32_t> attnums,
       break;
     }
     for (size_t i = 0; i < attnums.size(); ++i) {
+      if (first_col[i] < i)
+        continue;
       fixed_batch_t &b = blocks[i];
       sm2::datum_t value;
       bool isnull;
@@ -3682,6 +3692,11 @@ int tbl_vec_batch_next(scan_t *scan, std::span<const int32_t> attnums,
   if (0 == rows)
     return 1;
   for (size_t i = 0; i < attnums.size(); ++i) {
+    if (first_col[i] < i) {
+      vecs[i] = vecs[first_col[i]];
+      owners[i] = owners[first_col[i]];
+      continue;
+    }
     auto block = std::make_shared<fixed_batch_t>(std::move(blocks[i]));
     block->n = rows;
     block->finish();
