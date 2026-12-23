@@ -308,6 +308,56 @@ TEST_CASE("an annex record changed or cut short is corruption") {
   CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
 }
 
+// Verify a pointer that no annex_add makes is corruption, found before
+// any memory is reserved or any file read (ISSUE.md 1.12), with files of
+// 2^20 bytes.
+// 1. Write a value: its pointer reads back, with the files read.
+// 2. Change its pointer, one field at a time: a size past 1 GB, the
+//    largest size, a version past sm1's last, an address whose record
+//    ends past the last address, and one in a file past the last file
+//    number. Each read fails with SM_ERR_CORRUPT, and reads no file.
+TEST_CASE("an annex pointer no annex makes is corruption") {
+  const uint64_t fb = uint64_t{1} << 20;
+  mem_annex_t m{{}, fb};
+  sm2::annex_writer_t w = m.writer();
+  std::string a = value_of(3000), pa, out;
+  REQUIRE(sm2::annex_add(w, a, pa) == 0);
+  sm2::annex_ptr_t good{};
+  REQUIRE(sm2::parse_annex_ptr(pa, good));
+  int reads = 0;
+  auto read = [&](const sm2::annex_ptr_t &p) {
+    return sm2::annex_read(
+        p,
+        [&](uint32_t n, uint64_t offset, uint64_t length, std::string &bytes) {
+          reads++;
+          if (n >= m.files.size() || offset + length > m.files[n].size()) {
+            return sm1::seterr(sm1::SM_ERR_CORRUPT, "short file");
+          }
+          bytes = m.files[n].substr(offset, length);
+          return 0;
+        },
+        out, fb);
+  };
+  // 1. The pointer as written.
+  REQUIRE(read(good) == 0);
+  CHECK(out == a);
+  CHECK(reads > 0);
+  // 2. Each field wrong.
+  std::vector<sm2::annex_ptr_t> bad(5, good);
+  bad[0].size = static_cast<uint32_t>(sm2::annex_max_value + 1);
+  bad[1].size = UINT32_MAX;
+  bad[2].ver = sm1::fileset_last_ver + 1;
+  bad[3].address = UINT64_MAX - 100;
+  bad[4].address = fb * (uint64_t{UINT32_MAX} + 1);
+  for (size_t i = 0; i < bad.size(); i++) {
+    CAPTURE(i);
+    reads = 0;
+    CHECK(read(bad[i]) == -1);
+    CHECK(sm1::errnum() == sm1::SM_ERR_CORRUPT);
+    CHECK(reads == 0);
+  }
+}
+
 // Verify an annex file whose magic is not this build's is refused: one
 // made by the other build, debug or release, or with no magic at all.
 // 1. Write a value; it reads back.

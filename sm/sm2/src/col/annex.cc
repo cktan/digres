@@ -172,17 +172,30 @@ int annex_add(annex_writer_t &w, std::string_view value, std::string &ptr) {
 
 /*
  * Read the value an annex pointer names; see sm2.h.
- * 1. Read the record, 4 + p.size bytes at p.address, each part from
+ * 1. Refuse a pointer that annex_add makes none of, before any memory
+ *    is reserved: a value past annex_max_value, a version past sm1's
+ *    last, or a record past the last address or the last file number.
+ * 2. Read the record, 4 + p.size bytes at p.address, each part from
  *    the file its addresses are in, past its header, which is checked.
- * 2. Check its CRC32C against the value's bytes, and keep the value.
+ * 3. Check its CRC32C against the value's bytes, and keep the value.
  */
 int annex_read(const annex_ptr_t &p, const annex_read_fn &read,
                std::string &out, uint64_t file_bytes) {
   out.clear();
-  // 1. The record.
+  // 1. A pointer no annex makes.
+  uint64_t left = uint64_t{4} + p.size;
+  if (p.size > annex_max_value || p.ver > sm1::fileset_last_ver ||
+      p.address > UINT64_MAX - left ||
+      (p.address + left - 1) / file_bytes > UINT32_MAX) {
+    return sm1::seterr(
+        sm1::SM_ERR_CORRUPT,
+        "annex: a pointer of RG " + std::to_string(p.rg_id) +
+            " names no record: version " + std::to_string(p.ver) + ", " +
+            std::to_string(p.size) + " bytes at " + std::to_string(p.address));
+  }
+  // 2. The record.
   std::string record, part;
   uint64_t address = p.address;
-  uint64_t left = uint64_t{4} + p.size;
   record.reserve(left);
   while (left > 0) {
     uint32_t n = static_cast<uint32_t>(address / file_bytes);
@@ -199,7 +212,7 @@ int annex_read(const annex_ptr_t &p, const annex_read_fn &read,
     address += take;
     left -= take;
   }
-  // 2. Its CRC32C.
+  // 3. Its CRC32C.
   std::string_view value = std::string_view(record).substr(4);
   if (load_le<uint32_t>(std::string_view(record).substr(0, 4)) !=
       sm0::crc32c(value)) {

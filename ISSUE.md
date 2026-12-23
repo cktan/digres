@@ -563,8 +563,8 @@ return `set_status_error()`.
 
 ### 1.12 Annex reader does not validate pointer fields before reserving memory
 
-**In progress since 2026-12-23 (P2), found by inspection of
-`12acd6db`.** A corrupt annex pointer can make `annex_read()`
+**Closed 2026-12-23 (was P2), found by inspection of
+`12acd6db`.** A corrupt annex pointer could make `annex_read()`
 request up to 4 GB and abort the process via `sm0::fatal()`, or
 truncate the annex file number.
 
@@ -574,12 +574,24 @@ truncate the annex file number.
 before calling `record.reserve(4 + p.size)` and computing
 `static_cast<uint32_t>(address / file_bytes)`.
 
-**What closes it.** Validate `p.size`, `p.ver`, and `p.address`
-before allocating, and fail with `SM_ERR_CORRUPT`. Add unit
-tests in `sm2/test/test_annex.cc` with corrupt pointers.
+**Fix.** [`annex_read()`][annex-read] refuses, with
+`SM_ERR_CORRUPT`, a pointer that `annex_add()` makes none of,
+before it reserves memory or reads a file: a size past
+`annex_max_value`, a version past `sm1::fileset_last_ver`, or a
+record that ends past the last address or in a file past the
+last file number. `parse_annex_ptr()` still says only whether
+the bytes are an annex pointer, so a caller does not take a
+corrupt one for a TOAST pointer.
+
+**Tests.** `sm/sm2/test/test_annex.cc`, "an annex pointer no
+annex makes is corruption": five bad pointers each fail without
+a read of a file. On the old code each one is read, and two
+return a value: the bad version, and the address whose file
+number wraps to file 0. No other layer can write a corrupt
+annex pointer without damaging the store's files.
 
 [annex-parse]: sm/sm2/src/col/annex.cc#L130
-[annex-read]: sm/sm2/src/col/annex.cc#L185
+[annex-read]: sm/sm2/src/col/annex.cc#L182
 
 ### 1.13 Chunk varlena decode relies on `std::string` avoiding SSO on move
 

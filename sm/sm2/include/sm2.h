@@ -490,7 +490,9 @@ int annex_add(annex_writer_t& w, std::string_view value, std::string& ptr);
  * The value the annex pointer p names, read by read from an annex of
  * file_bytes files, into out: its bytes, with no varlena header. A
  * record whose CRC32C does not match, or that a file is too short
- * for, is SM_ERR_CORRUPT. Returns 0 or -1.
+ * for, is SM_ERR_CORRUPT; so is a pointer that annex_add makes none
+ * of, which is refused before any memory is reserved. Returns 0 or
+ * -1.
  */
 int annex_read(const annex_ptr_t& p, const annex_read_fn& read,
                std::string& out, uint64_t file_bytes = annex_file_bytes);
