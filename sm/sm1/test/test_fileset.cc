@@ -670,6 +670,39 @@ TEST_CASE("a commit unlinks the files of a file set it did not put") {
   CHECK(f.pending().empty());
 }
 
+// Verify a rollback to a savepoint keeps the pending key of a file set
+// that has a file from before the savepoint, though the set had files
+// after it too, between another set's (ISSUE.md 1.10).
+// 1. Write file "1" of (1, 0); set a savepoint; write file "1" of
+//    (2, 0), then file "2" of (1, 0).
+// 2. Roll back to the savepoint: (1, 0)'s file "1" stays, and so does
+//    its pending key; its file "2" and (2, 0)'s file are gone, and so
+//    is (2, 0)'s key.
+// 3. Commit: no key names (1, 0), so its file goes, and with it its
+//    pending key.
+TEST_CASE("a rollback keeps the pending key of a set written before it") {
+  fs_fixture_t f;
+  sm1::session_t *s = f.s();
+  using set_t = std::pair<uint64_t, uint32_t>;
+  // 1. Interleaved sets.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::fileset_write(s, f.store(), 1, 0, "1", "one") == 0);
+  int depth = sm1::savepoint(s);
+  REQUIRE(depth == 1);
+  REQUIRE(sm1::fileset_write(s, f.store(), 2, 0, "1", "one") == 0);
+  REQUIRE(sm1::fileset_write(s, f.store(), 1, 0, "2", "two") == 0);
+  // 2. The rollback.
+  REQUIRE(sm1::rollback(s, depth) == 0);
+  CHECK(fs::exists(f.path(1, 0, "1")));
+  CHECK_FALSE(fs::exists(f.path(1, 0, "2")));
+  CHECK_FALSE(fs::exists(f.path(2, 0, "1")));
+  CHECK(f.pending() == std::vector<set_t>{{1, 0}});
+  // 3. The commit.
+  REQUIRE(sm1::commit(s) == 0);
+  CHECK_FALSE(fs::exists(f.path(1, 0, "1")));
+  CHECK(f.pending().empty());
+}
+
 // Verify a commit unlinks the files of a temporary store's file set it
 // did not put, as a permanent store's (ISSUE.md 1.9).
 // 1. Make a temporary store. Append to a file of (1, 0), write files

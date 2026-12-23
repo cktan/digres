@@ -510,9 +510,10 @@ so no mvcc scenario.
 
 ### 1.10 Interleaved file sets across a savepoint can erase a live pending key
 
-**In progress since 2026-12-23 (P2), found by inspection of
-`12acd6db`.** Rolling back to a savepoint can erase the pending
-key of a file set whose pre-savepoint files remain on disk.
+**Closed 2026-12-23 (was P2), found by inspection of
+`12acd6db`; reproduced on `ff626c1f`.** Rolling back to a
+savepoint could erase the pending key of a file set whose
+pre-savepoint files remain on disk.
 
 **Cause.** [The pending-key writer][fs-pending-dedup] checks
 only `s->fs_pending.back()`. If a transaction writes to set A,
@@ -523,12 +524,21 @@ savepoint. Rolling back to the savepoint calls
 RocksDB while A's earlier files stay on disk unguarded against
 a crash.
 
-**What closes it.** Check `made_files()` instead of only
-`s->fs_pending.back()` before recording a pending key. Add an
-sm1 test with interleaved file sets across a savepoint rollback.
+**Fix.** [The pending-key writer][fs-pending-dedup] lists a set
+once, at its first file: it looks for the set in the whole list
+(`made_files()`), not in the last entry alone. A new set costs a
+pass over the transaction's sets, which is small beside the
+writes of its files.
 
-[fs-pending-dedup]: sm/sm1/src/fileset.cc#L191
-[fs-discard]: sm/sm1/src/fileset.cc#L340
+**Tests.** `sm/sm1/test/test_fileset.cc`, "a rollback keeps the
+pending key of a set written before it". It fails on the old
+code: the rollback erases the key of (1, 0), whose first file
+stays. No level above sm1 interleaves the files of two sets
+across a savepoint, and mvcc and dg cannot see a file, so only
+sm1 tests it.
+
+[fs-pending-dedup]: sm/sm1/src/fileset.cc#L187
+[fs-discard]: sm/sm1/src/fileset.cc#L319
 
 ### 1.11 File set erase ignores RocksDB iterator errors
 
