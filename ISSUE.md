@@ -3411,32 +3411,10 @@ attempts have failed.
 
 [seal-retry-cut]: sm/sm3/src/colstore/sealer.cc#L169
 
-### dg issue 98: ANALYZE fails on row groups written before stats keys
-
-**Open (P2), reproduced on `95375b3b`.** The server opens a
-column store table written before the stats key change.
-Reads work, but `ANALYZE` reports a missing stats key.
-
-**Reproduction.** With the old executable, create a column
-store table from `generate_series(1, 3000)` and analyze it.
-Restart the same data directory with `95375b3b`. A count
-returns 3,000. `ANALYZE` fails with `no stats key of row group 1
-version 0`. An equivalent table made on the new build analyzes.
-
-**Cause.** [The stats reader][rg-stats-read] treats a missing
-key as corruption. The row group has no format marker that
-tells the reader that the old writer made it without the key.
-
-**What closes it.** Handle row groups written without stats
-keys or detect the format and report the required rebuild.
-Test a data directory made before the stats key change.
-
-[rg-stats-read]: sm/sm3/src/colstore/colstore.cc#L294
-
 ### dg issue 99: collecting row group stats can reject a wide bulk load
 
-**Open (P2), reproduced on `95375b3b`.** A column store bulk
-load can fail when it tries to store a sample from a row
+**In progress since 2026-12-23 (P2), reproduced on `95375b3b`.**
+A column store bulk load can fail when it tries to store a sample from a row
 whose values fit in the column groups.
 
 **Reproduction.** In a debug build, `COPY` 32 CSV rows into
