@@ -302,6 +302,7 @@ TEST_CASE("fx decimal: rows that pass a filter on a d128") {
 // bytes, and from a dictionary, sums as it should.
 // 1. A column of 6 values given 8 bytes into its buffer: sum and max.
 // 2. A dictionary of 3 d128 values and 8 codes: sum and min.
+// 3. The same dictionary given 8 bytes into its buffer: the same sum and min.
 TEST_CASE("fx decimal: a d128 column that is skewed, and a dictionary of it") {
   fx_exec_t *x;
   fx_result_t r;
@@ -330,6 +331,24 @@ TEST_CASE("fx decimal: a d128 column that is skewed, and a dictionary of it") {
     mem_batch_t b;
     b.n = 8;
     b.cols = {dict_of<ty_int128_t>({10, big, -3}, {0, 1, 2, 2, 0, 1, 1, 0})};
+    s.batches.push_back(b);
+    fx_plan_t plan;
+    plan.columns = {TY_EVAL_D128};
+    plan.aggs = {{FX_AGG_SUM, 0}, {FX_AGG_MIN, 0}};
+    REQUIRE(0 == fx_open(plan, mem_src(s), x));
+    REQUIRE(0 == fx_next(x, r));
+    CHECK(30 + 3 * big - 6 == result_at<ty_int128_t>(r.cols[0], 0));
+    CHECK(-3 == result_at<ty_int128_t>(r.cols[1], 0));
+    fx_close(x);
+  }
+  {
+    mem_col_t c = dict_of<ty_int128_t>({10, big, -3}, {0, 1, 2, 2, 0, 1, 1, 0});
+    c.values.insert(c.values.begin(), 8, 0);
+    c.skew = 8;
+    mem_source_t s;
+    mem_batch_t b;
+    b.n = 8;
+    b.cols = {c};
     s.batches.push_back(b);
     fx_plan_t plan;
     plan.columns = {TY_EVAL_D128};

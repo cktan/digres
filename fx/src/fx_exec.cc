@@ -41,13 +41,29 @@ struct agg_state_t {
   cell_t cell = {};
 };
 
+/* An allocator whose blocks start on 16 bytes: a d128 value is read through
+ * ty_int128_t, which wants that, and a byte vector's block has no promise. */
+template <class T> struct align16_alloc_t {
+  using value_type = T;
+  align16_alloc_t() = default;
+  template <class U> align16_alloc_t(const align16_alloc_t<U> &) {}
+  T *allocate(size_t n) {
+    return static_cast<T *>(
+        ::operator new(n * sizeof(T), std::align_val_t(16)));
+  }
+  void deallocate(T *p, size_t) { ::operator delete(p, std::align_val_t(16)); }
+  template <class U> bool operator==(const align16_alloc_t<U> &) const {
+    return true;
+  }
+};
+
 /* One column a plan uses, in the batch being run. */
 struct column_t {
   bool used = false;
   const void *values = nullptr;   /* flat, n rows, this batch */
   const uint8_t *flags = nullptr; /* the column's own, or nullptr */
-  std::vector<uint8_t> flat;      /* a dictionary column's rows */
-  std::vector<uint8_t> merged;    /* live and flags together */
+  std::vector<uint8_t, align16_alloc_t<uint8_t>> flat; /* a dictionary's rows */
+  std::vector<uint8_t> merged; /* live and flags together */
 };
 
 } // namespace
@@ -241,7 +257,8 @@ int accumulate_rows(const fx_group_table_t &g, size_t k, fx_agg_kind_t kind,
   return 0;
 }
 
-/* Gather a dictionary's rows into flat values of width w. */
+/* Gather a dictionary's rows into flat values of width w. The dictionary
+ * is read with memcpy: ty_chunk_vec_t gives its values 8 bytes, not w. */
 template <class W>
 int gather(uint32_t n, const uint16_t *codes, uint32_t dict_n, const void *dict,
            void *out) {
@@ -250,7 +267,7 @@ int gather(uint32_t n, const uint16_t *codes, uint32_t dict_n, const void *dict,
   for (uint32_t r = 0; r < n; ++r) {
     if (codes[r] >= dict_n)
       return fx_set_error(FX_ERR_INVALID, "a dictionary code is out of range");
-    o[r] = d[codes[r]];
+    memcpy(&o[r], &d[codes[r]], sizeof(W));
   }
   return 0;
 }

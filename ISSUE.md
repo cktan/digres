@@ -711,23 +711,25 @@ a null check, a `failed` flag, and `catch (...)` in
 
 ### 1.16 Dictionary-encoded `d128` columns make misaligned reads in FX
 
-**In progress since 2026-12-23 (P2), found by inspection of
-`12acd6db`.** Gathering a
-dictionary-encoded `TY_EVAL_D128` column in FX dereferences a
-possibly 8-byte-aligned `ty_int128_t *`.
+**Closed 2026-12-23 (was P2), found by inspection of
+`12acd6db`.** Gathering a dictionary-encoded `TY_EVAL_D128`
+column in FX dereferenced a possibly 8-byte-aligned
+`ty_int128_t *`.
 
 **Cause.** [`load_column()`][fx-load-col] aligns flat
 `TY_EVAL_D128` vectors to 16 bytes, but [the dictionary
-branch][fx-load-dict-d128] passes `vec.values` straight to
-[`gather<ty_int128_t>()`][fx-gather]. `ty_chunk_vec_t` guarantees
-only 8-byte alignment for `values`, so `d[codes[r]]` is an
-unaligned 128-bit load (undefined behavior). In addition,
-`col.flat` is `std::vector<uint8_t>`, whose type does not
+branch][fx-load-dict-d128] passed `vec.values` straight to
+[`gather<ty_int128_t>()`][fx-gather]. `ty_chunk_vec_t`
+guarantees only 8-byte alignment for `values`, so `d[codes[r]]`
+was an unaligned 128-bit load (undefined behavior). In addition,
+`col.flat` was a `std::vector<uint8_t>`, whose type does not
 guarantee 16-byte alignment.
 
-**What closes it.** Copy dictionary entries with `memcpy` (as
-`fx_join.cc` does in `pull()`), and store aligned 128-bit scratch
-buffers with explicit 16-byte alignment.
+**The fix.** `gather()` copies each entry with `memcpy`. `flat`
+now uses an allocator that aligns its block to 16 bytes. A test
+gives a dictionary of `d128` values 8 bytes into its buffer; under
+`make -C fx asan` it reported `load of misaligned address` before
+the change, and reports nothing now.
 
 [fx-load-col]: fx/src/fx_exec.cc#L346
 [fx-load-dict-d128]: fx/src/fx_exec.cc#L373
