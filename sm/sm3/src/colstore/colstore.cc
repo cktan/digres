@@ -62,14 +62,6 @@ std::string filter_key(uint64_t rg_id, uint32_t ver, int32_t attnum) {
   return k;
 }
 
-/* The key of a version's statistics for ANALYZE: relid, rg_id, ver. */
-std::string rg_stats_key(uint64_t rg_id, uint32_t ver) {
-  std::string k;
-  put_be16(k, sm3::stats_relid);
-  put_rg_ver(k, rg_id, ver);
-  return k;
-}
-
 /* The bounds of the keys of version ver of row group rg_id's markers. */
 std::string marker_bound(uint64_t rg_id, uint32_t ver, unsigned char fill) {
   std::string k;
@@ -127,6 +119,14 @@ void put_str(std::string &out, std::string_view s) {
 } // namespace
 
 namespace sm3 {
+
+/* The key of a version's statistics; see colstore.h. */
+std::string rg_stats_key(uint64_t rg_id, uint32_t ver) {
+  std::string k;
+  put_be16(k, sm3::stats_relid);
+  put_rg_ver(k, rg_id, ver);
+  return k;
+}
 
 /* A datum_t of type for its bytes b; see colstore.h. */
 sm2::datum_t to_datum(const sm2::type_t *type, std::string_view b) {

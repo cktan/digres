@@ -774,9 +774,10 @@ join exits.
 
 ### 1.21 `columnar_values()` skips type-length checks on stats rows
 
-**In progress since 2026-12-23 (P2), found by inspection of
-`397f983e`.** A corrupt stats row can make `ANALYZE` read out of bounds past its aligned
-scratch buffer instead of returning `SM_ERR_CORRUPT`.
+**Closed 2026-12-23 (was P2), found by inspection of
+`397f983e`.** A corrupt stats row could make `ANALYZE` read out
+of bounds past its aligned scratch buffer instead of returning
+`SM_ERR_CORRUPT`.
 
 **Cause.** [`rg_row_next()`][rg-row-next] checks only that the
 2-byte length fits in `cur.rest`, and
@@ -800,13 +801,20 @@ passes it to [`to_datum()`][col-to-datum] with no type check:
 Previously, `sm2::tup_decode()` validated fixed widths and
 varlena bounds before returning a datum.
 
-**What closes it.** Validate fixed widths and varlena framing in
-`columnar_values()`, return `SM_ERR_CORRUPT` on any mismatch or
-trailing bytes after the last column, and add corruption tests in
-`sm/sm3/test/test_colstore.cc`.
+**Fix.** [`columnar_values()`][col-vals] checks each value: a
+fixed-width one has its type's width, before its datum is made; a
+varlena is not empty, and is as long as its header says, read by
+`sm2::datum_bytes()` from a zeroed copy. `analyze_table()` checks
+that no row holds a value past the table's columns. Each mismatch
+is `SM_ERR_CORRUPT`.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`, "ANALYZE refuses a
+stored row its types do not frame": an int4 of 3 bytes, an empty
+varlena, a varlena whose header says 5 bytes of 2, and a value
+past the last column. Each is accepted without the checks.
 
 [rg-row-next]: sm/sm3/src/colstore/colstore.cc#L259
-[col-vals]: sm/sm3/src/analyze/analyze.cc#L135
+[col-vals]: sm/sm3/src/analyze/analyze.cc#L138
 [col-to-datum]: sm/sm3/src/colstore/colstore.cc#L132
 
 ### 1.22 `estimate_drift.sh` wide-row check fails when `sm` has `NDEBUG`

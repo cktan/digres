@@ -189,6 +189,9 @@ sm2::datum_t to_datum(const sm2::type_t *type, std::string_view b);
 void rg_stats_encode(const rg_stats_t &stats, std::string &out);
 int rg_stats_decode(std::string_view in, rg_stats_t &stats);
 
+/* The key of version ver of row group rg_id's stats key: relid, rg_id, ver. */
+std::string rg_stats_key(uint64_t rg_id, uint32_t ver);
+
 /*
  * Read the stats key of version ver of row group rg_id, which the
  * transaction sees, into stats. Returns 0, or -1: SM_ERR_CORRUPT if the

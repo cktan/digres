@@ -128,9 +128,12 @@ int analyze_index(sm3::table_t *table, const sm3::table_def_t &def,
  * are what its stats keys store: each one read at its cursor in cur,
  * which moves past it (dg issue 99). Those by reference are copied into
  * own, aligned. A row with no value of the column has its missing value.
- * 1. Read each row's value at its cursor.
- * 2. Copy each one by reference into own, at an offset aligned to 8.
- * 3. Make the datums.
+ * A value its type does not frame is SM_ERR_CORRUPT (ISSUE.md 1.21).
+ * 1. Read each row's value at its cursor. A fixed-width one has its
+ *    type's width; a varlena is not empty.
+ * 2. Copy each one by reference into own, zeroed, at an offset aligned to
+ *    8: a varlena's header is read within it.
+ * 3. Make the datums. A varlena is as long as its header says.
  */
 int columnar_values(const sm3::column_def_t &col,
                     std::vector<sm3::rg_row_cursor_t> &cur,
@@ -138,6 +141,15 @@ int columnar_values(const sm3::column_def_t &col,
                     std::unique_ptr<uint64_t[]> &own) {
   // 1. The values.
   const size_t n = cur.size();
+  const int32_t width =
+      col.dropped ? 0 : sm2::datum_width(col.type, col.typmod);
+  // A value of size bytes its type does not frame.
+  auto corrupt = [&](size_t size) {
+    return sm1::seterr(sm1::SM_ERR_CORRUPT,
+                       "analyze: a stored row's value of " + col.name +
+                           " is not of its type, " + std::to_string(size) +
+                           " bytes");
+  };
   std::vector<std::string_view> bytes(n);
   size_t words = 0;
   for (size_t i = 0; i < n; i++) {
@@ -149,7 +161,14 @@ int columnar_values(const sm3::column_def_t &col,
       isnull[i] = !col.missing.has_value();
       bytes[i] = isnull[i] ? std::string_view() : *col.missing;
     }
-    if (!isnull[i] && !col.dropped && !col.type->byval) {
+    if (isnull[i] || col.dropped) {
+      continue;
+    }
+    if (width > 0 ? bytes[i].size() != static_cast<size_t>(width)
+                  : bytes[i].empty()) {
+      return corrupt(bytes[i].size());
+    }
+    if (!col.type->byval) {
       words += (bytes[i].size() + 7) / 8;
     }
   }
@@ -157,7 +176,7 @@ int columnar_values(const sm3::column_def_t &col,
     return 0;
   }
   // 2. and 3. The copies and the datums.
-  own.reset(new uint64_t[words]);
+  own.reset(new uint64_t[words]());
   uint64_t *p = own.get();
   for (size_t i = 0; i < n; i++) {
     if (isnull[i]) {
@@ -169,6 +188,12 @@ int columnar_values(const sm3::column_def_t &col,
       values[i] = sm3::to_datum(
           col.type, {reinterpret_cast<const char *>(p), bytes[i].size()});
       p += (bytes[i].size() + 7) / 8;
+      std::string_view framed;
+      if (width < 0 &&
+          (sm2::datum_bytes(col.type, col.typmod, values[i], framed) != 0 ||
+           framed.size() != bytes[i].size())) {
+        return corrupt(bytes[i].size());
+      }
     }
   }
   return 0;
@@ -266,6 +291,16 @@ int analyze_table(table_t *table, int32_t target, std::mt19937_64 &rng,
     if (valid) {
       stat.position = static_cast<int32_t>(c);
       st.stats.push_back(std::move(stat));
+    }
+  }
+  // A stored row holds no value past the table's columns, dropped ones
+  // included.
+  for (const rg_row_cursor_t &r : cur) {
+    if (!r.rest.empty()) {
+      return sm1::seterr(sm1::SM_ERR_CORRUPT,
+                         "analyze: a stored row has more values than the "
+                         "table's " +
+                             std::to_string(def.columns.size()) + " columns");
     }
   }
   // A partial or an expression index: its share of the rows, and

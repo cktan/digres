@@ -4227,6 +4227,75 @@ TEST_CASE("a row group's stored rows are drawn uniformly") {
   CHECK(sm3::rg_stats_decode(bytes + "x", back) == -1);
 }
 
+// Verify ANALYZE refuses a stored row whose values its columns' types do
+// not frame, with SM_ERR_CORRUPT, and reads past none (ISSUE.md 1.21).
+// 1. Load 2 row groups of 100 rows of a int4 and b text.
+// 2. In a transaction, replace the first stored row of the first row
+//    group's stats key with one of: a of 3 bytes; b empty; b whose
+//    varlena header says 5 bytes, of 2; a value past b. ANALYZE fails with
+//    SM_ERR_CORRUPT. Abort, which puts the key back.
+// 3. ANALYZE of the keys as written succeeds.
+TEST_CASE("ANALYZE refuses a stored row its types do not frame") {
+  col_db_t db(100);
+  uint64_t c = make_ab(db, "framed", sm2::type_text.code);
+  // 1.
+  const std::string v = sm2::make_varlena("v");
+  load_by(db, c, 200, [&](int i, sm2::datum_t *d, bool *) {
+    d[0] = sm2::datum_from_int32(i);
+    d[1] = sm2::datum_from_ptr(v.data());
+  });
+  db.begin();
+  const rgv_t rv = rgs_in(db.ss, c).at(0);
+  sm3::rg_stats_t good;
+  REQUIRE(stats_in(db.ss, c, rv, good));
+  db.commit();
+  REQUIRE(!good.rows.empty());
+  // A value of the row: its 2-byte length, then its bytes.
+  auto value = [](std::string_view b) {
+    std::string v{char(b.size() >> 8), char(b.size() & 0xff)};
+    return v.append(b);
+  };
+  const std::string a = good.rows[0].second.substr(0, 6);
+  const std::string b = value(v);
+  REQUIRE(a.substr(0, 2) == std::string("\x00\x04", 2));
+  REQUIRE(good.rows[0].second == a + b);
+  // ANALYZE of c in the open transaction; 0 or -1.
+  auto analyze = [&]() {
+    sm3::table_t *t = nullptr;
+    REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+    std::mt19937_64 rng(7);
+    const int rc = sm3::analyze_table(t, 1, rng);
+    sm3::tbl_close(t);
+    return rc;
+  };
+  // 2.
+  const std::vector<std::string> bad = {value("abc") + b, a + value(""),
+                                        a + value(std::string("\x0bv", 2)),
+                                        a + b + "\xff\xff"};
+  for (const std::string &row : bad) {
+    CAPTURE(row.size());
+    sm3::rg_stats_t st = good;
+    st.rows[0].second = row;
+    std::string bytes;
+    sm3::rg_stats_encode(st, bytes);
+    db.begin();
+    sm3::table_t *t = nullptr;
+    REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+    const uint64_t store = sm3::tbl_def(t).storeid;
+    sm3::tbl_close(t);
+    REQUIRE(sm1::update(db.s, store, sm3::rg_stats_key(rv.rg_id, rv.ver),
+                        bytes) == 0);
+    CHECK(analyze() == -1);
+    CHECK_MESSAGE(sm1::errnum() == sm1::SM_ERR_CORRUPT,
+                  std::string(sm1::errmsg()));
+    REQUIRE(sm3::abort(db.ss) == 0);
+  }
+  // 3.
+  db.begin();
+  CHECK_MESSAGE(analyze() == 0, std::string(sm1::errmsg()));
+  db.commit();
+}
+
 // Verify the histogram of a clustered column has no gap: every row group
 // has rows in the sample (dg issue 96).
 // 1. Load a = i into 300 row groups of 100 rows.

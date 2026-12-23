@@ -126,7 +126,10 @@ of distinct keys already, and for a bloom filter their hashes.
    no value from them.
 6. Estimate each column from the rows and its merged sketch.
 
-An RG with no stats key is `SM_ERR_CORRUPT`: each RG has one.
+An RG with no stats key is `SM_ERR_CORRUPT`: each RG has one. So
+is a stored value of another length than its type's width, or
+than its varlena header says, and a value past the table's
+columns.
 
 ### 3.5 The delta store and small tables
 
