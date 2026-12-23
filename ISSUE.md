@@ -122,7 +122,7 @@ since the statement's snapshot, gives the conflict with both
 kinds of index. A test showed no failure. A move in the narrower
 gap between its lookup and its read was not forced.
 
-### Bulk-load fallback ignores `lock_timeout`
+### 1.1 Bulk-load fallback ignores `lock_timeout`
 
 **Closed 2026-11-08** by `09b80676`, reproduced the same day.
 Found on branch `wip-insert-select-bulk`, at `62e7a3f2`. An
@@ -188,7 +188,7 @@ remains in place.
 Smaller points:
 
 
-### A bulk load's sort was interrupted by a stale timer
+### 1.2 A bulk load's sort was interrupted by a stale timer
 
 **Closed 2026-11-09.** `dg/test/server.sh` failed once in a full
 `make test` on `main` at `57991774`: a `COPY` into an empty keyed
@@ -232,7 +232,7 @@ transaction whose `transaction_timeout` stays active. Without the
 fix both fail; with only the cancel of the last timeout, the
 second fails.
 
-### A bulk load failed under a harmless timeout, and could add a row twice
+### 1.3 A bulk load failed under a harmless timeout, and could add a row twice
 
 **Closed 2026-11-09.** Found while closing the stale timer above.
 
@@ -265,7 +265,7 @@ again. dg (`test/copy_alarm.sh`): a COPY under a 1 ms connection
 check loads every row once, in each index; `statement_timeout`
 still ends a COPY.
 
-### Small Sort runs skip interrupt checks
+### 1.4 Small Sort runs skip interrupt checks
 
 **Closed 2026-12-20 (was P2), introduced by `b71190a7`, and
 fixed in part by `c0256206`.** After `b71190a7`, the Sort
@@ -310,7 +310,7 @@ the file than a buffer holds ([`SORT.md`](sm/SORT.md#111-interrupts)
 is read" is the mixed-size reproduction, and fails on the reader
 of `c0256206`.
 
-### Spill cleanup can crash during allocation failure
+### 1.5 Spill cleanup can crash during allocation failure
 
 **Closed 2026-12-20 (was P2), found by inspection of
 `83e33a34`.** `spill_open()` created the bucket ID vector
@@ -328,7 +328,7 @@ failure. See [spill construction and cleanup](sm/sm0/src/spill.cc).
 fails each allocation of an open and 40 puts in turn, and
 checks that no file is left. On the old code it aborts.
 
-### File set listing does not pin the statement snapshot
+### 1.6 File set listing does not pin the statement snapshot
 
 **Open (P1), found by inspection of `12acd6db`.**
 `sm1::fileset_list()` calls `xct_view()` instead of
@@ -363,7 +363,7 @@ across a concurrent seal and a concurrent compaction.
 [filter-open-order]: sm/sm3/src/colstore/filter.cc#L865
 [sample-col-list]: sm/sm3/src/analyze/sample.cc#L428
 
-### Write by `_id` races with concurrent compaction and elimination
+### 1.7 Write by `_id` races with concurrent compaction and elimination
 
 **Open (P1), found by inspection of `12acd6db`.**
 `col_write()` looks up a row's place and reads the old row
@@ -401,7 +401,7 @@ compaction and elimination at those points.
 
 [col-write-race]: sm/sm3/src/table/table.cc#L1855
 
-### Batch scan breaks varlena alignment and over-reads by-ref fixed types
+### 1.8 Batch scan breaks varlena alignment and over-reads by-ref fixed types
 
 **Open (P2), found by inspection of `12acd6db`.**
 `tbl_vec_batch_next()` copies delta rows into vector buffers
@@ -432,7 +432,7 @@ types, and reject or share duplicate `attnums`. Test mixed
 [vec-batch-delta]: sm/sm3/src/table/table.cc#L3620
 [ty-vec-align]: ty/include/ty_chunk.h#L153
 
-### Temporary column store tables leak unput annex files on commit
+### 1.9 Temporary column store tables leak unput annex files on commit
 
 **Open (P2), found by inspection of `12acd6db`.** A bulk load
 into a temporary column store table that spills annexed rows
@@ -455,7 +455,7 @@ long values that spills to the delta store and commits.
 [fs-pending-temp]: sm/sm1/src/fileset.cc#L188
 [fs-commit]: sm/sm1/src/fileset.cc#L366
 
-### Interleaved file sets across a savepoint can erase a live pending key
+### 1.10 Interleaved file sets across a savepoint can erase a live pending key
 
 **Open (P2), found by inspection of `12acd6db`.** Rolling back
 to a savepoint can erase the pending key of a file set whose
@@ -477,7 +477,7 @@ sm1 test with interleaved file sets across a savepoint rollback.
 [fs-pending-dedup]: sm/sm1/src/fileset.cc#L191
 [fs-discard]: sm/sm1/src/fileset.cc#L340
 
-### File set erase ignores RocksDB iterator errors
+### 1.11 File set erase ignores RocksDB iterator errors
 
 **Open (P3), found by inspection of `12acd6db`.** An I/O error
 during `sm1::fileset_erase()` is reported as `SM_ERR_NOTFOUND`.
@@ -492,7 +492,7 @@ return `set_status_error()`.
 
 [fs-erase-iter]: sm/sm1/src/fileset.cc#L728
 
-### Annex reader does not validate pointer fields before reserving memory
+### 1.12 Annex reader does not validate pointer fields before reserving memory
 
 **Open (P2), found by inspection of `12acd6db`.** A corrupt
 annex pointer can make `annex_read()` request up to 4 GB and
@@ -512,7 +512,7 @@ tests in `sm2/test/test_annex.cc` with corrupt pointers.
 [annex-parse]: sm/sm2/src/col/annex.cc#L130
 [annex-read]: sm/sm2/src/col/annex.cc#L185
 
-### Chunk varlena decode relies on `std::string` avoiding SSO on move
+### 1.13 Chunk varlena decode relies on `std::string` avoiding SSO on move
 
 **Open (P3), found by inspection of `12acd6db`.**
 `ty_chunk_open()` stores raw pointers into a stack-local
@@ -533,7 +533,7 @@ does.
 [chunk-varlena]: ty/src/chunk.cc#L588
 [chunk-move]: ty/src/chunk.cc#L1114
 
-### Column store filter, stats, and sealer validation gaps
+### 1.14 Column store filter, stats, and sealer validation gaps
 
 **Open (P3), found by inspection of `12acd6db`.** Four small
 validation and concurrency gaps remain in `sm3`:
@@ -563,7 +563,7 @@ sizes in sampling, and keep `sealer_t` alive across
 [stats-draw-rows]: sm/sm3/src/colstore/colstore.cc#L488
 [sealer-wait-uaf]: sm/sm3/src/colstore/sealer.cc#L628
 
-### FX join API skips null, failed-state, exception, and plan checks
+### 1.15 FX join API skips null, failed-state, exception, and plan checks
 
 **Open (P2), found by inspection of `12acd6db`.** The FX join
 entry points omit guards that `fx_open()` and `fx_next()`
@@ -592,7 +592,7 @@ a null check, a `failed` flag, and `catch (...)` in
 [fx-join-next]: fx/src/fx_join.cc#L930
 [fx-check-join-plan]: fx/src/fx_join.cc#L254
 
-### Dictionary-encoded `d128` columns make misaligned reads in FX
+### 1.16 Dictionary-encoded `d128` columns make misaligned reads in FX
 
 **Open (P2), found by inspection of `12acd6db`.** Gathering a
 dictionary-encoded `TY_EVAL_D128` column in FX dereferences a
@@ -615,7 +615,7 @@ buffers with explicit 16-byte alignment.
 [fx-load-dict-d128]: fx/src/fx_exec.cc#L373
 [fx-gather]: fx/src/fx_exec.cc#L246
 
-### `RIGHT` and `FULL` hash joins fail when NULL build keys exceed memory
+### 1.17 `RIGHT` and `FULL` hash joins fail when NULL build keys exceed memory
 
 **Open (P2), found by inspection of `12acd6db`.** A `RIGHT` or
 `FULL` hash join whose NULL-key build rows exceed `memory_limit`
@@ -639,7 +639,7 @@ joins.
 [fx-join-build]: fx/src/fx_join.cc#L420
 [fx-join-hot-key]: fx/src/fx_join.cc#L818
 
-### `fx_sm_next()` interns deleted rows of flat text key columns
+### 1.18 `fx_sm_next()` interns deleted rows of flat text key columns
 
 **Open (P2), found by inspection of `12acd6db`.** A query that
 groups by a flat text column can retain deleted keys in memory or
@@ -658,7 +658,7 @@ column.
 
 [fx-sm-text]: dg/src/backend/access/sm/fx_scan.c#L197
 
-### `fx_group_table_t` rejects small `memory_limit` values
+### 1.19 `fx_group_table_t` rejects small `memory_limit` values
 
 **Open (P3), found by inspection of `12acd6db`.** Grouped
 aggregation fails with `FX_ERR_LIMIT` (`the memory limit holds no
@@ -678,7 +678,7 @@ table capacity down when `memory_limit` is small, matching
 [fx-group-init]: fx/src/fx_group.cc#L136
 [fx-group-fit]: fx/src/fx_group.cc#L151
 
-### Skipped and abandoned FX join spill files stay on disk until root close
+### 1.20 Skipped and abandoned FX join spill files stay on disk until root close
 
 **Open (P3), found by inspection of `12acd6db`.** Unneeded join
 spill files remain open on disk and count against
@@ -3723,7 +3723,7 @@ decides.
 
 ## 5. Review workflow
 
-### A branch-local issue claim is invisible to the preflight
+### 5.1 A branch-local issue claim is invisible to the preflight
 
 **Closed by `621fe630`, introduced by `f5d8e156`.** The
 [preflight] read issue status on `origin/main` while each
