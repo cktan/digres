@@ -114,6 +114,21 @@ REL_OPT := -O2 -DNDEBUG
 REL_LIB_CXXFLAGS := $(filter-out -O1 -g,$(LIB_CXXFLAGS)) $(REL_OPT)
 REL_GEN_CXXFLAGS := $(filter-out -O1 -g,$(GEN_CXXFLAGS)) $(REL_OPT)
 
+# The flags the objects are built with. The file changes only when the
+# flags do, so that each object is compiled again after a change of
+# flags (OPT) and not before; "make" alone cannot see a flag. FORCE runs
+# the recipe at each make; cmp leaves the file alone when the flags are
+# the same.
+build/.flags: FORCE
+	@mkdir -p $(dir $@)
+	@echo '$(LIB_CXXFLAGS) | $(TEST_CXXFLAGS) | $(GEN_CXXFLAGS) | $(REL_LIB_CXXFLAGS) | $(REL_GEN_CXXFLAGS)' | cmp -s - $@ || \
+	    echo '$(LIB_CXXFLAGS) | $(TEST_CXXFLAGS) | $(GEN_CXXFLAGS) | $(REL_LIB_CXXFLAGS) | $(REL_GEN_CXXFLAGS)' > $@
+
+.PHONY: FORCE
+FORCE:
+
+$(LIB_OBJS) $(TEST_OBJS) $(REL_OBJS): build/.flags
+
 # The flags each is built with, which sq_build_flags() reports.
 build/src/error.o: LIB_CXXFLAGS += -D'SQ_BUILD_FLAGS="$(strip $(OPT) $(ARCH_FLAGS))"'
 build/rel/src/error.o: REL_LIB_CXXFLAGS += -D'SQ_BUILD_FLAGS="$(strip $(REL_OPT) $(ARCH_FLAGS))"'

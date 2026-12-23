@@ -3103,7 +3103,7 @@ soon as the line is there, so a run that passes is no slower.
 
 ### dg issue 82: an incremental debug build can mix optimization levels
 
-**In progress (P3), reproduced on `c2c7b51b`.** An existing debug
+**Closed 2026-12-21 (was P3), reproduced on `c2c7b51b`.** An existing debug
 build can keep `-O0` objects after the switch to `-O1`.
 The build report can show `-O1` for the mixed binary.
 
@@ -3115,6 +3115,26 @@ reports `-O1`. After building sq at `-O1`, asking for
 `OPT="-O0 -g"` also leaves its up-to-date objects at `-O1`.
 
 **Cause.** The [dg object rule][dg-opt-dep] and
+[sq object rules][sq-opt-dep] have no dependency on the
+effective compiler flags. dg reports flags compiled into
+`main.o`, even when other objects keep the old flags.
+
+**The fix.** dg and sq now write the effective compiler flags
+to a stamp file, `build/obj/.flags` and `build/.flags`. The
+file changes only when the flags change, and each object
+depends on it. A switch of `OPT` compiles the objects again,
+and a second build compiles none. The first build after the
+change compiles every object once, as no stamp exists yet.
+
+**Test.** sq: a build at `-O1`, at `-O0 -g`, and at `-O1`
+again. The DWARF producer of an object followed each switch,
+and a build after it compiled nothing. dg: the same switch on
+`OPT`. `digres --build` and the producer of `costsize.o`
+reported `-O0`, then `-O1`; the second build compiled only
+`rocksdb_build.o`, which the link rule always compiles. The sq
+and dg suites ran, as both Makefiles changed.
+
+[dg-opt-dep] and
 [sq object rules][sq-opt-dep] have no dependency on the
 effective compiler flags. dg reports flags compiled into
 `main.o`, even when other objects keep the old flags.
