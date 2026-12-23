@@ -3904,6 +3904,32 @@ sum. Test cancellation across row orders and batches.
 [fx-d128-group-sum]: fx/src/fx_exec.cc#L125
 [ty-d128-sum]: ty/src/vec.cc#L1137
 
+### dg issue 102: server.sh's lock_timeout restart check fails under load
+
+**Open (P3), seen once on `312531cb`.** The check "lock_timeout
+restarts for each wait of a statement" in `dg/test/server.sh`
+failed in a run of dg's suite. The third session's update got
+`canceling statement due to lock timeout`, not `UPDATE 2`.
+Query results are correct.
+
+**Reproduction.** Not reproduced. The check passed in 3 runs of
+`SERVER_GROUP=1 test/server.sh` alone, and in 2 runs of the full
+suite. It failed while 3 pgregress servers ran at the same time.
+
+**Cause.** The check has [a margin of 0.8 s][lt-restart].
+`lock_timeout` is 2 s. Session A commits 1.2 s after the update
+starts, and session B 1.2 s after A. The second wait is over 2 s
+if a `sleep`, or the delivery of B's `commit`, is 0.8 s late. A
+loaded machine can delay them that much.
+
+**What closes it.** Make each wait much shorter than
+`lock_timeout`, and the two waits together much longer: for
+example, `lock_timeout` of 4 s, with each wait 2.5 s. A wait can
+then be 1.5 s late. The check still fails if the timeout does not
+restart, as the waits together are 1 s past it.
+
+[lt-restart]: dg/test/server.sh#L1724
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
