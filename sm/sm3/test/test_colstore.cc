@@ -8880,3 +8880,118 @@ TEST_CASE("a row cursor with filters drops the rows that fail them") {
                        {{pred(col_op_t::ge, sm2::datum_from_int32(rg_n))}});
   CHECK(size_t(n - rg_n - 1) == rows.size());
 }
+
+// Verify a batch of delta rows packs by-reference fixed values and
+// varlenas as ty's vectors ask (ISSUE.md 1.8).
+// 1. Insert 20 rows of w into the delta store: a uuid (by reference,
+//    16 bytes), text, and bytea, with 1-byte and 4-byte headers mixed,
+//    and a null in each column now and then.
+// 2. Scan e, f and g in one batch.
+// 3. Each uuid is the row's 16 bytes, and zero bytes where it is null.
+// 4. Each varlena has its bytes, and a 4-byte header is 4-byte aligned.
+TEST_CASE("a batch of delta rows packs a uuid and aligns its varlenas") {
+  col_db_t db;
+  db.begin();
+  const uint64_t w = make_kinds(db);
+  db.commit();
+  // 1. The rows.
+  const int n = 20;
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, w, sm1::SM_LOCKMODE_IX, t) == 0);
+  for (int i = 0; i < n; i++) {
+    kinds_row_t r(i);
+    uint64_t id = 0;
+    REQUIRE(sm3::tbl_insert(t, r.d, r.null, id) == 0);
+  }
+  sm3::tbl_close(t);
+  db.commit();
+  // 2. The scan.
+  db.begin();
+  REQUIRE(sm3::tbl_open(db.ss, w, sm1::SM_LOCKMODE_IS, t) == 0);
+  sm3::scan_t *scan = nullptr;
+  REQUIRE(sm3::tbl_scan_columns(
+              t, {false, false, false, false, true, true, true, false}, {}, 0,
+              UINT64_MAX, scan) == 0);
+  const int32_t cols[3] = {4, 5, 6};
+  ty_chunk_vec_t vecs[3]{};
+  std::shared_ptr<const void> owners[3];
+  std::vector<bool> dead;
+  REQUIRE(sm3::tbl_vec_batch_next(scan, cols, 100, vecs, owners, dead) == 0);
+  REQUIRE(vecs[0].n == static_cast<uint32_t>(n));
+  REQUIRE(vecs[1].n == static_cast<uint32_t>(n));
+  REQUIRE(vecs[2].n == static_cast<uint32_t>(n));
+  size_t aligned4 = 0;
+  for (int i = 0; i < n; ++i) {
+    kinds_row_t want(i);
+    // 3. The uuid.
+    const auto *u = static_cast<const uint8_t *>(vecs[0].values) + 16 * i;
+    const bool u_null = vecs[0].flags && (vecs[0].flags[i] & TY_VEC_NULL);
+    CHECK(u_null == want.null[4]);
+    if (u_null) {
+      for (int k = 0; k < 16; ++k)
+        CHECK(u[k] == 0);
+    } else {
+      CHECK(0 == memcmp(u, want.e.data(), 16));
+    }
+    // 4. The varlenas.
+    const std::string *strs[2] = {&want.f, &want.g};
+    for (int c = 1; c <= 2; ++c) {
+      const bool is_null = vecs[c].flags && (vecs[c].flags[i] & TY_VEC_NULL);
+      CHECK(is_null == want.null[4 + c]);
+      if (is_null)
+        continue;
+      const char *p = static_cast<const char *const *>(vecs[c].values)[i];
+      CHECK(0 == memcmp(p, strs[c - 1]->data(), strs[c - 1]->size()));
+      // A 1-byte header has its low bit set; a 4-byte one has it clear.
+      if (!(static_cast<uint8_t>(p[0]) & 1)) {
+        CHECK(reinterpret_cast<uintptr_t>(p) % 4 == 0);
+        ++aligned4;
+      }
+    }
+  }
+  // The rows did hold 4-byte headers, among 1-byte ones.
+  CHECK(aligned4 > 0);
+  sm3::tbl_scanend(scan);
+  sm3::tbl_close(t);
+  db.commit();
+}
+
+// Verify a batch scan that names a column twice gives both its vector
+// (ISSUE.md 1.8).
+// 1. Load a row group of c, and scan the column a twice.
+// 2. Both vectors have the row group's rows, and the same values.
+TEST_CASE("a batch scan of one column twice gives it twice") {
+  col_db_t db;
+  db.begin();
+  const uint64_t c = make(db, "twice", true);
+  db.commit();
+  // 1. The row group.
+  load_rows(db, c, rg_n);
+  REQUIRE(row_groups(db, c) == 1);
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+  sm3::scan_t *scan = nullptr;
+  REQUIRE(sm3::tbl_scan_columns(t, {true, false}, {}, 0, UINT64_MAX, scan) ==
+          0);
+  const int32_t cols[2] = {0, 0};
+  ty_chunk_vec_t vecs[2]{};
+  std::shared_ptr<const void> owners[2];
+  std::vector<bool> dead;
+  REQUIRE(sm3::tbl_vec_batch_next(scan, cols, 10, vecs, owners, dead) == 0);
+  // 2. The same rows.
+  REQUIRE(vecs[0].n == static_cast<uint32_t>(rg_n));
+  REQUIRE(vecs[1].n == static_cast<uint32_t>(rg_n));
+  CHECK(vecs[1].flags == nullptr);
+  CHECK(0 == memcmp(vecs[0].values, vecs[1].values, sizeof(int32_t) * rg_n));
+  int32_t last;
+  memcpy(&last,
+         static_cast<const uint8_t *>(vecs[1].values) +
+             sizeof(int32_t) * (rg_n - 1),
+         sizeof(last));
+  CHECK(last == rg_n - 1);
+  sm3::tbl_scanend(scan);
+  sm3::tbl_close(t);
+  db.commit();
+}

@@ -3589,7 +3589,15 @@ int tbl_vec_batch_next(scan_t *scan, std::span<const int32_t> attnums,
     }
     for (size_t i = 0; i < attnums.size(); ++i) {
       const int32_t attnum = attnums[i];
-      if (rg.cgs[attnum]) {
+      // A column named twice shares its first vector: the scan hands the
+      // decoded group out once.
+      size_t first = 0;
+      while (attnums[first] != attnum)
+        ++first;
+      if (first < i) {
+        vecs[i] = vecs[first];
+        owners[i] = owners[first];
+      } else if (rg.cgs[attnum]) {
         if (sm2::cg_rows(rg.cgs[attnum]) != n)
           return sm1::seterr(sm1::SM_ERR_CORRUPT,
                              "column group and row group have different sizes");
@@ -3647,8 +3655,22 @@ int tbl_vec_batch_next(scan_t *scan, std::span<const int32_t> attnums,
         static const char empty[] = "\x03";
         const char *p = isnull ? empty : reinterpret_cast<const char *>(value);
         const size_t len = isnull ? 1 : varlena_bytes(p);
+        // A 4-byte header (low bit clear) starts on a 4-byte boundary, as
+        // ty_chunk_vec_t asks; the buffer's own start is aligned.
+        if (!(static_cast<uint8_t>(p[0]) & 1))
+          b.bytes.resize((b.bytes.size() + 3) & ~size_t{3}, 0);
         b.offsets.push_back(b.bytes.size());
         b.bytes.insert(b.bytes.end(), p, p + len);
+        continue;
+      }
+      if (!def.columns[attnums[i]].type->byval) {
+        // A fixed type by reference (uuid, interval, decimal128, name): the
+        // datum points at its widths[i] bytes. A null is zero bytes.
+        const auto *bytes = reinterpret_cast<const uint8_t *>(value);
+        if (isnull)
+          b.values.insert(b.values.end(), widths[i], 0);
+        else
+          b.values.insert(b.values.end(), bytes, bytes + widths[i]);
         continue;
       }
       if (isnull)

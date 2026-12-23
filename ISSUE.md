@@ -442,12 +442,48 @@ elimination between the lookup and the lock.
 
 ### 1.8 Batch scan breaks varlena alignment and over-reads by-ref fixed types
 
-**In progress (P2), found by inspection of `12acd6db`.**
+**Closed 2026-12-23 (was P2), found by inspection of `12acd6db`.**
 `tbl_vec_batch_next()` copies delta rows into vector buffers
 without aligning 4-byte varlena headers, and reads fixed-width
 values from `&value` even for pass-by-reference types.
 
 **Cause.** In [the delta batch packer][vec-batch-delta]:
+
+1. Varlenas are appended back to back into `b.bytes` with no
+   padding, violating [`ty_chunk_vec_t`][ty-vec-align]'s rule
+   that 4-byte varlena headers are 4-byte aligned.
+2. Fixed-width values copy `widths[i]` bytes from `&value`, an
+   8-byte `sm2::datum_t`. For pass-by-reference fixed types
+   (`decimal128`, `uuid`, `interval`, `name`), `value` is a
+   pointer and `widths[i] > 8`. This copies pointer bytes plus
+   8 to 56 bytes past the stack variable. `sm_vec_scanopen()`
+   currently hides this by whitelisting only 8-byte-or-smaller
+   fixed types.
+3. For sealed RGs, `std::exchange(rg.cgs[attnum], nullptr)`
+   turns any duplicate `attnum` from a direct `sm3` caller into
+   a `missing_vec` of nulls or missing values.
+
+**The fix.** In `tbl_vec_batch_next()`:
+
+1. A 4-byte varlena header starts on a 4-byte boundary in
+   `b.bytes`, padded with zero bytes.
+2. A fixed type by reference copies its `widths[i]` bytes from
+   the pointer, and a null is zero bytes. A fixed type by value
+   copies from the datum as before.
+3. A column named twice in `attnums` shares the vector of its
+   first place, and `sm3.h` says so. `sm.h` still tells its
+   callers to name a column once; that rule is unchanged.
+
+**Tests.** In `test_colstore.cc`: delta rows of `w` with a
+uuid and 1-byte and 4-byte varlenas mixed, whose bytes, nulls
+and alignment are checked; and a sealed row group read with
+`{0, 0}`. Before the fix both failed: the uuid bytes were
+wrong, a header was misaligned, and the second vector was null.
+`sm_vec_scanopen()` still takes only fixed types of 8 bytes or
+less, so no test reaches this from `sm.h` or from dg; its
+whitelist is unchanged.
+
+[vec-batch-delta]:
 
 1. Varlenas are appended back to back into `b.bytes` with no
    padding, violating [`ty_chunk_vec_t`][ty-vec-align]'s rule

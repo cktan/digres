@@ -2024,10 +2024,11 @@ int tbl_scan_columns(table_t* table, std::vector<bool> cols,
                      uint64_t last, scan_t*& out);
 
 /*
- * Read the next batch from a scan of fixed-width columns (bool, int2,
- * int4, int8, float4, float8): a row group of the scan, then up to
- * max_delta delta rows. The scan was opened to read attnums, and no
- * attnum is twice in it. vecs[i] and owners[i] are the vector of attnums[i]
+ * Read the next batch from a scan of columns: a row group of the scan,
+ * then up to max_delta delta rows. The scan was opened to read attnums;
+ * an attnum twice in it gets the same vector twice. A delta row's
+ * 4-byte varlena header is 4-byte aligned, and a null fixed value is
+ * zero bytes. vecs[i] and owners[i] are the vector of attnums[i]
  * and what keeps its buffers alive; deleted has a set bit for each deleted
  * row of a row group, and is empty if every row is live. Returns 0 with a
  * batch, 1 at the end, or -1.
