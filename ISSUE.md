@@ -761,8 +761,8 @@ joins.
 
 ### 1.18 `fx_sm_next()` interns deleted rows of flat text key columns
 
-**Open (P2), found by inspection of `12acd6db`.** A query that
-groups by a flat text column can retain deleted keys in memory or
+**In progress since 2026-12-23 (P2), found by inspection of
+`12acd6db`.** A query that groups by a flat text column can retain deleted keys in memory or
 fail on a deleted row's TOASTed value.
 
 **Cause.** [The text-key loop in `fx_sm_next()`][fx-sm-text]
