@@ -510,9 +510,9 @@ so no mvcc scenario.
 
 ### 1.10 Interleaved file sets across a savepoint can erase a live pending key
 
-**Open (P2), found by inspection of `12acd6db`.** Rolling back
-to a savepoint can erase the pending key of a file set whose
-pre-savepoint files remain on disk.
+**In progress since 2026-12-23 (P2), found by inspection of
+`12acd6db`.** Rolling back to a savepoint can erase the pending
+key of a file set whose pre-savepoint files remain on disk.
 
 **Cause.** [The pending-key writer][fs-pending-dedup] checks
 only `s->fs_pending.back()`. If a transaction writes to set A,
@@ -899,8 +899,8 @@ both `dg` and `sq` flag stamps.
 
 ### 1.24 Column store scans without a statement boundary lose or duplicate rows on a concurrent seal
 
-**Open (P2), split from closed issue `1.6` after `96d5078b`.**
-Under READ COMMITTED with no `sm1::stmt_begin()`, a column store
+**In progress since 2026-12-23 (P2), split from closed issue
+`1.6` after `96d5078b`.** Under READ COMMITTED with no `sm1::stmt_begin()`, a column store
 scan opens its RG list and its delta cursor at two different
 snapshots, so a concurrent seal drops or duplicates rows.
 
