@@ -943,10 +943,11 @@ both `dg` and `sq` flag stamps.
 
 ### 1.24 Column store scans without a statement boundary lose or duplicate rows on a concurrent seal
 
-**In progress since 2026-12-23 (P2), split from closed issue
-`1.6` after `96d5078b`.** Under READ COMMITTED with no `sm1::stmt_begin()`, a column store
-scan opens its RG list and its delta cursor at two different
-snapshots, so a concurrent seal drops or duplicates rows.
+**Closed 2026-12-23 (was P2), split from closed issue `1.6`
+after `96d5078b`; reproduced on `7d78f06f`.** Under READ
+COMMITTED with no `sm1::stmt_begin()`, a column store scan
+opened its RG list and its delta cursor at two different
+snapshots, so a concurrent seal dropped or duplicated rows.
 
 **Cause.** Without a statement snapshot, neither open order is
 safe on its own:
@@ -965,16 +966,25 @@ Note that changing the open order alone trades missing rows for
 duplicate rows (or vice versa): both opens must share one
 snapshot.
 
-**What closes it.** Pin one snapshot across the RG list and delta
-cursor open (for example with a scoped snapshot or an internal
-statement boundary when none is active), or deduplicate by `_id`
-when opening without a statement boundary. Test both scan paths
-under READ COMMITTED without `stmt_begin()` across a concurrent
-seal.
+**Fix.** Each of the three opens runs in [a statement of its
+own][one-snapshot] under READ COMMITTED when no statement runs:
+the RG list and the delta cursor take its one snapshot, which the
+cursors keep after it ends. A statement that runs already gives
+that snapshot, so nothing changes for digres, whose every scan is
+in one. A statement of an open costs no read and no write.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`, "a scan with no
+statement reads past a seal between its opens": a test hook
+(`col_open_hook`) runs a seal between the two opens, for each of
+the three. On the old code, `tbl_scan_columns()` and
+`tbl_scan_filtered()` give 250 of 150 rows, and the filter 50.
+digres always scans in a statement, and mvcc and rel cannot run
+a seal between two opens, so only sm3 tests it.
 
 [filter-open-rg]: sm/sm3/src/colstore/filter.cc#L865
-[scan-cols-delta]: sm/sm3/src/table/table.cc#L2790
-[scan-filt-delta]: sm/sm3/src/table/table.cc#L2816
+[scan-cols-delta]: sm/sm3/src/table/table.cc#L2807
+[scan-filt-delta]: sm/sm3/src/table/table.cc#L2839
+[one-snapshot]: sm/sm3/src/colstore/colstore.h#L569
 
 ## 2. Costs to profile
 

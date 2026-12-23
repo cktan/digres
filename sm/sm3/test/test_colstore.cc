@@ -8804,6 +8804,76 @@ TEST_CASE("a seal after a filter opens does not hide rows from it") {
   sm3::session_close(ss2);
 }
 
+// Verify each scan of a column store table, opened under READ COMMITTED
+// with no statement, reads its row group list and its delta store at one
+// snapshot, though a seal runs between the two opens (ISSUE.md 1.24),
+// with row groups of 100 rows.
+// 1. For each of the three opens, make a table and put 150 rows in its
+//    delta store, unsealed.
+// 2. A READ COMMITTED reader, with no statement, opens the scan; between
+//    its two opens, another session seals 100 of the rows.
+// 3. The scan gives each of the 150 rows once: none lost, none twice.
+TEST_CASE("a scan with no statement reads past a seal between its opens") {
+  col_db_t db(100);
+  sm1::session_t *s2 = db.open();
+  sm3::session_t *ss2 = nullptr;
+  REQUIRE(sm3::session_open(db.cat, s2, ss2) == 0);
+  enum class open_t { columns, filtered, filter };
+  for (open_t how : {open_t::columns, open_t::filtered, open_t::filter}) {
+    CAPTURE(static_cast<int>(how));
+    // 1. The rows.
+    db.begin();
+    uint64_t c = make(db, ("c" + std::to_string(int(how))).c_str(), true);
+    db.commit();
+    insert_rows(db, c, 0, 150);
+    REQUIRE(row_groups(db, c) == 0);
+    // 2. The reader, and the seal between its opens.
+    bool sealed = false;
+    sm3::col_open_hook = [&] {
+      if (!sealed) {
+        sealed = seal(ss2, c);
+      }
+    };
+    db.begin();
+    sm3::table_t *t = nullptr;
+    REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+    std::set<uint64_t> ids;
+    size_t rows = 0;
+    if (how == open_t::filter) {
+      sm3::col_filter_t *f = nullptr;
+      REQUIRE(sm3::tbl_filter_open(t, "", {}, {}, {}, 0, UINT64_MAX, f) == 0);
+      filtered_t out;
+      drain(f, out);
+      REQUIRE(0 == out.rc);
+      rows = out.matched;
+      ids = out.ids;
+    } else {
+      sm3::scan_t *scan = nullptr;
+      REQUIRE_MESSAGE(
+          (how == open_t::columns
+               ? sm3::tbl_scan_columns(t, {}, {}, 0, UINT64_MAX, scan)
+               : sm3::tbl_scan_filtered(t, {}, {}, 0, UINT64_MAX, scan)) == 0,
+          sm1::errmsg());
+      uint64_t id;
+      std::string_view tuple;
+      while (sm3::tbl_scannxt(scan, id, tuple) == 0) {
+        rows++;
+        ids.insert(id);
+      }
+      sm3::tbl_scanend(scan);
+    }
+    sm3::col_open_hook = nullptr;
+    sm3::tbl_close(t);
+    db.commit();
+    CHECK(sealed);
+    CHECK(row_groups(db, c) == 1);
+    // 3. Each row once.
+    CHECK(rows == 150);
+    CHECK(ids.size() == 150);
+  }
+  sm3::session_close(ss2);
+}
+
 // Verify a long integer IN list compiles and matches rows.
 // 1. Load R + R/2 rows, a = 0 .. n - 1.
 // 2. a IN (0 .. 299): the rows with a < 300, or all of them if n is less.

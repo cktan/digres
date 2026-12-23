@@ -861,14 +861,20 @@ int open_filter(table_t *table, std::string_view program,
        ty_run_new(f->code_prog, TY_CHUNK_READ_MAX, &f->code_run) != 0)) {
     return fail(ty_failed());
   }
-  // 4. The row groups, pruned by the bounds, reading these columns.
-  if (col_scan_open(table, std::move(cols), std::move(bounds), first, last,
-                    f->scan) != 0) {
-    return fail(-1);
-  }
-  // 5. The delta store, now: a seal between the two reads would move
-  // rows from the delta store to a row group the list does not hold.
-  if (with_delta && tbl_scan_delta(table, f->delta) != 0) {
+  // 4. The row groups, pruned by the bounds, reading these columns;
+  // 5. then the delta store, at the list's snapshot: a seal between the
+  // two would move rows from the delta store to a row group the list
+  // does not hold.
+  if (at_one_snapshot(tbl_session(table), [&] {
+        if (col_scan_open(table, std::move(cols), std::move(bounds), first,
+                          last, f->scan) != 0) {
+          return -1;
+        }
+        if (with_delta && col_open_hook) {
+          col_open_hook();
+        }
+        return with_delta ? tbl_scan_delta(table, f->delta) : 0;
+      }) != 0) {
     return fail(-1);
   }
   out = f;

@@ -1808,6 +1808,9 @@ std::function<void()> col_write_hook;
 /* A test's hook into col_write, past the lookup; see colstore.h. */
 std::function<void()> col_found_hook;
 
+/* A test's hook between a scan's two opens; see colstore.h. */
+std::function<void()> col_open_hook;
+
 /*
  * A write of row id by write in the delta store: in a column store
  * table, a row the delta store has no version of (SM_ERR_NOTFOUND),
@@ -2797,23 +2800,35 @@ int tbl_scan(table_t *table, uint64_t first, uint64_t last, scan_t *&out) {
   return tbl_scan_columns(table, {}, {}, first, last, out);
 }
 
-/* Open a cursor over a column store table's columns; see sm3.h. */
+/*
+ * Open a cursor over a column store table's columns; see sm3.h. The delta
+ * store and the row group list open at one snapshot (at_one_snapshot).
+ */
 int tbl_scan_columns(table_t *table, std::vector<bool> cols,
                      std::vector<col_bound_t> bounds, uint64_t first,
                      uint64_t last, scan_t *&out) {
-  if (open_scan(table, out, [&](sm2::rel_scan_t *&rel) {
-        return sm2::rel_scan(table->rel, first, last, rel);
-      }) != 0) {
+  const bool col = table->def->column_store;
+  auto open = [&] {
+    if (open_scan(table, out, [&](sm2::rel_scan_t *&rel) {
+          return sm2::rel_scan(table->rel, first, last, rel);
+        }) != 0) {
+      return -1;
+    }
+    if (col && col_open_hook) {
+      col_open_hook();
+    }
+    if (col && col_scan_open(table, std::move(cols), std::move(bounds), first,
+                             last, out->col) != 0) {
+      tbl_scanend(out);
+      out = nullptr;
+      return -1;
+    }
+    return 0;
+  };
+  if ((col ? at_one_snapshot(table->session, open) : open()) != 0) {
     return -1;
   }
-  if (table->def->column_store &&
-      col_scan_open(table, std::move(cols), std::move(bounds), first, last,
-                    out->col) != 0) {
-    tbl_scanend(out);
-    out = nullptr;
-    return -1;
-  }
-  if (table->def->column_store) {
+  if (col) {
     out->col_oid = table->def->oid;
     out->session = table->session;
   }
@@ -2827,15 +2842,24 @@ int tbl_scan_filtered(table_t *table, std::vector<bool> cols,
   if (!table->def->column_store) {
     return tbl_scan_columns(table, {}, {}, first, last, out);
   }
-  if (open_scan(table, out, [&](sm2::rel_scan_t *&rel) {
-        return sm2::rel_scan(table->rel, first, last, rel);
+  // The delta store and the row group list, at one snapshot.
+  if (at_one_snapshot(table->session, [&] {
+        if (open_scan(table, out, [&](sm2::rel_scan_t *&rel) {
+              return sm2::rel_scan(table->rel, first, last, rel);
+            }) != 0) {
+          return -1;
+        }
+        if (col_open_hook) {
+          col_open_hook();
+        }
+        if (tbl_filter_attach(table, filters, std::move(cols), first, last,
+                              out->col) != 0) {
+          tbl_scanend(out);
+          out = nullptr;
+          return -1;
+        }
+        return 0;
       }) != 0) {
-    return -1;
-  }
-  if (tbl_filter_attach(table, filters, std::move(cols), first, last,
-                        out->col) != 0) {
-    tbl_scanend(out);
-    out = nullptr;
     return -1;
   }
   // The scan owns the filter: it tests the delta rows after the row groups.

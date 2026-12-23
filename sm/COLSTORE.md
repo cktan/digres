@@ -1335,6 +1335,14 @@ A scan at a snapshot:
    a job that compacts or eliminates it at 20% dead (§11.5).
 7. Scans the delta store, as a keyless row store table.
 
+The RG keys of step 1 and the delta store of step 7 are read at
+one snapshot. A seal between them would otherwise lose the rows
+it moves, or give them twice. Under READ COMMITTED, the
+statement's snapshot is that one. With no statement, the scan
+opens both in a statement of its own (`at_one_snapshot()` in
+`sm3/src/colstore/colstore.h`), and its cursors keep that
+snapshot after the statement ends.
+
 ### 12.1 ANALYZE
 
 `ANALYZE` reads the stats key of every RG (§6.4), and opens no

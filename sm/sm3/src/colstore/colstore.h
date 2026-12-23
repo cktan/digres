@@ -552,6 +552,35 @@ extern std::function<void()> col_write_hook;
 extern std::function<void()> col_found_hook;
 
 /*
+ * A test's hook: called by a column store table's scan between its two
+ * opens, of the row group list and of the delta store, so a test can
+ * run a seal there. Empty, but in a test.
+ */
+extern std::function<void()> col_open_hook;
+
+/*
+ * Run open, which opens a column store table's row group list and its
+ * delta store, at one snapshot (ISSUE.md 1.24). Under READ COMMITTED
+ * with no statement, each read takes the newest state, and a seal
+ * between the two opens would lose rows or give them twice: open runs
+ * in a statement of its own, and the cursors keep its snapshot after
+ * it ends. Returns open's result, 0 or -1.
+ */
+template <typename F> int at_one_snapshot(session_t *s, F open) {
+  if (s->level != sm1::xctlevel_t::read_committed || s->stmt_pinned) {
+    return open();
+  }
+  stmt_t outer;
+  if (stmt_begin(s, outer) != 0) {
+    return -1;
+  }
+  const int rc = open();
+  // It cannot fail: open ran in the same active transaction.
+  (void)stmt_end(s, outer);
+  return rc;
+}
+
+/*
  * Compact version ver of row group rg_id of table, below the last, into its
  * next version (../COLSTORE.md §11.2), in the caller's transaction, at the
  * newest committed state: its live rows alone, in their order; then the
