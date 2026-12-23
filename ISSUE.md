@@ -330,7 +330,7 @@ checks that no file is left. On the old code it aborts.
 
 ### 1.6 File set listing does not pin the statement snapshot
 
-**Open (P1), found by inspection of `12acd6db`.**
+**In progress (P1), found by inspection of `12acd6db`.**
 `sm1::fileset_list()` calls `xct_view()` instead of
 `xct_read_view()`. Under READ COMMITTED with a statement
 boundary, a statement whose first read is `fileset_list()` does
