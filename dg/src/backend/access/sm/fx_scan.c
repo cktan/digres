@@ -211,14 +211,19 @@ static int fx_sm_next(void *ctx, uint32_t max_n, fx_batch_t &batch) {
       batch.cols[i] = vecs[i];
       if (src->text[i]) {
         // The numbers of a flat column's values, or of a dictionary's
-        // entries, which the codes then name. A null row has no value.
+        // entries, which the codes then name. A null row has no value, and a
+        // deleted row of a flat column is not read: fx never sees it, and its
+        // value is not kept, or fetched from out of line.
         const size_t count = vecs[i].dict_n ? vecs[i].dict_n : vecs[i].n;
         const auto *in = static_cast<const char *const *>(vecs[i].values);
         std::vector<int32_t> &ids = src->numbers[i];
         ids.assign(count, 0);
+        const bool has_deleted = !vecs[i].dict_n && !src->deleted.empty();
         for (size_t r = 0; r < count; ++r) {
           if (!vecs[i].dict_n && vecs[i].flags &&
               (vecs[i].flags[r] & TY_VEC_NULL))
+            continue;
+          if (has_deleted && src->deleted[r])
             continue;
           ids[r] = src->interned[i].number_of(in[r]);
         }

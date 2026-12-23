@@ -11,6 +11,7 @@
 # 3. Verify which statements take the fx path and which stay.
 # 4. Verify an error of a row the filter keeps, and none of a row it drops.
 # 5. Verify a short key that a wide delta row keeps out of line is grouped.
+# 6. Verify a deleted row of a text key makes no group.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 digres=${DIGRES:-$root/dg/build/digres}
@@ -259,6 +260,18 @@ stmt="SELECT k, count(*) FROM @T GROUP BY k"
 groups() { q -c "$1" | sort | sed -E 's/^(.)\1{63}\|/\1|/' | tr '\n' ' '; }
 on=$(groups "${stmt//@T/fx_wide}")
 [[ $on == 'a|1000 b|1000 c|3 ' ]] || { echo "fx_wide's groups: '$on'"; exit 1; }
+[[ $(groups "${stmt//@T/rs_wide}") == "$on" ]]
+
+# 6. A deleted row of a flat text key is not read, and makes no group
+#    (ISSUE 1.18).
+# 1. Delete the 3 delta rows of the third key, which sit out of line.
+# 2. Confirm GROUP BY k gives the two groups of the sealed rows, as the
+#    row store.
+for t in fx_wide rs_wide; do
+  q -c "DELETE FROM $t WHERE k = repeat('c', 64)"
+done
+on=$(groups "${stmt//@T/fx_wide}")
+[[ $on == 'a|1000 b|1000 ' ]] || { echo "fx_wide's groups after delete: '$on'"; exit 1; }
 [[ $(groups "${stmt//@T/rs_wide}") == "$on" ]]
 
 echo "fx_decimal: PASSED ($work)"

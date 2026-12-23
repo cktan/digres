@@ -761,20 +761,30 @@ joins.
 
 ### 1.18 `fx_sm_next()` interns deleted rows of flat text key columns
 
-**In progress since 2026-12-23 (P2), found by inspection of
-`12acd6db`.** A query that groups by a flat text column can retain deleted keys in memory or
-fail on a deleted row's TOASTed value.
+**Closed 2026-12-23 (was P2), found by inspection of
+`12acd6db`.** A query that groups by a flat text column could
+retain deleted keys in memory, or fail on a deleted row's value
+stored out of line or compressed.
 
 **Cause.** [The text-key loop in `fx_sm_next()`][fx-sm-text]
-calls `interned[i].number_of(in[r])` for every non-null row of a
-flat column without checking `src->deleted[r]`. Deleted rows stay
-in `interned_t` for the full scan, and a deleted row stored out
-of line or compressed raises `a key of a column store table is
-out of line` even though the row is invisible to the query.
+called `interned[i].number_of(in[r])` for every non-null row of a
+flat column without checking `src->deleted[r]`. Deleted rows
+stayed in `interned_t` for the full scan, and a deleted row stored
+out of line or compressed could raise `a key of a column store
+table is out of line` even though the row is invisible to the
+query.
 
-**What closes it.** Skip rows where `!src->deleted.empty() &&
-src->deleted[r]` before calling `number_of()` on a flat text
-column.
+**The fix.** The loop skips a deleted row of a flat column before
+`number_of()`. A dictionary's entries are all interned, as the
+codes of a live row name them.
+
+**Test.** `fx_decimal.sh` deletes the delta rows of the third key
+and compares the groups with the row store. It cannot fail before
+the change: the deleted rows' values are fetched without error,
+and an interned key that no live row has makes no group. The
+error needs a key that is compressed or external, and no such key
+was found to reach fx: an unbounded `text` key stayed on
+PostgreSQL's executor in the trials.
 
 [fx-sm-text]: dg/src/backend/access/sm/fx_scan.c#L197
 
