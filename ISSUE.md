@@ -986,6 +986,47 @@ a seal between two opens, so only sm3 tests it.
 [scan-filt-delta]: sm/sm3/src/table/table.cc#L2839
 [one-snapshot]: sm/sm3/src/colstore/colstore.h#L569
 
+### 1.25 `at_one_snapshot()` ends its snapshot before RG reads, and `sample_columnar()` omits it
+
+**Open (P2), found by inspection of `e8a158a9`.** Under READ
+COMMITTED with no statement boundary, a column store scan can
+still lose a concurrently updated RG row after open, and
+`sample_columnar()` still splits its snapshot across reads.
+
+**Cause.** Three gaps remain in
+[`at_one_snapshot()`][one-snap-25] and its callers:
+
+1. `at_one_snapshot()` calls `stmt_end(s, outer)` as soon as
+   `col_scan_open()` and `sm2::rel_scan()` return. The delta
+   cursor keeps that snapshot (`T0`), but
+   [`col_scan_advance()`][col-scan-adv] calls `may_hold()` and
+   [`col_dead()`][col-dead-25] later, after `stmt_end()` unpins
+   the statement. If another session updates an RG row at
+   `T1 > T0`, `col_dead()` reads the delete marker at `T1` and
+   skips the row, while the delta cursor at `T0` misses the new
+   version: the row vanishes from the scan. A concurrent
+   compaction and cleanup can also erase the RG's filter keys and
+   markers before `col_scan_advance()` reads them.
+2. [`sample_columnar()`][sample-col-25] is not wrapped in
+   `at_one_snapshot()`. With no statement, a concurrent
+   compaction or elimination between `fileset_list()` and
+   `col_stats()` still fails with `SM_ERR_CORRUPT`, and a
+   concurrent seal before `tbl_scan_delta()` miscounts rows.
+3. If `open()` fails with an error that aborts the transaction,
+   `(void)stmt_end(s, outer)` fails with `SM_ERR_NOTRANS` and
+   overwrites `sm1::errnum()` and `sm1::errmsg()`.
+
+**What closes it.** Pin the scan's snapshot on `col_scan_t` so
+`col_dead()` and `may_hold()` read at `T0`, wrap
+`sample_columnar()` in `at_one_snapshot()`, and keep `open()`'s
+error across `stmt_end()`. Add an `sm3` test that updates an RG
+row after scan open under READ COMMITTED with no statement.
+
+[one-snap-25]: sm/sm3/src/colstore/colstore.h#L569
+[col-scan-adv]: sm/sm3/src/colstore/colstore.cc#L989
+[col-dead-25]: sm/sm3/src/colstore/colstore.cc#L745
+[sample-col-25]: sm/sm3/src/analyze/sample.cc#L420
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/privcheck.sh`, not by a review.
