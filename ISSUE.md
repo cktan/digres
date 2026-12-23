@@ -711,7 +711,8 @@ a null check, a `failed` flag, and `catch (...)` in
 
 ### 1.16 Dictionary-encoded `d128` columns make misaligned reads in FX
 
-**Open (P2), found by inspection of `12acd6db`.** Gathering a
+**In progress since 2026-12-23 (P2), found by inspection of
+`12acd6db`.** Gathering a
 dictionary-encoded `TY_EVAL_D128` column in FX dereferences a
 possibly 8-byte-aligned `ty_int128_t *`.
 
