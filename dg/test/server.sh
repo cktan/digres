@@ -3008,6 +3008,28 @@ n=$(rows_of 'select * from tcolload')
 between "$n" 31000 40000 ||
   fail "a column store's rows analyzed during an insert: $n"
 
+# Verify that a bulk load into a temporary column store table leaves no annex
+# file of the rows it puts in the delta store (ISSUE.md 1.9).
+# 1. A held session makes temporary table tannex, and loads 10,500 rows into
+#    it with INSERT ... SELECT: every third of 3,000 bytes, which goes to an
+#    annex. Full row groups are sealed; the rest go to the delta store.
+# 2. While the session holds the table, count the files of the temporary
+#    instance: one annex file for each row group's version, none more.
+held_start tannex
+held_send tannex "create temp table tannex (a int4, b text) with (storage = columnar);
+  insert into tannex select i, case when i % 3 = 0 then repeat('x', 3000)
+    else 's' end from generate_series(1, 10500) i;
+  select 'tannex ' || count(*) from tannex;"
+held_wait tannex 'tannex 10500' || fail "load tannex"
+tmp_files() { # pattern
+  find "$work/data/base/pgsql_tmp" -path '*/colstore/*' -name "$1" | wc -l
+}
+tannex_rgs=$(tmp_files '*.id')
+tannex_annex=$(tmp_files '*.annex.*')
+[ "$tannex_rgs" -gt 0 ] && [ "$tannex_annex" = "$tannex_rgs" ] ||
+  fail "a temporary table's load: $tannex_annex annex files, $tannex_rgs row groups"
+held_end tannex
+
 # Verify that a DELETE and an UPDATE older than the seal of their rows change
 # every row they name, and leave no other in the delta store (dg issue 42).
 # 1. Make tseal, a column store table, with rows just under a full row group,

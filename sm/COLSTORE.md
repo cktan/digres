@@ -1573,7 +1573,9 @@ A listing of a directory or of S3 never decides it.
     of the set is made, once for each set. So a file that a
     crash leaves always has a pending key. Its directories are
     synced before it.
-  - A temporary store has none: a crash takes its instance.
+  - A temporary store has none: a crash takes its instance. The
+    transaction still lists its file sets, so a commit unlinks
+    one that no key names, as for a permanent store.
   - It is erased, unsynced, when the transaction ends: after the
     commit point, or after an abort or a rollback to a savepoint
     has unlinked the files. A prepare hands it to the prepared

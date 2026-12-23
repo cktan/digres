@@ -5351,6 +5351,44 @@ TEST_CASE("a bulk load and the seal annex long values") {
   CHECK(whole(db, c) == want);
 }
 
+// Verify a bulk load into a temporary column store table leaves no
+// annex file of the rows it puts in the delta store (ISSUE.md 1.9),
+// with row groups of 100 rows.
+// 1. Make temporary table t, and load 150 rows into it: every third
+//    of 3,000 + a bytes, the rest short. One row group; 50 rows to the
+//    delta store, whose annex file the load wrote and never put.
+// 2. After the commit, one annex file is on disk: the row group's.
+// 3. Every value reads back.
+TEST_CASE("a temporary table's bulk load leaves no annex of its delta") {
+  col_db_t db(100, true);
+  db.begin();
+  std::vector<sm3::column_spec_t> cols = {
+      {"a", sm2::type_int4.code, -1, true},
+      {"b", sm2::type_text.code, -1, false}};
+  uint64_t t = 0;
+  REQUIRE(sm3::create_temp_table(db.ss, "t", cols, t, true) == 0);
+  db.commit();
+  // 1. The load.
+  auto value = [](int32_t a) {
+    return a % 3 == 0 ? long_value(a, 3000 + a) : "s" + std::to_string(a);
+  };
+  load_values(db, t, 0, 150, value);
+  std::map<int32_t, std::string> want;
+  for (int32_t a = 0; a < 150; a++) {
+    want[a] = value(a);
+  }
+  db.begin();
+  std::vector<sm1::fileset_t> sets;
+  REQUIRE(sm1::fileset_list(db.s, sm3::cat_get_table(db.ss, t)->storeid,
+                            sets) == 0);
+  CHECK(sets.size() == 1);
+  db.commit();
+  // 2. The annex files.
+  CHECK(annex_files(db) == 1);
+  // 3. Back.
+  CHECK(whole(db, t) == want);
+}
+
 // Verify RG compaction copies each live annexed value into the next
 // version's annex, an update of a row of a row group resolves the
 // annex pointer it gives back, and elimination moves values, not

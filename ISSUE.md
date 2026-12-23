@@ -475,11 +475,11 @@ types, and reject or share duplicate `attnums`. Test mixed
 
 ### 1.9 Temporary column store tables leak unput annex files on commit
 
-**In progress since 2026-12-23 (P2), found by inspection of
-`12acd6db`.** A bulk load into a temporary column store table
-that spills annexed rows (`> 2,048` bytes) to the delta store
-leaks its `annex.*` files until the table is dropped or the
-session closes.
+**Closed 2026-12-23 (was P2), found by inspection of
+`12acd6db`; reproduced on `da1a906c`.** A bulk load into a
+temporary column store table that spilled annexed rows
+(`> 2,048` bytes) to the delta store leaked its `annex.*` files
+until the table was dropped or the session closed.
 
 **Cause.** [The pending-key writer][fs-pending-temp] returns
 early for temporary stores (`st.owner != nullptr`) without
@@ -489,13 +489,24 @@ permanent tables too, `rg_build_to_delta()` leaves abandoned
 annex file descriptors open in `s->fs_appends` until commit or
 abort.
 
-**What closes it.** Close and unlink abandoned annex files when
-`rg_build_to_delta()` finishes, or track unput temporary file
-sets for commit cleanup. Test a temporary table bulk load with
-long values that spills to the delta store and commits.
+**Fix.** [The pending-key writer][fs-pending-temp] lists a
+temporary store's file set too, with no key, and a put of one is
+listed. So [the commit][fs-commit] unlinks a temporary set that
+no put names, as it does a permanent one's. The erase of the
+pending keys skips a temporary store. An annex file that a load
+leaves stays open until the transaction ends, as before: at most
+one set of files for each load.
 
-[fs-pending-temp]: sm/sm1/src/fileset.cc#L188
-[fs-commit]: sm/sm1/src/fileset.cc#L366
+**Tests.** `sm/sm1/test/test_fileset.cc`, "a commit unlinks a
+temporary store's file set it did not put";
+`sm/sm3/test/test_colstore.cc`, "a temporary table's bulk load
+leaves no annex of its delta"; and `dg/test/server.sh`, the
+check of `tannex` (11 annex files for 10 row groups on the old
+code). Each fails on the old code. It is no concurrency case,
+so no mvcc scenario.
+
+[fs-pending-temp]: sm/sm1/src/fileset.cc#L187
+[fs-commit]: sm/sm1/src/fileset.cc#L368
 
 ### 1.10 Interleaved file sets across a savepoint can erase a live pending key
 

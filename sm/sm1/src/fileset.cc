@@ -178,21 +178,23 @@ std::string pending_key(uint64_t rg_id, uint32_t ver) {
 /*
  * Put the pending key of file set (rg_id, ver) of store st, before its
  * first file is made (../COLSTORE.md §13), and list it in the
- * transaction. A temporary store needs none, as a crash takes its
- * instance. Files of a set are written one after another, so the last
+ * transaction. A temporary store's set is listed with no key, as a
+ * crash takes its instance: a commit still unlinks it if no put names
+ * it. Files of a set are written one after another, so the last
  * entry tells a set already listed; one listed twice is harmless.
  * Returns 0 or -1.
  */
 int pending_put(sm1::session_t *s, const store_t &st, uint64_t storeid,
                 uint64_t rg_id, uint32_t ver) {
-  if (st.owner) {
-    return 0;
-  }
   if (!s->fs_pending.empty()) {
     const sm1::session_t::fs_pending_t &b = s->fs_pending.back();
     if (b.storeid == storeid && b.rg_id == rg_id && b.ver == ver) {
       return 0;
     }
+  }
+  if (st.owner) {
+    s->fs_pending.push_back({storeid, rg_id, ver});
+    return 0;
   }
   // The key names its writer.
   if (s->xid == 0 && xct_alloc_xid(s) != 0) {
@@ -212,9 +214,9 @@ int pending_put(sm1::session_t *s, const store_t &st, uint64_t storeid,
 }
 
 /*
- * Erase the pending keys of list, from its from'th on. Unsynced: a key
- * a crash brings back is settled at the next open. A failure is
- * logged, for the same reason.
+ * Erase the pending keys of list, from its from'th on; a temporary
+ * store's set has none. Unsynced: a key a crash brings back is settled
+ * at the next open. A failure is logged, for the same reason.
  */
 void pending_erase(db_t *db,
                    const std::vector<sm1::session_t::fs_pending_t> &list,
@@ -222,8 +224,8 @@ void pending_erase(db_t *db,
   for (size_t i = from; i < list.size(); i++) {
     const sm1::session_t::fs_pending_t &p = list[i];
     store_t st = db_store(db, p.storeid);
-    if (!st.cf) {
-      continue; // its store's CF is gone, and the key with it
+    if (!st.cf || st.owner) {
+      continue; // its store's CF is gone, and the key with it; or no key
     }
     rocksdb::Status status = st.rdb->Delete(store_write_options(st), st.cf,
                                             pending_key(p.rg_id, p.ver));
@@ -812,7 +814,7 @@ int fs_write(sm1::session_t *s, uint64_t storeid, uint64_t rg_id, uint32_t ver,
     return set_status_error(status, "write a file set key");
   }
   // A put names the files: a commit keeps them.
-  if (!erase && !st.owner) {
+  if (!erase) {
     s->fs_puts.push_back({storeid, rg_id, ver});
   }
   count_write(st, uk, vkey.size() + vval.size());

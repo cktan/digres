@@ -235,11 +235,11 @@ struct sm1::session_t {
    */
   std::vector<std::string> fs_files;
   /*
-   * The file sets of a permanent store the transaction wrote files
-   * of, each with its pending key (../COLSTORE.md §13), in write
-   * order. The key goes when the transaction ends: after a commit, or
-   * after an abort or a rollback unlinked the files. A prepare hands
-   * the list to the prepared transaction.
+   * The file sets the transaction wrote files of, each of a permanent
+   * store with its pending key (../COLSTORE.md §13), in write order.
+   * The key goes when the transaction ends: after a commit, or after
+   * an abort or a rollback unlinked the files. A prepare hands the
+   * list to the prepared transaction.
    */
   struct fs_pending_t {
     uint64_t storeid = 0;
@@ -248,9 +248,9 @@ struct sm1::session_t {
   };
   std::vector<fs_pending_t> fs_pending;
   /*
-   * The file sets of a permanent store whose key the transaction put,
-   * in put order. A commit unlinks the files of a pending set not
-   * here: no key names them.
+   * The file sets whose key the transaction put, in put order. A
+   * commit unlinks the files of a pending set not here: no key names
+   * them.
    */
   std::vector<fs_pending_t> fs_puts;
   /*

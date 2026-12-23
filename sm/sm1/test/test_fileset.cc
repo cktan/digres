@@ -57,8 +57,15 @@ public:
 
   /* The path of file name of file set (rg_id, ver). */
   fs::path path(uint64_t rg_id, uint32_t ver, const std::string &name) const {
-    return fs::path(m_s->db->rdb->GetName()) / "colstore" /
-           std::to_string(m_store) / std::to_string(rg_id % 64) /
+    return path_of(m_store, rg_id, ver, name);
+  }
+
+  /* The path of file name of file set (rg_id, ver) of store, which may be
+   * a temporary store, in its own instance. */
+  fs::path path_of(uint64_t store, uint64_t rg_id, uint32_t ver,
+                   const std::string &name) const {
+    return fs::path(session_store(m_s, store).rdb->GetName()) / "colstore" /
+           std::to_string(store) / std::to_string(rg_id % 64) /
            std::to_string(rg_id / 16384) /
            (std::to_string(rg_id) + "." + std::to_string(ver) + "." + name);
   }
@@ -661,6 +668,39 @@ TEST_CASE("a commit unlinks the files of a file set it did not put") {
   CHECK_FALSE(fs::exists(f.path(2, 0, "1")));
   CHECK_FALSE(fs::exists(f.path(3, 0, "1")));
   CHECK(f.pending().empty());
+}
+
+// Verify a commit unlinks the files of a temporary store's file set it
+// did not put, as a permanent store's (ISSUE.md 1.9).
+// 1. Make a temporary store. Append to a file of (1, 0), write files
+//    of it, and put its key; append to a file of (2, 0), and put none.
+// 2. Commit: (1, 0)'s files stay; (2, 0)'s file is gone.
+// 3. In a new transaction, append to a file of (3, 0), and roll back
+//    to a savepoint set before it: its file is gone.
+TEST_CASE("a commit unlinks a temporary store's file set it did not put") {
+  fs_fixture_t f;
+  sm1::session_t *s = f.s();
+  // 1. One set put, one not.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  uint64_t temp = 0;
+  REQUIRE(sm1::mkstore(s, temp, true) == 0);
+  REQUIRE(sm1::fileset_append(s, temp, 1, 0, "annex.0", "ab") == 0);
+  make_set(s, temp, 1, 0, "a");
+  REQUIRE(sm1::fileset_append(s, temp, 2, 0, "annex.0", "cd") == 0);
+  CHECK(fs::exists(f.path_of(temp, 2, 0, "annex.0")));
+  // 2. The commit.
+  REQUIRE(sm1::commit(s) == 0);
+  CHECK(fs::exists(f.path_of(temp, 1, 0, "annex.0")));
+  CHECK(fs::exists(f.path_of(temp, 1, 0, "1")));
+  CHECK_FALSE(fs::exists(f.path_of(temp, 2, 0, "annex.0")));
+  // 3. A rollback to a savepoint.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  int depth = sm1::savepoint(s);
+  REQUIRE(depth == 1);
+  REQUIRE(sm1::fileset_append(s, temp, 3, 0, "annex.0", "ef") == 0);
+  REQUIRE(sm1::rollback(s, depth) == 0);
+  CHECK_FALSE(fs::exists(f.path_of(temp, 3, 0, "annex.0")));
+  REQUIRE(sm1::commit(s) == 0);
 }
 
 // Verify a prepared transaction's set that it never put goes at the
