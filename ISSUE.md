@@ -640,7 +640,7 @@ sizes in sampling, and keep `sealer_t` alive across
 
 ### 1.15 FX join API skips null, failed-state, exception, and plan checks
 
-**Open (P2), found by inspection of `12acd6db`.** The FX join
+**In progress (P2), found by inspection of `12acd6db`.** The FX join
 entry points omit guards that `fx_open()` and `fx_next()`
 enforce.
 
