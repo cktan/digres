@@ -470,6 +470,76 @@ TEST_CASE("join: a hot key") {
   }
 }
 
+// Verify a right or full join gives the build rows with a null key, though
+// they outgrow the memory limit: they match nothing, so they are not kept.
+// 1. Make a build side of nulls null-key rows (key value 7) and 100 rows
+//    of the keys 0 to 99, and a probe side of keys 0 to 49 and 20 nulls.
+// 2. With 3,000 null rows and a limit of 20,000, with a spill and with
+//    none, confirm a right and a full join give the rows of the loop.
+// 3. With 25,000 null rows, more than 2 result batches, count the rows
+//    and those with no probe row, and that no file is left.
+TEST_CASE("join: null-key build rows past the limit") {
+  auto build_side = [](uint32_t nulls) {
+    data_t b;
+    for (uint32_t r = 0; r < nulls + 100; ++r) {
+      b.k.push_back(r < nulls ? 7 : static_cast<int32_t>(r - nulls));
+      b.k2.push_back(0);
+      b.v.push_back(r);
+      if (r < nulls)
+        b.knull.push_back(r);
+    }
+    return b;
+  };
+  data_t p;
+  for (int r = 0; r < 70; ++r) {
+    p.k.push_back(r < 50 ? r : 7);
+    p.k2.push_back(0);
+    p.v.push_back(r);
+    if (r >= 50)
+      p.knull.push_back(r);
+  }
+  for (fx_join_kind_t kind : {FX_JOIN_RIGHT, FX_JOIN_FULL}) {
+    const data_t b = build_side(3000);
+    for (bool spill : {true, false}) {
+      INFO("kind ", kind, ", spill ", spill);
+      fake_spill_t fake;
+      fx_join_plan_t plan = plan_of(kind, 1);
+      plan.memory_limit = 20000;
+      if (spill)
+        plan.spill = spill_of(fake);
+      mem_source_t sp = source_of(p, 30), sb = source_of(b, 500);
+      std::vector<std::string> got;
+      REQUIRE(0 == run(plan, sb, sp, got));
+      CHECK(expect(p, b, kind, 1) == got);
+      CHECK(0 == fake.live());
+      CHECK(1 == sp.closed);
+      CHECK(1 == sb.closed);
+    }
+    const data_t big = build_side(25000);
+    fake_spill_t fake;
+    fx_join_plan_t plan = plan_of(kind, 1);
+    plan.memory_limit = 20000;
+    plan.spill = spill_of(fake);
+    mem_source_t sp = source_of(p, 30), sb = source_of(big, 700);
+    std::vector<std::string> got;
+    int batches = 0;
+    REQUIRE(0 == run(plan, sb, sp, got, &batches));
+    // 50 pairs, 25,000 and 50 build rows alone, and for a full join the 20
+    // probe rows with a null key.
+    CHECK(got.size() == 25100 + (FX_JOIN_FULL == kind ? 20 : 0));
+    // The k2 of the probe side is never null: a null flag at byte 5 is a
+    // build row with no probe row.
+    size_t no_probe = 0;
+    for (const std::string &row : got)
+      no_probe += 1 == row[5];
+    CHECK(25050 == no_probe);
+    CHECK(batches >= 3);
+    CHECK(0 == fake.live());
+    CHECK(1 == sp.closed);
+    CHECK(1 == sb.closed);
+  }
+}
+
 // Verify a host that refuses a file's growth, or stops the join, ends it
 // with FX_ERR_SPILL, and every file is deleted.
 // 1. For the 1st, 4th and 9th call of grow, run a join that spills with

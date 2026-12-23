@@ -228,6 +228,10 @@ struct fx_join_t {
   uint32_t pk = 0;
   bool in_chain = false, matched = false;
   const uint8_t *cur = nullptr;
+  /* The place in the build batch: a null-key build row of a right or full
+   * join goes to the result as it is read, and the result may fill. */
+  bool have_bbatch = false;
+  uint32_t bk = 0;
   uint32_t miss_part = 0;
   uint64_t miss_row = 0;
   uint32_t next_bucket = 0;
@@ -413,23 +417,39 @@ int new_row(fx_join_t &j, uint32_t b, uint8_t *&row) {
   return 0;
 }
 
+/* Put the build row r of the batch, which has a null key, into the result
+ * with a null for each probe column. Returns false, with nothing put, if
+ * the result is full. */
+bool give_null_key_row(fx_join_t &j, uint32_t r);
+
 /* Read the whole build side: the rows into their partitions, evicting as
- * the limit says. Returns 0, or -1 with the error set. */
+ * the limit says. A right or full join gives a row with a null key to the
+ * result at once: it matches nothing, so it needs no place in a partition.
+ * Returns 0, 1 if the result is full and the call is to be made again
+ * after it goes, or -1 with the error set. */
 int build_all(fx_join_t &j) {
   for (;;) {
-    const int rc = pull(j.bside, j.build_src);
-    if (rc < 0)
-      return -1;
-    if (rc > 0)
-      break;
-    if (j.sp_reg && 0 != fx_spill_check(*j.sp_reg))
-      return -1;
-    prepare(j, j.bside, j.plan.build_keys);
-    for (uint32_t i = 0; i < j.nsel; ++i) {
+    if (!j.have_bbatch) {
+      const int rc = pull(j.bside, j.build_src);
+      if (rc < 0)
+        return -1;
+      if (rc > 0)
+        break;
+      if (j.sp_reg && 0 != fx_spill_check(*j.sp_reg))
+        return -1;
+      prepare(j, j.bside, j.plan.build_keys);
+      j.bk = 0;
+      j.have_bbatch = true;
+    }
+    for (; j.bk < j.nsel; ++j.bk) {
+      const uint32_t i = j.bk;
       // A row with a null key matches nothing: only a right or full join
-      // gives it, and so keeps it.
-      if (j.knull[i] && !j.outer_build)
+      // gives it, and it gives it here, with no place kept for it.
+      if (j.knull[i]) {
+        if (j.outer_build && !give_null_key_row(j, j.sel[i]))
+          return 1;
         continue;
+      }
       const uint64_t h = j.hashes[i];
       const uint32_t b = fx_spill_bucket(h);
       const uint32_t r = j.sel[i];
@@ -447,6 +467,7 @@ int build_all(fx_join_t &j) {
       row[HIT_OFF] = 0;
       j.blay.pack(j.bside.vals.data(), j.bside.flags.data(), r, row + ROW_HEAD);
     }
+    j.have_bbatch = false;
   }
   if (j.sp_started && 0 != j.bw.finish())
     return -1;
@@ -576,6 +597,32 @@ void find_heads(fx_join_t &j) {
 
 /* Whether the result has no room for one more row. */
 inline bool out_full(const fx_join_t &j) { return j.out_n == FX_BATCH_MAX; }
+
+/* Put the build row r of the batch, which has a null key, into the result:
+ * see the declaration. */
+bool give_null_key_row(fx_join_t &j, uint32_t r) {
+  if (out_full(j))
+    return false;
+  put_probe_null(j);
+  const side_t &s = j.bside;
+  const size_t np = j.pside.vals.size();
+  for (size_t c = 0; c < j.plan.build_columns.size(); ++c) {
+    const uint32_t w = j.ow[np + c];
+    uint8_t *dst = j.ov[np + c] + static_cast<size_t>(j.out_n) * w;
+    if (s.flags[c] && (s.flags[c][r] & TY_VEC_SKIP)) {
+      memset(dst, 0, w);
+      j.of[np + c][j.out_n] = TY_VEC_NULL;
+    } else {
+      memcpy(dst,
+             static_cast<const uint8_t *>(s.vals[c]) +
+                 static_cast<size_t>(r) * w,
+             w);
+      j.of[np + c][j.out_n] = 0;
+    }
+  }
+  ++j.out_n;
+  return true;
+}
 
 /* Join the rows of the probe batch from pk on, until the batch ends or the
  * result is full. Returns 0, or -1 with the error set. */
@@ -848,11 +895,17 @@ int join_next(fx_join_t &j, fx_result_t &r) {
   j.out_n = 0;
   for (;;) {
     switch (j.phase) {
-    case fx_join_t::BUILD:
-      if (0 != build_all(j))
+    case fx_join_t::BUILD: {
+      const int rc = build_all(j);
+      if (rc < 0)
         return -1;
+      if (rc > 0) {
+        give(j, r);
+        return 0;
+      }
       j.phase = fx_join_t::PROBE;
       break;
+    }
     case fx_join_t::PROBE: {
       if (!j.have_batch) {
         const int rc = pull(j.pside, j.probe_src);

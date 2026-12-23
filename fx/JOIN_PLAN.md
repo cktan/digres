@@ -79,7 +79,10 @@ typedef struct fx_join_plan_t {
 1. **Build.** For each build row, hash the keys with the seed of
    the level. Its partition is bits 32 to 35 of the hash.
    - A row with a null key is dropped, but for a right or full
-     join, which gives it as a miss.
+     join, which gives it to the result at once, with a null for
+     each probe column. It takes no place in a partition: it
+     matches nothing, and a null key hashes to one partition
+     that could outgrow the limit.
    - A row of a spilled partition goes to its file.
    - Any other goes to the rows of its partition, in blocks that
      never move.
@@ -171,8 +174,9 @@ spills.
   fails at once with `FX_ERR_LIMIT`. Without the check it fails
   at level 10, after 10 levels of files.
 - **Null keys.** A probe row with a null key is never looked up:
-  it is a miss at once. A build row with a null key is kept only
-  for a right or full join, to be given as a miss.
+  it is a miss at once. A build row with a null key is given at
+  once by a right or full join, as a miss, and is kept by no
+  join.
 
 Measured on a build side of 2 million rows of two int8, and a
 probe side of 20 million, half of them matching (release build,

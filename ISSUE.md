@@ -747,24 +747,33 @@ the change, and reports nothing now.
 
 ### 1.17 `RIGHT` and `FULL` hash joins fail when NULL build keys exceed memory
 
-**In progress since 2026-12-23 (P2), found by inspection of
-`12acd6db`.** A `RIGHT` or `FULL` hash join whose NULL-key build rows exceed `memory_limit`
-fails with `FX_ERR_LIMIT` instead of emitting those rows.
+**Closed 2026-12-23 (was P2), found by inspection of
+`12acd6db`.** A `RIGHT` or `FULL` hash join whose NULL-key build
+rows exceeded `memory_limit` failed with `FX_ERR_LIMIT` instead
+of emitting those rows.
 
-**Cause.** [`build_all()`][fx-join-build] keeps NULL-key build
-rows when `outer_build` is true and puts them into the hash
+**Cause.** [`build_all()`][fx-join-build] kept NULL-key build
+rows when `outer_build` was true and put them into the hash
 partitions. Every NULL key hashes to `NULL_HASH`, and
 `mix64(NULL_HASH ^ seed)` sends all of them to the same bucket at
-every spill level. When they exceed `memory_limit`,
-[`open_next_child()`][fx-join-hot-key] rejects the partition as
+every spill level. When they exceeded `memory_limit`,
+[`open_next_child()`][fx-join-hot-key] rejected the partition as
 one hot key that cannot split (`the build rows of one key outgrow
 the memory limit`), even though NULL build keys never match any
 probe row.
 
-**What closes it.** Do not insert NULL-key build rows into the
-hash table or spill partitions: stream them out directly (or keep
-them in an unmatched output stream) during `RIGHT` and `FULL`
-joins.
+**The fix.** `build_all()` gives a NULL-key build row to the
+result as it reads it, with a null for each probe column, and
+keeps it in no partition. When the result is full, `build_all()`
+returns, `fx_join_next()` gives the batch, and the next call
+resumes in the same build batch. A join with no spill also gives
+these rows now, as they use no memory. The hot-key check no
+longer counts them.
+
+**Test.** `test_join.cc` joins 3,000 and 25,000 NULL-key build
+rows under a limit of 20,000, with a spill and with none, for
+`RIGHT` and `FULL`. It failed with `FX_ERR_LIMIT` before the
+change.
 
 [fx-join-build]: fx/src/fx_join.cc#L420
 [fx-join-hot-key]: fx/src/fx_join.cc#L818
