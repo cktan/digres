@@ -554,7 +554,7 @@ sm1 test with interleaved file sets across a savepoint rollback.
 
 ### 1.11 File set erase ignores RocksDB iterator errors
 
-**Open (P3), found by inspection of `12acd6db`.** An I/O error
+**In progress (P3), found by inspection of `12acd6db`.** An I/O error
 during `sm1::fileset_erase()` is reported as `SM_ERR_NOTFOUND`.
 
 **Cause.** [The file set erase loop][fs-erase-iter] never
