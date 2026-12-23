@@ -739,8 +739,8 @@ join exits.
 
 ### 1.21 `columnar_values()` skips type-length checks on stats rows
 
-**Open (P2), found by inspection of `397f983e`.** A corrupt stats
-row can make `ANALYZE` read out of bounds past its aligned
+**In progress since 2026-12-23 (P2), found by inspection of
+`397f983e`.** A corrupt stats row can make `ANALYZE` read out of bounds past its aligned
 scratch buffer instead of returning `SM_ERR_CORRUPT`.
 
 **Cause.** [`rg_row_next()`][rg-row-next] checks only that the
