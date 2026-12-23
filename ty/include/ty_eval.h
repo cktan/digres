@@ -58,9 +58,11 @@ typedef struct ty_run_t ty_run_t;
 
 /*
  * A type of the language, as its C type: int16_t, ..., uint8_t for bool,
- * int64_t for d64 and ty_int128_t for d128.
+ * int64_t for d64 and ty_int128_t for d128. The underlying type is
+ * fixed, so a value that names no type, which fx_type_width() refuses, is
+ * a value of the enum and not undefined behavior.
  */
-typedef enum ty_eval_type_t {
+typedef enum ty_eval_type_t : unsigned int {
   TY_EVAL_I16,
   TY_EVAL_I32,
   TY_EVAL_I64,
