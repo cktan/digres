@@ -747,8 +747,8 @@ the change, and reports nothing now.
 
 ### 1.17 `RIGHT` and `FULL` hash joins fail when NULL build keys exceed memory
 
-**Open (P2), found by inspection of `12acd6db`.** A `RIGHT` or
-`FULL` hash join whose NULL-key build rows exceed `memory_limit`
+**In progress since 2026-12-23 (P2), found by inspection of
+`12acd6db`.** A `RIGHT` or `FULL` hash join whose NULL-key build rows exceed `memory_limit`
 fails with `FX_ERR_LIMIT` instead of emitting those rows.
 
 **Cause.** [`build_all()`][fx-join-build] keeps NULL-key build
