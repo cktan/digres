@@ -4014,6 +4014,35 @@ restart, as the waits together are 1 s past it.
 
 [lt-restart]: dg/test/server.sh#L1724
 
+### dg issue 103: a timeout in a bulk load's final sort gives sm's error
+
+**Open (P3), seen once on 2026-12-23.** The check
+"statement_timeout ends a load" in `dg/test/copy_alarm.sh` failed
+in a run of dg's suite. The `COPY` got `could not end a bulk
+load: sort: interrupted`, not `canceling statement due to
+statement timeout`. The load ends, as it must: only the message
+is wrong.
+
+**Reproduction.** Not reproduced. Server group 4 passed in 2 runs
+alone, and the check passed in 2 runs of the full suite since.
+
+**Cause.** A timeout that fires in the load's final sort ends the
+sort with `SM_ERR_INTERRUPTED`. `smstore_load_end()` [raises sm's
+error][load-end] at once. The other calls into sm go through
+[`waiting()`][waiting], which calls `CHECK_FOR_INTERRUPTS()` on
+that error, so PostgreSQL raises the timeout's own error. The
+check's timeout is a tenth of the first `COPY`'s time: it fires
+in the final sort only when this `COPY` adds its rows faster
+than that, as on a loaded machine whose first `COPY` was slow.
+
+**What closes it.** In `smstore_load_end()`, call
+`CHECK_FOR_INTERRUPTS()` when the load's end fails with
+`SM_ERR_INTERRUPTED`, before sm's error is raised. Test it in
+`copy_alarm.sh` with a timeout that fires in the final sort.
+
+[load-end]: dg/src/backend/access/sm/smstore.c#L3439
+[waiting]: dg/src/backend/access/sm/smstore.c#L479
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
