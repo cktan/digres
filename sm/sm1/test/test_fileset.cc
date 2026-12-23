@@ -902,3 +902,50 @@ TEST_CASE("a file set listing pins the statement snapshot") {
   REQUIRE(sm1::commit(s) == 0);
   REQUIRE(sm1::closedb(w) == 0);
 }
+
+// Verify an erase whose key read hits a RocksDB error reports that error,
+// and not a missing file set (ISSUE.md 1.11).
+// 1. Commit file set (1, 0), compact the store so its key is in a file of
+//    its own, and reopen so that no block is cached.
+// 2. Flip a byte in the store's data file, behind sm1's back.
+// 3. An erase of (1, 0) fails with SM_ERR_CORRUPT, not SM_ERR_NOTFOUND.
+TEST_CASE("an erase of a file set reports a failed read of its key") {
+  fs_fixture_t f;
+  sm1::session_t *s = f.s();
+  // 1. The key, in a file.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  make_set(s, f.store(), 1, 0, "a");
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(
+      s->db->rdb->Flush(rocksdb::FlushOptions(), db_store(s->db, f.store()).cf)
+          .ok());
+  f.compact();
+  f.reopen();
+  s = f.s();
+  // 2. Corrupt the files of the store's column family.
+  std::vector<rocksdb::LiveFileMetaData> live;
+  s->db->rdb->GetLiveFilesMetaData(&live);
+  const std::string cf_name = db_store(s->db, f.store()).cf->GetName();
+  size_t flipped = 0;
+  for (const auto &m : live) {
+    if (m.column_family_name != cf_name)
+      continue;
+    const std::string path = m.directory + m.name;
+    std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
+    REQUIRE(file.good());
+    char c = 0;
+    file.seekg(8);
+    file.get(c);
+    c = static_cast<char>(c ^ 0x5a);
+    file.seekp(8);
+    file.put(c);
+    REQUIRE(file.good());
+    ++flipped;
+  }
+  REQUIRE(flipped > 0);
+  // 3. The erase.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  CHECK(sm1::fileset_erase(s, f.store(), 1, 0) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_CORRUPT);
+  REQUIRE(sm1::abort(s) == 0);
+}

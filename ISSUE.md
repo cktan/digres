@@ -521,10 +521,26 @@ sm1 test with interleaved file sets across a savepoint rollback.
 
 ### 1.11 File set erase ignores RocksDB iterator errors
 
-**In progress (P3), found by inspection of `12acd6db`.** An I/O error
+**Closed 2026-12-23 (was P3), found by inspection of `12acd6db`.** An I/O error
 during `sm1::fileset_erase()` is reported as `SM_ERR_NOTFOUND`.
 
 **Cause.** [The file set erase loop][fs-erase-iter] never
+checks `it->status()` after iterating. When RocksDB stops early
+on an error, `live` stays false and the call returns
+`SM_ERR_NOTFOUND`.
+
+**The fix.** `fs_write()` checks `it->status()` after the loop
+and returns `set_status_error()`, as `fileset_list()` does. A
+corrupt block now gives `SM_ERR_CORRUPT`.
+
+**Test.** `test_fileset.cc` flushes and compacts a store, reopens
+it so that no block is cached, flips a byte in its data file, and
+erases the file set. Before the fix the call gave
+`SM_ERR_NOTFOUND`; now `SM_ERR_CORRUPT`. The other layers reach
+the same call, and `mvcc` cannot corrupt a file, so they have no
+test.
+
+[fs-erase-iter] never
 checks `it->status()` after iterating. When RocksDB stops early
 on an error, `live` stays false and the call returns
 `SM_ERR_NOTFOUND`.

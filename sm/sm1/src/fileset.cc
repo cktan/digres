@@ -761,6 +761,11 @@ int fs_write(sm1::session_t *s, uint64_t storeid, uint64_t rg_id, uint32_t ver,
             break;
           }
         }
+        // An iterator that stops on an error looks like the end of the keys:
+        // without this, a failed read would say the file set is not there.
+        if (!it->status().ok()) {
+          return set_status_error(it->status(), "read file set keys");
+        }
       }
       if (inflight != 0) {
         latch.unlock();
