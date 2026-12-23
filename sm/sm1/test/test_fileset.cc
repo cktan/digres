@@ -865,3 +865,40 @@ TEST_CASE(
   s->db->test_on_dir_sync = nullptr;
   REQUIRE(sm1::commit(s) == 0);
 }
+
+// Verify a statement's first read, a file set listing, pins its snapshot
+// (ISSUE.md 1.6).
+// 1. Commit file set (1, 0). Begin a read committed transaction and a
+//    statement, and list: one file set.
+// 2. Another session commits file set (2, 0) and erases (1, 0), as a
+//    seal and a compaction do.
+// 3. The same statement lists again: it still sees (1, 0) alone.
+// 4. The next statement lists: it sees (2, 0) alone.
+TEST_CASE("a file set listing pins the statement snapshot") {
+  fs_fixture_t f;
+  sm1::session_t *s = f.s();
+  // 1. The first file set, and the statement's first read.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  make_set(s, f.store(), 1, 0, "one");
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::stmt_begin(s) == 0);
+  CHECK(listed(s, f.store()).size() == 1);
+  // 2. A concurrent seal and compaction.
+  sm1::session_t *w = f.open();
+  REQUIRE(sm1::begin(w, sm1::xctlevel_t::read_committed) == 0);
+  make_set(w, f.store(), 2, 0, "two");
+  REQUIRE(sm1::fileset_erase(w, f.store(), 1, 0) == 0);
+  REQUIRE(sm1::commit(w) == 0);
+  // 3. The statement keeps its snapshot.
+  auto same = listed(s, f.store());
+  REQUIRE(same.size() == 1);
+  CHECK(same[0].rg_id == 1);
+  // 4. The next statement takes a new one.
+  REQUIRE(sm1::stmt_begin(s) == 0);
+  auto next = listed(s, f.store());
+  REQUIRE(next.size() == 1);
+  CHECK(next[0].rg_id == 2);
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(sm1::closedb(w) == 0);
+}

@@ -2493,7 +2493,9 @@ snapshot fails with `SM_ERR_CONFLICT`, retryable. Errors:
 
 Every file set of `storeid` the transaction sees, in
 `(rg_id, ver)` order, as `fileset_t`: its `rg_id`, `ver` and
-`payload`. Errors: `SM_ERR_NOTFOUND` (store),
+`payload`. A listing is a read. Under a statement boundary, a
+listing that comes first in a statement takes the statement's
+snapshot. Errors: `SM_ERR_NOTFOUND` (store),
 `SM_ERR_CORRUPT`, `SM_ERR_NOTRANS`, `SM_ERR_PREPARED`.
 
 ---

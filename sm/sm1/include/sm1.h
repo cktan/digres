@@ -2101,7 +2101,9 @@ int fileset_erase(session_t* session, uint64_t storeid, uint64_t rg_id,
 
 /*
  * Every file set of storeid the transaction sees, in (rg_id, ver)
- * order, into out.
+ * order, into out. It is a read: under a statement boundary
+ * (sm1::stmt_begin) the first read of a statement takes the
+ * statement's snapshot, and a listing that comes first takes it.
  *
  * Errors: SM_ERR_NOTFOUND (store), SM_ERR_CORRUPT, SM_ERR_NOTRANS,
  * SM_ERR_PREPARED.

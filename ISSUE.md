@@ -330,7 +330,7 @@ checks that no file is left. On the old code it aborts.
 
 ### 1.6 File set listing does not pin the statement snapshot
 
-**In progress (P1), found by inspection of `12acd6db`.**
+**Closed 2026-12-23 (was P1), found by inspection of `12acd6db`.**
 `sm1::fileset_list()` calls `xct_view()` instead of
 `xct_read_view()`. Under READ COMMITTED with a statement
 boundary, a statement whose first read is `fileset_list()` does
@@ -338,6 +338,43 @@ not pin `stmt_snapshot_ts`. The next `sm1::read()` or
 `sm1::scan()` pins a newer snapshot.
 
 **Cause.** [The file set listing][fs-list-view] reads at
+`xct_view(s)`. Two concrete failures follow:
+
+1. In [a column store filter][filter-open-order],
+   `col_scan_open()` lists RGs before `tbl_scan_delta()` pins
+   the statement snapshot. Rows sealed between the two calls
+   vanish from the scan.
+2. In [columnar ANALYZE][sample-col-list], `sample_columnar()`
+   lists RGs before `col_stats()` pins the snapshot. A
+   concurrent compaction or elimination erases the stats key,
+   and `col_stats()` fails with `SM_ERR_CORRUPT`.
+
+Without a statement boundary, `tbl_filter_open()` and
+`tbl_scan_columns()` also open the RG list and delta cursor in
+opposite orders, risking missing or duplicate rows on a
+concurrent seal.
+
+**The fix.** `sm1::fileset_list()` now calls `xct_read_view()`,
+unless `view_latest` is set. Under a statement boundary the
+first listing of a statement takes its snapshot. The callers
+in the filter and in ANALYZE need no change: the listing now
+comes first and pins the snapshot for the reads after it.
+
+**Test.** A test in `test_fileset.cc` lists in a statement,
+commits a new file set and erases the first from another
+session, and lists again. The second listing sees the first
+set alone; before the fix it saw the second. The next
+statement sees the second alone. The `mvcc` scenarios cannot
+express file sets, and the sm3 and dg layers reach the same
+call, so they have no test of their own.
+
+**Not closed.** Without a statement boundary, `tbl_filter_open()`
+and `tbl_scan_columns()` still open the RG list and the delta
+cursor in opposite orders. A concurrent seal can then show a
+row twice or not at all. It needs a change of order in those
+two functions, and a test of its own.
+
+[fs-list-view] reads at
 `xct_view(s)`. Two concrete failures follow:
 
 1. In [a column store filter][filter-open-order],
