@@ -551,11 +551,6 @@ erases the file set. Before the fix the call gave
 the same call, and `mvcc` cannot corrupt a file, so they have no
 test.
 
-[fs-erase-iter] never
-checks `it->status()` after iterating. When RocksDB stops early
-on an error, `live` stays false and the call returns
-`SM_ERR_NOTFOUND`.
-
 **What closes it.** Check `it->status()` after the loop and
 return `set_status_error()`.
 
@@ -684,19 +679,6 @@ that throws a `std::runtime_error`, and a call after the
 failure. Before the fix the four plans were accepted, and the
 null join crashed with SIGSEGV. dg calls `fx_join_next()` in
 `fx_scan.c`, so its suite ran too.
-
-[fx-join-next] dereferences `join` without
-   checking for null.
-2. `fx_join_next()` records no `failed` flag, so a call after
-   `-1` re-enters corrupted state instead of returning
-   `FX_ERR_INVALID` as `fx.h` requires. It also catches only
-   `std::bad_alloc` instead of `...`, letting other exceptions
-   cross the API.
-3. [`check_join_plan()`][fx-check-join-plan] never validates
-   `p.kind` against `FX_JOIN_INNER..FX_JOIN_ANTI` and never
-   checks `fx_type_width(t) != 0` on `probe_columns` or
-   `build_columns`. An unknown column type gives width 0 and
-   corrupts layouts.
 
 **What closes it.** Mirror `fx_next()` and `fx_plan_check()`: add
 a null check, a `failed` flag, and `catch (...)` in
@@ -857,26 +839,34 @@ past the last column. Each is accepted without the checks.
 [col-vals]: sm/sm3/src/analyze/analyze.cc#L138
 [col-to-datum]: sm/sm3/src/colstore/colstore.cc#L132
 
-### 1.22 `estimate_drift.sh` wide-row check fails when `sm` has `NDEBUG`
+### 1.22 Wide-row `dg` tests fail when `sm` has `NDEBUG`
 
-**Open (P3), found by inspection of `397f983e`.** Running
-`dg/test/estimate_drift.sh` against a release build (or a `dg`
-build linked against an `sm` built without `DEBUG=1`) fails on
-the new wide-row check.
+**Open (P3), found by inspection of `397f983e` and `21b30211`.**
+Running `dg/test/estimate_drift.sh` or `dg/test/fx_decimal.sh`
+against a release build (or a `dg` build linked against an `sm`
+built without `DEBUG=1`) fails on the wide-row checks.
 
-**Cause.** [The wide-row check][drift-wide] loads 32 rows of
-72 KB (2.3 MiB) and expects `pg_stats('wide')` to return
-`40 true`. That relies on debug
-[`rg_default_bytes`][rg-def-bytes] (1 MiB) sealing two row
-groups. Under `NDEBUG`, `rg_default_bytes` is 128 MiB, so all 32
-rows stay in the delta store, `ANALYZE` writes no column
-statistics, and the check fails with `0 ` instead of `40 true`.
+**Cause.** Both checks rely on debug
+[`rg_default_bytes`][rg-def-bytes] (1 MiB) sealing row groups,
+while `NDEBUG` raises it to 128 MiB:
 
-**What closes it.** Gate the check on a debug `sm` build, or set
-a smaller `rg_bytes` for the test so `estimate_drift.sh` passes
-on both debug and release builds.
+1. [The wide-row check in `estimate_drift.sh`][drift-wide] loads
+   32 rows of 72 KB (2.3 MiB) and expects `pg_stats('wide')` to
+   return `40 true`. Under `NDEBUG`, all 32 rows stay in the
+   delta store, `ANALYZE` writes no column statistics, and the
+   check fails with `0 `.
+2. [Step 5 of `fx_decimal.sh`][fx-dec-wide] loads 2,000 wide rows
+   (4.6 MiB), runs `ANALYZE`, and asserts `GROUP BY k` takes FX.
+   Under `NDEBUG`, 0 row groups seal, `ANALYZE` writes no column
+   statistics, `few_values()` sees `is_default == true` and
+   declines FX, and the `explain` check fails.
+
+**What closes it.** Gate both checks on a debug `sm` build, or
+set a smaller `rg_bytes` for the tests so both scripts pass on
+debug and release builds.
 
 [drift-wide]: dg/test/estimate_drift.sh#L177
+[fx-dec-wide]: dg/test/fx_decimal.sh#L185
 [rg-def-bytes]: sm/sm3/src/colstore/colstore.h#L71
 
 ### 1.23 `sq` shares one `.flags` stamp across debug and release, and `.flags` omits `CXX`
