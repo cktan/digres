@@ -823,6 +823,41 @@ both `dg` and `sq` flag stamps.
 [sq-rel-flags]: sq/Makefile#L114
 [dg-flags]: dg/Makefile#L267
 
+### 1.24 Column store scans without a statement boundary lose or duplicate rows on a concurrent seal
+
+**Open (P2), split from closed issue `1.6` after `96d5078b`.**
+Under READ COMMITTED with no `sm1::stmt_begin()`, a column store
+scan opens its RG list and its delta cursor at two different
+snapshots, so a concurrent seal drops or duplicates rows.
+
+**Cause.** Without a statement snapshot, neither open order is
+safe on its own:
+
+1. [`open_filter()`][filter-open-rg] (`tbl_filter_open()`) calls
+   `col_scan_open()` before `tbl_scan_delta()`. A seal between
+   the two calls moves rows out of the delta store into a new RG
+   not in the list, so those rows vanish from the scan.
+2. [`tbl_scan_columns()`][scan-cols-delta] and
+   [`tbl_scan_filtered()`][scan-filt-delta] open the delta cursor
+   (`sm2::rel_scan()`) before `col_scan_open()`. A seal between
+   the two calls leaves rows in the delta snapshot and puts them
+   in the new RG, so those rows appear twice.
+
+Note that changing the open order alone trades missing rows for
+duplicate rows (or vice versa): both opens must share one
+snapshot.
+
+**What closes it.** Pin one snapshot across the RG list and delta
+cursor open (for example with a scoped snapshot or an internal
+statement boundary when none is active), or deduplicate by `_id`
+when opening without a statement boundary. Test both scan paths
+under READ COMMITTED without `stmt_begin()` across a concurrent
+seal.
+
+[filter-open-rg]: sm/sm3/src/colstore/filter.cc#L865
+[scan-cols-delta]: sm/sm3/src/table/table.cc#L2790
+[scan-filt-delta]: sm/sm3/src/table/table.cc#L2816
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/privcheck.sh`, not by a review.
