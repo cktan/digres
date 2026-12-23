@@ -441,7 +441,7 @@ compaction and elimination at those points.
 
 ### 1.8 Batch scan breaks varlena alignment and over-reads by-ref fixed types
 
-**Open (P2), found by inspection of `12acd6db`.**
+**In progress (P2), found by inspection of `12acd6db`.**
 `tbl_vec_batch_next()` copies delta rows into vector buffers
 without aligning 4-byte varlena headers, and reads fixed-width
 values from `&value` even for pass-by-reference types.
