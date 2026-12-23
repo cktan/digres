@@ -563,6 +563,141 @@ sizes in sampling, and keep `sealer_t` alive across
 [stats-draw-rows]: sm/sm3/src/colstore/colstore.cc#L488
 [sealer-wait-uaf]: sm/sm3/src/colstore/sealer.cc#L628
 
+### FX join API skips null, failed-state, exception, and plan checks
+
+**Open (P2), found by inspection of `12acd6db`.** The FX join
+entry points omit guards that `fx_open()` and `fx_next()`
+enforce.
+
+**Cause.** Three gaps exist in `fx/src/fx_join.cc`:
+
+1. [`fx_join_next()`][fx-join-next] dereferences `join` without
+   checking for null.
+2. `fx_join_next()` records no `failed` flag, so a call after
+   `-1` re-enters corrupted state instead of returning
+   `FX_ERR_INVALID` as `fx.h` requires. It also catches only
+   `std::bad_alloc` instead of `...`, letting other exceptions
+   cross the API.
+3. [`check_join_plan()`][fx-check-join-plan] never validates
+   `p.kind` against `FX_JOIN_INNER..FX_JOIN_ANTI` and never
+   checks `fx_type_width(t) != 0` on `probe_columns` or
+   `build_columns`. An unknown column type gives width 0 and
+   corrupts layouts.
+
+**What closes it.** Mirror `fx_next()` and `fx_plan_check()`: add
+a null check, a `failed` flag, and `catch (...)` in
+`fx_join_next()`, and validate `kind` and all column types in
+`check_join_plan()`.
+
+[fx-join-next]: fx/src/fx_join.cc#L930
+[fx-check-join-plan]: fx/src/fx_join.cc#L254
+
+### Dictionary-encoded `d128` columns make misaligned reads in FX
+
+**Open (P2), found by inspection of `12acd6db`.** Gathering a
+dictionary-encoded `TY_EVAL_D128` column in FX dereferences a
+possibly 8-byte-aligned `ty_int128_t *`.
+
+**Cause.** [`load_column()`][fx-load-col] aligns flat
+`TY_EVAL_D128` vectors to 16 bytes, but [the dictionary
+branch][fx-load-dict-d128] passes `vec.values` straight to
+[`gather<ty_int128_t>()`][fx-gather]. `ty_chunk_vec_t` guarantees
+only 8-byte alignment for `values`, so `d[codes[r]]` is an
+unaligned 128-bit load (undefined behavior). In addition,
+`col.flat` is `std::vector<uint8_t>`, whose type does not
+guarantee 16-byte alignment.
+
+**What closes it.** Copy dictionary entries with `memcpy` (as
+`fx_join.cc` does in `pull()`), and store aligned 128-bit scratch
+buffers with explicit 16-byte alignment.
+
+[fx-load-col]: fx/src/fx_exec.cc#L346
+[fx-load-dict-d128]: fx/src/fx_exec.cc#L373
+[fx-gather]: fx/src/fx_exec.cc#L246
+
+### `RIGHT` and `FULL` hash joins fail when NULL build keys exceed memory
+
+**Open (P2), found by inspection of `12acd6db`.** A `RIGHT` or
+`FULL` hash join whose NULL-key build rows exceed `memory_limit`
+fails with `FX_ERR_LIMIT` instead of emitting those rows.
+
+**Cause.** [`build_all()`][fx-join-build] keeps NULL-key build
+rows when `outer_build` is true and puts them into the hash
+partitions. Every NULL key hashes to `NULL_HASH`, and
+`mix64(NULL_HASH ^ seed)` sends all of them to the same bucket at
+every spill level. When they exceed `memory_limit`,
+[`open_next_child()`][fx-join-hot-key] rejects the partition as
+one hot key that cannot split (`the build rows of one key outgrow
+the memory limit`), even though NULL build keys never match any
+probe row.
+
+**What closes it.** Do not insert NULL-key build rows into the
+hash table or spill partitions: stream them out directly (or keep
+them in an unmatched output stream) during `RIGHT` and `FULL`
+joins.
+
+[fx-join-build]: fx/src/fx_join.cc#L420
+[fx-join-hot-key]: fx/src/fx_join.cc#L818
+
+### `fx_sm_next()` interns deleted rows of flat text key columns
+
+**Open (P2), found by inspection of `12acd6db`.** A query that
+groups by a flat text column can retain deleted keys in memory or
+fail on a deleted row's TOASTed value.
+
+**Cause.** [The text-key loop in `fx_sm_next()`][fx-sm-text]
+calls `interned[i].number_of(in[r])` for every non-null row of a
+flat column without checking `src->deleted[r]`. Deleted rows stay
+in `interned_t` for the full scan, and a deleted row stored out
+of line or compressed raises `a key of a column store table is
+out of line` even though the row is invisible to the query.
+
+**What closes it.** Skip rows where `!src->deleted.empty() &&
+src->deleted[r]` before calling `number_of()` on a flat text
+column.
+
+[fx-sm-text]: dg/src/backend/access/sm/fx_scan.c#L197
+
+### `fx_group_table_t` rejects small `memory_limit` values
+
+**Open (P3), found by inspection of `12acd6db`.** Grouped
+aggregation fails with `FX_ERR_LIMIT` (`the memory limit holds no
+group`) whenever `memory_limit` is below about 288 KiB.
+
+**Cause.** Unlike `fx_join.cc`, which scales `block_bytes` to
+`min(256 KiB, memory_limit / 64)`,
+[`fx_group_table_t::init()`][fx-group-init] fixes `BLOCK_BYTES`
+at 256 KiB and `INITIAL_CAPACITY` at 4,096 entries (32 KiB).
+[`entries_fit()`][fx-group-fit] always returns false below 288
+KiB, even when the limit can hold many groups.
+
+**What closes it.** Scale `m_block_bytes` and the initial hash
+table capacity down when `memory_limit` is small, matching
+`fx_join.cc`.
+
+[fx-group-init]: fx/src/fx_group.cc#L136
+[fx-group-fit]: fx/src/fx_group.cc#L151
+
+### Skipped and abandoned FX join spill files stay on disk until root close
+
+**Open (P3), found by inspection of `12acd6db`.** Unneeded join
+spill files remain open on disk and count against
+`temp_file_limit` until the root join closes.
+
+**Cause.** [`open_next_child()`][fx-join-skip] skips partitions
+with `!run` without dropping their spill files, and
+[`~concat_t()`][fx-concat-dtor] closes only `cur` without calling
+`sm0::rfile_drop()` on the remaining unopened files in
+`files[next_file..]`. All of them stay in `sp_reg` until the root
+join exits.
+
+**What closes it.** Drop skipped partition files immediately in
+`open_next_child()`, and drop every unopened file in
+`~concat_t()`.
+
+[fx-join-skip]: fx/src/fx_join.cc#L814
+[fx-concat-dtor]: fx/src/fx_join.cc#L139
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/privcheck.sh`, not by a review.
@@ -1016,6 +1151,50 @@ chunks in the next chunk format version.
 [may-hold-order]: sm/sm3/src/colstore/colstore.cc#L938
 [chunk-plain-fixed]: ty/src/chunk.cc#L952
 [dict-est]: ty/src/chunk.cc#L889
+
+### 2.11 FX scans ignore `work_mem` and leave text-key interning unbounded
+
+**Open (P2), found by inspection of `12acd6db`.** FX grouping and
+joins do not honor `work_mem`, and text-key interning has no
+memory cap.
+
+**Cause.** [`open_run()`][fx-open-run] and
+[`open_join_run()`][fx-open-join-run] leave
+`fx_plan.memory_limit` and `join_plan.memory_limit` at the
+hardcoded 256 MiB default instead of reading `tcb->guc.work_mem`
+(only the output `tuplestore` uses `work_mem`). A join aggregate
+can allocate up to 512 MiB in FX regardless of `work_mem`. In
+addition, [`interned_t`][fx-interned] keeps every distinct text
+key in memory for the whole scan with no limit or spill, so a
+high-cardinality text `GROUP BY` can grow RAM without bound even
+when FX spills.
+
+**What closes it.** Set `memory_limit` from `tcb->guc.work_mem`
+(splitting or sharing budget across join and aggregate), and
+bound or spill text-key interning.
+
+[fx-open-run]: dg/src/backend/access/sm/fx_scan.c#L406
+[fx-open-join-run]: dg/src/backend/access/sm/fx_scan.c#L600
+[fx-interned]: dg/src/backend/access/sm/fx_scan.c#L95
+
+### 2.12 FX pushes at most one bound per table and none for decimal quals
+
+**Open (P3), found by inspection of `12acd6db`.** Range queries
+and decimal filters miss row-group zonemap pruning under FX.
+
+**Cause.** [`where_text()`][fx-where-text] keeps only the first
+bound (`NIL == p.bound`) from `int_qual()` or `date_qual()`, and
+[`decimal_qual()`][fx-decimal-qual] records no bound at all. A
+two-sided range such as `WHERE d >= '2026-01-01' AND d <
+'2026-02-01'` prunes row groups on only one bound, and decimal
+predicates cannot prune row groups at all.
+
+**What closes it.** Pass a list of bounds from `fx_scan.c` to
+`smstore_begin_vec_scan()`, and emit bounds for `decimal64`
+comparisons in `decimal_qual()`.
+
+[fx-where-text]: dg/src/backend/access/sm/fx_scan.c#L1528
+[fx-decimal-qual]: dg/src/backend/access/sm/fx_scan.c#L1431
 
 ## 3. digres: known issues
 
