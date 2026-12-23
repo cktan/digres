@@ -7465,6 +7465,143 @@ TEST_CASE("a write by _id of a row an elimination moves back meanwhile") {
   sm3::session_close(ss3);
 }
 
+// Verify a write by _id of a writer older than a compaction holds the row
+// it found in a row group: an elimination tried then gives up, and the
+// write goes once (ISSUE.md 1.7). Without the lock, the elimination moved
+// the row, and an update wrote a second shadow marker (SM_ERR_DUPKEY), a
+// pinned delete found no row (SM_ERR_NOTFOUND).
+// 1. Load R rows. R (REPEATABLE READ) sees version 0; delete
+//    a = 0 .. cut1 - 1, and compact into version 1.
+// 2. In a statement, R writes a = R/2 by its _id; past its lookup, an
+//    elimination of version 1 is tried (col_found_hook), and gives up.
+//    Either an update, or a delete that pins the row it deletes: the
+//    write goes, and the delete gives the row as it was.
+// 3. R counts the rows it did, a = R/2 once if updated.
+// 4. Commit: the rows, a = R/2 updated or gone; version 1 stays.
+static void write_past_elimination(bool update) {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. R; version 1.
+  const int a5 = rg_n / 2;
+  load_rows(db, c, rg_n);
+  sm3::session_t *ss2 = nullptr, *ss3 = nullptr;
+  REQUIRE(sm3::session_open(db.cat, db.open(), ss2) == 0);
+  REQUIRE(sm3::session_open(db.cat, db.open(), ss3) == 0);
+  REQUIRE(sm3::begin(ss2, sm1::xctlevel_t::repeatable_read) == 0);
+  auto [p5, id5] = where_in(ss2, c, a5);
+  REQUIRE(p5.ver == 0);
+  delete_rows(db, c, 0, cut1);
+  REQUIRE(compact(ss3, c, rgv(p5)));
+  // The hook tries to eliminate the newest version, once.
+  bool fired = false;
+  sm3::col_found_hook = [&]() {
+    if (fired) {
+      return;
+    }
+    fired = true;
+    std::vector<rgv_t> rgs = rg_ids(db, c);
+    REQUIRE(rgs.size() == 1);
+    CHECK_FALSE(eliminate(ss3, c, rgs[0]));
+  };
+  // 2. R's write by _id.
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(ss2, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  REQUIRE(sm3::stmt_begin(ss2) == 0);
+  const bool updated = update;
+  if (update) {
+    row_t r5(a5, "r");
+    CHECK_MESSAGE(sm3::tbl_update(t, id5, r5.d, r5.null) == 0,
+                  std::string(sm1::errmsg()));
+  } else {
+    sm3::pin_ref_t ref{};
+    std::string_view old;
+    CHECK_MESSAGE(sm3::tbl_delete(t, id5, ref, old) == 0,
+                  std::string(sm1::errmsg()));
+    CHECK((!old.empty() && decode(t, old).first == a5));
+    sm3::unpin(ref);
+  }
+  CHECK(fired);
+  sm3::tbl_close(t);
+  // 3. R's count.
+  REQUIRE(sm3::stmt_begin(ss2) == 0);
+  CHECK(count_in(ss2, c) == size_t(updated ? rg_n : rg_n - 1));
+  CHECK(sees(ss2, c, a5) == updated);
+  REQUIRE_MESSAGE(sm3::commit(ss2) == 0, std::string(sm1::errmsg()));
+  // 4. The rows.
+  sm3::col_found_hook = nullptr;
+  auto rows = scan_rows(db, c);
+  CHECK(rows.size() == size_t(rg_n - cut1 - (updated ? 0 : 1)));
+  CHECK(rows.count(a5) == (updated ? 1u : 0u));
+  if (updated) {
+    CHECK(rows[a5] == "r");
+  }
+  CHECK(row_groups(db, c) == 1);
+  sm3::session_close(ss2);
+  sm3::session_close(ss3);
+}
+
+TEST_CASE("an update by _id holds its row past its lookup") {
+  write_past_elimination(true);
+}
+
+TEST_CASE("a pinned delete by _id holds its row past its lookup") {
+  write_past_elimination(false);
+}
+
+// Verify a delete by _id of a writer older than the seal holds the row it
+// found in a row group: an elimination tried then gives up, and the delete
+// goes once (ISSUE.md 1.7).
+// 1. Row groups of 100 rows; insert 100 rows one at a time. R
+//    (REPEATABLE READ) sees them in the delta store; seal them.
+// 2. In a statement, R deletes a = 6 by its _id; past its lookup, an
+//    elimination of the row group is tried (col_found_hook), and gives
+//    up. The delete goes, and R no longer sees a = 6.
+// 3. Commit: 99 rows; the row group stays.
+TEST_CASE("a delete by _id older than the seal holds its row") {
+  col_db_t db(100);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. The rows; R; the seal.
+  insert_rows(db, c, 0, 100);
+  sm3::session_t *ss2 = nullptr, *ss3 = nullptr;
+  REQUIRE(sm3::session_open(db.cat, db.open(), ss2) == 0);
+  REQUIRE(sm3::session_open(db.cat, db.open(), ss3) == 0);
+  uint64_t id6 = where(db, c, 6).second;
+  REQUIRE(sm3::begin(ss2, sm1::xctlevel_t::repeatable_read) == 0);
+  CHECK(count_in(ss2, c) == 100);
+  REQUIRE(seal(ss3, c));
+  bool fired = false;
+  sm3::col_found_hook = [&]() {
+    if (fired) {
+      return;
+    }
+    fired = true;
+    std::vector<rgv_t> rgs = rg_ids(db, c);
+    REQUIRE(rgs.size() == 1);
+    CHECK_FALSE(eliminate(ss3, c, rgs[0]));
+  };
+  // 2. R's delete by _id, in a statement.
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(ss2, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  REQUIRE(sm3::stmt_begin(ss2) == 0);
+  CHECK_MESSAGE(sm3::tbl_delete(t, id6) == 0, std::string(sm1::errmsg()));
+  sm3::tbl_close(t);
+  CHECK(fired);
+  REQUIRE(sm3::stmt_begin(ss2) == 0);
+  CHECK_FALSE(sees(ss2, c, 6));
+  CHECK(count_in(ss2, c) == 99);
+  REQUIRE_MESSAGE(sm3::commit(ss2) == 0, std::string(sm1::errmsg()));
+  // 3. The rows.
+  sm3::col_found_hook = nullptr;
+  CHECK(scan_rows(db, c).size() == 99);
+  CHECK(row_groups(db, c) == 1);
+  sm3::session_close(ss2);
+  sm3::session_close(ss3);
+}
+
 namespace {
 
 /*

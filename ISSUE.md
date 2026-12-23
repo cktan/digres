@@ -402,42 +402,43 @@ across a concurrent seal and a concurrent compaction.
 
 ### 1.7 Write by `_id` races with concurrent compaction and elimination
 
-**In progress since 2026-12-23 (P1), found by inspection of
-`12acd6db`.**
-`col_write()` looks up a row's place and reads the old row
-without locks, then runs `shadow_seen()` and `hide_sealed()`
-unconditionally after `tbl_delete_at()` or `tbl_update_at()`.
+**Closed 2026-12-23 (was P1), found by inspection of
+`12acd6db`.** `col_write()` looked up a row's place and read the
+old row without locks, then ran `shadow_seen()` and
+`hide_sealed()` after `tbl_delete_at()` or `tbl_update_at()`.
 
-**Cause.** Three races occur in [the write-by-`_id`
-path][col-write-race]:
+**Cause.** An elimination could move the row into the delta
+store after the lookup found it in a row group, and before
+`mark_deleted()` locked it. Reproduced with a test hook there
+(`col_found_hook`):
 
-1. **Double shadow marker (`SM_ERR_DUPKEY`).** `col_find_latest`
-   finds `place` on a compacted version while the snapshot sees
-   an older version. If elimination runs before `mark_deleted()`,
-   `eliminated_write()` calls `col_write()` recursively, which
-   writes the moved-in row and inserts the shadow marker. The
-   outer `col_write()` calls `shadow_seen()` again; the running
-   statement does not see its own marker and fails with
-   `SM_ERR_DUPKEY`.
-2. **Double tombstone on a delete older than the seal.** If
-   `sealed && !values` and elimination runs before
-   `mark_deleted()`, `eliminated_write()` deletes the moved-in
-   delta row. The outer `col_write()` then calls
-   `hide_sealed()`, which tries to write a second tombstone in
-   the same statement (`SM_ERR_SELFMODIFIED` or `SM_ERR_DUPKEY`).
-3. **Unlocked `col_read()` TOCTOU.** When `ref` is set,
-   `col_read()` runs before taking the `_id` lock or RG IX
-   lock. If elimination or another writer removes the row from
-   the RG first, `col_write()` returns `SM_ERR_NOTFOUND`
-   instead of following the moved-in row or returning
-   `SM_ERR_CONFLICT` or `SM_ERR_UPDATED`.
+1. **Double shadow marker.** For a writer older than a
+   compaction, `eliminated_write()` wrote the moved-in row and
+   its shadow marker, and the outer `col_write()` inserted the
+   same marker again: an update failed with `key already exists`
+   (`SM_ERR_DUPKEY`).
+2. **A second tombstone** on a delete older than the seal: not
+   reproduced. The delete went once, and `hide_sealed()` wrote
+   nothing more.
+3. **Unlocked `col_read()`.** A delete that pins the old row read
+   it after the elimination, and failed with `column store: no
+   row n` (`SM_ERR_NOTFOUND`).
 
-**What closes it.** Lock the row's `_id` before reading the old
-row, and skip outer `shadow_seen()` and `hide_sealed()` when
-`eliminated_write()` handled the write. Add tests that inject
-compaction and elimination at those points.
+**Fix.** [`col_write()`][col-write-race] takes the row's lock
+before the lookup. An elimination only tries the lock
+(`col_eliminate()`), and gives up on it if it is held, so a row
+found in a row group stays there, and the old row read there is
+the one written. An elimination before the lock leaves no row
+in a row group, and the row is written in the delta store again
+(`moved_back()`), as before.
 
-[col-write-race]: sm/sm3/src/table/table.cc#L1855
+**Tests.** `sm/sm3/test/test_colstore.cc`: "an update by _id
+holds its row past its lookup", "a pinned delete by _id holds its
+row past its lookup", "a delete by _id older than the seal holds
+its row". Each fails without the lock. No other layer can put an
+elimination between the lookup and the lock.
+
+[col-write-race]: sm/sm3/src/table/table.cc#L1834
 
 ### 1.8 Batch scan breaks varlena alignment and over-reads by-ref fixed types
 

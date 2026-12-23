@@ -1805,6 +1805,9 @@ static int moved_back(table_t *table, uint64_t id) {
 /* A test's hook into col_write; see colstore.h. */
 std::function<void()> col_write_hook;
 
+/* A test's hook into col_write, past the lookup; see colstore.h. */
+std::function<void()> col_found_hook;
+
 /*
  * A write of row id by write in the delta store: in a column store
  * table, a row the delta store has no version of (SM_ERR_NOTFOUND),
@@ -1814,10 +1817,12 @@ std::function<void()> col_write_hook;
  * 1. A write in the delta store over a moved-in version that the
  *    snapshot does not see: the snapshot sees the row in a row group,
  *    where a shadow marker hides it.
- * 2. Find the row group of the row's newest committed copy. None: the
- *    row may have moved into the delta store since, by an elimination;
- *    then write it there again. Else, of a row the transaction sees,
- *    it was changed since.
+ * 2. Take the row's lock, then find the row group of its newest
+ *    committed copy. The lock keeps an elimination from moving the row
+ *    after it is found (col_eliminate tries it), so the place, and the
+ *    row read there, stay (ISSUE.md 1.7). None: the row may have moved
+ *    into the delta store before, by an elimination; then write it there
+ *    again. Else, of a row the transaction sees, it was changed since.
  * 3. With ref, read the row as it is, before it is written.
  * 4. Delete it there by its marker; an update puts values into the
  *    delta store as its new version.
@@ -1852,12 +1857,21 @@ static int col_write(table_t *table, uint64_t id,
     if (col_write_hook) {
       col_write_hook();
     }
-    // 2. Its place in a row group.
+    // 2. Its place in a row group, under its lock, as its write takes
+    //    it: an elimination in flight that holds it is waited for.
+    std::string key;
+    if (id_key(table, id, key) != 0 ||
+        sm2::rel_lock(table->rel, key, sm1::SM_LOCKMODE_EX, false) != 0) {
+      return -1;
+    }
     int f = col_find_latest(table, id, place);
     if (f < 0) {
       return -1;
     }
     if (f == 0) {
+      if (col_found_hook) {
+        col_found_hook();
+      }
       break;
     }
     // None: moved back into the delta store meanwhile, written there

@@ -693,12 +693,15 @@ table. A write takes the row's place from the scan instead:
 2. Else, as after a join, a sort or a TID scan, the write names
    the row by its `_id`, and sm reads the delta key `n`. If the
    delta store has no version of it, or a seal's tombstone, sm
-   looks up the row's place as above, at the newest committed
-   state (`col_find_latest`). No row there may be a row that an
-   elimination moved back into the delta store meanwhile: under
-   the row's lock, which an elimination only tries, and gives up
-   on if it is held, the delta key is read at the newest state,
-   and a live row there is written again (`moved_back`). Else, of
+   takes the row's lock, then looks up the row's place as above,
+   at the newest committed state (`col_find_latest`). An
+   elimination only tries the lock, and gives up on it if it is
+   held. So a row found in an RG stays there, and the old row
+   that sm reads there for the write is the one it writes. No row
+   there may be a row that an elimination moved back into the
+   delta store before the lock: the delta key is read at the
+   newest state, and a live row there is written again
+   (`moved_back`). Else, of
    a row the transaction sees, it is a row changed since:
    `SM_ERR_CONFLICT` above READ COMMITTED, and `SM_ERR_NOTFOUND`
    at it.
@@ -1821,7 +1824,9 @@ CG refuses a pointer that is not an annex pointer with its key.
     write of a row updated since and folded is `SM_ERR_UPDATED`;
     an RR write by `_id` of a row deleted since conflicts; a write
     by `_id` of a row an elimination moves back meanwhile
-    (`col_write_hook`) is written there, not lost; a writer
+    (`col_write_hook`) is written there, not lost; an elimination
+    tried after the lookup of a write by `_id` gives up
+    (`col_found_hook`); a writer
     older than an elimination of a row out of line writes it with
     no conflict; a statement older than the seal deletes a row
     the seal took, at READ COMMITTED and at REPEATABLE READ;
