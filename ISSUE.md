@@ -475,10 +475,11 @@ types, and reject or share duplicate `attnums`. Test mixed
 
 ### 1.9 Temporary column store tables leak unput annex files on commit
 
-**Open (P2), found by inspection of `12acd6db`.** A bulk load
-into a temporary column store table that spills annexed rows
-(`> 2,048` bytes) to the delta store leaks its `annex.*` files
-until the table is dropped or the session closes.
+**In progress since 2026-12-23 (P2), found by inspection of
+`12acd6db`.** A bulk load into a temporary column store table
+that spills annexed rows (`> 2,048` bytes) to the delta store
+leaks its `annex.*` files until the table is dropped or the
+session closes.
 
 **Cause.** [The pending-key writer][fs-pending-temp] returns
 early for temporary stores (`st.owner != nullptr`) without
@@ -535,10 +536,10 @@ return `set_status_error()`.
 
 ### 1.12 Annex reader does not validate pointer fields before reserving memory
 
-**Open (P2), found by inspection of `12acd6db`.** A corrupt
-annex pointer can make `annex_read()` request up to 4 GB and
-abort the process via `sm0::fatal()`, or truncate the annex
-file number.
+**In progress since 2026-12-23 (P2), found by inspection of
+`12acd6db`.** A corrupt annex pointer can make `annex_read()`
+request up to 4 GB and abort the process via `sm0::fatal()`, or
+truncate the annex file number.
 
 **Cause.** Neither [`parse_annex_ptr()`][annex-parse] nor
 [`annex_read()`][annex-read] checks `p.size <= annex_max_value`,
