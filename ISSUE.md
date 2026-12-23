@@ -572,7 +572,7 @@ tests in `sm2/test/test_annex.cc` with corrupt pointers.
 
 ### 1.13 Chunk varlena decode relies on `std::string` avoiding SSO on move
 
-**Open (P3), found by inspection of `12acd6db`.**
+**In progress (P3), found by inspection of `12acd6db`.**
 `ty_chunk_open()` stores raw pointers into a stack-local
 `std::string body` and then moves `body` into `chunk->body`.
 
