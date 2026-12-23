@@ -347,7 +347,8 @@ typedef struct fx_join_t fx_join_t;
 /*
  * Check plan and make a join of the two sources. Whatever the outcome both
  * sources are fx's after the call: on failure they are closed here. A plan
- * fails as FX_ERR_INVALID if a column or a key does not fit, and as
+ * fails as FX_ERR_INVALID if its kind is unknown, a column has an unknown
+ * type, or a column or a key does not fit, and as
  * FX_ERR_UNSUPPORTED for a key type that fx does not hash.
  */
 int fx_join_open(const fx_join_plan_t &plan, const fx_source_t &build,
@@ -355,8 +356,9 @@ int fx_join_open(const fx_join_plan_t &plan, const fx_source_t &build,
 
 /*
  * The next batch of the join's rows into r: 0 with at least one row, 1 when
- * there are no more, -1 on failure and then only fx_join_close is allowed.
- * The first call reads the whole build side.
+ * there are no more, -1 on failure and then only fx_join_close is allowed:
+ * a later call, or a call with a null join, gives FX_ERR_INVALID. The first
+ * call reads the whole build side.
  */
 int fx_join_next(fx_join_t *join, fx_result_t &r);
 

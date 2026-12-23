@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include <algorithm>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -512,7 +513,8 @@ TEST_CASE("join: a host that refuses or stops") {
 
 // Verify a plan that does not fit is refused, and both sources are closed.
 // 1. Give keys of different types, a float key, no keys, a key that is
-//    not a column, and a spill with hooks and no directory.
+//    not a column, a spill with hooks and no directory, a kind that is
+//    none of the six, and a column of an unknown type (ISSUE.md 1.15).
 // 2. Confirm each fails with its code and closes both sources.
 TEST_CASE("join: a plan that is refused") {
   struct bad_t {
@@ -546,6 +548,27 @@ TEST_CASE("join: a plan that is refused") {
     p.spill.grow = f_grow;
     bad.push_back({p, FX_ERR_INVALID});
   }
+  {
+    // A kind that is none of the six.
+    fx_join_plan_t p = plan_of(FX_JOIN_INNER, 1);
+    p.kind = static_cast<fx_join_kind_t>(7);
+    bad.push_back({p, FX_ERR_INVALID});
+  }
+  {
+    // A column of a type fx does not know, off the key, on either side.
+    fx_join_plan_t p = plan_of(FX_JOIN_INNER, 1);
+    p.probe_columns[2] = static_cast<fx_type_t>(15);
+    bad.push_back({p, FX_ERR_INVALID});
+    p = plan_of(FX_JOIN_INNER, 1);
+    p.build_columns[2] = static_cast<fx_type_t>(15);
+    bad.push_back({p, FX_ERR_INVALID});
+  }
+  {
+    // The same unknown type in both keys.
+    fx_join_plan_t p = plan_of(FX_JOIN_INNER, 1);
+    p.probe_columns[0] = p.build_columns[0] = static_cast<fx_type_t>(15);
+    bad.push_back({p, FX_ERR_INVALID});
+  }
   for (const bad_t &b : bad) {
     mem_source_t sp, sb;
     fx_join_t *j = nullptr;
@@ -554,6 +577,51 @@ TEST_CASE("join: a plan that is refused") {
     CHECK(1 == sp.closed);
     CHECK(1 == sb.closed);
   }
+}
+
+namespace {
+
+/* How many times a throwing source was closed. */
+int throwing_closed = 0;
+
+/* A source whose next throws what is not std::bad_alloc. */
+int throwing_next(void *, uint32_t, fx_batch_t &) {
+  throw std::runtime_error("a host's exception");
+}
+
+/* Count a close of the throwing source. */
+void throwing_close(void *) { ++throwing_closed; }
+
+} // namespace
+
+// Verify the join's calls refuse what they must, as fx_next does
+// (ISSUE.md 1.15).
+// 1. A null join gives FX_ERR_INVALID.
+// 2. A source that throws a std::runtime_error fails the call as -1, with
+//    no exception out of fx.
+// 3. A call after that failure gives FX_ERR_INVALID, and the close frees
+//    both sources.
+TEST_CASE("join: a null join, an exception, and a call after a failure") {
+  // 1. A null join.
+  fx_result_t r;
+  CHECK(-1 == fx_join_next(nullptr, r));
+  CHECK(FX_ERR_INVALID == fx_errnum());
+  // 2. An exception from the build source, which the first call reads.
+  const data_t p = make_data(100, 50, 5);
+  mem_source_t sp = source_of(p, 50);
+  fx_source_t sb = {throwing_next, throwing_close, nullptr};
+  throwing_closed = 0;
+  fx_join_t *j = nullptr;
+  REQUIRE(0 == fx_join_open(plan_of(FX_JOIN_INNER, 1), sb, mem_src(sp), j));
+  int rc = 0;
+  CHECK_NOTHROW(rc = fx_join_next(j, r));
+  CHECK(-1 == rc);
+  // 3. The call after it.
+  CHECK(-1 == fx_join_next(j, r));
+  CHECK(FX_ERR_INVALID == fx_errnum());
+  fx_join_close(j);
+  CHECK(1 == throwing_closed);
+  CHECK(1 == sp.closed);
 }
 
 // Verify a source that fails fails the join, on either side, and closes

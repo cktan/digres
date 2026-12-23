@@ -640,13 +640,46 @@ sizes in sampling, and keep `sealer_t` alive across
 
 ### 1.15 FX join API skips null, failed-state, exception, and plan checks
 
-**In progress (P2), found by inspection of `12acd6db`.** The FX join
+**Closed 2026-12-23 (was P2), found by inspection of `12acd6db`.** The FX join
 entry points omit guards that `fx_open()` and `fx_next()`
 enforce.
 
 **Cause.** Three gaps exist in `fx/src/fx_join.cc`:
 
 1. [`fx_join_next()`][fx-join-next] dereferences `join` without
+   checking for null.
+2. `fx_join_next()` records no `failed` flag, so a call after
+   `-1` re-enters corrupted state instead of returning
+   `FX_ERR_INVALID` as `fx.h` requires. It also catches only
+   `std::bad_alloc` instead of `...`, letting other exceptions
+   cross the API.
+3. [`check_join_plan()`][fx-check-join-plan] never validates
+   `p.kind` against `FX_JOIN_INNER..FX_JOIN_ANTI` and never
+   checks `fx_type_width(t) != 0` on `probe_columns` or
+   `build_columns`. An unknown column type gives width 0 and
+   corrupts layouts.
+
+**The fix.** In `fx/src/fx_join.cc`:
+
+1. `fx_join_next()` returns `FX_ERR_INVALID` for a null join.
+2. `fx_join_t` has a `failed` flag, set when a call returns -1
+   or throws. A later call returns `FX_ERR_INVALID`. The call
+   catches `...`, as `fx_next()` does, and gives `FX_ERR_NOMEM`.
+3. `check_join_plan()` refuses a kind outside `FX_JOIN_INNER`
+   to `FX_JOIN_ANTI`, and a probe or build column of a type
+   with no width, as `FX_ERR_INVALID`.
+
+`fx.h` says so.
+
+**Tests.** In `test_join.cc`: four more plans the join refuses
+(an unknown kind, an unknown type off the key on each side, an
+unknown type as the key), and a case with a null join, a source
+that throws a `std::runtime_error`, and a call after the
+failure. Before the fix the four plans were accepted, and the
+null join crashed with SIGSEGV. dg calls `fx_join_next()` in
+`fx_scan.c`, so its suite ran too.
+
+[fx-join-next] dereferences `join` without
    checking for null.
 2. `fx_join_next()` records no `failed` flag, so a call after
    `-1` re-enters corrupted state instead of returning

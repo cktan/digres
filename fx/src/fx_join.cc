@@ -232,6 +232,7 @@ struct fx_join_t {
   uint64_t miss_row = 0;
   uint32_t next_bucket = 0;
   fx_join_t *child = nullptr;
+  bool failed = false; /* fx_join_next failed: only fx_join_close is allowed */
 
   /* The result being made. */
   uint32_t out_n = 0;
@@ -252,6 +253,8 @@ namespace {
 
 /* Check the plan's shape. Returns 0, or -1 with the error set. */
 int check_join_plan(const fx_join_plan_t &p) {
+  if (p.kind < FX_JOIN_INNER || p.kind > FX_JOIN_ANTI)
+    return fx_set_error(FX_ERR_INVALID, "a join has an unknown kind");
   if (p.probe_keys.empty() || p.probe_keys.size() != p.build_keys.size())
     return fx_set_error(FX_ERR_INVALID, "a join has no keys, or its sides have "
                                         "a different number of them");
@@ -259,6 +262,14 @@ int check_join_plan(const fx_join_plan_t &p) {
     return fx_set_error(FX_ERR_INVALID, "a join side has no columns");
   if (0 == p.memory_limit)
     return fx_set_error(FX_ERR_INVALID, "a join has a memory limit of 0");
+  // A type with no width would give a row layout of nothing.
+  for (const std::vector<fx_type_t> *side :
+       {&p.probe_columns, &p.build_columns}) {
+    for (fx_type_t type : *side) {
+      if (0 == fx_type_width(type))
+        return fx_set_error(FX_ERR_INVALID, "a column has an unknown type");
+    }
+  }
   for (size_t k = 0; k < p.probe_keys.size(); ++k) {
     const int32_t pc = p.probe_keys[k], bc = p.build_keys[k];
     if (pc < 0 || static_cast<size_t>(pc) >= p.probe_columns.size() || bc < 0 ||
@@ -928,9 +939,15 @@ int fx_join_open(const fx_join_plan_t &plan, const fx_source_t &build,
 }
 
 int fx_join_next(fx_join_t *join, fx_result_t &r) {
+  if (nullptr == join || join->failed)
+    return fx_set_error(FX_ERR_INVALID, "a join that failed or is gone");
   try {
-    return join_next(*join, r);
-  } catch (const std::bad_alloc &) {
+    const int rc = join_next(*join, r);
+    if (rc < 0)
+      join->failed = true;
+    return rc;
+  } catch (...) {
+    join->failed = true;
     return fx_set_error(FX_ERR_NOMEM, "out of memory");
   }
 }
