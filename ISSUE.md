@@ -1522,7 +1522,8 @@ chunks in the next chunk format version.
 
 ### 2.11 FX scans ignore `work_mem` and leave text-key interning unbounded
 
-**Open (P2), found by inspection of `12acd6db`.** FX grouping and
+**In progress since 2026-12-24 (P2), found by inspection of
+`12acd6db`.** FX grouping and
 joins do not honor `work_mem`, and text-key interning has no
 memory cap.
 
