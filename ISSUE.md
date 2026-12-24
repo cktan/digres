@@ -1520,27 +1520,51 @@ chunks in the next chunk format version.
 [chunk-plain-fixed]: ty/src/chunk.cc#L952
 [dict-est]: ty/src/chunk.cc#L889
 
-### 2.11 FX scans ignore `work_mem` and leave text-key interning unbounded
+### 2.11 FX scans ignore `work_mem`
 
-**In progress since 2026-12-24 (P2), found by inspection of
-`12acd6db`.** FX grouping and
-joins do not honor `work_mem`, and text-key interning has no
-memory cap.
+**Open (P2), found by inspection of `12acd6db`. Partly fixed
+2026-12-24: the join budget and the text-key memory are done;
+`work_mem` is not used.** FX grouping and joins do not honor
+`work_mem`.
 
 **Cause.** [`open_run()`][fx-open-run] and
 [`open_join_run()`][fx-open-join-run] leave
 `fx_plan.memory_limit` and `join_plan.memory_limit` at the
 hardcoded 256 MiB default instead of reading `tcb->guc.work_mem`
-(only the output `tuplestore` uses `work_mem`). A join aggregate
-can allocate up to 512 MiB in FX regardless of `work_mem`. In
-addition, [`interned_t`][fx-interned] keeps every distinct text
-key in memory for the whole scan with no limit or spill, so a
-high-cardinality text `GROUP BY` can grow RAM without bound even
-when FX spills.
+(only the output `tuplestore` uses `work_mem`). At the default
+`work_mem` of 4 MB, fx may use 64 times that.
 
-**What closes it.** Set `memory_limit` from `tcb->guc.work_mem`
-(splitting or sharing budget across join and aggregate), and
-bound or spill text-key interning.
+**Fixed 2026-12-24.**
+
+- **A join aggregate had two budgets.** The join and the
+  aggregate over it each had 256 MiB, 512 MiB in all. Each now
+  has half of one budget of 256 MiB, as `SCAN_MEMORY` in
+  `fx_scan.c`. A join aggregate whose join or groups take more
+  than 128 MiB spills earlier than before.
+- **Text-key interning had no limit.** [`interned_t`][fx-interned]
+  keeps every distinct text key for the whole scan. The planner
+  admits a text key of at most 100,000 distinct values by the
+  statistics, so the keys take about 16 MB (35 MB for the longest
+  keys of 64 characters), unless the statistics are wrong. A
+  source now counts the bytes of its keys, and a value past 64 MiB
+  (`INTERN_MEMORY`) fails the scan with `the text keys of a
+  column store scan outgrow the memory limit`. The count is the
+  value's bytes and 96 bytes for its string and its place in the
+  table. `fx_decimal.sh` loads 100 keys, runs ANALYZE, adds
+  700,000 distinct keys and sees the error; after ANALYZE the
+  statement leaves fx and runs. It did not fail before the change.
+  The keys are not spilled: with the planner's limit, it is not
+  worth the work.
+
+**What closes it.** Set `memory_limit` from `tcb->guc.work_mem`.
+This costs speed: at the default `work_mem` of 4 MB, most groups
+by and joins that fx runs in memory now would spill. It needs a
+decision of the user. The options:
+
+- `work_mem` times `hash_mem_multiplier`, as PostgreSQL's hash
+  aggregate does, if dg has that setting.
+- A GUC of fx's own, which defaults to 256 MiB.
+- No change: keep 256 MiB.
 
 [fx-open-run]: dg/src/backend/access/sm/fx_scan.c#L406
 [fx-open-join-run]: dg/src/backend/access/sm/fx_scan.c#L600

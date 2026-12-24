@@ -81,6 +81,24 @@
 
 namespace {
 
+  /*
+   * The bytes fx may take for the groups of a scan: fx's default. A join
+   * aggregate has one budget for the join and the aggregate over it, and so
+   * gives each half.
+   */
+  constexpr uint64_t SCAN_MEMORY = 256ull << 20;
+
+  /*
+   * The bytes the text keys of one source may take, values and table. The
+   * planner takes a text key of at most 100,000 distinct values by the
+   * statistics: of 64 characters, this is room for about twice that. Past
+   * it the statistics are wrong, and the scan fails and does not run out of
+   * memory. A value costs its bytes and INTERN_OVERHEAD, for its string and
+   * its place in the table.
+   */
+  constexpr uint64_t INTERN_MEMORY = 64ull << 20;
+  constexpr uint64_t INTERN_OVERHEAD = 96;
+
   /* An error raised by the source, held until fx has returned. */
   struct source_error_t {
     bool pg_error = false;
@@ -95,6 +113,7 @@ namespace {
   struct interned_t {
     std::deque<std::string> values;
     std::unordered_map<std::string_view, int32_t> numbers;
+    uint64_t *bytes = nullptr; /* the source's count of the bytes of all */
 
     /*
      * The number of the varlena at p, a new one if it is new. A delta row
@@ -121,6 +140,18 @@ namespace {
       auto it = numbers.find(v);
       if (it != numbers.end())
         return it->second;
+      // A new value: it is counted against the source's room, before it is
+      // kept.
+      const uint64_t cost = v.size() + INTERN_OVERHEAD;
+      if (*bytes + cost > INTERN_MEMORY)
+        ereport(ERROR,
+                (errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+                 errmsg("the text keys of a column store scan outgrow "
+                        "the memory limit"),
+                 errhint("The statistics of the table expect fewer "
+                         "distinct keys than the scan found. Run ANALYZE on "
+                         "the table.")));
+      *bytes += cost;
       values.emplace_back(v);
       const int32_t n = static_cast<int32_t>(values.size() - 1);
       numbers.emplace(std::string_view(values.back()), n);
@@ -147,6 +178,7 @@ namespace {
     std::vector<bool> text;
     std::vector<interned_t> interned;
     std::vector<std::vector<int32_t>> numbers;
+    uint64_t intern_bytes = 0; /* the bytes of every interned value */
   };
 
   /*
@@ -399,6 +431,8 @@ static sm_source_t *open_sm_source(fx_run_t *run, uint64 *batches, Relation rel,
   src->shifted.resize(attnums.size());
   src->text.assign(attnums.size(), false);
   src->interned.resize(attnums.size());
+  for (interned_t &in : src->interned)
+    in.bytes = &src->intern_bytes;
   src->numbers.resize(attnums.size());
   for (size_t i = 0; i < types.size() && i < attnums.size(); ++i)
     src->d64[i] = TY_EVAL_D64 == types[i];
@@ -623,6 +657,7 @@ static void open_join_run(CustomScanState *scan, fx_run_t *run) {
   join_plan.build_columns = types_of(list_of(JP_BUILD_TYPES));
   join_plan.probe_keys = ints_of(list_of(JP_PROBE_KEYS));
   join_plan.build_keys = ints_of(list_of(JP_BUILD_KEYS));
+  join_plan.memory_limit = SCAN_MEMORY / 2;
   join_plan.spill = open_spill(run);
   auto feed = std::make_unique<fx_feed_t>(&run->error);
   // fx owns both sources from this call, and closes them, on failure too.
@@ -639,6 +674,7 @@ static void open_join_run(CustomScanState *scan, fx_run_t *run) {
     ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
                     errmsg("fx plan: %s", fx_errmsg())));
   }
+  agg_plan.memory_limit = SCAN_MEMORY / 2;
   agg_plan.spill = join_plan.spill;
   if (0 != fx_open(agg_plan, joined, run->exec))
     raise_fx_error(run);

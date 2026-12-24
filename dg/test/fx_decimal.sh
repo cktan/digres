@@ -12,6 +12,7 @@
 # 4. Verify an error of a row the filter keeps, and none of a row it drops.
 # 5. Verify a short key that a wide delta row keeps out of line is grouped.
 # 6. Verify a deleted row of a text key makes no group.
+# 7. Verify the text keys of a scan fail past their limit of memory.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 digres=${DIGRES:-$root/dg/build/digres}
@@ -273,5 +274,28 @@ done
 on=$(groups "${stmt//@T/fx_wide}")
 [[ $on == 'a|1000 b|1000 ' ]] || { echo "fx_wide's groups after delete: '$on'"; exit 1; }
 [[ $(groups "${stmt//@T/rs_wide}") == "$on" ]]
+
+# 7. The text keys of a scan have a limit of memory, and the scan fails past
+#    it, if the statistics were wrong (ISSUE 2.11).
+# 1. Load 2,000 rows of 100 distinct keys of varchar(32), and ANALYZE: the
+#    statistics say 100 keys, and GROUP BY k is on fx.
+# 2. Insert 700,000 rows of distinct keys, with no ANALYZE: the plan stays.
+# 3. Confirm the statement fails with the limit's error, and no file is left.
+# 4. Run ANALYZE: the statistics say many keys, the statement leaves fx and
+#    gives the 700,100 groups.
+q <<'SQL'
+CREATE TABLE fx_keys (k varchar(32), v int) WITH (storage = columnar);
+INSERT INTO fx_keys SELECT 'k' || (i % 100), i FROM generate_series(1, 2000) AS src(i);
+ANALYZE fx_keys;
+SQL
+stmt="SELECT count(*) FROM (SELECT k FROM fx_keys GROUP BY k) AS g"
+[[ $(explain "SELECT k, count(*) FROM fx_keys GROUP BY k") == 1 ]]
+q -c "INSERT INTO fx_keys SELECT md5(i::text), i FROM generate_series(1, 700000) AS src(i)"
+err=$(fail "SELECT k, count(*) FROM fx_keys GROUP BY k")
+[[ $err == *'the text keys of a column store scan outgrow the memory limit'* ]] ||
+  { echo "no limit error: '$err'"; exit 1; }
+q -c "ANALYZE fx_keys"
+[[ $(explain "SELECT k, count(*) FROM fx_keys GROUP BY k") == 0 ]]
+[[ $(q -c "$stmt") == 700100 ]] || { echo "groups: '$(q -c "$stmt")'"; exit 1; }
 
 echo "fx_decimal: PASSED ($work)"

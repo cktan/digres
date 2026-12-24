@@ -333,7 +333,9 @@ runs on fx. Any other statement stays on PostgreSQL's executor.
      characters, a deterministic collation and, by the
      statistics, at most 100,000 distinct values. The source
      gives each value a number, kept once in memory, and fx
-     groups by the number.
+     groups by the number. The values of a source may take 64
+     MiB. If the statistics were wrong and the scan finds more,
+     it fails with an error, and does not use more memory.
 
    The aggregates and the key may be different columns. The hook
    writes the plan's text, with a column for each table column
