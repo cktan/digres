@@ -1068,8 +1068,8 @@ open and its reads of an RG, so only sm3 tests it.
 
 ### 1.26 Hot-key join fails with `FX_ERR_LIMIT` when `group_fits()` disagrees with `fits()`
 
-**Open (P2), found by inspection of `d6a9f92c`.** A hash join
-whose build side is one hot key still fails with `FX_ERR_LIMIT`
+**In progress since 2026-12-24 (P2), found by inspection of
+`d6a9f92c`.** A hash join whose build side is one hot key still fails with `FX_ERR_LIMIT`
 after 10 spill levels when its row count falls in the gap
 between `group_fits()` and `fits()`.
 
