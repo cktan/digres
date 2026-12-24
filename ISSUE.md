@@ -1066,6 +1066,51 @@ open and its reads of an RG, so only sm3 tests it.
 [col-dead-25]: sm/sm3/src/colstore/colstore.cc#L745
 [sample-col-25]: sm/sm3/src/analyze/sample.cc#L420
 
+### 1.26 Hot-key join fails with `FX_ERR_LIMIT` when `group_fits()` disagrees with `fits()`
+
+**Open (P2), found by inspection of `d6a9f92c`.** A hash join
+whose build side is one hot key still fails with `FX_ERR_LIMIT`
+after 10 spill levels when its row count falls in the gap
+between `group_fits()` and `fits()`.
+
+**Cause.** [`open_next_child()`][join-next-child] marks a child
+`unbounded` only when `rows == j.build_rows && j.level >= 1 &&
+!group_fits(j, rows)`. [`group_fits()`][join-group-fits] checks
+the exact byte count `rows * brow_w + 8 * table_entries(rows)`.
+[`new_row()`][join-new-row] instead checks [`fits()`][join-fits]
+for a whole new block: `resident_bytes + block_bytes + 8 *
+table_entries(resident_rows + rows_per_block)`. Two gaps let
+`fits()` evict a single partition while `group_fits()` returns
+true:
+
+1. Adding `rows_per_block` crosses a `2/3 * 2^k` threshold and
+   doubles `table_entries()`, adding up to half of
+   `memory_limit`.
+2. Rounding `rows * brow_w` up to a multiple of `block_bytes`
+   adds up to `memory_limit / 64`.
+
+For example, with digres's default join budget of 4 MiB and one
+4-byte key column (`brow_w = 32`, `rows_per_block = 2048`), a
+single key of 86,017 to 87,381 rows satisfies `group_fits()`
+(`<= 3.84 MiB`), yet `new_row()` fails `fits()` at row 86,016
+(`table_entries(88064) = 262,144`, `4.92 MiB > 4 MiB`). Every
+level 0..9 evicts the one partition with `hot = false`, and
+level 10 fails in [`ensure_spill()`][join-ensure-spill] with
+`FX_ERR_LIMIT`.
+
+**What closes it.** Mark the child `unbounded` whenever one
+spilled partition holds all build rows at `j.level >= 1`
+(`1 == group.size() && rows == j.build_rows && j.level >= 1`),
+without checking `!group_fits(j, rows)`. Add a regression test
+in `fx/test/test_join.cc` covering a hot key whose row count
+satisfies `group_fits()` but fails `fits()`.
+
+[join-next-child]: fx/src/fx_join.cc#L884
+[join-group-fits]: fx/src/fx_join.cc#L826
+[join-fits]: fx/src/fx_join.cc#L305
+[join-new-row]: fx/src/fx_join.cc#L402
+[join-ensure-spill]: fx/src/fx_join.cc#L352
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/privcheck.sh`, not by a review.
