@@ -82,11 +82,11 @@
 namespace {
 
   /*
-   * The bytes fx may take for the groups of a scan: fx's default. A join
-   * aggregate has one budget for the join and the aggregate over it, and so
-   * gives each half.
+   * The least bytes fx is given for a scan: fx's group table does not run
+   * with less than about 288 KiB (ISSUE 1.19), and a join aggregate halves
+   * what it has.
    */
-  constexpr uint64_t SCAN_MEMORY = 256ull << 20;
+  constexpr uint64_t SCAN_MEMORY_MIN = 1ull << 20;
 
   /*
    * The bytes the text keys of one source may take, values and table. The
@@ -441,6 +441,19 @@ static sm_source_t *open_sm_source(fx_run_t *run, uint64 *batches, Relation rel,
   return src;
 }
 
+/*
+ * The bytes fx may take for a scan: work_mem times hash_mem_multiplier, the
+ * budget of PostgreSQL's hash aggregate, and at least SCAN_MEMORY_MIN. A
+ * join aggregate has one budget for the join and the aggregate over it, and
+ * so gives each half.
+ */
+static uint64_t scan_memory() {
+  const double bytes =
+      static_cast<double>(tcb->guc.work_mem) * tcb->guc.hash_mem_multiplier *
+      1024.0;
+  return std::max<uint64_t>(SCAN_MEMORY_MIN, static_cast<uint64_t>(bytes));
+}
+
 /* The spill fx is given: the groups, and the join's rows, that do not fit
  * memory go to files in the temporary directory, named as PostgreSQL's, so
  * that a restart removes any left. */
@@ -469,6 +482,7 @@ static void open_run(CustomScanState *scan, fx_run_t *run) {
       static_cast<List *>(list_nth(plan->custom_private, 5)), fx_plan.columns,
       static_cast<const List *>(list_nth(plan->custom_private, 8)));
   run->source = src;
+  fx_plan.memory_limit = scan_memory();
   fx_plan.spill = open_spill(run);
   // fx owns the source from this call, and closes it, on failure too.
   if (0 !=
@@ -657,7 +671,7 @@ static void open_join_run(CustomScanState *scan, fx_run_t *run) {
   join_plan.build_columns = types_of(list_of(JP_BUILD_TYPES));
   join_plan.probe_keys = ints_of(list_of(JP_PROBE_KEYS));
   join_plan.build_keys = ints_of(list_of(JP_BUILD_KEYS));
-  join_plan.memory_limit = SCAN_MEMORY / 2;
+  join_plan.memory_limit = scan_memory() / 2;
   join_plan.spill = open_spill(run);
   auto feed = std::make_unique<fx_feed_t>(&run->error);
   // fx owns both sources from this call, and closes them, on failure too.
@@ -674,7 +688,7 @@ static void open_join_run(CustomScanState *scan, fx_run_t *run) {
     ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
                     errmsg("fx plan: %s", fx_errmsg())));
   }
-  agg_plan.memory_limit = SCAN_MEMORY / 2;
+  agg_plan.memory_limit = scan_memory() / 2;
   agg_plan.spill = join_plan.spill;
   if (0 != fx_open(agg_plan, joined, run->exec))
     raise_fx_error(run);

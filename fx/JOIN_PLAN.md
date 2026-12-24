@@ -43,8 +43,8 @@ From DuckDB:
   the limit. Small partitions need no further split.
 - **A partition that does not fit is split again** with a new
   seed (DuckDB re-partitions). A hot key does not split: a child
-  whose build side is all the rows of its parent fails with
-  `FX_ERR_LIMIT`, and so does level 10.
+  whose build side is all the rows of its parent keeps them in
+  memory, past the limit, and does not spill again.
 
 Not taken: hop's callbacks and bloom filter, DuckDB's threads,
 perfect hash join, and runtime filters. They come later (section
@@ -145,8 +145,8 @@ spills.
 - The same with a limit that spills: the result of each kind is
   the same, as a set, and every file is deleted.
 - A hot key: one key for all the rows of the build side gives
-  `FX_ERR_LIMIT` when it does not fit, and the right rows when it
-  does.
+  the right rows, past the limit, if the join has a spill, and
+  `FX_ERR_LIMIT` if it has none and the rows do not fit.
 - A host that refuses, and a host that stops.
 - A result of more than one batch for a repeated key.
 - Random plans: sizes, key ranges, limits, batch sizes and kinds
@@ -171,8 +171,10 @@ spills.
   link of the table asks for a slot some rows ahead.
 - **The hot key.** A round whose build rows are all the build
   rows of its level, one level or more down, and do not fit,
-  fails at once with `FX_ERR_LIMIT`. Without the check it fails
-  at level 10, after 10 levels of files.
+  holds one key that no split makes smaller. Its join keeps the
+  rows in memory, past the limit, as PostgreSQL's hash join
+  does, and does not spill again. With no spill, the join fails
+  with `FX_ERR_LIMIT` as soon as the rows pass the limit.
 - **Null keys.** A probe row with a null key is never looked up:
   it is a miss at once. A build row with a null key is given at
   once by a right or full join, as a miss, and is kept by no

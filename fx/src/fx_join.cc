@@ -183,6 +183,9 @@ struct fx_join_t {
   bool outer_probe = false; /* a probe row with no match is given */
   bool outer_build = false; /* a build row with no match is given */
   bool probe_only = false;  /* the result has the probe columns only */
+  /* The join of a hot key, which no split can make smaller: it keeps all
+   * its build rows in memory, past the limit. */
+  bool unbounded = false;
   std::vector<fx_type_t> key_types;
   fx_spill_layout_t blay, play;
   uint32_t brow_w = 0, rows_per_block = 0;
@@ -301,6 +304,8 @@ int check_join_plan(const fx_join_plan_t &p) {
 /* Whether a table of n rows in memory, and one more block, fit the limit. */
 inline bool fits(const fx_join_t &j, uint64_t extra_bytes,
                  uint64_t extra_rows) {
+  if (j.unbounded)
+    return true;
   return j.resident_bytes + extra_bytes +
              8 * table_entries(j.resident_rows + extra_rows) <=
          j.plan.memory_limit;
@@ -784,10 +789,11 @@ int setup(fx_join_t &j) {
 
 /* Make a join at a level, over the sources, with the files of its parent if
  * it has some. Whatever the outcome the sources are the join's, or closed.
+ * unbounded: this is the join of a hot key, which keeps its rows in memory.
  * Returns 0, or -1 with the error set. */
 int open_level(const fx_join_plan_t &plan, const fx_source_t &build,
                const fx_source_t &probe, int level,
-               const std::shared_ptr<fx_spill_registry_t> &reg,
+               const std::shared_ptr<fx_spill_registry_t> &reg, bool unbounded,
                fx_join_t *&out) {
   std::unique_ptr<fx_join_t> j;
   try {
@@ -806,6 +812,7 @@ int open_level(const fx_join_plan_t &plan, const fx_source_t &build,
     j->plan = plan;
     j->level = level;
     j->sp_reg = reg;
+    j->unbounded = unbounded;
     if (0 != setup(*j))
       return -1;
   } catch (const std::bad_alloc &) {
@@ -872,10 +879,10 @@ int open_next_child(fx_join_t &j) {
     if (!run)
       continue; /* the registry deletes the files at the end */
     // A hot key does not split: a round that is all of the build rows, past
-    // the limit, would only meet itself again.
-    if (rows == j.build_rows && j.level >= 1 && !group_fits(j, rows))
-      return fx_set_error(FX_ERR_LIMIT,
-                          "the build rows of one key outgrow the memory limit");
+    // the limit, would only meet itself again. Its join keeps the rows in
+    // memory, past the limit, as PostgreSQL's hash join does.
+    const bool hot =
+        rows == j.build_rows && j.level >= 1 && !group_fits(j, rows);
     fx_source_t bsrc, psrc;
     if (0 != files_source(j.sp_reg, j.blay, std::move(bfiles), bsrc))
       return -1;
@@ -883,7 +890,8 @@ int open_next_child(fx_join_t &j) {
       bsrc.close(bsrc.ctx);
       return -1;
     }
-    if (0 != open_level(j.plan, bsrc, psrc, j.level + 1, j.sp_reg, j.child))
+    if (0 !=
+        open_level(j.plan, bsrc, psrc, j.level + 1, j.sp_reg, hot, j.child))
       return -1;
     return 0;
   }
@@ -985,7 +993,7 @@ int fx_join_open(const fx_join_plan_t &plan, const fx_source_t &build,
         probe.close(probe.ctx);
       return -1;
     }
-    return open_level(plan, build, probe, 0, nullptr, out);
+    return open_level(plan, build, probe, 0, nullptr, false, out);
   } catch (...) {
     return fx_set_error(FX_ERR_NOMEM, "out of memory");
   }

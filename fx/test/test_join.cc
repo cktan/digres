@@ -421,12 +421,13 @@ TEST_CASE("join: an empty side") {
   }
 }
 
-// Verify a key that does not split fails with the limit, and a build side
-// of it that fits does not.
+// Verify a key that does not split is joined in memory, past the limit, if
+// the join has a spill, and fails with the limit if it has none.
 // 1. Join 3,000 build rows of one key under a limit of 20,000, with a spill.
-// 2. Confirm FX_ERR_LIMIT after 2 levels of files and not 10, no file left,
-//    and both sources closed.
-// 3. Run it again with no spill, and with a limit that holds the rows.
+// 2. Confirm the 3,000 rows, after 2 levels of files and not 10, no file
+//    left, and both sources closed.
+// 3. Run it again with no spill: FX_ERR_LIMIT. Run it with a limit that
+//    holds the rows: the same 3,000 rows.
 TEST_CASE("join: a hot key") {
   data_t b;
   for (int i = 0; i < 3000; ++i) {
@@ -445,8 +446,8 @@ TEST_CASE("join: a hot key") {
     plan.spill = spill_of(fake);
     mem_source_t sp = source_of(p, 10), sb = source_of(b, 500);
     std::vector<std::string> got;
-    CHECK(-1 == run(plan, sb, sp, got));
-    CHECK(FX_ERR_LIMIT == fx_errnum());
+    REQUIRE(0 == run(plan, sb, sp, got));
+    CHECK(3000 == got.size());
     CHECK(fake.gone.size() <= 8); /* it stops at the 2nd level, not the 10th */
     CHECK(0 == fake.live());
     CHECK(1 == sp.closed);

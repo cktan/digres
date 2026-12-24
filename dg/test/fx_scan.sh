@@ -11,7 +11,8 @@
 # 3. Verify which statements take the fx path and which stay.
 # 4. Verify an uncommitted update, its rollback, and a repeatable read.
 # 5. Run the aggregate from concurrent sessions.
-# 6. Verify groups past fx's memory limit spill to temporary files.
+# 6. Verify groups past fx's memory limit spill to temporary files, and
+#    that work_mem sets the limit.
 # 9. Verify min and max of a real give back a signaling NaN's bits.
 # 10. Verify aggregates over a join of two column store tables.
 set -euo pipefail
@@ -311,7 +312,8 @@ some_n=$(batches "SELECT count(x) FROM fx_rows WHERE x < 100")
 # 8. Groups past fx's memory limit go to temporary files, and the answer
 #    is the row store twin's (dg issue 31).
 # 1. Make a table of 2.4 million distinct keys: its groups need more
-#    than fx's 256 MB, so fx spills, and the row store twin.
+#    than fx's budget, work_mem times hash_mem_multiplier, 8 MB by default,
+#    so fx spills, and the row store twin.
 # 2. Run issue 31's statement with LIMIT 1: it gives a row, and not an
 #    error, and the log shows a temporary file.
 # 3. Run the whole aggregate on both stores: the same groups.
@@ -319,6 +321,9 @@ some_n=$(batches "SELECT count(x) FROM fx_rows WHERE x < 100")
 # 5. Cancel it with a timeout: no temporary file is left either.
 # 6. Run it with temp_file_limit of 1 MB: the limit stops it with its
 #    own error, and no temporary file is left.
+# 7. Run the same statement with work_mem of 2 GB, and temp_file_limit of
+#    1 MB: the groups fit fx's budget (ISSUE 2.11), so no file is made,
+#    and the limit does not stop it.
 q <<'SQL'
 CREATE TABLE fx_spill (x int) WITH (storage = columnar);
 INSERT INTO fx_spill SELECT i FROM generate_series(1, 2400000) AS src(i);
@@ -347,6 +352,12 @@ q -c "SET statement_timeout = '1500ms'; $agg fx_spill $grouped" > /dev/null || t
 # q keeps the errors of psql in psql.log.
 q -c "SET temp_file_limit = '1MB'; $agg fx_spill $grouped" > /dev/null || true
 tail -n 1 "$work/psql.log" | grep -q 'exceeds "temp_file_limit"'
+[[ $(leftover) -eq 0 ]]
+# 7. work_mem sets the budget: with a large one the same groups need no file.
+before=$(grep -c 'temporary file: path' "$work/server.log" || true)
+big=$(q -c "SET work_mem = '2GB'; SET temp_file_limit = '1MB'; SET log_temp_files = 0; COPY ($agg fx_spill $grouped) TO STDOUT" | sort | md5sum)
+[[ $big == "$rs_sum" ]]
+[[ $(grep -c 'temporary file: path' "$work/server.log" || true) -eq $before ]]
 [[ $(leftover) -eq 0 ]]
 
 # 9. min and max of a real are the value's own bits (dg issue 32).
