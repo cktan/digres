@@ -1454,8 +1454,8 @@ bounded when one database creates and drops stores.
 
 ### 2.8 Row group updates and deletes scan every RG key per row
 
-**Open (P2), found by inspection of `12acd6db`.** Every
-`UPDATE` or `DELETE` of a row in a row group scans all RG keys
+**In progress since 2026-12-24 (P2), found by inspection of
+`12acd6db`.** Every `UPDATE` or `DELETE` of a row in a row group scans all RG keys
 in the table. Modifying `M` rows in a table of `R` row groups
 costs `O(M * R)` RocksDB scans and allocations.
 
