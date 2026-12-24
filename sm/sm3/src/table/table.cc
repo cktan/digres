@@ -1811,6 +1811,9 @@ std::function<void()> col_found_hook;
 /* A test's hook between a scan's two opens; see colstore.h. */
 std::function<void()> col_open_hook;
 
+/* A test's hook into col_meta_seen; see colstore.h. */
+std::function<void()> col_meta_hook;
+
 /*
  * A write of row id by write in the delta store: in a column store
  * table, a row the delta store has no version of (SM_ERR_NOTFOUND),

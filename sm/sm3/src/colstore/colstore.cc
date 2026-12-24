@@ -1310,7 +1310,9 @@ int col_newest_version(table_t *table, uint64_t rg_id, uint32_t &ver,
   }
   defer { sm1::view_latest(s, was); };
   // 1. The version named on entry, by its _id CG's filter key, which
-  //    lives as long as its RG key: one read.
+  //    lives as long as its RG key: one read. Its metadata is the
+  //    caller's already: a list of every row group for each row
+  //    written would cost the table's row groups (ISSUE.md 2.8).
   {
     std::string_view d;
     int r = sm1::read(s, def.storeid, filter_key(rg_id, ver, -1), d);
@@ -1318,7 +1320,7 @@ int col_newest_version(table_t *table, uint64_t rg_id, uint32_t &ver,
       return -1;
     }
     if (r == 0) {
-      return col_meta_seen(table, rg_id, ver, meta);
+      return 0;
     }
   }
   // 2. Else each version, for the row group's.
@@ -1338,6 +1340,9 @@ int col_newest_version(table_t *table, uint64_t rg_id, uint32_t &ver,
 /* A version's metadata as the transaction sees it; see colstore.h. */
 int col_meta_seen(table_t *table, uint64_t rg_id, uint32_t ver,
                   rg_meta_t &meta) {
+  if (col_meta_hook) {
+    col_meta_hook();
+  }
   std::vector<sm1::fileset_t> sets;
   if (sm1::fileset_list(tbl_session(table)->sm1, tbl_def(table).storeid,
                         sets) != 0) {

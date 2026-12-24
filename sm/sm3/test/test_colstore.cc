@@ -9000,6 +9000,71 @@ TEST_CASE("a sample with no statement reads past a seal between its reads") {
   sm3::session_close(ss2);
 }
 
+// Verify that a write of a row group's row by its place reads one key
+// to find its version, not a list of every row group (ISSUE.md 2.8).
+// 1. Load 300 rows into three row groups.
+// 2. Find each row's place.
+// 3. In one transaction, update each even row and delete each odd one,
+//    counting the lists of every row group.
+// 4. No list was made, and the table holds the 150 rows updated.
+TEST_CASE("a write by place lists no row group") {
+  col_db_t db(100);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. The rows.
+  load_rows(db, c, 300);
+  REQUIRE(row_groups(db, c) == 3);
+  // 2. The places.
+  std::vector<std::pair<sm3::place_t, uint64_t>> at(300);
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+  sm3::scan_t *scan = nullptr;
+  REQUIRE(sm3::tbl_scan_rows(t, scan) == 0);
+  uint64_t id;
+  std::string_view tuple;
+  while (sm3::tbl_scannxt(scan, id, tuple) == 0) {
+    sm2::datum_t d[2];
+    bool null[2];
+    REQUIRE(sm2::tup_deform(sm3::tbl_def(t).desc, tuple, d, null) == 0);
+    at[sm2::datum_to_int32(d[0])] = {sm3::tbl_scan_place(scan), id};
+  }
+  sm3::tbl_scanend(scan);
+  sm3::tbl_close(t);
+  db.commit();
+  for (const auto &[place, row] : at) {
+    REQUIRE(place.rg_id != 0);
+  }
+  // 3. The writes.
+  size_t lists = 0;
+  sm3::col_meta_hook = [&] { lists++; };
+  db.begin();
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  for (int32_t a = 0; a < 300; a++) {
+    if (a % 2 == 0) {
+      row_t r(a, "u");
+      REQUIRE_MESSAGE(
+          sm3::tbl_update_at(t, at[a].first, at[a].second, r.d, r.null) == 0,
+          sm1::errmsg());
+    } else {
+      REQUIRE_MESSAGE(sm3::tbl_delete_at(t, at[a].first, at[a].second) == 0,
+                      sm1::errmsg());
+    }
+  }
+  sm3::tbl_close(t);
+  db.commit();
+  sm3::col_meta_hook = nullptr;
+  // 4. No list; the rows.
+  CHECK(lists == 0);
+  auto rows = scan_rows(db, c);
+  CHECK(rows.size() == 150);
+  for (const auto &[a, b] : rows) {
+    CHECK(a % 2 == 0);
+    CHECK(b == "u");
+  }
+}
+
 // Verify a long integer IN list compiles and matches rows.
 // 1. Load R + R/2 rows, a = 0 .. n - 1.
 // 2. a IN (0 .. 299): the rows with a < 300, or all of them if n is less.

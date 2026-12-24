@@ -763,7 +763,8 @@ an RG, at the place its snapshot sees (`mark_deleted` in
 3. Read the RG's newest version at the newest state
    (`newest_place`):
    1. It is the version the snapshot sees: the newest place is
-      the snapshot's place.
+      the snapshot's place. One read of the version's `_id` CG
+      filter key tells it, and no RG key is listed.
    2. It is newer, and the snapshot sees the place's version: map
       the `rno` (§8.1). A row in the newest version's dropped
       set was deleted or updated since: the write fails as over

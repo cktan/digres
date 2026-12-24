@@ -1499,10 +1499,11 @@ bounded when one database creates and drops stores.
 
 ### 2.8 Row group updates and deletes scan every RG key per row
 
-**In progress since 2026-12-24 (P2), found by inspection of
-`12acd6db`.** Every `UPDATE` or `DELETE` of a row in a row group scans all RG keys
-in the table. Modifying `M` rows in a table of `R` row groups
-costs `O(M * R)` RocksDB scans and allocations.
+**Closed 2026-12-24 (was P2), found by inspection of
+`12acd6db`; reproduced on `5bd8fad4`.** Every `UPDATE` or
+`DELETE` of a row in a row group scanned all RG keys in the
+table. Modifying `M` rows in a table of `R` row groups cost
+`O(M * R)` RocksDB scans and allocations.
 
 **Cause.** `mark_deleted()` calls `newest_place()`, which calls
 [`col_newest_version()`][col-newest-ver]. After one point read
@@ -1512,13 +1513,27 @@ of the `_id` filter key confirms `ver` is still live,
 [`newest_place()`][newest-place-discard] then discards the
 decoded metadata whenever `ver == place.ver`.
 
-**What closes it.** Return immediately from
-`col_newest_version()` when `ver` is unchanged and metadata is
-not needed, and add a point read (`sm1::fileset_get()`) for the
-version-changed path.
+**Fix.** [`col_newest_version()`][col-newest-ver] returns after
+its one read of the filter key when `ver` is unchanged, and lists
+no RG key: [`newest_place()`][newest-place-discard], its only
+caller, reads the metadata only for a version that changed. A
+write of a row by its place now costs one read to find its
+version.
 
-[col-newest-ver]: sm/sm3/src/colstore/colstore.cc#L1259
-[newest-place-discard]: sm/sm3/src/table/table.cc#L2074
+A version that changed, after a compaction since the snapshot,
+still lists every RG key twice for the row. That is rare, and
+left as it is: a point read (`sm1::fileset_get()`) would be a new
+sm1 call for it alone.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`, "a write by place
+lists no row group": 150 updates and 150 deletes by place in
+three RGs, with a test hook (`col_meta_hook`) that counts the
+lists. On the old code, 300 lists; now none. The cost shows
+only as a count or a time: mvcc, rel and dg cannot count the
+lists, so only sm3 tests it.
+
+[col-newest-ver]: sm/sm3/src/colstore/colstore.cc#L1303
+[newest-place-discard]: sm/sm3/src/table/table.cc#L2091
 
 ### 2.9 Sealer misses wide-row RGs on commit and retains retired entries
 
