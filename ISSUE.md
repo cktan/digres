@@ -1522,10 +1522,10 @@ chunks in the next chunk format version.
 
 ### 2.11 FX scans ignore `work_mem`
 
-**Open (P2), found by inspection of `12acd6db`. Partly fixed
-2026-12-24: the join budget and the text-key memory are done;
-`work_mem` is not used.** FX grouping and joins do not honor
-`work_mem`.
+**In progress since 2026-12-24 (P2), found by inspection of
+`12acd6db`. Partly fixed 2026-12-24: the join budget and the
+text-key memory are done; `work_mem` is not used.** FX grouping
+and joins do not honor `work_mem`.
 
 **Cause.** [`open_run()`][fx-open-run] and
 [`open_join_run()`][fx-open-join-run] leave
