@@ -997,7 +997,8 @@ a seal between two opens, so only sm3 tests it.
 
 ### 1.25 `at_one_snapshot()` ends its snapshot before RG reads, and `sample_columnar()` omits it
 
-**Open (P2), found by inspection of `e8a158a9`.** Under READ
+**In progress since 2026-12-24 (P2), found by inspection of
+`e8a158a9`.** Under READ
 COMMITTED with no statement boundary, a column store scan can
 still lose a concurrently updated RG row after open, and
 `sample_columnar()` still splits its snapshot across reads.
