@@ -983,10 +983,9 @@ int may_hold(col_scan_t *c, uint64_t rg_id, uint32_t ver,
   return 1;
 }
 
-} // namespace
-
-/* Open the next row group that may hold a row; see colstore.h. */
-int col_scan_advance(col_scan_t *c) {
+/* Open the next row group of c that may hold a row: col_scan_advance at
+ * the snapshot it reads at. */
+int advance_rgs(col_scan_t *c) {
   for (;;) {
     if (c->next >= c->rgs.size()) {
       return 1;
@@ -1021,6 +1020,23 @@ int col_scan_advance(col_scan_t *c) {
     }
     return 0;
   }
+}
+
+} // namespace
+
+/*
+ * Open the next row group that may hold a row; see colstore.h. Its
+ * filter keys, validmap and markers are read at the snapshot of the row
+ * group list, which the scan kept if its opens ran in a statement of
+ * their own: at the newest state, a row updated since would be dead in
+ * its row group and missing from the delta store (ISSUE.md 1.25).
+ */
+int col_scan_advance(col_scan_t *c) {
+  if (!c->snapshot) {
+    return advance_rgs(c);
+  }
+  return at_snapshot(tbl_session(c->table), *c->snapshot,
+                     [&] { return advance_rgs(c); });
 }
 
 /* The next row of the row groups, as datums; see colstore.h. */

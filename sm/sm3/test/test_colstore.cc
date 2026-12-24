@@ -8874,6 +8874,132 @@ TEST_CASE("a scan with no statement reads past a seal between its opens") {
   sm3::session_close(ss2);
 }
 
+// Verify that a scan with no statement reads its row groups at the
+// snapshot of its opens: a row another session updates after them is
+// read once (ISSUE.md 1.25).
+// 1. Load 150 rows, and seal 100 of them into a row group.
+// 2. Find a row of the row group: a scan reads the row groups first.
+// 3. Open each of the three scans at READ COMMITTED with no statement.
+// 4. From another session, update that row, and commit.
+// 5. Read the scan: each of the 150 rows once.
+TEST_CASE("a scan with no statement reads past an update after its opens") {
+  col_db_t db(100);
+  sm1::session_t *s2 = db.open();
+  sm3::session_t *ss2 = nullptr;
+  REQUIRE(sm3::session_open(db.cat, s2, ss2) == 0);
+  enum class open_t { columns, filtered, filter };
+  for (open_t how : {open_t::columns, open_t::filtered, open_t::filter}) {
+    CAPTURE(static_cast<int>(how));
+    // 1. The rows.
+    db.begin();
+    uint64_t c = make(db, ("u" + std::to_string(int(how))).c_str(), true);
+    db.commit();
+    insert_rows(db, c, 0, 150);
+    REQUIRE(seal(ss2, c));
+    REQUIRE(row_groups(db, c) == 1);
+    // 2. A row of the row group.
+    db.begin();
+    sm3::table_t *t = nullptr;
+    REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+    sm3::scan_t *scan = nullptr;
+    REQUIRE(sm3::tbl_scan_columns(t, {}, {}, 0, UINT64_MAX, scan) == 0);
+    uint64_t target = 0;
+    std::string_view tuple;
+    REQUIRE(sm3::tbl_scannxt(scan, target, tuple) == 0);
+    sm3::tbl_scanend(scan);
+    scan = nullptr;
+    sm3::tbl_close(t);
+    db.commit();
+    // 3. The reader's scan.
+    db.begin();
+    REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+    sm3::col_filter_t *f = nullptr;
+    if (how == open_t::filter) {
+      REQUIRE(sm3::tbl_filter_open(t, "", {}, {}, {}, 0, UINT64_MAX, f) == 0);
+    } else {
+      REQUIRE_MESSAGE(
+          (how == open_t::columns
+               ? sm3::tbl_scan_columns(t, {}, {}, 0, UINT64_MAX, scan)
+               : sm3::tbl_scan_filtered(t, {}, {}, 0, UINT64_MAX, scan)) == 0,
+          sm1::errmsg());
+    }
+    // 4. The update.
+    REQUIRE(sm3::begin(ss2, sm1::xctlevel_t::read_committed) == 0);
+    sm3::table_t *t2 = nullptr;
+    REQUIRE(sm3::tbl_open(ss2, c, sm1::SM_LOCKMODE_IX, t2) == 0);
+    row_t r(-1, "updated");
+    REQUIRE_MESSAGE(sm3::tbl_update(t2, target, r.d, r.null) == 0,
+                    sm1::errmsg());
+    sm3::tbl_close(t2);
+    REQUIRE(sm3::commit(ss2) == 0);
+    // 5. Each row once.
+    std::set<uint64_t> ids;
+    size_t rows = 0;
+    if (how == open_t::filter) {
+      filtered_t out;
+      drain(f, out);
+      REQUIRE(0 == out.rc);
+      rows = out.matched;
+      ids = out.ids;
+    } else {
+      uint64_t id;
+      while (sm3::tbl_scannxt(scan, id, tuple) == 0) {
+        rows++;
+        ids.insert(id);
+      }
+      sm3::tbl_scanend(scan);
+    }
+    sm3::tbl_close(t);
+    db.commit();
+    CHECK(rows == 150);
+    CHECK(ids.size() == 150);
+    CHECK(ids.count(target) == 1);
+  }
+  sm3::session_close(ss2);
+}
+
+// Verify that a sample with no statement reads its row groups and its
+// delta store at one snapshot (ISSUE.md 1.25).
+// 1. Load 150 rows into the delta store.
+// 2. Sample at READ COMMITTED with no statement, and seal from another
+//    session between its two reads.
+// 3. The sample counts each row once: 150.
+TEST_CASE("a sample with no statement reads past a seal between its reads") {
+  col_db_t db(100);
+  sm1::session_t *s2 = db.open();
+  sm3::session_t *ss2 = nullptr;
+  REQUIRE(sm3::session_open(db.cat, s2, ss2) == 0);
+  // 1. The rows.
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  insert_rows(db, c, 0, 150);
+  REQUIRE(row_groups(db, c) == 0);
+  // 2. The sample, and the seal in it.
+  bool sealed = false;
+  sm3::col_open_hook = [&] {
+    if (!sealed) {
+      sealed = seal(ss2, c);
+    }
+  };
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+  std::mt19937_64 rng(42);
+  sm3::sample_t s;
+  const int rc = sm3::sample_table(t, 1, rng, s);
+  sm3::col_open_hook = nullptr;
+  REQUIRE_MESSAGE(rc == 0, sm1::errmsg());
+  sm3::tbl_close(t);
+  db.commit();
+  CHECK(sealed);
+  CHECK(row_groups(db, c) == 1);
+  // 3. Each row once.
+  CHECK(s.rows_read == 150);
+  CHECK(s.live_rows == 150);
+  sm3::session_close(ss2);
+}
+
 // Verify a long integer IN list compiles and matches rows.
 // 1. Load R + R/2 rows, a = 0 .. n - 1.
 // 2. a IN (0 .. 299): the rows with a < 300, or all of them if n is less.

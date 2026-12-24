@@ -1340,8 +1340,13 @@ one snapshot. A seal between them would otherwise lose the rows
 it moves, or give them twice. Under READ COMMITTED, the
 statement's snapshot is that one. With no statement, the scan
 opens both in a statement of its own (`at_one_snapshot()` in
-`sm3/src/colstore/colstore.h`), and its cursors keep that
-snapshot after the statement ends.
+`sm3/src/colstore/colstore.h`). The delta store's cursor keeps
+that snapshot after the statement ends. The scan keeps the
+statement, and reads each RG's filter keys, validmap and markers
+in it (`at_snapshot()`). At the newest state, a row updated
+after the opens would be dead in its RG and missing from the
+delta store. A sample for `ANALYZE` (§12.1) runs in one such
+statement too.
 
 ### 12.1 ANALYZE
 

@@ -993,15 +993,15 @@ a seal between two opens, so only sm3 tests it.
 [filter-open-rg]: sm/sm3/src/colstore/filter.cc#L865
 [scan-cols-delta]: sm/sm3/src/table/table.cc#L2807
 [scan-filt-delta]: sm/sm3/src/table/table.cc#L2839
-[one-snapshot]: sm/sm3/src/colstore/colstore.h#L569
+[one-snapshot]: sm/sm3/src/colstore/colstore.h#L598
 
 ### 1.25 `at_one_snapshot()` ends its snapshot before RG reads, and `sample_columnar()` omits it
 
-**In progress since 2026-12-24 (P2), found by inspection of
-`e8a158a9`.** Under READ
-COMMITTED with no statement boundary, a column store scan can
-still lose a concurrently updated RG row after open, and
-`sample_columnar()` still splits its snapshot across reads.
+**Closed 2026-12-24 (was P2), found by inspection of
+`e8a158a9`; reproduced on `43e837c2`.** Under READ COMMITTED
+with no statement boundary, a column store scan could still lose
+a concurrently updated RG row after open, and
+`sample_columnar()` split its snapshot across reads.
 
 **Cause.** Three gaps remain in
 [`at_one_snapshot()`][one-snap-25] and its callers:
@@ -1026,14 +1026,43 @@ still lose a concurrently updated RG row after open, and
    `(void)stmt_end(s, outer)` fails with `SM_ERR_NOTRANS` and
    overwrites `sm1::errnum()` and `sm1::errmsg()`.
 
-**What closes it.** Pin the scan's snapshot on `col_scan_t` so
-`col_dead()` and `may_hold()` read at `T0`, wrap
-`sample_columnar()` in `at_one_snapshot()`, and keep `open()`'s
-error across `stmt_end()`. Add an `sm3` test that updates an RG
-row after scan open under READ COMMITTED with no statement.
+**Fix.**
 
-[one-snap-25]: sm/sm3/src/colstore/colstore.h#L569
-[col-scan-adv]: sm/sm3/src/colstore/colstore.cc#L989
+1. `at_one_snapshot()` keeps its statement on the scan's
+   `col_scan_t`. [`col_scan_advance()`][col-scan-adv] resumes
+   it for its reads ([`at_snapshot()`][at-snap-25]):
+   `may_hold()` and `col_dead()` read at `T0`. The transaction's
+   own snapshot holds back GC, so the versions `T0` sees stay.
+2. `sample_table()` runs `sample_columnar()` in
+   `at_one_snapshot()`.
+3. [`end_keeping()`][end-keeping] ends the statement, and keeps
+   the error of a call that failed.
+
+A statement that runs already gives the snapshot, so nothing
+changes for digres, whose every scan is in one. The cost is two
+copies of a statement's state for each RG a scan opens, only with
+no statement.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`:
+
+- "a scan with no statement reads past an update after its
+  opens": another session updates an RG row after each of the
+  three opens. On the old code, each scan gives 149 of 150 rows,
+  without the updated row.
+- "a sample with no statement reads past a seal between its
+  reads": `col_open_hook` seals between the RG list and the delta
+  store. On the old code, the sample counts 50 of 150 rows.
+
+No test shows the lost error. sm3's tests can end a transaction
+in the open only by `abort` or `prepare`, and then the open and
+`stmt_end()` fail with the same error. digres always scans in a
+statement, and mvcc and rel cannot run a write between a scan's
+open and its reads of an RG, so only sm3 tests it.
+
+[one-snap-25]: sm/sm3/src/colstore/colstore.h#L598
+[col-scan-adv]: sm/sm3/src/colstore/colstore.cc#L1034
+[at-snap-25]: sm/sm3/src/colstore/colstore.h#L628
+[end-keeping]: sm/sm3/src/colstore/colstore.h#L573
 [col-dead-25]: sm/sm3/src/colstore/colstore.cc#L745
 [sample-col-25]: sm/sm3/src/analyze/sample.cc#L420
 

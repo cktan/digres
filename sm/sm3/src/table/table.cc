@@ -2825,10 +2825,12 @@ int tbl_scan_columns(table_t *table, std::vector<bool> cols,
     }
     return 0;
   };
-  if ((col ? at_one_snapshot(table->session, open) : open()) != 0) {
+  std::optional<stmt_t> snapshot;
+  if ((col ? at_one_snapshot(table->session, open, &snapshot) : open()) != 0) {
     return -1;
   }
   if (col) {
+    out->col->snapshot = snapshot;
     out->col_oid = table->def->oid;
     out->session = table->session;
   }
@@ -2843,25 +2845,30 @@ int tbl_scan_filtered(table_t *table, std::vector<bool> cols,
     return tbl_scan_columns(table, {}, {}, first, last, out);
   }
   // The delta store and the row group list, at one snapshot.
-  if (at_one_snapshot(table->session, [&] {
-        if (open_scan(table, out, [&](sm2::rel_scan_t *&rel) {
-              return sm2::rel_scan(table->rel, first, last, rel);
-            }) != 0) {
-          return -1;
-        }
-        if (col_open_hook) {
-          col_open_hook();
-        }
-        if (tbl_filter_attach(table, filters, std::move(cols), first, last,
-                              out->col) != 0) {
-          tbl_scanend(out);
-          out = nullptr;
-          return -1;
-        }
-        return 0;
-      }) != 0) {
+  std::optional<stmt_t> snapshot;
+  if (at_one_snapshot(
+          table->session,
+          [&] {
+            if (open_scan(table, out, [&](sm2::rel_scan_t *&rel) {
+                  return sm2::rel_scan(table->rel, first, last, rel);
+                }) != 0) {
+              return -1;
+            }
+            if (col_open_hook) {
+              col_open_hook();
+            }
+            if (tbl_filter_attach(table, filters, std::move(cols), first, last,
+                                  out->col) != 0) {
+              tbl_scanend(out);
+              out = nullptr;
+              return -1;
+            }
+            return 0;
+          },
+          &snapshot) != 0) {
     return -1;
   }
+  out->col->snapshot = snapshot;
   // The scan owns the filter: it tests the delta rows after the row groups.
   out->filter = out->col->filter;
   out->col_oid = table->def->oid;

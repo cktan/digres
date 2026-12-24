@@ -491,6 +491,9 @@ int sample_columnar(sm3::table_t *table, uint64_t want, std::mt19937_64 &rng,
                      ? static_cast<double>(res.bytes) * rg_live / out.rows_read
                      : 0;
   // 5. The delta store.
+  if (sm3::col_open_hook) {
+    sm3::col_open_hook();
+  }
   sm3::scan_t *c = nullptr;
   if (sm3::tbl_scan_delta(table, c) != 0) {
     return -1;
@@ -538,8 +541,12 @@ int sample_table(table_t *table, int32_t target, std::mt19937_64 &rng,
   }
   const uint64_t want = rows_per_target * static_cast<uint64_t>(target);
   const table_def_t &def = tbl_def(table);
+  // A column store table's sample reads its row groups, then its delta
+  // store: at one snapshot, as a scan's opens (ISSUE.md 1.25).
   if (def.column_store) {
-    return sample_columnar(table, want, rng, out);
+    return at_one_snapshot(tbl_session(table), [&] {
+      return sample_columnar(table, want, rng, out);
+    });
   }
   // A table with a primary key has no _ids (../ROWSTORE.md §2.2).
   if (std::any_of(def.indexes.begin(), def.indexes.end(),

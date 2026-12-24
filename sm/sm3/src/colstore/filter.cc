@@ -865,18 +865,23 @@ int open_filter(table_t *table, std::string_view program,
   // 5. then the delta store, at the list's snapshot: a seal between the
   // two would move rows from the delta store to a row group the list
   // does not hold.
-  if (at_one_snapshot(tbl_session(table), [&] {
-        if (col_scan_open(table, std::move(cols), std::move(bounds), first,
-                          last, f->scan) != 0) {
-          return -1;
-        }
-        if (with_delta && col_open_hook) {
-          col_open_hook();
-        }
-        return with_delta ? tbl_scan_delta(table, f->delta) : 0;
-      }) != 0) {
+  std::optional<stmt_t> snapshot;
+  if (at_one_snapshot(
+          tbl_session(table),
+          [&] {
+            if (col_scan_open(table, std::move(cols), std::move(bounds), first,
+                              last, f->scan) != 0) {
+              return -1;
+            }
+            if (with_delta && col_open_hook) {
+              col_open_hook();
+            }
+            return with_delta ? tbl_scan_delta(table, f->delta) : 0;
+          },
+          &snapshot) != 0) {
     return fail(-1);
   }
+  f->scan->snapshot = snapshot;
   out = f;
   return 0;
 }

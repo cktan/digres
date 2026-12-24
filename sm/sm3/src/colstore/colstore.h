@@ -18,6 +18,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -351,6 +352,11 @@ struct col_scan_t {
    */
   col_filter_t *filter = nullptr; /* the scan's (scan_t) owns it */
   const uint8_t *match = nullptr;
+  /*
+   * The statement of its opens, if they ran in one of their own
+   * (at_one_snapshot): its row groups are read at its snapshot.
+   */
+  std::optional<stmt_t> snapshot;
 };
 
 /*
@@ -553,31 +559,81 @@ extern std::function<void()> col_found_hook;
 
 /*
  * A test's hook: called by a column store table's scan between its two
- * opens, of the row group list and of the delta store, so a test can
- * run a seal there. Empty, but in a test.
+ * opens, of the row group list and of the delta store, and by its
+ * sample between the two reads, so a test can run a seal there. Empty,
+ * but in a test.
  */
 extern std::function<void()> col_open_hook;
 
 /*
- * Run open, which opens a column store table's row group list and its
- * delta store, at one snapshot (ISSUE.md 1.24). Under READ COMMITTED
- * with no statement, each read takes the newest state, and a seal
- * between the two opens would lose rows or give them twice: open runs
- * in a statement of its own, and the cursors keep its snapshot after
- * it ends. Returns open's result, 0 or -1.
+ * End the statement that a call ran in, which returned rc: outer resumes.
+ * A failed call keeps its error, as the end of a statement whose
+ * transaction the call aborted fails too. Returns rc, or -1.
  */
-template <typename F> int at_one_snapshot(session_t *s, F open) {
+inline int end_keeping(session_t *s, const stmt_t &outer, int rc) {
+  if (rc >= 0) {
+    return stmt_end(s, outer) != 0 ? -1 : rc;
+  }
+  const sm1::errnum_t e = sm1::errnum();
+  const std::string msg = sm1::errmsg();
+  (void)stmt_end(s, outer);
+  return sm1::seterr(e, msg);
+}
+
+/*
+ * Run open, which opens a column store table's row group list and its
+ * delta store, at one snapshot (ISSUE.md 1.24, 1.25). Under READ
+ * COMMITTED with no statement, each read takes the newest state, and a
+ * seal between the two opens would lose rows or give them twice.
+ * 1. With a statement running, or at another level, run open: its
+ *    snapshot is the transaction's.
+ * 2. Else begin a statement inside, and run open in it. The delta
+ *    store's cursor keeps the statement's snapshot.
+ * 3. Keep the statement in keep, if given, for the later reads of the
+ *    row groups (at_snapshot).
+ * 4. End the statement.
+ * Returns open's result, 0 or -1.
+ */
+template <typename F>
+int at_one_snapshot(session_t *s, F open,
+                    std::optional<stmt_t> *keep = nullptr) {
+  // 1. A snapshot already.
   if (s->level != sm1::xctlevel_t::read_committed || s->stmt_pinned) {
     return open();
   }
+  // 2. A statement of its own.
   stmt_t outer;
   if (stmt_begin(s, outer) != 0) {
     return -1;
   }
-  const int rc = open();
-  // It cannot fail: open ran in the same active transaction.
-  (void)stmt_end(s, outer);
-  return rc;
+  int rc = open();
+  // 3. The statement, saved as a statement begun inside it saves it.
+  stmt_t inner;
+  if (rc == 0 && keep && stmt_begin(s, inner) != 0) {
+    rc = -1;
+  }
+  if (rc == 0 && keep) {
+    *keep = inner;
+  }
+  // 4. The outer state again.
+  return end_keeping(s, outer, rc);
+}
+
+/*
+ * Run f at snapshot, a statement at_one_snapshot() kept: the row group
+ * reads of a scan opened with no statement see what its opens saw.
+ * Returns f's result, or -1.
+ */
+template <typename F>
+int at_snapshot(session_t *s, const stmt_t &snapshot, F f) {
+  stmt_t outer;
+  if (stmt_begin(s, outer) != 0) {
+    return -1;
+  }
+  // The end of a statement puts back the state it is given: here, the
+  // kept one.
+  const int rc = stmt_end(s, snapshot) != 0 ? -1 : f();
+  return end_keeping(s, outer, rc);
 }
 
 /*
