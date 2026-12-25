@@ -50,6 +50,8 @@ constexpr uint64_t SALT_MASK = 0xffff000000000000ull;
 constexpr uint64_t PTR_MASK = 0x0000ffffffffffffull;
 constexpr uint64_t NULL_HASH = 0xbf58476d1ce4e5b9ull;
 constexpr uint64_t INITIAL_CAPACITY = 4096; /* DuckDB: 2 * 2048 */
+/* The smallest table: one that takes a group under its load threshold. */
+constexpr uint64_t LEAST_CAPACITY = 2;
 constexpr double LOAD_FACTOR = 1.5;
 constexpr uint64_t BLOCK_BYTES = 256 * 1024;
 
@@ -133,9 +135,12 @@ void fx_group_table_t::init(const std::vector<fx_type_t> &key_types,
   m_hash_off = (off + 7) & ~7u;
   m_agg_off = m_hash_off + 8;
   m_row_w = m_agg_off + static_cast<uint32_t>(aggs * sizeof(cell_t));
-  m_rows_per_block = static_cast<uint32_t>(BLOCK_BYTES / m_row_w);
-  if (0 == m_rows_per_block)
-    m_rows_per_block = 1;
+  // A block is a sixty-fourth of the limit, at most 256 KB, so that a small
+  // limit has room for its table and the last block, partly full, takes
+  // little of the limit. A limit under a few rows makes blocks of one row.
+  const uint64_t bytes = std::min<uint64_t>(BLOCK_BYTES, limit / 64);
+  m_rows_per_block =
+      static_cast<uint32_t>(std::max<uint64_t>(1, bytes / m_row_w));
   m_block_bytes = static_cast<uint64_t>(m_rows_per_block) * m_row_w;
   m_hash.resize(FX_BATCH_MAX);
   m_salt.resize(FX_BATCH_MAX);
@@ -314,7 +319,7 @@ int fx_group_table_t::find_or_create(const fx_key_col_t *keys,
     while (m_count + m > capacity || m_count + m > resize_threshold(capacity))
       capacity *= 2;
     if (capacity != have) {
-      const uint64_t least = 0 == have ? INITIAL_CAPACITY : have;
+      const uint64_t least = 0 == have ? LEAST_CAPACITY : have;
       while (capacity > least && !entries_fit(capacity))
         capacity /= 2;
       if (capacity == have) {

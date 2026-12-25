@@ -324,6 +324,10 @@ some_n=$(batches "SELECT count(x) FROM fx_rows WHERE x < 100")
 # 7. Run the same statement with work_mem of 2 GB, and temp_file_limit of
 #    1 MB: the groups fit fx's budget (ISSUE 2.11), so no file is made,
 #    and the limit does not stop it.
+# 8. Run a grouped aggregate of 2,700 groups of fx_rows with work_mem of
+#    64 kB, the least: fx's budget is 128 kB, and the groups, which fit
+#    1 MB, go to files (ISSUE 1.19). The answer is the row store twin's,
+#    and no file is left.
 q <<'SQL'
 CREATE TABLE fx_spill (x int) WITH (storage = columnar);
 INSERT INTO fx_spill SELECT i FROM generate_series(1, 2400000) AS src(i);
@@ -358,6 +362,17 @@ before=$(grep -c 'temporary file: path' "$work/server.log" || true)
 big=$(q -c "SET work_mem = '2GB'; SET temp_file_limit = '1MB'; SET log_temp_files = 0; COPY ($agg fx_spill $grouped) TO STDOUT" | sort | md5sum)
 [[ $big == "$rs_sum" ]]
 [[ $(grep -c 'temporary file: path' "$work/server.log" || true) -eq $before ]]
+[[ $(leftover) -eq 0 ]]
+# 8. The least work_mem: fx takes it, and spills.
+# fx's files only: a tuplestore of PostgreSQL's spills at this work_mem too.
+fx_files() { grep -c 'temporary file: path .*pgsql_tmp-' "$work/server.log" || true; }
+before=$(fx_files)
+small="SET work_mem = '64kB'; SET log_temp_files = 0; COPY (SELECT x, count(*), sum(id) FROM"
+fx_small=$(q -c "$small fx_rows WHERE x < 3000 GROUP BY x) TO STDOUT" | sort | md5sum)
+[[ $(fx_files) -gt $before ]]
+rs_small=$(q -c "$small rs_rows WHERE x < 3000 GROUP BY x) TO STDOUT" | sort | md5sum)
+[[ $fx_small == "$rs_small" ]]
+[[ $(explain "SELECT x, count(*), sum(id) FROM fx_rows WHERE x < 3000 GROUP BY x") -eq 1 ]]
 [[ $(leftover) -eq 0 ]]
 
 # 9. min and max of a real are the value's own bits (dg issue 32).

@@ -14573,3 +14573,16 @@ measures of the moves into ty, steps 458 to 464.
   its RG is compacted.
 - **Test**: `test_colstore.cc`, `test_colanalyze.rel`, and ranges of a
   clustered column in `estimate_drift.sh`.
+
+## Step 510: fx takes work_mem with no floor
+
+- **Before**: dg gave fx at least 1 MiB (`SCAN_MEMORY_MIN`), as
+  fx's group table failed with less than about 288 KiB (ISSUE.md
+  1.19).
+- **Now**: fx's group table scales its blocks and its first table
+  to the limit. dg gives fx `work_mem` times
+  `hash_mem_multiplier`: 128 kB at the least `work_mem` of 64 kB.
+  `SCAN_MEMORY_MIN` is gone.
+- **Test**: `fx_scan.sh` runs 2,700 groups with `work_mem` of
+  64 kB: they spill to fx's files, and give the row store twin's
+  answer. With the floor, no fx file was made.

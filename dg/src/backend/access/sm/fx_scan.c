@@ -82,13 +82,6 @@
 namespace {
 
   /*
-   * The least bytes fx is given for a scan: fx's group table does not run
-   * with less than about 288 KiB (ISSUE 1.19), and a join aggregate halves
-   * what it has.
-   */
-  constexpr uint64_t SCAN_MEMORY_MIN = 1ull << 20;
-
-  /*
    * The bytes the text keys of one source may take, values and table. The
    * planner takes a text key of at most 100,000 distinct values by the
    * statistics: of 64 characters, this is room for about twice that. Past
@@ -443,15 +436,14 @@ static sm_source_t *open_sm_source(fx_run_t *run, uint64 *batches, Relation rel,
 
 /*
  * The bytes fx may take for a scan: work_mem times hash_mem_multiplier, the
- * budget of PostgreSQL's hash aggregate, and at least SCAN_MEMORY_MIN. A
- * join aggregate has one budget for the join and the aggregate over it, and
- * so gives each half.
+ * budget of PostgreSQL's hash aggregate. A join aggregate has one budget for
+ * the join and the aggregate over it, and so gives each half.
  */
 static uint64_t scan_memory() {
   const double bytes =
       static_cast<double>(tcb->guc.work_mem) * tcb->guc.hash_mem_multiplier *
       1024.0;
-  return std::max<uint64_t>(SCAN_MEMORY_MIN, static_cast<uint64_t>(bytes));
+  return static_cast<uint64_t>(bytes);
 }
 
 /* The spill fx is given: the groups, and the join's rows, that do not fit

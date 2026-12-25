@@ -308,16 +308,16 @@ TEST_CASE("spill: a seed splits a bucket") {
 }
 
 // Verify a full table stays full, and keeps its groups whole.
-// 1. Make 2,000 groups: the table is not full.
+// 1. Make 2,500 groups: the table is not full.
 // 2. Feed 4,000 keys, 1,000 of them known: the limit has no room for a
-//    table of the batch, so the table takes new groups to its threshold of
+//    larger table, so the table takes new groups to its threshold of
 //    2,730 (4,096 entries over the load factor), and goes full. The known
 //    keys find their rows, the others miss, in order.
 // 3. Feed known keys and unknown ones again: no group is made, and a key
 //    that missed misses again, with the same hash.
 TEST_CASE("spill: a full table stays full") {
   fx_group_table_t t;
-  t.init({TY_EVAL_I64}, 1, 300 * 1024);
+  t.init({TY_EVAL_I64}, 1, 170 * 1024);
   std::vector<uint32_t> sel(10000), miss(10000);
   std::vector<uint8_t *> addr(10000);
   for (uint32_t i = 0; i < 10000; ++i)
@@ -330,47 +330,47 @@ TEST_CASE("spill: a full table stays full") {
   };
   uint32_t nmiss = 0;
   // 1.
-  std::vector<int64_t> keys(2000);
-  for (int i = 0; i < 2000; ++i)
+  std::vector<int64_t> keys(2500);
+  for (int i = 0; i < 2500; ++i)
     keys[i] = i;
   feed(keys, nmiss);
   CHECK(0 == nmiss);
-  CHECK(2000 == t.count());
+  CHECK(2500 == t.count());
   CHECK(!t.full());
-  std::vector<uint8_t *> row(5000, nullptr);
-  for (int i = 0; i < 2000; ++i)
+  std::vector<uint8_t *> row(5500, nullptr);
+  for (int i = 0; i < 2500; ++i)
     row[i] = addr[i];
-  uint64_t hash_of[5000] = {};
+  uint64_t hash_of[5500] = {};
 
   // 2.
   keys.resize(4000);
   for (int i = 0; i < 4000; ++i)
-    keys[i] = 1000 + i;
+    keys[i] = 1500 + i;
   feed(keys, nmiss);
   CHECK(t.full());
   CHECK(2730 == t.count());
-  CHECK(2270 == nmiss); /* keys 2730..4999 */
+  CHECK(2770 == nmiss); /* keys 2730..5499 */
   for (uint32_t j = 0; j < nmiss; ++j) {
-    CHECK(j + 1730 == miss[j]);
+    CHECK(j + 1230 == miss[j]);
     hash_of[keys[miss[j]]] = t.hash(miss[j]);
   }
   for (int i = 0; i < 1000; ++i)
-    CHECK(row[1000 + i] == addr[i]);
-  for (int i = 1000; i < 1730; ++i)
-    row[1000 + i] = addr[i]; /* the groups made: keys 2000..2729 */
+    CHECK(row[1500 + i] == addr[i]);
+  for (int i = 1000; i < 1230; ++i)
+    row[1500 + i] = addr[i]; /* the groups made: keys 2500..2729 */
 
   // 3.
-  keys = {5, 4999, 1999, 2000, 3500, 0};
+  keys = {5, 5499, 2499, 2500, 3500, 0};
   feed(keys, nmiss);
   CHECK(2730 == t.count());
   CHECK(2 == nmiss);
   CHECK(1 == miss[0]);
   CHECK(4 == miss[1]);
-  CHECK(hash_of[4999] == t.hash(1));
+  CHECK(hash_of[5499] == t.hash(1));
   CHECK(hash_of[3500] == t.hash(4));
   CHECK(row[5] == addr[0]);
-  CHECK(row[1999] == addr[2]);
-  CHECK(row[2000] == addr[3]);
+  CHECK(row[2499] == addr[2]);
+  CHECK(row[2500] == addr[3]);
   CHECK(row[0] == addr[5]);
 }
 
@@ -378,7 +378,8 @@ TEST_CASE("spill: a full table stays full") {
 // step past an entry with its salt, so that a spill file keeps the input's.
 // 1. Find a key A and a key B whose hashes have the same salt and the same
 //    first place in a table of 4,096 entries.
-// 2. Make A a group, and fill the table with other keys.
+// 2. Make A a group, and fill the table of 4,096 entries with other keys:
+//    the limit has no room for a larger table.
 // 3. Feed B, then a key C that is in no group, with C's first place empty.
 // 4. Confirm both miss, B first.
 TEST_CASE("spill: misses in the order of the rows") {
@@ -420,7 +421,7 @@ TEST_CASE("spill: misses in the order of the rows") {
 
   // 2.
   fx_group_table_t t;
-  t.init({TY_EVAL_I64}, 1, 300 * 1024);
+  t.init({TY_EVAL_I64}, 1, 170 * 1024);
   std::vector<uint32_t> sel(10000), miss(10000);
   std::vector<uint8_t *> addr(10000);
   for (uint32_t i = 0; i < 10000; ++i)
@@ -432,13 +433,12 @@ TEST_CASE("spill: misses in the order of the rows") {
                                   addr.data(), miss.data(), nmiss));
   };
   uint32_t nmiss = 0;
-  std::vector<int64_t> keys(2000);
-  for (int i = 0; i < 2000; ++i)
+  std::vector<int64_t> keys(2500);
+  for (int i = 0; i < 2500; ++i)
     keys[i] = i;
   feed(keys, nmiss);
-  keys.resize(3000);
-  for (int i = 0; i < 3000; ++i)
-    keys[i] = 2000 + i;
+  for (int i = 0; i < 2500; ++i)
+    keys[i] = 2500 + i;
   feed(keys, nmiss);
   REQUIRE(t.full());
 
@@ -533,8 +533,8 @@ fx_plan_t group_plan() {
 // byte for byte, and that a group is given once (hop's hagg tests).
 // 1. Run 100,000 rows of 30,000 keys, with nulls, floats that tie, and
 //    every aggregate, with no limit.
-// 2. Run them with a limit of 600 KB and a fake spill: the table holds
-//    1,129 groups, so the files are read in a second level.
+// 2. Run them with a limit of 300 KB and a fake spill: the table holds
+//    about 1,180 groups, so the files are read in a second level.
 // 3. Confirm the two are equal, and that files were made on two levels.
 // 4. Confirm every file was deleted once, the bytes the host granted are
 //    those of the files it heard of, and each source closed once.
@@ -550,7 +550,7 @@ TEST_CASE("spill: past the limit, the same groups") {
   // 2.
   fake_spill_t fake;
   fx_plan_t plan = group_plan();
-  plan.memory_limit = 600 * 1024;
+  plan.memory_limit = 300 * 1024;
   plan.spill = spill_of(fake);
   mem_source_t s1 = source_of(d);
   REQUIRE(0 == collect(plan, s1, got));
@@ -570,8 +570,8 @@ TEST_CASE("spill: past the limit, the same groups") {
 
 // Verify a limit with room for one level gives the same groups, with the
 // files of the first level only.
-// 1. Run 100,000 rows of 6,000 keys with a limit of 600 KB: 1,129 groups
-//    stay, and the rest go to 16 files whose groups fit.
+// 1. Run 100,000 rows of 6,000 keys with a limit of 300 KB: about 1,180
+//    groups stay, and the rest go to 16 files whose groups fit.
 // 2. Confirm the groups equal those with no limit, and 16 files were made.
 TEST_CASE("spill: one level") {
   const data_t d = make_data(100000, 6000);
@@ -580,7 +580,7 @@ TEST_CASE("spill: one level") {
   REQUIRE(0 == collect(group_plan(), s0, want));
   fake_spill_t fake;
   fx_plan_t plan = group_plan();
-  plan.memory_limit = 600 * 1024;
+  plan.memory_limit = 300 * 1024;
   plan.spill = spill_of(fake);
   mem_source_t s1 = source_of(d);
   REQUIRE(0 == collect(plan, s1, got));
@@ -592,7 +592,7 @@ TEST_CASE("spill: one level") {
 // Verify a table that fills in the middle of a batch keeps a key whole: the
 // rows of a key are all in the table or all in a file.
 // 1. Make one batch of 10,000 rows: keys 0..4,999, then again.
-// 2. Run it with a limit that holds 1,129 groups.
+// 2. Run it with a limit that holds about 1,180 groups.
 // 3. Confirm the groups equal those of the plan with no limit.
 TEST_CASE("spill: a table that fills in a batch") {
   data_t d;
@@ -608,7 +608,7 @@ TEST_CASE("spill: a table that fills in a batch") {
   REQUIRE(0 == collect(group_plan(), s0, want));
   fake_spill_t fake;
   fx_plan_t plan = group_plan();
-  plan.memory_limit = 600 * 1024;
+  plan.memory_limit = 300 * 1024;
   plan.spill = spill_of(fake);
   mem_source_t s1 = source_of(d);
   REQUIRE(0 == collect(plan, s1, got));
@@ -771,6 +771,35 @@ TEST_CASE("spill: a limit that holds no group") {
   CHECK(-1 == collect(plan, s, got));
   CHECK(FX_ERR_LIMIT == fx_errnum());
   CHECK(0 == fake.live());
+}
+
+// Verify a small limit holds groups and spills: a block is a sixty-fourth
+// of the limit, and the first table may be smaller than 4,096 entries.
+// 1. Run 20,000 rows of 1,000 keys with no limit.
+// 2. Run them with limits from 1 KB to 280 KB and a fake spill.
+// 3. Confirm each gives the groups of the run with no limit, made files,
+//    and left none.
+TEST_CASE("spill: a small limit holds groups") {
+  const data_t d = make_data(20000, 1000);
+  groups_t want;
+  // 1.
+  mem_source_t s0 = source_of(d);
+  REQUIRE(0 == collect(group_plan(), s0, want));
+  for (uint64_t kb : {1, 8, 64, 128, 280}) {
+    // 2.
+    fake_spill_t fake;
+    fx_plan_t plan = group_plan();
+    plan.memory_limit = kb * 1024;
+    plan.spill = spill_of(fake);
+    mem_source_t s = source_of(d);
+    groups_t got;
+    INFO("limit ", kb, " KB");
+    REQUIRE(0 == collect(plan, s, got));
+    // 3.
+    CHECK(want == got);
+    CHECK(fake.gone.size() >= 16);
+    CHECK(0 == fake.live());
+  }
 }
 
 // Verify a plan that fits, and one with no keys, make no file, and a plan

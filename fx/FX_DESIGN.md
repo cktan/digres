@@ -149,10 +149,12 @@ a later round is made after groups of rows that came after it, so
 the order is not the order of first appearance. A caller must not
 rely on it.
 
-Memory: the blocks (256 KB each) and the table count against
-`plan.memory_limit`. fx checks before it takes a block or a
-bigger table. At the limit the table is full, and stays full:
-it makes no more groups.
+Memory: the blocks and the table count against
+`plan.memory_limit`. A block is a sixty-fourth of the limit, at
+most 256 KB, and at least one row. The first table has 4,096
+entries, or the largest that fits, down to 2. fx checks before
+it takes a block or a bigger table. At the limit the table is
+full, and stays full: it makes no more groups.
 
 A plan with a spill (`fx_spill_t`) goes on, as hop's hash
 aggregation does (`SPILL_PLAN.md`):
@@ -190,7 +192,7 @@ its limit on temporary files and look for a cancel: dg's
 | Keys | int2, int4, int8, bool | any type |
 | Null bits | 1 means null: no null, zero bytes | 1 means valid |
 | Equality | bytes, and null equals null | `NOT DISTINCT FROM` |
-| Blocks | 256 KB, never moved | its buffer manager's |
+| Blocks | a sixty-fourth of the limit, at most 256 KB, never moved | its buffer manager's |
 
 The spill follows hop's hash aggregation (the author's), and not
 DuckDB's: a group is never in two places, so no state is

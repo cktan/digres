@@ -809,24 +809,45 @@ PostgreSQL's executor in the trials.
 
 ### 1.19 `fx_group_table_t` rejects small `memory_limit` values
 
-**In progress since 2026-12-25 (P3), found by inspection of
-`12acd6db`.** Grouped aggregation fails with `FX_ERR_LIMIT` (`the
-memory limit holds no group`) whenever `memory_limit` is below
-about 288 KiB.
+**Closed 2026-12-25 (was P3), found by inspection of `12acd6db`,
+reproduced on `282adead`.** Grouped aggregation failed with
+`FX_ERR_LIMIT` (`the memory limit holds no group`) whenever
+`memory_limit` was below about 288 KiB.
 
 **Cause.** Unlike `fx_join.cc`, which scales `block_bytes` to
-`min(256 KiB, memory_limit / 64)`,
-[`fx_group_table_t::init()`][fx-group-init] fixes `BLOCK_BYTES`
-at 256 KiB and `INITIAL_CAPACITY` at 4,096 entries (32 KiB).
-[`entries_fit()`][fx-group-fit] always returns false below 288
-KiB, even when the limit can hold many groups.
+`min(256 KiB, memory_limit / 64)`, `fx_group_table_t::init()`
+fixed a block of rows at 256 KiB, and the first table at 4,096
+entries (32 KiB). `entries_fit()` was always false below 288
+KiB, even when the limit could hold many groups. dg kept fx's
+budget at 1 MiB or more for this reason, below `work_mem` times
+`hash_mem_multiplier` when `work_mem` is small.
 
-**What closes it.** Scale `m_block_bytes` and the initial hash
-table capacity down when `memory_limit` is small, matching
-`fx_join.cc`.
+**The fix.**
 
-[fx-group-init]: fx/src/fx_group.cc#L136
-[fx-group-fit]: fx/src/fx_group.cc#L151
+- **A block is a sixty-fourth of the limit,** at most 256 KiB,
+  and at least one row ([`init()`][fx-group-init]), as in
+  `fx_join.cc`. At dg's default budget of 8 MB a block is 128
+  KiB, and the table holds more groups before it spills.
+- **The first table may be smaller than 4,096 entries,** down to
+  2, the smallest that takes a group
+  ([`find_or_create()`][fx-group-least]). A limit with room for
+  4,096 entries takes them, as before.
+- **dg gives fx `work_mem` times `hash_mem_multiplier`** with no
+  floor ([`scan_memory()`][fx-scan-memory]): 128 kB at the least
+  `work_mem` of 64 kB.
+
+**Tests.** `test_spill.cc`: 1,000 keys under limits from 1 KB to
+280 KB give the groups of the run with no limit, through files;
+before the fix 1 KB failed. Four tests are moved to 170 KB and
+300 KB, so that the table keeps the shape they test: it holds
+about 1,180 groups at 300 KB, and at 170 KB it fills to its
+threshold of 2,730 groups. `fx_scan.sh`: 2,700 groups with
+`work_mem` of 64 kB give the row store twin's answer through fx's
+files; with the floor no fx file was made.
+
+[fx-group-init]: fx/src/fx_group.cc#L141
+[fx-group-least]: fx/src/fx_group.cc#L322
+[fx-scan-memory]: dg/src/backend/access/sm/fx_scan.c#L442
 
 ### 1.20 Skipped and abandoned FX join spill files stay on disk until root close
 
@@ -1568,14 +1589,13 @@ distinct text key for the whole scan with no limit.
 
 **The fix.**
 
-- **The budget is `work_mem` times `hash_mem_multiplier`,** as for
-  PostgreSQL's hash aggregate: 8 MB at the defaults, and at least
-  1 MiB, as the group table fails below about 288 KiB (issue
-  1.19). A join aggregate has one budget, and the join and the
-  aggregate each take half. This costs speed at the defaults: a
-  join or a group by of more than 8 MB (4 MB for each of a join
-  aggregate) now spills, and ran in memory before. The user chose
-  it on 2026-12-24.
+- **The budget is `work_mem` times `hash_mem_multiplier`,** as
+  for PostgreSQL's hash aggregate: 8 MB at the defaults, and 128
+  kB at the least `work_mem` (issue 1.19). A join aggregate has
+  one budget, and the join and the aggregate each take half. This
+  costs speed at the defaults: a join or a group by of more than
+  8 MB (4 MB for each of a join aggregate) now spills, and ran in
+  memory before. The user chose it on 2026-12-24.
 - **A hot key stays in memory.** With the smaller budget, a build
   side of about 100,000 rows of one key failed with `the build
   rows of one key outgrow the memory limit`, and PostgreSQL's hash
