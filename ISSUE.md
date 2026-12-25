@@ -4203,32 +4203,33 @@ restart, as the waits together are 1 s past it.
 
 ### dg issue 103: a timeout in a bulk load's final sort gives sm's error
 
-**In progress since 2026-12-25 (P3), seen on 2026-12-23 and
+**Closed 2026-12-25 (was P3), seen on 2026-12-23 and
 2026-12-25.** The check "statement_timeout ends a load" in
-`dg/test/copy_alarm.sh` failed in a run of dg's suite. The `COPY` got `could not end a bulk
-load: sort: interrupted`, not `canceling statement due to
-statement timeout`. The load ends, as it must: only the message
-is wrong.
-
-**Reproduction.** Not reproduced. Server group 4 passed in 2 runs
-alone, and the check passed in 2 runs of the full suite since.
+`dg/test/copy_alarm.sh` failed in runs of dg's suite. The `COPY`
+got `could not end a bulk load: sort: interrupted`, not
+`canceling statement due to statement timeout`. The load ended,
+as it must: only the message was wrong.
 
 **Cause.** A timeout that fires in the load's final sort ends the
-sort with `SM_ERR_INTERRUPTED`. `smstore_load_end()` [raises sm's
-error][load-end] at once. The other calls into sm go through
-[`waiting()`][waiting], which calls `CHECK_FOR_INTERRUPTS()` on
-that error, so PostgreSQL raises the timeout's own error. The
-check's timeout is a tenth of the first `COPY`'s time: it fires
-in the final sort only when this `COPY` adds its rows faster
-than that, as on a loaded machine whose first `COPY` was slow.
+sort with `SM_ERR_INTERRUPTED`. `smstore_load_end()` raised sm's
+error at once. The other calls into sm go through `waiting()`,
+which calls `CHECK_FOR_INTERRUPTS()` on that error, so PostgreSQL
+raises the timeout's own error.
 
-**What closes it.** In `smstore_load_end()`, call
+**The fix.** [`smstore_load_end()`][load-end] calls
 `CHECK_FOR_INTERRUPTS()` when the load's end fails with
-`SM_ERR_INTERRUPTED`, before sm's error is raised. Test it in
-`copy_alarm.sh` with a timeout that fires in the final sort.
+`SM_ERR_INTERRUPTED`, before it raises sm's error. It does not
+call the end again, as `waiting()` would: the load is over.
 
-[load-end]: dg/src/backend/access/sm/smstore.c#L3439
-[waiting]: dg/src/backend/access/sm/smstore.c#L479
+**Tests.** `copy_alarm.sh` runs a `COPY` under a
+`statement_timeout` at 8 points across the last half of the first
+`COPY`'s time. Each one loads its rows, or ends with PostgreSQL's
+timeout error and leaves the table empty. On the old code, 3 of
+the 8 fell in the final sort and got sm's error. The scenario
+reaches only dg: sm's error is right, and only dg turns it into
+PostgreSQL's.
+
+[load-end]: dg/src/backend/access/sm/smstore.c#L3438
 
 ### dg issue 104: copy_alarm.sh times its first COPY by the wall clock
 

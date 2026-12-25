@@ -18,6 +18,10 @@
 #    indexes: every row is in once, and in each index.
 # 6. A statement_timeout of a tenth of the COPY's time still ends it, as a
 #    timeout, and the table stays empty.
+# 7. For 8 values of d across the last half of the COPY's time, where its
+#    final sort runs, COPY under a statement_timeout of d ms: it loads its
+#    rows, or ends as a timeout, PostgreSQL's error, with the table empty
+#    (../ISSUE.md, dg issue 103).
 # Sourced by server.sh, using its server, local_psql and fail.
 seq 1 100000 | awk '{ print $1 "\t" $1 % 1000 "\trow" $1 }' > "$work/ca.tsv"
 local_psql -c 'create table ca0 (a int4 primary key, b int4, c text)' \
@@ -64,3 +68,14 @@ out=$(local_psql -c 'create table ca_timeout (a int4 primary key, b int4, c text
 echo "timeout: $out" >> "$work/ca.out"
 grep -q 'canceling statement due to statement timeout.* 0 $' <<< "$out" ||
   fail "copy alarm: statement_timeout ends a load: $out"
+for i in $(seq 8); do
+  d=$((copy_ms / 2 + i * copy_ms / 16 + 1))
+  out=$(local_psql -c "create table ca_end_$i (a int4 primary key, b int4, c text)" \
+    -c "set statement_timeout = '${d}ms'" \
+    -c "copy ca_end_$i from '$work/ca.tsv'" -c 'set statement_timeout = 0' \
+    -c "select count(*) from ca_end_$i" 2>&1 | tr '\n' ' ')
+  echo "end $d: $out" >> "$work/ca.out"
+  grep -Eq 'COPY 100000 SET 100000 $|canceling statement due to statement timeout.* 0 $' \
+    <<< "$out" ||
+    fail "copy alarm: a timeout at ${d}ms of ${copy_ms}ms ends a load: $out"
+done

@@ -3429,6 +3429,11 @@ void smstore_load(Relation rel, TupleTableSlot **slots, int n) {
 /*
  * End the bulk load begun on rel, if one is: its rows are in the table, and
  * a key that two of them share fails here.
+ * 1. End the load in sm.  Its final sort stops on an interrupt, with
+ *    SM_ERR_INTERRUPTED, and the load is over: it is not called again.
+ * 2. On that error, call CHECK_FOR_INTERRUPTS(): it raises the error a
+ *    cancel, an end or a timeout calls for, as waiting() does.
+ * 3. Else, or if the interrupt called for nothing, raise sm's error.
  */
 void smstore_load_end(Relation rel) {
   Oid oid = RelationGetRelid(rel);
@@ -3436,8 +3441,11 @@ void smstore_load_end(Relation rel) {
   if (load_oid != oid)
     return;
   load_oid = InvalidOid;
-  if (sm_tbl_load_end(open_table(oid, SM_LOCKMODE_IX)) != 0)
-    load_error(rel, NULL, "end a bulk load");
+  if (sm_tbl_load_end(open_table(oid, SM_LOCKMODE_IX)) == 0)
+    return;
+  if (sm_errnum() == SM_ERR_INTERRUPTED)
+    CHECK_FOR_INTERRUPTS();
+  load_error(rel, NULL, "end a bulk load");
 }
 
 /*
