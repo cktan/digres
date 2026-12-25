@@ -809,9 +809,10 @@ PostgreSQL's executor in the trials.
 
 ### 1.19 `fx_group_table_t` rejects small `memory_limit` values
 
-**Open (P3), found by inspection of `12acd6db`.** Grouped
-aggregation fails with `FX_ERR_LIMIT` (`the memory limit holds no
-group`) whenever `memory_limit` is below about 288 KiB.
+**In progress since 2026-12-25 (P3), found by inspection of
+`12acd6db`.** Grouped aggregation fails with `FX_ERR_LIMIT` (`the
+memory limit holds no group`) whenever `memory_limit` is below
+about 288 KiB.
 
 **Cause.** Unlike `fx_join.cc`, which scales `block_bytes` to
 `min(256 KiB, memory_limit / 64)`,
