@@ -4181,9 +4181,9 @@ restart, as the waits together are 1 s past it.
 
 ### dg issue 103: a timeout in a bulk load's final sort gives sm's error
 
-**Open (P3), seen once on 2026-12-23.** The check
-"statement_timeout ends a load" in `dg/test/copy_alarm.sh` failed
-in a run of dg's suite. The `COPY` got `could not end a bulk
+**In progress since 2026-12-25 (P3), seen on 2026-12-23 and
+2026-12-25.** The check "statement_timeout ends a load" in
+`dg/test/copy_alarm.sh` failed in a run of dg's suite. The `COPY` got `could not end a bulk
 load: sort: interrupted`, not `canceling statement due to
 statement timeout`. The load ends, as it must: only the message
 is wrong.
