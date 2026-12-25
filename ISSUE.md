@@ -830,9 +830,9 @@ table capacity down when `memory_limit` is small, matching
 
 ### 1.20 Skipped and abandoned FX join spill files stay on disk until root close
 
-**Open (P3), found by inspection of `12acd6db`.** Unneeded join
-spill files remain open on disk and count against
-`temp_file_limit` until the root join closes.
+**In progress since 2026-12-25 (P3), found by inspection of
+`12acd6db`.** Unneeded join spill files remain open on disk and
+count against `temp_file_limit` until the root join closes.
 
 **Cause.** [`open_next_child()`][fx-join-skip] skips partitions
 with `!run` without dropping their spill files, and
