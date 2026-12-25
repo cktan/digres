@@ -683,6 +683,13 @@ void sealer_count(const catalog_t *cat, uint64_t oid, const col_delta_t &d,
                   uint64_t commit_ts);
 
 /*
+ * For tests: cat's seal job calls fn before each attempt. An fn that
+ * returns -1, with the error set, fails the attempt in tbl_seal's
+ * place. A no-op with no sealer.
+ */
+void sealer_test_before_seal(const catalog_t *cat, std::function<int()> fn);
+
+/*
  * tbl_seal (sm3.h), and with too few rows, found is the rows, bytes and
  * total bytes the delta store holds: the sealer counts them again.
  */

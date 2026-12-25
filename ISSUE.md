@@ -4028,33 +4028,20 @@ a clustered column has no gap", and the ranges of
 `dg/test/estimate_drift.sh`.
 ### dg issue 97: a failed seal retry can discard a commit's count later
 
-**In progress since 2026-12-25 (P3), reproduced on `10efbe2c`
-with injected errors.** After both seal attempts fail, a commit that reports its
-count after the job ends can still lose that count.
+**Closed 2026-12-25 (was P3).** After both attempts of a seal
+job failed, a commit that reported its count later could lose
+it. All 100 rows of a full row group stayed in the delta store.
 
-**Reproduction.** Queue a seal and remove its rows while the
-worker waits. Commit 99 fresh rows with a threshold of 100.
-Run the seal job from the commit callback before sm3 hands
-over the count. Inject a retryable error before the first
-scan and a terminal error before the retry scan. After the
-job ends, let the commit report its count and insert one
-more row. All 100 rows stay in the delta store. With a
-single terminal error, the last insert seals the group.
+**Cause.** The retry saved the first failed attempt's cut as the
+cut to give back. The sealer then filtered a commit at or below
+it, although no scan had covered that commit.
 
-**Cause.** [The retry][seal-retry-cut] saves the first failed
-attempt's cut as `was_cut`. The terminal error restores that
-cut. A commit at or below it is still filtered, though no
-scan covered it.
+`seal_table()` now gives back the cut of the last scan that
+ended. The test in `sm/sm3/test/test_colstore.cc` injects both
+errors with `sealer_test_before_seal()`.
 
-A failed seal can also lose counts that arrive while its
-attempts are in flight. A later scan can queue the seal
-again in either case.
-
-**What closes it.** Restore the last cut from before the
-failed attempts. Test a count that arrives after both
-attempts have failed.
-
-[seal-retry-cut]: sm/sm3/src/colstore/sealer.cc#L169
+A count that arrives while the attempts are in flight can still
+be lost. A later scan queues the seal again.
 
 ### dg issue 99: collecting row group stats can reject a wide bulk load
 

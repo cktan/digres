@@ -4583,6 +4583,58 @@ TEST_CASE("rows a seal job saw are not counted again when their commit "
   sm3::sealer_detach(db.cat);
 }
 
+// Verify a commit's count that arrives after both attempts of a seal job
+// failed is not discarded (dg issue 97).
+// 1. Attach a sealer, with row groups of 100 rows, whose worker waits at a
+//    gate before its first job. The first attempt fails with a retryable
+//    error, and the retry with an error that is not.
+// 2. Commit 100 rows, which queues the seal. Delete them.
+// 3. Commit 99 rows, and when the commit is visible, and sm3 has not
+//    counted it, open the gate and wait for the sealer: the job fails.
+// 4. Commit one row: 100 are counted, and the table is sealed.
+TEST_CASE("a failed seal retry does not discard a later commit's count") {
+  col_db_t db(100);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  sm1::env_t *env = db.env();
+  // 1. The gate, and the errors.
+  std::promise<void> open_gate;
+  std::shared_future<void> gate = open_gate.get_future().share();
+  REQUIRE(sm3::sealer_attach(db.cat, [env, gate]() -> sm1::session_t * {
+            gate.wait();
+            sm1::session_t *s = nullptr;
+            return sm1::opendb(env, "db", s) == 0 ? s : nullptr;
+          }) == 0);
+  std::atomic<int> attempts = 0;
+  sm3::sealer_test_before_seal(db.cat, [&] {
+    switch (attempts++) {
+    case 0:
+      return sm1::seterr(sm1::SM_ERR_CONFLICT, "injected");
+    case 1:
+      return sm1::seterr(sm1::SM_ERR_IO, "injected");
+    default:
+      return 0;
+    }
+  });
+  // 2. The rows.
+  insert_rows(db, c, 0, 100);
+  std::vector<uint64_t> ids = table_ids(db, c);
+  delete_ids(db, c, ids);
+  // 3. The job, between the commit and its count.
+  insert_rows(db, c, 100, 199, [&] {
+    open_gate.set_value();
+    sm3::sealer_wait_idle(db.cat);
+  });
+  CHECK(attempts == 2);
+  CHECK(row_groups(db, c) == 0);
+  // 4. One row.
+  insert_rows(db, c, 199, 200);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, c) == 1);
+  sm3::sealer_detach(db.cat);
+}
+
 // Verify the seal counts of deep savepoints are added to the depth above
 // once each, not again at every level (dg issue 55).
 // 1. Put an entry for each depth 0 to 256 in a session's count stack, each

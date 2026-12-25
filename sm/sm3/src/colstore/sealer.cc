@@ -75,6 +75,7 @@ struct sealer_t {
   std::unordered_map<uint64_t, uint64_t> cut;
   /* Jobs of a table in a row that found too few rows (dg issue 52). */
   std::unordered_map<uint64_t, uint32_t> fruitless;
+  std::function<int()> test_before_seal; /* empty outside tests */
   bool stop = false;
   bool busy = false; /* a table is being sealed */
   std::thread thread;
@@ -160,29 +161,38 @@ void count_found(sealer_t *z, uint64_t oid, const col_delta_t &found,
  *    not counted. A commit above it counts, though the scan may see it
  *    too, if it is visible before the scan takes its snapshot: a gap of
  *    a few microseconds.
- * A seal that fails for good gives back the cut: its scan did not give
- * its rows to the count.
+ * A seal that fails for good gives back the cut of the last scan that
+ * ended, or of the last job: no attempt since gave its rows to the count
+ * (dg issue 97). The cut of a failed first attempt is not that cut.
  */
 void seal_table(sealer_t *z, session_t *ss, uint64_t oid) {
   int retries = 1;
   bool any_sealed = false;
+  uint64_t was_cut = 0; /* the cut to give back */
+  {
+    std::lock_guard<std::mutex> h(z->mu);
+    was_cut = z->cut[oid];
+  }
   for (;;) {
     bool sealed = false;
     col_delta_t found;
-    uint64_t was_cut = 0;
+    uint64_t scan_cut = 0;
+    std::function<int()> before;
     {
       std::lock_guard<std::mutex> h(z->mu);
       z->counts.erase(oid);
       uint64_t &cut = z->cut[oid];
-      was_cut = cut;
       cut = std::max(cut, sm1::visible_ts(ss->sm1));
+      scan_cut = cut;
+      before = z->test_before_seal;
     }
-    if (tbl_seal(ss, oid, sealed, found) == 0) {
+    if ((!before || before() == 0) && tbl_seal(ss, oid, sealed, found) == 0) {
       if (!sealed) {
         count_found(z, oid, found, any_sealed);
         return;
       }
       any_sealed = true;
+      was_cut = scan_cut;
       continue;
     }
     bool again = sm1::retryable() == 1 && retries-- > 0;
@@ -611,6 +621,16 @@ void sealer_enqueue_fold(const catalog_t *cat, uint64_t oid, uint64_t rg_id,
   if (z) {
     std::lock_guard<std::mutex> h(z->mu);
     enqueue_locked(z, oid, rg_id, ver, job_fold);
+  }
+}
+
+/* Set the seal job's test hook; see colstore.h. */
+void sealer_test_before_seal(const catalog_t *cat, std::function<int()> fn) {
+  std::lock_guard<std::mutex> g(g_mu);
+  sealer_t *z = sealer_of(cat);
+  if (z) {
+    std::lock_guard<std::mutex> h(z->mu);
+    z->test_before_seal = std::move(fn);
   }
 }
 
