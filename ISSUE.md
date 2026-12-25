@@ -4177,7 +4177,7 @@ values only, which hold at most 17 digits.
 
 ### dg issue 102: server.sh's lock_timeout restart check fails under load
 
-**Open (P3), seen once on `312531cb`.** The check "lock_timeout
+**In progress since 2026-12-25 (P3), seen once on `312531cb`.** The check "lock_timeout
 restarts for each wait of a statement" in `dg/test/server.sh`
 failed in a run of dg's suite. The third session's update got
 `canceling statement due to lock timeout`, not `UPDATE 2`.
