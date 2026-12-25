@@ -14,6 +14,7 @@
 #include "doctest.h"
 #include "sm3.h"
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <random>
@@ -196,6 +197,41 @@ TEST_CASE("a dense table is counted exactly, from runs within the budget") {
   CHECK(s.rows.size() == 3000);
   CHECK(s.live_rows == 60000.0);
   CHECK(s.avg_row_bytes > 0);
+}
+
+TEST_CASE("a sample without a primary key leaves few gaps") {
+  // Verify the runs are short, so many of them spread the sample over a
+  // table whose values follow its _ids (dg issue 96).
+  // 1. Fill 60,000 rows and sample for target 10, 3,000 rows: the
+  //    budget does not cover the table.
+  // 2. Cut the _ids into 100 parts: fewer than 30 have no kept row.
+  //    Runs of 8 KB, a dozen of them, would leave about 80 empty.
+  sample_db_t db;
+  db.fill(60000);
+  sm3::sample_t s = db.sample(10);
+  CHECK_FALSE(s.whole);
+  REQUIRE(s.rows.size() == 3000);
+  std::vector<int> part(100, 0);
+  for (const sm3::sample_row_t &r : s.rows) {
+    part[(r.id - 1) / 600]++;
+  }
+  CHECK(std::count(part.begin(), part.end(), 0) < 30);
+}
+
+TEST_CASE("a keyed table's sample reads three times the rows it keeps") {
+  // Verify a sample by slots draws its rows from more of the table than
+  // it needs to fill itself (dg issue 96).
+  // 1. Fill 200,000 rows, and compact them into sorted files.
+  // 2. Sample for target 30, 9,000 rows: it reads 27,000 rows or more,
+  //    within the budget, and keeps 9,000.
+  sample_db_t db(true);
+  db.fill(200000);
+  db.compact();
+  sm3::sample_t s = db.sample(30);
+  CHECK_FALSE(s.whole);
+  CHECK(s.rows_read >= 27000);
+  CHECK(s.rows_read <= budget(30));
+  CHECK(s.rows.size() == 9000);
 }
 
 TEST_CASE("a table the budget covers is read whole, its sample uniform") {

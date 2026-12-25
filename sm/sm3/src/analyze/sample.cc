@@ -30,8 +30,22 @@
 
 namespace {
 
-/* The bytes of a PostgreSQL page, whose rows a run is as many as. */
+/*
+ * The bytes of the rows of a run of _ids. It is short, so that the
+ * sample comes from many places: a histogram of a column that follows
+ * the _ids has gaps when a few long runs give the sample.
+ */
+constexpr uint64_t run_bytes = 512;
+
+/* The bytes of a slot of a keyed table: a PostgreSQL page's. */
 constexpr uint64_t page_bytes = 8192;
+
+/*
+ * The rows a keyed sample reads, as a multiple of the rows it keeps:
+ * the slots cannot be made short, as sm1's size estimates place their
+ * ends to a data block, so it reads more of them.
+ */
+constexpr uint64_t keyed_read_factor = 3;
 
 /* The slots of a keyed table's bytes a pilot reads first. */
 constexpr uint64_t pilot_slots = 30;
@@ -257,6 +271,7 @@ int sample_by_key(sm3::table_t *table, uint64_t want, std::mt19937_64 &rng,
       s, std::max<uint64_t>(chosen.size(),
                             static_cast<uint64_t>(std::ceil(
                                 sm3::budget_factor * want / per_slot()))));
+  const uint64_t target_rows = keyed_read_factor * want;
   if (max_slots == s) {
     out.rows.clear();
     out.rows_read = 0;
@@ -280,11 +295,11 @@ int sample_by_key(sm3::table_t *table, uint64_t want, std::mt19937_64 &rng,
     out.live_rows = static_cast<double>(out.rows_read);
     out.runs = s;
   } else {
-    // 3. More slots by Floyd while the rows fall short and the
-    // budget lasts, as many as the rows a slot says.
-    while (out.rows_read < want && chosen.size() < max_slots) {
+    // 3. More slots by Floyd until the rows read are target_rows,
+    // while the budget lasts, as many as the rows a slot says.
+    while (out.rows_read < target_rows && chosen.size() < max_slots) {
       uint64_t more = static_cast<uint64_t>(std::ceil(
-          1.2 * static_cast<double>(want - out.rows_read) / per_slot()));
+          1.2 * static_cast<double>(target_rows - out.rows_read) / per_slot()));
       next = more_slots(
           s, chosen, std::clamp<uint64_t>(more, 1, max_slots - chosen.size()),
           rng);
@@ -577,10 +592,10 @@ int sample_table(table_t *table, int32_t target, std::mt19937_64 &rng,
     return -1;
   }
 
-  // 2. The run length: an 8 KB page's rows at the pilot's width; a
+  // 2. The run length: run_bytes of rows at the pilot's width; a
   // pilot that found nothing live gives single _ids.
-  uint64_t w0 = live0 > 0 ? std::max<uint64_t>(1, bytes0 / live0) : page_bytes;
-  uint64_t b = std::min(n, std::max<uint64_t>(1, page_bytes / w0));
+  uint64_t w0 = live0 > 0 ? std::max<uint64_t>(1, bytes0 / live0) : run_bytes;
+  uint64_t b = std::min(n, std::max<uint64_t>(1, run_bytes / w0));
   out.run_length = static_cast<int32_t>(b);
 
   // 3. The slots, and how many of them the budget allows read.

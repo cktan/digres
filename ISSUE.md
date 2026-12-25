@@ -4018,10 +4018,11 @@ the run before.
 
 ### dg issue 96: a range of a clustered column is estimated badly
 
-**In progress since 2026-12-25 for a row store table (P3);
-fixed for a column store table
-on 2026-12-21.** The planner's estimate of a range can be far from
-the true rows, for a column that grows with the row number.
+**Open for a row store table with a primary key (P3). Fixed for a
+column store table on 2026-12-21, and for a row store table with
+no primary key on 2026-12-25.** The planner's estimate of a range
+can be far from the true rows, for a column that grows with the
+row number.
 
 **Reproduction.** Make a table of 3,000,000 rows with a column
 that grows at a rate that changes every 10,000 rows. Run `ANALYZE`
@@ -4036,21 +4037,42 @@ estimate over the true rows, for 5 runs of `ANALYZE`:
 | PostgreSQL 18.6 | 0.40 | 1.02 | 1.48 |
 
 **Cause.** `ANALYZE` of a column store table read 100 of the 300
-row groups, and the others left gaps in the histogram. The cause
-for the row store was not looked at. Its sample is of runs of
-rows, not of rows drawn one by one
-([`sm/STATISTICS.md`](sm/STATISTICS.md#94-the-sample) §9.4).
+row groups, and the others left gaps in the histogram. A row
+store table had the same fault in another form. Its sample of
+30,000 rows came from about 60 runs of 8 KB, so a histogram of
+100 parts had gaps. PostgreSQL reads every page of a table of
+this size.
 
 **The fix.** Each row group stores 30 random rows, and `ANALYZE`
 samples those of every row group
-([`sm/COLSTATS_PLAN.md`](sm/COLSTATS_PLAN.md)). The error left is
-that of a histogram of 100 parts, as PostgreSQL's is.
+([`sm/COLSTATS_PLAN.md`](sm/COLSTATS_PLAN.md)). A row store's run
+is now 512 bytes of rows, not 8 KB. A table with a primary key
+now reads three times the rows that its sample keeps
+([`sm/STATISTICS.md`](sm/STATISTICS.md#94-the-sample) §9.4).
 
-**What closes it.** For the row store, find the cause first.
+**What is left.** Measured on 2026-12-25 on a release build, with
+warm caches, with and without a primary key:
+
+| Row store table | 5th percentile | Median | 95th percentile | `ANALYZE` |
+| --- | --- | --- | --- | --- |
+| no primary key, before | 0.11 | 0.48 | 2.95 | 20 ms |
+| no primary key, fixed | 0.52 | 1.00 | 1.53 | 23 ms |
+| primary key, before | 0.12 | 0.62 | 3.09 | 83 ms |
+| primary key, fixed | 0.28 | 0.95 | 2.13 | 239 ms |
+
+A slot of a keyed table cannot be shorter than a data block, and
+each slot costs a search for its ends. Reading ten times the rows
+gave 0.44 and 1.62, at 600 ms.
+
+**What closes it.** A cheaper way to place the slots of a keyed
+table, or a finer one.
 
 **Tests.** `sm/sm3/test/test_colstore.cc`, "ANALYZE's histogram of
 a clustered column has no gap", and the ranges of
-`dg/test/estimate_drift.sh`.
+`dg/test/estimate_drift.sh`. For a row store,
+`sm/sm3/test/test_sample.cc`, "a sample without a primary key
+leaves few gaps" and "a keyed table's sample reads three times
+the rows it keeps".
 ### dg issue 97: a failed seal retry can discard a commit's count later
 
 **Closed 2026-12-25 (was P3).** After both attempts of a seal

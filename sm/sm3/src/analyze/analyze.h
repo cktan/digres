@@ -81,7 +81,8 @@ struct sample_t {
  * (../ROWSTORE.md §2.6): each a page's share of its bytes, the
  * rows between the keys at its two ends (tbl_keys_at), chosen by
  * Floyd's algorithm as runs are, after a pilot of a few that
- * measures the rows a slot. Its rows are estimated as the rows
+ * measures the rows a slot. It reads three times the rows it keeps,
+ * within the budget. Its rows are estimated as the rows
  * read per byte the slots read span, by sm1's estimate, times the
  * bytes of all of them: a slot spans whole data blocks, as the
  * estimate resolves its ends, not a page's share exactly.

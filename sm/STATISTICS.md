@@ -335,9 +335,10 @@ page's worth, as PostgreSQL's block is.
   to a data block or so, with no row read and no flush
   (`sm2::rel_keys_at`).
 - A pilot of 30 slots gives the rows a slot; slots are then
-  drawn at random within the same budget as runs, and read in
-  key order through one forward cursor that seeks each slot's
-  start. A table the budget covers is read whole.
+  drawn at random within the same budget as runs, until they
+  give three times the rows wanted, and read in key order
+  through one forward cursor that seeks each slot's start. A
+  table the budget covers is read whole.
 - The rows read over the bytes the slots span gives the row
   count of §3.2. A reservoir keeps a uniform subset, as above.
 - TABLESAMPLE picks its blocks the same way: SYSTEM's are
@@ -367,10 +368,13 @@ rows — sm's run of about that length, not a run of one. And
 for a table of fewer than `targrows` blocks, 240 MB at the
 default target, it reads every block there is.
 
-So the clustering a long run brings is not a cost sm would
-be paying and PostgreSQL would not. Matching PostgreSQL means
-a run of roughly the rows in 8 KB, and §6 measures what that
-costs and what it does to a distinct count.
+**But sm's runs are now short, 512 bytes of rows.** Matching
+PostgreSQL's 8 KB was not enough. For a table of fewer than
+`targrows` blocks, PostgreSQL reads every block and thins the
+rows, so its sample is spread over the whole table. A table of
+3,000,000 rows gave sm about 60 runs of 8 KB, and a histogram
+of a clustered column had large gaps (`../ISSUE.md`, dg issue
+96). Runs of 512 bytes give about 1,000.
 
 **A sparse table needs more runs than rows wanted.** The
 reservoir handles a sample that comes out too big; too small
@@ -1122,12 +1126,13 @@ A table without a primary key is sampled so:
    live fraction `f0` and an average row bytes `w0`. It costs
    some 4 ms on ten million `_id`s (§6, experiment 4), and is not
    part of the sample.
-2. **Set the run length.** `B = max(1, 8192 / w0)`, at most `N`:
-   the rows of an 8 KB page at that width. This matches the
-   clustering of PostgreSQL's own sampler (§3.3), so a distinct
-   count here is biased as PostgreSQL's is and no more. `w0` is
-   the stored row as sm2 encodes it, uncompressed, as a heap page
-   holds it.
+2. **Set the run length.** `B = max(1, 512 / w0)`, at most `N`:
+   the rows of 512 bytes at that width. `w0` is the stored row as
+   sm2 encodes it, uncompressed. The runs are short so that the
+   sample comes from many places. A run of 8 KB gave a table of
+   3,000,000 rows about 60 runs, and a histogram of a column that
+   follows the `_id`s had large gaps (`../ISSUE.md`, dg issue
+   96).
 3. **Set the run count.** `k = ⌈1.2 × 300 × target / (B × f0)⌉`.
    Dividing by `f0` is the sparse-table rule: a table with nine
    `_id`s in ten dead gets ten times the runs. The 1.2 is margin
@@ -1177,9 +1182,12 @@ A table with a primary key is sampled so:
    slots. A table the budget covers is read whole, by one scan
    that keeps every row in the reservoir's draw, and counted
    exactly.
-4. **Draw more slots** while the rows fall short and the budget
-   lasts, as for runs. They are read through one forward cursor
-   in key order, which seeks each slot's start.
+4. **Draw more slots** until the rows read are three times the
+   rows wanted, while the budget lasts. A slot cannot be made
+   shorter than a data block, so the sample reads more slots to
+   spread over the table (dg issue 96). They are read through
+   one forward cursor in key order, which seeks each slot's
+   start.
 5. **Count the rows.** The row count is the rows read per byte
    the slots span, by the same estimate, times the table's bytes.
    With no byte spanned, it is the rows a slot, times the slots.
