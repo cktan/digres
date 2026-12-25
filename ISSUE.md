@@ -1558,8 +1558,9 @@ table drop and RG retirement.
 
 ### 2.10 Pruning reads filter keys before zonemaps, and plain fixed chunks prefix each value
 
-**Open (P3), found by inspection of `12acd6db`.** Two avoidable
-per-RG overheads remain on the scan and encode paths:
+**In progress since 2026-12-25 (P3), found by inspection of
+`12acd6db`.** Two avoidable per-RG overheads remain on the scan
+and encode paths:
 
 1. [`may_hold()`][may-hold-order] reads the filter key from
    RocksDB before testing the in-memory zonemap, paying a
