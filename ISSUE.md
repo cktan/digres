@@ -1558,26 +1558,51 @@ table drop and RG retirement.
 
 ### 2.10 Pruning reads filter keys before zonemaps, and plain fixed chunks prefix each value
 
-**In progress since 2026-12-25 (P3), found by inspection of
-`12acd6db`.** Two avoidable per-RG overheads remain on the scan
-and encode paths:
+**Closed 2026-12-25 (was P3), found by inspection of
+`12acd6db`.** Two avoidable overheads for each RG were on the
+scan and encode paths.
 
-1. [`may_hold()`][may-hold-order] reads the filter key from
-   RocksDB before testing the in-memory zonemap, paying a
-   RocksDB read on RGs that min/max already prune.
-2. [`enc_plain`][chunk-plain-fixed] writes a 4-byte length
-   prefix (`put_str`) for every fixed-width value and verifies
-   it per row on decode, while [the dictionary
-   heuristic][dict-est] omits those 4 bytes for fixed types.
+**Cause.**
 
-**What closes it.** Test the zonemap before reading the filter
-key in `may_hold()`. Align the dictionary size heuristic, and
-consider omitting per-value lengths for fixed-width plain
-chunks in the next chunk format version.
+1. [`may_hold()`][may-hold-order] read the filter key of an
+   equality or `IN` from RocksDB before it tested the zonemap,
+   which is in memory. An RG that the zonemap skips paid a read.
+2. A plain chunk [wrote a 4-byte length][chunk-plain-fixed]
+   before each value of a fixed type, and a dictionary before
+   each of its values, and the reader checked each one. [The size
+   estimate][dict-est] that chooses between them left those bytes
+   out of plain, so it could choose plain where a dictionary was
+   smaller.
 
-[may-hold-order]: sm/sm3/src/colstore/colstore.cc#L938
-[chunk-plain-fixed]: ty/src/chunk.cc#L952
-[dict-est]: ty/src/chunk.cc#L889
+**The fix.**
+
+- `may_hold()` tests every bound against its zonemap first, then
+  reads the filter of each equality or `IN`. It reads a filter
+  only for a test the filter answers, as `cg_may_match` tests it:
+  an equality is a bound whose two ends are equal and included.
+- A fixed type's values take their bytes alone, in a plain body
+  and in a dictionary. A null row's value is zeros, and the
+  reader refuses one that is not. The reader copies the values to
+  its array with one `memcpy`. The writer refuses a fixed value
+  of another length, as the reader can no longer find one. The
+  chunk format is 2; a reader refuses a chunk of format 1.
+- The size estimate is the exact size of each body.
+
+**Tests.** `test_chunk.cc`: for int4 and a 16-byte type, with and
+without nulls, 100 rows of 2 to 100 distinct values take the
+smaller body, of the size of its values' bytes alone. With the
+old estimate put back, the encoding check fails. The badly made
+chunks are of the new layout, and a null row that is not zeros
+fails to open. The test of a debug chunk above
+`TY_CHUNK_ITEM_MAX` builds its chunk, as the fixture of format 1
+no longer opens. `test_colstore.cc`: an equality prunes an RG by
+its zonemap and by its filter, alone and beside a range on
+another column. No test can show that a filter is not read: no
+counter of sm1's reads exists.
+
+[may-hold-order]: sm/sm3/src/colstore/colstore.cc#L943
+[chunk-plain-fixed]: ty/src/chunk.cc#L178
+[dict-est]: ty/src/chunk.cc#L891
 
 ### 2.11 FX scans ignore `work_mem`
 

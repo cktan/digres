@@ -11,6 +11,7 @@
 #include <zstd.h>
 
 #include <algorithm>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -629,6 +630,51 @@ TEST_CASE("a chunk takes a dictionary only where it is smaller") {
   CHECK(encoding_of(b.file) == 3);
 }
 
+// Verify that a fixed type's values take their bytes alone in a body, and
+// that a chunk takes a dictionary just where it is smaller (ISSUE.md 2.10).
+// 1. For int4 and a 16-byte type, 100 rows of k distinct values, unsorted,
+//    for k from 2 to 100, and with nulls.
+// 2. Plain would be the header, the flags, and the rows' bytes; a
+//    dictionary the header, the flags, its size, its values' bytes, the
+//    bits, and the codes.
+// 3. The chunk takes the smaller, and its body is that size.
+TEST_CASE("a fixed type's chunk holds its values' bytes alone") {
+  const size_t hdr = 6, n = 100;
+  std::set<int> encodings;
+  for (const type_t *t : {&type_int4, &type_w16}) {
+    for (bool nulls : {false, true}) {
+      for (size_t k = 2; k <= n; k++) {
+        CAPTURE(t->chunk.len);
+        CAPTURE(nulls);
+        CAPTURE(k);
+        // 1. The values, in an order that is not sorted.
+        std::vector<std::string> d;
+        std::vector<bool> null;
+        std::set<uint32_t> kinds;
+        for (size_t i = 0; i < n; i++) {
+          d.push_back(datum_of(*t, uint32_t(n - 1 - i) % k));
+          null.push_back(nulls && i % 9 == 4);
+          if (!null.back())
+            kinds.insert(uint32_t(n - 1 - i) % k);
+        }
+        ty_chunk_built_t b = round_trip(column(*t), values(d, null));
+        // 2. The two sizes.
+        const size_t len = t->chunk.len, flags = nulls ? n : 0;
+        const size_t plain = hdr + flags + n * len;
+        const size_t bits = std::bit_width(kinds.size() - 1);
+        const size_t dict =
+            hdr + flags + 4 + kinds.size() * len + 1 + (n * bits + 7) / 8;
+        // 3. The smaller.
+        const int enc = encoding_of(b.file);
+        encodings.insert(enc);
+        CHECK(enc == (dict < plain ? 2 : 1));
+        CHECK(body_of(b.file).size() == std::min(dict, plain));
+      }
+    }
+  }
+  CHECK(encodings == std::set<int>{1, 2});
+}
+
 // Verify that every width reads back in every encoding, as arrays and row by
 // row, with no null, some and all.
 // 1. Each width, and a varlena, at sizes around a byte and a vector, and a
@@ -746,42 +792,46 @@ TEST_CASE("a chunk has at most TY_CHUNK_ITEM_MAX rows") {
 }
 
 #ifndef NDEBUG
-// Verify that a debug build reads a chunk of a debug build of before, which
-// held more than TY_CHUNK_ITEM_MAX rows.
-// 1. A fixture: 1,025 int4 values, each 17, saved by the debug writer of
-//    commit 60fa0b37, which had no row limit. Its magic is TYCD.
-// 2. Open it with the current debug reader.
+// Verify that a debug build reads a debug chunk of more than
+// TY_CHUNK_ITEM_MAX rows, up to TY_CHUNK_READ_MAX: a debug writer of before
+// had no row limit.
+// 1. Build a delta chunk of TY_CHUNK_ITEM_MAX int4 values, each 17, and
+//    give its body and its tail one row more, with its CRC32C right: the
+//    deltas of 0 bits hold any count.
+// 2. Open it with the debug reader.
 // 3. Every row reads back as 17.
-TEST_CASE("a debug chunk of a legacy writer opens above TY_CHUNK_ITEM_MAX") {
-  // 1. The fixture.
-  static const unsigned char legacy[] = {
-      0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x10, 0x81, 0x00, 0x00, 0x03, 0x00,
-      0x00, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-      0x11, 0x04, 0x00, 0x00, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00,
-      0x00, 0x00, 0x00, 0x01, 0x40, 0x00, 0x00, 0x00, 0x04, 0x80, 0x00,
-      0x00, 0x11, 0x00, 0x00, 0x00, 0x04, 0x80, 0x00, 0x00, 0x11, 0x00,
-      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
-      0x04, 0x80, 0x00, 0x00, 0x11, 0x54, 0x59, 0x43, 0x44, 0x00, 0x00,
-      0x00, 0x01, 0x03, 0x00, 0x00, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00,
-      0x19, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x21, 0x00, 0x00,
-      0x00, 0x0d, 0xa3, 0x35, 0xe5, 0xda, 0x54, 0x59, 0x43, 0x44};
-  const std::string file(reinterpret_cast<const char *>(legacy), sizeof legacy);
+TEST_CASE("a debug chunk opens above TY_CHUNK_ITEM_MAX") {
+  // 1. The chunk, of one row more.
+  const uint32_t n = TY_CHUNK_ITEM_MAX + 1;
+  REQUIRE(n <= TY_CHUNK_READ_MAX);
+  std::vector<std::string> d(TY_CHUNK_ITEM_MAX, datum(type_int4, "17"));
+  ty_chunk_built_t b = round_trip(column(type_int4), values(d));
+  REQUIRE(encoding_of(b.file) == 3);
+  std::string rows;
+  put_be32(rows, n);
+  std::string body = body_of(b.file);
+  body.replace(1, 4, rows);
+  std::string f = with_body(b.file, body);
+  const size_t t = f.size() - 38;
+  f.replace(t + 10, 4, rows);
+  std::string crc;
+  put_be32(crc, ty_internal::crc32c(0, f.data(), f.size() - 8));
+  f.replace(t + 30, 4, crc);
   // 2. Open it.
   ty_chunk_t *chunk = nullptr;
-  REQUIRE(0 == ty_chunk_open(file, type_int4.chunk, chunk));
+  REQUIRE(0 == ty_chunk_open(f, type_int4.chunk, chunk));
   // 3. Read the rows.
-  REQUIRE(ty_chunk_rows(chunk) == 1025);
-  CHECK(1025 > TY_CHUNK_ITEM_MAX);
-  uint32_t bad = 1025;
-  for (uint32_t i = 0; i < 1025; i++) {
-    std::string_view d;
+  REQUIRE(ty_chunk_rows(chunk) == n);
+  uint32_t bad = n;
+  for (uint32_t i = 0; i < n; i++) {
+    std::string_view v;
     int32_t x = 0;
-    if (0 != ty_chunk_get(chunk, i, d) || d.size() != 4 ||
-        (memcpy(&x, d.data(), 4), 17 != x)) {
+    if (0 != ty_chunk_get(chunk, i, v) || v.size() != 4 ||
+        (memcpy(&x, v.data(), 4), 17 != x)) {
       bad = std::min(bad, i);
     }
   }
-  CHECK(bad == 1025);
+  CHECK(bad == n);
   ty_chunk_close(chunk);
 }
 #endif
@@ -830,8 +880,8 @@ TEST_CASE("a chunk of a few tiny varlenas reads back") {
 }
 
 // Verify that a badly made chunk, whose CRC32C is right, fails to open.
-// 1. Plain int4: a length that is not 4; a flag byte that is none; a null
-//    row with a length; another type's width.
+// 1. Plain int4: a value cut short; a flag byte that is none; a null row
+//    that is not zeros; another type's width.
 // 2. Plain text: a header that is not the length; a compressed varlena; a
 //    TOAST pointer; an empty value.
 // 3. Delta: of a type with no delta; of another width; a width of 65 bits.
@@ -850,10 +900,11 @@ TEST_CASE("a badly made chunk fails to open") {
       column(type_int4),
       values({datum(type_int4, "7"), datum(type_int4, "3")}, {false, true}));
   REQUIRE(encoding_of(b.file) == 1);
+  // The flags at hdr, then each row's 4 bytes: the null's are zeros.
+  REQUIRE(body_of(b.file).size() == hdr + 2 + 2 * 4);
   CHECK("" == open_error(changed(b.file, [](std::string &) {}), type_int4));
-  CHECK("" !=
-        open_error(changed(b.file, [&](std::string &s) { s[hdr + 2 + 3] = 3; }),
-                   type_int4));
+  CHECK("" != open_error(changed(b.file, [](std::string &s) { s.pop_back(); }),
+                         type_int4));
   CHECK("" != open_error(changed(b.file, [&](std::string &s) { s[hdr] = 1; }),
                          type_int4));
   CHECK("" !=
@@ -862,7 +913,7 @@ TEST_CASE("a badly made chunk fails to open") {
   CHECK("" != open_error(changed(b.file, [&](std::string &s) { s[hdr] = 2; }),
                          type_int4));
   CHECK("" !=
-        open_error(changed(b.file, [&](std::string &s) { s[hdr + 1] = 0; }),
+        open_error(changed(b.file, [&](std::string &s) { s[hdr + 2 + 7] = 1; }),
                    type_int4));
   CHECK("" != open_error(b.file, type_int8));
   CHECK("" != open_error(b.file, type_text));
@@ -919,7 +970,7 @@ TEST_CASE("a badly made chunk fails to open") {
                                  }),
                          type_int4));
 
-  // 4. A dictionary of 2 decimals: its size is at hdr, its values take 20
+  // 4. A dictionary of 2 decimals: its size is at hdr, its values take 16
   //    bytes each, then the bits, and the codes.
   std::vector<std::string> d;
   for (uint32_t i = 0; i < 40; i++) {
@@ -934,13 +985,13 @@ TEST_CASE("a badly made chunk fails to open") {
   CHECK("" != open_error(changed(b.file,
                                  [&](std::string &s) {
                                    // 2-bit codes of 0xff: 3, past it.
-                                   s[hdr + 4 + 40] = 2;
+                                   s[hdr + 4 + 32] = 2;
                                    s.append(10, '\xff');
                                  }),
                          type_w16));
   CHECK("" != open_error(changed(b.file,
                                  [&](std::string &s) {
-                                   s[hdr + 4 + 40] = 17;
+                                   s[hdr + 4 + 32] = 17;
                                    s.append(400, '\0');
                                  }),
                          type_w16));

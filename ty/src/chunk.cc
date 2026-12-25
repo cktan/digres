@@ -74,7 +74,7 @@ constexpr uint32_t chunk_other_magic = 0x54594344; /* "TYCD" */
 constexpr uint32_t chunk_magic = 0x54594344;       /* "TYCD" */
 constexpr uint32_t chunk_other_magic = 0x54594331; /* "TYC1" */
 #endif
-constexpr uint32_t chunk_format = 1;
+constexpr uint32_t chunk_format = 2;
 /* magic, format, encoding, flags, rows, 4 sizes, CRC32C, magic. */
 constexpr size_t tail_size = 4 + 4 + 1 + 1 + 4 + 4 * 4 + 4 + 4;
 
@@ -168,6 +168,21 @@ template <typename T> T load_le(const char *p) {
 void put_str(std::string &out, std::string_view s) {
   put_be32(out, static_cast<uint32_t>(s.size()));
   out.append(s.data(), s.size());
+}
+
+/*
+ * Append a value of a type of len bytes, or of a varlena type if len is
+ * negative: a varlena as put_str does; a fixed value as its len bytes, and
+ * a null row's (empty) as len zeros.
+ */
+void put_value(std::string &out, std::string_view d, int len) {
+  if (len < 0) {
+    put_str(out, d);
+  } else if (d.empty()) {
+    out.append(static_cast<size_t>(len), '\0');
+  } else {
+    out.append(d.data(), d.size());
+  }
 }
 
 /* Read put_str's bytes from the front of in; false if cut short. */
@@ -498,48 +513,28 @@ std::string_view varlena_at(const char *p) {
 }
 
 /*
- * Read n values of W bytes each, put_str's, from the front of in into out;
- * a row flags has as null, if it is not nullptr, is of length 0, and is 0
- * there. Returns false if one is cut short, or of another length.
+ * Read n values of len bytes each, put_value's, from the front of in into
+ * out: a row flags has as null, if it is not nullptr, must be zeros.
+ * Returns false if they are cut short, a null row is not zeros, or len is
+ * no fixed type's.
  */
-template <size_t W>
-bool get_fixed(std::string_view &in, size_t n, const uint8_t *flags,
-               char *out) {
-  const char *p = in.data(), *end = p + in.size();
-  for (size_t i = 0; i < n; i++, out += W) {
-    const size_t want = flags && flags[i] ? 0 : W;
-    if (static_cast<size_t>(end - p) < 4 + want || get_be32(p) != want) {
-      return false;
-    }
-    p += 4;
-    if (0 == want) {
-      memset(out, 0, W);
-    } else {
-      memcpy(out, p, W);
-      p += W;
-    }
-  }
-  in.remove_prefix(p - in.data());
-  return true;
-}
-
-/* get_fixed of a type of len bytes. */
 bool get_fixed(std::string_view &in, size_t n, const uint8_t *flags, size_t len,
                char *out) {
-  switch (len) {
-  case 1:
-    return get_fixed<1>(in, n, flags, out);
-  case 2:
-    return get_fixed<2>(in, n, flags, out);
-  case 4:
-    return get_fixed<4>(in, n, flags, out);
-  case 8:
-    return get_fixed<8>(in, n, flags, out);
-  case 16:
-    return get_fixed<16>(in, n, flags, out);
-  default: // name
-    return 64 == len && get_fixed<64>(in, n, flags, out);
+  const bool known = 1 == len || 2 == len || 4 == len || 8 == len ||
+                     16 == len || 64 == len; // 64: name
+  if (!known || in.size() / len < n) {
+    return false;
   }
+  memcpy(out, in.data(), n * len);
+  in.remove_prefix(n * len);
+  // Nulls are rare: the test runs only on a chunk that has one.
+  uint8_t bad = 0;
+  for (size_t i = 0; flags && i < n; i++) {
+    for (size_t j = 0; flags[i] && j < len; j++) {
+      bad |= static_cast<uint8_t>(out[i * len + j]);
+    }
+  }
+  return 0 == bad;
 }
 
 /*
@@ -598,17 +593,18 @@ bool get_varlenas(std::string_view &in, size_t n, const uint8_t *flags,
  */
 bool get_values(std::string_view &in, size_t n, const uint8_t *flags,
                 ty_chunk_t *chunk) {
-  // Each has a length of 4 bytes: no count asks for more memory than its
-  // body may fill.
-  if (n > in.size() / 4) {
+  // A varlena has a length of 4 bytes, and a fixed value its len bytes: no
+  // count asks for more memory than its body may fill.
+  const size_t len = chunk->type.len < 0 ? 4 : chunk->type.len;
+  if (0 == len || n > in.size() / len) {
     return false;
   }
   chunk->nvalues = static_cast<uint32_t>(n);
   if (chunk->type.len < 0) {
     return get_varlenas(in, n, flags, chunk->ptrs);
   }
-  chunk->fixed.reset(new char[n * chunk->type.len]);
-  return get_fixed(in, n, flags, chunk->type.len, chunk->fixed.get());
+  chunk->fixed.reset(new char[n * len]);
+  return get_fixed(in, n, flags, len, chunk->fixed.get());
 }
 
 /*
@@ -860,9 +856,15 @@ int ty_chunk_build(const ty_chunk_desc_t &desc,
   // 3. Each row's datum: its value, or its external pointer.
   std::vector<std::string> datums(n);
   for (size_t i = 0; i < n; i++) {
-    if (!nulls[i]) {
-      datums[i] = std::string(values[i].datum);
+    if (nulls[i]) {
+      continue;
     }
+    // A fixed value is its type's bytes: the body keeps no length.
+    if (!varlena && values[i].datum.size() != size_t(desc.type.len)) {
+      return ty_internal::set_error(TY_ERR_INVALID,
+                                    "chunk: a value of another length");
+    }
+    datums[i] = std::string(values[i].datum);
   }
   // 4. The encoding: delta for sorted integers with no null, else
   // a dictionary where it is smaller than plain, else plain; plain
@@ -884,9 +886,11 @@ int ty_chunk_build(const ty_chunk_desc_t &desc,
       }
     }
     std::sort(kd.begin(), kd.end());
-    size_t plain = 0, dsize = 4 + 4 * (kd.size() + 1);
+    // As put_value lays them out: a varlena with its length, a fixed
+    // value as its bytes, and a null row's fixed value as zeros.
+    size_t plain = 0, dsize = 4 + (varlena ? 4 * kd.size() : 0);
     for (size_t i = 0; i < n; i++) {
-      plain += varlena ? datums[i].size() + 4 : datums[i].size();
+      plain += varlena ? datums[i].size() + 4 : desc.type.len;
     }
     for (const auto &[k, d] : kd) {
       dsize += d.size();
@@ -927,7 +931,7 @@ int ty_chunk_build(const ty_chunk_desc_t &desc,
   } else if (enc == enc_dict) {
     put_be32(body, static_cast<uint32_t>(dict.size()));
     for (const std::string &d : dict) {
-      put_str(body, d);
+      put_value(body, d, desc.type.len);
     }
     std::vector<uint64_t> codes(n, 0);
     // Each row's code: its datum's place in the dictionary.
@@ -950,7 +954,7 @@ int ty_chunk_build(const ty_chunk_desc_t &desc,
     pack(body, codes, bits);
   } else {
     for (size_t i = 0; i < n; i++) {
-      put_str(body, datums[i]);
+      put_value(body, datums[i], desc.type.len);
     }
   }
   // 6. Compress the body, and lay out the file.

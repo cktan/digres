@@ -382,7 +382,9 @@ this order (`../ty/src/chunk.cc`):
    each row if a row is null, then the values as the encoding
    lays them out, the dictionary first in a CG with one (§5.1,
    §5.2). A flag byte is 2 for a null, as ty's `TY_VEC_NULL`, and
-   0 for a value, so a read takes it as it is.
+   0 for a value, so a read takes it as it is. A varlena value
+   has a 4-byte length before it. A value of a fixed type is its
+   bytes alone, and the value of a null row is zeros.
 2. The zonemap (§6.1).
 3. The filter: the exact set or the bloom filter (§6.3).
 4. A tail of 38 bytes: a magic number, a format number, the
@@ -1321,11 +1323,11 @@ A scan at a snapshot:
 
 1. Reads the RG keys at the snapshot: of each RG, the one
    version that the snapshot sees.
-2. For each bounded column (`may_hold`): reads its filter key
-   if its bound is an equality or `IN`, then skips the RG if its
-   zonemap or its filter proves there is no match (§6.2).
-3. A filter key is read before its zonemap is tested, so an RG
-   that a zonemap skips can cost a read of a filter key.
+2. Skips the RG if the zonemap of a bounded column proves there
+   is no match (`may_hold`, §6.2). The zonemaps are in memory.
+3. For each bounded column whose bound is an equality or `IN`,
+   reads its filter key, and skips the RG if the filter proves
+   there is no match. An RG that a zonemap skips costs no read.
 4. Reads the CGs that the query needs, from the local cache or
    from S3.
 5. Reads the version's validmap, and its delete markers under

@@ -1426,6 +1426,12 @@ sketches of many chunks to count their distinct values.
 **The magic number** is `TYC1` from a release build and `TYCD`
 from a debug build. Each build refuses the chunk of the other.
 
+**A fixed type's values take their bytes alone** in a plain
+body and in a dictionary: a read copies them to its array at
+once. A null row's value is zeros. A varlena has a 4-byte length
+before it. The writer takes a dictionary where its exact size is
+less than plain's.
+
 **Memory.** A chunk uses the C++ allocator, not the alloc
 function of section 3.1, as a host keeps it past one call. No
 exception leaves a call.

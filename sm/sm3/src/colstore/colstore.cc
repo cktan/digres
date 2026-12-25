@@ -934,50 +934,60 @@ namespace {
 
 /*
  * Whether version ver of row group rg_id, with metadata meta, may
- * hold a row of scan c: its _id range, then each bound against its
- * CG's zonemap, and its filter for an equality or IN
- * (../COLSTORE.md §6.2). 1, 0, or -1.
+ * hold a row of scan c (../COLSTORE.md §6.2). 1, 0, or -1.
+ * 1. Its _id range.
+ * 2. Each bound against its CG's zonemap, in memory.
+ * 3. Each equality or IN against its CG's filter, read from sm1: only
+ *    for a row group that no zonemap skips.
  */
 int may_hold(col_scan_t *c, uint64_t rg_id, uint32_t ver,
              const rg_meta_t &meta) {
+  // 1. The _id range.
   if (meta.id_max < c->id_lo || meta.id_min > c->id_hi) {
     return 0;
   }
   const table_def_t &def = tbl_def(c->table);
   sm1::session_t *s = tbl_session(c->table)->sm1;
-  for (const col_bound_t &b : c->bounds) {
-    const rg_col_t *col = nullptr;
-    for (const rg_col_t &x : meta.cols) {
-      if (x.attnum == b.attnum) {
-        col = &x;
+  for (const bool filters : {false, true}) {
+    for (const col_bound_t &b : c->bounds) {
+      const rg_col_t *col = nullptr;
+      for (const rg_col_t &x : meta.cols) {
+        if (x.attnum == b.attnum) {
+          col = &x;
+        }
       }
-    }
-    // A column added since the row group was sealed is its missing
-    // value in every row: not pruned here.
-    if (!col || b.attnum < 0 ||
-        static_cast<size_t>(b.attnum) >= def.columns.size()) {
-      continue;
-    }
-    const column_def_t &cd = def.columns[b.attnum];
-    sm2::cg_column_t cc{cd.type, cd.typmod, cd.collation};
-    // The filter is read only for a test it can answer.
-    std::string_view filter;
-    std::string held;
-    bool eq = b.bound.has_in ||
-              (b.bound.has_lo && b.bound.has_hi && b.bound.lo == b.bound.hi);
-    if (eq) {
+      // A column added since the row group was sealed is its missing
+      // value in every row: not pruned here.
+      if (!col || b.attnum < 0 ||
+          static_cast<size_t>(b.attnum) >= def.columns.size()) {
+        continue;
+      }
+      const column_def_t &cd = def.columns[b.attnum];
+      sm2::cg_column_t cc{cd.type, cd.typmod, cd.collation};
+      const sm2::cg_bound_t &bb = b.bound;
+      // 2. The zonemap.
+      if (!filters) {
+        if (!sm2::cg_may_match(cc, col->stats, {}, bb)) {
+          return 0;
+        }
+        continue;
+      }
+      // 3. The filter, read only for a test it can answer, as
+      //    cg_may_match tests it.
+      const bool eq = bb.has_in || (bb.has_lo && bb.has_hi && bb.lo_incl &&
+                                    bb.hi_incl && bb.lo == bb.hi);
+      if (!eq) {
+        continue;
+      }
       std::string_view d;
       int r = sm1::read(s, def.storeid, filter_key(rg_id, ver, b.attnum), d);
       if (r < 0) {
         return -1;
       }
-      if (r == 0) {
-        held.assign(d.data(), d.size());
-        filter = held;
+      if (r == 0 && !sm2::cg_may_match(cc, col->stats,
+                                       std::string(d.data(), d.size()), bb)) {
+        return 0;
       }
-    }
-    if (!sm2::cg_may_match(cc, col->stats, filter, b.bound)) {
-      return 0;
     }
   }
   return 1;

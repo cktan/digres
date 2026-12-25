@@ -1244,6 +1244,80 @@ TEST_CASE("a bounded int4 batch scan prunes row groups and no rows") {
   CHECK(read(op::ne, sm2::datum_from_int32(-1)) == std::pair<int, int>{1, 1});
 }
 
+// Verify that an equality prunes a row group by its zonemap and by its
+// filter, alone and beside a range on another column, as may_hold tests
+// every zonemap before it reads a filter (ISSUE.md 2.10).
+// 1. Load a row group of rg_n rows and 10 delta rows: a is 0 .. rg_n - 1,
+//    and b is "n0" .. "n6", whose filter is an exact set.
+// 2. b = "n9", past the zonemap: only the delta rows come.
+// 3. b = "n3x", inside the zonemap and not in the filter: the same.
+// 4. b = "n3": the row group comes too.
+// 5. a < 0 and b = "n3": the zonemap of a skips the row group.
+// 6. a < 5 and b = "n3x": the filter of b skips it.
+// 7. a < 5 and b = "n3": it comes.
+TEST_CASE("an equality prunes row groups by zonemap and by filter") {
+  col_db_t db;
+  db.begin();
+  const uint64_t c = make(db, "pruned_eq", true);
+  db.commit();
+  // 1. The rows.
+  load_rows(db, c, rg_n + 10);
+
+  // The batches of a scan of a under predicates on a and b: those of a row
+  // group (rg_n rows) and the delta rows.
+  using op = sm3::col_op_t;
+  auto read = [&](std::optional<std::pair<op, int32_t>> on_a,
+                  const std::string &b_eq) {
+    sm3::col_filters_t filters(2);
+    if (on_a) {
+      sm3::col_pred_t p;
+      p.op = on_a->first;
+      p.value = sm2::datum_from_int32(on_a->second);
+      filters[0].push_back(std::move(p));
+    }
+    const std::string b = sm2::make_varlena(b_eq);
+    sm3::col_pred_t p;
+    p.op = op::eq;
+    p.value = reinterpret_cast<sm2::datum_t>(b.data());
+    filters[1].push_back(std::move(p));
+    std::pair<int, int> got{0, 0};
+    db.begin();
+    sm3::table_t *t = nullptr;
+    REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+    sm3::scan_t *scan = nullptr;
+    REQUIRE_MESSAGE(sm3::tbl_scan_pruned(t, {true, false}, filters, 0,
+                                         UINT64_MAX, scan) == 0,
+                    sm1::errmsg());
+    for (;;) {
+      ty_chunk_vec_t vec{};
+      std::shared_ptr<const void> owner;
+      std::vector<bool> dead;
+      const int rc = next_vec(scan, 0, 100, vec, owner, dead);
+      REQUIRE(rc >= 0);
+      if (rc == 1)
+        break;
+      (vec.n == static_cast<uint32_t>(rg_n) ? got.first : got.second)++;
+    }
+    sm3::tbl_scanend(scan);
+    sm3::tbl_close(t);
+    db.commit();
+    return got;
+  };
+  const std::pair<int, int> delta{0, 1}, both{1, 1};
+  // 2. Past the zonemap.
+  CHECK(read(std::nullopt, "n9") == delta);
+  // 3. Not in the filter.
+  CHECK(read(std::nullopt, "n3x") == delta);
+  // 4. In it.
+  CHECK(read(std::nullopt, "n3") == both);
+  // 5. The zonemap of a.
+  CHECK(read(std::pair{op::lt, 0}, "n3") == delta);
+  // 6. The filter of b.
+  CHECK(read(std::pair{op::lt, 5}, "n3x") == delta);
+  // 7. Neither.
+  CHECK(read(std::pair{op::lt, 5}, "n3") == both);
+}
+
 // Verify a ref to a row group's row as datums goes stale as a ref to
 // bytes does.
 // 1. Load R rows of w; in a transaction, set a savepoint and read the
