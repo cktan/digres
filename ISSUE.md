@@ -4194,6 +4194,28 @@ than that, as on a loaded machine whose first `COPY` was slow.
 [load-end]: dg/src/backend/access/sm/smstore.c#L3439
 [waiting]: dg/src/backend/access/sm/smstore.c#L479
 
+### dg issue 104: copy_alarm.sh times its first COPY by the wall clock
+
+**Open (P3), seen once, in the full suite before 1.19's merge.**
+The check "a stale timer" in `dg/test/copy_alarm.sh` failed 16
+times in one run of dg's suite, each time in a transaction, at
+`-939ms of -1770ms` and on down. The time of the first `COPY` was
+negative. A rerun of dg's suite passed.
+
+**Cause.** The test [times the first `COPY`][ca-time] by `date
++%s%N`, the wall clock. The WSL2 clock can step back. The step
+made `copy_ms` negative, and each value of `statement_timeout`
+derived from it negative too. `SET` refuses a negative value. In
+a transaction, that error aborts the block, so the `COPY` after
+it fails. The check that a timeout ends a load can fail the same
+way.
+
+**What closes it.** Time the `COPY` by a monotonic clock: the
+first field of `/proc/uptime`, in hundredths of a second, which
+a clock step does not change.
+
+[ca-time]: dg/test/copy_alarm.sh#L25
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
