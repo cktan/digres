@@ -4008,8 +4008,8 @@ a clustered column has no gap", and the ranges of
 `dg/test/estimate_drift.sh`.
 ### dg issue 97: a failed seal retry can discard a commit's count later
 
-**Open (P3), reproduced on `10efbe2c` with injected errors.**
-After both seal attempts fail, a commit that reports its
+**In progress since 2026-12-25 (P3), reproduced on `10efbe2c`
+with injected errors.** After both seal attempts fail, a commit that reports its
 count after the job ends can still lose that count.
 
 **Reproduction.** Queue a seal and remove its rows while the
