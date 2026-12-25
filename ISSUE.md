@@ -4123,8 +4123,8 @@ scenario.
 
 ### dg issue 101: a decimal128 sum can fail before values cancel
 
-**Open (P3), reproduced in libfx on `06f930ba`.** A
-decimal128 sum can report a range error for a result that
+**In progress since 2026-12-25 (P3), reproduced in libfx on
+`06f930ba`.** A decimal128 sum can report a range error for a result that
 fits in 36 digits. Row order and batch boundaries can
 change the result.
 
