@@ -4124,29 +4124,19 @@ scenario.
 
 ### dg issue 101: a decimal128 sum can fail before values cancel
 
-**In progress since 2026-12-25 (P3), reproduced in libfx on
-`06f930ba`.** A decimal128 sum can report a range error for a result that
-fits in 36 digits. Row order and batch boundaries can
-change the result.
+**Closed 2026-12-25 (was P3).** A decimal128 sum in libfx could
+report a range error for a result that fits in 36 digits. The
+row order and the batch boundaries could change the result.
 
-**Reproduction.** Let `M` be `10^36 - 1`. Sum `M, 1, -1`
-in one group and one batch. The grouped sum fails. The
-ungrouped sum and the grouped sum of `M, -1, 1` return
-`M`. The ungrouped sum fails if its first batch ends after
-`M, 1`. In one ungrouped batch, 200 copies of `M` followed
-by 199 copies of `-M` also fail.
+**Cause.** The grouped sum in fx tested the limit after each
+add, and `tyvec_dec128_sum()` tested it after each batch.
 
-**Cause.** [The grouped sum][fx-d128-group-sum] checks
-the 36-digit limit after each add. [The batch sum][ty-d128-sum]
-checks the 36-digit limit at each batch boundary and reports
-any overflow of its signed 128-bit running total. Both can
-fail before later values cancel earlier ones.
+The sum now keeps a carry past 128 bits, and fx tests the limit
+on the final sum. The tests are in `fx/test/test_dec.cc` and
+`ty/test/test_vec.cc`.
 
-**What closes it.** Make the range decision on the final
-sum. Test cancellation across row orders and batches.
-
-[fx-d128-group-sum]: fx/src/fx_exec.cc#L125
-[ty-d128-sum]: ty/src/vec.cc#L1137
+digres cannot reach this error. Its fx plans sum decimal64
+values only, which hold at most 17 digits.
 
 ### dg issue 102: server.sh's lock_timeout restart check fails under load
 

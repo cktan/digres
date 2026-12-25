@@ -1130,26 +1130,26 @@ int tyvec_dec64_sum(uint32_t n, const uint8_t *flag, const int64_t *a,
 }
 
 /*
- * *sum += the sum of the rows counted, and *count += their number, of
- * decimal128. Fails with RANGE, and leaves both as they were, if the sum has
- * more than 36 digits: 128 bits wrap, so each add is checked.
+ * *carry * 2^128 + *sum += the sum of the rows counted, and *count +=
+ * their number, of decimal128. 128 bits wrap, so each add is checked, and
+ * *carry keeps the wraps: the caller tests the range of the final sum.
  */
-int tyvec_dec128_sum(uint32_t n, const uint8_t *flag, const ty_int128_t *a,
-                     ty_int128_t *sum, uint64_t *count) {
+void tyvec_dec128_sum(uint32_t n, const uint8_t *flag, const ty_int128_t *a,
+                      ty_int128_t *sum, int64_t *carry, uint64_t *count) {
   ty_int128_t total = *sum;
+  int64_t wraps = 0;
   uint64_t c = 0;
-  bool wrapped = false;
   for (uint32_t i = 0; i < n; i++) {
     const bool counted = 0 == (flag[i] & (TY_VEC_NOTVALID | TY_VEC_NULL));
-    wrapped |= __builtin_add_overflow(total, counted ? a[i] : 0, &total);
+    const ty_int128_t v = counted ? a[i] : 0;
+    if (TY_UNLIKELY(__builtin_add_overflow(total, v, &total))) {
+      wraps += v < 0 ? -1 : 1;
+    }
     c += counted;
   }
-  if (TY_UNLIKELY(wrapped || dec128_out(total))) {
-    return ty_err_range();
-  }
   *sum = total;
+  *carry += wraps;
   *count += c;
-  return 0;
 }
 
 /* out = 1 for each null row, and 0 for another; see ty_vec.h. */

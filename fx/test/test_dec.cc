@@ -361,6 +361,86 @@ TEST_CASE("fx decimal: a d128 column that is skewed, and a dictionary of it") {
   }
 }
 
+// Verify a d128 sum fails only if its final value is past 36 digits, in any
+// order of the rows and any cut into batches, grouped or not (dg issue 101).
+// 1. Make lists of values whose running sums pass 36 digits, or 128 bits,
+//    and whose final sums do not: of each sign.
+// 2. Sum each in one group and in no group, cut into batches of several
+//    sizes: the final sum comes out.
+// 3. Sum lists whose final sum is past 36 digits, one of them with its low
+//    128 bits within 36 digits: each fails with RANGE.
+TEST_CASE("fx decimal: a d128 sum is checked at its end") {
+  const ty_int128_t top = TY_DEC128_MAX_VALUE;
+  using list_t = std::vector<ty_int128_t>;
+  // Sum v in batches of cut rows, in one group or none, into got. Returns
+  // fx_next's result.
+  auto sum = [](const list_t &v, size_t cut, bool grouped, ty_int128_t &got) {
+    mem_source_t s;
+    for (size_t from = 0; from < v.size(); from += cut) {
+      const size_t to = std::min(v.size(), from + cut);
+      mem_batch_t b;
+      b.n = static_cast<uint32_t>(to - from);
+      b.cols = {col_of<int32_t>(std::vector<int32_t>(to - from, 7)),
+                col_of<ty_int128_t>(list_t(v.begin() + from, v.begin() + to))};
+      s.batches.push_back(b);
+    }
+    fx_plan_t plan;
+    plan.columns = {TY_EVAL_I32, TY_EVAL_D128};
+    if (grouped)
+      plan.group_cols = {0};
+    plan.aggs = {{FX_AGG_SUM, 1}};
+    fx_exec_t *x = nullptr;
+    fx_result_t r;
+    REQUIRE(0 == fx_open(plan, mem_src(s), x));
+    const int rc = fx_next(x, r);
+    if (0 == rc)
+      got = result_at<ty_int128_t>(r.cols[grouped ? 1 : 0], 0);
+    fx_close(x);
+    return rc;
+  };
+  // 1. Sums that end within the limit.
+  list_t many(200, top), back(199, -top);
+  many.insert(many.end(), back.begin(), back.end());
+  list_t wide(500, top), wide_back(499, -top);
+  wide.insert(wide.end(), wide_back.begin(), wide_back.end());
+  list_t low;
+  for (ty_int128_t v : wide)
+    low.push_back(-v);
+  const std::vector<std::pair<list_t, ty_int128_t>> good = {
+      {{top, 1, -1}, top},
+      {{top, -1, 1}, top},
+      {{-top, -1, 1}, -top},
+      {many, top},
+      {wide, top},
+      {low, -top},
+      {{top, top, -top}, top}};
+  // 2. Every order and cut gives the sum.
+  for (const auto &[v, want] : good) {
+    for (bool grouped : {false, true}) {
+      for (size_t cut : {size_t(1), size_t(2), size_t(7), v.size()}) {
+        ty_int128_t got = 0;
+        REQUIRE(0 == sum(v, cut, grouped, got));
+        CHECK(want == got);
+      }
+    }
+  }
+  // 3. Sums past the limit: 340 of top wrap to a small negative number.
+  const std::vector<list_t> bad = {{top, 1},
+                                   {-top, -1},
+                                   list_t(340, top),
+                                   list_t(340, -top),
+                                   list_t(500, top)};
+  for (const list_t &v : bad) {
+    for (bool grouped : {false, true}) {
+      for (size_t cut : {size_t(1), v.size()}) {
+        ty_int128_t got = 0;
+        CHECK(-1 == sum(v, cut, grouped, got));
+        CHECK(TY_ERR_RANGE == fx_errty());
+      }
+    }
+  }
+}
+
 // Verify a d128 sum past 36 digits fails with RANGE, and that a decimal is
 // no key; and that the plan text reads d64 and d128.
 // 1. Two values of 10^36 - 1: the sum fails in fx_next with a ty RANGE.

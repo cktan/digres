@@ -1836,7 +1836,9 @@ TEST_CASE("the sum of a decimal vector is exact in 128 bits") {
     ty_int128_t sum = 5, sum_w = 5;
     uint64_t count = 3, count_w = 3;
     REQUIRE(0 == tyvec_dec64_sum(n, flag.data(), a.data(), &sum, &count));
-    REQUIRE(0 == tyvec_dec128_sum(n, flag.data(), w.data(), &sum_w, &count_w));
+    int64_t carry_w = 0;
+    tyvec_dec128_sum(n, flag.data(), w.data(), &sum_w, &carry_w, &count_w);
+    CHECK(carry_w == 0);
     CHECK(sum == want);
     CHECK(count == want_count);
     CHECK(sum_w == want_w);
@@ -1855,22 +1857,29 @@ TEST_CASE("the sum of a decimal vector is exact in 128 bits") {
   REQUIRE(0 == tyvec_dec64_sum(big, none.data(), top.data(), &s, &c));
   CHECK(s == ty_int128_t(dec64_max) * (big - 3) - dec64_max);
   CHECK(c == big - 2);
-  // 3. A decimal128 sum past 36 digits, and one that wraps.
+  // 3. A decimal128 sum past 36 digits, and one that wraps: the carry
+  //    keeps the wraps, and rows of the other sign take them back.
   std::vector<ty_int128_t> two = {dec128_max, 1};
   std::vector<uint8_t> f2 = {0, 0};
   ty_int128_t s2 = 9;
+  int64_t k2 = 0;
   uint64_t c2 = 4;
-  CHECK(-1 == tyvec_dec128_sum(2, f2.data(), two.data(), &s2, &c2));
-  CHECK(TY_ERR_RANGE == ty_errnum());
-  CHECK(s2 == 9);
-  CHECK(c2 == 4);
-  std::vector<ty_int128_t> wrap(500, dec128_max);
+  tyvec_dec128_sum(2, f2.data(), two.data(), &s2, &k2, &c2);
+  CHECK(s2 == dec128_max + 10);
+  CHECK(k2 == 0);
+  CHECK(c2 == 6);
+  std::vector<ty_int128_t> wrap(500, dec128_max), back(500, -dec128_max);
   std::vector<uint8_t> f3(500, 0);
-  CHECK(-1 == tyvec_dec128_sum(500, f3.data(), wrap.data(), &s2, &c2));
+  s2 = 9;
+  tyvec_dec128_sum(500, f3.data(), wrap.data(), &s2, &k2, &c2);
+  CHECK(k2 == 1);
+  tyvec_dec128_sum(500, f3.data(), back.data(), &s2, &k2, &c2);
+  CHECK(k2 == 0);
   CHECK(s2 == 9);
   // The same rows, each hiding in a row not counted, add nothing.
   std::vector<uint8_t> f4(2, TY_VEC_NULL);
-  CHECK(0 == tyvec_dec128_sum(2, f4.data(), two.data(), &s2, &c2));
+  c2 = 4;
+  tyvec_dec128_sum(2, f4.data(), two.data(), &s2, &k2, &c2);
   CHECK(s2 == 9);
   CHECK(c2 == 4);
 }

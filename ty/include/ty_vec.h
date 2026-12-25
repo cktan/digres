@@ -85,13 +85,15 @@
  *       of decimal64 are tyvec_int64_eq and the others: the values order as
  *       the decimals do.
  *   tyvec_dec64_sum(n, flag, a, sum, count)
- *   tyvec_dec128_sum(n, flag, a, sum, count)
+ *   tyvec_dec128_sum(n, flag, a, sum, carry, count)
  *       *sum += the sum of the rows with neither TY_VEC_NOTVALID nor
  *       TY_VEC_NULL, in 128 bits, and *count += their number: a hash
  *       aggregate calls it for each batch. A decimal64's runs on vector
  *       instructions, adds the low and the high 32 bits of each value apart,
- *       and cannot fail. A decimal128's fails with RANGE, and changes
- *       neither, if the sum has more than 36 digits. No row may have
+ *       and cannot fail. A decimal128's cannot fail either: the sum
+ *       is *carry * 2^128 + *sum, and *carry counts the wraps of
+ *       *sum. A caller tests the 36 digits on the final sum: a sum
+ *       past them can come back within them. No row may have
  *       failed: a caller raises the errors first, as for tyvec_squeeze.
  *
  *   tyvec_flag_error(n, flag, err)
@@ -310,8 +312,8 @@ int tyvec_dec128_mul(uint32_t n, uint8_t *flag_a, const ty_int128_t *a,
                      ty_int128_t *out, std::vector<ty_rowerr_t> &err);
 int tyvec_dec64_sum(uint32_t n, const uint8_t *flag, const int64_t *a,
                     ty_int128_t *sum, uint64_t *count);
-int tyvec_dec128_sum(uint32_t n, const uint8_t *flag, const ty_int128_t *a,
-                     ty_int128_t *sum, uint64_t *count);
+void tyvec_dec128_sum(uint32_t n, const uint8_t *flag, const ty_int128_t *a,
+                      ty_int128_t *sum, int64_t *carry, uint64_t *count);
 int tyvec_flag_isnull(uint32_t n, uint8_t *flag, uint8_t *out);
 int tyvec_flag_isnotnull(uint32_t n, uint8_t *flag, uint8_t *out);
 int tyvec_bool_istrue(uint32_t n, uint8_t *flag, const uint8_t *vec,

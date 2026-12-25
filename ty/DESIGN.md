@@ -1157,8 +1157,8 @@ compares, and the flag and bool operations are built.
   and adds those to the 128-bit total every 128 rows. A group of
   16 rows with none not counted takes no mask. On Neoverse-V2 at
   `-O3`: 0.17 ns a row, against 0.50 for a scalar loop in 128
-  bits. A decimal128's fails with RANGE past 36 digits, and
-  changes nothing then.
+  bits. A decimal128's keeps a carry past 128 bits and cannot
+  fail: its caller tests the 36 digits on the final sum.
 
 - **The engine's `d64` and `d128` call these** (`EVAL_PLAN.md`
   §4): `add.d64.v` is `tyvec_dec64_add`, `widemul.d64.v` is

@@ -209,7 +209,7 @@ its notice.
 | --- | --- |
 | types | int2, int4, int8, float4, float8, bool; d64 and d128, the values of decimals at a scale the caller keeps |
 | filter | any ty program that returns a bool vector |
-| aggregates | `count(*)`, `count(col)`, `sum` of int2 and int4, `min` and `max` of numbers; of d64 and d128, `sum` as a d128 and `min` and `max` of the type, exact in 128 bits (a d128's sum fails past 36 digits) |
+| aggregates | `count(*)`, `count(col)`, `sum` of int2 and int4, `min` and `max` of numbers; of d64 and d128, `sum` as a d128 and `min` and `max` of the type, exact in 128 bits (a d128's sum fails if its final value is past 36 digits) |
 | keys | int2, int4, int8, bool columns, any number; a null is a group; DuckDB's table design, with a spill past the memory limit |
 | output | the columns that pass, in the order asked; or the keys, then the aggregates |
 | join | two sources on equal keys (i16, i32, i64, bool): inner, left, right, full, semi, anti; the build side spills past the memory limit ([`JOIN_PLAN.md`](JOIN_PLAN.md)) |

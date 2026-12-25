@@ -139,18 +139,22 @@ struct d128_v {
 };
 
 /* Add the decimal v to the cell c of an aggregate of kind: a sum in 128 bits,
- * or a min or a max. A d128's sum fails past 36 digits. */
+ * or a min or a max.
+ * A d128's sum can pass 128 bits, and come back: its cell's count is not a
+ * number of rows. It is 0 before any row, and then 2 * carry + 1, where the
+ * sum is carry * 2^128 plus the 128 bits (dg issue 101). write_cell() tests
+ * the 36 digits, on the final sum. */
 template <class T> inline int add_decimal(fx_agg_kind_t kind, cell_t &c, T d) {
   const ty_int128_t v = d.v;
   switch (kind) {
   case FX_AGG_SUM: {
     ty_int128_t s = cell_wide(c);
     if constexpr (std::is_same_v<T, d128_v>) {
-      if (__builtin_add_overflow(s, v, &s) || s > TY_DEC128_MAX_VALUE ||
-          s < -TY_DEC128_MAX_VALUE) {
-        ty_err_range();
-        return fx_error_from_ty();
-      }
+      if (__builtin_add_overflow(s, v, &s))
+        c.count += v < 0 ? -2 : 2;
+      c.count |= 1;
+      set_cell_wide(c, s);
+      return 0;
     } else {
       // Under 2^63 rows of 17 digits cannot reach 128 bits.
       s += v;
@@ -327,12 +331,14 @@ int accumulate_type(agg_state_t &s, fx_type_t type, uint32_t n,
   case TY_EVAL_D128:
     if (FX_AGG_SUM == s.agg.kind) {
       ty_int128_t total = cell_wide(s.cell);
+      int64_t carry = 0;
       uint64_t rows = 0;
-      if (0 != tyvec_dec128_sum(n, m, static_cast<const ty_int128_t *>(values),
-                                &total, &rows))
-        return fx_error_from_ty();
+      tyvec_dec128_sum(n, m, static_cast<const ty_int128_t *>(values), &total,
+                       &carry, &rows);
       set_cell_wide(s.cell, total);
-      s.cell.count += static_cast<int64_t>(rows);
+      if (rows > 0)
+        s.cell.count |= 1;
+      s.cell.count += 2 * carry;
       return 0;
     }
     return accumulate(s, n, static_cast<const d128_v *>(values), m);
@@ -660,16 +666,25 @@ int aggregate_groups(fx_exec_t &x) {
   return 0;
 }
 
-/* Write the result of aggregate s for the cell c into out, and its flag. */
-void write_cell(const agg_state_t &s, const cell_t &c, uint8_t *out,
-                uint8_t &flag) {
+/* Write the result of aggregate s for the cell c into out, and its flag.
+ * Returns 0, or -1 with the error set, for a d128 sum past 36 digits. */
+int write_cell(const agg_state_t &s, const cell_t &c, uint8_t *out,
+               uint8_t &flag) {
   // No row gives a null, but for the counts.
   const bool is_count =
       FX_AGG_COUNT_STAR == s.agg.kind || FX_AGG_COUNT == s.agg.kind;
   flag = !is_count && 0 == c.count ? TY_VEC_NULL : 0;
   if (is_count) {
     memcpy(out, &c.count, sizeof(c.count));
-    return;
+    return 0;
+  }
+  if (FX_AGG_SUM == s.agg.kind && TY_EVAL_D128 == s.in_type && 0 != c.count) {
+    const ty_int128_t v = cell_wide(c);
+    if (0 != (c.count >> 1) || v > TY_DEC128_MAX_VALUE ||
+        v < -TY_DEC128_MAX_VALUE) {
+      ty_err_range();
+      return fx_error_from_ty();
+    }
   }
   switch (s.out_type) {
   case TY_EVAL_I16: {
@@ -705,18 +720,24 @@ void write_cell(const agg_state_t &s, const cell_t &c, uint8_t *out,
   case TY_EVAL_BOOL:
     break;
   }
+  return 0;
 }
 
-/* Write the aggregates' results as one row into the output buffers. */
-void finish_aggregates(fx_exec_t &x) {
-  for (size_t k = 0; k < x.aggs.size(); ++k)
-    write_cell(x.aggs[k], x.aggs[k].cell, x.out_values[k].data(),
-               x.out_flags[k][0]);
+/* Write the aggregates' results as one row into the output buffers.
+ * Returns 0, or -1 with the error set. */
+int finish_aggregates(fx_exec_t &x) {
+  for (size_t k = 0; k < x.aggs.size(); ++k) {
+    if (0 != write_cell(x.aggs[k], x.aggs[k].cell, x.out_values[k].data(),
+                        x.out_flags[k][0]))
+      return -1;
+  }
+  return 0;
 }
 
 /* Write the groups from emit_next on, at most FX_BATCH_MAX, as rows of the
- * output buffers: the keys, then the aggregates. Return their number. */
-uint32_t emit_groups(fx_exec_t &x) {
+ * output buffers: the keys, then the aggregates. Return their number, or
+ * -1 with the error set. */
+int emit_groups(fx_exec_t &x) {
   const fx_group_table_t &g = x.groups;
   const uint64_t from = x.emit_next;
   if (from >= g.count())
@@ -733,13 +754,15 @@ uint32_t emit_groups(fx_exec_t &x) {
     }
     for (size_t a = 0; a < x.aggs.size(); ++a) {
       const uint32_t w = fx_type_width(x.aggs[a].out_type);
-      write_cell(x.aggs[a], *g.cell(row, a),
-                 x.out_values[nk + a].data() + static_cast<size_t>(j) * w,
-                 x.out_flags[nk + a][j]);
+      if (0 !=
+          write_cell(x.aggs[a], *g.cell(row, a),
+                     x.out_values[nk + a].data() + static_cast<size_t>(j) * w,
+                     x.out_flags[nk + a][j]))
+        return -1;
     }
   }
   x.emit_next = to;
-  return static_cast<uint32_t>(to - from);
+  return static_cast<int>(to - from);
 }
 
 /* Copy the rows that pass into the output buffers, one column a plan's
@@ -783,7 +806,8 @@ int next_aggregate(fx_exec_t &x, fx_result_t &r) {
   }
   x.source_done = true;
   x.done = true;
-  finish_aggregates(x);
+  if (0 != finish_aggregates(x))
+    return -1;
   fill_result(x, 1, r);
   return 0;
 }
@@ -846,7 +870,9 @@ int next_groups(fx_exec_t &x, fx_result_t &r) {
     }
   }
   for (;;) {
-    const uint32_t n = emit_groups(x);
+    const int n = emit_groups(x);
+    if (n < 0)
+      return -1;
     if (n > 0) {
       fill_result(x, n, r);
       return 0;
