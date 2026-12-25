@@ -4001,15 +4001,44 @@ static int bound_strategy(Form_pg_attribute att, Oid opno, Oid collid) {
 }
 
 /*
+ * The bound of column att, from 1, against v, a datum of its type, by the
+ * btree strategy s. A decimal column's bound is always inclusive:
+ * numeric_bound() moves a constant outside the column's range to its end,
+ * and an exclusive bound there would drop the rows at that end.  The datum
+ * of an equality is palloc'd.
+ */
+static sm_col_bound_t strategy_bound(Form_pg_attribute form, AttrNumber att,
+                                     int s, sm_datum_t v) {
+  sm_col_bound_t b = {};
+
+  b.attnum = att - 1;
+  b.not_null = true;
+  if (BTEqualStrategyNumber == s) {
+    sm_datum_t *in = (sm_datum_t *)palloc(sizeof(sm_datum_t));
+
+    in[0] = v;
+    b.has_in = true;
+    b.in = in;
+    b.n_in = 1;
+  } else if (BTLessStrategyNumber == s || BTLessEqualStrategyNumber == s) {
+    b.has_hi = true;
+    b.hi_incl = BTLessEqualStrategyNumber == s || is_decimal(form->atttypid);
+    b.hi = v;
+  } else {
+    b.has_lo = true;
+    b.lo_incl = BTGreaterEqualStrategyNumber == s || is_decimal(form->atttypid);
+    b.lo = v;
+  }
+  return b;
+}
+
+/*
  * The bounds a column store table's scan prunes its row groups by, from
  * its quals (../sm/COLSTORE.md section 12): each qual of one live column of
  * rel, varno's, against a constant, by the btree operator of the column's
  * type and collation -- <, <=, =, >= or > -- or = ANY of an array, IS NULL
  * or IS NOT NULL.  A qual of another shape gives none.  A bound prunes; the
- * qual still tests each row.  A decimal column's bound is always inclusive:
- * numeric_bound() moves a constant outside the column's range to its end,
- * and an exclusive bound there would drop the rows at that end.  The datums
- * are palloc'd, or the plan's.
+ * qual still tests each row.  The datums are palloc'd, or the plan's.
  */
 static std::vector<sm_col_bound_t> qual_bounds(Relation rel, List *qual,
                                                Index varno) {
@@ -4062,26 +4091,7 @@ static std::vector<sm_col_bound_t> qual_bounds(Relation rel, List *qual,
       v = bound_datum(form, ((Const *)right)->constvalue,
                       BTLessStrategyNumber == s ||
                           BTLessEqualStrategyNumber == s);
-      b.attnum = att - 1;
-      b.not_null = true;
-      if (BTEqualStrategyNumber == s) {
-        sm_datum_t *in = (sm_datum_t *)palloc(sizeof(sm_datum_t));
-
-        in[0] = v;
-        b.has_in = true;
-        b.in = in;
-        b.n_in = 1;
-      } else if (BTLessStrategyNumber == s || BTLessEqualStrategyNumber == s) {
-        b.has_hi = true;
-        b.hi_incl =
-            BTLessEqualStrategyNumber == s || is_decimal(form->atttypid);
-        b.hi = v;
-      } else {
-        b.has_lo = true;
-        b.lo_incl =
-            BTGreaterEqualStrategyNumber == s || is_decimal(form->atttypid);
-        b.lo = v;
-      }
+      b = strategy_bound(form, att, s, v);
       out.push_back(b);
     } else if (IsA(q, ScalarArrayOpExpr)) {
       ScalarArrayOpExpr *op = (ScalarArrayOpExpr *)q;
@@ -4466,40 +4476,37 @@ static sm_tbl_t *open_count_table(Relation rel) {
 
 /* Open the projected batch cursor at the active snapshot. */
 sm_vec_scan_t *smstore_begin_vec_scan(Relation rel, const AttrNumber *attnums,
-                                      int n, AttrNumber bound_attnum,
-                                      int strategy, Datum value) {
+                                      int n, const List *bounds) {
   sm_vec_scan_t *scan = nullptr;
   std::vector<int32_t> cols;
-  sm_col_bound_t bound = {};
-  sm_datum_t in[1] = {(sm_datum_t)value};
+  std::vector<sm_col_bound_t> pruned;
+  ListCell *l;
 
   for (int i = 0; i < n; i++)
     cols.push_back(attnums[i] - 1);
   /* A bound only prunes row groups: fx tests each row it is given. */
-  bound.attnum = bound_attnum - 1;
-  bound.not_null = true;
-  switch (strategy) {
-  case BTEqualStrategyNumber:
-    bound.has_in = true;
-    bound.in = in;
-    bound.n_in = 1;
-    break;
-  case BTLessStrategyNumber:
-  case BTLessEqualStrategyNumber:
-    bound.has_hi = true;
-    bound.hi_incl = BTLessEqualStrategyNumber == strategy;
-    bound.hi = in[0];
-    break;
-  case BTGreaterStrategyNumber:
-  case BTGreaterEqualStrategyNumber:
-    bound.has_lo = true;
-    bound.lo_incl = BTGreaterEqualStrategyNumber == strategy;
-    bound.lo = in[0];
-    break;
+  foreach (l, bounds) {
+    const List *bound = (const List *)lfirst(l);
+    const AttrNumber att = intVal(linitial(bound));
+    const int s = intVal(lsecond(bound));
+    const Const *c = (const Const *)lthird(bound);
+    Form_pg_attribute form = TupleDescAttr(RelationGetDescr(rel), att - 1);
+    sm_datum_t v;
+
+    if (DECIMAL64OID == c->consttype)
+      v = bound_datum(form, c->constvalue,
+                      BTLessStrategyNumber == s ||
+                          BTLessEqualStrategyNumber == s);
+    else if (INT2OID == form->atttypid)
+      v = (sm_datum_t)Int16GetDatum((int16)DatumGetInt64(c->constvalue));
+    else if (INT4OID == form->atttypid || DATEOID == form->atttypid)
+      v = (sm_datum_t)Int32GetDatum((int32)DatumGetInt64(c->constvalue));
+    else
+      v = (sm_datum_t)c->constvalue;
+    pruned.push_back(strategy_bound(form, att, s, v));
   }
-  const bool bounded = 0 != bound_attnum && 0 != strategy;
   if (0 != sm_vec_scanopen(open_count_table(rel), cols.data(), cols.size(),
-                           bounded ? &bound : nullptr, bounded ? 1 : 0, &scan))
+                           pruned.data(), pruned.size(), &scan))
     sm_error("open a batch scan");
   return scan;
 }

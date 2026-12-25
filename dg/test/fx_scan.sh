@@ -309,6 +309,57 @@ some_n=$(batches "SELECT count(x) FROM fx_rows WHERE x < 100")
 [[ $beyond_n -eq 1 ]]
 [[ $some_n -le 2 ]]
 
+# 7b. Both ends of a range prune, and so does a decimal (ISSUE 2.12).
+# 1. Make a column store table whose int, date and decimal columns grow
+#    with the row number, and the row store twin; wait for its row groups.
+# 2. A range of 1,000 rows of each column reads the row groups that hold
+#    it and the delta, not every row group after its lower end.
+# 3. So does an equality on the decimal column, and a range of constants
+#    finer than the column's scale.
+# 4. Each gives the row store twin's count, as do constants that no
+#    column value holds.
+q <<'SQL'
+CREATE TABLE fx_rng (i int, d date, a numeric(12,2))
+  WITH (storage = columnar);
+INSERT INTO fx_rng
+SELECT i, date '2000-01-01' + i / 10, i / 100.0
+FROM generate_series(1, 24000) AS src(i);
+CREATE TABLE rs_rng (i int, d date, a numeric(12,2));
+INSERT INTO rs_rng SELECT * FROM fx_rng;
+SQL
+for _ in $(seq 300); do
+  [[ $(batches "SELECT count(i) FROM fx_rng") -ge 20 ]] && break
+  sleep 0.1
+done
+[[ $(batches "SELECT count(i) FROM fx_rng") -ge 20 ]]
+for where in \
+  "i >= 5000 AND i < 6000" \
+  "d >= date '2001-05-15' AND d < date '2001-08-23'" \
+  "d >= date '2001-05-15' AND d < date '2001-05-15' + interval '100 days'" \
+  "a >= 50 AND a < 60" \
+  "a > 50.00 AND a <= 60.00" \
+  "a = 55.55" \
+  "a >= 49.999 AND a < 60.001"; do
+  n=$(batches "SELECT count(i) FROM fx_rng WHERE $where")
+  if [[ $n -gt 3 ]]; then
+    echo "fx_scan: $n batches read for $where" >&2
+    exit 1
+  fi
+  [[ $(q -c "SELECT count(i), sum(i) FROM fx_rng WHERE $where") == \
+     $(q -c "SELECT count(i), sum(i) FROM rs_rng WHERE $where") ]]
+done
+for where in \
+  "a = 55.555" \
+  "a <> 55.55" \
+  "a < 0.001" \
+  "a > 239.999" \
+  "a < 99999999999999.999" \
+  "a > -99999999999999.999 AND a <= 0.01"; do
+  [[ -n $(batches "SELECT count(i) FROM fx_rng WHERE $where") ]]
+  [[ $(q -c "SELECT count(i), sum(i) FROM fx_rng WHERE $where") == \
+     $(q -c "SELECT count(i), sum(i) FROM rs_rng WHERE $where") ]]
+done
+
 # 8. Groups past fx's memory limit go to temporary files, and the answer
 #    is the row store twin's (dg issue 31).
 # 1. Make a table of 2.4 million distinct keys: its groups need more

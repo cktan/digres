@@ -363,55 +363,20 @@ static void raise_fx_error(fx_run_t *run) {
   ereport(ERROR, (errcode(code), errmsg("fx: %s", fx_errmsg())));
 }
 
-/* The datum of the bound's constant v, for a column of type typid. */
-static Datum bound_datum(Oid typid, int64 v) {
-  switch (typid) {
-  case INT2OID:
-    return Int16GetDatum(static_cast<int16>(v));
-  case INT4OID:
-  case DATEOID:
-    return Int32GetDatum(static_cast<int32>(v));
-  }
-  return Int64GetDatum(v);
-}
-
-/*
- * The bound of a qual, to prune row groups by, from the plan's private
- * list: the column, the btree strategy and the value as a datum of the
- * column's type. A NIL list is no bound, and the column 0.
- */
-static void read_bound(Relation rel, const List *bound, AttrNumber &attnum,
-                       int &strategy, Datum &value) {
-  attnum = 0;
-  strategy = 0;
-  value = 0;
-  if (NIL == bound)
-    return;
-  attnum = intVal(linitial(bound));
-  strategy = intVal(lsecond(bound));
-  value =
-      bound_datum(TupleDescAttr(RelationGetDescr(rel), attnum - 1)->atttypid,
-                  DatumGetInt64(lthird_node(Const, bound)->constvalue));
-}
-
 /* The source of a table: an sm batch scan of the columns attnums, for this
- * statement's snapshot, pruned by the bound. The scan counts its batches in
+ * statement's snapshot, pruned by the bounds. The scan counts its batches in
  * *batches. */
 static sm_source_t *open_sm_source(fx_run_t *run, uint64 *batches, Relation rel,
-                                   const List *attnum_list, const List *bound,
+                                   const List *attnum_list, const List *bounds,
                                    const std::vector<fx_type_t> &types = {},
                                    const List *text_cols = NIL) {
   std::vector<AttrNumber> attnums;
   foreach_int(attnum, attnum_list) attnums.push_back(attnum);
-  AttrNumber bound_attnum;
-  int strategy;
-  Datum value;
-  read_bound(rel, bound, bound_attnum, strategy, value);
   auto *src =
       new sm_source_t{&run->error,
                       {smstore_begin_vec_scan(rel, attnums.data(),
                                               static_cast<int>(attnums.size()),
-                                              bound_attnum, strategy, value),
+                                              bounds),
                        smstore_end_vec_scan},
                       std::vector<ty_chunk_vec_t>(attnums.size()),
                       std::vector<std::shared_ptr<const void>>(attnums.size()),
@@ -484,7 +449,7 @@ static void open_run(CustomScanState *scan, fx_run_t *run) {
 
 /*
  * Where each part is in the custom_private of a scan of a join (the scan of
- * one table has its own list: text, columns, relid, map, keyed, bound).
+ * one table has its own list: text, columns, relid, map, keyed, bounds).
  * The join is two sm scans, each with the filter of its table as an fx
  * execution if the table has a filter, then fx's join of the two, then
  * fx's aggregate of the join's rows. The probe side is the bigger table.
@@ -495,8 +460,8 @@ enum join_private_t {
   JP_BUILD_ATTNUMS, /* the same, of the build table */
   JP_MAP,           /* int list: the scan's column k is fx's column map[k] */
   JP_KEYED,         /* Integer: the aggregate has a key */
-  JP_PROBE_BOUND,   /* the bound of the probe table's qual, or NIL */
-  JP_BUILD_BOUND,   /* the same, of the build table */
+  JP_PROBE_BOUNDS,  /* the bounds of the probe table's quals, or NIL */
+  JP_BUILD_BOUNDS,  /* the same, of the build table */
   JP_PROBE_TEXT,    /* String: the filter's plan of the probe table, or "" */
   JP_BUILD_TEXT,    /* the same, of the build table */
   JP_PROBE_TYPES,   /* int list: the type of each column the probe gives */
@@ -578,16 +543,16 @@ static void fx_feed_close(void *ctx) {
  * rows.
  */
 static fx_source_t open_side(fx_run_t *run, uint64 *batches, Relation rel,
-                             const List *attnums, const List *bound,
+                             const List *attnums, const List *bounds,
                              const char *text) {
   if ('\0' == *text)
     return {fx_sm_next, fx_sm_close,
-            open_sm_source(run, batches, rel, attnums, bound)};
+            open_sm_source(run, batches, rel, attnums, bounds)};
   fx_plan_t side_plan;
   if (0 != fx_plan_compile(text, strlen(text), side_plan))
     ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
                     errmsg("fx plan: %s", fx_errmsg())));
-  sm_source_t *src = open_sm_source(run, batches, rel, attnums, bound);
+  sm_source_t *src = open_sm_source(run, batches, rel, attnums, bounds);
   auto feed = std::make_unique<fx_feed_t>(&run->error);
   // fx owns the scan from this call, and closes it, on failure too.
   if (0 !=
@@ -652,9 +617,9 @@ static void open_join_run(CustomScanState *scan, fx_run_t *run) {
   // 2. A guard closes the first source if the second fails to open.
   source_guard_t probe, build;
   probe.src = open_side(run, batches, probe_rel, list_of(JP_PROBE_ATTNUMS),
-                        list_of(JP_PROBE_BOUND), text_of(JP_PROBE_TEXT));
+                        list_of(JP_PROBE_BOUNDS), text_of(JP_PROBE_TEXT));
   build.src = open_side(run, batches, build_rel, list_of(JP_BUILD_ATTNUMS),
-                        list_of(JP_BUILD_BOUND), text_of(JP_BUILD_TEXT));
+                        list_of(JP_BUILD_BOUNDS), text_of(JP_BUILD_TEXT));
 
   // 3. Inner joins only, for now.
   fx_join_plan_t join_plan;
@@ -1023,7 +988,7 @@ struct scan_col_t {
 struct plan_text_t {
   Index relid;
   std::vector<scan_col_t> cols; /* the plan's columns, in order */
-  List *bound = NIL;            /* see filter_text */
+  List *bounds = NIL;           /* see add_bound() */
   /* The calcs: the program text of each, whose name is "e" and its place. */
   std::vector<std::string> calcs;
 
@@ -1180,11 +1145,27 @@ static bool int_constant(const Const *c, fx_type_t type, int64 &v) {
 }
 
 /*
+ * Add to p a bound for the scan to prune row groups by: list_make3(attnum,
+ * strategy, a Const of int8 or of decimal64). Strategy 0 gives none.
+ */
+static void add_bound(plan_text_t &p, AttrNumber attnum, int strategy,
+                      Const *value) {
+  if (0 != strategy)
+    p.bounds = lappend(p.bounds, list_make3(makeInteger(attnum),
+                                            makeInteger(strategy), value));
+}
+
+/* A Const of int8, of the value of a bound. */
+static Const *int8_const(int64 v) {
+  return makeConst(INT8OID, -1, InvalidOid, sizeof(int64), Int64GetDatum(v),
+                   false, true);
+}
+
+/*
  * Write the clause for one qual, an integer column against an integer
- * constant, or return false. The qual's column, strategy and constant go to
- * p.bound, for the scan to prune row groups by, if p has none yet:
- * list_make3(attnum, strategy, a Const of int8). A float's constant has no
- * text, so there is no clause on one.
+ * constant, or return false. A bound of the qual goes to p, for the scan to
+ * prune row groups by. A float's constant has no text, so there is no
+ * clause on one.
  */
 static bool int_qual(OpExpr *op, Index relid, plan_text_t &p,
                      std::string &clause) {
@@ -1205,10 +1186,7 @@ static bool int_qual(OpExpr *op, Index relid, plan_text_t &p,
   const std::string tn = type_name(type);
   clause = "(cmp." + std::string(name) + "." + tn + ".v " + col + " (splat." +
            tn + " " + std::to_string(v) + "))";
-  if (0 != strategy && NIL == p.bound)
-    p.bound = list_make3(makeInteger(attnum), makeInteger(strategy),
-                         makeConst(INT8OID, -1, InvalidOid, sizeof(int64),
-                                   Int64GetDatum(v), false, true));
+  add_bound(p, attnum, strategy, int8_const(v));
   return true;
 }
 
@@ -1489,7 +1467,7 @@ static const char *compare_text(CompareType t, int &strategy) {
 }
 
 /* Write the clause for a decimal64 column against a decimal64 constant at
- * any scale, or return false. */
+ * any scale, and give p its bound, or return false. */
 static bool decimal_qual(OpExpr *op, plan_text_t &p, std::string &clause) {
   int strategy;
   const char *name;
@@ -1507,6 +1485,9 @@ static bool decimal_qual(OpExpr *op, plan_text_t &p, std::string &clause) {
     return false;
   clause =
       "(cmp." + std::string(name) + ".d64.v " + l.text + " " + rhs.text + ")";
+  // The constant as it is: the scan moves it to the column's scale.
+  add_bound(p, castNode(Var, linitial(op->args))->varattno, strategy,
+            castNode(Const, lsecond(op->args)));
   return true;
 }
 
@@ -1520,8 +1501,8 @@ static int64 floor_div(int64 a, int64 b) {
  * Write the clause for a date column against a date or a timestamp
  * constant, or return false. A date is its days; a timestamp is made a
  * number of days that keeps the answer: a date is below a timestamp if it is
- * below the day at or after it, and so on. The strategy and the day go to
- * p.bound, for the scan to prune row groups by, if p has none yet.
+ * below the day at or after it, and so on. A bound of the day goes to p,
+ * for the scan to prune row groups by.
  */
 static bool date_qual(OpExpr *op, plan_text_t &p, std::string &clause) {
   xe_t l;
@@ -1573,10 +1554,7 @@ static bool date_qual(OpExpr *op, plan_text_t &p, std::string &clause) {
     return false;
   clause = "(cmp." + std::string(name) + ".i32.v " + l.text + " (splat.i32 " +
            std::to_string(day) + "))";
-  if (0 != strategy && NIL == p.bound)
-    p.bound = list_make3(makeInteger(var->varattno), makeInteger(strategy),
-                         makeConst(INT8OID, -1, InvalidOid, sizeof(int64),
-                                   Int64GetDatum(day), false, true));
+  add_bound(p, var->varattno, strategy, int8_const(day));
   return true;
 }
 
@@ -2035,8 +2013,8 @@ static void add_join_path(PlannerInfo *root, RelOptInfo *input,
   priv = lappend(priv, attnums_of(sides[1])); /* JP_BUILD_ATTNUMS */
   priv = lappend(priv, map);                  /* JP_MAP */
   priv = lappend(priv, makeInteger(keyed));   /* JP_KEYED */
-  priv = lappend(priv, sides[0].p.bound);     /* JP_PROBE_BOUND */
-  priv = lappend(priv, sides[1].p.bound);     /* JP_BUILD_BOUND */
+  priv = lappend(priv, sides[0].p.bounds);    /* JP_PROBE_BOUNDS */
+  priv = lappend(priv, sides[1].p.bounds);    /* JP_BUILD_BOUNDS */
   for (const join_side_t &side : sides)       /* JP_*_TEXT */
     priv =
         lappend(priv, makeString(pstrdup(
@@ -2201,7 +2179,7 @@ void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
 
   List *priv = list_make5(makeString(pstrdup(text.c_str())), attnums,
                           makeInteger(input->relid), map, makeInteger(keyed));
-  priv = lappend(priv, p.bound);   /* the bound */
+  priv = lappend(priv, p.bounds);  /* the bounds */
   priv = lappend(priv, scales);    /* the scale of each fx column */
   priv = lappend(priv, counts);    /* a mean's count, for each target column */
   priv = lappend(priv, text_cols); /* a text key, for each plan column */

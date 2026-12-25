@@ -1637,23 +1637,14 @@ ANALYZE the statement leaves fx and runs.
 
 ### 2.12 FX pushes at most one bound per table and none for decimal quals
 
-**In progress since 2026-12-25 (P3), found by inspection of
-`12acd6db`.** Range queries
-and decimal filters miss row-group zonemap pruning under FX.
-
-**Cause.** [`where_text()`][fx-where-text] keeps only the first
-bound (`NIL == p.bound`) from `int_qual()` or `date_qual()`, and
-[`decimal_qual()`][fx-decimal-qual] records no bound at all. A
-two-sided range such as `WHERE d >= '2026-01-01' AND d <
-'2026-02-01'` prunes row groups on only one bound, and decimal
-predicates cannot prune row groups at all.
-
-**What closes it.** Pass a list of bounds from `fx_scan.c` to
-`smstore_begin_vec_scan()`, and emit bounds for `decimal64`
-comparisons in `decimal_qual()`.
-
-[fx-where-text]: dg/src/backend/access/sm/fx_scan.c#L1528
-[fx-decimal-qual]: dg/src/backend/access/sm/fx_scan.c#L1431
+**Closed 2026-12-25 (was P3), found by inspection of
+`12acd6db`.** An FX scan pruned row groups by the first integer
+or date qual only, and by no decimal qual. A range such as
+`d >= '2026-01-01' AND d < '2026-02-01'` pruned by one end.
+`fx_scan.c` now gives every bound to `smstore_begin_vec_scan()`,
+and `decimal_qual()` gives one. A join's table still has one
+filter qual, so it has one bound. The test is step 7b of
+`dg/test/fx_scan.sh`.
 
 ## 3. digres: known issues
 

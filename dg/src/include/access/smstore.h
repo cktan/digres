@@ -324,14 +324,13 @@ extern bool smstore_getnext(smstore_scan_t *scan, TupleTableSlot *slot);
 extern void smstore_endscan(smstore_scan_t *scan);
 struct sm_vec_scan_t;
 struct ty_chunk_vec_t;
-/* A batch scan of columns attnums[0..n), from 1, of a fixed-width type. If
- * bound_attnum is not 0, the btree strategy and the datum of its constant
- * prune row groups: the scan still hands out every row of a row group it
- * reads. */
+/* A batch scan of columns attnums[0..n), from 1, of a fixed-width type.
+ * bounds prune row groups: each is list_make3(attnum, btree strategy, a
+ * Const of int8, or of decimal64 for a decimal64 column). The scan still
+ * hands out every row of a row group it reads. */
 extern sm_vec_scan_t *smstore_begin_vec_scan(Relation rel,
                                              const AttrNumber *attnums, int n,
-                                             AttrNumber bound_attnum,
-                                             int strategy, Datum value);
+                                             const struct List *bounds);
 /* The next batch: a vector and an owner for each column; false at the end. */
 extern bool smstore_next_vec_batch(sm_vec_scan_t *scan, uint32 max_delta,
                                    ty_chunk_vec_t *vecs,
