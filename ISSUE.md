@@ -955,9 +955,10 @@ debug and release builds.
 
 ### 1.23 `sq` shares one `.flags` stamp across debug and release, and `.flags` omits `CXX`
 
-**Open (P3), found by inspection of `ccd759be`.** The new flag
-stamps in `dg/Makefile` and `sq/Makefile` can trigger needless
-rebuilds across flavors and miss compiler switches.
+**In progress since 2026-12-25 (P3), found by inspection of
+`ccd759be`.** The new flag stamps in `dg/Makefile` and
+`sq/Makefile` can trigger needless rebuilds across flavors and
+miss compiler switches.
 
 **Cause.** Three gaps remain in the stamp rules:
 
