@@ -4227,6 +4227,30 @@ a clock step does not change.
 
 [ca-time]: dg/test/copy_alarm.sh#L25
 
+### dg issue 105: a kept size ages by the wall clock
+
+**Open (P3), seen in several runs of the full suite.** The check
+"a size taken again after 10 s" in `dg/test/server.sh` fails now
+and then. The estimate after the test's `pg_sleep(10.5)` is still
+the kept 40,000 rows, not 60,000. A rerun of dg's suite passes.
+
+**Cause.** A session keeps a table's size for `size_cache_age`,
+10 s. [`kept_estimate()`][kept-est] ages it by
+`GetCurrentTimestamp()`, the wall clock. The WSL2 clock steps
+back about 3 s every 30 s, measured on 2026-12-20. `pg_sleep()`
+also ends by the wall clock, so a step in the sleep only makes it
+longer. A step after the size is kept and before the sleep
+starts, in the insert of 20,000 rows, takes the step from the
+size's age: the 10.5 s read as about 7.5 s, and the kept size
+answers. A server whose clock steps back keeps a size longer than
+10 s in the same way.
+
+**What closes it.** Keep the time of an estimate by `sm_now_us()`
+of `sm_sys.h`, the monotonic clock, in `keep_estimate()` and
+`kept_estimate()`. The check stays as it is.
+
+[kept-est]: dg/src/backend/access/sm/smstore.c#L6975
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
