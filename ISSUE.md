@@ -4228,26 +4228,29 @@ PostgreSQL's.
 
 ### dg issue 104: copy_alarm.sh times its first COPY by the wall clock
 
-**In progress since 2026-12-25 (P3), seen once, in the full suite
-before 1.19's merge.**
-The check "a stale timer" in `dg/test/copy_alarm.sh` failed 16
-times in one run of dg's suite, each time in a transaction, at
-`-939ms of -1770ms` and on down. The time of the first `COPY` was
-negative. A rerun of dg's suite passed.
+**Closed 2026-12-25 (was P3), seen once, in the full suite
+before 1.19's merge.** The check "a stale timer" in
+`dg/test/copy_alarm.sh` failed 16 times in one run of dg's
+suite, each time in a transaction, at `-939ms of -1770ms` and on
+down. The time of the first `COPY` was negative.
 
-**Cause.** The test [times the first `COPY`][ca-time] by `date
-+%s%N`, the wall clock. The WSL2 clock can step back. The step
-made `copy_ms` negative, and each value of `statement_timeout`
-derived from it negative too. `SET` refuses a negative value. In
-a transaction, that error aborts the block, so the `COPY` after
-it fails. The check that a timeout ends a load can fail the same
-way.
+**Cause.** The test timed the first `COPY` by `date +%s%N`, the
+wall clock. The WSL2 clock can step back. The step made
+`copy_ms` negative, and each value of `statement_timeout` derived
+from it negative too. `SET` refuses a negative value. In a
+transaction, that error aborts the block, so the `COPY` after it
+fails.
 
-**What closes it.** Time the `COPY` by a monotonic clock: the
-first field of `/proc/uptime`, in hundredths of a second, which
-a clock step does not change.
+**The fix.** The test [times the first `COPY`][ca-time] by the
+first field of `/proc/uptime`, in hundredths of a second. A step
+of the wall clock does not change it.
 
-[ca-time]: dg/test/copy_alarm.sh#L25
+**Tests.** Group 4 of `server.sh` ran with a `date` on `PATH`
+that steps back 3 s on every second call. The old test failed
+"a stale timer" at `-1516ms of -2857ms` and on down; the fixed
+test passed. Only dg runs this test.
+
+[ca-time]: dg/test/copy_alarm.sh#L37
 
 ### dg issue 105: a kept size ages by the wall clock
 

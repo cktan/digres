@@ -4,7 +4,8 @@
 # Verify that a stale timer does not end a bulk load: a timeout disabled
 # leaves no ALARM armed, which in a COPY's final sort would fail the load
 # (timeout.c's cancel_alarm(), ../ISSUE.md).
-# 1. Time a COPY of 100,000 rows into an empty keyed table, a bulk load.
+# 1. Time a COPY of 100,000 rows into an empty keyed table, a bulk load, by
+#    /proc/uptime: a step of the wall clock does not change it.
 # 2. In one session, run SELECT 1 under a statement_timeout of d ms, clear
 #    it, and COPY into an empty table: the timeout's timer, were it left,
 #    would fire d ms on, with no timeout active.
@@ -26,9 +27,16 @@
 seq 1 100000 | awk '{ print $1 "\t" $1 % 1000 "\trow" $1 }' > "$work/ca.tsv"
 local_psql -c 'create table ca0 (a int4 primary key, b int4, c text)' \
   > "$work/ca.out" 2>&1
-t0=$(date +%s%N)
+# Print the time since boot in ms, from /proc/uptime, which counts in
+# hundredths of a second: a step of the wall clock does not change it.
+uptime_ms() {
+  local up _
+  read -r up _ < /proc/uptime
+  echo $((10#${up/./} * 10))
+}
+t0=$(uptime_ms)
 local_psql -c "copy ca0 from '$work/ca.tsv'" >> "$work/ca.out" 2>&1
-copy_ms=$((($(date +%s%N) - t0) / 1000000))
+copy_ms=$(($(uptime_ms) - t0))
 step=$((copy_ms / 32 + 1))
 for how in alone in_transaction; do
   for i in $(seq 16); do
