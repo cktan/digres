@@ -421,6 +421,45 @@ TEST_CASE("join: an empty side") {
   }
 }
 
+// Verify a spilled partition with nothing to join deletes its files when it
+// is skipped, and not when the join closes (ISSUE 1.20).
+// 1. Make 3,000 build rows of 900 keys, and 20 probe rows of one key.
+// 2. Run an inner join under a limit of 20,000, with a spill: the build rows
+//    spill to many partitions, and the probe rows to one. A partition with
+//    no probe file gives no row, and is skipped.
+// 3. Confirm the rows equal the loop's, and no file is live at the end of
+//    the join, before its close.
+TEST_CASE("join: a skipped partition deletes its files") {
+  // 1.
+  const data_t b = make_data(3000, 900, 11);
+  data_t p;
+  for (int i = 0; i < 20; ++i) {
+    p.k.push_back(7);
+    p.k2.push_back(0);
+    p.v.push_back(i);
+  }
+  // 2.
+  fake_spill_t fake;
+  fx_join_plan_t plan = plan_of(FX_JOIN_INNER, 1);
+  plan.memory_limit = 20000;
+  plan.spill = spill_of(fake);
+  mem_source_t sp = source_of(p, 10), sb = source_of(b, 500);
+  fx_join_t *j = nullptr;
+  REQUIRE(0 == fx_join_open(plan, mem_src(sb), mem_src(sp), j));
+  fx_result_t r;
+  size_t rows = 0;
+  int rc;
+  while (0 == (rc = fx_join_next(j, r)))
+    rows += r.n;
+  // 3.
+  CHECK(1 == rc);
+  CHECK(expect(p, b, FX_JOIN_INNER, 1).size() == rows);
+  CHECK(fake.gone.size() > 2);
+  CHECK(0 == fake.live());
+  fx_join_close(j);
+  CHECK(0 == fake.live());
+}
+
 // Verify a key that does not split is joined in memory, past the limit, if
 // the join has a spill, and fails with the limit if it has none.
 // 1. Join 3,000 build rows of one key under a limit of 20,000, with a spill.

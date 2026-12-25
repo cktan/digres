@@ -135,10 +135,13 @@ struct concat_t {
   fx_source_t cur = {};
   bool open = false;
 
-  /* Close the file being read. */
+  /* Close the file being read, which deletes it, and delete the files not
+   * opened. */
   ~concat_t() {
     if (open && cur.close)
       cur.close(cur.ctx);
+    for (size_t i = next_file; i < files.size(); ++i)
+      sm0::rfile_drop(reg->reg.get(), files[i]);
   }
 };
 
@@ -876,8 +879,15 @@ int open_next_child(fx_join_t &j) {
                        FX_JOIN_ANTI == kind)) ||
                      (probe_empty && !build_empty &&
                       (FX_JOIN_RIGHT == kind || FX_JOIN_FULL == kind));
-    if (!run)
-      continue; /* the registry deletes the files at the end */
+    if (!run) {
+      // Nothing reads the files: delete them now, and not with the level, so
+      // that they leave the disk and temp_file_limit's count.
+      for (int f : bfiles)
+        sm0::rfile_drop(j.sp_reg->reg.get(), f);
+      for (int f : pfiles)
+        sm0::rfile_drop(j.sp_reg->reg.get(), f);
+      continue;
+    }
     // A hot key does not split: a partition that is all of the build rows, one
     // level or more down, would only meet itself again. Its join keeps the
     // rows in memory, past the limit, as PostgreSQL's hash join does.

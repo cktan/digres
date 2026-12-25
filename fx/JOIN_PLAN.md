@@ -128,7 +128,10 @@ The files are fx's spill files (`fx_spill_writer_t`): 16 for each
 side, raw, fixed width, by hash. A child reads a file as a
 source, hashes the keys again with its seed, and so needs no hash
 in the file. A child that takes a round of partitions reads the
-files one after the other, as one source.
+files one after the other, as one source. A file is deleted when
+it is read, or when its round can give no row: a partition of an
+inner join with no probe file, for example. The files a child
+does not open are deleted when it closes.
 
 ## 6. Errors and the host
 
@@ -144,6 +147,8 @@ spills.
   repeated keys, empty sides, and two keys.
 - The same with a limit that spills: the result of each kind is
   the same, as a set, and every file is deleted.
+- A partition with nothing to join deletes its files when it is
+  skipped, before the join closes.
 - A hot key: one key for all the rows of the build side gives
   the right rows, past the limit, if the join has a spill, and
   `FX_ERR_LIMIT` if it has none and the rows do not fit.

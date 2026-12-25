@@ -851,23 +851,32 @@ files; with the floor no fx file was made.
 
 ### 1.20 Skipped and abandoned FX join spill files stay on disk until root close
 
-**In progress since 2026-12-25 (P3), found by inspection of
-`12acd6db`.** Unneeded join spill files remain open on disk and
-count against `temp_file_limit` until the root join closes.
+**Closed 2026-12-25 (was P3), found by inspection of `12acd6db`,
+reproduced on `6a886176`.** Unneeded join spill files remained on
+disk and counted against `temp_file_limit` until the join level
+that wrote them closed: for level 0, the root join.
 
-**Cause.** [`open_next_child()`][fx-join-skip] skips partitions
-with `!run` without dropping their spill files, and
-[`~concat_t()`][fx-concat-dtor] closes only `cur` without calling
-`sm0::rfile_drop()` on the remaining unopened files in
-`files[next_file..]`. All of them stay in `sp_reg` until the root
-join exits.
+**Cause.** [`open_next_child()`][fx-join-skip] skipped
+partitions with `!run` without dropping their spill files, and
+[`~concat_t()`][fx-concat-dtor] closed only `cur`, and did not
+call `sm0::rfile_drop()` on the unopened files in
+`files[next_file..]`. The writer of the level dropped them when
+the level closed.
 
-**What closes it.** Drop skipped partition files immediately in
-`open_next_child()`, and drop every unopened file in
-`~concat_t()`.
+**The fix.** `open_next_child()` drops the files of a skipped
+partition at once. `~concat_t()` drops every file it did not
+open. A file dropped twice is safe: sm0 never reuses an id, and
+the second drop finds an empty entry. No child is closed today
+before it reads its files to the end, so the second part has no
+test.
 
-[fx-join-skip]: fx/src/fx_join.cc#L814
-[fx-concat-dtor]: fx/src/fx_join.cc#L139
+**Tests.** `test_join.cc`: an inner join of 3,000 build rows of
+900 keys with 20 probe rows of one key, under a limit of 20,000,
+has no live file at its end, before its close. Before the fix 12
+files were live.
+
+[fx-join-skip]: fx/src/fx_join.cc#L882
+[fx-concat-dtor]: fx/src/fx_join.cc#L140
 
 ### 1.21 `columnar_values()` skips type-length checks on stats rows
 
