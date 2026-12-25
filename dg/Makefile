@@ -259,15 +259,15 @@ $(SERVER): $(OBJS) $(LIBSQ) $(LIBTY) $(LINK_SM) $(LINK_AA) $(ROCKSDB_LIB) $(LIBF
 	$(CXX) $(OPT) -o $@ $(OBJDIR)/rocksdb_build.o $(OBJS) \
 	    $(LIBSQ) $(LINK_AA) $(LIBFX) $(LINK_SM) $(LIBTY) $(LDLIBS)
 
-# The flags the objects are built with. The file changes only when the
-# flags do, so that each object is compiled again after a change of
-# flags (OPT, DEBUG) and not before; "make" alone cannot see a flag.
-# FORCE runs the recipe at each make; cmp leaves the file alone when the
-# flags are the same.
+# The compiler and flags the objects are built with. The file changes
+# only when they do, so that each object is compiled again after a change
+# of compiler or flags (CXX, OPT, DEBUG) and not before; "make" alone
+# cannot see a flag. FORCE runs the recipe at each make; cmp leaves the
+# file alone when nothing changed.
 $(OBJDIR)/.flags: FORCE
 	@mkdir -p $(dir $@)
-	@echo '$(STD) $(OPT) $(CPPFLAGS)' | cmp -s - $@ || \
-	    echo '$(STD) $(OPT) $(CPPFLAGS)' > $@
+	@echo '$(CXX) $(STD) $(OPT) $(CPPFLAGS)' | cmp -s - $@ || \
+	    echo '$(CXX) $(STD) $(OPT) $(CPPFLAGS)' > $@
 
 .PHONY: FORCE
 FORCE:

@@ -955,31 +955,42 @@ debug and release builds.
 
 ### 1.23 `sq` shares one `.flags` stamp across debug and release, and `.flags` omits `CXX`
 
-**In progress since 2026-12-25 (P3), found by inspection of
-`ccd759be`.** The new flag stamps in `dg/Makefile` and
-`sq/Makefile` can trigger needless rebuilds across flavors and
-miss compiler switches.
+**Closed 2026-12-25 (was P3), found by inspection of `ccd759be`,
+reproduced on `23228f8b`.** The flag stamps in `dg/Makefile` and
+`sq/Makefile` made needless rebuilds across flavors and missed
+compiler switches.
 
-**Cause.** Three gaps remain in the stamp rules:
+**Cause.** Three gaps were in the stamp rules:
 
-1. [`sq/Makefile`][sq-flags] makes `$(LIB_OBJS)`, `$(TEST_OBJS)`,
-   and `$(REL_OBJS)` share one `build/.flags` file. Alternating
-   `make -C sq OPT="-O0 -g"` and `make -C dg release` rewrites
-   `build/.flags` on every switch and rebuilds the unchanged
-   flavor.
-2. [`REL_LIB_CXXFLAGS`][sq-rel-flags] strips only `-O1 -g` from
-   `LIB_CXXFLAGS`, so other flags passed in `OPT` leak into
+1. `sq/Makefile` made `$(LIB_OBJS)`, `$(TEST_OBJS)` and
+   `$(REL_OBJS)` share one `build/.flags` file. Alternating
+   `make -C sq OPT="-O0 -g"` and `make -C dg release` rewrote
+   `build/.flags` on every switch and rebuilt the unchanged
+   flavor: 14 release objects.
+2. `REL_LIB_CXXFLAGS` stripped only `-O1 -g` from
+   `LIB_CXXFLAGS`, so other flags passed in `OPT` leaked into
    release objects.
-3. Neither [`dg/Makefile`][dg-flags] nor
-   [`sq/Makefile`][sq-flags] includes `$(CXX)` in its stamp, so
-   switching compilers reuses objects built by the old compiler.
+3. Neither `dg/Makefile` nor `sq/Makefile` had `$(CXX)` in its
+   stamp, so a change of compiler reused objects built by the old
+   compiler.
 
-**What closes it.** Give `sq`'s release objects a separate
-`build/rel/.flags` built without `OPT`, and include `$(CXX)` in
-both `dg` and `sq` flag stamps.
+**The fix.** sq's release objects have a stamp of their own,
+[`build/rel/.flags`][sq-flags]. Their flags are built from
+`BASE_CXXFLAGS` with `REL_OPT`, and not from `LIB_CXXFLAGS`, so
+`OPT` does not reach them ([`REL_LIB_CXXFLAGS`][sq-rel-flags]).
+Each stamp of sq and [dg][dg-flags] starts with `$(CXX)`.
 
-[sq-flags]: sq/Makefile#L122
-[sq-rel-flags]: sq/Makefile#L114
+**Tests.** By hand, on a copy of sq: after a build of both
+flavors, `make OPT="-O0 -g" build/libsq.a` then `make
+build/libsq-release.a` compiles no release object (14 before); an
+`OPT` of `-fno-inline` does not reach `build/rel/src/error.o` (it
+did before); `CXX=/usr/bin/g++` compiles every release object
+again; a second make with nothing changed compiles nothing. No
+suite tests the Makefiles: such a test builds sq twice, and would
+add about 30 seconds to each run.
+
+[sq-flags]: sq/Makefile#L131
+[sq-rel-flags]: sq/Makefile#L117
 [dg-flags]: dg/Makefile#L267
 
 ### 1.24 Column store scans without a statement boundary lose or duplicate rows on a concurrent seal

@@ -20,8 +20,11 @@ CXX ?= g++
 OPT ?= -O1 -g
 # The machine built for: ARCH_FLAGS (../arch.mk).
 include ../arch.mk
-LIB_CXXFLAGS := -std=c++20 -Wall -Wextra $(OPT) $(ARCH_FLAGS) -Iinclude -Isrc -Ibuild/gen \
-                -Ispec -MMD -MP
+# The flags of every compile but the optimization: OPT for the library
+# and its tests, REL_OPT for the release library below.
+BASE_CXXFLAGS = -std=c++20 -Wall -Wextra $(1) $(ARCH_FLAGS) -Iinclude -Isrc \
+                -Ibuild/gen -Ispec -MMD -MP
+LIB_CXXFLAGS := $(call BASE_CXXFLAGS,$(OPT))
 # doctest, for the tests (../ext/doctest).
 TEST_CXXFLAGS := $(LIB_CXXFLAGS) -I../ext/doctest
 # What flex and bison write is not held to -Wall.
@@ -111,23 +114,29 @@ build/test/%.o: test/%.cc | build/gen/gram.hh
 # digres's release build links (../bench.old/DESIGN.md section 2).
 REL_OBJS := $(LIB_OBJS:build/%=build/rel/%)
 REL_OPT := -O2 -DNDEBUG
-REL_LIB_CXXFLAGS := $(filter-out -O1 -g,$(LIB_CXXFLAGS)) $(REL_OPT)
-REL_GEN_CXXFLAGS := $(filter-out -O1 -g,$(GEN_CXXFLAGS)) $(REL_OPT)
+REL_LIB_CXXFLAGS := $(call BASE_CXXFLAGS,$(REL_OPT))
+REL_GEN_CXXFLAGS := $(filter-out -Wall -Wextra,$(REL_LIB_CXXFLAGS)) -w
 
-# The flags the objects are built with. The file changes only when the
-# flags do, so that each object is compiled again after a change of
-# flags (OPT) and not before; "make" alone cannot see a flag. FORCE runs
-# the recipe at each make; cmp leaves the file alone when the flags are
-# the same.
+# The compiler and flags the objects are built with, a file for each
+# flavor. The file changes only when they do, so that each object is
+# compiled again after a change of compiler or flags (CXX, OPT) and not
+# before; "make" alone cannot see a flag. FORCE runs the recipe at each
+# make; cmp leaves the file alone when nothing changed.
+FLAGS := $(CXX) | $(LIB_CXXFLAGS) | $(TEST_CXXFLAGS) | $(GEN_CXXFLAGS)
+REL_FLAGS := $(CXX) | $(REL_LIB_CXXFLAGS) | $(REL_GEN_CXXFLAGS)
 build/.flags: FORCE
 	@mkdir -p $(dir $@)
-	@echo '$(LIB_CXXFLAGS) | $(TEST_CXXFLAGS) | $(GEN_CXXFLAGS) | $(REL_LIB_CXXFLAGS) | $(REL_GEN_CXXFLAGS)' | cmp -s - $@ || \
-	    echo '$(LIB_CXXFLAGS) | $(TEST_CXXFLAGS) | $(GEN_CXXFLAGS) | $(REL_LIB_CXXFLAGS) | $(REL_GEN_CXXFLAGS)' > $@
+	@echo '$(FLAGS)' | cmp -s - $@ || echo '$(FLAGS)' > $@
+
+build/rel/.flags: FORCE
+	@mkdir -p $(dir $@)
+	@echo '$(REL_FLAGS)' | cmp -s - $@ || echo '$(REL_FLAGS)' > $@
 
 .PHONY: FORCE
 FORCE:
 
-$(LIB_OBJS) $(TEST_OBJS) $(REL_OBJS): build/.flags
+$(LIB_OBJS) $(TEST_OBJS): build/.flags
+$(REL_OBJS): build/rel/.flags
 
 # The flags each is built with, which sq_build_flags() reports.
 build/src/error.o: LIB_CXXFLAGS += -D'SQ_BUILD_FLAGS="$(strip $(OPT) $(ARCH_FLAGS))"'
