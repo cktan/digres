@@ -878,11 +878,12 @@ int open_next_child(fx_join_t &j) {
                       (FX_JOIN_RIGHT == kind || FX_JOIN_FULL == kind));
     if (!run)
       continue; /* the registry deletes the files at the end */
-    // A hot key does not split: a round that is all of the build rows, past
-    // the limit, would only meet itself again. Its join keeps the rows in
-    // memory, past the limit, as PostgreSQL's hash join does.
-    const bool hot =
-        rows == j.build_rows && j.level >= 1 && !group_fits(j, rows);
+    // A hot key does not split: a partition that is all of the build rows, one
+    // level or more down, would only meet itself again. Its join keeps the
+    // rows in memory, past the limit, as PostgreSQL's hash join does.
+    // group_fits() does not decide this: new_row() also counts one more block
+    // and its table, so rows that pass group_fits() can still be evicted.
+    const bool hot = 1 == group.size() && rows == j.build_rows && j.level >= 1;
     fx_source_t bsrc, psrc;
     if (0 != files_source(j.sp_reg, j.blay, std::move(bfiles), bsrc))
       return -1;

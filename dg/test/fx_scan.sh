@@ -390,6 +390,9 @@ pg_bits=$(q -c "COPY (SELECT min(x), max(x) FROM fx_float HAVING count(*) > 0) T
 # 6. Cancel a join whose every probe batch gives 200 million rows or more by
 #    a timeout of 1 second: it stops in 5, and not at the end of the
 #    batch, which takes longer (dg issue 38).
+# 7. Join a build side of 86,500 rows of one key: the rows and their table
+#    fit fx's join budget of 4 MiB, but not with one more block and a table
+#    of twice the size. Each row comes out (ISSUE 1.26).
 cat > "$work/join_setup.sql" <<'SQL'
 CREATE TABLE fx_ja (id int, k int, k8 bigint, v int, f real)
   WITH (storage = columnar);
@@ -502,5 +505,17 @@ q -c "SET statement_timeout = '1s'; SELECT count(*), sum(a.v) FROM fx_one a JOIN
 took=$((SECONDS - began))
 tail -n 1 "$work/psql.log" | grep -q 'statement timeout'
 ((took < 5)) || { echo "a join's cancel took $took s, for a timeout of 1 s"; exit 1; }
+# 7. A hot key just under the budget: the probe side is the bigger table.
+q <<'SQL'
+CREATE TABLE fx_hot (k int) WITH (storage = columnar);
+INSERT INTO fx_hot SELECT 1 FROM generate_series(1, 86500);
+CREATE TABLE fx_hot_probe (k int) WITH (storage = columnar);
+INSERT INTO fx_hot_probe SELECT i FROM generate_series(1, 100000) AS src(i);
+ANALYZE fx_hot; ANALYZE fx_hot_probe;
+SQL
+hot="SELECT count(*) FROM fx_hot_probe p JOIN fx_hot b ON p.k = b.k"
+grep -q 'FX build table: fx_hot$' <<< "$(q -c "EXPLAIN (COSTS OFF) $hot")"
+[[ $(q -c "$hot") == 86500 ]]
+[[ $(leftover) -eq 0 ]]
 
 echo "fx_scan: PASSED ($work)"

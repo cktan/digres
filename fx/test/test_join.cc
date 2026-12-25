@@ -471,6 +471,36 @@ TEST_CASE("join: a hot key") {
   }
 }
 
+// Verify a hot key whose rows pass group_fits() but not fits() is joined,
+// and does not fail after splitting down to the last level.
+// 1. Make a build side of 340 rows of one key: with a limit of 20,000, the
+//    rows and their table fit, but not with one more block and a table of
+//    twice the size.
+// 2. Join with a spill, and confirm all the rows come out.
+// 3. Confirm it stops at the 2nd level, and no file is left.
+TEST_CASE("join: a hot key between group_fits and fits") {
+  data_t b;
+  for (int i = 0; i < 340; ++i) {
+    b.k.push_back(7);
+    b.k2.push_back(0);
+    b.v.push_back(i);
+  }
+  data_t p;
+  p.k = {7, 8};
+  p.k2 = {0, 0};
+  p.v = {1, 2};
+  fake_spill_t fake;
+  fx_join_plan_t plan = plan_of(FX_JOIN_INNER, 1);
+  plan.memory_limit = 20000;
+  plan.spill = spill_of(fake);
+  mem_source_t sp = source_of(p, 10), sb = source_of(b, 500);
+  std::vector<std::string> got;
+  REQUIRE(0 == run(plan, sb, sp, got));
+  CHECK(340 == got.size());
+  CHECK(fake.gone.size() <= 8);
+  CHECK(0 == fake.live());
+}
+
 // Verify a right or full join gives the build rows with a null key, though
 // they outgrow the memory limit: they match nothing, so they are not kept.
 // 1. Make a build side of nulls null-key rows (key value 7) and 100 rows

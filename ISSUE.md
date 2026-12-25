@@ -1069,48 +1069,18 @@ open and its reads of an RG, so only sm3 tests it.
 
 ### 1.26 Hot-key join fails with `FX_ERR_LIMIT` when `group_fits()` disagrees with `fits()`
 
-**In progress since 2026-12-24 (P2), found by inspection of
-`d6a9f92c`.** A hash join whose build side is one hot key still fails with `FX_ERR_LIMIT`
-after 10 spill levels when its row count falls in the gap
-between `group_fits()` and `fits()`.
+**Closed 2026-12-24.** A hash join whose build side was one hot
+key failed with `FX_ERR_LIMIT` after 10 spill levels, if its
+rows and their table passed `group_fits()` but not `fits()`.
+`fits()` also counts one more block and a larger table. In
+digres, 86,500 rows of one key failed at the default join budget.
 
-**Cause.** [`open_next_child()`][join-next-child] marks a child
-`unbounded` only when `rows == j.build_rows && j.level >= 1 &&
-!group_fits(j, rows)`. [`group_fits()`][join-group-fits] checks
-the exact byte count `rows * brow_w + 8 * table_entries(rows)`.
-[`new_row()`][join-new-row] instead checks [`fits()`][join-fits]
-for a whole new block: `resident_bytes + block_bytes + 8 *
-table_entries(resident_rows + rows_per_block)`. Two gaps let
-`fits()` evict a single partition while `group_fits()` returns
-true:
-
-1. Adding `rows_per_block` crosses a `2/3 * 2^k` threshold and
-   doubles `table_entries()`, adding up to half of
-   `memory_limit`.
-2. Rounding `rows * brow_w` up to a multiple of `block_bytes`
-   adds up to `memory_limit / 64`.
-
-For example, with digres's default join budget of 4 MiB and one
-4-byte key column (`brow_w = 32`, `rows_per_block = 2048`), a
-single key of 86,017 to 87,381 rows satisfies `group_fits()`
-(`<= 3.84 MiB`), yet `new_row()` fails `fits()` at row 86,016
-(`table_entries(88064) = 262,144`, `4.92 MiB > 4 MiB`). Every
-level 0..9 evicts the one partition with `hot = false`, and
-level 10 fails in [`ensure_spill()`][join-ensure-spill] with
-`FX_ERR_LIMIT`.
-
-**What closes it.** Mark the child `unbounded` whenever one
-spilled partition holds all build rows at `j.level >= 1`
-(`1 == group.size() && rows == j.build_rows && j.level >= 1`),
-without checking `!group_fits(j, rows)`. Add a regression test
-in `fx/test/test_join.cc` covering a hot key whose row count
-satisfies `group_fits()` but fails `fits()`.
-
-[join-next-child]: fx/src/fx_join.cc#L884
-[join-group-fits]: fx/src/fx_join.cc#L826
-[join-fits]: fx/src/fx_join.cc#L305
-[join-new-row]: fx/src/fx_join.cc#L402
-[join-ensure-spill]: fx/src/fx_join.cc#L352
+`open_next_child()` now keeps the rows in memory when one
+partition holds all the build rows, one level or more down,
+whatever their size. When the rows pass `group_fits()`, the join
+goes past its limit by part-full blocks only: at most 16 blocks,
+a quarter of the limit. Tests are in `fx/test/test_join.cc` and
+`dg/test/fx_scan.sh`.
 
 ## 2. Costs to profile
 

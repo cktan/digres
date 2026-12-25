@@ -169,12 +169,15 @@ spills.
   walks any chain, as DuckDB's probe does. It made a probe of 20
   million rows against 2 million build rows 1.9 times faster. The
   link of the table asks for a slot some rows ahead.
-- **The hot key.** A round whose build rows are all the build
-  rows of its level, one level or more down, and do not fit,
-  holds one key that no split makes smaller. Its join keeps the
-  rows in memory, past the limit, as PostgreSQL's hash join
-  does, and does not spill again. With no spill, the join fails
-  with `FX_ERR_LIMIT` as soon as the rows pass the limit.
+- **The hot key.** A round of one partition that holds all the
+  build rows of its level, one level or more down, is taken to be
+  one key that no split makes smaller. Its join keeps the rows in
+  memory, past the limit, as PostgreSQL's hash join does, and does
+  not spill again. The size of the rows does not decide this: the
+  test for a new block also counts that block and a larger table,
+  so rows whose final table fits can still be evicted. With no
+  spill, the join fails with `FX_ERR_LIMIT` as soon as the rows
+  pass the limit.
 - **Null keys.** A probe row with a null key is never looked up:
   it is a miss at once. A build row with a null key is given at
   once by a right or full join, as a miss, and is kept by no
