@@ -4018,7 +4018,8 @@ the run before.
 
 ### dg issue 96: a range of a clustered column is estimated badly
 
-**Open for a row store table (P3); fixed for a column store table
+**In progress since 2026-12-25 for a row store table (P3);
+fixed for a column store table
 on 2026-12-21.** The planner's estimate of a range can be far from
 the true rows, for a column that grows with the row number.
 
