@@ -1475,7 +1475,8 @@ through `test_on_dir_sync`.
 
 ### 2.7 The file set directory cache retains dropped stores
 
-**Open (P3), reproduced on `9ce3f53d`.** A database keeps
+**In progress since 2026-12-25 (P3), reproduced on
+`9ce3f53d`.** A database keeps
 directory cache entries for dropped column stores until it
 closes. Repeated store creation and drops grow the cache
 even when the directories are gone.
