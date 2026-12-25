@@ -4233,7 +4233,8 @@ PostgreSQL's.
 
 ### dg issue 104: copy_alarm.sh times its first COPY by the wall clock
 
-**Open (P3), seen once, in the full suite before 1.19's merge.**
+**In progress since 2026-12-25 (P3), seen once, in the full suite
+before 1.19's merge.**
 The check "a stale timer" in `dg/test/copy_alarm.sh` failed 16
 times in one run of dg's suite, each time in a transaction, at
 `-939ms of -1770ms` and on down. The time of the first `COPY` was
