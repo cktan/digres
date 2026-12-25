@@ -1637,7 +1637,8 @@ ANALYZE the statement leaves fx and runs.
 
 ### 2.12 FX pushes at most one bound per table and none for decimal quals
 
-**Open (P3), found by inspection of `12acd6db`.** Range queries
+**In progress since 2026-12-25 (P3), found by inspection of
+`12acd6db`.** Range queries
 and decimal filters miss row-group zonemap pruning under FX.
 
 **Cause.** [`where_text()`][fx-where-text] keeps only the first
