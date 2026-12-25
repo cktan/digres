@@ -1708,25 +1708,50 @@ held_end lt_a
 # PostgreSQL's does: a statement that waits twice, each wait shorter than
 # lock_timeout, succeeds.
 # 1. Held sessions A and B each update one row of lt3, in a transaction.
-# 2. With lock_timeout 2s, a third session updates both rows in one
+# 2. With lock_timeout 4s, a third session updates both rows in one
 #    statement, in the background: it waits for A, then for B.
-# 3. A commits after 1.2s, and B after 2.4s: each wait is 1.2s, and the
-#    two together are over lock_timeout.
+# 3. Once it waits for A, A commits after 2.5s; once it waits for B, B
+#    commits after 2.5s: a late wait has 1.5s to spare, and the two
+#    together are over lock_timeout (dg issue 102).
 # 4. Confirm the update succeeds, and both rows hold its value.
 local_psql -c 'create table lt3 (k int4, v int4)' \
   -c 'insert into lt3 values (1, 0), (2, 0)' > /dev/null
+# The pid a session printed into the file $1, once it has, or nothing.
+pid_of() {
+  for _ in $(seq 100); do
+    grep -q '^pid [0-9]*$' "$1" && break
+    sleep 0.1
+  done
+  sed -n 's/^pid \([0-9]*\)$/\1/p' "$1"
+}
+# Whether session $1 waits for session $2 alone, within ten seconds.
+waits_for() {
+  for _ in $(seq 100); do
+    [ "$(local_psql -c "select pg_blocking_pids($1)")" = "{$2}" ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
 held_start lw_a
 held_start lw_b
+held_send lw_a "select 'pid ' || pg_backend_pid();"
 held_send lw_a "begin; update lt3 set v = 1 where k = 1; select 'lw a held';"
 held_wait lw_a 'lw a held' || fail "A holds the first row of lt3"
+held_send lw_b "select 'pid ' || pg_backend_pid();"
 held_send lw_b "begin; update lt3 set v = 1 where k = 2; select 'lw b held';"
 held_wait lw_b 'lw b held' || fail "B holds the second row of lt3"
-local_psql -c '\set VERBOSITY verbose' -c "set lock_timeout = '2s'" \
-  -c 'update lt3 set v = v + 10' > "$work/lw_third.out" 2>&1 &
+local_psql -c '\set VERBOSITY verbose' -c "select 'pid ' || pg_backend_pid()" \
+  -c "set lock_timeout = '4s'" -c 'update lt3 set v = v + 10' \
+  > "$work/lw_third.out" 2>&1 &
 lw_pid=$!
-sleep 1.2
+lw_third=$(pid_of "$work/lw_third.out")
+waits_for "$lw_third" "$(pid_of "$work/lw_a.out")" ||
+  fail "the update waits for A"
+sleep 2.5
 held_send lw_a "commit;"
-sleep 1.2
+waits_for "$lw_third" "$(pid_of "$work/lw_b.out")" ||
+  fail "the update waits for B"
+sleep 2.5
 held_send lw_b "commit;"
 wait "$lw_pid"
 grep -q 'UPDATE 2' "$work/lw_third.out" ||

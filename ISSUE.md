@@ -4177,29 +4177,24 @@ values only, which hold at most 17 digits.
 
 ### dg issue 102: server.sh's lock_timeout restart check fails under load
 
-**In progress since 2026-12-25 (P3), seen once on `312531cb`.** The check "lock_timeout
-restarts for each wait of a statement" in `dg/test/server.sh`
-failed in a run of dg's suite. The third session's update got
-`canceling statement due to lock timeout`, not `UPDATE 2`.
-Query results are correct.
+**Fixed on 2026-12-25 (was P3), seen once on `312531cb`.** The
+check "lock_timeout restarts for each wait of a statement" in
+`dg/test/server.sh` failed in a run of dg's suite. The third
+session's update got `canceling statement due to lock timeout`,
+not `UPDATE 2`. Query results were correct.
 
-**Reproduction.** Not reproduced. The check passed in 3 runs of
-`SERVER_GROUP=1 test/server.sh` alone, and in 2 runs of the full
-suite. It failed while 3 pgregress servers ran at the same time.
+**Cause.** The check had a margin of 0.8 s. `lock_timeout` was
+2 s, and each wait was 1.2 s by `sleep`. It failed once, with 3
+pgregress servers running; it was not reproduced.
 
-**Cause.** The check has [a margin of 0.8 s][lt-restart].
-`lock_timeout` is 2 s. Session A commits 1.2 s after the update
-starts, and session B 1.2 s after A. The second wait is over 2 s
-if a `sleep`, or the delivery of B's `commit`, is 0.8 s late. A
-loaded machine can delay them that much.
+**The fix.** `lock_timeout` is 4 s. The check polls
+`pg_blocking_pids()` until the update waits for A, and then for
+B. It commits each holder 2.5 s after that. A wait can be 1.5 s
+late, less the time of one poll. A slow start of the third
+session no longer shortens the first wait.
 
-**What closes it.** Make each wait much shorter than
-`lock_timeout`, and the two waits together much longer: for
-example, `lock_timeout` of 4 s, with each wait 2.5 s. A wait can
-then be 1.5 s late. The check still fails if the timeout does not
-restart, as the waits together are 1 s past it.
-
-[lt-restart]: dg/test/server.sh#L1724
+**Checked.** With B's commit 1 s later, the check passes. With
+`statement_timeout` of 4 s, which does not restart, it fails.
 
 ### dg issue 103: a timeout in a bulk load's final sort gives sm's error
 
