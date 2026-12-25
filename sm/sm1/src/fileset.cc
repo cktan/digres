@@ -310,9 +310,17 @@ bool fileset_userkey_decode(std::string_view uk, uint64_t &rg_id,
 }
 
 /* Remove the directory of a store's file sets; see session.h. */
-void fileset_drop_store(const rocksdb::DB *rdb, uint64_t storeid) {
+void fileset_drop_store(db_t *db, const rocksdb::DB *rdb, uint64_t storeid) {
+  const fs::path dir = store_dir(rdb, storeid);
   std::error_code ec;
-  fs::remove_all(store_dir(rdb, storeid), ec);
+  fs::remove_all(dir, ec);
+  // Forget its directories, or the cache grows with every store made.
+  // The separator keeps store 1 apart from store 10.
+  const std::string top = dir.string(), under = top + '/';
+  std::lock_guard<std::mutex> guard(db->fs_dirs_mu);
+  std::erase_if(db->fs_dirs, [&](const std::string &d) {
+    return d == top || d.starts_with(under);
+  });
 }
 
 /* Unlink a transaction's files, and erase its pending keys; see session.h. */

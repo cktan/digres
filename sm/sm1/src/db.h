@@ -490,7 +490,7 @@ struct db_t {
    * parents, and each parent's in its own, up to the database's
    * directory (fileset.cc, ../COLSTORE.md §13): a set's file in one
    * syncs no parent. A store's directory goes only with the store,
-   * whose storeid is never used again, so none is ever stale.
+   * whose entries go with it; its storeid is never used again.
    */
   std::mutex fs_dirs_mu;
   std::unordered_set<std::string> fs_dirs;

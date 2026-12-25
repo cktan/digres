@@ -1003,7 +1003,7 @@ int db_drop_store_cf(db_t *db, uint64_t storeid,
   // this, the open removes them.
   guard.unlock();
   if (s.ok()) {
-    fileset_drop_store(st.rdb, storeid);
+    fileset_drop_store(db, st.rdb, storeid);
   }
   // Report a failed drop; most callers cannot act on it, so log it.
   if (!s.ok()) {

@@ -426,6 +426,49 @@ TEST_CASE("a dropped store's file sets go with it") {
   CHECK_FALSE(fs::exists(dir));
 }
 
+// Verify a dropped store leaves nothing in the directory cache
+// (ISSUE.md 2.7).
+// 1. Commit file set (1, 0) in the fixture's store, which stays.
+// 2. Record the cache.
+// 3. Three times: commit a file set in a new store, check that the
+//    cache grew by its three directories, drop the store, run GC,
+//    and check that the cache is as recorded.
+// 4. Check that a write in the store that stays syncs no parent.
+TEST_CASE("a dropped store leaves nothing in the directory cache") {
+  fs_fixture_t f;
+  sm1::session_t *s = f.s();
+  // 1. The store that stays.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  make_set(s, f.store(), 1, 0, "a");
+  REQUIRE(sm1::commit(s) == 0);
+  // 2. Its directories, and the common one.
+  const std::unordered_set<std::string> before = s->db->fs_dirs;
+  CHECK(before.size() == 4);
+  // 3. Stores that go.
+  for (int i = 0; i < 3; i++) {
+    REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+    uint64_t other = mkstore(s);
+    make_set(s, other, 1, 0, "b");
+    REQUIRE(sm1::commit(s) == 0);
+    CHECK(s->db->fs_dirs.size() == before.size() + 3);
+    REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+    REQUIRE(sm1::rmstore(s, other) == 0);
+    REQUIRE(sm1::commit(s) == 0);
+    gc_run_once(s->db);
+    CHECK(s->db->fs_dirs == before);
+  }
+  // 4. The cache still serves the store that stays.
+  std::vector<std::string> synced;
+  s->db->test_on_dir_sync = [&](const std::string &dir) {
+    synced.push_back(dir);
+  };
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::fileset_write(s, f.store(), 1, 1, "1", "one") == 0);
+  CHECK(synced.empty());
+  s->db->test_on_dir_sync = nullptr;
+  REQUIRE(sm1::commit(s) == 0);
+}
+
 // Verify file sets of one top directory, in two ranges of rg_id, are
 // kept apart by the open and by GC (../COLSTORE.md §4.1).
 // 1. Commit (5, 0) and (16389, 0): both in top directory 5, in its

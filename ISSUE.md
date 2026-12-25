@@ -1486,30 +1486,14 @@ through `test_on_dir_sync`.
 
 ### 2.7 The file set directory cache retains dropped stores
 
-**In progress since 2026-12-25 (P3), reproduced on
-`9ce3f53d`.** A database keeps
-directory cache entries for dropped column stores until it
-closes. Repeated store creation and drops grow the cache
-even when the directories are gone.
-
-**Reproduction.** In one open sm1 database, create a store,
-write and commit one file set, then drop the store. Run
-garbage collection and check that the store's directory is
-gone. Repeat with a fresh store. After three cycles,
-`db_t::fs_dirs` has 4, 7, then 10 entries. Only the common
-`colstore` directory remains on disk.
-
-**Cause.** [The file set writer][fs-dir-cache-add] records
-durable directory paths. [The store drop][fs-dir-cache-drop]
-removes the files and directories but leaves their cache
-entries. Each new store gets a new ID.
-
-**What closes it.** Retire each store's directory entries
-when the store goes away. Check that the cache stays
-bounded when one database creates and drops stores.
-
-[fs-dir-cache-add]: sm/sm1/src/fileset.cc#L141
-[fs-dir-cache-drop]: sm/sm1/src/fileset.cc#L314
+**Closed 2026-12-25 (was P3), reproduced on `9ce3f53d`.** A
+database kept the directory cache entries of a dropped column
+store until it closed. Each new store added 3 entries to
+`db_t::fs_dirs`, which never shrank.
+`fileset_drop_store()` now erases the store's entries with its
+directory. It scans the whole cache once for each dropped
+store. The test is in `sm1/test/test_fileset.cc`, "a dropped
+store leaves nothing in the directory cache".
 
 ### 2.8 Row group updates and deletes scan every RG key per row
 

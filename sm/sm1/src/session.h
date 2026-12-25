@@ -858,8 +858,11 @@ bool fileset_unlink(const rocksdb::DB *rdb, uint64_t storeid, uint64_t rg_id,
  */
 bool fileset_userkey_decode(std::string_view uk, uint64_t &rg_id,
                             uint32_t &ver);
-/* Remove the directory of every file set of store storeid in rdb. */
-void fileset_drop_store(const rocksdb::DB *rdb, uint64_t storeid);
+/*
+ * Remove the directory of every file set of store storeid in rdb, and
+ * its entries in db->fs_dirs.
+ */
+void fileset_drop_store(db_t *db, const rocksdb::DB *rdb, uint64_t storeid);
 /*
  * Unlink the files the transaction wrote after its first files, and
  * erase the pending keys after its first pending, as it aborts or rolls
