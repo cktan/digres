@@ -1688,6 +1688,30 @@ on a file system whose syncs do nothing
 `test_temp.cc` checks which instance is on it. No unit test
 counts the syncs, as a test binary's `fsync` does nothing.
 
+### 2.14 `nosync_fs_t` misses `SyncFile()`, so bulk-loading a temp table still syncs SST files
+
+**Open (P3), found by inspection of `6d330226`.** Bulk-loading
+into a temporary table (`COPY` into an empty temp table) still
+syncs each ingested SST file on disk under `base/pgsql_tmp/sm`.
+
+**Cause.** [`nosync_fs_t`][nosync-fs] overrides only
+`NewWritableFile()` and `NewDirectory()`. It inherits
+`FileSystemWrapper::SyncFile()`, `ReopenWritableFile()`, and
+`ReuseWritableFile()`, which forward directly to the default
+POSIX file system without wrapping in `nosync_file_t`. On a bulk
+load, [`ingest()`][sm1-ingest] calls `IngestExternalFile()` with
+`move_files = true`, and RocksDB's
+`ExternalSstFileIngestionJob` calls `fs_->SyncFile()` on every
+linked SST file, triggering real `fsync`/`fdatasync` calls.
+
+**What closes it.** In `nosync_fs_t`, override `SyncFile()` to
+return `IOStatus::OK()`, and override `ReopenWritableFile()` and
+`ReuseWritableFile()` to wrap the returned file in
+`nosync_file_t`.
+
+[nosync-fs]: sm/sm1/src/env.cc#L107
+[sm1-ingest]: sm/sm1/src/load.cc#L338
+
 ## 3. digres: known issues
 
 Moved here from `dg/ISSUE.md`. The numbers are digres's own, and
