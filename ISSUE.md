@@ -4276,6 +4276,38 @@ of `sm_sys.h`, the monotonic clock, in `keep_estimate()` and
 
 [kept-est]: dg/src/backend/access/sm/smstore.c#L6975
 
+### dg issue 106: COPY FREEZE is refused where PostgreSQL takes it
+
+**In progress since 2026-12-26 (P3).** dg refuses each
+`COPY ... (FREEZE)`, also where PostgreSQL takes it:
+
+```sql
+begin;
+create table u (a int);
+copy u from '/path/d.txt' (freeze);  -- PostgreSQL: COPY 3
+-- dg: ERROR:  cannot perform COPY FREEZE because the table was
+-- not created or truncated in the current subtransaction
+```
+
+`TRUNCATE` and then `COPY ... (FREEZE)` in one transaction fails
+the same way. A load script that uses `FREEZE` fails on dg.
+
+**Cause.** [`CopyFrom()`][copy-freeze] keeps PostgreSQL's checks:
+the table was created or truncated in the current
+subtransaction, and no other snapshot or portal is open. dg's
+relation cache never sets `rd_createSubid` or
+`rd_newRelfilelocatorSubid`, so the first check always fails.
+
+**What closes it.** Take `FREEZE` and ignore it. In PostgreSQL it
+writes rows already frozen, and the checks keep that from
+breaking MVCC. sm has no freezing: a `COPY` into an empty table
+uses file mode with no option. So the checks protect nothing in
+dg. The errors for a partitioned and a foreign table stay. The
+cost: a `FREEZE` PostgreSQL refuses, as on a table with rows,
+runs on dg.
+
+[copy-freeze]: dg/src/backend/commands/copyfrom.c#L757
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
