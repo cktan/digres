@@ -4,6 +4,23 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2026-12-26: tpcb-like with PostgreSQL's zero-fill off
+
+- **Code:** `e8fadae1`, same machine and script as the baseline.
+- **Run:** `wal_init_zero=off`, then that and `wal_recycle=off`.
+- **Full figures:**
+  [`results-gcp/20261226-1711.md`](results-gcp/20261226-1711.md).
+
+### What we learned
+
+- `wal_init_zero=off` alone changes little at 1 to 16 clients,
+  by the median. At 64 clients it slows PostgreSQL by 20% to
+  30%.
+- With recycling off too, digres is at 41% to 67%. At scale 100
+  with 1 client, it is 554 tps against 854, not against 1,416.
+- So PostgreSQL's zero-filled WAL explains a part of the gap,
+  and not all of it.
+
 ## 2026-12-26: where digres loses on tpcb-like
 
 - **Code:** `b1b66704`, scale 100, same machine as below.

@@ -15,7 +15,9 @@
 #   2. For each repeat, and each system: start its server alone,
 #      warm it, run each client count, check the balances, stop it.
 # SCALES ("10 100"), CLIENTS ("1 4 16 64"), REPS (3), SECS (120),
-# WARM (60) and SHARED_BUFFERS (4GB) change the run.
+# WARM (60) and SHARED_BUFFERS (4GB) change the run. SYSTEMS
+# ("dg pg") picks the systems, and PG_OPTS adds options to
+# PostgreSQL's server, such as "-c wal_init_zero=off".
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -25,6 +27,8 @@ reps=${REPS:-3}
 secs=${SECS:-120}
 warm=${WARM:-60}
 sb=${SHARED_BUFFERS:-4GB}
+systems=${SYSTEMS:-dg pg}
+read -ra pg_opts <<< "${PG_OPTS:-}"
 pgbin=${PGBIN:-$PWD/../ext/pg18.6/install/bin}
 digres=$PWD/../dg/build/digres-release
 work=$PWD/build/tpcb
@@ -57,7 +61,8 @@ start() {
   local bin=$digres extra=()
   if [ "$1" = pg ]; then
     bin=$pgbin/postgres
-    extra=(-c max_wal_size=8GB -c fsync=on -c synchronous_commit=on)
+    extra=(-c max_wal_size=8GB -c fsync=on -c synchronous_commit=on
+      "${pg_opts[@]}")
   fi
   # Both get the same memory and keep commits durable: digres has no
   # setting to turn its commit sync off.
@@ -106,7 +111,7 @@ printf 'sys\tscale\tclients\trep\ttps\tavg_ms\tp99_ms\tfailed\trc\n' \
   > "$work/results.tsv"
 for s in $scales; do
   rm -rf "$work"/dg-* "$work"/pg-*
-  for sys in dg pg; do
+  for sys in $systems; do
     data=$work/$sys-data
     if [ $sys = dg ]; then
       echo pw > "$work/dg-pw"
@@ -123,8 +128,10 @@ for s in $scales; do
     stop
   done
   for rep in $(seq "$reps"); do
-    for sys in dg pg; do
+    for sys in $systems; do
       start $sys "$work/$sys-data"
+      [ $sys != pg ] || echo "tpcb: pg: wal_init_zero=$(sql 'show wal_init_zero')" \
+        "wal_recycle=$(sql 'show wal_recycle')"
       "$pgbin/pgbench" -M prepared -c 4 -j 4 -T "$warm" "$db" \
         > "$work/log/$sys-s$s-warm-r$rep.log" 2>&1 || true
       for c in $clients; do
