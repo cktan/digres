@@ -14586,3 +14586,23 @@ measures of the moves into ty, steps 458 to 464.
 - **Test**: `fx_scan.sh` runs 2,700 groups with `work_mem` of
   64 kB: they spill to fx's files, and give the row store twin's
   answer. With the floor, no fx file was made.
+
+## Step 511: COPY takes FREEZE and ignores it
+
+- **Before**: `CopyFrom()` kept PostgreSQL's checks for
+  `FREEZE`: the table was created or truncated in the current
+  subtransaction, and no other snapshot or portal was open.
+  dg's relation cache never sets `rd_createSubid` or
+  `rd_newRelfilelocatorSubid`, so each `COPY ... (FREEZE)`
+  failed (ISSUE.md, dg issue 106).
+- **Now**: `COPY` takes `FREEZE` and ignores it. sm freezes no
+  row, and a `COPY` into an empty table is a bulk load with no
+  option. A partitioned and a foreign table still refuse it, as
+  in PostgreSQL. A `FREEZE` PostgreSQL refuses, as on a table
+  with rows, runs.
+- `ThereAreNoPriorRegisteredSnapshots()`, whose one caller was
+  that check, is gone.
+- **Test**: `test/copy_freeze.sql` loads with `FREEZE` into a
+  new table, after a `TRUNCATE` in a transaction and in a
+  savepoint, both rolled back, and into a table with rows.
+  pgregress's `copy` and `copy2` are trimmed again.

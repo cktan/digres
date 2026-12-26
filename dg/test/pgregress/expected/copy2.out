@@ -217,12 +217,6 @@ LINE 1: COPY x TO stdout WHERE a = 1;
 --dg 60005	26	36	46	56
 --dg \.
 --dg-cascade
---dg COPY x from stdin WHERE NOT (a < 70003);
---dg 70001	22	32	42	52
---dg 70002	23	33	43	53
---dg 70003	24	34	44	54
---dg \.
---dg-cascade
 --dg COPY x from stdin WHERE f > 60003;
 --dg \.
 --dg-cascade
@@ -371,51 +365,68 @@ SELECT * FROM vistest;
 
 BEGIN;
 TRUNCATE vistest;
---dg-skip: cannot perform COPY FREEZE because the table was not created or truncated in the current subtransaction
---dg COPY vistest FROM stdin CSV FREEZE;
---dg a2
---dg b
---dg \.
---dg-cascade
---dg SELECT * FROM vistest;
+COPY vistest FROM stdin CSV FREEZE;
+SELECT * FROM vistest;
+ a  
+----
+ a2
+ b
+(2 rows)
+
 SAVEPOINT s1;
 TRUNCATE vistest;
---dg-skip: cannot perform COPY FREEZE because the table was not created or truncated in the current subtransaction
---dg COPY vistest FROM stdin CSV FREEZE;
---dg d2
---dg e
---dg \.
---dg-cascade
---dg SELECT * FROM vistest;
+COPY vistest FROM stdin CSV FREEZE;
+SELECT * FROM vistest;
+ a  
+----
+ d2
+ e
+(2 rows)
+
 COMMIT;
---dg-cascade
---dg SELECT * FROM vistest;
+SELECT * FROM vistest;
+ a  
+----
+ d2
+ e
+(2 rows)
+
 BEGIN;
 TRUNCATE vistest;
---dg-skip: cannot perform COPY FREEZE because the table was not created or truncated in the current subtransaction
---dg COPY vistest FROM stdin CSV FREEZE;
---dg x
---dg y
---dg \.
---dg-cascade
---dg SELECT * FROM vistest;
+COPY vistest FROM stdin CSV FREEZE;
+SELECT * FROM vistest;
+ a 
+---
+ x
+ y
+(2 rows)
+
 COMMIT;
 TRUNCATE vistest;
-COPY vistest FROM stdin CSV FREEZE;
-ERROR:  cannot perform COPY FREEZE because the table was not created or truncated in the current subtransaction
+--dg-differs: no error where PostgreSQL has: cannot perform COPY FREEZE because the table was not created or truncated in the current subtransaction
+--dg COPY vistest FROM stdin CSV FREEZE;
+--dg p
+--dg g
+--dg \.
 BEGIN;
 TRUNCATE vistest;
 SAVEPOINT s1;
-COPY vistest FROM stdin CSV FREEZE;
-ERROR:  cannot perform COPY FREEZE because the table was not created or truncated in the current subtransaction
+--dg-differs: no error where PostgreSQL has: cannot perform COPY FREEZE because the table was not created or truncated in the current subtransaction
+--dg COPY vistest FROM stdin CSV FREEZE;
+--dg m
+--dg k
+--dg \.
 COMMIT;
 BEGIN;
 INSERT INTO vistest VALUES ('z');
 SAVEPOINT s1;
 TRUNCATE vistest;
 ROLLBACK TO SAVEPOINT s1;
-COPY vistest FROM stdin CSV FREEZE;
-ERROR:  cannot perform COPY FREEZE because the table was not created or truncated in the current subtransaction
+--dg-differs: no error where PostgreSQL has: cannot perform COPY FREEZE because the table was not created or truncated in the current subtransaction
+--dg COPY vistest FROM stdin CSV FREEZE;
+--dg d3
+--dg e
+--dg \.
 COMMIT;
 --dg-skip: language "?" does not exist
 --dg CREATE FUNCTION truncate_in_subxact() RETURNS VOID AS

@@ -4295,7 +4295,7 @@ of `sm_sys.h`, the monotonic clock, in `keep_estimate()` and
 
 ### dg issue 106: COPY FREEZE is refused where PostgreSQL takes it
 
-**In progress since 2026-12-26 (P3).** dg refuses each
+**Closed 2026-12-26 (was P3).** dg refused each
 `COPY ... (FREEZE)`, also where PostgreSQL takes it:
 
 ```sql
@@ -4306,24 +4306,32 @@ copy u from '/path/d.txt' (freeze);  -- PostgreSQL: COPY 3
 -- not created or truncated in the current subtransaction
 ```
 
-`TRUNCATE` and then `COPY ... (FREEZE)` in one transaction fails
-the same way. A load script that uses `FREEZE` fails on dg.
+`TRUNCATE` and then `COPY ... (FREEZE)` in one transaction failed
+the same way. A load script that uses `FREEZE` failed on dg.
 
-**Cause.** [`CopyFrom()`][copy-freeze] keeps PostgreSQL's checks:
-the table was created or truncated in the current
-subtransaction, and no other snapshot or portal is open. dg's
-relation cache never sets `rd_createSubid` or
-`rd_newRelfilelocatorSubid`, so the first check always fails.
+**Cause.** `CopyFrom()` kept PostgreSQL's checks: the table was
+created or truncated in the current subtransaction, and no other
+snapshot or portal is open. dg's relation cache never sets
+`rd_createSubid` or `rd_newRelfilelocatorSubid`, so the first
+check always failed.
 
-**What closes it.** Take `FREEZE` and ignore it. In PostgreSQL it
-writes rows already frozen, and the checks keep that from
-breaking MVCC. sm has no freezing: a `COPY` into an empty table
-uses file mode with no option. So the checks protect nothing in
-dg. The errors for a partitioned and a foreign table stay. The
-cost: a `FREEZE` PostgreSQL refuses, as on a table with rows,
-runs on dg.
+**The fix.** [`CopyFrom()`][copy-freeze] takes `FREEZE` and
+ignores it. In PostgreSQL it writes rows already frozen, and the
+checks keep that from breaking MVCC. sm has no freezing: a `COPY`
+into an empty table uses file mode with no option. So the checks
+protect nothing in dg. The errors for a partitioned and a foreign
+table stay. The cost: a `FREEZE` PostgreSQL refuses, as on a
+table with rows, runs on dg.
 
-[copy-freeze]: dg/src/backend/commands/copyfrom.c#L757
+**Tests.** `dg/test/copy_freeze.sql` loads with `FREEZE` into a
+new table, after a `TRUNCATE` in a transaction and in a
+savepoint, both rolled back, and into a table with rows.
+pgregress's `copy2` is trimmed again: the three `FREEZE` loads
+after a `TRUNCATE` in a transaction run, and the three that
+PostgreSQL refuses are marked `--dg-differs`. Only dg can reach
+it: sm has no `FREEZE`.
+
+[copy-freeze]: dg/src/backend/commands/copyfrom.c#L746
 
 ## 4. RocksDB: known issues
 

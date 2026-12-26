@@ -744,15 +744,12 @@ uint64 CopyFrom(CopyFromState cstate) {
     ti_options |= TABLE_INSERT_SKIP_FSM;
 
   /*
-   * Optimize if new relation storage was created in this subxact or one of
-   * its committed children and we won't see those rows later as part of an
-   * earlier scan or command. The subxact test ensures that if this subxact
-   * aborts then the frozen rows won't be visible after xact cleanup.  Note
-   * that the stronger test of exactly which subtransaction created it is
-   * crucial for correctness of this optimization. The test for an earlier
-   * scan or command tolerates false negatives. FREEZE causes other sessions
-   * to see rows they would not see under MVCC, and a false negative merely
-   * spreads that anomaly to the current session.
+   * Take FREEZE and ignore it, but on a partitioned or a foreign table, as
+   * PostgreSQL refuses it there.  PostgreSQL writes the rows already frozen,
+   * and refuses FREEZE unless the table is new in this subtransaction, for
+   * MVCC.  sm freezes no row, and a COPY into an empty table is a bulk load
+   * with no option (../sm/BULKLOAD.md), so dg needs neither (../ISSUE.md,
+   * dg issue 106).
    */
   if (cstate->opts.freeze) {
     /*
@@ -774,29 +771,6 @@ uint64 CopyFrom(CopyFromState cstate) {
     if (cstate->rel->rd_rel->relkind == RELKIND_FOREIGN_TABLE)
       ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
                       errmsg("cannot perform COPY FREEZE on a foreign table")));
-
-    /*
-     * Tolerate one registration for the benefit of FirstXactSnapshot.
-     * Scan-bearing queries generally create at least two registrations,
-     * though relying on that is fragile, as is ignoring ActiveSnapshot.
-     * Clear CatalogSnapshot to avoid counting its registration.  We'll
-     * still detect ongoing catalog scans, each of which separately
-     * registers the snapshot it uses.
-     */
-    InvalidateCatalogSnapshot();
-    if (!ThereAreNoPriorRegisteredSnapshots() || !ThereAreNoReadyPortals())
-      ereport(ERROR, (errcode(ERRCODE_INVALID_TRANSACTION_STATE),
-                      errmsg("cannot perform COPY FREEZE because of prior "
-                             "transaction activity")));
-
-    if (cstate->rel->rd_createSubid != GetCurrentSubTransactionId() &&
-        cstate->rel->rd_newRelfilelocatorSubid != GetCurrentSubTransactionId())
-      ereport(ERROR,
-              (errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
-               errmsg("cannot perform COPY FREEZE because the table was not "
-                      "created or truncated in the current subtransaction")));
-
-    ti_options |= TABLE_INSERT_FROZEN;
   }
 
   /*

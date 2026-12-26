@@ -16,8 +16,8 @@
  *   pops what it pushed (AtSubAbort_Snapshot()), and ActiveSnapshotSet()
  *   tells a query in progress.
  * - Registered snapshots: a count, each registration tracked by a resource
- *   owner, so an abort releases it, ThereAreNoPriorRegisteredSnapshots()
- *   answers COPY FREEZE and HaveRegisteredOrActiveSnapshot() answers TOAST.
+ *   owner, so an abort releases it, and HaveRegisteredOrActiveSnapshot()
+ *   answers TOAST.
  * - FirstSnapshotSet: whether a query of the transaction has run, which SET
  *   TRANSACTION ISOLATION LEVEL checks.
  *
@@ -272,14 +272,6 @@ Datum pg_export_snapshot(PG_FUNCTION_ARGS) {
 void ImportSnapshot(const char *idstr) {
   ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
                   errmsg("SET TRANSACTION SNAPSHOT is not supported yet")));
-}
-
-/*
- * ThereAreNoPriorRegisteredSnapshots
- * Is at most one snapshot registered?
- */
-bool ThereAreNoPriorRegisteredSnapshots(void) {
-  return registered_snapshots <= 1;
 }
 
 /*

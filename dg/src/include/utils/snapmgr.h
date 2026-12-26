@@ -76,7 +76,6 @@ extern void AtEOXact_Snapshot(bool isCommit);
 
 extern void ImportSnapshot(const char *idstr);
 extern void WaitForOlderSnapshots(TransactionId limitXmin);
-extern bool ThereAreNoPriorRegisteredSnapshots(void);
 extern bool HaveRegisteredOrActiveSnapshot(void);
 
 /*
