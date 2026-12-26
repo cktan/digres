@@ -4,6 +4,37 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2026-12-26: where digres loses on tpcb-like
+
+- **Code:** `b1b66704`, scale 100, same machine as below.
+- **Method:** `pgbench -r`, timed `fdatasync` calls, `perf` at
+  64 clients, and throwaway RocksDB option changes.
+
+### What we learned
+
+- A commit sync takes about 1.35 ms on digres and 0.55 ms on
+  PostgreSQL. With 1 client, it is 1.35 of 1.67 ms.
+- On a plain file, a sync of a growing file takes 1.31 ms, and
+  a sync over zero-filled bytes takes 0.39 ms.
+- sm1 zero-fills its log on WSL only, and it stays so: this
+  machine must not zero-fill.
+- At 64 clients, digres keeps the CPUs 71% busy and PostgreSQL
+  96%. digres syncs for about 65% of the time.
+- `rocksdb::DBImpl::Write`, under the row writes, takes 25% of
+  the server's CPU samples. Most of it is writer threads that
+  wait for and wake each other.
+
+### Tried, no gain
+
+- `recycle_log_file_num = 4`, with `max_total_wal_size` 256 MB:
+  14 logs reused, sync still 1.23 to 1.35 ms.
+- `allow_concurrent_memtable_write = false`: within noise.
+
+### Next
+
+- Find why no sync runs for 35% of the time at 64 clients.
+- Count the RocksDB writes of a transaction, and join them.
+
 ## 2026-12-26: first pgbench tpcb-like baseline
 
 - **Code:** `815b41e3`, digres row store, release build.
