@@ -4333,6 +4333,25 @@ it: sm has no `FREEZE`.
 
 [copy-freeze]: dg/src/backend/commands/copyfrom.c#L746
 
+### dg issue 107: six dg scripts wait 10 s for the server to start
+
+**Open (P3), seen once, in the full suite before dg issue 106's
+merge.** `dg/test/fx_decimal.sh` failed at its start. The server
+log ended in `recovering database postgres`, with no `ready to
+accept connections`. A rerun of dg's suite passed.
+
+**Cause.** The script [waits 10 s][fx-dec-ready] for the server's
+ready line. sm took 5.3 s to open `pg_global`, then went on to
+`postgres`, while sm1's suite loaded the machine. The 10 s ran
+out first. `estimate_drift.sh`, `fx_scan.sh`, `run.sh`,
+`isolation.sh` and `slt.sh` wait 10 s too. `server.sh`'s
+`server_ready()` waits 30 s, and stops when the server exits.
+
+**What closes it.** Wait as `server_ready()` does in the six
+scripts: 30 s at most, and stop at once if the server exits.
+
+[fx-dec-ready]: dg/test/fx_decimal.sh#L41
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
