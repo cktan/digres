@@ -45,8 +45,9 @@ trap 'tail -n 20 "$work"/{init,server}.log 2>/dev/null || true' ERR
 "$digres" --init "$work/data" > "$work/init.log" 2>&1
 "$digres" -D "$work/data" -k "$socket" -h '' > "$work/server.log" 2>&1 &
 server=$!
-for _ in $(seq 100); do
+for _ in $(seq 300); do
   if grep -q 'ready to accept connections' "$work/server.log"; then break; fi
+  kill -0 "$server" 2> /dev/null || break
   sleep 0.1
 done
 grep -q 'ready to accept connections' "$work/server.log"

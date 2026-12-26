@@ -43,15 +43,16 @@ rm -rf "$work"
 mkdir -p "$work"
 
 # Start the server on a data directory initdb makes, and wait until it
-# says it is ready, ten seconds at most.
+# says it is ready, 30 seconds at most, or until it exits.
 build/digres --init "$work/data" > "$work/initdb.out" 2>&1 || {
   echo "isolation: FAILED (initdb; see $work)"
   exit 1
 }
 $digres -D "$work/data" -k "$work" -p "$port" > "$work/log" 2>&1 &
 server=$!
-for _ in $(seq 100); do
+for _ in $(seq 300); do
   grep -q "ready to accept connections" "$work/log" && break
+  kill -0 "$server" 2> /dev/null || break
   sleep 0.1
 done
 if ! grep -q "ready to accept connections" "$work/log"; then

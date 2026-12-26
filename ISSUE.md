@@ -4335,21 +4335,26 @@ it: sm has no `FREEZE`.
 
 ### dg issue 107: six dg scripts wait 10 s for the server to start
 
-**In progress since 2026-12-26 (P3), seen once, in the full suite
-before dg issue 106's merge.** `dg/test/fx_decimal.sh` failed at
-its start. The server log ended in `recovering database
-postgres`, with no `ready to accept connections`. A rerun of dg's
-suite passed.
+**Closed 2026-12-26 (was P3), seen once, in the full suite before
+dg issue 106's merge.** `dg/test/fx_decimal.sh` failed at its
+start. The server log ended in `recovering database postgres`,
+with no `ready to accept connections`. A rerun of dg's suite
+passed.
 
-**Cause.** The script [waits 10 s][fx-dec-ready] for the server's
-ready line. sm took 5.3 s to open `pg_global`, then went on to
-`postgres`, while sm1's suite loaded the machine. The 10 s ran
-out first. `estimate_drift.sh`, `fx_scan.sh`, `run.sh`,
-`isolation.sh` and `slt.sh` wait 10 s too. `server.sh`'s
-`server_ready()` waits 30 s, and stops when the server exits.
+**Cause.** The script waited 10 s for the server's ready line. sm
+took 5.3 s to open `pg_global`, then went on to `postgres`, while
+sm1's suite loaded the machine. The 10 s ran out first.
+`estimate_drift.sh`, `fx_scan.sh`, `run.sh`, `isolation.sh` and
+`slt.sh` waited 10 s too.
 
-**What closes it.** Wait as `server_ready()` does in the six
-scripts: 30 s at most, and stop at once if the server exits.
+**The fix.** The six scripts [wait as `server_ready()`
+does][fx-dec-ready] in `server.sh`: 30 s at most, and they stop
+at once if the server exits.
+
+**Tests.** `fx_decimal.sh` ran with a server started 12 s late:
+the old script failed at 12 s, and the fixed one passed. With a
+server that exits at once, the fixed script failed in 1 s, not
+10 s. Only dg has these scripts.
 
 [fx-dec-ready]: dg/test/fx_decimal.sh#L41
 
