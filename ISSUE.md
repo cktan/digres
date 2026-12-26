@@ -1348,9 +1348,9 @@ isolation scenario cannot express this: the change is above sm1.
 
 ### 2.3 A point read's cost depends on the state of the data
 
-**Open.** The point-read rows of §2.2 are not a clean effect of
-the index count. They move with the data's state, and the cause
-is not known.
+**In progress since 2026-12-27.** The point-read rows of §2.2
+are not a clean effect of the index count. They move with the
+data's state, and the cause is not known.
 
 On one data directory, with the server restarted, a build that
 opens every index at the open and the build that opens on demand
