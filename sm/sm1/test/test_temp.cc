@@ -20,6 +20,7 @@
 #include <string>
 
 #include <rocksdb/db.h>
+#include <rocksdb/file_system.h>
 
 using namespace sm1_internal;
 
@@ -530,4 +531,17 @@ TEST_CASE("a commit that wrote only temporary stores does not sync the WAL") {
   CHECK(get(f.s, r, "a") == "1");
   CHECK(get(f.s, r, "b") == "1");
   commit_xct(f.s);
+}
+
+TEST_CASE("the temporary instance is on a file system that syncs nothing") {
+  // Verify that only the temporary instance skips its syncs: a crash
+  // discards it, and it does not discard a database.
+  // 1. Attach a home with a database.
+  // 2. Confirm the temporary instance is on the no-sync file system.
+  // 3. Confirm the database's instance and the root db are not.
+  temp_fixture_t f;
+  const std::string nosync = "SmNoSyncFileSystem";
+  CHECK(f.home.env()->tmp->GetFileSystem()->Name() == nosync);
+  CHECK(f.s->db->rdb->GetFileSystem()->Name() != nosync);
+  CHECK(f.home.env()->root->GetFileSystem()->Name() != nosync);
 }

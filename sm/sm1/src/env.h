@@ -70,6 +70,8 @@ struct sm1::env_t {
    * (TEMPTABLE.md §2): made empty by each attach, and never logged.
    */
   rocksdb::DB *tmp = nullptr;
+  /* The Env tmp writes through: its syncs do nothing. */
+  std::unique_ptr<rocksdb::Env> tmp_env;
   /* The listener of tmp's memtables, for its stores' counts. */
   std::shared_ptr<sm1_internal::memcount_listener_t> tmp_listener;
   std::mutex mu; /* guards the root db and the two sets below */

@@ -1671,6 +1671,23 @@ and `decimal_qual()` gives one. A join's table still has one
 filter qual, so it has one bound. The test is step 7b of
 `dg/test/fx_scan.sh`.
 
+### 2.13 The temporary instance syncs its own files
+
+**Closed 2026-12-26.** Found by counting the server's syncs
+with an `LD_PRELOAD` shim: a session that used a temporary
+table made 6 syncs under `base/pgsql_tmp/sm`.
+
+**What the code did.** §2.5 and §2.6 stopped the syncs of
+commits and of file sets. RocksDB still synced the instance's
+`MANIFEST`, `OPTIONS` and directory at each create and drop of
+a column family, and each table it flushed or compacted.
+
+**What closed it.** `sm1::attach` opens the temporary instance
+on a file system whose syncs do nothing
+([`TEMPTABLE.md`](sm/TEMPTABLE.md#2-x) §2). A test in sm1's
+`test_temp.cc` checks which instance is on it. No unit test
+counts the syncs, as a test binary's `fsync` does nothing.
+
 ## 3. digres: known issues
 
 Moved here from `dg/ISSUE.md`. The numbers are digres's own, and

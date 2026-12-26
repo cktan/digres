@@ -39,6 +39,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include <rocksdb/env.h>
+#include <rocksdb/file_system.h>
 #include <rocksdb/options.h>
 #include <rocksdb/write_batch.h>
 
@@ -53,6 +55,87 @@ std::string global_dir(const std::string &homedir) {
 
 /* {homedir}/base */
 std::string base_dir(const std::string &homedir) { return homedir + "/base"; }
+
+/* A file of the temporary instance: its syncs do nothing. */
+class nosync_file_t : public rocksdb::FSWritableFileOwnerWrapper {
+public:
+  using FSWritableFileOwnerWrapper::FSWritableFileOwnerWrapper;
+
+  /* Do nothing: a crash discards the file. */
+  rocksdb::IOStatus Sync(const rocksdb::IOOptions &,
+                         rocksdb::IODebugContext *) override {
+    return rocksdb::IOStatus::OK();
+  }
+
+  /* Do nothing, as Sync() does. */
+  rocksdb::IOStatus Fsync(const rocksdb::IOOptions &,
+                          rocksdb::IODebugContext *) override {
+    return rocksdb::IOStatus::OK();
+  }
+
+  /* Do nothing, as Sync() does: no write is pushed out early. */
+  rocksdb::IOStatus RangeSync(uint64_t, uint64_t, const rocksdb::IOOptions &,
+                              rocksdb::IODebugContext *) override {
+    return rocksdb::IOStatus::OK();
+  }
+};
+
+/* A directory of the temporary instance: its syncs do nothing. */
+class nosync_dir_t : public rocksdb::FSDirectoryWrapper {
+public:
+  using FSDirectoryWrapper::FSDirectoryWrapper;
+
+  /* Do nothing: a crash discards the names in it. */
+  rocksdb::IOStatus Fsync(const rocksdb::IOOptions &,
+                          rocksdb::IODebugContext *) override {
+    return rocksdb::IOStatus::OK();
+  }
+
+  /* Do nothing, as Fsync() does. */
+  rocksdb::IOStatus
+  FsyncWithDirOptions(const rocksdb::IOOptions &, rocksdb::IODebugContext *,
+                      const rocksdb::DirFsyncOptions &) override {
+    return rocksdb::IOStatus::OK();
+  }
+};
+
+/*
+ * The default file system without syncs, for the temporary
+ * instance alone: each attach makes it anew, so nothing in it has
+ * to outlive a crash (../TEMPTABLE.md §2).
+ */
+class nosync_fs_t : public rocksdb::FileSystemWrapper {
+public:
+  using FileSystemWrapper::FileSystemWrapper;
+
+  /* The name RocksDB knows this file system by. */
+  const char *Name() const override { return "SmNoSyncFileSystem"; }
+
+  /* Make a file whose syncs do nothing. */
+  rocksdb::IOStatus
+  NewWritableFile(const std::string &fname, const rocksdb::FileOptions &opts,
+                  std::unique_ptr<rocksdb::FSWritableFile> *result,
+                  rocksdb::IODebugContext *dbg) override {
+    rocksdb::IOStatus s = target()->NewWritableFile(fname, opts, result, dbg);
+    if (s.ok()) {
+      *result = std::make_unique<nosync_file_t>(std::move(*result));
+    }
+    return s;
+  }
+
+  /* Open a directory whose syncs do nothing. */
+  rocksdb::IOStatus NewDirectory(const std::string &name,
+                                 const rocksdb::IOOptions &opts,
+                                 std::unique_ptr<rocksdb::FSDirectory> *result,
+                                 rocksdb::IODebugContext *dbg) override {
+    std::unique_ptr<rocksdb::FSDirectory> dir;
+    rocksdb::IOStatus s = target()->NewDirectory(name, opts, &dir, dbg);
+    if (s.ok()) {
+      *result = std::make_unique<nosync_dir_t>(std::move(dir));
+    }
+    return s;
+  }
+};
 
 /* {homedir}/global/root */
 std::string root_path(const std::string &homedir) {
@@ -312,6 +395,11 @@ int open_tmp(sm1::env_t *env) {
                        fixed_cf_options(env->block_cache));
   opt.create_if_missing = true;
   opt.error_if_exists = true;
+  // Skip every sync: RocksDB syncs its manifest and options at each
+  // store's create and drop, and each table it flushes.
+  env->tmp_env = rocksdb::NewCompositeEnv(
+      std::make_shared<nosync_fs_t>(rocksdb::FileSystem::Default()));
+  opt.env = env->tmp_env.get();
   // Count its stores' memtable bytes as RocksDB seals and flushes them.
   env->tmp_listener = std::make_shared<sm1_internal::memcount_listener_t>();
   opt.listeners.push_back(env->tmp_listener);
