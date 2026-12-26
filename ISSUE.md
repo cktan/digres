@@ -4335,10 +4335,11 @@ it: sm has no `FREEZE`.
 
 ### dg issue 107: six dg scripts wait 10 s for the server to start
 
-**Open (P3), seen once, in the full suite before dg issue 106's
-merge.** `dg/test/fx_decimal.sh` failed at its start. The server
-log ended in `recovering database postgres`, with no `ready to
-accept connections`. A rerun of dg's suite passed.
+**In progress since 2026-12-26 (P3), seen once, in the full suite
+before dg issue 106's merge.** `dg/test/fx_decimal.sh` failed at
+its start. The server log ended in `recovering database
+postgres`, with no `ready to accept connections`. A rerun of dg's
+suite passed.
 
 **Cause.** The script [waits 10 s][fx-dec-ready] for the server's
 ready line. sm took 5.3 s to open `pg_global`, then went on to
