@@ -4,6 +4,37 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2026-12-27: full tpcb-like baseline after `fallocate`
+
+- **Code:** `6179d2df`, same machine and script as the baseline
+  of 2026-12-26.
+- **Full figures:**
+  [`results-gcp/20261227-2157.md`](results-gcp/20261227-2157.md).
+
+| Scale | Clients | dg 12-26 | dg now | change | dg/pg 12-26 | dg/pg now |
+| --: | --: | --: | --: | --: | --: | --: |
+| 10 | 1 | 556 | 967 | +74% | 0.38 | 0.69 |
+| 10 | 4 | 1,226 | 1,895 | +55% | 0.40 | 0.63 |
+| 10 | 16 | 2,233 | 2,957 | +32% | 0.37 | 0.50 |
+| 10 | 64 | 2,415 | 2,697 | +12% | 0.34 | 0.40 |
+| 100 | 1 | 567 | 979 | +73% | 0.40 | 0.70 |
+| 100 | 4 | 1,430 | 2,171 | +52% | 0.40 | 0.62 |
+| 100 | 16 | 3,275 | 3,865 | +18% | 0.34 | 0.41 |
+| 100 | 64 | 4,797 | 4,559 | -5% | 0.35 | 0.35 |
+
+### What we learned
+
+- digres is at 35% to 70% of PostgreSQL.
+- `fallocate` helps the small client counts. At scale 100 with
+  64 clients, digres is 5% slower than on 2026-12-26.
+- 20 s runs overstate the large client counts: 7195 tps at 64
+  clients, against 4559 in 120 s runs.
+
+### Next
+
+- Find why a long run is slower than a short one at 16 and 64
+  clients.
+
 ## 2026-12-27: the log reserved with fallocate
 
 - **Code:** `wip-wal-fallocate`, against `main`, release builds.
