@@ -4,6 +4,57 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2026-12-27: profile of a one-row insert, syncs off
+
+- **Code:** `15219425`, same machine, 1 client. Log options
+  set by a temporary patch.
+- **Server CPU for each insert, median of 3:**
+
+| build | us | tps |
+|--|--|--|
+| digres | 33.9 | 25117 |
+| digres, log compression off | 28.2 | 31459 |
+| digres, `manual_wal_flush` | 34.1 | 25869 |
+| digres, both | 29.7 | 31025 |
+| PostgreSQL | 16.0 | 46823 |
+
+### What we learned
+
+- The gap is 18 us. The row's write is about 8.5 us of it, and
+  the commit about 5.6 us.
+- digres makes two RocksDB `Write` calls for each transaction:
+  one for the row, one for the commit record.
+- zstd on the log is about 4.5 us. `manual_wal_flush` gave no
+  gain here.
+
+### Next
+
+- Turn log compression off.
+- Put the row and the commit record in one `Write`, for a
+  statement that commits itself.
+
+## 2026-12-27: one-row insert
+
+- **Code:** `15219425`, same machine. No index on the table.
+- **Run:** pgbench inserts one row into `pgbench_history`, 3
+  rounds of 15 s, with syncs on and off.
+
+| syncs | clients | digres tps | PostgreSQL tps | digres |
+|--|--|--|--|--|
+| on | 1 | 715 | 1758 | 41% |
+| on | 16 | 5641 | 14225 | 40% |
+| on | 64 | 20628 | 48515 | 43% |
+| off | 1 | 25369 | 47508 | 53% |
+| off | 16 | 51668 | 102605 | 50% |
+| off | 64 | 56391 | 97998 | 58% |
+
+### What we learned
+
+- At 1 client with syncs on, digres takes 830 us more for each
+  insert. With syncs off the difference is 18 us. So the sync
+  is nearly all of it.
+- With syncs off, digres is still at about half.
+
 ## 2026-12-26: why the commit sync is slow
 
 - **Code:** `bad85488`, with experiment patches that are not in
