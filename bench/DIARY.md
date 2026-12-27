@@ -4,6 +4,57 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2026-12-27: the insert in RocksDB alone, with no sm
+
+- **Code:** [`rocksdb-insert.cc`](rocksdb-insert.cc), same
+  machine. It puts a row, puts a commit record, and syncs. Its
+  log writes match digres's within a few bytes.
+- **1 client, syncs on:**
+
+| what runs | tps | us per transaction |
+|--|--|--|
+| RocksDB alone | 781 | 1280 |
+| digres | 715 | 1400 |
+| PostgreSQL | 1758 | 569 |
+
+- **Syncs off, CPU us per transaction:**
+
+| writes | zstd | us |
+|--|--|--|
+| 2 puts | on | 5.5 |
+| 2 puts | off | 3.3 |
+| 1 batch | on | 3.6 |
+| 1 batch | off | 2.3 |
+
+- **Syncs on, `WriteOptions.sync`:** 5,303 tps at 16 threads
+  and 15,771 at 64.
+
+### What we learned
+
+- The slow sync is in RocksDB and the kernel, not in sm.
+- The puts are cheap: 5.5 us, against 34 us for the whole
+  insert in digres. In the server, `Write` takes about 13 us.
+  We do not know why it costs more there.
+- `FlushWAL(true)` from many threads does not group commits:
+  about 780 tps at any thread count. sm's group commit is
+  needed.
+
+### The log file, in the same program
+
+Median tps of 3 runs, syncs on, `WriteOptions.sync`.
+
+| log file | 1 thread | 16 | 64 |
+|--|--|--|--|
+| growing | 798 | 5349 | 16477 |
+| `fallocate` | 2467 | 13369 | 32295 |
+| reused | 2757 | 14863 | 39686 |
+
+- With reuse, the journal commits drop to 0 a second.
+
+### Next
+
+- The issue is in [`ISSUE.md`](../ISSUE.md) §2.16.
+
 ## 2026-12-27: profile of a one-row insert, syncs off
 
 - **Code:** `15219425`, same machine, 1 client. Log options
