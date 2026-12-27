@@ -264,7 +264,7 @@ void prealloc_keep(sm1::env_t *env, uint64_t bytes) {
 
 } // namespace
 
-TEST_CASE("a home's first attach decides whether new logs are zero-filled") {
+TEST_CASE("a home's first attach decides how new logs get their size") {
   // Verify the decision of ../DBMGR.md: made once, kept, obeyed on WSL.
   // 1. A new home's first attach times its syncs and keeps the
   //    answer, 0 or 64 MB; a second attach keeps it unchanged.
@@ -272,7 +272,8 @@ TEST_CASE("a home's first attach decides whether new logs are zero-filled") {
   //    log zero-filled to 4 MB on WSL; with 0 kept, its log is its
   //    records.
   // 3. With 4 MB kept and a kernel that is not WSL's, as for a home
-  //    moved off WSL, its log is its records too: no zeroing thread.
+  //    moved off WSL, its log is reserved to 64 MB, not zeroed to 4.
+  // 4. The close at detach cuts a reserved log back to its records.
   for (auto [kept, wsl] : {std::pair<uint64_t, int>{uint64_t(4) << 20, 1},
                            std::pair<uint64_t, int>{uint64_t(0), 1},
                            std::pair<uint64_t, int>{uint64_t(4) << 20, 0}}) {
@@ -302,13 +303,18 @@ TEST_CASE("a home's first attach decides whether new logs are zero-filled") {
     REQUIRE(sm1::insert(s, store, "k", "v") == 0);
     REQUIRE(sm1::commit(s) == 0);
     uintmax_t size = largest_wal(tmp.path());
-    if (kept > 0 && wsl) {
+    if (!wsl) {
+      CHECK(size == wal_prealloc_bytes);
+    } else if (kept > 0) {
       CHECK(size == kept);
     } else {
       CHECK(size > 0);
       CHECK(size < 1 << 20);
     }
     REQUIRE(sm1::detach(env, 1) == 0);
+    if (!wsl) {
+      CHECK(largest_wal(tmp.path()) < 1 << 20);
+    }
   }
 }
 
@@ -378,6 +384,99 @@ TEST_CASE(
   CHECK(size_of(spare) == -1);
   for (const char *name : {"000001.log", "000002.log", "000003.log"}) {
     CHECK(size_of(std::string(tmp.path()) + "/" + name) == int64_t(bytes));
+  }
+}
+
+TEST_CASE("a reserved log has its size at once, and takes no spare") {
+  // Verify walfs's reserve mode (../DBMGR.md section 8.4).
+  // 1. Each log, the second and third too, is made its full size.
+  // 2. No spare is made: there is nothing to zero ahead.
+  // 3. A record is written at offset 0, and the size stays.
+  const uint64_t bytes = 1 << 20;
+  tmpdir_t tmp;
+  const std::string dir(tmp.path());
+  std::unique_ptr<rocksdb::Env> env = walfs_env(bytes, wal_fill_t::reserve);
+  std::shared_ptr<rocksdb::FileSystem> fs = env->GetFileSystem();
+  rocksdb::IOOptions io;
+  std::unique_ptr<rocksdb::FSWritableFile> f;
+  std::string path;
+  for (const char *name : {"000001.log", "000002.log", "000003.log"}) {
+    path = dir + "/" + name;
+    REQUIRE(
+        fs->NewWritableFile(path, rocksdb::FileOptions(), &f, nullptr).ok());
+    CHECK(std::filesystem::file_size(path) == bytes);
+  }
+  usleep(50000);
+  CHECK(!std::filesystem::exists(dir + "/" + wal_spare_name));
+  REQUIRE(f->Append("record", io, nullptr).ok());
+  REQUIRE(f->Sync(io, nullptr).ok());
+  std::ifstream in(path, std::ios::binary);
+  char got[6] = {};
+  REQUIRE(in.read(got, sizeof(got)));
+  CHECK(std::string(got, sizeof(got)) == "record");
+  CHECK(std::filesystem::file_size(path) == bytes);
+  REQUIRE(f->Close(io, nullptr).ok());
+}
+
+TEST_CASE("recovery replays several reserved logs, each with a tail") {
+  // Verify that the unwritten tail of a reserved log ends that log
+  // only, not the replay.
+  // 1. Open a RocksDB with two column families, its logs reserved.
+  // 2. Put a key in each, then flush one: a new log starts, and the old
+  //    one stays for the other. Do that twice, then put once more.
+  // 3. Copy the directory while the database is open, as a crash
+  //    would leave it, and give each log of the copy a tail of zeros.
+  // 4. Open the copy: every synced key is there.
+  tmpdir_t tmp;
+  const std::string dir = std::string(tmp.path()) + "/db";
+  const std::string copy = std::string(tmp.path()) + "/copy";
+  std::unique_ptr<rocksdb::Env> env = walfs_env(1 << 20, wal_fill_t::reserve);
+  rocksdb::Options opt;
+  opt.create_if_missing = true;
+  opt.create_missing_column_families = true;
+  opt.env = env.get();
+  const std::vector<rocksdb::ColumnFamilyDescriptor> cfs = {
+      {rocksdb::kDefaultColumnFamilyName, opt}, {"other", opt}};
+  std::vector<rocksdb::ColumnFamilyHandle *> h;
+  std::unique_ptr<rocksdb::DB> db;
+  // Open the database, which takes its file lock.
+  REQUIRE(rocksdb::DB::Open(opt, dir, cfs, &h, &db).ok());
+  rocksdb::WriteOptions sync;
+  sync.sync = true;
+  for (int i = 0; i < 2; i++) {
+    const std::string k = std::to_string(i);
+    REQUIRE(db->Put(sync, h[0], "kept" + k, "v").ok());
+    REQUIRE(db->Put(sync, h[1], "flushed" + k, "v").ok());
+    REQUIRE(db->Flush(rocksdb::FlushOptions(), h[1]).ok());
+  }
+  REQUIRE(db->Put(sync, h[0], "kept2", "v").ok());
+  std::filesystem::copy(dir, copy, std::filesystem::copy_options::recursive);
+  // RocksDB cuts a log as it closes it, after the switch. A crash
+  // before that leaves the older log its tail, which reads as zeros:
+  // give every log of the copy one.
+  REQUIRE(wal_files(copy).size() >= 3);
+  for (const auto &p : wal_files(copy)) {
+    REQUIRE(std::filesystem::file_size(p) <= 1 << 20);
+    std::filesystem::resize_file(p, 1 << 20);
+  }
+  for (auto *c : h) {
+    REQUIRE(db->DestroyColumnFamilyHandle(c).ok());
+  }
+  db.reset();
+  h.clear();
+
+  REQUIRE(rocksdb::DB::Open(opt, copy, cfs, &h, &db).ok());
+  std::string v;
+  for (const char *k : {"kept0", "kept1", "kept2"}) {
+    CAPTURE(k);
+    CHECK(db->Get(rocksdb::ReadOptions(), h[0], k, &v).ok());
+  }
+  for (const char *k : {"flushed0", "flushed1"}) {
+    CAPTURE(k);
+    CHECK(db->Get(rocksdb::ReadOptions(), h[1], k, &v).ok());
+  }
+  for (auto *c : h) {
+    REQUIRE(db->DestroyColumnFamilyHandle(c).ok());
   }
 }
 

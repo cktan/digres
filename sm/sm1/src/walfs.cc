@@ -4,8 +4,8 @@
  */
 
 /*
- * walfs.cc -- a file system for RocksDB that zero-fills a new
- * write-ahead log to its size before RocksDB writes it; see walfs.h.
+ * walfs.cc -- a file system for RocksDB that gives a new write-ahead
+ * log its size before RocksDB writes it; see walfs.h.
  *
  * RocksDB appends to its log, so each commit's sync would also commit
  * the file's new size to the file system's journal; written over
@@ -14,10 +14,13 @@
  * waits for those zeros, the next log is made ahead, as a spare a
  * thread zeroes, and a new log takes its place (section 2).
  *
- * This file system, and so its zeroing thread, is for WSL only: a
- * home's first attach puts it under RocksDB only on a WSL kernel, and
- * only where the probe finds a sync that grows a file the dearer
- * (wal_prealloc, src/env.cc). A server's file system never runs it.
+ * The zeros, and so the zeroing thread, are for WSL only: a home's
+ * first attach asks for them only on a WSL kernel, and only where the
+ * probe finds a sync that grows a file the dearer (wal_prealloc,
+ * src/env.cc). Elsewhere the log is reserved with fallocate()
+ * (../DBMGR.md section 8.4). Its blocks stay unwritten, so a sync
+ * still commits the journal when it first writes into one, but not for
+ * the file's size.
  */
 #include "walfs.h"
 
@@ -88,13 +91,31 @@ bool zero_fill(const std::string &fname, uint64_t bytes, int flags) {
   return ok;
 }
 
-/* RocksDB's default file system, its new logs zero-filled first. */
+/*
+ * Allocate fname, a log just made, to bytes. A file system that
+ * refuses leaves the log to grow, which costs a sync more, not a
+ * record.
+ */
+void reserve(const std::string &fname, uint64_t bytes) {
+  // A descriptor of our own: RocksDB's writes from offset 0 on its.
+  int fd = open(fname.c_str(), O_WRONLY | O_CLOEXEC);
+  if (fd < 0) {
+    return;
+  }
+  // Mode 0 sets the size too; with KEEP_SIZE a sync would still
+  // commit each append's new size.
+  (void)fallocate(fd, 0, 0, static_cast<off_t>(bytes));
+  close(fd);
+}
+
+/* RocksDB's default file system, its new logs given their size. */
 class walfs_t : public rocksdb::FileSystemWrapper {
 public:
-  /* Wrap target, zero-filling each new log to prealloc_bytes. */
+  /* Wrap target, giving each new log prealloc_bytes by fill. */
   walfs_t(const std::shared_ptr<rocksdb::FileSystem> &target,
-          uint64_t prealloc_bytes)
-      : FileSystemWrapper(target), m_prealloc_bytes(prealloc_bytes) {}
+          uint64_t prealloc_bytes, wal_fill_t fill)
+      : FileSystemWrapper(target), m_prealloc_bytes(prealloc_bytes),
+        m_fill(fill) {}
 
   /* The name RocksDB knows this file system by. */
   static const char *kClassName() { return "SmWalFileSystem"; }
@@ -110,13 +131,23 @@ public:
     }
   }
 
-  /* Make the file: if a log, from the spare, or zero-filled here. */
+  /*
+   * Make the file. A log is reserved; or else is taken from the spare,
+   * or zero-filled here.
+   */
   rocksdb::IOStatus
   NewWritableFile(const std::string &fname, const rocksdb::FileOptions &opts,
                   std::unique_ptr<rocksdb::FSWritableFile> *result,
                   rocksdb::IODebugContext *dbg) override {
     if (!is_wal(fname)) {
       return target()->NewWritableFile(fname, opts, result, dbg);
+    }
+    if (wal_fill_t::reserve == m_fill) {
+      rocksdb::IOStatus s = target()->NewWritableFile(fname, opts, result, dbg);
+      if (s.ok()) {
+        reserve(fname, m_prealloc_bytes);
+      }
+      return s;
     }
     std::string spare = take_spare();
     if (!spare.empty()) {
@@ -199,6 +230,7 @@ private:
   }
 
   uint64_t m_prealloc_bytes;
+  wal_fill_t m_fill;
   std::mutex m_mutex;           /* guards all below, but m_spare_ok */
   pthread_t m_zeroer;           /* the spare's, joined to take it */
   bool m_zeroing = false;       /* whether m_zeroer is yet to be joined */
@@ -296,10 +328,11 @@ bool wal_prealloc_pays(double append_us, double overwrite_us) {
   return overwrite_us > 0 && append_us >= 1.5 * overwrite_us;
 }
 
-/* An Env over the default file system, new logs zero-filled. */
-std::unique_ptr<rocksdb::Env> walfs_env(uint64_t prealloc_bytes) {
+/* An Env over the default file system, new logs given their size. */
+std::unique_ptr<rocksdb::Env> walfs_env(uint64_t prealloc_bytes,
+                                        wal_fill_t fill) {
   return rocksdb::NewCompositeEnv(std::make_shared<walfs_t>(
-      rocksdb::FileSystem::Default(), prealloc_bytes));
+      rocksdb::FileSystem::Default(), prealloc_bytes, fill));
 }
 
 } // namespace sm1_internal

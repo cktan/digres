@@ -192,16 +192,17 @@ bool parse_dbid(const char *name, uint64_t *dbid) {
 
 /*
  * Decide how every database of the home writes its new logs, and make
- * env->wal_env if they are zero-filled (../DBMGR.md).
+ * env->wal_env (../DBMGR.md).
  * 1. Read the answer from the root db. If it is there, go to step 5.
  * 2. Else, off WSL, the answer is that they are not zero-filled.
  * 3. On WSL, time a sync that grows a file against one that does not,
  *    in base/. A probe that fails zero-fills nothing and keeps
  *    nothing, so the next attach probes again.
  * 4. Keep the answer in the root db, so every attach after reads it.
- * 5. Make env->wal_env if the logs are zero-filled and this kernel is
- *    WSL's: a home moved to another machine keeps its answer, but its
- *    logs are not zero-filled there, and no zeroing thread runs.
+ * 5. Off WSL, whatever the answer is, make env->wal_env to reserve
+ *    each new log with fallocate(). A home moved off WSL keeps its
+ *    answer, but no zeroing thread runs.
+ * 6. On WSL, make env->wal_env to zero-fill, if the answer says to.
  */
 int wal_prealloc(sm1::env_t *env) {
   std::string val;
@@ -247,7 +248,9 @@ int wal_prealloc(sm1::env_t *env) {
     }
   }
   // The answer may be from a home that was on WSL: ask this kernel too.
-  if (bytes > 0 && wal_on_wsl()) {
+  if (!wal_on_wsl()) {
+    env->wal_env = walfs_env(wal_prealloc_bytes, wal_fill_t::reserve);
+  } else if (bytes > 0) {
     env->wal_env = walfs_env(bytes);
   }
   return 0;

@@ -60,8 +60,9 @@ struct sm1::env_t {
   std::unique_ptr<sm1_internal::bufpool_t> bufpool;
   /*
    * The Env every database's instance writes through, its new logs
-   * zero-filled (walfs.h, ../DBMGR.md); none, RocksDB's own, where
-   * the home's first attach found zero-filling does not pay.
+   * given their size first (walfs.h, ../DBMGR.md); none, RocksDB's
+   * own, only on WSL where the home's first attach found
+   * zero-filling does not pay.
    */
   std::unique_ptr<rocksdb::Env> wal_env;
   rocksdb::DB *root = nullptr; /* {homedir}/global/root */

@@ -1006,7 +1006,10 @@ kept, and one that throws is unsupported.
 ### 8.4 Zero-filled logs
 
 RocksDB appends to its log, so every sync also commits the file's
-new size to the file system's journal. On WSL2 with ext4:
+new size to the file system's journal. So sm gives each new log
+its size before RocksDB writes it: with zeros on WSL, and with
+`fallocate()` elsewhere (below, "Reserved logs"). On WSL2 with
+ext4:
 
 | 100 bytes, then `fdatasync` | a sync |
 | --- | --- |
@@ -1059,8 +1062,8 @@ log over zeros.
 
 **Who decides.** Only WSL zero-fills (`wal_on_wsl()`, from
 `/proc/sys/kernel/osrelease`). Elsewhere a tree's load paid 64 MB
-a log for a commit sync no one had measured to need it. Off WSL a
-home keeps 0, with nothing timed.
+a log in writes. Off WSL a home keeps 0, with nothing timed, and
+its logs are reserved.
 
 On WSL, sm decides once for the home, at its first attach, which
 is `digres --init`. There is no option and no setting, because
@@ -1079,6 +1082,29 @@ next attach probes again. A home moved to another file system
 keeps its first answer. A home moved off WSL keeps it too, but
 every attach asks `wal_on_wsl()` again: off WSL no log is
 zero-filled, and the zeroing thread does not run.
+
+**Reserved logs.** Off WSL, the wrapper calls
+`fallocate(fd, 0, 0, 64 MB)` on each new log. It writes no data,
+so there is no spare and no thread.
+
+- The file has its size, but its blocks are unwritten. The first
+  write into a block still commits the journal, to mark it
+  written. A sync that stays in a written block does not.
+- So the gain is large for small commit batches, and falls as a
+  batch grows. An overwrite of written bytes has no such cost.
+- `FALLOC_FL_KEEP_SIZE` does not help: each append still moves
+  the file's size. RocksDB's own preallocation uses it.
+- A file system that refuses `fallocate()` leaves the log to
+  grow. sm does not report it.
+- The unwritten tail reads as zeros, so recovery treats it as it
+  treats a zero-filled tail.
+- At a close RocksDB truncates the log to what it wrote. A log
+  holds 64 MB of disk only while it is open, and after a crash
+  until RocksDB deletes it.
+
+Measured on ext4 (GCP, NVMe), a one-row commit at 1 client, in
+RocksDB alone: 1,250 us growing, 405 us reserved
+([`ISSUE.md`](../ISSUE.md) §2.16).
 
 ---
 
@@ -1429,7 +1455,7 @@ src/recover.cc          prepared-transaction restore, orphan CF sweep
 src/stats.cc            approxsize, probes, compact
 src/memcount.cc         memtable bytes of a store's writes, by key prefix
 src/error.cc            set_status_error: a RocksDB status as an error
-src/walfs.cc            the file system that zero-fills each new WAL
+src/walfs.cc            the file system that gives each new WAL its size
 test/                   the engine's tests
 mvcc/                   isolation: MVCC.md and one file per scenario
 bench/                  the lock table's benchmark
@@ -1549,7 +1575,8 @@ GC.md gives the trade-off of reclaiming space by compaction.
 | older commits in progress | a commit waits for them after its sync (XCTMGR.md) |
 | a log past 64 MB | it grows as usual from there |
 | crash while the zeros are written | the log is empty or zeros: nothing to replay |
-| a database's directory copied | the logs are bigger by their zeros until RocksDB deletes them after a flush |
+| crash with a log reserved | its tail reads as zeros, which ends that log, not the replay |
+| a database's directory copied | open logs are bigger by their zeros or reserved tails until RocksDB deletes them after a flush |
 | a file system with no cost to growing a file | the first attach keeps 0: RocksDB's file system, unwrapped |
 
 ---
@@ -1577,8 +1604,8 @@ GC.md gives the trade-off of reclaiming space by compaction.
   the mode sm1 runs.
 - **Zero-filling the MANIFEST too.** It is synced on every store
   made or dropped, which DDL alone does.
-- **Zero-filling off WSL.** A tree's load paid 64 MB a log for a
-  commit sync no one had measured to need it.
+- **Zero-filling off WSL.** A tree's load paid 64 MB of writes a
+  log. Off WSL a log is reserved instead (§8.4).
 - **An option or a setting for zero-filling.** The cost is the
   file system's, so sm decides at first attach (§8.4).
 - **A cache of store lookups invalidated at DDL commit.** It
