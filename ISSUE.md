@@ -1781,10 +1781,9 @@ the new instructions by callgrind, as in §2.1.
 
 ### 2.16 A commit's sync takes 1.3 ms, because the log file grows
 
-**Open (P1), in progress on branch `wip-wal-fallocate`,
-measured 2026-12-27.** A digres commit that waits on the disk is
-far slower than PostgreSQL's. The cause is in how RocksDB's log
-uses the file, not in sm.
+**Open (P1), partly fixed 2026-12-27.** A digres commit that
+waits on the disk is far slower than PostgreSQL's. The cause is
+in how RocksDB's log uses the file, not in sm.
 
 **Cause.** Each `fdatasync` of a growing file also commits the
 ext4 journal. PostgreSQL overwrites log space that it already
@@ -1819,8 +1818,7 @@ client, gave 0% to 18% at 16, and nothing at 64
 Three `kill -9` runs lost no commit, with `fallocate` and with
 reuse. Power loss was not tested.
 
-**Done on `wip-wal-fallocate`:** off WSL, sm reserves each new
-log with `fallocate()`
+**Done:** off WSL, sm reserves each new log with `fallocate()`
 ([`DBMGR.md`](sm/DBMGR.md#84-zero-filled-logs) §8.4). Release
 builds, scale 100, median tps of 3 runs:
 
