@@ -4,6 +4,27 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2026-12-27: the log reserved with fallocate
+
+- **Code:** `wip-wal-fallocate`, against `main`, release builds.
+  Same machine, scale 100, 3 rounds of 20 s.
+
+| load | clients | before | after | change |
+|--|--|--|--|--|
+| tpcb-like | 1 | 626 | 1195 | +91% |
+| tpcb-like | 16 | 4237 | 5000 | +18% |
+| tpcb-like | 64 | 7123 | 7195 | +1% |
+| one-row insert | 1 | 740 | 2071 | +180% |
+| one-row insert | 16 | 5745 | 13363 | +133% |
+| one-row insert | 64 | 19790 | 26619 | +35% |
+
+### What we learned
+
+- A one-row insert at 1 client is now above PostgreSQL's 1758
+  tps of the earlier run.
+- The gain falls as a commit batch grows. Log reuse is the next
+  step for that.
+
 ## 2026-12-27: the insert in RocksDB alone, with no sm
 
 - **Code:** [`rocksdb-insert.cc`](rocksdb-insert.cc), same

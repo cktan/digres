@@ -1819,15 +1819,29 @@ client, gave 0% to 18% at 16, and nothing at 64
 Three `kill -9` runs lost no commit, with `fallocate` and with
 reuse. Power loss was not tested.
 
-**What closes it.** Make the log sync overwrite, or extend, a
-file whose size does not change.
+**Done on `wip-wal-fallocate`:** off WSL, sm reserves each new
+log with `fallocate()`
+([`DBMGR.md`](sm/DBMGR.md#84-zero-filled-logs) §8.4). Release
+builds, scale 100, median tps of 3 runs:
 
-1. Preallocate each log with `fallocate`. It is a small change
-   in sm's file system wrapper. It helps less as a commit batch
-   grows.
-2. Reuse old logs at full size. It needs logs that survive a
-   restart, and no truncation at close. A prototype in sm kept
-   the gain after a restart only in some runs.
+| load | clients | before | after |
+|--|--|--|--|
+| tpcb-like | 1 | 626 | 1,195 |
+| tpcb-like | 16 | 4,237 | 5,000 |
+| tpcb-like | 64 | 7,123 | 7,195 |
+| one-row insert | 1 | 740 | 2,071 |
+| one-row insert | 16 | 5,745 | 13,363 |
+| one-row insert | 64 | 19,790 | 26,619 |
+
+**Still open:** a large commit batch keeps reaching new blocks,
+so tpcb-like gains little at 64 clients.
+
+**What closes the rest.** Make the log sync overwrite a file
+that was written before.
+
+- Reuse old logs at full size. It needs logs that survive a
+  restart, and no truncation at close. A prototype in sm kept
+  the gain after a restart only in some runs.
 
 Do not zero-fill the log on this kind of machine. Zero-fill is
 for WSL only.
