@@ -4,6 +4,28 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2026-12-26: why the commit sync is slow
+
+- **Code:** `bad85488`, with experiment patches that are not in
+  the tree. Same machine, scale 100.
+- **Full figures:**
+  [`results-gcp/20261226-sync.md`](results-gcp/20261226-sync.md).
+
+### What we learned
+
+- A sync of a growing log file also commits the ext4 journal:
+  1.3 ms against 0.38 ms for an overwrite.
+- `fallocate` doubles 1-client tps. It gives 0% to 18% at 16
+  clients, and nothing at 64.
+- Reuse of full logs gives more, but it was lost at restart,
+  and a log pool in sm kept it only in some runs.
+- A write statement costs about twice PostgreSQL's CPU. Each
+  row is one RocksDB `Write`, with its own zstd compression.
+
+### Next
+
+- `fallocate` for the log, then a decision on log reuse.
+
 ## 2026-12-26: tpcb-like with PostgreSQL's zero-fill off
 
 - **Code:** `e8fadae1`, same machine and script as the baseline.
