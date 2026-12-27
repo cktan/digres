@@ -1053,8 +1053,8 @@ entries in doubt until the next reap.
 
 ### 9.2 `VACUUM`
 
-`VACUUM` reaches `tbl_compact()`: it compacts the store, then
-reaps each tree from the btree reaper's queue alone. It does not
+`VACUUM` reaches `tbl_compact()`: it reaps each tree from the
+btree reaper's queue alone, then compacts the store. It does not
 walk the leaves.
 
 1. Take every page of the tree off the queue
@@ -1064,6 +1064,11 @@ walk the leaves.
 2. Reap each page as the btree reaper does (`idx_reap_leaf()`).
 3. Put a page left with an entry in doubt back on the queue, to
    wait for the watermark.
+4. Compact the store (`sm1::compact()`).
+
+The reap writes the pages it changes. It goes before the
+compaction, so the compaction takes them in. A point lookup then
+visits one sorted run, and does not search a memtable.
 
 A change to a leaf is a top-level change. A second `VACUUM` with
 no write between reads no row.

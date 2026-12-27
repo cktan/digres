@@ -1746,6 +1746,37 @@ TEST_CASE("tree: a batch of a cursor of rows ends where its leaf does") {
   REQUIRE(sm3::commit(f.a) == 0);
 }
 
+TEST_CASE("tree: a vacuum leaves the store one sorted run") {
+  // Verify the pages a vacuum's reap writes are in its compaction, so a
+  // point lookup visits one sorted run (../BTREEINDEX.md §9.2).
+  // 1. Insert 2,000 rows, over many leaves, and commit: every leaf is
+  //    queued, its entries in doubt.
+  // 2. Vacuum: the scan of "old" reads no row, so the reap set every
+  //    leaf all visible and wrote it.
+  // 3. The store is one sorted run: no memtable and no level 0 file.
+  trees_t f;
+  REQUIRE(sm3::begin(f.a, sm1::xctlevel_t::read_committed) == 0);
+  sm3::table_t *t = f.table(f.a);
+  for (int i = 0; i < 2000; i++) {
+    row_t r(i, "old", "O");
+    uint64_t id;
+    REQUIRE(sm3::tbl_insert(t, r.d(), r.null(), id) == 0);
+  }
+  sm3::tbl_close(t);
+  REQUIRE(sm3::commit(f.a) == 0);
+
+  REQUIRE(sm3::begin(f.a, sm1::xctlevel_t::read_committed) == 0);
+  t = f.table(f.a);
+  REQUIRE_MESSAGE(sm3::tbl_compact(t) == 0, sm1::errmsg());
+  CHECK(2000u == entries_only(t, f.by_state, "old", "old").unread);
+
+  uint64_t probes = 0;
+  REQUIRE(sm3::tbl_probes(t, probes) == 0);
+  CHECK(1u == probes);
+  sm3::tbl_close(t);
+  REQUIRE(sm3::commit(f.a) == 0);
+}
+
 TEST_CASE("tree: a leaf is reaped with no transaction and no lock") {
   // Verify tbl_reap_leaf judges rows as VACUUM does, with no
   // transaction, no table lock, and no snapshot held (../BTREEINDEX.md

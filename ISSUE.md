@@ -1348,38 +1348,77 @@ isolation scenario cannot express this: the change is above sm1.
 
 ### 2.3 A point read's cost depends on the state of the data
 
-**In progress since 2026-12-27.** The point-read rows of §2.2
-are not a clean effect of the index count. They move with the
-data's state, and the cause is not known.
+**Closed 2026-12-27: explained, and `bench/idxopen.sh` now
+measures a compacted store.** A point read searches each sorted
+run of the table's store that a lookup can visit. The index count
+adds nothing to a point read once the store is compacted.
 
-On one data directory, with the server restarted, a build that
-opens every index at the open and the build that opens on demand
-agree to 0.4%:
+**The cause.**
 
-| Table | Open on demand | Open all | The same table before the restart |
+- A memtable has no bloom filter. A read that misses it still
+  searches its skiplist, by the store's comparator. An empty
+  memtable is skipped.
+- A level 0 file costs a little. The files below it are checked
+  by a prefix bloom filter and a hash index, at almost no cost.
+- A table's indexes share its store. `CREATE INDEX` writes their
+  entries, and RocksDB flushes each 64 MB of memtable. The
+  entries left in the memtable depend on where those flushes
+  fall. So separate loads differed: 45,771 and 48,676 for lsm
+  with 16 indexes.
+- A restart flushes the memtable, and leaves a level 0 file.
+
+**Measured** on one load, then in each state. Instructions a
+point read, as `bench/idxopen.sh` counts them, on the release
+build:
+
+| State | lsm, 0 indexes | lsm, 16 indexes | btree, 1 index |
 | --- | --- | --- | --- |
-| lsm, 0 indexes | 42,700 | 42,850 | 40,299 |
-| lsm, 4 indexes | 42,990 | 42,990 | 41,995 |
-| lsm, 16 indexes | 44,560 | 44,565 | 48,676 |
-| btree, 1 index | 43,450 | 43,450 | 44,634 |
+| as loaded | 44,595 | 48,263 | 46,279 |
+| after a restart | 44,661 | 45,201 | 44,921 |
+| after `VACUUM` | 44,626 | 44,571 | 44,657 |
 
-So opening on demand does not cost a point read. But:
+A memtable's cost alone: a compacted table of 100,000 rows,
+with rows added that no read matches.
 
-- After the restart, digres's read of a table with no secondary
-  index costs more than PostgreSQL's 41,174. Before it, less.
-  Do not quote digres as cheaper than PostgreSQL on a point read.
-- Runs that load the data separately differ: lsm with 16 indexes
-  gave 45,771 on one build and 48,676 on the next, though the
-  rounds of each agree to 1%. Why a load's outcome differs is not
-  known.
+| Memtable entries | Keys after the keys read | Keys among the keys read |
+| --- | --- | --- |
+| 1,000 | +1,202 | +1,163 |
+| 14,000 | +1,336 | +3,382 |
+| 50,000 | +1,348 | +3,540 |
+| after a flush, one level 0 file | +78 | +612 |
 
-**First to do:** load once, then compare a table's count before
-and after a flush, and after a compaction, with `rocksdb` level
-counts beside each. An lsm index's entries share the table's
-store, so a read may search more files. That is a guess.
+**What is done.**
 
-**Warning:** this box's clock can step backwards. After a
-sabotage, delete the object file: `touch` may not rebuild it.
+1. `bench/idxopen.sh` runs `VACUUM` on each table after the
+   load. On digres, `VACUUM` compacts the store
+   (`sm_tbl_compact()`).
+2. `tbl_compact()` ([`table.cc`][tbl-compact]) reaps the btree
+   leaves first, then compacts the store
+   ([`BTREEINDEX.md`](sm/BTREEINDEX.md#92-vacuum) §9.2). The reap
+   writes the pages it sets all visible. When it came after the
+   compaction, those pages stayed in the memtable, and a point
+   read on a table with one btree index cost about 900 more.
+
+**Measured again** with both, at `7a94e15f` and the change:
+
+| Statement | Index kind | System | 0 | 1 | 4 | 16 |
+| --- | --- | --- | --- | --- | --- | --- |
+| point read | lsm | digres | 44,369 | 44,334 | 44,616 | 44,589 |
+| | btree | digres | 44,366 | 44,287 | 44,591 | 44,593 |
+| | btree | PostgreSQL | 41,195 | 41,232 | 41,442 | 41,542 |
+
+A point read on digres costs 1.07 to 1.08 of PostgreSQL's. The
+rounds of each cell agree to 2%.
+
+**Not done:** a prefix bloom filter for each memtable. It would
+cut the memtable's cost for a read that misses. But RocksDB
+allocates it with each memtable, about 1.3 MB for each table.
+
+**Tests:** `sm/sm3/test/test_tree.cc`, "a vacuum leaves the store
+one sorted run". An isolation scenario cannot express it: it has
+no concurrency. rel and dg cannot see a store's sorted runs.
+
+[tbl-compact]: sm/sm3/src/table/table.cc#L4034
 
 ### 2.4 A `COPY` into a table with a unique B-tree Index is slow
 

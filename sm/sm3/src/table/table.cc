@@ -4021,19 +4021,17 @@ int tbl_reap_leaf(session_t *session, std::shared_ptr<const table_def_t> def,
 }
 
 /*
- * Compact the table's store into one sorted run, then reap its trees
- * (../BTREEINDEX.md §9.2).
- * 1. Compact the store.
- * 2. For a temporary table's tree, whose leaves are never queued, walk
+ * Reap the table's trees, then compact its store into one sorted run
+ * (../BTREEINDEX.md §9.2). The reap writes pages, so it goes first: the
+ * compaction then takes them in, and a lookup visits one sorted run.
+ * 1. For a temporary table's tree, whose leaves are never queued, walk
  *    every leaf.
- * 3. For any other tree, take its pages off the btree reaper's queue and
+ * 2. For any other tree, take its pages off the btree reaper's queue and
  *    reap each. A leaf not on the queue is not read.
- * 4. Put a page left with an entry in doubt back, to wait.
+ * 3. Put a page left with an entry in doubt back, to wait.
+ * 4. Compact the store.
  */
 int tbl_compact(table_t *table) {
-  if (sm1::compact(table->session->sm1, table->def->storeid) != 0) {
-    return -1;
-  }
   // Each tree's dead entries go: an entry whose row, settled, is gone
   // or has another key (../BTREEINDEX.md §9). One whose row a snapshot may
   // still see otherwise stays, for a later vacuum. Only an entry in
@@ -4086,7 +4084,7 @@ int tbl_compact(table_t *table) {
       }
     }
   }
-  return 0;
+  return sm1::compact(table->session->sm1, def.storeid) != 0 ? -1 : 0;
 }
 
 /* One batch of an index's build; see sm3.h. */

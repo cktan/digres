@@ -18,7 +18,9 @@
 # default) and with btree ones. PostgreSQL has btree alone.
 #
 # 1. Start each server pinned to a CPU, its data under build/idxopen.
-# 2. Make the tables, and analyze them.
+# 2. Make the tables, vacuum them, and analyze them. On digres a
+#    VACUUM compacts the table's store: a read then costs the same
+#    whatever the load left in the memtable (ISSUE.md 2.3).
 # 3. Refuse an assert build, and a pt whose plan is not the primary key.
 # 4. Run a round that is not reported: the load's compactions and
 #    autovacuum count as the server's instructions while they run.
@@ -74,6 +76,7 @@ table_sql() {
   for i in $(seq "$count"); do
     echo "create index on $name $clause (c$i);"
   done
+  echo "vacuum $name;"
   echo "analyze $name;"
 }
 
