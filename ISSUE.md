@@ -1779,6 +1779,62 @@ false` on a table of no index (`COUNTS=0 bench/idxopen.sh`) to
 confirm the old count on today's box. Then bisect, and attribute
 the new instructions by callgrind, as in §2.1.
 
+### 2.16 A commit's sync takes 1.3 ms, because the log file grows
+
+**Open (P1), in progress on branch `wip-wal-fallocate`,
+measured 2026-12-27.** A digres commit that waits on the disk is
+far slower than PostgreSQL's. The cause is in how RocksDB's log
+uses the file, not in sm.
+
+**Cause.** Each `fdatasync` of a growing file also commits the
+ext4 journal. PostgreSQL overwrites log space that it already
+has.
+
+**The bar.** At 1 client, a PostgreSQL one-row insert takes
+569 us. digres adds about 120 us to what RocksDB alone takes.
+So parity needs RocksDB alone to take about 450 us or less.
+Today it takes about 1,250 us.
+
+[`bench/rocksdb-insert.cc`](bench/rocksdb-insert.cc) puts a
+row, puts a commit record and syncs, with no sm. Median tps of
+3 runs, syncs on, `WriteOptions.sync`:
+
+| log file | 1 thread | 16 | 64 |
+|--|--|--|--|
+| growing, as now | 798 | 5,349 | 16,477 |
+| `fallocate` to 64 MB | 2,467 | 13,369 | 32,295 |
+| old log reused, not truncated | 2,757 | 14,863 | 39,686 |
+| PostgreSQL, the whole insert | 1,758 | 14,225 | 48,515 |
+
+- At 1 thread, both changes get RocksDB under the bar: 405 us
+  and 363 us a transaction.
+- At 16 and 64 threads, the program is not a bound for digres.
+  It uses RocksDB's group commit, and digres has its own: digres
+  as it is did 20,628 at 64 clients, above the 16,477 here.
+- The PostgreSQL row is from another run on the same machine.
+
+**In the server.** `fallocate` doubled tpcb-like tps at 1
+client, gave 0% to 18% at 16, and nothing at 64
+([`bench/results-gcp/20261226-sync.md`](bench/results-gcp/20261226-sync.md)).
+Three `kill -9` runs lost no commit, with `fallocate` and with
+reuse. Power loss was not tested.
+
+**What closes it.** Make the log sync overwrite, or extend, a
+file whose size does not change.
+
+1. Preallocate each log with `fallocate`. It is a small change
+   in sm's file system wrapper. It helps less as a commit batch
+   grows.
+2. Reuse old logs at full size. It needs logs that survive a
+   restart, and no truncation at close. A prototype in sm kept
+   the gain after a restart only in some runs.
+
+Do not zero-fill the log on this kind of machine. Zero-fill is
+for WSL only.
+
+**Not covered here.** With syncs off, a digres insert is still
+at about half of PostgreSQL's tps, from CPU cost.
+
 ## 3. digres: known issues
 
 Moved here from `dg/ISSUE.md`. The numbers are digres's own, and
