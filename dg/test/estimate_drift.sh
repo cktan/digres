@@ -21,9 +21,16 @@
 #    of the rows sealed, the deleted ones counted (dg issue 80).
 # Then the estimates of values and ranges of a clustered column, and
 # ANALYZE of rows too wide for a tuple: see each one's own steps below.
+# The ranges and the wide rows need a debug sm's row groups, and a
+# release sm skips them.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 digres=${DIGRES:-$root/dg/build/digres}
+# A release sm's row groups are full at 10,000 rows or 128 MiB, a debug
+# one's at 1,000 or 1 MiB (sm/sm3/src/colstore/colstore.h). The checks
+# that need the debug sizes are skipped on a release sm (ISSUE.md 1.22).
+release_sm=0
+grep -q '^sm .*-DNDEBUG' <<< "$("$digres" --build)" && release_sm=1
 psql=$root/ext/pg18.6/install/bin/psql
 mkdir -p "$root/bench/build/estimate-drift"
 work=$(mktemp -d "$root/bench/build/estimate-drift/test.XXXXXX")
@@ -165,6 +172,13 @@ got=$(plan_rows "SELECT * FROM clustered WHERE r = -1")
 (( got >= 3 && got <= 12 )) || { echo "r = -1: estimate $got, rows of a value 6"; exit 1; }
 got=$(plan_rows "SELECT * FROM clustered WHERE skew = 12345")
 (( got >= 1 && got <= 3 )) || { echo "skew = 12345: estimate $got, rows 1"; exit 1; }
+# The ranges and the wide rows need a debug sm's row groups: a release
+# sm's 30 row groups of this table sample 900 rows, 9 for a range, and
+# the 32 wide rows fill no row group.
+if (( release_sm )); then
+  echo "estimate_drift: PASSED, the ranges and the wide rows skipped on a release sm ($work)"
+  exit 0
+fi
 for lo in $(seq 5000 14500 280500); do
   got=$(plan_rows "SELECT * FROM clustered WHERE id >= $lo AND id < $((lo + 3000))")
   near "$got" 3000 40 || { echo "id from $lo: estimate $got, rows 3000"; exit 1; }

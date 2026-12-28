@@ -925,33 +925,37 @@ past the last column. Each is accepted without the checks.
 
 ### 1.22 Wide-row `dg` tests fail when `sm` has `NDEBUG`
 
-**In progress since 2026-12-28.** Found by inspection of
-`397f983e` and `21b30211`. Running `dg/test/estimate_drift.sh`
-or `dg/test/fx_decimal.sh` against a release build (or a `dg`
-build linked against an `sm` built without `DEBUG=1`) fails on
-the wide-row checks.
+**Closed 2026-12-28 (was P3).** Found by inspection of
+`397f983e` and `21b30211`. `dg/test/estimate_drift.sh` and
+`dg/test/fx_decimal.sh` failed on a release build, or on a `dg`
+build linked against an `sm` built without `DEBUG=1`.
 
-**Cause.** Both checks rely on debug
-[`rg_default_bytes`][rg-def-bytes] (1 MiB) sealing row groups,
-while `NDEBUG` raises it to 128 MiB:
+**Cause.** A release sm's row groups are full at 10,000 rows or
+128 MiB ([`rg_default_bytes`][rg-def-bytes]). A debug sm's are
+full at 1,000 rows or 1 MiB. dg cannot set them. Five checks need
+the debug sizes:
 
-1. [The wide-row check in `estimate_drift.sh`][drift-wide] loads
-   32 rows of 72 KB (2.3 MiB) and expects `pg_stats('wide')` to
-   return `40 true`. Under `NDEBUG`, all 32 rows stay in the
-   delta store, `ANALYZE` writes no column statistics, and the
-   check fails with `0 `.
-2. [Step 5 of `fx_decimal.sh`][fx-dec-wide] loads 2,000 wide rows
-   (4.6 MiB), runs `ANALYZE`, and asserts `GROUP BY k` takes FX.
-   Under `NDEBUG`, 0 row groups seal, `ANALYZE` writes no column
-   statistics, `few_values()` sees `is_default == true` and
-   declines FX, and the `explain` check fails.
+1. The 20 ranges of `id` in `estimate_drift.sh`. The table has
+   30 row groups, not 300, so `ANALYZE` samples 900 rows: 9 for
+   a range of 3,000. Two of the 20 estimates fell outside 40%.
+2. The wide rows in `estimate_drift.sh`: 32 rows of
+   72 KB fill no row group, so `ANALYZE` writes no column
+   statistics.
+3. Step 5 of `fx_decimal.sh`, and step 6 on its
+   tables: 2,000 wide rows fill no row group, so the planner
+   declines fx.
+4. Step 7 of `fx_decimal.sh`: 2,000 rows fill no row group, for
+   the same result.
 
-**What closes it.** Gate both checks on a debug `sm` build, or
-set a smaller `rg_bytes` for the tests so both scripts pass on
-debug and release builds.
+**The fix.** Each script reads `digres --build`. On an sm built
+with `-DNDEBUG`, it skips those checks
+([`estimate_drift.sh`][drift-skip],
+[`fx_decimal.sh`][fx-dec-skip]), and says so in its `PASSED`
+line. The suites run on the debug build, which runs every
+check.
 
-[drift-wide]: dg/test/estimate_drift.sh#L177
-[fx-dec-wide]: dg/test/fx_decimal.sh#L185
+[drift-skip]: dg/test/estimate_drift.sh#L178
+[fx-dec-skip]: dg/test/fx_decimal.sh#L248
 [rg-def-bytes]: sm/sm3/src/colstore/colstore.h#L71
 
 ### 1.23 `sq` shares one `.flags` stamp across debug and release, and `.flags` omits `CXX`

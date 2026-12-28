@@ -13,9 +13,15 @@
 # 5. Verify a short key that a wide delta row keeps out of line is grouped.
 # 6. Verify a deleted row of a text key makes no group.
 # 7. Verify the text keys of a scan fail past their limit of memory.
+# Steps 5 to 7 need a debug sm's row groups, and a release sm skips them.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 digres=${DIGRES:-$root/dg/build/digres}
+# A release sm's row groups are full at 10,000 rows or 128 MiB, a debug
+# one's at 1,000 or 1 MiB (sm/sm3/src/colstore/colstore.h). The checks
+# that need the debug sizes are skipped on a release sm (ISSUE.md 1.22).
+release_sm=0
+grep -q '^sm .*-DNDEBUG' <<< "$("$digres" --build)" && release_sm=1
 psql=$root/ext/pg18.6/install/bin/psql
 mkdir -p "$root/bench/build/fx-decimal"
 work=$(mktemp -d "$root/bench/build/fx-decimal/test.XXXXXX")
@@ -236,6 +242,13 @@ on=$(fail "${stmt//@T/fx_big}")
 off=$(fail "${stmt//@T/rs_big}")
 [[ -n $on && $on == "$off" ]] || { echo "error differs: '$on' and '$off'"; exit 1; }
 [[ $(explain "${stmt//@T/fx_big}") == 1 ]]
+
+# Steps 5 to 7 load too few rows to fill a release sm's row group, so
+# the planner has no statistics, and declines fx.
+if (( release_sm )); then
+  echo "fx_decimal: PASSED, steps 5 to 7 skipped on a release sm ($work)"
+  exit 0
+fi
 
 # 5. A short text key that a wide row keeps out of line is grouped on fx
 #    (dg issue 100).
