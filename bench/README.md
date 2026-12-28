@@ -49,8 +49,14 @@ environment variables are.
 ## 2. The performance gate: perf.sh
 
 The gate answers one question: is this code slower than the code
-on `main`? Run it before a merge into `main` that changes `ty/`,
-`sm/`, `dg/` or `fx/`.
+of a base commit?
+
+It is run by hand, on one machine, and no commit or merge waits
+for it. Development is on many machines, with different
+processors and disks, so a run on another machine does not
+compare with the history. A run after a merge must name its base,
+such as the last commit in `history.tsv`: the default base is
+then the same code.
 
 ```
 bench/perf.sh gate          # against the merge base
@@ -84,7 +90,7 @@ A run takes about 20 minutes, and the builds. The exit status is
 
 Rules for the gate:
 
-- Commit the new lines of `history.tsv` with the change.
+- Commit the new lines of `history.tsv` after a run.
 - A case runs with `pgbench`'s startup `VACUUM`. A run with
   `-n` measures a different plan (`ISSUE.md` §2.17).
 - Compare only runs of the same length. Short runs and long

@@ -275,11 +275,18 @@ Assume the role of Andy Pavlo, the Database Professor from CMU.
   `dg/build/digres-release` (`make -C dg release -j4`, sm
   `-O3 -DNDEBUG`), as `bench/run.sh` does.
 
-- **Performance gate:** before a merge into `main` that changes
-  `ty/`, `sm/`, `dg/` or `fx/`, run `bench/perf.sh gate` on an
-  idle machine ([`bench/README.md`](bench/README.md) §2). If it
-  fails, stop, and tell the user. Commit the new lines of
-  `bench/history.tsv` with the change.
+- **Performance gate: manual, on one machine.** Development is on
+  many machines, with different processors and disks, so their
+  numbers do not compare. The user runs `bench/perf.sh gate` by
+  hand, on one machine: see [`bench/README.md`](bench/README.md)
+  §2.
+	- Do not run the gate for a commit, a merge or a push, and do
+	  not hold one back for it. Run it only when the user asks.
+	- Do not ask to run it or to skip it, and do not note in a
+	  commit message that it did not run.
+	- If a change can slow a hot path, say so before the merge, so
+	  that the user can choose to run it. The rule to ask before
+	  a fix that costs speed still holds.
 
 - **Unit tests in parallel:** the unit test suites of `aa/`,
   `sq/`, `ty/` and `sm/` are independent: when a change needs more
