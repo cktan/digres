@@ -1169,21 +1169,27 @@ a block, was not found. Run it under `valgrind` next.
 
 ### 1.28 A row file takes writes after a failed one, and loses rows
 
-**Open (P3), in progress, reproduced 2026-12-28** at `5c0b3ff0`.
-Found by a check of sm0 against the fixes of hop, whose record
-files had the same fault in another form (HOP-088).
+**Closed 2026-12-28 (was P3), reproduced on `5c0b3ff0`.** Found by
+a check of sm0 against the fixes of hop, whose record files had
+the same fault in another form (HOP-088).
 
 `flush_buffer()` in `sm/sm0/src/rfile.cc` empties the write buffer
-before it writes. When the write fails, the rows of the buffer are
-gone, but the file takes the next row, and `rfile_close()` and
-`spill_close()` return 0. With 100 rows of 32 bytes, a buffer of
+before it writes. When a write failed, the rows of the buffer were
+gone, but the file took the next row, and `rfile_close()` and
+`spill_close()` returned 0. With 100 rows of 32 bytes, a buffer of
 256 bytes and one refused write, 99 puts and the close succeeded,
 and 91 rows came back.
 
 No caller is known to go on after a failed write: fx refuses it.
 
-**Closes it.** A row file whose write failed stays failed: each
-later write, flush and close returns -1.
+**The fix.** A row file whose write failed stays failed: each
+later write, flush and close that keeps the file returns -1, with
+the first error. The handle's buffer goes at the failure, so the
+usual write needs no test for it.
+
+**Tests.** sm0: "rfile: a file whose write failed stays failed",
+for records and raw rows, and "spill: a close after a failed write
+fails".
 
 ### 1.29 A spilled aggregation keeps a file on disk after it is read
 

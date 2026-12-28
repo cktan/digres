@@ -624,3 +624,77 @@ TEST_CASE("rfile: a host's hooks on the bytes of the files") {
   CHECK(0 == log.gone[1].second);
   CHECK(0 == dir.files());
 }
+
+namespace {
+
+/* A host that refuses one growth: the call number refuse, from 1. */
+struct refuse_once_t {
+  int calls = 0;
+  int refuse = 0;
+};
+
+/* The grow of a refuse_once_t. */
+int refuse_once(void *ctx, uint64_t) {
+  auto *r = static_cast<refuse_once_t *>(ctx);
+  return ++r->calls == r->refuse ? -1 : 0;
+}
+
+} // namespace
+
+// Verify a row file whose write failed stays failed, so that no row is lost
+// behind a call that succeeds (ISSUE.md 1.28).
+// 1. For records, raw rows, and raw rows over the buffer, open a file whose
+//    host refuses the 2nd growth alone, and put rows until one fails.
+// 2. Confirm each later put, flush and close fails, with the code and the
+//    message of the first failure, and that the host was not asked again.
+// 3. Confirm a handle opened again on the file cannot add to it.
+// 4. Confirm the registry deletes the file.
+TEST_CASE("rfile: a file whose write failed stays failed") {
+  for (int mode = 0; mode < 3; ++mode) {
+    INFO("mode ", mode);
+    dir_t dir;
+    refuse_once_t host;
+    host.refuse = 2;
+    sm0::rfile_options_t opt;
+    opt.dir = dir.path;
+    opt.buffer_bytes = 256;
+    opt.raw = mode > 0;
+    opt.grow = refuse_once;
+    opt.hook_ctx = &host;
+    sm0::rfile_registry_ptr_t reg;
+    REQUIRE(0 == sm0::rfile_registry_open(opt, reg));
+    sm0::rfile_t *f = new_file(reg);
+    const int id = sm0::rfile_id(f);
+    const std::string row(2 == mode ? 300 : 32, 'x');
+    auto put = [&](sm0::rfile_t *file) {
+      return 0 == mode ? sm0::rfile_put(file, row, 7)
+                       : sm0::rfile_write(file, row.data(), row.size());
+    };
+    // 1.
+    int n = 0;
+    while (n < 100 && 0 == put(f)) {
+      n++;
+    }
+    REQUIRE(n < 100);
+    REQUIRE(SM_ERR_DISKFULL == sm0::errnum());
+    const std::string why = sm0::errmsg();
+    // 2.
+    for (int i = 0; i < 20; i++) {
+      CHECK(-1 == put(f));
+    }
+    CHECK(-1 == sm0::rfile_flush(f));
+    CHECK(-1 == sm0::rfile_close(f, false));
+    CHECK(SM_ERR_DISKFULL == sm0::errnum());
+    CHECK(why == sm0::errmsg());
+    CHECK(2 == host.calls);
+    // 3.
+    f = nullptr;
+    REQUIRE(0 == sm0::rfile_open(reg.get(), id, f));
+    CHECK(-1 == put(f));
+    CHECK(-1 == sm0::rfile_close(f, false));
+    CHECK(2 == host.calls);
+    // 4.
+    reg.reset();
+    CHECK(0 == dir.files());
+  }
+}
