@@ -1131,9 +1131,9 @@ a quarter of the limit. Tests are in `fx/test/test_join.cc` and
 
 ### 1.27 A shutdown after `join.sql` aborts with a double free
 
-**Open (P1), in progress, reproduced 2026-12-28** at
-`b797e3e0`, debug build. Found by running, not by reading. The release build was
-not tried.
+**Fixed 2026-12-28** (`dg/WORKNOTE.md` step 513). Reproduced at
+`b797e3e0`, debug build. Found by running, not by reading. The
+release build was not tried.
 
 The server aborts in its fast shutdown with `double free or
 corruption (!prev)`.
@@ -1163,9 +1163,27 @@ ExitPostmaster()
 
 So a session was still open at the detach.
 
-**Not known.** The free that fails may only be where the damage
-shows. Which statement leaves the session open, or writes past
-a block, was not found. Run it under `valgrind` next.
+**Cause, found 2026-12-28** with AddressSanitizer: a
+heap-use-after-free at `sm/src/sm.cc:590`. Two threads close one
+`sm` session.
+
+1. A backend ends in `proc_exit()`. `backend_thread_main()`
+   queues it for the postmaster as ended.
+2. Only then does the thread run `session_thread_end()`.
+   `tcb_free()` frees its session on `pg_global`, which calls
+   `sm_closedb()` (`pg_global_session_free_t`).
+3. The postmaster sees no backend left, and calls
+   `sm_detach(env, 1)`, which lists that session and closes it
+   too. `sm.cc` says a forced detach must not run beside an
+   `sm_closedb()` of the same session.
+
+`valgrind` showed no error in one run: it runs one thread at a
+time. Without it the server aborted in 6 runs of 6.
+
+**Fix.** `session_state()` (`pg_global.c`) adds an
+`on_proc_exit` callback that closes the session, so it is closed
+before the thread is queued. A check in `dg/test/server.sh`
+fails without it.
 
 ### 1.28 A row file takes writes after a failed one, and loses rows
 

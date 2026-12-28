@@ -7304,14 +7304,44 @@ timeout 60 $digres -D "$work/data" -k "$work" -p "$port" \
 grep -q 'group "no_such_group" does not exist' "$work/log12" ||
   fail "unix_socket_group: the group named"
 
+# Verify that a fast shutdown does not abort while the sessions it ends
+# close their sm sessions on pg_global (ISSUE.md 1.27). The race does
+# not show every time, so it is tried several times.
+# 1. Start the server.
+# 2. Connect sessions that each create a table, which writes pg_global,
+#    and then stay connected.
+# 3. Stop the server, fast, while they are connected.
+# 4. Confirm it shut down with status 0, and go on from step 1.
+for round in $(seq 8); do
+  $digres -D "$work/data" -k "$work" -p "$port" > "$work/log14" 2>&1 &
+  server=$!
+  server_ready $server "$work/log14" || fail "shutdown with sessions: start"
+  idle=()
+  for n in $(seq 8); do
+    { echo "create table shut${round}_$n (a int primary key);"; sleep 3; } |
+      local_psql > /dev/null 2>&1 &
+    idle+=($!)
+  done
+  for _ in $(seq 100); do
+    [ "$(local_psql -c "select count(*) from pg_class
+      where relkind = 'r' and relname like 'shut${round}\_%'")" = 8 ] && break
+    sleep 0.1
+  done
+  kill -INT $server
+  wait $server || fail "shutdown with sessions: status"
+  wait "${idle[@]}"
+done
+
 #@ groups all
 grep -sq "terminated by signal" "$work/log" "$work/log2" "$work/log3" \
   "$work/log4" "$work/log5" "$work/log6" "$work/log7" "$work/log8" \
-  "$work/log9" "$work/log10" "$work/log11" "$work/log13" &&
+  "$work/log9" "$work/log10" "$work/log11" "$work/log13" \
+  "$work/log14" &&
   fail "a process crashed"
 grep -sq "ThreadSanitizer" "$work/log" "$work/log2" "$work/log3" \
   "$work/log4" "$work/log5" "$work/log6" "$work/log7" "$work/log8" \
-  "$work/log9" "$work/log10" "$work/log11" "$work/log13" &&
+  "$work/log9" "$work/log10" "$work/log11" "$work/log13" \
+  "$work/log14" &&
   fail "a thread sanitizer report"
 
 [ $failed = 0 ] && echo "server: PASSED"

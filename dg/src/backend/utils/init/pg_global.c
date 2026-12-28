@@ -46,6 +46,7 @@
 #include "catalog/pg_database_d.h"
 #include "catalog/pg_type_d.h"
 #include "miscadmin.h"
+#include "storage/ipc.h"
 #include "utils/acl.h"
 #include "utils/array.h"
 #include "utils/builtins.h"
@@ -123,12 +124,24 @@ bool pg_global_is_loaded(void) { return nullptr != shmem->pg_global; }
 /* aa's state of pg_global, for a call of aa's own; loaded at startup. */
 aa_env_t *pg_global_env(void) { return shmem->pg_global.get(); }
 
+/* Free this session's aa state, which closes its sm session, as it ends. */
+static void close_pg_global_session(int code, Datum arg) {
+  tcb->pg_global.reset();
+}
+
 /* This session's aa state, made at its first use; NULL with no session. */
 static aa_session_t *session_state(void) {
   if (nullptr == tcb)
     return NULL;
-  if (nullptr == tcb->pg_global)
+  if (nullptr == tcb->pg_global) {
     tcb->pg_global.reset(aa_session_new(shmem->pg_global.get()));
+    /*
+     * Close it in proc_exit(), before the postmaster learns that the
+     * thread ended: its sm_detach() closes every session still open.
+     * tcb_free() runs too late, beside it.
+     */
+    on_proc_exit(close_pg_global_session, 0);
+  }
   return tcb->pg_global.get();
 }
 

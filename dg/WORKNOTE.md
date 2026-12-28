@@ -14625,3 +14625,17 @@ measures of the moves into ty, steps 458 to 464.
 - **Left**: a `SELECT` by key, `FOR UPDATE` too, can still
   scan.
 - **Test**: `test/select_key_lookup.sql`.
+
+## 513. A session closes its `pg_global` session in `proc_exit()`
+
+- **Was**: `tcb_free()` closed it, at the end of the thread. By
+  then the postmaster knows that the thread ended. Its
+  `sm_detach()` then closed the same `sm` session, and the
+  server aborted at shutdown (ISSUE.md 1.27 at the top).
+- **Now**: `session_state()` (`pg_global.c`) adds an
+  `on_proc_exit` callback when it makes the session. The
+  database's session is closed the same way
+  (`close_sm_session()`).
+- **Left**: `tcb->pg_global`'s deleter stays, for a thread that
+  `proc_exit()` does not end.
+- **Test**: the shutdown with sessions in `test/server.sh`.
