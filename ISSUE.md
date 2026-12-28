@@ -1734,9 +1734,10 @@ counts the syncs, as a test binary's `fsync` does nothing.
 
 ### 2.14 `nosync_fs_t` misses `SyncFile()`, so bulk-loading a temp table still syncs SST files
 
-**Open (P3), found by inspection of `6d330226`.** Bulk-loading
-into a temporary table (`COPY` into an empty temp table) still
-syncs each ingested SST file on disk under `base/pgsql_tmp/sm`.
+**In progress since 2026-12-28.** Open (P3), found by
+inspection of `6d330226`. Bulk-loading into a temporary table
+(`COPY` into an empty temp table) still syncs each ingested SST
+file on disk under `base/pgsql_tmp/sm`.
 
 **Cause.** [`nosync_fs_t`][nosync-fs] overrides only
 `NewWritableFile()` and `NewDirectory()`. It inherits
