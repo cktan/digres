@@ -2347,6 +2347,57 @@ time that this takes was not measured.
 **What closes it.** Profile it first. Then pass the bitmap in
 words, and skip a chunk with no dead row.
 
+### 2.21 RocksDB keeps gigabytes of WAL after a bulk load
+
+**Priority: P2. Open.**
+
+After a bulk load, digres keeps the load's RocksDB log files.
+They stay until a restart, and `CHECKPOINT` does not remove
+them.
+
+**Measured** on 2026-12-28, release build of `2976420f`:
+
+| Load | State | Log files | SST files |
+| --- | --- | --: | --: |
+| 2 million rows | after the load | 354 MB | 135 MB |
+| | after `CHECKPOINT` and 20 s | 354 MB | 135 MB |
+| | after a restart | 67 MB | 143 MB |
+| 10 million rows, 3 more indexes | after the load | 3.4 GB | 2.95 GB |
+
+The 2 million rows were `(id int8 primary key, k1 int8,
+filler text)`, inserted in 4 statements of 500,000. The larger
+load is the `idx3` base of
+[`bench/suites/rowstore/`](bench/suites/rowstore/README.md).
+
+**Effects.**
+
+- The data directory can be more than twice its settled size.
+- The next start must replay the logs. The time was not
+  measured.
+
+**Cause, partly verified.**
+
+- `CHECKPOINT` does nothing in digres
+  (`dg/src/backend/tcop/utility.c`, `T_CheckPointStmt`). Read
+  in the code.
+- RocksDB keeps a log file while any column family has writes
+  in it that are not flushed. A database has one family for
+  each store, and a few more. The likely holder is a family
+  with few writes, which never fills its 64 MB memtable. Not
+  verified.
+- sm does not set `max_total_wal_size`. RocksDB's limit is then
+  4 times the sum of the write buffers of all families: 2.5 GB
+  with 5 families, and more with more tables and indexes. Read
+  in the database's `OPTIONS` file and RocksDB's documented
+  default.
+
+**What closes it.** One of these, or both. Each adds flushes, so
+measure the cost on a write load first.
+
+- Set `max_total_wal_size`. RocksDB then flushes the families
+  that hold the oldest log.
+- Make `CHECKPOINT` flush all column families.
+
 ## 3. digres: known issues
 
 Moved here from `dg/ISSUE.md`. The numbers are digres's own, and
