@@ -1280,6 +1280,192 @@ directory`.
 copy, such as a spare that a thread renamed. The test, not the
 recovery it checks, would then be at fault.
 
+### 1.32 SERIALIZABLE commits an anomaly after a third commit is freed
+
+**Open (P1), found by reading `sm/sm1/src/ssi.cc` at `2976420f`,
+and reproduced on digres.** Three SERIALIZABLE transactions that
+have no serial order all commit. PostgreSQL 18.6 fails one of
+them with `40001`. So does digres, unless an unrelated
+SERIALIZABLE transaction ends in between.
+
+**Reproduce**, with one row `(1, 0)` in each of `sx (k, v)` and
+`sy (k, v)`, and an empty table `su`. No other transaction may be
+open in the database: an old snapshot hides the bug.
+
+1. T2 begins and reads `sx`.
+2. T3 begins, updates `sx`, and commits.
+3. T1 begins and reads `su`, which takes its snapshot.
+4. T2 updates `sy`, and commits.
+5. T4 begins, reads `su`, and commits.
+6. T1 reads `sx`, which has T3's value, then `sy`, which does not
+   have T2's.
+7. T1 commits. It must fail with `40001`, and it succeeds.
+
+The result is the same in each run, with T1 `READ ONLY`, not
+declared, or writing a table of its own. Without step 5, "T4
+begins, reads and commits", T1 fails as it must.
+
+**Cause.** The structure is T1 -> T2 -> T3, and T3 committed
+first.
+
+1. T4's end calls [`ssi_cleanup()`][ssi-cleanup]. T3's `end_ts`
+   is at or below the watermark, as T2 has ended, so T3's node
+   goes.
+2. [`free_node()`][ssi-free] takes T3 out of T2's `out_edges`.
+   T2's node stays, as T1 overlaps it.
+3. T1 reads past T2's version. [`add_edge()`][ssi-edge] looks for
+   a T3 in T2's `out_edges`, finds none, and does not doom T1.
+
+`sm/XCTMGR.md` §7.7 says that no transaction concurrent with a
+freed node is left. That is true, but a node that is still there
+needs to know that the freed one existed.
+
+By reading only: the GC worker calls `ssi_cleanup()` too, so step
+5 needs no fourth transaction. [`out_to_earlier()`][ssi-out]
+reads the same list, so a `READ ONLY` transaction that begins
+after the cleanup can take an unsafe snapshot for a safe one.
+
+**What closes it.** Keep on each node the lowest `end_ts` of the
+committed transactions it has an edge out to, as PostgreSQL keeps
+`earliestOutConflictCommit`. `free_node()` lowers it on each node
+in the freed node's `in_edges`. `add_edge()`, `ssi_precommit()`
+and `out_to_earlier()` read it beside the list. The cost is one
+integer a node, and no work on a path that is not SERIALIZABLE.
+
+**Tests to add.** A scenario in `sm/sm1/mvcc`, beside `c07` and
+`c32`, with the end of an unrelated transaction before T1's last
+read, and one with `gc_run_once()` in its place. The same in
+`dg/test`.
+
+[ssi-cleanup]: sm/sm1/src/ssi.cc#L725
+[ssi-free]: sm/sm1/src/ssi.cc#L303
+[ssi-edge]: sm/sm1/src/ssi.cc#L155
+[ssi-out]: sm/sm1/src/ssi.cc#L210
+
+### 1.33 ON CONFLICT DO NOTHING fails on a concurrent insert
+
+**Open (P2), found by a two-session comparison with PostgreSQL
+18.6 at `2976420f`.** `INSERT ... ON CONFLICT DO NOTHING`, with
+no conflict target, fails with `XX000`:
+
+```
+could not insert a row: the row was already changed by this statement
+```
+
+It happens when the table has a primary key and a `UNIQUE`
+constraint, which is an `lsm` index, and another transaction
+commits the same primary key while the statement waits for it.
+The statement must insert nothing and succeed. It failed in 16
+runs of 16 under READ COMMITTED, in a transaction block and out
+of one. A wider test ran the case five times, and one run passed,
+for a reason not found. With a `btree` unique index it does not
+fail. Nothing wrong is stored: the statement, or its transaction,
+aborts.
+
+**Reproduce:**
+
+```sql
+CREATE TABLE t (id int PRIMARY KEY, a int, u int UNIQUE);
+-- session A
+BEGIN; INSERT INTO t VALUES (10, 1, 100);
+-- session B: waits for A
+INSERT INTO t VALUES (10, 3, 50) ON CONFLICT DO NOTHING;
+-- session A
+COMMIT;
+```
+
+**Cause**, in [`tbl_insert_arbiter()`][arb-insert]:
+
+1. It puts the entry of each arbiter that is an `lsm` index in
+   first, here `u = 50`, and the row last.
+2. The row's insert waits, and then finds a duplicate key.
+3. It [takes back the entries][arb-take-back] with
+   `remove_entry()`, an erase.
+4. sm1 refuses the erase with `SM_ERR_SELFMODIFIED`
+   ([`access.cc`][arb-self]): the statement wrote that key
+   itself.
+
+A tree arbiter is not affected, as its row is taken back by a
+rollback to a savepoint.
+
+**What closes it.** Take the entries back by the savepoint that
+the tree arbiters use. A savepoint for each row would slow the
+usual insert, so measure it first. The other way is an erase that
+may undo the statement's own insert, for this caller only, which
+costs nothing when no conflict occurs.
+
+**Tests to add.** `sm/rel/test` with two sessions, and
+`dg/test/server.sh`. An `mvcc` scenario cannot express it: sm1
+has no unique index.
+
+[arb-insert]: sm/sm3/src/table/table.cc#L918
+[arb-take-back]: sm/sm3/src/table/table.cc#L1045
+[arb-self]: sm/sm1/src/access.cc#L1134
+
+### 1.34 A lock on one column store table stops every seal
+
+**Open (P2), found by reading `sm/sm3/src/colstore/sealer.cc` at
+`2976420f`, and reproduced on digres.** While a transaction holds
+`ACCESS EXCLUSIVE` on a column store table that has a job, no
+other column store table of the database is sealed, folded,
+compacted or cleaned up. Their rows stay in the delta store, and
+scans of them slow down, until that transaction ends.
+
+**Reproduce**, on the debug build, where a row group is 1,000
+rows:
+
+1. Make column store tables `x` and `y`. Put 1,100 rows in `x`,
+   and wait for the seal.
+2. Session R begins at REPEATABLE READ and reads `x`.
+3. Delete a third of `x`. Its row group is compacted, and the old
+   version's cleanup waits for R's snapshot.
+4. Session A begins `LOCK TABLE x IN ACCESS EXCLUSIVE MODE`,
+   which waits for R. R commits.
+5. Put 1,100 rows in `y`. In 10 s it was not sealed. It was
+   sealed 0.05 s after A committed. With no lock it took 0.05 s.
+
+**Cause.** A catalog has one sealer thread. Each job opens its
+table with a `tbl_open()` that waits, with no limit:
+[seal][seal-open], [compaction][compact-open], [fold][fold-open]
+and [cleanup][cleanup-open]. A cleanup is tried again each
+second, so one that is pending is enough.
+
+**What closes it.** Open the table with `tbl_try_open`'s lock,
+which does not wait. If the lock is held, put the job back at the
+end of the queue, and try it again with the cleanups, each
+second.
+
+**Beside it, by reading only.** The [job loop][seal-job] takes a
+job off the queue before it opens a session. If the session fails
+to open, the job is lost with no log line. The table is then
+sealed only after another row group's rows, or a scan.
+
+[seal-open]: sm/sm3/src/table/table.cc#L2450
+[compact-open]: sm/sm3/src/colstore/sealer.cc#L297
+[fold-open]: sm/sm3/src/colstore/sealer.cc#L336
+[cleanup-open]: sm/sm3/src/colstore/sealer.cc#L365
+[seal-job]: sm/sm3/src/colstore/sealer.cc#L494
+
+### 1.35 sm0's `make asan` stops at the first sort test
+
+**Open (P3), found by running it at `2976420f`.** `make -C sm/sm0
+asan` aborts with `alloc-dealloc-mismatch (operator new vs free)`
+in `test_sort.cc`, so no later test runs under the sanitizer.
+
+**Cause.** The fault is the test's. [`test_spill.cc`][spill-new]
+replaces `operator new` and `operator delete` for the whole test
+program, with `malloc()` and `free()`. It does not replace the
+`std::nothrow_t` form. `std::stable_sort` allocates with that form
+and frees with the replaced one.
+
+With `ASAN_OPTIONS=alloc_dealloc_mismatch=0` all 116 test cases
+pass, with no other report.
+
+**What closes it.** Replace the `nothrow` form too, and run the
+target in a regular suite, so that it does not break unseen.
+
+[spill-new]: sm/sm0/test/test_spill.cc#L41
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
@@ -2100,6 +2286,65 @@ unique index of its table no longer scans it
 
 **Still open:** a `SELECT` by key, `SELECT ... FOR UPDATE` too,
 can still scan a small hot table. Its cost was not measured.
+
+### 2.18 An fx aggregate is planned at cost 0 and 200 rows
+
+**Open (P2), found by the column store's design review at
+`2976420f`, and confirmed on digres.** The planner gives each fx
+aggregate a cost of 0, and 200 rows if it has a `GROUP BY`.
+A `GROUP BY` of 60,000 distinct values, just analyzed, shows:
+
+```
+Limit  (cost=2.58..2.59 rows=3 width=12)
+  ->  Sort  (cost=2.58..3.08 rows=200 width=12)
+        ->  Custom Scan (FX colstore aggregate) on pf
+            (cost=0.00..0.00 rows=200 width=12)
+```
+
+- A `Sort`, a join or a `Limit` above it is planned for 200 rows.
+- The fx path wins in each case, even where another is faster.
+
+**Cause.** [`add_fx_path()`][fx-path] sets the numbers itself. Its
+comment says that the zero cost is on purpose, so that a probe
+could compare the two paths.
+
+**What closes it.** Take the rows from
+`estimate_num_groups()`, as PostgreSQL's aggregate paths do, and a
+cost from the row groups read and the columns decoded.
+
+[fx-path]: dg/src/backend/access/sm/fx_scan.c#L1731
+
+### 2.19 A column store scan reads `_id` when nothing uses it
+
+**Open (P3), found by the design review at `2976420f`, and read in
+the code.** [`rg_read_cgs()`][rg-cgs] reads, checks and opens the
+`_id` file of each row group, whatever columns the scan asks for.
+Only a scan that writes or locks rows needs it. The review
+estimates 6 ms of the 26 ms of `sum(int4)` over 3,000,000 rows.
+
+**What closes it.** The caller says whether it needs the `_id`s. A
+delete or an update of a row still must get them.
+
+[rg-cgs]: sm/sm3/src/colstore/colstore.cc#L669
+
+### 2.20 A few deleted rows make a column store scan much slower
+
+**Open (P3), measured by the design review on a release build a
+few commits older than `2976420f`**, with other jobs running. `sum`
+of one column of 1,000,000 rows:
+
+| Rows deleted | ms |
+| --- | --: |
+| none | 7.2 |
+| 1% | 12.0 |
+| 6% | 24.5 |
+
+**Cause, not verified.** The bitmap of dead rows is copied one bit
+at a time, in `col_dead()` and in `fx_scan.c`. The share of the
+time that this takes was not measured.
+
+**What closes it.** Profile it first. Then pass the bitmap in
+words, and skip a chunk with no dead row.
 
 ## 3. digres: known issues
 
@@ -4742,6 +4987,129 @@ server that exits at once, the fixed script failed in 1 s, not
 10 s. Only dg has these scripts.
 
 [fx-dec-ready]: dg/test/fx_decimal.sh#L41
+
+### dg issue 108: a TRUNCATE rolled back to a savepoint breaks the table
+
+**Open (P2), found by a comparison with PostgreSQL 18.6 at
+`2976420f`.** After `ROLLBACK TO` undoes a `TRUNCATE`, the next
+statement on the table fails with `XX000`, "could not scan a
+table: store N does not exist". It needs an `ACCESS EXCLUSIVE`
+lock on the table from before the savepoint: an earlier
+`TRUNCATE`, or `LOCK TABLE`. Row store and column store tables
+both fail. The transaction aborts, and no row is lost. A commit
+with no other use of the table keeps the right rows.
+
+**Reproduce:**
+
+```sql
+CREATE TABLE t (a int); INSERT INTO t VALUES (1), (2);
+BEGIN;
+LOCK TABLE t IN ACCESS EXCLUSIVE MODE;
+SAVEPOINT x;
+TRUNCATE t;
+ROLLBACK TO x;
+SELECT count(*) FROM t;   -- must be 2
+```
+
+**Cause.**
+
+1. The lock opens an exclusive handle of the table, at the outer
+   nesting level.
+2. [`smstore_truncate()`][trunc-dg] finds that handle and uses
+   it. `tbl_truncate()` moves it to the new store.
+3. `ROLLBACK TO` drops the new store.
+   [`close_subxact_tables()`][trunc-close] closes only the
+   handles that the subtransaction opened, so this one stays, on
+   a store that is gone.
+
+With no exclusive lock before the savepoint, the handle is the
+subtransaction's own, and it works.
+
+**What closes it.** `smstore_truncate()` marks the handle it
+truncated with the current nesting level, so that the rollback
+closes it. The table lock is sm's and stays with the outer level.
+Check that a handle an open cursor holds is still kept.
+
+**Tests to add.** `dg/test`, a `.sql` file: the case above, two
+`TRUNCATE`s, and an insert after the rollback, on both storages.
+
+[trunc-dg]: dg/src/backend/access/sm/smstore.c#L7990
+[trunc-close]: dg/src/backend/access/sm/smstore.c#L586
+
+### dg issue 109: date_part of an infinite date is an internal error
+
+**Open (P3), found by an expression fuzzer against PostgreSQL
+18.6 at `2976420f`.**
+
+```sql
+SELECT date_part('hour', date 'infinity');
+-- PostgreSQL: NULL. digres: XX000, function 0x... returned NULL
+```
+
+**Cause.** `date_part(text, date)` was an SQL function in
+PostgreSQL. digres's [`date_part_date()`][dp-date] calls
+`timestamp_part()` by `DirectFunctionCall2()`, which refuses a
+NULL result. A field that rises and falls, such as the hour, day
+or month, is NULL for an infinite timestamp.
+
+**What closes it.** Call `timestamp_part()` with the function's
+own call information, and pass its NULL on. The other functions
+of `sql_bodies.c` that can meet a NULL result need the same
+check.
+
+**Beside it.** `extract(year from date 'infinity')` is `Infinity`
+in PostgreSQL. digres gives `22P02`, "invalid input syntax for
+type numeric", as its `numeric` has no infinity. The error names
+an input that the user did not write, and `dg/UNSUPPORTED.md`
+does not list the case.
+
+[dp-date]: dg/src/backend/utils/adt/sql_bodies.c#L164
+
+### dg issue 110: a tiny float cast to numeric is an overflow
+
+**Open (P3), found by the same fuzzer at `2976420f`.** A float
+whose digits begin past the 36th decimal place cannot be cast or
+assigned to `numeric`:
+
+```sql
+SELECT '1e-40'::float8::numeric(17,3);
+-- PostgreSQL: 0.000. digres: 22003, value overflows numeric format
+```
+
+`1e-37` still gives `0.000`. An `INSERT` of such a float into a
+`numeric` column fails too, so one tiny measurement stops a load.
+
+**Cause.** [`float_numeric()`][fn-dg] converts the float with no
+typmod, and the column's scale is applied after it.
+`ty_dec128_from_float()` has no room for the digits, and reports
+the same error as for a value that is too large.
+
+`dg/DECIMAL.md` §2.5 makes an underflow of `exp` or a power an
+error, on purpose. It does not name casts.
+
+**What closes it.** A decision first: round to zero, as
+PostgreSQL does with a typmod, or keep an error that says
+underflow.
+
+[fn-dg]: dg/src/backend/utils/adt/decimal.c#L1273
+
+### dg issue 111: SET of a restricted parameter gives a wrong error
+
+**Open (P3), found by a comparison of privileges with PostgreSQL
+18.6 at `2976420f`.** A role that is not a superuser runs `SET
+log_statement = 'none'`, `SET log_min_duration_statement = 5` or
+`ALTER SYSTEM`. digres refuses, as it must, but with the wrong
+error:
+
+```
+0A000: relation 6243 cannot be opened: digres has no catalog tables
+```
+
+PostgreSQL gives `42501`, "permission denied to set parameter".
+Relation 6243 is `pg_parameter_acl`, which digres does not have.
+
+**What closes it.** Take the parameter's ACL as the default one,
+with no lookup, so that the check fails with `42501`.
 
 ## 4. RocksDB: known issues
 
