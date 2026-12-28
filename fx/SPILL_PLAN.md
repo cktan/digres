@@ -173,8 +173,9 @@ level 0, a spill file at each level below.
    close the writes of the 16 files.
 6. **Go down.** For each file, in order, open a child execution
    of the same plan over the records of the file, one level
-   deeper. `fx_next` gives its results until it ends, then
-   closes it, which deletes the file.
+   deeper. The child deletes the file when it has read it, before
+   its own children run. `fx_next` gives the child's results until
+   it ends, then closes it.
 7. **The child's plan.** Its columns are the record's columns,
    its keys and aggregates are the same ones with new column
    numbers, and it has no filter. Its memory limit and its
@@ -266,15 +267,14 @@ Not tested: the level limit of 10 (it needs about 16^10 groups).
 
 ## 10. Later
 
-The Sort and fx now share sm0's row files. A hash join would
-use the same spill with its bloom filter (`spill_can_ignore`).
-fx has no join.
+The Sort and fx now share sm0's row files. The hash join uses the
+same spill ([`JOIN_PLAN.md`](JOIN_PLAN.md)), and not yet its bloom
+filter (`spill_can_ignore`).
 
 ## 11. Open points
 
 1. **The numbers.** 16 files, 64 KB buffers and 10 levels are
    hop's choices (hop has 8 files), not measured on fx.
-2. **The limit that dg passes.** Today it is the default,
-   256 MB. PostgreSQL's hash aggregate uses `work_mem` times
-   `hash_mem_multiplier`. This plan keeps 256 MB, and the fx
-   tests use a small limit.
+2. **The limit that dg passes.** Closed: it is `work_mem` times
+   `hash_mem_multiplier`, as for PostgreSQL's hash aggregate. An
+   aggregate over a join takes half, and the join the other half.

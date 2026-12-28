@@ -227,14 +227,11 @@ PostgreSQL, so it waits for ty's decimal.
    filter, no min and max of text, and no `LIKE`: they wait
    for a varlena vector type in ty.
 2. **More of PostgreSQL's plan in dg**: float filters, text
-   quals, `sum` of int8 and floats, decimal128 columns, a scan
-   under a join.
-3. **The hash join in dg**: the planner gives fx the two scans
-   of a join. The join itself is built
-   ([`JOIN_PLAN.md`](JOIN_PLAN.md)). Then sort.
+   quals, `sum` of int8 and floats, decimal128 columns.
+3. **More of the hash join in dg.** dg gives fx an inner join of
+   two tables under an aggregate. The other kinds, and more
+   tables, wait ([`JOIN_PLAN.md`](JOIN_PLAN.md) §10). Then sort.
 4. **Varlena columns**: text, bytea, numeric.
-5. **A record file in sm0**, shared with the Sort
-   ([`SPILL_PLAN.md`](SPILL_PLAN.md), "Later").
 
 ## 7. The text of a plan
 

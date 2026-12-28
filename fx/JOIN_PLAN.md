@@ -122,6 +122,12 @@ table of the rows as they would be.
 The batches of a source and a result are small (at most
 `FX_BATCH_MAX` rows) and not counted, as for an aggregate.
 
+The buffers of the files are not counted either. A file being
+written has a buffer of 64 KB, so the 16 files of a side take 1 MB
+at most. The buffers of the build side are freed when the build
+ends, before the probe side makes its own, and a child runs after
+both. A file being read has a buffer of 64 KB.
+
 ## 5. The files
 
 The files are fx's spill files (`fx_spill_writer_t`): 16 for each
@@ -204,8 +210,6 @@ files in the page cache):
   that no spilled build row can match (hop's `use_bloom_filter`).
 - A filter on the probe source from the build's min and max
   (DuckDB's runtime filters).
-- A join in a plan that has a filter and an aggregate over it.
-- dg's planner: a plan with a join gives the two scans to fx.
 - Keys of floats, text and numerics, with the types.
 
 ## 10. How dg calls the join
@@ -238,5 +242,5 @@ What the code does that the proposal did not say:
   wrong.
 
 What waits: outer, semi and anti joins (the kinds fx has),
-more than two tables, float or text keys, a join under another
-query level, and a limit from `work_mem`.
+more than two tables, float or text keys, and a join under
+another query level.
