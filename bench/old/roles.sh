@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 # roles.sh -- what checking privileges costs a role that is not a
-# superuser (../sm/NEXT.md section 1, item 2): statements that read no
+# superuser (../../sm/NEXT.md section 1, item 2): statements that read no
 # row, so what is timed is the statement's checks, not its data, run by
 # the superuser and by two roles, and the time each role adds to a
 # statement and to each object a statement checks. Each client
@@ -24,13 +24,13 @@
 #
 # Each by the simple and the prepared protocol, with 1 and 16 clients,
 # SECONDS (10) of pgbench a run, ROUNDS (2) rounds; the median of the
-# rounds is reported. digres is ../dg/build/digres-release ("make -C dg
+# rounds is reported. digres is ../../dg/build/digres-release ("make -C dg
 # release"); its data directory and log are under bench/build/roles,
 # the raw runs in bench/build/roles/runs.
 cd "$(dirname "$0")" || exit 1
 set -u
 work=$PWD/build/roles
-digres=$PWD/../dg/build/digres-release
+digres=$PWD/../../dg/build/digres-release
 psql=${PSQL:-psql}
 pgbench=${PGBENCH:-pgbench}
 secs=${SECONDS_PER_RUN:-10}

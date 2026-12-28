@@ -8,7 +8,7 @@ digres and one from PostgreSQL 18 can be set side by side.
 
 | | PostgreSQL 18 | digres |
 | --- | --- | --- |
-| Source | `~/p/postgres18`, at digres's fork point, 18.6, `724edf9` ([`../dg/README.md`](../dg/README.md)) | this repository |
+| Source | `~/p/postgres18`, at digres's fork point, 18.6, `724edf9` ([`../dg/README.md`](../../dg/README.md)) | this repository |
 | Build | `./configure` (`-O2`, no asserts), installed under `bench/build/pg18` | `-O2`, no asserts, objects of their own (§2) |
 | Storage | heap pages, shared buffers, the OS page cache | sm on RocksDB: block cache, memtables |
 | Server | `postgres -D` on a data directory `initdb` makes | `digres -D` on one digres's `initdb` makes |
@@ -43,12 +43,12 @@ Chosen so neither side does work the other cannot:
 
 - **No parallel query**: `max_parallel_workers_per_gather =
   0` on PostgreSQL. digres has none: its parallel backend is
-  gone ([`../dg/WORKNOTE.md`](../dg/WORKNOTE.md) step 10).
+  gone ([`../dg/WORKNOTE.md`](../../dg/WORKNOTE.md) step 10).
 - **No JIT**: `jit = off`. digres was built without it.
 - **Memory**: `shared_buffers` 2 GB on both, large enough to
   hold the data. On digres it sizes sm's block cache, the one
   every database's RocksDB reads through
-  ([`../sm/sm1/SM1_DESIGN.md`](../sm/sm1/SM1_DESIGN.md) §12.2),
+  ([`../sm/sm1/SM1_DESIGN.md`](../../sm/sm1/SM1_DESIGN.md) §12.2),
   whose blocks sm stores
   compressed with LZ4 and the cache holds decompressed.
 - **Each side settled after the load**: `VACUUM (FREEZE,
@@ -56,7 +56,7 @@ Chosen so neither side does work the other cannot:
   setting hint bits or pruning, and autovacuum is off, so none
   starts during a run. On digres it compacts each table's
   store into one sorted run, so a lookup visits one, and FREEZE
-  has nothing to do ([`../dg/WORKNOTE.md`](../dg/WORKNOTE.md)
+  has nothing to do ([`../dg/WORKNOTE.md`](../../dg/WORKNOTE.md)
   step 284).
 - Everything else as each ships.
 
@@ -97,7 +97,7 @@ reads under many clients with writes among them. Q9 to Q11
 are Q6 to Q8 by a secondary index, the same rows: an entry
 found, then its row read, where the primary key's entry is
 the row. Q9b and Q10b are Q9 and Q10 by that index as a tree
-on digres ([`../sm/BTREEINDEX.md`](../sm/BTREEINDEX.md)).
+on digres ([`../sm/BTREEINDEX.md`](../../sm/BTREEINDEX.md)).
 
 | # | Query | What it isolates |
 | --- | --- | --- |
@@ -168,7 +168,7 @@ digres reads a row as sm2 laid it out, and deforms the
 columns a scan needs into the slot's `Datum`s and nulls
 (`tuple_into_slot()`, `../dg/src/backend/access/sm/
 smstore.c`; `sm2::tup_deform`,
-[`../sm/sm2/TUPLE.md`](../sm/sm2/TUPLE.md#8-a-malformed-tuple)
+[`../sm/sm2/TUPLE.md`](../../sm/sm2/TUPLE.md#8-a-malformed-tuple)
 §8).
 PostgreSQL deforms its heap tuple the same way, into the same
 slot (`slot_deform_heap_tuple()`). The two layouts differ in
@@ -180,7 +180,7 @@ what reaching column n costs:
   only up to the first of them).
 - **sm2** keeps its widths and entry offsets in the table's
   `tup_desc_t`
-  ([`../sm/sm2/TUPLE.md`](../sm/sm2/TUPLE.md#6-finding-an-attribute)
+  ([`../sm/sm2/TUPLE.md`](../../sm/sm2/TUPLE.md#6-finding-an-attribute)
   §6): a column's place is
   found in a step per earlier null, not a walk over the row.
 

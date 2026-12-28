@@ -40,7 +40,7 @@ mkdir -p "$work"
 sock=$(mktemp -d /tmp/sqlb.XXXXXX)
 trap 'rm -rf "$sock"' EXIT
 pg18=../build/pg18
-digres=../../dg/build/digres-release
+digres=../../../dg/build/digres-release
 settings="shared_buffers = 2GB
 listen_addresses = ''"
 

@@ -36,8 +36,8 @@ environment variables are.
 
   If `instructions` says `<not supported>`, as on a GCP
   `n4a-standard-4`, which has `cycles` alone, the instruction
-  counts cannot run there: `../bench.old/btree.sh`,
-  `../bench.old/relq6/run.sh`, and the scripts of "Cost of one
+  counts cannot run there: `old/btree.sh`,
+  `old/relq6/run.sh`, and the scripts of "Cost of one
   code path" that count instructions.
 - **On a machine whose clock varies** (a VM, a laptop),
   latency swings run to run with the same work. Compare
@@ -217,5 +217,5 @@ workload to `rel`, then run it under valgrind.
 - `sm/sm1/bench/locktab_bench.cc`: the lock table of sm1 alone,
   with threads, and no session or wait. `make -C sm/sm1 -j4`
   builds it as `sm/sm1/build/bench/locktab_bench`.
-- `bench.old/`: an earlier set of benchmarks, with its own
-  [`README.md`](../bench.old/README.md).
+- `old/`: an earlier set of benchmarks, with its own
+  [`README.md`](old/README.md).

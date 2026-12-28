@@ -2,7 +2,7 @@
 # Copyright (c) 2026 CK Tan
 # SPDX-License-Identifier: MIT
 
-# rowlocks.sh -- what a row lock costs digres (../sm/NEXT.md section 1,
+# rowlocks.sh -- what a row lock costs digres (../../sm/NEXT.md section 1,
 # item 4): rows locked FOR UPDATE, one, ten and a hundred a statement,
 # each against the same rows read without a lock, so the difference is
 # the locks'; and rows inserted under a foreign key to a few parents,
@@ -35,14 +35,14 @@
 # to an insert, fk - ins, in microseconds of a client's time; with both
 # systems, digres's tps over PostgreSQL's for each. PostgreSQL is
 # bench/build/pg18 (DESIGN.md section 2), checked to run without
-# assertions, and digres ../dg/build/digres-release ("make -C dg
+# assertions, and digres ../../dg/build/digres-release ("make -C dg
 # release"), checked to be a release build (CODE.md). Each system's
 # data directory and log are under bench/build/rowlocks, its raw runs
 # in bench/build/rowlocks/SYS.runs.
 cd "$(dirname "$0")" || exit 1
 set -u
 work=$PWD/build/rowlocks
-digres=$PWD/../dg/build/digres-release
+digres=$PWD/../../dg/build/digres-release
 psql=${PSQL:-psql}
 pgbench=${PGBENCH:-pgbench}
 secs=${SECONDS_PER_RUN:-10}

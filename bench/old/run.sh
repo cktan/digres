@@ -11,7 +11,7 @@
 # RUNS (10) timed runs of each query after WARM (2), and Q7_SECONDS (30)
 # of pgbench for each of Q7, Q8, Q10, Q10b and Q11. PostgreSQL is
 # bench/build/pg18 (DESIGN.md section 2) and digres
-# ../dg/build/digres-release ("make -C dg release"). Each system's data
+# ../../dg/build/digres-release ("make -C dg release"). Each system's data
 # directory and log are under bench/build/run; the report goes to
 # bench/results.
 cd "$(dirname "$0")" || exit 1
@@ -19,7 +19,7 @@ set -u
 here=$PWD
 work=$here/build/run
 pg18=$here/build/pg18
-digres=$here/../dg/build/digres-release
+digres=$here/../../dg/build/digres-release
 psql=${PSQL:-psql}
 pgbench=${PGBENCH:-pgbench}
 runs=${RUNS:-10}
@@ -119,7 +119,7 @@ fetched() {
 
 # Make wide_mixed's c2 index again on system $1, of kind $2 (DESIGN.md
 # section 5): plain, as schema.sql makes it, or tree, which on digres is
-# WITH (tree = on) (../sm/BTREE.md), and on PostgreSQL, which has no
+# WITH (tree = on) (../../sm/BTREE.md), and on PostgreSQL, which has no
 # other, its B-tree again. Then settle the table, as after the load.
 c2_index() {
   local name=wide_mixed_c2 with=""

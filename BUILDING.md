@@ -44,7 +44,7 @@ some code differently, so `make format` stops on them.
 `libbz2-dev` are RocksDB's compression libraries.
 `libreadline-dev` and `pkg-config` are for building PostgreSQL
 18.6, `openssl` for the certificates its TLS tests make, `bc`
-for `bench.old/btree.sh`. No package holds PostgreSQL or
+for `bench/old/btree.sh`. No package holds PostgreSQL or
 RocksDB: `ext/` builds both, with the server, `psql`,
 `pgbench` and `libpq`.
 
@@ -59,7 +59,7 @@ RocksDB: `ext/` builds both, with the server, `psql`,
     its `psql`, `pg_regress` and isolation tester; its `psql`
     tests digres's TLS (`dg/test/tls.sh`); the benchmark compares
     digres with its server
-    ([`bench.old/DESIGN.md`](bench.old/DESIGN.md#2-optimized-builds) §2).
+    ([`bench/old/DESIGN.md`](bench/old/DESIGN.md#2-optimized-builds) §2).
     `PG18_SRC` names another tree.
   - `ext/rocksdb-11.13.2`, RocksDB, static: `release/`,
     `-O3 -DNDEBUG`, which the debug and release builds both link,

@@ -8,7 +8,7 @@ differ. digres keeps PostgreSQL's parser, planner and
 executor; what it replaced is the storage under them: a
 table is a RocksDB store in sm, a row an sm2 tuple, and a
 scan an sm cursor whose rows are deformed into a slot
-([`../sm/PGFORK.md`](../sm/PGFORK.md#10-digres-how-the-fork-is-to-be-made)
+([`../sm/PGFORK.md`](../../sm/PGFORK.md#10-digres-how-the-fork-is-to-be-made)
 §10). So the benchmark measures scans, and
 the queries are chosen so the scan is nearly all of the time:
 
@@ -45,9 +45,9 @@ fair.
 | [`CODE.md`](CODE.md) | rules for running it: optimized builds only |
 | `run.sh` | builds, loads, runs, and writes a report |
 | `sql/` | the schema, the load, PostgreSQL's one setting of storage (`pg_only.sql`), Q1-Q6 and Q9 one a line in `queries.txt`, and pgbench's scripts for Q7, Q8, Q10 and Q11 (`q7.sql`, `q8.sql`, `q10.sql`, `q11.sql`) |
-| `roles.sh` | what checking privileges costs a role that is not a superuser ([`../sm/NEXT.md`](../sm/NEXT.md#1-next) §1) |
-| `btree.sh` | a secondary index as a tree against today's entries ([`../sm/BTREEINDEX.md`](../sm/BTREEINDEX.md)): wide_mixed loaded with its c2 index of one kind, Q9's and Q10's instructions a statement, and Q11 and a key-moving write (`sql/q12.sql`) under 16 clients; `btree.py` writes its queries |
-| `rowlocks.sh` | what a row lock costs digres: rows read and locked FOR UPDATE, 1, 10 and 100 a statement, and inserts under a foreign key, with 1 and 16 clients ([`../sm/LOCKMGR.md`](../sm/LOCKMGR.md#32-the-lock-table) §3.2) |
+| `roles.sh` | what checking privileges costs a role that is not a superuser ([`../sm/NEXT.md`](../../sm/NEXT.md#1-next) §1) |
+| `btree.sh` | a secondary index as a tree against today's entries ([`../sm/BTREEINDEX.md`](../../sm/BTREEINDEX.md)): wide_mixed loaded with its c2 index of one kind, Q9's and Q10's instructions a statement, and Q11 and a key-moving write (`sql/q12.sql`) under 16 clients; `btree.py` writes its queries |
+| `rowlocks.sh` | what a row lock costs digres: rows read and locked FOR UPDATE, 1, 10 and 100 a statement, and inserts under a foreign key, with 1 and 16 clients ([`../sm/LOCKMGR.md`](../../sm/LOCKMGR.md#32-the-lock-table) §3.2) |
 | `smbench/` | the floor of a scan and a point read in sm, layer by layer down to RocksDB, on the same rows; `sqlbench.sh` times those rows through SQL in digres and PostgreSQL |
 | `getseek/` | one row read by key in RocksDB, a seek to its newest version against a Get of the plain key |
 | `relq6/` | a range of 10,000 rows by primary key, the Q6 of before 2026-10-28 (Q6 is 100 rows now), as the calls it makes through sm to RocksDB, run by rel on a wide_mixed of its own, timed per row with no SQL above them |

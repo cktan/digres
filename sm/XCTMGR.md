@@ -1179,7 +1179,7 @@ t=605   S1 ends: both durable, none older missing
 
 **Measured** ([`../dg/WORKNOTE.md`](../dg/WORKNOTE.md) steps 405
 and 406): 16 clients, each insert its own transaction
-(`../bench.old/rowlocks.sh`, `ins` and `fk`), on aarch64 under
+(`../bench/old/rowlocks.sh`, `ins` and `fk`), on aarch64 under
 WSL2. With records out of order, a sync covered about 6.7
 commits, PostgreSQL's 7.5, and two commits in three waited about
 220 µs for an older commit's sync. With the commit queue, a sync

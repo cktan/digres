@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 # btree.sh -- a secondary index as a tree against today's entries
-# (../sm/BTREE.md, ../dg/WORKNOTE.md steps 347 to 353): wide_mixed's
+# (../../sm/BTREE.md, ../../dg/WORKNOTE.md steps 347 to 353): wide_mixed's
 # million rows loaded with its c2 index of one kind, then Q9 and Q10
 # counted in user-mode instructions a statement of the whole server,
 # and Q11 and a write that moves c2's key timed under 16 clients.
@@ -26,7 +26,7 @@
 #
 # PROFILE=1 records Q9's and Q10's instructions with perf record into
 # the work directory instead of counting them. Builds as CODE.md says:
-# ../dg/build/digres-release and build/pg18. PERF names perf, the one
+# ../../dg/build/digres-release and build/pg18. PERF names perf, the one
 # for the running kernel when perf alone does not run (WSL). PERF_EVENT
 # names what is counted, instructions:u by default; a VM with no
 # hardware counters counts task-clock, the server's CPU in ms.
@@ -35,7 +35,7 @@ set -u
 sys=${1:?dg or pg} kind=${2:?plain or tree}
 here=$PWD
 work=$here/build/btree/$sys-$kind
-digres=$here/../dg/build/digres-release
+digres=$here/../../dg/build/digres-release
 pg18=$here/build/pg18
 psql=${PSQL:-psql}
 pgbench=${PGBENCH:-pgbench}

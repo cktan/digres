@@ -61,7 +61,7 @@ fi
 if [ "$which" != pg ] &&
   { [ "$("$digres" --build | grep -vc NDEBUG)" != 0 ] ||
     ! "$digres" --build | grep -q '^RocksDB .*, static,'; }; then
-  echo "run: $digres is not a release build; see bench.old/CODE.md"
+  echo "run: $digres is not a release build; see bench/old/CODE.md"
   "$digres" --build
   exit 1
 fi
@@ -165,7 +165,7 @@ measure() {
   # PostgreSQL measured without its assertions.
   if [ "$1" = pg ] && [ "$("$psql" -X -A -t -h "$sock" -p "$port" \
     -d postgres -c 'show debug_assertions')" != off ]; then
-    echo "run: PostgreSQL runs with assertions; see bench.old/CODE.md"
+    echo "run: PostgreSQL runs with assertions; see bench/old/CODE.md"
     exit 1
   fi
   # Create and load pgbench's four tables with server-side generation:

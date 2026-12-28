@@ -6,7 +6,7 @@
 /*
  * smbench.cc -- the floor of a scan and of a point read in sm, layer
  * by layer, on the same rows: sm1 alone, versioned and chained
- * stores (../../sm/VCHAIN.md), then sm as digres uses it, a table of
+ * stores (../../../sm/VCHAIN.md), then sm as digres uses it, a table of
  * sm3 with a primary key; and under them RocksDB alone, as if sm
  * went to it directly: the bare rows under its own comparator, and
  * the rows as sm1 lays a chained one, class byte, sm1's comparator

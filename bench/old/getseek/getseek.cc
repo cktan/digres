@@ -5,7 +5,7 @@
 
 /*
  * getseek.cc -- time one row read by key in RocksDB two ways
- * (../../sm/VCHAIN.md section 1): as sm1 reads it today, a seek of
+ * (../../../sm/VCHAIN.md section 1): as sm1 reads it today, a seek of
  * a new iterator to the newest version of the key, and as VCHAIN's
  * CURR would, a Get of the plain key.
  *

@@ -27,7 +27,7 @@ An index scan must cost digres no more than 1.5 times what it
 costs PostgreSQL. Reads by the primary key meet this, through
 RocksDB. Reads by an LSM Index do not. Instructions a statement
 on the old bench's queries
-([`../bench.old/DESIGN.md`](../bench.old/DESIGN.md#5-the-queries)
+([`../bench/old/DESIGN.md`](../bench/old/DESIGN.md#5-the-queries)
 §5), both servers pinned
 ([`../dg/WORKNOTE.md`](../dg/WORKNOTE.md) steps 333 to 336):
 
@@ -1372,7 +1372,7 @@ PostgreSQL's ([`NEXT.md`](NEXT.md#1-next) §1,
 [`../dg/WORKNOTE.md`](../dg/WORKNOTE.md) step 407).
 
 Writes and loads, from the old bench
-([`../bench.old/DESIGN.md`](../bench.old/DESIGN.md)):
+([`../bench/old/DESIGN.md`](../bench/old/DESIGN.md)):
 `wide_mixed`, a million rows, its `c2` index, the root at page 0
 ([`../dg/WORKNOTE.md`](../dg/WORKNOTE.md) step 359):
 

@@ -19,7 +19,7 @@
 # the servers.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-top=$(cd "$here/../.." && pwd)
+top=$(cd "$here/../../.." && pwd)
 export Q6_HOME=${Q6_HOME:-$top/bench/build/relq6}
 export Q6_QUERIES=${1:-500}
 rel=$top/sm/build/release/rel

@@ -29,7 +29,7 @@ The OLTP write mix of pgbench on PostgreSQL 18 and digres.
   `bench/build/pg18`, else `ext/pg18.6/install`.
 - digres must be `dg/build/digres-release` (`make -C dg release
   -j4`). Rules for the builds are in
-  [`bench.old/CODE.md`](../../../bench.old/CODE.md).
+  [`bench/old/CODE.md`](../../old/CODE.md).
 - Data directories and logs are under `build/run`, with one log
   for each run of pgbench.
 

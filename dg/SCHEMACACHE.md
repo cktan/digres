@@ -11,7 +11,7 @@ latency and CPU time a query are now below PostgreSQL's.
 
 A point read, one row by its key, `select c1 from wide_mixed
 where id = :k` on the old bench's million rows
-([`../bench.old/DESIGN.md`](../bench.old/DESIGN.md);
+([`../bench/old/DESIGN.md`](../bench/old/DESIGN.md);
 `../bench/q0-pkget.sql` is the same shape),
 runs 16,000 more instructions in digres than in PostgreSQL, and
 nearly all of them go to asking sm, in every transaction, what
@@ -42,7 +42,7 @@ one number sm gives it, the catalog's epoch.
 
 Instructions a query, in thousands, sampled every 100,000
 instructions over 20,000 point reads, on
-`../bench.old/run.sh`'s loaded data (release builds, 2026-10-25):
+`../bench/old/run.sh`'s loaded data (release builds, 2026-10-25):
 
 | | PostgreSQL | digres | gap |
 | --- | --- | --- | --- |

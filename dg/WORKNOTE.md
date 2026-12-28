@@ -9423,7 +9423,7 @@ benchmark's new Q7, 100 rows by key in one statement
   18's results and plans; each of six parts disabled fails it
   ([`INLIST.md`](INLIST.md#4-tests) §4).
 - **Measured**
-  ([`../bench/results/20261028-0854.md`](../bench.old/results/20261028-0854.md)):
+  ([`../bench/results/20261028-0854.md`](../bench/old/results/20261028-0854.md)):
   Q7,
   2,749 transactions a second to PostgreSQL's 2,907 (0.95),
   an index scan on both; Q8, 16 clients with writes, 13,648
@@ -11293,7 +11293,7 @@ behind it (step 344). Design and cases: `../sm/sm1/GROUPSYNC.md`.
   is done, so no reader takes the unsynced record for a commit. A
   failed sync fails the database stop, and the commits waiting
   for it.
-- **Measured**: `bench.old/rowlocks.sh`'s `ins` and `fk`, 10 s a
+- **Measured**: `bench/old/rowlocks.sh`'s `ins` and `fk`, 10 s a
   run, 3 a binary; digres before and after alternated twice, the
   median of 6 runs; PostgreSQL 18 run again on a quiet machine,
   the median of 3. Tps:
@@ -11368,7 +11368,7 @@ clients run at about 0.7 of PostgreSQL's tps. This step measures
 where the rest goes. It changes no code.
 
 - **Method**: `digres-release` at `471c870a` and PostgreSQL
-  18.6, the setup of `../bench.old/rowlocks.sh`, `ins` and `fk`
+  18.6, the setup of `../bench/old/rowlocks.sh`, `ins` and `fk`
   at 16 clients, 10 s a run. tps swings by up to half from run
   to run on this machine (`ins` on digres: 7,726 then 3,078), so
   the step compares costs a transaction, not tps. The kernel
@@ -11546,7 +11546,7 @@ refused for every column. Design, cases and decisions:
 the grid of index scans
 measured again on both kinds, then the gap profiled.
 
-- **The grid** (`../bench.old/btree.sh`, each kind asked for by
+- **The grid** (`../bench/old/btree.sh`, each kind asked for by
   `USING`): user instructions a statement, Q11 and Q12 in tps
   under 16 clients.
 
