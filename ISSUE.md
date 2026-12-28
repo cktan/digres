@@ -1848,6 +1848,61 @@ for WSL only.
 **Not covered here.** With syncs off, a digres insert is still
 at about half of PostgreSQL's tps, from CPU cost.
 
+### 2.17 After `VACUUM`, a small hot table gets a sequential scan
+
+**Open (P1), measured 2026-12-28.** digres scans
+`pgbench_branches` sequentially after `VACUUM`, and tpcb-like
+loses 20% to 30% of its throughput.
+
+**Reproduce.** Load `pgbench` at scale 100. Run `explain` of
+the `UPDATE` of one branch, before and after
+`vacuum pgbench_branches`:
+
+```
+update pgbench_branches set bbalance = bbalance + 1
+  where bid = 7;
+```
+
+| when | plan | cost |
+|--|--|--|
+| before `VACUUM` | index scan on the primary key | 78.04 |
+| after `VACUUM` | sequential scan | 1.93 |
+
+`pg_class` says 0 pages and -1 rows both times, so the change
+is in digres's own size estimate.
+
+**Cost.** `pgbench` does this `VACUUM` at the start of a run,
+unless it gets `-n`. Median tps of 3 runs of 20 s, each with
+the `VACUUM`:
+
+| clients | default | `enable_seqscan=off` |
+|--|--|--|
+| 1 | 989 | 1,212 |
+| 16 | 4,001 | 4,941 |
+| 64 | 4,949 | 7,067 |
+
+**Why the scan is costly.** digres stores rows in an LSM tree.
+A scan merges the memtables and SST files, and steps over old
+versions and tombstones. `pgbench_branches` has 100 rows and an
+update in every transaction, so dead entries grow fast. A
+primary key lookup seeks to one row. The entries that the scan
+reads were not counted.
+
+**Not known.**
+
+- Why the estimate falls after `VACUUM`.
+- Whether the prepared statement keeps one plan for the whole
+  run. A 120 s run stayed slow, which suggests it.
+
+**Where to fix.**
+
+- Charge a sequential scan for what the LSM tree must read, not
+  for the live pages only.
+- Keep the estimate from falling after `VACUUM`.
+
+Do not turn `enable_seqscan` off for the server. Queries that
+need a full scan would suffer.
+
 ## 3. digres: known issues
 
 Moved here from `dg/ISSUE.md`. The numbers are digres's own, and

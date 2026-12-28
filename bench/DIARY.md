@@ -4,6 +4,39 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2026-12-28: a sequential scan after VACUUM
+
+- **Code:** `f9c81d32`, same machine, scale 100, tpcb-like,
+  `-M prepared`.
+- **Method:** one 120 s run sampled every 5 s, then 20 s runs
+  on the same instance.
+- In the 120 s run, tps fell from 5056 to 4485. CPU was 80%
+  busy, the disk wrote about 9 MB/s, and RocksDB's background
+  threads used almost no CPU.
+- After `VACUUM pgbench_branches`, the plan of its `UPDATE`
+  changes from the primary key to a sequential scan.
+  `pgbench` does that vacuum at the start of a run without
+  `-n`.
+
+Median tps of 3 runs of 20 s, each with `pgbench`'s vacuum:
+
+| clients | default | `enable_seqscan=off` |
+|--|--|--|
+| 1 | 989 | 1212 |
+| 16 | 4001 | 4941 |
+| 64 | 4949 | 7067 |
+
+### What we learned
+
+- The sequential scan makes tpcb-like about 20% to 30% slower.
+- The likely cause of the cost, not measured, is that the
+  scan reads old row versions.
+- Compare runs only with the same `-n` setting.
+
+### Next
+
+- Find why the estimate of the table falls after `VACUUM`.
+
 ## 2026-12-27: full tpcb-like baseline after `fallocate`
 
 - **Code:** `6179d2df`, same machine and script as the baseline
@@ -27,13 +60,8 @@ figures are in the results file that the entry links.
 - digres is at 35% to 70% of PostgreSQL.
 - `fallocate` helps the small client counts. At scale 100 with
   64 clients, digres is 5% slower than on 2026-12-26.
-- 20 s runs overstate the large client counts: 7195 tps at 64
-  clients, against 4559 in 120 s runs.
-
-### Next
-
-- Find why a long run is slower than a short one at 16 and 64
-  clients.
+- Earlier 20 s runs gave more: 7195 tps at 64 clients,
+  against 4559 here. The entry of 2026-12-28 says why.
 
 ## 2026-12-27: the log reserved with fallocate
 
