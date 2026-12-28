@@ -1850,7 +1850,7 @@ at about half of PostgreSQL's tps, from CPU cost.
 
 ### 2.17 After `VACUUM`, a small hot table gets a sequential scan
 
-**Open (P1), measured 2026-12-28.** digres scans
+**Open (P1), in progress, measured 2026-12-28.** digres scans
 `pgbench_branches` sequentially after `VACUUM`, and tpcb-like
 loses 20% to 30% of its throughput.
 
