@@ -1758,9 +1758,10 @@ return `IOStatus::OK()`, and override `ReopenWritableFile()` and
 
 ### 2.15 A statement that reads nothing costs digres 7% more again
 
-**Open (P2), found by `bench/idxopen.sh` on 2026-12-27.** The
-`WHERE false` statement of §2.2 costs digres 1.07 of
-PostgreSQL's. §2.2 was closed at 0.99 of it, on 2026-11-08.
+**In progress since 2026-12-28.** Open (P2), found by
+`bench/idxopen.sh` on 2026-12-27. The `WHERE false` statement of
+§2.2 costs digres 1.07 of PostgreSQL's. §2.2 was closed at 0.99
+of it, on 2026-11-08.
 
 Instructions a statement, prepared, superuser, on the release
 build, aarch64:
