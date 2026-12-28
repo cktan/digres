@@ -841,7 +841,8 @@ at commit of T:
         abort T with SM_ERR_SERIALIZATION
 
 edge R --rw--> W, made by R, onto a committed W:
-    if for some T3 in W.out_edges that committed before W,
+    if W.out_freed (§7.7), or
+       for some T3 in W.out_edges that committed before W,
        dangerous(R, T3):
         doom R
 ```
@@ -952,6 +953,12 @@ many live ranges on one store, and it is not built.
 
 A committed node goes once the GC watermark passes its `end_ts`
 (`ssi_cleanup`). No transaction concurrent with it is then left.
+But a pivot that had an edge out to it may still be there, and a
+running reader may still make that pivot dangerous. So
+`ssi_cleanup` sets `out_freed` on each node that has an edge out
+to one it frees (`c37`). A flag is enough. The freed node
+committed before the pivot, or the pivot would go too, and before
+each live snapshot. So it is always the T3 that committed first.
 `ssi_cleanup` runs at each SERIALIZABLE transaction's end and in
 the GC worker. So a long-running reader makes the tracker grow.
 

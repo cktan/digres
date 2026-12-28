@@ -1282,11 +1282,11 @@ recovery it checks, would then be at fault.
 
 ### 1.32 SERIALIZABLE commits an anomaly after a third commit is freed
 
-**In progress 2026-12-28 (P1), on `wip-ssi-freed-edge`.** Found by
-reading `sm/sm1/src/ssi.cc` at `2976420f`, and reproduced on
-digres. Three SERIALIZABLE transactions that have no serial order
-all commit. PostgreSQL 18.6 fails one of them with `40001`. So
-does digres, unless an unrelated SERIALIZABLE transaction ends in
+**Fixed 2026-12-28 (was P1).** Found by reading
+`sm/sm1/src/ssi.cc` at `2976420f`, and reproduced on digres.
+Three SERIALIZABLE transactions that have no serial order all
+committed. PostgreSQL 18.6 fails one of them with `40001`. So did
+digres, unless an unrelated SERIALIZABLE transaction ended in
 between.
 
 **Reproduce**, with one row `(1, 0)` in each of `sx (k, v)` and
@@ -1300,11 +1300,11 @@ open in the database: an old snapshot hides the bug.
 5. T4 begins, reads `su`, and commits.
 6. T1 reads `sx`, which has T3's value, then `sy`, which does not
    have T2's.
-7. T1 commits. It must fail with `40001`, and it succeeds.
+7. T1 commits. It must fail with `40001`, and it succeeded.
 
-The result is the same in each run, with T1 `READ ONLY`, not
+The result was the same in each run, with T1 `READ ONLY`, not
 declared, or writing a table of its own. Without step 5, "T4
-begins, reads and commits", T1 fails as it must.
+begins, reads and commits", T1 failed as it must.
 
 **Cause.** The structure is T1 -> T2 -> T3, and T3 committed
 first.
@@ -1323,20 +1323,27 @@ needs to know that the freed one existed.
 
 By reading only: the GC worker calls `ssi_cleanup()` too, so step
 5 needs no fourth transaction. [`out_to_earlier()`][ssi-out]
-reads the same list, so a `READ ONLY` transaction that begins
-after the cleanup can take an unsafe snapshot for a safe one.
+reads the same list. So a `READ ONLY` transaction could take an
+unsafe snapshot for a safe one, if a cleanup ran between its
+snapshot and the start of its safe-snapshot watch.
 
-**What closes it.** Keep on each node the lowest `end_ts` of the
-committed transactions it has an edge out to, as PostgreSQL keeps
-`earliestOutConflictCommit`. `free_node()` lowers it on each node
-in the freed node's `in_edges`. `add_edge()`, `ssi_precommit()`
-and `out_to_earlier()` read it beside the list. The cost is one
-integer a node, and no work on a path that is not SERIALIZABLE.
+**The fix.** `ssi_cleanup()` sets a flag, `out_freed`, on each
+node that has an edge out to one it frees. `add_edge()` and
+`out_to_earlier()` read it beside the list.
 
-**Tests to add.** A scenario in `sm/sm1/mvcc`, beside `c07` and
-`c32`, with the end of an unrelated transaction before T1's last
-read, and one with `gc_run_once()` in its place. The same in
-`dg/test`.
+- A flag is enough, and no `end_ts` is kept. The freed node
+  committed at or below the watermark. So it committed before the
+  pivot, or the pivot would go too, and before the snapshot of
+  each running reader.
+- `ssi_precommit()` does not read it. It checks a pivot that is
+  still running, and no node that overlaps a running one is
+  freed.
+- The cost is one flag a node. Nothing is added to a path that is
+  not SERIALIZABLE.
+
+**Tests.** The scenario `c37` in `sm/sm1/mvcc`, two cases in
+`sm/sm1/test/test_ssi.cc` that call `gc_run_once()`, with T1
+declared `READ ONLY` and not, and `dg/test/freed_pivot_ssi.sh`.
 
 [ssi-cleanup]: sm/sm1/src/ssi.cc#L725
 [ssi-free]: sm/sm1/src/ssi.cc#L303

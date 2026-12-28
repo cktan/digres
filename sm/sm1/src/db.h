@@ -172,6 +172,9 @@ struct ssi_node_t {
      of what it wrote, and writers of what it read. */
   std::vector<ssi_node_t *> in_edges;
   std::vector<ssi_node_t *> out_edges;
+  /* It had an edge out to a node ssi_cleanup freed: a T3 that committed
+     before it did, and before every snapshot still live (../XCTMGR.md §7.7). */
+  bool out_freed = false;
   /* The safe-snapshot watch (../XCTMGR.md §7.5): a declared read-only node
      waits on the writers concurrent with its snapshot, each of
      which lists it among its watchers. Once safe, the node holds

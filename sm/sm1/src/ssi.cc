@@ -159,6 +159,12 @@ void add_edge(ssi_node_t *reader, ssi_node_t *writer, ssi_node_t *self) {
   }
   // A committed writer is a T2 that will not be checked again.
   if (self == reader && writer->committed) {
+    // A T3 freed since committed first of the three, and before the
+    // reader's snapshot: dangerous, whatever the reader is.
+    if (writer->out_freed) {
+      self->doomed = true;
+      return;
+    }
     for (ssi_node_t *t3 : writer->out_edges) {
       // T3 must have committed before T2 did.
       if (t3->committed && commit_early(t3) < commit_late(writer) &&
@@ -208,6 +214,10 @@ void drop_reads(db_t *db, ssi_node_t *n) {
  * A prepared one counts as committed first.
  */
 bool out_to_earlier(const ssi_node_t *w, const ssi_node_t *ro) {
+  // One freed since committed before every live snapshot, ro's among them.
+  if (w->out_freed) {
+    return true;
+  }
   for (const ssi_node_t *t3 : w->out_edges) {
     if (t3->committed && commit_early(t3) <= ro->snapshot_ts) {
       return true;
@@ -721,7 +731,12 @@ void ssi_restore(db_t *db, uint64_t xid) {
   db->ssi_restored[xid] = 0;
 }
 
-/* Free committed nodes no active transaction overlaps any more. */
+/*
+ * Free committed nodes no active transaction overlaps any more. A node
+ * that stays remembers that it had an edge out to one that goes: it is a
+ * committed pivot, and a reader may still make it the middle of a
+ * dangerous structure (../XCTMGR.md §7.7).
+ */
 void ssi_cleanup(db_t *db) {
   // Nothing ended at or below the watermark overlaps a live snapshot.
   uint64_t watermark = db_watermark(db);
@@ -745,6 +760,9 @@ void ssi_cleanup(db_t *db) {
   }
   // Free them.
   for (ssi_node_t *n : done) {
+    for (ssi_node_t *m : n->in_edges) {
+      m->out_freed = true;
+    }
     free_node(db, n);
   }
 }

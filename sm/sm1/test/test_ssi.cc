@@ -371,6 +371,58 @@ TEST_CASE("an unsafe read-only snapshot stays tracked and still fails") {
   CHECK(finish(f.c) == sm1::SM_ERR_SERIALIZATION);
 }
 
+TEST_CASE("a pivot keeps its edge to a T3 whose node is freed") {
+  // Verify the anomaly fails once a GC run has freed T3's node, as the
+  // worker's does between two transactions (ISSUE 1.32): with T1
+  // declared read-only and not.
+  // 1. A reads x; B writes x and commits: A -> B.
+  // 2. C begins after B's commit, and sees B's value of x.
+  // 3. A writes y and commits: no snapshot is older than B's commit.
+  // 4. Run GC: B's node goes, and A's stays, as C overlaps A.
+  // 5. C reads y, stepping past A's version: C -> A, and A -> B is
+  //    remembered, so C is doomed and fails at its commit.
+  for (bool read_only : {false, true}) {
+    CAPTURE(read_only);
+    ssi_fixture_t f;
+    REQUIRE(sm1::begin(f.a, SER) == 0);
+    REQUIRE(sm1::begin(f.b, SER) == 0);
+    f.read(f.a, "x");
+    f.write(f.b, "x", "b");
+    CHECK(finish(f.b) == 0);
+    REQUIRE(sm1::begin(f.c, SER, read_only) == 0);
+    CHECK(f.read(f.c, "x") == "b");
+    f.write(f.a, "y", "a");
+    CHECK(finish(f.a) == 0);
+    sm1_internal::gc_run_once(f.c->db);
+    {
+      std::lock_guard<std::mutex> guard(f.c->db->ssi_mu);
+      CHECK(f.c->db->ssi_nodes.size() == 2);
+    }
+    CHECK(f.read(f.c, "y") == "0");
+    CHECK(finish(f.c) == sm1::SM_ERR_SERIALIZATION);
+  }
+}
+
+TEST_CASE("a pivot with no edge out spares its reader after a GC run") {
+  // Verify that freeing an unrelated node fails no one: the case above
+  // without A's read of x, so that A has no edge out.
+  // 1. B writes x and commits while A runs; C begins after it.
+  // 2. A writes y and commits; a GC run frees B's node.
+  // 3. C reads y, stepping past A's version, and commits.
+  ssi_fixture_t f;
+  REQUIRE(sm1::begin(f.a, SER) == 0);
+  REQUIRE(sm1::begin(f.b, SER) == 0);
+  f.write(f.b, "x", "b");
+  CHECK(finish(f.b) == 0);
+  REQUIRE(sm1::begin(f.c, SER) == 0);
+  CHECK(f.read(f.c, "x") == "b");
+  f.write(f.a, "y", "a");
+  CHECK(finish(f.a) == 0);
+  sm1_internal::gc_run_once(f.c->db);
+  CHECK(f.read(f.c, "y") == "0");
+  CHECK(finish(f.c) == 0);
+}
+
 TEST_CASE("an SIREAD on keys not stored makes edges as a scan's range") {
   // Verify ssi_read_range and ssi_write_key, a tree's SSI (../BTREEINDEX.md
   // §13).

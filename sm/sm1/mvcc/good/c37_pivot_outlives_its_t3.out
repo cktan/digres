@@ -1,0 +1,84 @@
+# c37 -- c07, with T1 gone from the tracker before T3 reads.
+#
+# T2 --rw--> T1, and T1 commits first. T3 begins after that, so
+# it sees T1's write. T2 commits, and then T4, which touches
+# none of their rows, ends: no snapshot is older than T1's
+# commit now, so T1's tracking is dropped at T4's end. T2's
+# stays, as T3 overlaps it. T3 then reads past T2's write:
+# T3 --rw--> T2, a committed pivot. T3 saw T1, T1 did not see
+# T2, and T3 did not either, so at S+S not all three may commit,
+# as in c07 (ISSUE 1.32).
+
+
+== pairing RR/RR == T1=RR T2=RR T3=RR T4=RR
+@1 T2 begin -> ok
+@2 T2 read R1 -> 0
+@3 T1 begin -> ok
+@4 T1 write R1 20 -> ok
+@5 T1 commit -> ok
+@6 T3 begin -> ok
+@7 T3 read R3 -> 0
+@8 T2 write R2 -12 -> ok
+@9 T2 commit -> ok
+@10 T4 begin -> ok
+@11 T4 read R3 -> 0
+@12 T4 commit -> ok
+@13 T3 read R1 -> 20
+@13 T3 read R2 -> 0
+@14 T3 commit? -> recorded
+@15 check committed T1 T2 T4 -> satisfied
+@15 check committed T1 T2 T3 -> satisfied
+== pairing RR/S == T1=RR T2=SER T3=SER T4=SER
+@1 T2 begin -> ok
+@2 T2 read R1 -> 0
+@3 T1 begin -> ok
+@4 T1 write R1 20 -> ok
+@5 T1 commit -> ok
+@6 T3 begin -> ok
+@7 T3 read R3 -> 0
+@8 T2 write R2 -12 -> ok
+@9 T2 commit -> ok
+@10 T4 begin -> ok
+@11 T4 read R3 -> 0
+@12 T4 commit -> ok
+@13 T3 read R1 -> 20
+@13 T3 read R2 -> 0
+@14 T3 commit? -> recorded
+@15 check committed T1 T2 T4 -> satisfied
+@15 check committed T1 T2 T3 -> satisfied
+== pairing S/RR == T1=SER T2=RR T3=RR T4=RR
+@1 T2 begin -> ok
+@2 T2 read R1 -> 0
+@3 T1 begin -> ok
+@4 T1 write R1 20 -> ok
+@5 T1 commit -> ok
+@6 T3 begin -> ok
+@7 T3 read R3 -> 0
+@8 T2 write R2 -12 -> ok
+@9 T2 commit -> ok
+@10 T4 begin -> ok
+@11 T4 read R3 -> 0
+@12 T4 commit -> ok
+@13 T3 read R1 -> 20
+@13 T3 read R2 -> 0
+@14 T3 commit? -> recorded
+@15 check committed T1 T2 T4 -> satisfied
+@15 check committed T1 T2 T3 -> satisfied
+== pairing S/S == T1=SER T2=SER T3=SER T4=SER
+@1 T2 begin -> ok
+@2 T2 read R1 -> 0
+@3 T1 begin -> ok
+@4 T1 write R1 20 -> ok
+@5 T1 commit -> ok
+@6 T3 begin -> ok
+@7 T3 read R3 -> 0
+@8 T2 write R2 -12 -> ok
+@9 T2 commit -> ok
+@10 T4 begin -> ok
+@11 T4 read R3 -> 0
+@12 T4 commit -> ok
+@13 T3 read R1 -> 20
+@13 T3 read R2 -> 0
+@14 T3 commit? -> recorded
+@15 check committed T1 T2 T4 -> satisfied
+@15 check not-all-committed T1 T2 T3 -> satisfied

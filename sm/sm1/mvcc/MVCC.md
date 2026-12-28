@@ -390,6 +390,7 @@ that costs.
 | c34 | `T1 (declared read-only): w(R1) r(R1) c` | write refused, T1 commits | write refused, T1 commits | write refused, T1 commits | `in/c34_read_only_refuses_writes.t` |
 | c35 | c31 with T2's lookup of the store already in its session's store cache | all commit | all commit | at most one commits | `in/c35_write_skew_across_a_cached_drop.t` |
 | c36 | `T1: r(R1)` ‖ `T2: w(R2)` ‖ `T1: r(R2)` ‖ `T2: r(R3)` ‖ `T1: w(R3)`, T1's read of R2 past a reused iterator | all commit | all commit | at most one commits | `in/c36_write_skew_past_a_reused_iterator.t` |
+| c37 | c07 with T3's reads after T2's commit, and T4, on another row, ended before them | all commit | all commit | not all commit | `in/c37_pivot_outlives_its_t3.t` |
 
 Half of this family — c01, c08 through c12, c14, c15, c19,
 c20, c25, c33 — exists to bound the other half. A level that failed
@@ -662,16 +663,18 @@ deliberate breakages are run against it. Each is one edit to
 
 | Breakage | The edit | Scenarios that catch it |
 |---|---|---|
-| **A** — a point read leaves no SIREAD | drop the `ssi_on_read` call in `access_read` | 18: 15 of family C, and p02, p09, p10 |
-| **B** — no first-committer-wins | drop the `SM_ERR_CONFLICT` branch in `access_write` taken when `commit_ts > snapshot_ts` | 18: 16 of family B, and f06, p04 |
-| **C** — no snapshot visibility | in `visible()`, drop both the `v.wts > view.snapshot_ts` short circuit and the closing `commit_ts <= view.snapshot_ts`, so any committed version shows | 17: 12 of family A, c12, c16, c23, p02, p05 |
+| **A** — a point read leaves no SIREAD | drop the `ssi_on_read` call in `access_read` | 21: 18 of family C, and p02, p09, p10 |
+| **B** — no first-committer-wins | drop the `SM_ERR_CONFLICT` branch in `access_write` taken when `commit_ts > snapshot_ts` | 22: 16 of family B, and f06, g01, p04, s02, s07, s11 |
+| **C** — no snapshot visibility | in `visible()`, drop both the `v.wts > view.snapshot_ts` short circuit and the closing `commit_ts <= view.snapshot_ts`, so any committed version shows | 23: 12 of family A, c12, c16, c23, c37, g01 to g03, p02, p05, s05, s13 |
 
 Re-measure after a change to the engine's concurrency
 control: if a breakage stops failing, a scenario has stopped
-asserting. Measured at `44bd134`; `2ae8668` was the first
-measurement to name its edits, and the only count to move
-since is A's, from 17 to 18, `c32` being the scenario that
-joined it. The counts before that — 14, 11 and "5 of the 6 it
+asserting. Measured on 2026-12-28, with `c37`, on versioned and
+chained stores; `a16` catches C on chained stores alone. Each
+count grew since `44bd134` (18, 18 and 17) by scenarios added
+later. Under B, `b19` can hang: stop its driver, and count it.
+`2ae8668` was the first measurement to name its edits. The
+counts before that — 14, 11 and "5 of the 6 it
 should" — were recorded without naming the edit, so only A's
 is comparable, and it holds: the 14 family-C scenarios that
 caught it then still do.
