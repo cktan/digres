@@ -466,3 +466,37 @@ TEST_CASE("spill: close stops at the first refusal") {
   reg.reset();
   CHECK(0 == dir.files());
 }
+
+// Verify a spill whose write failed cannot be closed as if it were whole
+// (ISSUE.md 1.28).
+// 1. Open a raw spill of 1 bucket, with a buffer of 64 bytes, and a host that
+//    refuses every growth.
+// 2. Write rows of 32 bytes until one fails.
+// 3. Confirm the next write and the close fail, and no file is left.
+TEST_CASE("spill: a close after a failed write fails") {
+  dir_t dir;
+  int asks = 0;
+  sm0::rfile_options_t ropt;
+  ropt.dir = dir.path;
+  ropt.raw = true;
+  ropt.buffer_bytes = 64;
+  ropt.grow = refusing_grow;
+  ropt.hook_ctx = &asks;
+  sm0::rfile_registry_ptr_t reg;
+  REQUIRE(0 == sm0::rfile_registry_open(ropt, reg));
+  sm0::spill_options_t opt;
+  opt.buckets = 1;
+  sm0::spill_ptr_t sp;
+  REQUIRE(0 == sm0::spill_open(reg.get(), opt, sp));
+  const char row[32] = "a row";
+  REQUIRE(0 == sm0::spill_write(sp.get(), 0, row, sizeof(row)));
+  REQUIRE(0 == sm0::spill_write(sp.get(), 0, row, sizeof(row)));
+  REQUIRE(-1 == sm0::spill_write(sp.get(), 0, row, sizeof(row)));
+  CHECK(-1 == sm0::spill_write(sp.get(), 0, row, sizeof(row)));
+  CHECK(-1 == sm0::spill_close(sp.get()));
+  CHECK(SM_ERR_DISKFULL == sm0::errnum());
+  CHECK(1 == asks);
+  sp.reset();
+  reg.reset();
+  CHECK(0 == dir.files());
+}

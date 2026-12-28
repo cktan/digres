@@ -74,6 +74,10 @@ struct rfile_entry_t {
   bool made = false;    /* the file is on disk */
   bool live = false;    /* the id is in use */
   bool open = false;    /* a handle holds it */
+  /* A write failed, with this error: the file lost rows, and takes no more. */
+  bool failed = false;
+  errnum_t why = SM_OK;
+  std::string why_msg;
 };
 
 struct rfile_registry_t : std::enable_shared_from_this<rfile_registry_t> {
@@ -194,19 +198,52 @@ int write_at_end(rfile_registry_t *reg, int id, const char *data, size_t n) {
   return 0;
 }
 
+/* 0 if every write of the file went well, else -1 with the error of the one
+ * that failed. */
+int check_whole(const rfile_t *f) {
+  const rfile_entry_t &e = entry_of(f);
+  return e.failed ? set_error(e.why, "{}", e.why_msg) : 0;
+}
+
+/*
+ * Write n bytes at the end of the handle's file. A failure is the file's for
+ * good: a part of the bytes may be in the file, and the rest are lost. The
+ * buffer goes then, so that the next write finds no room, and comes to
+ * check_whole(): the usual write has no test for it.
+ */
+int write_out(rfile_t *f, const char *data, size_t n) {
+  if (0 == write_at_end(f->reg, f->id, data, n)) {
+    return 0;
+  }
+  rfile_entry_t &e = entry_of(f);
+  e.failed = true;
+  e.why = errnum();
+  e.why_msg = errmsg();
+  f->wbuf = bytes_t{};
+  f->wtop = 0;
+  return -1;
+}
+
 /* Write the handle's buffer. */
 int flush_buffer(rfile_t *f) {
+  if (0 != check_whole(f)) {
+    return -1;
+  }
   if (0 == f->wtop) {
     return 0;
   }
   const size_t n = f->wtop;
   f->wtop = 0;
-  return write_at_end(f->reg, f->id, f->wbuf.p.get(), n);
+  return write_out(f, f->wbuf.p.get(), n);
 }
 
 /* Make room for n more bytes in the write buffer. */
 int ensure_write(rfile_t *f, size_t n) {
   if (nullptr == f->wbuf.p) {
+    // A handle on a file that failed has no buffer, and gets none.
+    if (0 != check_whole(f)) {
+      return -1;
+    }
     f->wbuf.grow(std::max<size_t>(f->reg->options.buffer_bytes, n), 0);
   }
   if (f->wbuf.cap - f->wtop >= n) {
@@ -417,8 +454,7 @@ __attribute__((noinline)) int write_slow(rfile_t *file, const void *data,
     // Over the buffer: out as it is, after what the buffer holds.
     return 0 != flush_buffer(file)
                ? -1
-               : write_at_end(file->reg, file->id,
-                              static_cast<const char *>(data), n);
+               : write_out(file, static_cast<const char *>(data), n);
   }
   if (0 != ensure_write(file, n)) {
     return -1;

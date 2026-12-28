@@ -163,6 +163,11 @@ using rfile_ptr_t = std::unique_ptr<rfile_t, rfile_closer_t>;
  * the hash hval, and give its place in dest. The caller must copy the
  * record there before any other call on the file.
  *
+ * A write that fails here, in rfile_write, rfile_flush or rfile_close is the
+ * file's for good, as it lost rows: each later write, flush and close that
+ * keeps the file fails with the same error. The file is then good for a
+ * close that deletes it, or rfile_drop.
+ *
  * Errors: SM_ERR_INVALID (len), SM_ERR_IO, SM_ERR_DISKFULL, and the
  * errors of a virtual fd.
  */

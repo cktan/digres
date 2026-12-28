@@ -79,6 +79,10 @@ bytes there. `rfile_put` does both for a `string_view`.
 3. A record bigger than the buffer makes the buffer bigger.
 4. A flush writes at the end of the file with `sm_vfd_writev`.
 5. `rfile_close` flushes, unless the call disposes of the file.
+6. A write that fails is final for the file, as rows are lost.
+   Each later write, flush and close fails with the same error,
+   and so does a handle opened again on the file. Only a close
+   that disposes of the file succeeds.
 
 ### 1.4 Scanning
 
