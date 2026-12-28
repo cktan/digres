@@ -14606,3 +14606,22 @@ measures of the moves into ty, steps 458 to 464.
   new table, after a `TRUNCATE` in a transaction and in a
   savepoint, both rolled back, and into a table with rows.
   pgregress's `copy` and `copy2` are trimmed again.
+
+## Step 512: a write by a unique key does not scan
+
+- **Before**: after `VACUUM` compacted a small table, its
+  estimate was one page, and `UPDATE` and `DELETE` of one key
+  scanned it. A prepared statement kept that plan. The dead
+  versions of later updates then made each scan slow
+  (ISSUE.md 2.17 at the top).
+- **Now**: `cost_seqscan()` counts the scan as disabled
+  (`sm_write_by_key()`) when the table is the one an `UPDATE`
+  or `DELETE` writes, is in sm, and has every column of a
+  unique index pinned. Such a scan runs only if no other path
+  can.
+- **Why only a write**: a rule for every lookup by key changed
+  plans in pgregress's `join`. A rule for parameters only
+  gained less, as PostgreSQL then planned at every run.
+- **Left**: a `SELECT` by key, `FOR UPDATE` too, can still
+  scan.
+- **Test**: `test/select_key_lookup.sql`.
