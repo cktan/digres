@@ -290,13 +290,17 @@ leaks: all
 # memory with the address space randomised, hence setarch -R. Every
 # library that runs threads is instrumented: sm, sm_sys.h's services
 # among it, and RocksDB, built by ../ext. sq, the parser, and ty are not.
+# Each server is run with build/nobti.so preloaded (test/nobti.cc).
+TSAN_RUN = setarch $$(uname -m) -R env LD_PRELOAD=$(CURDIR)/build/nobti.so \
+    build/digres-tsan
 .PHONY: tsan
 tsan: $(LIBSQ) $(LIBTY) $(LIBFX) $(LIBSM_TSAN) $(LIBAA_TSAN) $(ROCKSDB_TSAN)
 	$(MAKE) gen
 	$(MAKE) server FLAVOR=tsan
-	DIGRES="setarch $$(uname -m) -R build/digres-tsan" test/run.sh
+	$(MAKE) build/nobti.so
+	DIGRES="$(TSAN_RUN)" test/run.sh
 	$(MAKE) build/numbin
-	SERVER_SERIAL=1 DIGRES="setarch $$(uname -m) -R build/digres-tsan" test/server.sh
+	SERVER_SERIAL=1 DIGRES="$(TSAN_RUN)" test/server.sh
 
 # The parser is sq (src/backend/parser/parser.c), whose nodes are digres's. sq's
 # tests keep what PostgreSQL's parser printed for each of their files;
@@ -331,6 +335,11 @@ build/slt: test/slt/slt.cc
 
 # A client binding numerics in binary, as a driver does (test/numbin),
 # which test/server.sh runs; a client of ../ext's libpq, as slt is.
+# Not instrumented: it runs before the sanitizer's program does.
+build/nobti.so: test/nobti.cc
+	@mkdir -p build
+	$(CXX) -std=c++20 -O2 -Wall -Wextra -shared -fPIC -o $@ $<
+
 build/numbin: test/numbin/numbin.cc
 	@mkdir -p build
 	$(CXX) -std=c++20 -O2 -Wall $(PQ_CFLAGS) \

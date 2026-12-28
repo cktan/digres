@@ -119,7 +119,10 @@ The import itself is not built yet
   to threads, signals, latches, locks or shared state. RocksDB
   and sm, sm_sys.h's services with it, are instrumented with it;
   the first run builds RocksDB for it
-  (`make -C ../ext rocksdb-tsan`), which takes a while.
+  (`make -C ../ext rocksdb-tsan`), which takes a while. It
+  preloads `test/nobti.cc` into the server, without which every
+  sanitizer program dies of SIGILL on an ARM CPU that enforces
+  BTI.
 - **Run the full suite before every commit** that touches
   source. A commit of documents alone needs none.
 - **Save test output to a file** and read the file, rather

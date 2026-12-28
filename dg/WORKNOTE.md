@@ -14639,3 +14639,16 @@ measures of the moves into ty, steps 458 to 464.
 - **Left**: `tcb->pg_global`'s deleter stays, for a thread that
   `proc_exit()` does not end.
 - **Test**: the shutdown with sessions in `test/server.sh`.
+
+## 514. `make tsan` runs on a CPU that enforces BTI
+
+- **Was**: `digres-tsan` died of SIGILL as it started, on
+  Neoverse-N3 with Ubuntu 26.10's glibc (step 362 at the top).
+  The preload that let it run was outside the repository.
+- **Now**: `test/nobti.cc` is that preload. `make tsan` builds
+  `build/nobti.so` and preloads it into each server it starts.
+  It is empty on a machine that is not aarch64.
+- **Cost**: the run has no BTI check in libc. Only the
+  sanitizer's server is run so.
+- **Left**: the `make tsan` of `../sm/sm1`, `../sm/sm3` and
+  `../aa` do not preload it.
