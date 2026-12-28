@@ -5,27 +5,27 @@
 # run.sh -- pgbench's tpcb-like, simple-update and select-only on
 # PostgreSQL 18 and digres, and a table of the results.
 #
-#   bench.oltp/run.sh          PostgreSQL 18, then digres, and the ratio
-#   bench.oltp/run.sh pg|dg    one, for a look
+#   bench/suites/oltp/run.sh          PostgreSQL 18, then digres, and the ratio
+#   bench/suites/oltp/run.sh pg|dg    one, for a look
 #
 # Each system gets its own data directory under build/, loaded by
 # "pgbench -i" at SCALE (10). Each script runs prepared, with each
 # of CLIENTS (1 16) clients, SECONDS (10) a run, ROUNDS (3) rounds;
 # the median of the rounds is reported. A run that fails ends the
 # script, with no table. PostgreSQL is PG18 (default
-# ../bench/build/pg18, else ../ext/pg18.6/install), checked to run
-# without assertions; digres is ../dg/build/digres-release, checked
+# ../../build/pg18, else ../../../ext/pg18.6/install), checked to run
+# without assertions; digres is ../../../dg/build/digres-release, checked
 # to be a release build ("make -C dg release").
 cd "$(dirname "$0")" || exit 1
 set -u
 work=$PWD/build/run
-digres=${DIGRES:-$PWD/../dg/build/digres-release}
+digres=${DIGRES:-$PWD/../../../dg/build/digres-release}
 if [ -n "${PG18:-}" ]; then
   pg18=$PG18
-elif [ -x "$PWD/../bench/build/pg18/bin/postgres" ]; then
-  pg18=$PWD/../bench/build/pg18
+elif [ -x "$PWD/../../build/pg18/bin/postgres" ]; then
+  pg18=$PWD/../../build/pg18
 else
-  pg18=$PWD/../ext/pg18.6/install
+  pg18=$PWD/../../../ext/pg18.6/install
 fi
 psql=$pg18/bin/psql
 pgbench=$pg18/bin/pgbench
@@ -42,7 +42,7 @@ case $which in
 both) systems="pg dg" ;;
 pg | dg) systems=$which ;;
 *)
-  echo "usage: bench.oltp/run.sh [pg|dg]" >&2
+  echo "usage: bench/suites/oltp/run.sh [pg|dg]" >&2
   exit 2
   ;;
 esac

@@ -1,19 +1,19 @@
-# wbench: write performance of digres against PostgreSQL 18
+# bench/suites/write: write performance of digres against PostgreSQL 18
 
 This directory holds a write benchmark. It compares digres with
 PostgreSQL 18 on inserts and updates, with each commit synced
 to disk on both. The read benchmarks are in
-[`../bench/`](../bench/README.md).
+[`bench/`](../../README.md).
 
 ## 1. How to run it
 
 ```
 make -C dg release -j4
-wbench/run.sh
+bench/suites/write/run.sh
 ```
 
 `run.sh` starts both servers itself, with their data under
-`wbench/build/run`. It refuses a build with assertions. The
+`bench/suites/write/build/run`. It refuses a build with assertions. The
 script's header comment lists its environment variables.
 
 ## 2. The workloads

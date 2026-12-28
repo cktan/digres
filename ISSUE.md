@@ -3535,11 +3535,11 @@ when only some of its clients abort, or if it gives no TPS. The
 first failed run stops the server and ends the driver with status
 1: it names the run and its log, and prints no table.
 
-**Tests.** `bench.oltp/test/run_fails.sh`, with stubs: a failure
+**Tests.** `bench/suites/oltp/test/run_fails.sh`, with stubs: a failure
 with no TPS, a failure with one, a success with none, and every
 round failed. No suite runs it, as none runs the benchmark.
 
-[oltp-workload]: bench.oltp/run.sh#L153
+[oltp-workload]: bench/suites/oltp/run.sh#L153
 
 ### dg issue 70: overlapping OLTP runs remove each other's data
 
@@ -3561,10 +3561,10 @@ removes anything, and a second run is refused. Two runs at once
 would also slow each other, and measure that. The server holds
 the lock too: one that a killed driver left keeps its data.
 
-**Tests.** `bench.oltp/test/run_fails.sh`: a second run at
+**Tests.** `bench/suites/oltp/test/run_fails.sh`: a second run at
 another port, while the first waits in its load.
 
-[oltp-workdir]: bench.oltp/run.sh#L96
+[oltp-workdir]: bench/suites/oltp/run.sh#L96
 
 ### dg issue 71: terminating the OLTP benchmark leaves its server running
 
@@ -3588,10 +3588,10 @@ and `SIGTERM` exit through it. `pgbench` runs in the background,
 and the driver waits for it: bash holds a signal back until a
 foreground command ends.
 
-**Tests.** `bench.oltp/test/run_fails.sh`: `SIGTERM` in the load,
+**Tests.** `bench/suites/oltp/test/run_fails.sh`: `SIGTERM` in the load,
 and in a measured round. A real run of digres ended in 0.3 s.
 
-[oltp-server]: bench.oltp/run.sh#L103
+[oltp-server]: bench/suites/oltp/run.sh#L103
 
 ### dg issue 72: ANALYZE drops the floor for columns with only special values
 
@@ -4273,8 +4273,8 @@ within 3%. The Column Store's keeps the polling check, within 8%.
 commands.** The OLTP benchmark printed an empty median table and
 exited with status 0 when the round count yielded no rounds.
 
-**Reproduction.** Run `ROUNDS=0 bench.oltp/run.sh pg` with
-the stubs from `bench.oltp/test/run_fails.sh`. The driver
+**Reproduction.** Run `ROUNDS=0 bench/suites/oltp/run.sh pg` with
+the stubs from `bench/suites/oltp/test/run_fails.sh`. The driver
 loads the data, starts no measured workload, and prints a
 table with no TPS values. `ROUNDS=typo` has the same result,
 with an error from `seq` on stderr.
@@ -4289,11 +4289,11 @@ that is not a list of them, and a system that is not `pg` or
 `dg`. The report then has every measurement: each run gives one,
 or ends the driver (dg issue 69).
 
-**Tests.** `bench.oltp/test/run_fails.sh`: each wrong setting has
+**Tests.** `bench/suites/oltp/test/run_fails.sh`: each wrong setting has
 a status that is not 0, starts no server, and keeps the data of
 the run before.
 
-[oltp-round-loop]: bench.oltp/run.sh#L175
+[oltp-round-loop]: bench/suites/oltp/run.sh#L175
 
 ### dg issue 96: a range of a clustered column is estimated badly
 

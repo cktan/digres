@@ -2,7 +2,7 @@
 # Copyright (c) 2026 CK Tan
 # SPDX-License-Identifier: MIT
 
-# Verify bench.oltp/run.sh reports a median only when every round of every
+# Verify bench/suites/oltp/run.sh reports a median only when every round of every
 # script has succeeded, and else names the run that failed (dg issue 69); that
 # it refuses a count of rounds or clients that gives no run (dg issue 95) and
 # a run beside another (dg issue 70); and that it leaves no server, client or

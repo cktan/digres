@@ -1,4 +1,4 @@
-# wbench handoff: run the write benchmark on the GCP machine
+# bench/suites/write handoff: run the write benchmark on the GCP machine
 
 This file is for an AI agent that continues the work on the
 GCP machine. Read the repository's `CLAUDE.md` first, then
@@ -6,12 +6,12 @@ GCP machine. Read the repository's `CLAUDE.md` first, then
 
 ## 1. Context
 
-- `wbench/` is on `main`. It compares digres with PostgreSQL
+- `bench/suites/write/` is on `main`. It compares digres with PostgreSQL
   18 on writes, with each commit synced to disk on both.
 - The initial smoke test used 3-second runs on a WSL laptop.
   The current harness caps each run by transaction count.
 - The goal now: a full run on the GCP machine, and a results
-  file in `wbench/results-gcp/`, in the form of
+  file in `bench/suites/write/results-gcp/`, in the form of
   `bench/results-gcp/20261109-1920.md`.
 - The GCP machine of earlier runs was a Neoverse-V2 (ARM),
   4 cores, 15 GB. Verify what it is now.
@@ -24,21 +24,21 @@ GCP machine. Read the repository's `CLAUDE.md` first, then
    `-DNDEBUG`.
 3. Find PostgreSQL 18's bin: it must have `postgres`, `initdb`,
    `psql` and `pgbench`. `run.sh` uses
-   `../ext/pg18.6/install/bin` by default, 18.6 with no
+   `ext/pg18.6/install/bin` by default, 18.6 with no
    `--enable-cassert`; set `PGBIN` if it is elsewhere. Record
    which one you use.
 4. Measure the disk's sync cost:
-   `$PGBIN/pg_test_fsync -f wbench/build/fsync.test`. The
+   `$PGBIN/pg_test_fsync -f bench/suites/write/build/fsync.test`. The
    1-client `ins1` tps of both systems should be near its
    fdatasync rate. If digres is much faster, it does not sync:
    stop and report.
 5. Run a smoke test, to find setup problems quickly:
-   `W_TXNS=200 CLIENTS=1 COUNTS="0 1" wbench/run.sh`.
-6. Run the full benchmark (a few minutes): `wbench/run.sh >
-   wbench/build/full.log 2>&1`. Read the table at the end of
+   `W_TXNS=200 CLIENTS=1 COUNTS="0 1" bench/suites/write/run.sh`.
+6. Run the full benchmark (a few minutes): `bench/suites/write/run.sh >
+   bench/suites/write/build/full.log 2>&1`. Read the table at the end of
    the log.
 7. Write the results file
-   `wbench/results-gcp/<yyyymmdd-hhmm>.md`, with the content of
+   `bench/suites/write/results-gcp/<yyyymmdd-hhmm>.md`, with the content of
    "What the results file says" below.
 8. Commit the results on a working branch and push it. Wait
    for the user to request the merge into `main`.
@@ -70,7 +70,7 @@ GCP machine. Read the repository's `CLAUDE.md` first, then
   and shares the CPUs with the server. Say so in the results.
 - **Device count:** KB/txn is read from
   `/sys/dev/block/<major:minor>/stat` of the device under
-  `wbench/build`. Another process that writes to that device
+  `bench/suites/write/build`. Another process that writes to that device
   adds to it. Do not run other work during a run.
 - **CHECKPOINT is a no-op in digres**
   (`dg/src/backend/tcop/utility.c`, `T_CheckPointStmt`). The
@@ -79,7 +79,7 @@ GCP machine. Read the repository's `CLAUDE.md` first, then
 - **A failed run:** `run.sh` stops at the first error and names
   the log. A pgbench line `number of failed transactions` that
   is not 0 is an error to report, not to hide.
-- **Data on disk:** keep data and logs under `wbench/build/`,
+- **Data on disk:** keep data and logs under `bench/suites/write/build/`,
   never in `/tmp` (`CLAUDE.md`). Only the socket goes in
   `/tmp`.
 
@@ -91,5 +91,5 @@ GCP machine. Read the repository's `CLAUDE.md` first, then
   `shared_buffers`.
 - Space amplification: the size of `t` after the load and after
   compaction or `VACUUM`.
-- Links to `wbench/` from the top `README.md` and from
+- Links to `bench/suites/write/` from the top `README.md` and from
   `bench/README.md`.

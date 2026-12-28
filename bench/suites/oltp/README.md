@@ -1,4 +1,4 @@
-# bench.oltp
+# bench/suites/oltp
 
 The OLTP write mix of pgbench on PostgreSQL 18 and digres.
 
@@ -13,8 +13,8 @@ The OLTP write mix of pgbench on PostgreSQL 18 and digres.
 
 ## Run
 
-    bench.oltp/run.sh          both systems, and the ratio
-    bench.oltp/run.sh pg|dg    one system
+    bench/suites/oltp/run.sh          both systems, and the ratio
+    bench/suites/oltp/run.sh pg|dg    one system
 
 - Settings: `SCALE` (10), `CLIENTS` ("1 16"),
   `SECONDS_PER_RUN` (10), `ROUNDS` (3), `PORT`.
@@ -29,7 +29,7 @@ The OLTP write mix of pgbench on PostgreSQL 18 and digres.
   `bench/build/pg18`, else `ext/pg18.6/install`.
 - digres must be `dg/build/digres-release` (`make -C dg release
   -j4`). Rules for the builds are in
-  [`../bench.old/CODE.md`](../bench.old/CODE.md).
+  [`bench.old/CODE.md`](../../../bench.old/CODE.md).
 - Data directories and logs are under `build/run`, with one log
   for each run of pgbench.
 

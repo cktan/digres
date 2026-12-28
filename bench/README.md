@@ -203,7 +203,16 @@ the extra expression, so the ratios are a little high.
 [`LEAK.md`](LEAK.md) tells how to find a leak: reduce the
 workload to `rel`, then run it under valgrind.
 
-## 6. Benchmarks in other directories
+## 6. Suites in directories of their own
+
+- [`suites/oltp/`](suites/oltp/README.md): `pgbench`'s
+  `tpcb-like`, `simple-update` and `select-only`, on digres
+  and PostgreSQL 18.
+- [`suites/write/`](suites/write/README.md): inserts and
+  updates with 0 to 16 secondary indexes, and the bytes written
+  for each transaction.
+
+## 7. Benchmarks in other directories
 
 - `sm/sm1/bench/locktab_bench.cc`: the lock table of sm1 alone,
   with threads, and no session or wait. `make -C sm/sm1 -j4`
