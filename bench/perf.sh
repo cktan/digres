@@ -5,12 +5,16 @@
 # perf.sh -- keep track of digres's performance.
 #
 #   bench/perf.sh gate [BASE]   fail if the working tree is slower than BASE
+#   bench/perf.sh full          measure the working tree against PostgreSQL
 #   bench/perf.sh report        print history.tsv, by case
 #
 # gate builds the release server of BASE (by default the merge base with
 # origin/main) and of the working tree, and runs suites/gate.cases on
 # each in turn (README.md section 2). It takes about 20 minutes, and the
 # builds. It appends the working tree's medians to history.tsv.
+#
+# full runs the same cases on PostgreSQL 18, with durable commits, and on
+# the working tree. It fails no run: it records where digres stands.
 #
 # The exit status is 0 if nothing is slower, 1 if a case is, and 2 if
 # the run failed. REPS (3), SECS (30), WARM (10), SCALE (100),
@@ -59,7 +63,7 @@ binary_of() {
 # Run every case on side $2's server in round $1, a line each to runs.
 turn() {
   local round=$1 side=$2 name clients args tps log
-  server_start "$work/$side" "$work/data-$side"
+  start_side "$side"
   "$pgbin/pgbench" -M prepared -c 4 -j 4 -T "$warm" \
     > "$work/log/warm-$side-r$round.log" 2>&1 || die "the warm-up failed"
   while read -r name clients args; do
@@ -79,36 +83,48 @@ turn() {
   echo "perf: round $round, $side done" >&2
 }
 
-# Compare the working tree with commit $1.
-gate() {
-  local base commit side order round new
-  base=$(git -C "$repo" rev-parse --short=10 \
-    "${1:-$(git -C "$repo" merge-base HEAD origin/main)}^{commit}") ||
-    die "no such commit: ${1:-the merge base with origin/main}"
+# Start the server of side $1: PostgreSQL, or a digres binary.
+start_side() {
+  if [ "$1" = pg ]; then
+    server_start "$pgbin/postgres" "$work/data-pg" -c max_wal_size=8GB \
+      -c fsync=on -c synchronous_commit=on
+  else
+    server_start "$work/$1" "$work/data-$1"
+  fi
+}
+
+# Set commit to the working tree's, "+" if it has changes, take the lock,
+# and build the working tree's release server as $work/new.
+prepare() {
   commit=$(git -C "$repo" rev-parse --short=10 HEAD)
   git -C "$repo" diff --quiet HEAD -- ty sm sq aa fx dg || commit=$commit+
   mkdir -p "$work/log"
-  # One gate at a time: two would share the machine and the directory.
+  # One run at a time: two would share the machine and the directory.
   exec 9> "$work/lock"
-  flock -n 9 || die "another gate is running"
-
-  new=$work/new
+  flock -n 9 || die "another run is going on"
   echo "perf: building the working tree ($commit)" >&2
   make -C "$repo/dg" release -j4 > "$work/build-new.log" 2>&1 ||
     die "the build failed: $work/build-new.log"
-  cp "$repo/dg/build/digres-release" "$new"
-  cp "$(binary_of "$base")" "$work/base"
+  cp "$repo/dg/build/digres-release" "$work/new"
+}
 
+# Load each side of $@, then run every case on each, in $reps rounds.
+measure() {
+  local side round order
   PERF_SOCK=$(mktemp -d /tmp/perf.XXXXXX) # short path for the socket
   # Stop the server and drop the data, which is large, on any exit.
   trap 'server_stop; rm -rf "$PERF_SOCK" "$work"/data-*' EXIT
   trap 'exit 2' INT TERM
   export TMPDIR=$work
-  for side in base new; do
-    check_release "$work/$side"
+  for side in "$@"; do
     rm -f "$work/data-$side.log"
-    server_init "$work/$side" "$work/data-$side"
-    server_start "$work/$side" "$work/data-$side"
+    if [ "$side" = pg ]; then
+      pg_init "$work/data-pg"
+    else
+      check_release "$work/$side"
+      server_init "$work/$side" "$work/data-$side"
+    fi
+    start_side "$side"
     echo "perf: loading $side, scale $scale" >&2
     "$pgbin/pgbench" -i -I dtGvp -s "$scale" > "$work/log/load-$side.log" \
       2>&1 || die "the load failed: $work/log/load-$side.log"
@@ -118,28 +134,52 @@ gate() {
   rm -f "$work/runs"
   for round in $(seq "$reps"); do
     # Who goes first alternates, so a drift favours neither.
-    order="base new"
-    [ $((round % 2)) = 1 ] || order="new base"
+    order="$1 $2"
+    [ $((round % 2)) = 1 ] || order="$2 $1"
     for side in $order; do
       turn "$round" "$side"
     done
   done
+}
 
-  echo "gate: $commit against $base on $machine"
+# Run judge.py with $@, recording in history.tsv only a default run.
+record() {
   if [ "$reps $secs $warm $scale" = "3 30 10 100" ] &&
     [ -z "${SHARED_BUFFERS:-}" ]; then
     [ -f history.tsv ] ||
       printf 'date\tcommit\tmachine\tsuite\tcase\tclients\ttps\tverdict\n' \
         > history.tsv
-    ./judge.py "$work/runs" suites/gate.limits history.tsv \
-      "$(date -u +%Y-%m-%d)" "$commit" "$machine"
+    ./judge.py "$@" history.tsv "$(date -u +%Y-%m-%d)" "$commit" "$machine"
   else
-    ./judge.py "$work/runs" suites/gate.limits
+    ./judge.py "$@"
   fi
+}
+
+# Compare the working tree with commit $1.
+gate() {
+  local base commit
+  base=$(git -C "$repo" rev-parse --short=10 \
+    "${1:-$(git -C "$repo" merge-base HEAD origin/main)}^{commit}") ||
+    die "no such commit: ${1:-the merge base with origin/main}"
+  prepare
+  cp "$(binary_of "$base")" "$work/base"
+  measure base new
+  echo "gate: $commit against $base on $machine"
+  record "$work/runs" suites/gate.limits
+}
+
+# Compare the working tree with PostgreSQL.
+full() {
+  local commit
+  prepare
+  measure pg new
+  echo "full: $commit against PostgreSQL on $machine"
+  record --pg "$work/runs"
 }
 
 case ${1:-} in
   gate) gate "${2:-}" ;;
+  full) full ;;
   report) report ;;
-  *) die "usage: perf.sh gate [BASE] | report" ;;
+  *) die "usage: perf.sh gate [BASE] | full | report" ;;
 esac

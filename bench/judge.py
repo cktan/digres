@@ -5,11 +5,13 @@
 """judge.py -- say whether a gate run is a slowdown.
 
     judge.py RUNS LIMITS [HISTORY DATE COMMIT MACHINE]
+    judge.py --pg RUNS [HISTORY DATE COMMIT MACHINE]
 
 RUNS has a line a measurement: round, side (base or new), case,
 clients, tps. LIMITS has case, clients and the largest drop allowed,
 as a fraction. The exit status is 0 if no case is slower than its
-limit allows, 1 if one is, and 2 if RUNS is not whole.
+limit allows, 1 if one is, and 2 if RUNS is not whole. With --pg, the
+sides are pg and new, and no case fails.
 """
 
 import collections
@@ -28,6 +30,47 @@ def read_runs(path):
             runs.setdefault((case, clients), {}).setdefault(
                 rnd, {})[side] = float(tps)
     return runs
+
+
+def against_pg(runs):
+    """A row a case: case, clients, PostgreSQL's and digres's median
+    tps, and the median of each round's digres/PostgreSQL."""
+    rows = []
+    for key, rounds in runs.items():
+        if any(set(r) != {'pg', 'new'} for r in rounds.values()):
+            raise ValueError('%s %s: a round lacks a side' % key)
+        rows.append((*key,
+                     statistics.median(r['pg'] for r in rounds.values()),
+                     statistics.median(r['new'] for r in rounds.values()),
+                     statistics.median(r['new'] / r['pg']
+                                       for r in rounds.values())))
+    return rows
+
+
+def main_pg(argv):
+    """Print digres against PostgreSQL, and append both to the history."""
+    try:
+        rows = against_pg(read_runs(argv[0]))
+        if not rows:
+            raise ValueError('no measurement')
+    except (OSError, ValueError, ZeroDivisionError) as e:
+        print('judge: %s' % e, file=sys.stderr)
+        return 2
+    print('%-8s %7s %9s %9s %7s' %
+          ('case', 'clients', 'pg', 'digres', 'dg/pg'))
+    for case, clients, pg, new, ratio in rows:
+        print('%-8s %7s %9.0f %9.0f %6.0f%%' %
+              (case, clients, pg, new, ratio * 100))
+    if len(argv) > 1:
+        history, date, commit, machine = argv[1:5]
+        with open(history, 'a') as f:
+            for case, clients, pg, new, ratio in rows:
+                for suite, tps, note in (('full', new, '%.0f%% of pg' %
+                                          (ratio * 100)),
+                                         ('full-pg', pg, '-')):
+                    f.write('\t'.join([date, commit, machine, suite, case,
+                                       clients, '%.0f' % tps, note]) + '\n')
+    return 0
 
 
 def read_limits(path):
@@ -62,6 +105,8 @@ def judge(runs, limits):
 
 def main(argv):
     """Print the table, append to the history, and give the status."""
+    if argv[1:2] == ['--pg']:
+        return main_pg(argv[2:])
     try:
         rows = judge(read_runs(argv[1]), read_limits(argv[2]))
         if not rows:
