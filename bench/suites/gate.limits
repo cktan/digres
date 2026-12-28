@@ -1,0 +1,2 @@
+# The largest drop in tps the gate allows: case, clients, fraction.
+# A case with no line here has judge.py's DEFAULT_LIMIT, 0.07.

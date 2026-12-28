@@ -46,7 +46,66 @@ environment variables are.
   the server's with `perf stat -e instructions -p PID` over a
   fixed `pgbench -t N`.
 
-## 2. Query throughput: run.sh
+## 2. The performance gate: perf.sh
+
+The gate answers one question: is this code slower than the code
+on `main`? Run it before a merge into `main` that changes `ty/`,
+`sm/`, `dg/` or `fx/`.
+
+```
+bench/perf.sh gate          # against the merge base
+bench/perf.sh gate 249a48d  # against a commit
+bench/perf.sh report        # the history, case by case
+```
+
+It does these steps:
+
+1. Build the release server of the working tree.
+2. Build the release server of the base commit, in a worktree
+   under `build/perf/`. The binary is kept for the next run.
+3. Load one instance for each server: `pgbench` at scale 100.
+4. Run every case on each server, for 3 rounds of 30 s. The
+   server that goes first alternates.
+5. Take the ratio of the two servers in each round, then the
+   median of the ratios. `judge.py` does this.
+6. Fail if a case drops more than its limit.
+7. Append the medians of the working tree to `history.tsv`.
+
+A run takes about 20 minutes, and the builds. The exit status is
+0 if nothing is slower, 1 if a case is, and 2 if the run failed.
+
+| File | What it holds |
+|---|---|
+| `suites/gate.cases` | the cases: name, clients, `pgbench` arguments |
+| `suites/gate.limits` | the largest drop allowed for a case |
+| `history.tsv` | a line for each case of each gate run |
+| `test/judge.sh` | the test of `judge.py` |
+
+Rules for the gate:
+
+- Commit the new lines of `history.tsv` with the change.
+- A case runs with `pgbench`'s startup `VACUUM`. A run with
+  `-n` measures a different plan (`ISSUE.md` §2.17).
+- Compare only runs of the same length. Short runs and long
+  runs differ.
+- A run with other settings (`SECS`, `REPS`, `SCALE`) is not
+  recorded.
+- If the gate fails, fix the change, or record the cost and ask.
+  Do not raise a limit to make a run pass.
+
+A run of `main` against itself on 2026-12-28 moved no case by
+more than 2.8%. A single round moved by up to 5%. The limit of
+each case is 7% (`DEFAULT_LIMIT` in `judge.py`).
+
+The gate has limits of its own:
+
+- It sees only its cases. A `SELECT` of one key in a small hot
+  table has no case.
+- A slow drift under the limit passes each time. `report` shows
+  it.
+- Both servers share the machine with `pgbench`.
+
+## 3. Query throughput: run.sh
 
 `run.sh` is the main benchmark. It times five queries with
 `pgbench`: prepared statements, one client, `Q_SECONDS` (10)
@@ -86,7 +145,7 @@ The data is `usertable.csv.gz`, 10,000 users. `gen.py` writes
 it, the same each time. The results of past runs on GCP are in
 `results-gcp/`.
 
-## 3. Cost of one code path
+## 4. Cost of one code path
 
 These scripts start their own servers. Most count
 instructions, so the result does not change with the load on
@@ -132,7 +191,7 @@ each row. When every row meets the qual, the filter costs
 nothing that shows. The "not pushed" time includes the cost of
 the extra expression, so the ratios are a little high.
 
-## 4. Long runs and memory leaks
+## 5. Long runs and memory leaks
 
 | File | What it does |
 |---|---|
@@ -144,7 +203,7 @@ the extra expression, so the ratios are a little high.
 [`LEAK.md`](LEAK.md) tells how to find a leak: reduce the
 workload to `rel`, then run it under valgrind.
 
-## 5. Benchmarks in other directories
+## 6. Benchmarks in other directories
 
 - `sm/sm1/bench/locktab_bench.cc`: the lock table of sm1 alone,
   with threads, and no session or wait. `make -C sm/sm1 -j4`

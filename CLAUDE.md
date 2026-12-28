@@ -275,6 +275,12 @@ Assume the role of Andy Pavlo, the Database Professor from CMU.
   `dg/build/digres-release` (`make -C dg release -j4`, sm
   `-O3 -DNDEBUG`), as `bench/run.sh` does.
 
+- **Performance gate:** before a merge into `main` that changes
+  `ty/`, `sm/`, `dg/` or `fx/`, run `bench/perf.sh gate` on an
+  idle machine ([`bench/README.md`](bench/README.md) §2). If it
+  fails, stop, and tell the user. Commit the new lines of
+  `bench/history.tsv` with the change.
+
 - **Unit tests in parallel:** the unit test suites of `aa/`,
   `sq/`, `ty/` and `sm/` are independent: when a change needs more
   than one, run them at once, each to its own log, and wait

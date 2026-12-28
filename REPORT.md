@@ -88,7 +88,7 @@ On 2026-12-18, one release-build run with 2,000,000 rows
 measured 34.4 ms for `count(*) WHERE x < 1000` and 291.1 ms
 with `x + 0 < 1000`, which prevents pushdown and adds
 expression work. The pushed scan returned 2,000 rows.
-[Filter benchmark](bench/README.md#3-cost-of-one-code-path)
+[Filter benchmark](bench/README.md#4-cost-of-one-code-path)
 
 On 2026-12-19, the datum pin cut `count(*)` from 197 to
 116 ms and the pushed count with `x < 1000001` from 285 to

@@ -1,0 +1,9 @@
+# The cases of the performance gate, one a line:
+#   name  clients  pgbench arguments
+# Each runs with pgbench's startup vacuum, as the stock command does.
+tpcb     1
+tpcb    16
+tpcb    64
+insert   1   -f suites/insert.sql
+insert  16   -f suites/insert.sql
+select  16   -S

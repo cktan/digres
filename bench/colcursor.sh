@@ -13,7 +13,7 @@
 # PostgreSQL 18's bin, for psql and pgbench (../ext/pg18.6/install/bin).
 # SECONDS_PER (5) is the seconds of pgbench for each query: prepared, one
 # client. It prints a table: the average latency in ms of each pair, and
-# the ratio. The numbers are in README.md section 3. Runs on different
+# the ratio. The numbers are in README.md section 4. Runs on different
 # ports run at once; a second run on the same port refuses to start. It
 # exits 1, with pgbench's output, when a measurement fails, and exits 1
 # when a load fails.
