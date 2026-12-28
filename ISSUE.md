@@ -1131,8 +1131,8 @@ a quarter of the limit. Tests are in `fx/test/test_join.cc` and
 
 ### 1.27 A shutdown after `join.sql` aborts with a double free
 
-**Open (P1), reproduced 2026-12-28** at `b797e3e0`, debug
-build. Found by running, not by reading. The release build was
+**Open (P1), in progress, reproduced 2026-12-28** at
+`b797e3e0`, debug build. Found by running, not by reading. The release build was
 not tried.
 
 The server aborts in its fast shutdown with `double free or
