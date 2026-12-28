@@ -1892,17 +1892,31 @@ update in every transaction, so dead entries grow fast. A
 primary key lookup seeks to one row. The entries that the scan
 reads were not counted.
 
-**Not known.**
+**Cause, measured 2026-12-28.**
 
-- Why the estimate falls after `VACUUM`.
-- Whether the prepared statement keeps one plan for the whole
-  run. A 120 s run stayed slow, which suggests it.
+1. The estimate is the analyzed row count, scaled by the
+   table's bytes now (`smstore_estimate_size()`).
+2. `VACUUM` compacts the table and drops the dead versions. The
+   estimate of all rows falls from cost 1,412 to 1.74. That
+   estimate is right at that moment.
+3. The planner then picks the sequential scan. It did the same
+   just after the load.
+4. A prepared statement keeps that plan. After 20 s of updates,
+   the same session still scans sequentially, but a new plan
+   uses the index. Nothing invalidates the plan, because the
+   statistics do not change.
+5. Dead versions make the scan slow again within seconds.
 
-**Where to fix.**
+Time of `select * from pgbench_branches where bid = 7`:
 
-- Charge a sequential scan for what the LSM tree must read, not
-  for the live pages only.
-- Keep the estimate from falling after `VACUUM`.
+| when | index scan | sequential scan |
+|--|--|--|
+| just after `VACUUM` | 0.017 ms | 0.032 ms |
+| after 20 s of updates | 0.006 ms | 0.18 to 0.29 ms |
+
+**Where to fix.** Charge a sequential scan of an sm table more
+in the planner, so that it loses to a matching primary key even
+when the table is compact. The charge is not chosen or tested.
 
 Do not turn `enable_seqscan` off for the server. Queries that
 need a full scan would suffer.
