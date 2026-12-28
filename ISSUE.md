@@ -1167,6 +1167,61 @@ So a session was still open at the detach.
 shows. Which statement leaves the session open, or writes past
 a block, was not found. Run it under `valgrind` next.
 
+### 1.28 A row file takes writes after a failed one, and loses rows
+
+**Open (P3), in progress, reproduced 2026-12-28** at `5c0b3ff0`.
+Found by a check of sm0 against the fixes of hop, whose record
+files had the same fault in another form (HOP-088).
+
+`flush_buffer()` in `sm/sm0/src/rfile.cc` empties the write buffer
+before it writes. When the write fails, the rows of the buffer are
+gone, but the file takes the next row, and `rfile_close()` and
+`spill_close()` return 0. With 100 rows of 32 bytes, a buffer of
+256 bytes and one refused write, 99 puts and the close succeeded,
+and 91 rows came back.
+
+No caller is known to go on after a failed write: fx refuses it.
+
+**Closes it.** A row file whose write failed stays failed: each
+later write, flush and close returns -1.
+
+### 1.29 A spilled aggregation keeps a file on disk after it is read
+
+**Open (P3), in progress, reproduced 2026-12-28** at `5c0b3ff0`.
+
+A child of a grouped aggregation in `fx/src/fx_exec.cc` closes its
+source only in its destructor. Its spill file stays on disk, and
+counts against `temp_file_limit`, while its own children run.
+[`SPILL_PLAN.md`](fx/SPILL_PLAN.md) §5 says that fx deletes a file
+when a child has read it, and the join does.
+
+**Closes it.** A child closes its source at the end of its input.
+
+### 1.30 FX and sm0 do not clean up after some failed allocations
+
+**Open (P3), reproduced 2026-12-28** at `5c0b3ff0`, with an
+`operator new` that fails once at a given call.
+
+digres does not reach this: the new-handler of `sm1::attach`
+aborts the process ([`CODE.md`](sm/CODE.md)). It is for a program
+that uses fx alone, where `fx.h` promises `FX_ERR_NOMEM`.
+
+- `real_fd()` in `sm/sm0/src/vfd.cc` sets `fd` before it inserts
+  the slot in `lru`. If the insert throws, `sm_vfd_close()` later
+  erases an iterator that is freed: a use after free.
+- `sm_vfd_open()` loses the open fd if a later step throws, and
+  the file stays on disk.
+- `sm_vfd_close()` can throw in `free_slots.push_back()`. A
+  destructor calls it, so the process ends.
+- `rfilescan_open()` in `sm/sm0/src/rfile.cc` leaks its handle if
+  the scan cannot be made. The handle holds the registry, so no
+  file of it is deleted.
+- `new_row()` in `fx/src/fx_join.cc` leaks a block if
+  `blocks.emplace_back()` throws.
+
+**Closes it.** Either each step above is made safe, or `fx.h` says
+that fx needs a new-handler that aborts.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/privcheck.sh`, not by a review.
