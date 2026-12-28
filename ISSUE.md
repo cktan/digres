@@ -4526,10 +4526,11 @@ test passed. Only dg runs this test.
 
 ### dg issue 105: a kept size ages by the wall clock
 
-**Open (P3), seen in several runs of the full suite.** The check
-"a size taken again after 10 s" in `dg/test/server.sh` fails now
-and then. The estimate after the test's `pg_sleep(10.5)` is still
-the kept 40,000 rows, not 60,000. A rerun of dg's suite passes.
+**In progress since 2026-12-28.** Open (P3), seen in several
+runs of the full suite. The check "a size taken again after
+10 s" in `dg/test/server.sh` fails now and then. The estimate
+after the test's `pg_sleep(10.5)` is still the kept 40,000 rows,
+not 60,000. A rerun of dg's suite passes.
 
 **Cause.** A session keeps a table's size for `size_cache_age`,
 10 s. [`kept_estimate()`][kept-est] ages it by
