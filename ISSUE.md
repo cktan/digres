@@ -1129,6 +1129,44 @@ goes past its limit by part-full blocks only: at most 16 blocks,
 a quarter of the limit. Tests are in `fx/test/test_join.cc` and
 `dg/test/fx_scan.sh`.
 
+### 1.27 A shutdown after `join.sql` aborts with a double free
+
+**Open (P1), reproduced 2026-12-28** at `b797e3e0`, debug
+build. Found by running, not by reading. The release build was
+not tried.
+
+The server aborts in its fast shutdown with `double free or
+corruption (!prev)`.
+
+**Reproduce.** On a fresh data directory, start `dg/build/digres`,
+run these two files with `psql`, then send `SIGINT` to the
+server:
+
+```
+dg/test/pgregress/sql/test_setup.sql
+dg/test/pgregress/sql/join.sql
+```
+
+`make pgregress` does not show it.
+
+**Stack**, under `gdb`, outermost last:
+
+```
+free of std::vector<sm3::pin_t *>
+sm3::session_t::~session_t()      sm/sm3/src/catalog/internal.h
+sm3::session_close()              sm/sm3/src/catalog/session.cc
+sm_detach(env, force=1)           sm/src/sm.cc
+detach_sm()                       dg/.../utils/init/datadir.c
+proc_exit()
+ExitPostmaster()
+```
+
+So a session was still open at the detach.
+
+**Not known.** The free that fails may only be where the damage
+shows. Which statement leaves the session open, or writes past
+a block, was not found. Run it under `valgrind` next.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/privcheck.sh`, not by a review.
