@@ -925,10 +925,11 @@ past the last column. Each is accepted without the checks.
 
 ### 1.22 Wide-row `dg` tests fail when `sm` has `NDEBUG`
 
-**Open (P3), found by inspection of `397f983e` and `21b30211`.**
-Running `dg/test/estimate_drift.sh` or `dg/test/fx_decimal.sh`
-against a release build (or a `dg` build linked against an `sm`
-built without `DEBUG=1`) fails on the wide-row checks.
+**In progress since 2026-12-28.** Found by inspection of
+`397f983e` and `21b30211`. Running `dg/test/estimate_drift.sh`
+or `dg/test/fx_decimal.sh` against a release build (or a `dg`
+build linked against an `sm` built without `DEBUG=1`) fails on
+the wide-row checks.
 
 **Cause.** Both checks rely on debug
 [`rg_default_bytes`][rg-def-bytes] (1 MiB) sealing row groups,
