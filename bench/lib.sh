@@ -34,12 +34,22 @@ server_init() {
     die "initdb failed: $2.init.log"
 }
 
-# Start binary $1 on data directory $2, and wait until it accepts.
+# Make a PostgreSQL data directory $1.
+pg_init() {
+  rm -rf "$1"
+  "$pgbin/initdb" -D "$1" > "$1.init.log" 2>&1 ||
+    die "initdb failed: $1.init.log"
+}
+
+# Start binary $1 on data directory $2, and wait until it accepts; more
+# arguments go to the server.
 server_start() {
+  local bin=$1 data=$2
+  shift 2
   export PGHOST=$PERF_SOCK
-  "$1" -D "$2" -k "$PERF_SOCK" -p "$PGPORT" -c listen_addresses= \
-    -c shared_buffers="${SHARED_BUFFERS:-4GB}" -c max_connections=100 \
-    >> "$2.log" 2>&1 &
+  "$bin" -D "$data" -k "$PERF_SOCK" -p "$PGPORT" -c listen_addresses= \
+    -c shared_buffers="${SHARED_BUFFERS:-4GB}" -c max_connections=100 "$@" \
+    >> "$data.log" 2>&1 &
   server_pid=$!
   local i
   for i in $(seq 240); do
@@ -47,7 +57,7 @@ server_start() {
     kill -0 "$server_pid" 2> /dev/null || break
     sleep 0.5
   done
-  die "the server did not start: $2.log"
+  die "the server did not start: $data.log"
 }
 
 # Stop the server this script started, if one runs.

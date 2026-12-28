@@ -55,6 +55,7 @@ on `main`? Run it before a merge into `main` that changes `ty/`,
 ```
 bench/perf.sh gate          # against the merge base
 bench/perf.sh gate 249a48d  # against a commit
+bench/perf.sh full          # against PostgreSQL, for the record
 bench/perf.sh report        # the history, case by case
 ```
 
@@ -96,6 +97,10 @@ Rules for the gate:
 A run of `main` against itself on 2026-12-28 moved no case by
 more than 2.8%. A single round moved by up to 5%. The limit of
 each case is 7% (`DEFAULT_LIMIT` in `judge.py`).
+
+`full` runs the same cases on PostgreSQL 18, with durable
+commits, and on the working tree. It fails nothing. It records
+both in `history.tsv`, as suites `full` and `full-pg`.
 
 The gate has limits of its own:
 
