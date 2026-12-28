@@ -123,10 +123,10 @@ The batches of a source and a result are small (at most
 `FX_BATCH_MAX` rows) and not counted, as for an aggregate.
 
 The buffers of the files are not counted either. A file being
-written has a buffer of 64 KB, so the 16 files of a side take 1 MB
-at most. The buffers of the build side are freed when the build
-ends, before the probe side makes its own, and a child runs after
-both. A file being read has a buffer of 64 KB.
+written has a buffer of 64 KB, so the 16 files of a side take
+1 MB at most. The buffers of the build side are freed when the
+build ends, before the probe side makes its own, and a child runs
+after both. A file being read has a buffer of 64 KB.
 
 ## 5. The files
 

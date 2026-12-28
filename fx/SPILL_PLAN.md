@@ -174,8 +174,8 @@ level 0, a spill file at each level below.
 6. **Go down.** For each file, in order, open a child execution
    of the same plan over the records of the file, one level
    deeper. The child deletes the file when it has read it, before
-   its own children run. `fx_next` gives the child's results until
-   it ends, then closes it.
+   its own children run. `fx_next` gives the child's results
+   until it ends, then closes it.
 7. **The child's plan.** Its columns are the record's columns,
    its keys and aggregates are the same ones with new column
    numbers, and it has no filter. Its memory limit and its
@@ -267,9 +267,9 @@ Not tested: the level limit of 10 (it needs about 16^10 groups).
 
 ## 10. Later
 
-The Sort and fx now share sm0's row files. The hash join uses the
-same spill ([`JOIN_PLAN.md`](JOIN_PLAN.md)), and not yet its bloom
-filter (`spill_can_ignore`).
+The Sort and fx now share sm0's row files. The hash join uses
+the same spill ([`JOIN_PLAN.md`](JOIN_PLAN.md)), and not yet its
+bloom filter (`spill_can_ignore`).
 
 ## 11. Open points
 
