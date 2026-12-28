@@ -2,7 +2,7 @@
 # Copyright (c) 2026 CK Tan
 # SPDX-License-Identifier: MIT
 
-# Verify that ../../bench/colcursor.sh stops, with a failure, when a load
+# Verify that ../../bench/micro/colcursor.sh stops, with a failure, when a load
 # fails, and does not time a query on missing data.
 # 1. Make a tree with a copy of the script, and stubs for the release
 #    server, psql and pgbench: the server starts, psql says assertions are
@@ -15,8 +15,8 @@
 cd "$(dirname "$0")/.." || exit 1
 work=$PWD/build/test/colcursor
 rm -rf "$work"
-mkdir -p "$work/bench" "$work/dg/build" "$work/bin"
-cp ../bench/colcursor.sh "$work/bench/colcursor.sh"
+mkdir -p "$work/bench/micro" "$work/dg/build" "$work/bin"
+cp ../bench/micro/colcursor.sh "$work/bench/micro/colcursor.sh"
 failed=0
 
 # Step 1: the stubs. The server's log says it is ready, and it runs until
@@ -58,7 +58,7 @@ run_script() {
   : > "$work/pgbench.calls"
   STUB_LOAD_STATUS=$1 STUB_PGBENCH_CALLS=$work/pgbench.calls \
     PGBIN=$work/bin PORT=$2 SECONDS_PER=1 \
-    "$work/bench/colcursor.sh" > "$work/out.$1" 2> "$work/err.$1"
+    "$work/bench/micro/colcursor.sh" > "$work/out.$1" 2> "$work/err.$1"
   status=$?
   calls=$(wc -l < "$work/pgbench.calls")
 }

@@ -479,7 +479,7 @@ compacted, in the block cache:
   CURR's keys, and is not padded.
 - **A point read gains a little**, about 4% of the old bench's
   Q7
-  ([`../bench/old/DESIGN.md`](../bench/old/DESIGN.md#5-the-queries)
+  (`../bench/old/DESIGN.md`
   §5).
 - **In digres the scans gained less than these figures
   promised**: the old bench's Q1 stayed at 2.4 to 3.5 times
@@ -1474,7 +1474,7 @@ makes them too.
 ### 7.1 Why
 
 Two queries of the old bench
-([`../bench/old/DESIGN.md`](../bench/old/DESIGN.md#5-the-queries)
+(`../bench/old/DESIGN.md`
 §5):
 
 ```sql

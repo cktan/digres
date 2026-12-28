@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 # Verify that SERIALIZABLE lets one of two students take a class's last seat.
-# The statement is the soak's add_class (bench/soak/add_class.sql): a count
+# The statement is the soak's add_class (bench/leak/soak/add_class.sql): a count
 # of the class's rows by its index, and an insert ON CONFLICT DO NOTHING.
 # 1. Make enrollment and class, with an index on (class_id, student_id),
 #    once by btree and once by lsm; a class holds 3, and has 2.

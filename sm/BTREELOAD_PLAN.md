@@ -214,7 +214,7 @@ unique tree to row-by-row inserts.
 
 ## 5. Steps
 
-1. **Measure today.** Add a btree option to `bench/sortload.sh`:
+1. **Measure today.** Add a btree option to `bench/micro/sortload.sh`:
    one unique and one non-unique tree. → Check: digres's and
    PostgreSQL's instructions a row and time, recorded here.
 2. **sm1: a raw stream and `load_drain()`.** A stream declared
@@ -243,7 +243,7 @@ unique tree to row-by-row inserts.
 
 ## 6. Measured
 
-`bench/sortload.sh` with `KIND=btree`: a `COPY` of 5 million
+`bench/micro/sortload.sh` with `KIND=btree`: a `COPY` of 5 million
 rows in no key order into an empty table with a primary key, a
 unique tree on `email` and a tree on `n`. Median of 3 rounds:
 

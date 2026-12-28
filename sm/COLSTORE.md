@@ -1492,7 +1492,7 @@ bytes does.
 each row of an RG (`col_scan_next()`, `tup_encode()`). digres
 then decodes the tuple again (`sm_pin_deform()`). The tuple
 exists only to cross `sm.h`. On 2,000,000 rows of
-`../bench/colcursor.sh`'s table, release build, 2026-12-19
+`../bench/micro/colcursor.sh`'s table, release build, 2026-12-19
 (latency the mean of three 5 s runs of `pgbench`; shares of the
 time from `perf`):
 

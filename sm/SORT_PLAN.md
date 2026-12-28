@@ -434,7 +434,7 @@ budget's accounting in `sort_put`.
 
 ### 8.2 A load, measured
 
-`bench/sortload.sh`: a `COPY` of 5 million rows in no key order
+`bench/micro/sortload.sh`: a `COPY` of 5 million rows in no key order
 into an empty table with a primary key and two indexes, so three
 streams sort past the 256 MB budget. Server instructions and
 time, the median of 3, on 2026-11-07. digres before is

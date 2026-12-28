@@ -23,7 +23,7 @@ yet. [`dg/UNSUPPORTED.md`](dg/UNSUPPORTED.md) lists errors,
 warnings and differences from PostgreSQL. In the December
 2026 x86-64 run, digres took 1.00 to 3.62 times PostgreSQL's
 latency across five queries with one client
-([`benchmark report`](bench/results-gcp/20261215-1305.md)).
+([`benchmark report`](bench/results/20261215-1305.md)).
 [`PERF.md`](PERF.md) has the November results.
 [`sm/NEXT.md`](sm/NEXT.md) lists what comes next.
 

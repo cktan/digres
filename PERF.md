@@ -10,15 +10,15 @@ q3's instruction cost; other profiles are in
 Find how far digres is from PostgreSQL 18 on five simple queries,
 and what the gap is made of. Each query isolates one cost:
 
-- q0, `bench/q0-pkget.sql`: the cost of one row read by the
+- q0, `bench/queries/q0-pkget.sql`: the cost of one row read by the
   primary key.
-- q1, `bench/q1-sk10.sql`: the cost of a short index range (10
+- q1, `bench/queries/q1-sk10.sql`: the cost of a short index range (10
   entries on average).
-- q2, `bench/q2-sk180.sql`: the cost of a long index range (183
+- q2, `bench/queries/q2-sk180.sql`: the cost of a long index range (183
   entries).
-- q3, `bench/q3-skfetchrow.sql`: the cost of reading a table row
+- q3, `bench/queries/q3-skfetchrow.sql`: the cost of reading a table row
   after an index lookup.
-- q4, `bench/q4-seqscan.sql`: the cost of reading every row of
+- q4, `bench/queries/q4-seqscan.sql`: the cost of reading every row of
   the table, with no index.
 
 MariaDB with MyRocks (an LSM row store, as digres has) and with
@@ -228,7 +228,7 @@ costs; they need not agree.
   reported agreement with `perf stat` within 5%.
 
 digres is `digres-release` at `81aaf873`, PostgreSQL is 18.6,
-both on the data of `bench/load.sql` with btree indexes, on
+both on the data of `bench/queries/load.sql` with btree indexes, on
 aarch64 under WSL2, 2026-11-07.
 
 ### 1. Getting the keys, or reading the rows?

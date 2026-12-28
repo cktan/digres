@@ -9423,7 +9423,7 @@ benchmark's new Q7, 100 rows by key in one statement
   18's results and plans; each of six parts disabled fails it
   ([`INLIST.md`](INLIST.md#4-tests) §4).
 - **Measured**
-  ([`../bench/results/20261028-0854.md`](../bench/old/results/20261028-0854.md)):
+  (`../bench/results/20261028-0854.md`):
   Q7,
   2,749 transactions a second to PostgreSQL's 2,907 (0.95),
   an index scan on both; Q8, 16 clients with writes, 13,648
@@ -12153,7 +12153,7 @@ a point read was the plan. A statement that reads no row is a
 better instrument: the checks are most of what is left, so
 `perf stat` shows them, though it swings 2% on a point read.
 
-- **`../bench/privcheck.sh`**: an empty table, statements
+- **`../bench/leak/privcheck.sh`**: an empty table, statements
   `WHERE false`, and a point read of `narrow`, by the superuser
   and by a role, on `digres-release` and PostgreSQL 18. The
   superuser skips the checks, so a check is the role's count
@@ -13020,7 +13020,7 @@ reaper's pass beside the btree reaper's
   with the driver's verb `reap`; sm3's test of the pool's row
   pass. `rel` and dg's tests cannot see an OLD entry, and run
   the pass through their suites alone.
-- **Measured** by `bench/idxopen.sh`, which takes `COUNTS`,
+- **Measured** by `bench/micro/idxopen.sh`, which takes `COUNTS`,
   `UPDATED` and `DIGRES` now.
 
 ## Step 427: a disabled timeout leaves no timer set
@@ -13065,7 +13065,7 @@ the row went in and `waiting()` handed it again
 
 ## Step 429: an index scan with a null key reads nothing
 
-Issue 28, found by `bench/soak.sh`: a key of an index scan whose
+Issue 28, found by `bench/leak/soak.sh`: a key of an index scan whose
 value is null at run time, from an InitPlan that returned no
 row, gave the scan no bound, and every entry was read and
 refused. A delete took 141 ms on 100,000 rows, and grew with
@@ -14078,7 +14078,7 @@ measures of the moves into ty, steps 458 to 464.
   on one row: that run cost more than the rows it saved (9,000
   delta rows, `x < 1000`: 1.57 ms, against 1.37 ms with no test).
   The datums of the tests' columns are read alone, and compared
-  as ty compares (a NaN last). Now 1.14 ms (`bench/colcursor.sh`).
+  as ty compares (a NaN last). Now 1.14 ms (`bench/micro/colcursor.sh`).
 - **Found by the dg suite**: the filter kept the flags of the
   last row group, and `run_batch` read them for a delta row,
   which dropped the row. The delta test clears them. Test: the

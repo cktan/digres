@@ -1267,7 +1267,7 @@ files. No test in dg, which aborts by design.
 
 ## 2. Costs to profile
 
-Found 2026-11-06 by `bench/privcheck.sh`, not by a review.
+Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
 
 ### 2.1 A statement that reads nothing costs digres 12% more
 
@@ -1373,7 +1373,7 @@ reads nothing costs digres 1% less than PostgreSQL, and the same
 with 16 secondary indexes as with none. It was 12% more, and 3.5%
 more on 2026-11-06. The target is parity on `WHERE false`.
 
-**Measured again 2026-11-08** by `bench/idxopen.sh`, at
+**Measured again 2026-11-08** by `bench/micro/idxopen.sh`, at
 `823d0e85`, on the release build, aarch64. Instructions a
 statement, prepared, superuser, by index count. The text and
 tables below this one are the measure of 2026-11-06, kept as
@@ -1416,7 +1416,7 @@ the definition under the catalog's mutex: a commit of DDL
 releases the table-oid lock before it publishes, so a check
 without the mutex could keep the old definition.
 
-**Measured** by `bench/idxopen.sh`, on the data each run loaded.
+**Measured** by `bench/micro/idxopen.sh`, on the data each run loaded.
 Instructions a statement, prepared, superuser, on 2026-11-06.
 
 | Statement | Index kind | System | 0 | 1 | 4 | 16 |
@@ -1489,7 +1489,7 @@ isolation scenario cannot express this: the change is above sm1.
 
 ### 2.3 A point read's cost depends on the state of the data
 
-**Closed 2026-12-27: explained, and `bench/idxopen.sh` now
+**Closed 2026-12-27: explained, and `bench/micro/idxopen.sh` now
 measures a compacted store.** A point read searches each sorted
 run of the table's store that a lookup can visit. The index count
 adds nothing to a point read once the store is compacted.
@@ -1509,7 +1509,7 @@ adds nothing to a point read once the store is compacted.
 - A restart flushes the memtable, and leaves a level 0 file.
 
 **Measured** on one load, then in each state. Instructions a
-point read, as `bench/idxopen.sh` counts them, on the release
+point read, as `bench/micro/idxopen.sh` counts them, on the release
 build:
 
 | State | lsm, 0 indexes | lsm, 16 indexes | btree, 1 index |
@@ -1530,7 +1530,7 @@ with rows added that no read matches.
 
 **What is done.**
 
-1. `bench/idxopen.sh` runs `VACUUM` on each table after the
+1. `bench/micro/idxopen.sh` runs `VACUUM` on each table after the
    load. On digres, `VACUUM` compacts the store
    (`sm_tbl_compact()`).
 2. `tbl_compact()` ([`table.cc`][tbl-compact]) reaps the btree
@@ -1569,7 +1569,7 @@ its trees from the bottom up
 ([`sm/BTREEINDEX.md`](sm/BTREEINDEX.md#67-a-bulk-load-builds-the-tree-whole)
 §6.7).
 
-`bench/sortload.sh` with `KIND=btree`: a `COPY` of 5 million
+`bench/micro/sortload.sh` with `KIND=btree`: a `COPY` of 5 million
 rows, in no key order, into an empty table:
 
 ```sql
@@ -1905,7 +1905,7 @@ rel and dg cannot see a sync.
 ### 2.15 A statement that reads nothing costs digres 7% more again
 
 **Closed 2026-12-28 (was P2): explained, not fixed.** Found by
-`bench/idxopen.sh` on 2026-12-27. The `WHERE false` statement of
+`bench/micro/idxopen.sh` on 2026-12-27. The `WHERE false` statement of
 §2.2 costs digres 1.07 of PostgreSQL's. §2.2 was closed at 0.99
 of it, on 2026-11-08. Of the 2,000 instructions added, about
 1,400 are the machine's and about 600 the code's.
@@ -1957,7 +1957,7 @@ has.
 So parity needs RocksDB alone to take about 450 us or less.
 Today it takes about 1,250 us.
 
-[`bench/rocksdb-insert.cc`](bench/rocksdb-insert.cc) puts a
+[`bench/micro/rocksdb-insert.cc`](bench/micro/rocksdb-insert.cc) puts a
 row, puts a commit record and syncs, with no sm. Median tps of
 3 runs, syncs on, `WriteOptions.sync`:
 
@@ -1977,7 +1977,7 @@ row, puts a commit record and syncs, with no sm. Median tps of
 
 **In the server.** `fallocate` doubled tpcb-like tps at 1
 client, gave 0% to 18% at 16, and nothing at 64
-([`bench/results-gcp/20261226-sync.md`](bench/results-gcp/20261226-sync.md)).
+([`bench/results/20261226-sync.md`](bench/results/20261226-sync.md)).
 Three `kill -9` runs lost no commit, with `fallocate` and with
 reuse. Power loss was not tested.
 

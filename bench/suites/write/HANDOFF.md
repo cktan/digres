@@ -11,8 +11,8 @@ GCP machine. Read the repository's `CLAUDE.md` first, then
 - The initial smoke test used 3-second runs on a WSL laptop.
   The current harness caps each run by transaction count.
 - The goal now: a full run on the GCP machine, and a results
-  file in `bench/suites/write/results-gcp/`, in the form of
-  `bench/results-gcp/20261109-1920.md`.
+  file in `bench/suites/write/results/`, in the form of
+  `bench/results/20261109-1920.md`.
 - The GCP machine of earlier runs was a Neoverse-V2 (ARM),
   4 cores, 15 GB. Verify what it is now.
 
@@ -38,7 +38,7 @@ GCP machine. Read the repository's `CLAUDE.md` first, then
    bench/suites/write/build/full.log 2>&1`. Read the table at the end of
    the log.
 7. Write the results file
-   `bench/suites/write/results-gcp/<yyyymmdd-hhmm>.md`, with the content of
+   `bench/suites/write/results/<yyyymmdd-hhmm>.md`, with the content of
    "What the results file says" below.
 8. Commit the results on a working branch and push it. Wait
    for the user to request the merge into `main`.

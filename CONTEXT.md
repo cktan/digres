@@ -28,7 +28,7 @@ nothing and ran no benchmark.
 
 Latency over PostgreSQL 18.6, one client, 10,000 cached rows,
 x86-64
-([results](bench/results-gcp/20261215-1305.md)):
+([results](bench/results/20261215-1305.md)):
 
 | Query | LSM index | btree index |
 | --- | --: | --: |

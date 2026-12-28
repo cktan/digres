@@ -393,7 +393,7 @@ Owed, and blocking nothing above:
   `hint_queue_t` of keys, in sm1 (`sm1/src/db.h`): a buffer of
   32 MB and a filter of 1 MB (§4.6). Massif shows that buffer
   as 34 MB of the server's heap
-  ([`../bench/LEAK.md`](../bench/LEAK.md) §5). To find out:
+  ([`../bench/leak/LEAK.md`](../bench/leak/LEAK.md) §5). To find out:
   - whether one record holds both: a leaf is a fixed id, a row
     is a store and a key of any length;
   - which level owns the queue: sm1 knows no leaf, so a merged

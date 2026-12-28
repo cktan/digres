@@ -5,6 +5,18 @@ digres with PostgreSQL 18 on the same machine. Each script
 starts with a comment that tells how to run it and what its
 environment variables are.
 
+| Where | What it holds |
+|---|---|
+| `run.sh`, `perf.sh` | the two main entry points; `lib.sh` and `judge.py` serve `perf.sh` |
+| `queries/` | the queries and the data of `run.sh` |
+| `micro/` | scripts that measure the cost of one code path |
+| `leak/` | long runs and the search for memory leaks |
+| `suites/` | the cases of the gate, and the larger suites |
+| `results/` | the reports of past runs |
+| `test/` | the test of `judge.py` |
+| `DIARY.md` | one entry for each benchmark run |
+| `history.tsv` | a line for each case of each gate run |
+
 ## 1. Rules for every run
 
 - Use the optimized build, `dg/build/digres-release`
@@ -36,9 +48,8 @@ environment variables are.
 
   If `instructions` says `<not supported>`, as on a GCP
   `n4a-standard-4`, which has `cycles` alone, the instruction
-  counts cannot run there: `old/btree.sh`,
-  `old/relq6/run.sh`, and the scripts of "Cost of one
-  code path" that count instructions.
+  counts cannot run there: the scripts of "Cost of one code
+  path" that count instructions.
 - **On a machine whose clock varies** (a VM, a laptop),
   latency swings run to run with the same work. Compare
   instructions per statement instead: pin the server
@@ -131,7 +142,7 @@ DG_PORT=5432 PG_PORT=5433 make -j4 bench   # from the top
 `run.sh`. Both servers must run before you start it. The run
 does these steps on each server:
 
-1. Load the data again: `load.sql`.
+1. Load the data again: `queries/load.sql`.
 2. Run q0 and q4, which use no secondary index.
 3. Make the regular indexes: `mkregidx.sql`.
 4. Run q1 to q3.
@@ -152,13 +163,14 @@ RocksDB values ([`../sm/BTREEINDEX.md`](../sm/BTREEINDEX.md)).
 | `q3-skfetchrow.sql` | `phone` by `lastname`: an index, then each row |
 | `q4-seqscan.sql` | a sum over the whole table: a sequential scan |
 
-The data is `usertable.csv.gz`, 10,000 users. `gen.py` writes
-it, the same each time. The results of past runs on GCP are in
-`results-gcp/`.
+These files are in `queries/`. The data is `usertable.csv.gz`,
+10,000 users. `gen.py` writes it, the same each time. The results of past runs on GCP are in
+`results/`.
 
 ## 4. Cost of one code path
 
-These scripts start their own servers. Most count
+These scripts are in `micro/`, except `privcheck.sh`, which is
+in `leak/`. They start their own servers. Most count
 instructions, so the result does not change with the load on
 the machine.
 
@@ -167,7 +179,8 @@ the machine.
 | `sqbench.sh` | the parse of a large `SELECT ... AND false`: parser and planner only |
 | `sortload.sh` | a `COPY` of 5,000,000 rows into a table with three indexes; the sort spills (`KIND=lsm` or `btree`) |
 | `idxopen.sh` | what 0, 1, 4 or 16 secondary indexes cost a statement that uses none of them |
-| `privcheck.sh` | what privilege checks cost a role that is not a superuser |
+| `pgbench-tpcb.sh` | `tpcb-like` on digres and PostgreSQL 18, by scale and clients |
+| `rocksdb-insert.cc` | what an insert and commit cost in RocksDB alone |
 | `colcursor.sh` | scans of a column store table, with a qual the row cursor pushes into its filter and the same qual it cannot push |
 
 `colcursor.sh` compares a scan of digres with itself, as it
@@ -204,14 +217,16 @@ the extra expression, so the ratios are a little high.
 
 ## 5. Long runs and memory leaks
 
+These files are in `leak/`.
+
 | File | What it does |
 |---|---|
-| `soak.sh dg\|pg` | the school workload for 4 hours; samples memory and checks the data ([`SOAK.md`](SOAK.md), scripts in `soak/`) |
+| `soak.sh dg\|pg` | the school workload for 4 hours; samples memory and checks the data ([`SOAK.md`](leak/SOAK.md), scripts in `soak/`) |
 | `leakupd.sh` | asks if `UPDATE` grows the memory of digres, on a table of 1000 rows |
 | `leakrel.rel` | the same question through `sm.h` alone, with `rel` |
 | `leakrel2.rel` | the soak's updates through `sm.h` alone, with two tree indexes |
 
-[`LEAK.md`](LEAK.md) tells how to find a leak: reduce the
+[`LEAK.md`](leak/LEAK.md) tells how to find a leak: reduce the
 workload to `rel`, then run it under valgrind.
 
 ## 6. Suites in directories of their own
@@ -228,5 +243,10 @@ workload to `rel`, then run it under valgrind.
 - `sm/sm1/bench/locktab_bench.cc`: the lock table of sm1 alone,
   with threads, and no session or wait. `make -C sm/sm1 -j4`
   builds it as `sm/sm1/build/bench/locktab_bench`.
-- `old/`: an earlier set of benchmarks, with its own
-  [`README.md`](old/README.md).
+
+An earlier set of benchmarks, `old/`, was removed on 2026-12-28.
+Some design documents still name its files. To read one:
+
+```
+git show 64493dd9:bench/old/DESIGN.md
+```

@@ -62,7 +62,7 @@ Median tps of 3 runs of 20 s, each with `pgbench`'s vacuum:
 - **Code:** `6179d2df`, same machine and script as the baseline
   of 2026-12-26.
 - **Full figures:**
-  [`results-gcp/20261227-2157.md`](results-gcp/20261227-2157.md).
+  [`results/20261227-2157.md`](results/20261227-2157.md).
 
 | Scale | Clients | dg 12-26 | dg now | change | dg/pg 12-26 | dg/pg now |
 | --: | --: | --: | --: | --: | --: | --: |
@@ -106,7 +106,7 @@ Median tps of 3 runs of 20 s, each with `pgbench`'s vacuum:
 
 ## 2026-12-27: the insert in RocksDB alone, with no sm
 
-- **Code:** [`rocksdb-insert.cc`](rocksdb-insert.cc), same
+- **Code:** [`rocksdb-insert.cc`](micro/rocksdb-insert.cc), same
   machine. It puts a row, puts a commit record, and syncs. Its
   log writes match digres's within a few bytes.
 - **1 client, syncs on:**
@@ -211,7 +211,7 @@ Median tps of 3 runs, syncs on, `WriteOptions.sync`.
 - **Code:** `bad85488`, with experiment patches that are not in
   the tree. Same machine, scale 100.
 - **Full figures:**
-  [`results-gcp/20261226-sync.md`](results-gcp/20261226-sync.md).
+  [`results/20261226-sync.md`](results/20261226-sync.md).
 
 ### What we learned
 
@@ -233,7 +233,7 @@ Median tps of 3 runs, syncs on, `WriteOptions.sync`.
 - **Code:** `e8fadae1`, same machine and script as the baseline.
 - **Run:** `wal_init_zero=off`, then that and `wal_recycle=off`.
 - **Full figures:**
-  [`results-gcp/20261226-1711.md`](results-gcp/20261226-1711.md).
+  [`results/20261226-1711.md`](results/20261226-1711.md).
 
 ### What we learned
 
@@ -280,10 +280,10 @@ Median tps of 3 runs, syncs on, `WriteOptions.sync`.
 
 - **Code:** `815b41e3`, digres row store, release build.
 - **Against:** PostgreSQL 18.6, 4 Neoverse-V2 cores on GCP.
-- **Run:** `bench/pgbench-tpcb.sh`, scales 10 and 100, median
+- **Run:** `bench/micro/pgbench-tpcb.sh`, scales 10 and 100, median
   of 3 runs of 120 s, durable commits on both.
 - **Full figures:**
-  [`results-gcp/20261226-1051.md`](results-gcp/20261226-1051.md).
+  [`results/20261226-1051.md`](results/20261226-1051.md).
 
 | Scale | Clients | digres tps | PG 18 tps | digres/PG |
 | --: | --: | --: | --: | --: |

@@ -1,6 +1,6 @@
 # Parity with PostgreSQL on q1, q2 and q3 (btree indexes)
 
-Goal: digres runs `bench/q1-sk10.sql`, `q2-sk180.sql` and
+Goal: digres runs `bench/queries/q1-sk10.sql`, `q2-sk180.sql` and
 `q3-skfetchrow.sql` on btree indexes as fast as PostgreSQL 18.
 This document gives the profile, what was changed, and what is
 left. Written 2026-11-07 by a profile of `main` at 20f43e31.
@@ -9,7 +9,7 @@ left. Written 2026-11-07 by a profile of `main` at 20f43e31.
 
 - Box: GCP aarch64, 4 CPUs. Server pinned to CPU 2, pgbench to
   CPU 3. Both servers have `shared_buffers = 2GB`.
-- Data: `bench/load.sql`, 10,000 rows, then `mkbtidx.sql`, which
+- Data: `bench/queries/load.sql`, 10,000 rows, then `mkbtidx.sql`, which
   vacuums. So q1 reads 8 entries, q2 reads 183, q3 reads 8 rows.
 - Cost: user instructions a statement, from `perf stat
   --per-thread` on the server, for pgbench runs of 5,000 and
