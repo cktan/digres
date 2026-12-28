@@ -18,6 +18,7 @@
 
 #include <filesystem>
 #include <string>
+#include <unistd.h>
 
 #include <rocksdb/db.h>
 #include <rocksdb/file_system.h>
@@ -544,4 +545,24 @@ TEST_CASE("the temporary instance is on a file system that syncs nothing") {
   CHECK(f.home.env()->tmp->GetFileSystem()->Name() == nosync);
   CHECK(f.s->db->rdb->GetFileSystem()->Name() != nosync);
   CHECK(f.home.env()->root->GetFileSystem()->Name() != nosync);
+}
+
+TEST_CASE("the temporary instance's file system syncs no file by its name") {
+  // Verify a sync by a file's name does nothing in the temporary instance:
+  // RocksDB syncs each file a load ingests that way (ISSUE.md 2.14).
+  // 1. Attach a home with a database.
+  // 2. Sync a file that does not exist by the temporary instance's file
+  //    system: it succeeds, and makes no file, as it opens nothing.
+  // 3. Sync it by the database's: that one opens the file to sync it,
+  //    and so makes it.
+  temp_fixture_t f;
+  const std::string name = std::string(f.home.path()) + "/no-such-file";
+  rocksdb::FileOptions fo;
+  rocksdb::IOOptions io;
+  auto tmp_fs = f.home.env()->tmp->GetFileSystem();
+  CHECK(tmp_fs->SyncFile(name, fo, io, false, nullptr).ok());
+  CHECK(access(name.c_str(), F_OK) != 0);
+  auto db_fs = f.s->db->rdb->GetFileSystem();
+  CHECK(db_fs->SyncFile(name, fo, io, false, nullptr).ok());
+  CHECK(access(name.c_str(), F_OK) == 0);
 }

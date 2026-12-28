@@ -1734,10 +1734,10 @@ counts the syncs, as a test binary's `fsync` does nothing.
 
 ### 2.14 `nosync_fs_t` misses `SyncFile()`, so bulk-loading a temp table still syncs SST files
 
-**In progress since 2026-12-28.** Open (P3), found by
-inspection of `6d330226`. Bulk-loading into a temporary table
-(`COPY` into an empty temp table) still syncs each ingested SST
-file on disk under `base/pgsql_tmp/sm`.
+**Closed 2026-12-28 (was P3), found by inspection of
+`6d330226`.** Bulk-loading into a temporary table (`COPY` into an
+empty temp table) synced each ingested SST file on disk under
+`base/pgsql_tmp/sm`.
 
 **Cause.** [`nosync_fs_t`][nosync-fs] overrides only
 `NewWritableFile()` and `NewDirectory()`. It inherits
@@ -1749,10 +1749,19 @@ load, [`ingest()`][sm1-ingest] calls `IngestExternalFile()` with
 `ExternalSstFileIngestionJob` calls `fs_->SyncFile()` on every
 linked SST file, triggering real `fsync`/`fdatasync` calls.
 
-**What closes it.** In `nosync_fs_t`, override `SyncFile()` to
-return `IOStatus::OK()`, and override `ReopenWritableFile()` and
-`ReuseWritableFile()` to wrap the returned file in
-`nosync_file_t`.
+**The fix.** `nosync_fs_t` overrides `SyncFile()` to do
+nothing, and wraps the files of `ReopenWritableFile()` and
+`ReuseWritableFile()` in `nosync_file_t`
+([`TEMPTABLE.md`](sm/TEMPTABLE.md) §2).
+
+**Measured** on the release build: a `COPY` of 2,000,000 rows
+into an empty temporary table took a median of 1,679 ms before
+and 1,652 ms after, within noise on this machine. A disk that
+syncs slowly gains more.
+
+**Tests:** `sm/sm1/test/test_temp.cc`, "the temporary instance's
+file system syncs no file by its name". An isolation scenario,
+rel and dg cannot see a sync.
 
 [nosync-fs]: sm/sm1/src/env.cc#L107
 [sm1-ingest]: sm/sm1/src/load.cc#L338
