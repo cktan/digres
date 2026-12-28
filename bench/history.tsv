@@ -5,3 +5,15 @@ date	commit	machine	suite	case	clients	tps	verdict
 2026-12-28	249a48de26	aarch64-4cpu	gate	insert	1	2137	ok
 2026-12-28	249a48de26	aarch64-4cpu	gate	insert	16	13294	ok
 2026-12-28	249a48de26	aarch64-4cpu	gate	select	16	123349	ok
+2026-12-28	ad8ebc0ed2	aarch64-4cpu	full	tpcb	1	1207	88% of pg
+2026-12-28	ad8ebc0ed2	aarch64-4cpu	full-pg	tpcb	1	1387	-
+2026-12-28	ad8ebc0ed2	aarch64-4cpu	full	tpcb	16	4933	53% of pg
+2026-12-28	ad8ebc0ed2	aarch64-4cpu	full-pg	tpcb	16	9317	-
+2026-12-28	ad8ebc0ed2	aarch64-4cpu	full	tpcb	64	7444	55% of pg
+2026-12-28	ad8ebc0ed2	aarch64-4cpu	full-pg	tpcb	64	13429	-
+2026-12-28	ad8ebc0ed2	aarch64-4cpu	full	insert	1	2114	113% of pg
+2026-12-28	ad8ebc0ed2	aarch64-4cpu	full-pg	insert	1	1867	-
+2026-12-28	ad8ebc0ed2	aarch64-4cpu	full	insert	16	13248	94% of pg
+2026-12-28	ad8ebc0ed2	aarch64-4cpu	full-pg	insert	16	14124	-
+2026-12-28	ad8ebc0ed2	aarch64-4cpu	full	select	16	120833	98% of pg
+2026-12-28	ad8ebc0ed2	aarch64-4cpu	full-pg	select	16	123641	-
