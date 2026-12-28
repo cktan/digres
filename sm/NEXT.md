@@ -478,6 +478,18 @@ Owed, and blocking nothing above:
 
   Lean: keep it, unless it costs again; then store it unpadded,
   which keeps PostgreSQL's results.
+- **Idea: compress only large WAL records.** B-tree pages would
+  stay compressed, and small records, such as a commit, would
+  cost no compression. RocksDB has no size threshold:
+  `wal_compression` covers the whole database. A small patch
+  could add one without a format change. In
+  `ZSTDStreamingCompress::Compress()`, write an input under 2 KB
+  as a ZSTD raw block, which any ZSTD decoder reads. Not built
+  or tested. The test is on the whole record, and RocksDB merges
+  a write group into one. First measure the CPU that ZSTD takes
+  in a small-row insert and commit. Turning compression off
+  gained little on tpcb-like
+  ([results](../bench/results/20261226-sync.md)).
 
 ---
 

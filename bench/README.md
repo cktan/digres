@@ -231,6 +231,9 @@ workload to `rel`, then run it under valgrind.
 
 ## 6. Suites in directories of their own
 
+- [`suites/rowstore/`](suites/rowstore/README.md): the row
+  store benchmark, single-row inserts, updates and index reads,
+  on digres and PostgreSQL 18.
 - [`suites/oltp/`](suites/oltp/README.md): `pgbench`'s
   `tpcb-like`, `simple-update` and `select-only`, on digres
   and PostgreSQL 18.

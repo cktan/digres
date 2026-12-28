@@ -4,6 +4,30 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2026-12-28: the first run of the row store suite
+
+- **Code:** `2976420f`, release builds, against PostgreSQL 18.6.
+  10 million rows, 1, 16 and 64 clients, median of 3 runs of
+  60 s.
+- **Figures:** [`results/20261228-rowstore.md`](results/20261228-rowstore.md).
+
+### What we learned
+
+- digres leads all writes at 1 client: 1.15 to 2.82 times.
+- digres trails on insert at 64 clients: 0.87 with the primary
+  key, and 0.70 with 3 more indexes.
+- With 3 indexes, PostgreSQL loses 47% of its insert rate at 1
+  client, and 5% at 64. digres loses 18% and 24%.
+- digres trails on all reads at 1 client: 0.44 to 0.83 times.
+  The 100-row range is the worst.
+- After a load and `CHECKPOINT`, digres keeps gigabytes of
+  RocksDB log until a restart. The `pk` base went from 2.9 GB
+  to 1.4 GB ([`ISSUE.md`](../ISSUE.md) §2.21).
+
+### Next
+
+- Profile the insert at 64 clients, and the 100-row range.
+
 ## 2026-12-28: no scan for a write by a unique key
 
 - **Code:** `wip-sm-seqscan-cost` against `main`, release
