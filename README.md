@@ -176,6 +176,10 @@ Start with [`sm/README.md`](sm/README.md). Before changing code,
 read [`sm/CODE.md`](sm/CODE.md) for `sm/`, `aa/` and `ty/`, or
 [`dg/CODE.md`](dg/CODE.md) for `dg/`.
 
+Browse the visual guides on
+[GitHub Pages](https://cktan.github.io/digres/), starting with
+[Column Store](https://cktan.github.io/digres/COLSTORE.html).
+
 | Document | What it holds |
 | --- | --- |
 | [`sm/README.md`](sm/README.md) | the stack's levels, and each one's design document |

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>digres Guides</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sofia+Sans+Condensed:wght@700;800&family=Instrument+Sans:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#120d0b);--ink:light-dark(#111,#f3ece8);--mute:light-dark(#5c5c5c,#b3a7a1);--rule:light-dark(#e3e3e3,#33292499);--soft:light-dark(#f6f4f2,#1d1613);--red:light-dark(#e63d12,#ff6a3d);--redsoft:light-dark(#ffe9e2,#3a1a10);--code:light-dark(#f3f1ef,#1f1814)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.6 "Instrument Sans",system-ui,sans-serif;overflow-x:clip;margin:0}
+.band{padding-block:clamp(24px,3.5vw,52px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1180px;margin:0 auto}
+h1,h2,h3{font-family:"Sofia Sans Condensed","Arial Narrow",sans-serif;font-weight:800;line-height:1.05;letter-spacing:-.02em;margin:0}
+h1{font-size:clamp(40px,6vw,64px)}
+h2{font-size:clamp(28px,3.2vw,38px);margin-bottom:18px}
+p{margin:0 0 12px;max-width:70ch}
+.lede{font-size:clamp(17px,1.6vw,20px);max-width:62ch;margin-top:14px}
+.head{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:24px;align-items:end;border-bottom:3px solid var(--ink);padding-bottom:18px}
+.repo{font-size:15px}
+.repo a{color:var(--ink);text-decoration:none;border-bottom:2px solid var(--red);font-weight:600}
+section{border-top:1px solid var(--rule)}
+.guides{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:20px;list-style:none;padding:0;margin:0}
+.card{display:flex;flex-direction:column;gap:10px;padding:22px 24px;background:var(--soft);border:1px solid var(--rule);border-left:4px solid var(--red);border-radius:6px;text-decoration:none;color:var(--ink);transition:border-color .15s ease,background-color .15s ease}
+.card:hover{background:var(--redsoft);border-color:var(--red)}
+.card h3{font-size:26px}
+.card p{margin:0;font-size:15px;color:var(--mute)}
+.meta{margin-top:auto;padding-top:6px;font-size:13px;color:var(--mute)}
+.meta code{font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--code);padding:1px 4px;border-radius:3px;color:var(--ink)}
+.foot{color:var(--mute);font-size:14px}
+.foot a{color:var(--ink);text-decoration:none;border-bottom:1px solid var(--rule)}
+.foot a:hover{border-bottom-color:var(--red)}
+@media(max-width:860px){.head{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+
+<div class="band"><div class="wrap">
+  <div class="head">
+    <div>
+      <h1>digres</h1>
+      <p class="lede">Postgres reimagined, with a different process model, a key-value storage engine and a column store.</p>
+    </div>
+    <div class="repo"><a href="https://github.com/cktan/digres">GitHub repository &rarr;</a></div>
+  </div>
+</div></div>
+
+<section class="band"><div class="wrap">
+  <h2>Guides</h2>
+  <ul class="guides">
+    <li>
+      <a class="card" href="COLSTORE.html">
+        <h3>The Column Store</h3>
+        <p>A table kept column by column in immutable files: delta store, sealing, MVCC snapshots, row-group compaction, elimination, and scan pruning.</p>
+        <div class="meta">Source: <code>sm/COLSTORE.md</code></div>
+      </a>
+    </li>
+  </ul>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <p class="foot">Design notes and source live in <a href="https://github.com/cktan/digres">cktan/digres</a>.</p>
+</div></section>
+
+</body>
+</html>

@@ -27,6 +27,7 @@ p{margin:0 0 12px;max-width:70ch}
 .lede{font-size:clamp(17px,1.6vw,20px);max-width:62ch;margin-top:14px}
 .state{color:var(--mute);font-size:14px;margin-top:10px}
 .head{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:24px;align-items:end;border-bottom:3px solid var(--ink);padding-bottom:18px}
+.back{margin:0 0 8px;font-size:14px}.back a{color:var(--mute);text-decoration:none;border-bottom:1px solid var(--rule)}.back a:hover{color:var(--ink);border-bottom-color:var(--red)}
 .figs{display:grid;grid-template-columns:repeat(3,max-content);gap:8px 28px;text-align:right}
 .figs b{display:block;font:800 34px/1 "Sofia Sans Condensed",sans-serif;color:var(--red)}
 .figs span{font-size:13px;color:var(--mute)}
@@ -58,6 +59,7 @@ ul{margin:0 0 12px;padding-left:20px}li{margin-bottom:6px;max-width:70ch}
 <div class="band"><div class="wrap">
   <div class="head">
     <div>
+      <p class="back"><a href="index.html">&larr; digres guides</a></p>
       <h1>The Column Store</h1>
       <p class="lede">A table kept column by column in immutable files. Writes land in a small row store; a background sealer packs them into row groups; every read is a scan that skips the row groups its predicate cannot match.</p>
       <p class="state">Source: <code>sm/COLSTORE.md</code>, as it stands on <code>main</code> (128 MB row group limit, places named <code>(rg_id, ver, rno)</code>). Long values over 2,048 bytes are planned in <code>sm/COLANNEX_PLAN.md</code>.</p>
