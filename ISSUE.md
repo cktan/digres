@@ -1209,28 +1209,43 @@ the files go.
 
 ### 1.30 FX and sm0 do not clean up after some failed allocations
 
-**Open (P3), in progress, reproduced 2026-12-28** at `5c0b3ff0`, with an
+**Closed 2026-12-28 (was P3), reproduced on `5c0b3ff0`,** with an
 `operator new` that fails once at a given call.
 
 digres does not reach this: the new-handler of `sm1::attach`
 aborts the process ([`CODE.md`](sm/CODE.md)). It is for a program
 that uses fx alone, where `fx.h` promises `FX_ERR_NOMEM`.
 
-- `real_fd()` in `sm/sm0/src/vfd.cc` sets `fd` before it inserts
-  the slot in `lru`. If the insert throws, `sm_vfd_close()` later
-  erases an iterator that is freed: a use after free.
-- `sm_vfd_open()` loses the open fd if a later step throws, and
-  the file stays on disk.
-- `sm_vfd_close()` can throw in `free_slots.push_back()`. A
-  destructor calls it, so the process ends.
-- `rfilescan_open()` in `sm/sm0/src/rfile.cc` leaks its handle if
-  the scan cannot be made. The handle holds the registry, so no
-  file of it is deleted.
-- `new_row()` in `fx/src/fx_join.cc` leaks a block if
-  `blocks.emplace_back()` throws.
+**Cause.**
 
-**Closes it.** Either each step above is made safe, or `fx.h` says
-that fx needs a new-handler that aborts.
+- `real_fd()` in `sm/sm0/src/vfd.cc` set `fd` before it inserted
+  the slot in `lru`. If the insert threw, `sm_vfd_close()` later
+  erased an iterator that was freed: a use after free.
+- `sm_vfd_open()` lost the open fd if a later step threw, and the
+  file stayed on disk.
+- `sm_vfd_close()` could throw in `free_slots.push_back()`. A
+  destructor calls it, so the process ended.
+- `rfilescan_open()` in `sm/sm0/src/rfile.cc` leaked its handle
+  if the scan could not be made. The handle holds the registry,
+  so no file of it was deleted.
+- `new_row()` in `fx/src/fx_join.cc` leaked a block if
+  `blocks.emplace_back()` threw. By reading: `open_next_child()`
+  could leak a source, and `setup()` in `fx_exec.cc` a program.
+
+**The fix.** No `catch` is added in sm0, as its rules say.
+
+- A slot of the fd cache owns one list node for its life. The
+  node moves between the lists of open, evicted and free slots,
+  which takes no memory. An open makes its slot before it opens
+  the file.
+- `flush_buffer()` keeps its bytes until they are written, so a
+  throw on the way loses no row.
+- The rest have an owner before the next step that can fail.
+
+**Tests.** sm0: "spill: an allocation failure over one fd". fx:
+"nomem: a join and an aggregation that spill" fails each
+allocation in turn, and checks the error, the blocks and the
+files. No test in dg, which aborts by design.
 
 ## 2. Costs to profile
 

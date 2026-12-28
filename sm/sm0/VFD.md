@@ -43,9 +43,11 @@ letting one go is a decrement. `sm_fd_held()` reads it.
 ceiling as well. The cache is a table of virtual fds -- a
 virtual fd is its slot's number plus one, and a closed one's
 slot is given out again -- and a `std::list` of the slots whose
-file is really open, most recently used first. Each open slot
-keeps its place in the list, so a use moves it to the front by
-`splice()`, without a search or an allocation.
+file is really open, most recently used first. Two more lists
+have the slots whose file is closed for room, and the free slots.
+Each slot has one node for its life, and keeps its place. A use,
+an eviction, a reopen and a close move the node by `splice()`,
+without a search or an allocation, so none can fail half done.
 
 - **Use** of a virtual fd moves it to the front of the list; if
   its file was closed, it is opened again first, with the flags

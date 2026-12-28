@@ -215,12 +215,12 @@ int write_out(rfile_t *f, const char *data, size_t n) {
   if (0 == write_at_end(f->reg, f->id, data, n)) {
     return 0;
   }
+  f->wbuf = bytes_t{};
+  f->wtop = 0;
   rfile_entry_t &e = entry_of(f);
   e.failed = true;
   e.why = errnum();
   e.why_msg = errmsg();
-  f->wbuf = bytes_t{};
-  f->wtop = 0;
   return -1;
 }
 
@@ -232,9 +232,11 @@ int flush_buffer(rfile_t *f) {
   if (0 == f->wtop) {
     return 0;
   }
-  const size_t n = f->wtop;
+  if (0 != write_out(f, f->wbuf.p.get(), f->wtop)) {
+    return -1;
+  }
   f->wtop = 0;
-  return write_out(f, f->wbuf.p.get(), n);
+  return 0;
 }
 
 /* Make room for n more bytes in the write buffer. */
@@ -503,11 +505,11 @@ int rfile_close(rfile_t *file, bool dispose) {
 }
 
 int rfilescan_start(rfile_t *file, rfilescan_t *&out) {
-  auto *s = new rfilescan_t;
+  auto s = std::make_unique<rfilescan_t>();
   s->file = file;
   s->raw = file->raw;
-  file->scans.push_back(s);
-  out = s;
+  file->scans.push_back(s.get());
+  out = s.release();
   return 0;
 }
 
@@ -516,9 +518,12 @@ int rfilescan_open(rfile_registry_t *reg, int id, rfilescan_t *&out) {
   if (0 != rfile_open(reg, id, f)) {
     return -1;
   }
+  // The handle closes if the scan cannot be made: it holds the registry.
+  rfile_ptr_t hold(f);
   rfilescan_t *s = nullptr;
   rfilescan_start(f, s);
   s->owns_file = true;
+  hold.release();
   out = s;
   return 0;
 }

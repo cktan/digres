@@ -1,0 +1,179 @@
+/*
+ * Copyright (c) 2026 CK Tan
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * test_nomem.cc -- an allocation that fails, at each point of a join and of
+ * an aggregation that spill (fx.h: FX_ERR_NOMEM).
+ */
+#include <stdlib.h>
+
+#include <new>
+#include <vector>
+
+#include "doctest.h"
+#include "fake_spill.h"
+#include "fx.h"
+#include "mem_source.h"
+
+namespace {
+
+/*
+ * Allocations until the next one fails, -1 for none, and the blocks this
+ * thread has: the test program's operator new and delete count them.
+ */
+thread_local long fail_in = -1;
+thread_local long blocks = 0;
+
+/* Count an allocation of n bytes, and make it, or fail if it is its turn. */
+void *take(std::size_t n) {
+  if (0 == fail_in) {
+    fail_in = -1;
+    throw std::bad_alloc();
+  }
+  if (fail_in > 0)
+    --fail_in;
+  void *p = malloc(0 == n ? 1 : n);
+  if (nullptr == p)
+    throw std::bad_alloc();
+  ++blocks;
+  return p;
+}
+
+/* Count a block that goes, and free it. */
+void give_back(void *p) {
+  if (nullptr != p)
+    --blocks;
+  free(p);
+}
+
+} // namespace
+
+/* The program's operator new and delete: as the default, but they count. */
+void *operator new(std::size_t n) { return take(n); }
+void *operator new[](std::size_t n) { return take(n); }
+void operator delete(void *p) noexcept { give_back(p); }
+void operator delete[](void *p) noexcept { give_back(p); }
+void operator delete(void *p, std::size_t) noexcept { give_back(p); }
+void operator delete[](void *p, std::size_t) noexcept { give_back(p); }
+
+namespace {
+
+/* A source of n rows of (key, i), of keys 0 to keys - 1, 50 a batch. */
+mem_source_t rows_of(int n, int keys) {
+  mem_source_t s;
+  for (int from = 0; from < n; from += 50) {
+    std::vector<int64_t> k, v;
+    for (int i = from; i < n && i < from + 50; ++i) {
+      k.push_back(i * 7919 % keys);
+      v.push_back(i);
+    }
+    mem_batch_t b;
+    b.n = static_cast<uint32_t>(k.size());
+    b.cols = {col_of(k), col_of(v)};
+    s.batches.push_back(b);
+  }
+  return s;
+}
+
+/* What a run gave: the rows it made, or -1, and whether an allocation of it
+ * failed. */
+struct outcome_t {
+  long rows = 0;
+  bool hit = false;
+};
+
+/* Read every batch of x with next, and count the rows: -1 on failure. */
+template <class X> long count_rows(X *x, int (*next)(X *, fx_result_t &)) {
+  fx_result_t r;
+  long rows = 0;
+  int rc;
+  while (0 == (rc = next(x, r)))
+    rows += r.n;
+  return rc < 0 ? -1 : rows;
+}
+
+/* Run a full join that spills, with the n-th allocation of fx failing. */
+outcome_t run_join(const fx_spill_t &spill, long n) {
+  fx_join_plan_t plan;
+  plan.kind = FX_JOIN_FULL;
+  plan.probe_columns = plan.build_columns = {TY_EVAL_I64, TY_EVAL_I64};
+  plan.probe_keys = plan.build_keys = {0};
+  plan.memory_limit = 3000;
+  plan.spill = spill;
+  mem_source_t build = rows_of(200, 200), probe = rows_of(250, 250);
+  outcome_t o;
+  fx_join_t *j = nullptr;
+  fail_in = n;
+  o.rows = 0 != fx_join_open(plan, mem_src(build), mem_src(probe), j)
+               ? -1
+               : count_rows(j, fx_join_next);
+  fx_join_close(j);
+  o.hit = fail_in < 0;
+  fail_in = -1;
+  CHECK(1 == build.closed);
+  CHECK(1 == probe.closed);
+  return o;
+}
+
+/* Run a group by that spills, with the n-th allocation of fx failing. */
+outcome_t run_groups(const fx_spill_t &spill, long n) {
+  fx_plan_t plan;
+  plan.columns = {TY_EVAL_I64, TY_EVAL_I64};
+  plan.group_cols = {0};
+  plan.aggs = {{FX_AGG_COUNT_STAR, -1}, {FX_AGG_MAX, 1}};
+  plan.memory_limit = 3000;
+  plan.spill = spill;
+  mem_source_t src = rows_of(400, 200);
+  outcome_t o;
+  fx_exec_t *x = nullptr;
+  fail_in = n;
+  o.rows = 0 != fx_open(plan, mem_src(src), x) ? -1 : count_rows(x, fx_next);
+  fx_close(x);
+  o.hit = fail_in < 0;
+  fail_in = -1;
+  CHECK(1 == src.closed);
+  return o;
+}
+
+} // namespace
+
+// Verify a failed allocation at any point of a join or an aggregation that
+// spills is FX_ERR_NOMEM, and leaves no memory and no file (ISSUE.md 1.30).
+// 1. Run each once with no failure: it spills, and gives its rows.
+// 2. For n from 0, run it with its n-th allocation failing, until n is past
+//    the last.
+// 3. Confirm each run failed with FX_ERR_NOMEM, closed its sources, freed
+//    every block and deleted every file, and that the last gave the rows.
+TEST_CASE("nomem: a join and an aggregation that spill") {
+  const auto runs = {std::make_pair(run_join, 250L),
+                     std::make_pair(run_groups, 200L)};
+  for (const auto &[run, rows] : runs) {
+    INFO("rows ", rows);
+    fake_spill_t fake;
+    fx_spill_t spill = spill_of(fake);
+    spill.gone = nullptr; /* it must not fail, and the fake's allocates */
+    // 1.
+    CHECK(rows == run(spill, -1).rows);
+    REQUIRE(fake.grows > 16);
+    // 2.
+    long n = 0;
+    for (;; ++n) {
+      const long before = blocks;
+      const outcome_t o = run(spill, n);
+      const long after = blocks;
+      if (!o.hit) {
+        CHECK(rows == o.rows);
+        break;
+      }
+      // 3.
+      INFO("allocation ", n);
+      REQUIRE(-1 == o.rows);
+      REQUIRE(FX_ERR_NOMEM == fx_errnum());
+      REQUIRE(before == after);
+      REQUIRE(0 == fake.live());
+    }
+    CHECK(n > 500);
+  }
+}

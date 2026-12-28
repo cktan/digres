@@ -83,10 +83,12 @@ struct dir_t {
 
 /* A registry in dir. */
 sm0::rfile_registry_ptr_t make_registry(const std::string &dir,
-                                        size_t buffer_bytes = 4096) {
+                                        size_t buffer_bytes = 4096,
+                                        int fd_share = 4) {
   sm0::rfile_options_t opt;
   opt.dir = dir;
   opt.buffer_bytes = buffer_bytes;
+  opt.fd_share = fd_share;
   sm0::rfile_registry_ptr_t reg;
   REQUIRE(0 == sm0::rfile_registry_open(opt, reg));
   return reg;
@@ -421,6 +423,62 @@ TEST_CASE("spill: an allocation failure at any point") {
     CHECK(0 == dir.files());
   }
   CHECK(fails > 10);
+  CHECK(!failed);
+}
+
+// Verify an allocation failure at any point of a spill that is written and
+// read back over one real fd leaves no file: each file is closed for want of
+// an fd, and reopened (ISSUE.md 1.30).
+// 1. For n from 0, open a spill of 4 buckets whose registry has a share of
+//    1 fd, fail the n-th allocation from there, put 40 records, close the
+//    spill, and read each bucket.
+// 2. Let the spill and the registry go, and confirm no file is left.
+// 3. End when n is past the last allocation, and confirm that run read all
+//    the records.
+TEST_CASE("spill: an allocation failure over one fd") {
+  dir_t dir;
+  bool failed = true;
+  int fails = 0;
+  for (long n = 0; failed && n < 1000; n++) {
+    failed = false;
+    int rows = 0;
+    {
+      auto reg = make_registry(dir.path, 64, 1);
+      sm0::spill_ptr_t sp;
+      sm0::spill_options_t opt;
+      opt.buckets = 4;
+      fail_in = n;
+      // No check of doctest's here: it would catch the failure.
+      try {
+        int rc = sm0::spill_open(reg.get(), opt, sp);
+        for (int i = 0; 0 == rc && i < 40; i++) {
+          rc = sm0::spill_put(sp.get(), i, "a record");
+        }
+        if (0 == rc) {
+          rc = sm0::spill_close(sp.get());
+        }
+        for (int b = 0; 0 == rc && b < 4; b++) {
+          sm0::rfilescan_t *s = nullptr;
+          rc = sm0::rfilescan_open(reg.get(), sm0::spill_rfile_id(sp.get(), b),
+                                   s);
+          const sm0::rfilescan_ptr_t scan(s);
+          const void *rec;
+          uint32_t len;
+          uint64_t hval;
+          while (0 == rc && 0 == sm0::rfilescan_next(s, rec, len, hval)) {
+            rows++;
+          }
+        }
+      } catch (const std::bad_alloc &) {
+        failed = true;
+        fails++;
+      }
+      fail_in = -1;
+    }
+    CHECK(0 == dir.files());
+    CHECK((failed || 40 == rows));
+  }
+  CHECK(fails > 20);
   CHECK(!failed);
 }
 

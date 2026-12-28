@@ -978,6 +978,9 @@ int setup(fx_exec_t &x) {
     if (col.used)
       col.merged.resize(FX_BATCH_MAX);
   }
+  // The room is made first, so that a program made has a place.
+  x.calc_prog.reserve(plan.calcs.size());
+  x.calc_run.reserve(plan.calcs.size());
   for (size_t k = 0; k < plan.calcs.size(); ++k) {
     ty_prog_t *prog = nullptr;
     ty_run_t *run = nullptr;

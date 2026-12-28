@@ -79,21 +79,27 @@ int fail_errno(int err, const std::string &what) {
 
 /* One virtual fd of a cache. */
 struct vfd_slot_t {
-  std::string path; /* empty while the slot is free */
-  int flags = 0;    /* for a reopen */
+  std::string path;
+  int flags = 0; /* for a reopen */
   mode_t mode = 0;
   int fd = -1; /* the real fd, -1 while evicted */
   bool used = false;
-  std::list<int>::iterator lru; /* its place in the cache's lru, if fd >= 0 */
+  std::list<int>::iterator node; /* its node, in one of the cache's lists */
 };
 
-/* A thread's cache. A virtual fd is its slot's index plus one. */
+/*
+ * A thread's cache. A virtual fd is its slot's index plus one. Each slot has
+ * one node for its life, with its index, in one of three lists. A change of
+ * state moves the node, which takes no memory: a reopen, an eviction and a
+ * close cannot fail half done.
+ */
 struct sm_vfd_cache_t {
   int share;
   int reserved = 0; /* fds counted for the caller: sm_vfd_open_real, reserve */
   std::vector<vfd_slot_t> slots;
-  std::vector<int> free_slots;
   std::list<int> lru; /* the slots with a real fd, most recently used first */
+  std::list<int> evicted; /* the slots in use with no real fd */
+  std::list<int> free;    /* the slots not in use, the last one freed first */
 };
 
 namespace {
@@ -108,7 +114,7 @@ bool evict_one(sm_vfd_cache_t *c) {
   if (c->lru.empty())
     return false;
   vfd_slot_t &s = c->slots[c->lru.back()];
-  c->lru.pop_back();
+  c->evicted.splice(c->evicted.begin(), c->lru, s.node);
   // A close that fails has still let go of the fd (close(2)).
   (void)close(s.fd);
   s.fd = -1;
@@ -186,7 +192,7 @@ int real_fd(sm_vfd_cache_t *c, sm_vfd_t vfd) {
   if (i < 0)
     return -1;
   if (c->slots[i].fd >= 0) {
-    c->lru.splice(c->lru.begin(), c->lru, c->slots[i].lru);
+    c->lru.splice(c->lru.begin(), c->lru, c->slots[i].node);
     return c->slots[i].fd;
   }
   // The slot is looked up again: the open may evict others, not resize.
@@ -195,7 +201,7 @@ int real_fd(sm_vfd_cache_t *c, sm_vfd_t vfd) {
   if (fd < 0)
     return -1;
   c->slots[i].fd = fd;
-  c->slots[i].lru = c->lru.insert(c->lru.begin(), i);
+  c->lru.splice(c->lru.begin(), c->evicted, c->slots[i].node);
   return fd;
 }
 
@@ -273,7 +279,13 @@ void sm_vfd_close_all(sm_vfd_cache_t *cache) {
   }
 }
 
-/* Open path as a virtual fd. */
+/*
+ * Open path as a virtual fd.
+ * 1. Take a free slot, or make one, and copy the path to it. The slot stays
+ *    free if this or the open fails.
+ * 2. Open the file: it can make the file, so nothing after it takes memory.
+ * 3. Put the slot in use.
+ */
 sm_vfd_t sm_vfd_open(sm_vfd_cache_t *cache, const char *path, int flags,
                      mode_t mode) {
   if (cache == nullptr || path == nullptr || *path == '\0') {
@@ -281,24 +293,24 @@ sm_vfd_t sm_vfd_open(sm_vfd_cache_t *cache, const char *path, int flags,
     errno = EINVAL;
     return -1;
   }
+  if (cache->free.empty()) {
+    std::list<int> node(1, static_cast<int>(cache->slots.size()));
+    cache->slots.emplace_back();
+    cache->slots.back().node = node.begin();
+    cache->free.splice(cache->free.begin(), node);
+  }
+  const int i = cache->free.front();
+  // The open may evict other slots, but makes none: s stays good.
+  vfd_slot_t &s = cache->slots[i];
+  s.path = path;
   int fd = open_counted(cache, path, flags, mode);
   if (fd < 0)
     return -1;
-  int i;
-  if (!cache->free_slots.empty()) {
-    i = cache->free_slots.back();
-    cache->free_slots.pop_back();
-  } else {
-    i = static_cast<int>(cache->slots.size());
-    cache->slots.emplace_back();
-  }
-  vfd_slot_t &s = cache->slots[i];
-  s.path = path;
   s.flags = flags & ~first_open_only;
   s.mode = mode;
   s.fd = fd;
   s.used = true;
-  s.lru = cache->lru.insert(cache->lru.begin(), i);
+  cache->lru.splice(cache->lru.begin(), cache->free, s.node);
   return i + 1;
 }
 
@@ -309,8 +321,10 @@ int sm_vfd_close(sm_vfd_cache_t *cache, sm_vfd_t vfd) {
     return -1;
   vfd_slot_t &s = cache->slots[i];
   int rc = 0, err = 0;
+  const std::list<int>::iterator node = s.node;
+  cache->free.splice(cache->free.begin(),
+                     s.fd >= 0 ? cache->lru : cache->evicted, node);
   if (s.fd >= 0) {
-    cache->lru.erase(s.lru);
     if (close(s.fd) != 0) {
       rc = -1;
       err = errno;
@@ -319,7 +333,7 @@ int sm_vfd_close(sm_vfd_cache_t *cache, sm_vfd_t vfd) {
   }
   std::string path = std::move(s.path);
   s = vfd_slot_t{};
-  cache->free_slots.push_back(i);
+  s.node = node;
   if (rc != 0)
     return fail_errno(err, "close \"" + path + "\"");
   return 0;

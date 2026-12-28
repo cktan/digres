@@ -205,14 +205,14 @@ int fx_spill_open_source(const std::shared_ptr<fx_spill_registry_t> &reg,
                               FX_BATCH_MAX);
       rd->flags.emplace_back(FX_BATCH_MAX);
     }
+    if (0 != sm0::rfilescan_open(reg->reg.get(), file, rd->scan)) {
+      sm0::rfile_drop(reg->reg.get(), file);
+      return sm0_failed();
+    }
   } catch (const std::bad_alloc &) {
     // The file is the source's from this call, and goes with it.
     sm0::rfile_drop(reg->reg.get(), file);
     return fx_set_error(FX_ERR_NOMEM, "out of memory");
-  }
-  if (0 != sm0::rfilescan_open(reg->reg.get(), file, rd->scan)) {
-    sm0::rfile_drop(reg->reg.get(), file);
-    return sm0_failed();
   }
   out = {reader_next, reader_close, rd.release()};
   return 0;

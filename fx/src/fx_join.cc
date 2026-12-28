@@ -414,7 +414,8 @@ int new_row(fx_join_t &j, uint32_t b, uint8_t *&row) {
     }
     if (p.spilled)
       return 0;
-    p.blocks.emplace_back(new uint8_t[j.block_bytes]);
+    std::unique_ptr<uint8_t[]> block(new uint8_t[j.block_bytes]);
+    p.blocks.push_back(std::move(block));
     p.in_last = 0;
     j.resident_bytes += j.block_bytes;
   }
@@ -830,16 +831,15 @@ inline bool group_fits(const fx_join_t &j, uint64_t n) {
   return n * j.brow_w + 8 * table_entries(n) <= j.plan.memory_limit;
 }
 
-/* Make the source of the files of the buckets, or an empty one. */
-int files_source(const std::shared_ptr<fx_spill_registry_t> &reg,
-                 const fx_spill_layout_t &layout, std::vector<int> files,
-                 fx_source_t &out) {
+/* Make the state of a source of the files of the buckets, or of none. */
+std::unique_ptr<concat_t>
+files_source(const std::shared_ptr<fx_spill_registry_t> &reg,
+             const fx_spill_layout_t &layout, std::vector<int> files) {
   auto c = std::make_unique<concat_t>();
   c->reg = reg;
   c->layout = layout;
   c->files = std::move(files);
-  out = {concat_next, concat_close, c.release()};
-  return 0;
+  return c;
 }
 
 /* Open a child on the next spilled partitions that have something to join.
@@ -894,13 +894,11 @@ int open_next_child(fx_join_t &j) {
     // group_fits() does not decide this: new_row() also counts one more block
     // and its table, so rows that pass group_fits() can still be evicted.
     const bool hot = 1 == group.size() && rows == j.build_rows && j.level >= 1;
-    fx_source_t bsrc, psrc;
-    if (0 != files_source(j.sp_reg, j.blay, std::move(bfiles), bsrc))
-      return -1;
-    if (0 != files_source(j.sp_reg, j.play, std::move(pfiles), psrc)) {
-      bsrc.close(bsrc.ctx);
-      return -1;
-    }
+    // Both are made before the child takes them, as the second may fail.
+    auto bc = files_source(j.sp_reg, j.blay, std::move(bfiles));
+    auto pc = files_source(j.sp_reg, j.play, std::move(pfiles));
+    const fx_source_t bsrc = {concat_next, concat_close, bc.release()};
+    const fx_source_t psrc = {concat_next, concat_close, pc.release()};
     if (0 !=
         open_level(j.plan, bsrc, psrc, j.level + 1, j.sp_reg, hot, j.child))
       return -1;
