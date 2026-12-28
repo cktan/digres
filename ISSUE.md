@@ -1282,11 +1282,12 @@ recovery it checks, would then be at fault.
 
 ### 1.32 SERIALIZABLE commits an anomaly after a third commit is freed
 
-**Open (P1), found by reading `sm/sm1/src/ssi.cc` at `2976420f`,
-and reproduced on digres.** Three SERIALIZABLE transactions that
-have no serial order all commit. PostgreSQL 18.6 fails one of
-them with `40001`. So does digres, unless an unrelated
-SERIALIZABLE transaction ends in between.
+**In progress 2026-12-28 (P1), on `wip-ssi-freed-edge`.** Found by
+reading `sm/sm1/src/ssi.cc` at `2976420f`, and reproduced on
+digres. Three SERIALIZABLE transactions that have no serial order
+all commit. PostgreSQL 18.6 fails one of them with `40001`. So
+does digres, unless an unrelated SERIALIZABLE transaction ends in
+between.
 
 **Reproduce**, with one row `(1, 0)` in each of `sx (k, v)` and
 `sy (k, v)`, and an empty table `su`. No other transaction may be
