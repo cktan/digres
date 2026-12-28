@@ -5,3 +5,9 @@ date	commit	machine	suite	case	clients	tps	verdict
 2026-12-28	249a48de26	aarch64-4cpu	gate	insert	1	2137	ok
 2026-12-28	249a48de26	aarch64-4cpu	gate	insert	16	13294	ok
 2026-12-28	249a48de26	aarch64-4cpu	gate	select	16	123349	ok
+2026-12-28	0996cdb523	aarch64-4cpu	gate	tpcb	1	1253	ok
+2026-12-28	0996cdb523	aarch64-4cpu	gate	tpcb	16	4931	ok
+2026-12-28	0996cdb523	aarch64-4cpu	gate	tpcb	64	7470	ok
+2026-12-28	0996cdb523	aarch64-4cpu	gate	insert	1	2140	ok
+2026-12-28	0996cdb523	aarch64-4cpu	gate	insert	16	13491	ok
+2026-12-28	0996cdb523	aarch64-4cpu	gate	select	16	122897	ok
