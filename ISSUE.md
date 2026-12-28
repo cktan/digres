@@ -1193,15 +1193,19 @@ fails".
 
 ### 1.29 A spilled aggregation keeps a file on disk after it is read
 
-**Open (P3), in progress, reproduced 2026-12-28** at `5c0b3ff0`.
+**Closed 2026-12-28 (was P3), reproduced on `5c0b3ff0`.**
 
-A child of a grouped aggregation in `fx/src/fx_exec.cc` closes its
-source only in its destructor. Its spill file stays on disk, and
-counts against `temp_file_limit`, while its own children run.
+A child of a grouped aggregation in `fx/src/fx_exec.cc` closed its
+source only in its destructor. Its spill file stayed on disk, and
+counted against `temp_file_limit`, while its own children ran.
 [`SPILL_PLAN.md`](fx/SPILL_PLAN.md) §5 says that fx deletes a file
-when a child has read it, and the join does.
+when a child has read it, and the join did.
 
-**Closes it.** A child closes its source at the end of its input.
+**The fix.** A child closes its source at the end of its input.
+
+**Tests.** `fx/test/test_spill.cc`: "spill: a file goes when it is
+read". No test in dg: a statement cannot see the order in which
+the files go.
 
 ### 1.30 FX and sm0 do not clean up after some failed allocations
 

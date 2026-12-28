@@ -860,6 +860,12 @@ int next_groups(fx_exec_t &x, fx_result_t &r) {
   if (!x.done) {
     x.source_done = true;
     x.done = true;
+    // A child's source is a spill file, now read: its close deletes the file,
+    // so that the rows are not on disk twice while the child's children run.
+    if (x.level > 0) {
+      x.src.close(x.src.ctx);
+      x.src.close = nullptr;
+    }
     if (x.sp_started) {
       // A level that holds no group would send every row down a level, and
       // the next would hold none either.

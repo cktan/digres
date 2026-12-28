@@ -568,6 +568,33 @@ TEST_CASE("spill: past the limit, the same groups") {
   CHECK(1 == s1.closed);
 }
 
+// Verify a child deletes its file when it has read it, before its own
+// children run, so that the rows are not on disk twice (ISSUE.md 1.29).
+// 1. Run 100,000 rows of 30,000 keys with a limit of 300 KB: each of the 16
+//    files of the first level spills again.
+// 2. Confirm the first file deleted is one of the first level, whose ids are
+//    1 to 16, and that the 17th deleted is not, as a child's children go
+//    before the next child.
+TEST_CASE("spill: a file goes when it is read") {
+  const data_t d = make_data(100000, 30000);
+  fake_spill_t fake;
+  fx_plan_t plan = group_plan();
+  plan.memory_limit = 300 * 1024;
+  plan.spill = spill_of(fake);
+  mem_source_t s = source_of(d);
+  groups_t got;
+  REQUIRE(0 == collect(plan, s, got));
+  REQUIRE(fake.gone.size() > 32);
+  // A file's name ends with its id.
+  auto id = [&](size_t i) {
+    const std::string &path = fake.gone[i].first;
+    return atoi(path.c_str() + path.rfind('-') + 1);
+  };
+  CHECK(id(0) <= 16);
+  CHECK(id(16) > 16);
+  CHECK(1 == s.closed);
+}
+
 // Verify a limit with room for one level gives the same groups, with the
 // files of the first level only.
 // 1. Run 100,000 rows of 6,000 keys with a limit of 300 KB: about 1,180
