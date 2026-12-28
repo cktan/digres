@@ -4526,11 +4526,11 @@ test passed. Only dg runs this test.
 
 ### dg issue 105: a kept size ages by the wall clock
 
-**In progress since 2026-12-28.** Open (P3), seen in several
-runs of the full suite. The check "a size taken again after
-10 s" in `dg/test/server.sh` fails now and then. The estimate
-after the test's `pg_sleep(10.5)` is still the kept 40,000 rows,
-not 60,000. A rerun of dg's suite passes.
+**Closed 2026-12-28 (was P3), seen in several runs of the full
+suite.** The check "a size taken again after 10 s" in
+`dg/test/server.sh` failed now and then. The estimate after the
+test's `pg_sleep(10.5)` was still the kept 40,000 rows, not
+60,000.
 
 **Cause.** A session keeps a table's size for `size_cache_age`,
 10 s. [`kept_estimate()`][kept-est] ages it by
@@ -4543,11 +4543,17 @@ size's age: the 10.5 s read as about 7.5 s, and the kept size
 answers. A server whose clock steps back keeps a size longer than
 10 s in the same way.
 
-**What closes it.** Keep the time of an estimate by `sm_now_us()`
-of `sm_sys.h`, the monotonic clock, in `keep_estimate()` and
-`kept_estimate()`. The check stays as it is.
+**The fix.** [`keep_estimate()`][kept-est] keeps the time of an
+estimate by `sm_now_us()` of `sm_sys.h`, the monotonic clock, and
+`kept_estimate()` ages it by the same clock. The check stays as
+it is.
 
-[kept-est]: dg/src/backend/access/sm/smstore.c#L6975
+**Tests:** no test steps the wall clock back: that needs root or
+libfaketime, and this machine has neither. The checks of
+`server.sh` still cover a size kept for 10 s and one taken again
+after it.
+
+[kept-est]: dg/src/backend/access/sm/smstore.c#L7007
 
 ### dg issue 106: COPY FREEZE is refused where PostgreSQL takes it
 

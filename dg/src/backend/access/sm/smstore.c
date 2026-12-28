@@ -185,7 +185,7 @@ static constexpr size_t statistic_cache_max = 1024;
  */
 struct estimate_entry_t {
   uint64_t epoch;
-  TimestampTz at;
+  int64_t at_us;    /* sm_now_us() as it was made: no wall clock step ages it */
   bool found;       /* false: plan it as never analyzed */
   double pages;
   double tuples;    /* a table's rows; an index's entries at its analyze */
@@ -6995,8 +6995,7 @@ static const estimate_entry_t *kept_estimate(Oid oid, uint64_t index,
   auto it = estimates.find((uint64_t)oid << 32 | index);
 
   if (estimates.end() == it || it->second.epoch != epoch ||
-      TimestampDifferenceExceeds(it->second.at, GetCurrentTimestamp(),
-                                 size_cache_age))
+      sm_now_us() - it->second.at_us > (int64_t)size_cache_age * 1000)
     return NULL;
   return &it->second;
 }
@@ -7015,7 +7014,7 @@ static void keep_estimate(Oid oid, uint64_t index, uint64_t epoch,
   if (estimates.size() >= statistic_cache_max)
     estimates.clear();
   e.epoch = epoch;
-  e.at = GetCurrentTimestamp();
+  e.at_us = sm_now_us();
   estimates[(uint64_t)oid << 32 | index] = e;
 }
 
