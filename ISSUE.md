@@ -1209,7 +1209,7 @@ the files go.
 
 ### 1.30 FX and sm0 do not clean up after some failed allocations
 
-**Open (P3), reproduced 2026-12-28** at `5c0b3ff0`, with an
+**Open (P3), in progress, reproduced 2026-12-28** at `5c0b3ff0`, with an
 `operator new` that fails once at a given call.
 
 digres does not reach this: the new-handler of `sm1::attach`
