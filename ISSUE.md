@@ -4122,9 +4122,10 @@ The setting is the only change to the server.
 
 ### dg issue 91: a queued seal can count the same committed rows twice
 
-**Open (P3), reproduced again on `10efbe2c`.** A seal can
-count the same rows in its scan and in the commit's count.
-This can make it retry early and delay the next eligible seal.
+**In progress since 2026-12-28.** Open (P3), reproduced again
+on `10efbe2c`. A seal can count the same rows in its scan and in
+the commit's count. This can make it retry early and delay the
+next eligible seal.
 
 **Original reproduction on `05b14517`.** Set the row group size
 to 100 and pause the worker before its first job. Commit 100
