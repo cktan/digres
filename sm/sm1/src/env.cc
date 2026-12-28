@@ -123,6 +123,43 @@ public:
     return s;
   }
 
+  /* Reopen a file, its syncs doing nothing. */
+  rocksdb::IOStatus
+  ReopenWritableFile(const std::string &fname, const rocksdb::FileOptions &opts,
+                     std::unique_ptr<rocksdb::FSWritableFile> *result,
+                     rocksdb::IODebugContext *dbg) override {
+    rocksdb::IOStatus s =
+        target()->ReopenWritableFile(fname, opts, result, dbg);
+    if (s.ok()) {
+      *result = std::make_unique<nosync_file_t>(std::move(*result));
+    }
+    return s;
+  }
+
+  /* Reuse an old file under a new name, its syncs doing nothing. */
+  rocksdb::IOStatus
+  ReuseWritableFile(const std::string &fname, const std::string &old_fname,
+                    const rocksdb::FileOptions &opts,
+                    std::unique_ptr<rocksdb::FSWritableFile> *result,
+                    rocksdb::IODebugContext *dbg) override {
+    rocksdb::IOStatus s =
+        target()->ReuseWritableFile(fname, old_fname, opts, result, dbg);
+    if (s.ok()) {
+      *result = std::make_unique<nosync_file_t>(std::move(*result));
+    }
+    return s;
+  }
+
+  /*
+   * Do nothing: RocksDB syncs each file a load ingests by this call, not
+   * by the file's own Sync().
+   */
+  rocksdb::IOStatus SyncFile(const std::string &, const rocksdb::FileOptions &,
+                             const rocksdb::IOOptions &, bool,
+                             rocksdb::IODebugContext *) override {
+    return rocksdb::IOStatus::OK();
+  }
+
   /* Open a directory whose syncs do nothing. */
   rocksdb::IOStatus NewDirectory(const std::string &name,
                                  const rocksdb::IOOptions &opts,

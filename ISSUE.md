@@ -1734,9 +1734,10 @@ counts the syncs, as a test binary's `fsync` does nothing.
 
 ### 2.14 `nosync_fs_t` misses `SyncFile()`, so bulk-loading a temp table still syncs SST files
 
-**Open (P3), found by inspection of `6d330226`.** Bulk-loading
-into a temporary table (`COPY` into an empty temp table) still
-syncs each ingested SST file on disk under `base/pgsql_tmp/sm`.
+**Closed 2026-12-28 (was P3), found by inspection of
+`6d330226`.** Bulk-loading into a temporary table (`COPY` into an
+empty temp table) synced each ingested SST file on disk under
+`base/pgsql_tmp/sm`.
 
 **Cause.** [`nosync_fs_t`][nosync-fs] overrides only
 `NewWritableFile()` and `NewDirectory()`. It inherits
@@ -1748,41 +1749,62 @@ load, [`ingest()`][sm1-ingest] calls `IngestExternalFile()` with
 `ExternalSstFileIngestionJob` calls `fs_->SyncFile()` on every
 linked SST file, triggering real `fsync`/`fdatasync` calls.
 
-**What closes it.** In `nosync_fs_t`, override `SyncFile()` to
-return `IOStatus::OK()`, and override `ReopenWritableFile()` and
-`ReuseWritableFile()` to wrap the returned file in
-`nosync_file_t`.
+**The fix.** `nosync_fs_t` overrides `SyncFile()` to do
+nothing, and wraps the files of `ReopenWritableFile()` and
+`ReuseWritableFile()` in `nosync_file_t`
+([`TEMPTABLE.md`](sm/TEMPTABLE.md) §2).
+
+**Measured** on the release build: a `COPY` of 2,000,000 rows
+into an empty temporary table took a median of 1,679 ms before
+and 1,652 ms after, within noise on this machine. A disk that
+syncs slowly gains more.
+
+**Tests:** `sm/sm1/test/test_temp.cc`, "the temporary instance's
+file system syncs no file by its name". An isolation scenario,
+rel and dg cannot see a sync.
 
 [nosync-fs]: sm/sm1/src/env.cc#L107
 [sm1-ingest]: sm/sm1/src/load.cc#L338
 
 ### 2.15 A statement that reads nothing costs digres 7% more again
 
-**Open (P2), found by `bench/idxopen.sh` on 2026-12-27.** The
-`WHERE false` statement of §2.2 costs digres 1.07 of
-PostgreSQL's. §2.2 was closed at 0.99 of it, on 2026-11-08.
+**Closed 2026-12-28 (was P2): explained, not fixed.** Found by
+`bench/idxopen.sh` on 2026-12-27. The `WHERE false` statement of
+§2.2 costs digres 1.07 of PostgreSQL's. §2.2 was closed at 0.99
+of it, on 2026-11-08. Of the 2,000 instructions added, about
+1,400 are the machine's and about 600 the code's.
 
 Instructions a statement, prepared, superuser, on the release
-build, aarch64:
+build, aarch64, a table of no secondary index:
 
-| Commit | digres, lsm, 0 indexes | PostgreSQL |
+| Build | 2026-11-08 | 2026-12-28 |
 | --- | --- | --- |
-| `823d0e85`, 2026-11-08 | 22,288 | 22,405 |
-| `24d5ccfa`, 2026-12-27 | 24,289 | 22,785 |
+| digres at `823d0e85` | 22,288 | 23,712 |
+| digres at `6ce601d7` | | 24,286 |
+| PostgreSQL | 22,405 | 22,785 |
 
-- digres adds about 2,000 a statement. PostgreSQL adds 380 on
-  the same box, so most of digres's increase is its own.
-- The index count still adds nothing: 24,281 to 24,366 for 0 to
-  16 indexes, lsm or btree.
-- A point read also pays it: 44,369 on digres against 41,195.
+**The machine's part.** The same commit, built again, costs
+1,424 more today. glibc went from 2.39-0ubuntu8.12 to 8.14 on
+2026-12-16, and gcc 13.3.0 had a patch update. Which of them
+adds the cost is not known: the old glibc is gone. PostgreSQL's
+own count rose 380, but its build also changed.
 
-**The cause is not known.** It is a commit between `823d0e85` and
-`24d5ccfa`, or several.
+**The code's part.** `main` costs 574 more than `823d0e85` on
+today's machine. By callgrind (§2.1's method), it is spread over
+many small per-transaction hooks that features since 2026-11-08
+added, each 20 to 30 instructions: the Column Store's counts and
+file sets, the dropped stores, dg's lists of scans, cursors and
+read batches, and libc mutexes. The transaction's clock is sm's
+now, in place of PostgreSQL's, not in addition to it.
 
-**First to do:** build `823d0e85` release, and count `WHERE
-false` on a table of no index (`COUNTS=0 bench/idxopen.sh`) to
-confirm the old count on today's box. Then bisect, and attribute
-the new instructions by callgrind, as in §2.1.
+**Not done.** An early return in each of five hooks, when it has
+nothing to do, saved 35 a statement (0.14%). It was not kept.
+Callgrind charged 82 to `sm1::finish_drops()` with the early
+return in place, so its names in these hooks are not reliable.
+
+**How to repeat it.** Build the old commit in a worktree, as
+`make -C dg release -j4`: its sm links the system RocksDB 8.9.
+Count both builds on the same day, with the same client.
 
 ### 2.16 A commit's sync takes 1.3 ms, because the log file grows
 
@@ -4511,10 +4533,11 @@ test passed. Only dg runs this test.
 
 ### dg issue 105: a kept size ages by the wall clock
 
-**Open (P3), seen in several runs of the full suite.** The check
-"a size taken again after 10 s" in `dg/test/server.sh` fails now
-and then. The estimate after the test's `pg_sleep(10.5)` is still
-the kept 40,000 rows, not 60,000. A rerun of dg's suite passes.
+**Closed 2026-12-28 (was P3), seen in several runs of the full
+suite.** The check "a size taken again after 10 s" in
+`dg/test/server.sh` failed now and then. The estimate after the
+test's `pg_sleep(10.5)` was still the kept 40,000 rows, not
+60,000.
 
 **Cause.** A session keeps a table's size for `size_cache_age`,
 10 s. [`kept_estimate()`][kept-est] ages it by
@@ -4527,11 +4550,17 @@ size's age: the 10.5 s read as about 7.5 s, and the kept size
 answers. A server whose clock steps back keeps a size longer than
 10 s in the same way.
 
-**What closes it.** Keep the time of an estimate by `sm_now_us()`
-of `sm_sys.h`, the monotonic clock, in `keep_estimate()` and
-`kept_estimate()`. The check stays as it is.
+**The fix.** [`keep_estimate()`][kept-est] keeps the time of an
+estimate by `sm_now_us()` of `sm_sys.h`, the monotonic clock, and
+`kept_estimate()` ages it by the same clock. The check stays as
+it is.
 
-[kept-est]: dg/src/backend/access/sm/smstore.c#L6975
+**Tests:** no test steps the wall clock back: that needs root or
+libfaketime, and this machine has neither. The checks of
+`server.sh` still cover a size kept for 10 s and one taken again
+after it.
+
+[kept-est]: dg/src/backend/access/sm/smstore.c#L7007
 
 ### dg issue 106: COPY FREEZE is refused where PostgreSQL takes it
 

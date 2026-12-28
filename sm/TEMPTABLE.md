@@ -110,9 +110,11 @@ database: a store is in the database's instance or in X (§3).
   ([`DBMGR.md`](DBMGR.md#62-key-classes) §6.2).
 - **It syncs nothing.** `sm1::attach` opens X on a file system
   whose `Sync`, `Fsync` and directory sync do nothing
-  (`nosync_fs_t` in `sm1/src/env.cc`). RocksDB cannot skip the
-  syncs of its manifest and options files, which it makes at
-  each create and drop of a column family.
+  (`nosync_fs_t` in `sm1/src/env.cc`). So does its `SyncFile`,
+  by which RocksDB syncs each file that a load ingests. A file
+  that it reopens or reuses does not sync either. RocksDB cannot
+  skip the syncs of its manifest and options files, which it
+  makes at each create and drop of a column family.
 - **What it does not hold.** No `CF:txn`, no `CF:meta`, no
   catalog. X is a place to put versions and nothing else.
 - **Every write is unlogged.** Each write to a store takes
