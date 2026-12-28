@@ -66,14 +66,15 @@ The import itself is not built yet
   `test/server.sh`, which starts a server and connects with
   `psql`, the sqllogictest files, and PostgreSQL 18's
   regression files as ported (`make pgregress`). It passes
-  with these lines:
+  with these lines, among others; the counts grow as tests are
+  added:
 
   ```
   run: PASSED (124 files)
-  run: PASSED (12 files, alone and in 8 sessions)
+  run: PASSED (71 files alone; 66 also in 8 sessions, 5 also in 2)
   initdb: PASSED
   server: PASSED
-  slt: PASSED (49 files on digres, 10711 records, 11 skipped)
+  slt: PASSED (66 files on digres, 11082 records, 19 skipped)
   all 231 ok
   ```
 

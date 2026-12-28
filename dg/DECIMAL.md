@@ -87,7 +87,7 @@ Where it stood before §3 was built.
   point is refused. Places past 17 digits in all are rounded
   away, half away from zero, as a typmod's scale rounds them:
   `'12345678901234567.8'::numeric` is `12345678901234568`
-  (`d64_of_wide()`).
+  (`ty_dec64_from_dec128()`).
 - **A typmod applies where PostgreSQL applies one**: to a
   column and to a cast. A function's argument and result
   ignore it, so `f(numeric)` takes a `decimal64` at any

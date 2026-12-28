@@ -490,7 +490,7 @@ hands the row out only if the row still gives this entry's key:
 2. It reads their rows in one call (`sm2::rel_read_batch`,
    [`ROWSTORE.md`](ROWSTORE.md#21-a-rows-name) §2.1). A single
    row is read into the cursor's pin. Rows of sorted, close keys
-   are read by one cursor. `tree_scattered()` says, from
+   are read by one cursor. `index_scattered()` says, from
    `ANALYZE`'s correlation, whether to skip that cursor.
 3. `tree_next()` skips an entry whose row the snapshot does not
    show.

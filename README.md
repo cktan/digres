@@ -90,16 +90,17 @@ of what is above them, and everything under them, is new.
 - **A columnar executor for the column store**, `fx/`: it works
   on batches of column values, not on one tuple at a time
   ([`fx/FX_DESIGN.md`](fx/FX_DESIGN.md)).
-  - It runs `count`, `sum`, `min` and `max` of number columns in
-    one column store table. The query can have one comparison of
-    an integer column with a constant, and one `GROUP BY` column.
-    [`fx/README.md`](fx/README.md) has the exact types.
+  - It runs aggregates of one column store table, and of an
+    inner join of two on integer columns, with simple quals
+    joined by `AND` and with `GROUP BY`.
+    [`fx/FX_DESIGN.md`](fx/FX_DESIGN.md#9-how-dg-calls-fx) §9
+    has the exact shapes and types.
   - There is no setting: a query of this shape always runs on
-    fx. `EXPLAIN` shows it as `FX colstore aggregate`.
+    fx. `EXPLAIN` shows it as `FX colstore aggregate` or `FX
+    colstore join aggregate`.
   - Groups past the memory limit spill to temporary files.
   - Any other query on a column store table stays on
     PostgreSQL's executor, which takes one tuple at a time.
-  - fx also has a hash join, which digres does not call yet.
 
 ## Get started
 

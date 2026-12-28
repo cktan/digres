@@ -1265,6 +1265,21 @@ that uses fx alone, where `fx.h` promises `FX_ERR_NOMEM`.
 allocation in turn, and checks the error, the blocks and the
 files. No test in dg, which aborts by design.
 
+### 1.31 A crash test of the spare logs can fail while it copies
+
+**Open (P3), seen 2026-12-28** at `64493dd9`, debug build, once,
+with all ten suites running at once. 30 runs of the test alone
+passed.
+
+`sm/sm1/test/test_crash.cc`, "logs made from spares replay after
+a crash", copies a RocksDB directory while the instance is open.
+The copy threw `filesystem error: cannot copy: No such file or
+directory`.
+
+**Cause, not verified.** A file left the directory during the
+copy, such as a spare that a thread renamed. The test, not the
+recovery it checks, would then be at fault.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.

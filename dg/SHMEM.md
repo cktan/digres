@@ -436,7 +436,7 @@ has a caller still, and goes with the step that removes it:
    dynahash's shared mode (174).
 
 Each step is checked by the full suite and by `make tsan`;
-asserts are on in the debug build (`dg.mk`), so a broken
+asserts are on in the debug build (`dg/Makefile`), so a broken
 invariant fails a test. Steps 2 to 4 change what sessions see
 of each other, which `test/server.sh` checks only in part: DDL
 seen by another session, `pg_cancel_backend()`, a session that

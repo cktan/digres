@@ -35,9 +35,9 @@ make format      clang-format include/, src/ and test/
 
 ## Try it in SQL
 
-dg runs fx for two statement shapes. digres links fx in every
-build, and there is no setting: a statement of that shape on a
-column store table always runs on fx.
+dg runs fx for some aggregates of column store tables. digres
+links fx in every build, and there is no setting: a statement
+of a shape that fx takes always runs on fx.
 
 ```
 DEBUG=1 make -C dg -j4             # dg/build/digres
@@ -51,12 +51,13 @@ SELECT count(*), sum(x), min(x), max(x) FROM t WHERE x < 20000;
 -- Custom Scan (FX colstore aggregate)
 ```
 
-The statement is an aggregate of a column store table:
-`count(*)`, `count(c)`, `sum(c)` of an int2 or int4, `min(c)` or
-`max(c)` of an int2, int4, int8, float4 or float8. It has at most
-one qual `c <op> constant` on an integer column. It may be
-grouped by one int2, int4, int8 or bool column. The columns may
-differ:
+The statement is an aggregate of one column store table, or of
+an inner join of two on equal integer columns.
+[`FX_DESIGN.md`](FX_DESIGN.md#9-how-dg-calls-fx) §9 lists the
+aggregates, quals and `GROUP BY` types that fx takes. A bare
+`count(*)`, with no qual and no `GROUP BY`, stays on
+PostgreSQL's executor. The columns of an aggregate, a qual and
+a key may differ:
 
 ```sql
 SELECT k, count(*), sum(v), max(f) FROM t WHERE w < 20000 GROUP BY k;
