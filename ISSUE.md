@@ -1758,32 +1758,43 @@ return `IOStatus::OK()`, and override `ReopenWritableFile()` and
 
 ### 2.15 A statement that reads nothing costs digres 7% more again
 
-**In progress since 2026-12-28.** Open (P2), found by
+**Closed 2026-12-28 (was P2): explained, not fixed.** Found by
 `bench/idxopen.sh` on 2026-12-27. The `WHERE false` statement of
 §2.2 costs digres 1.07 of PostgreSQL's. §2.2 was closed at 0.99
-of it, on 2026-11-08.
+of it, on 2026-11-08. Of the 2,000 instructions added, about
+1,400 are the machine's and about 600 the code's.
 
 Instructions a statement, prepared, superuser, on the release
-build, aarch64:
+build, aarch64, a table of no secondary index:
 
-| Commit | digres, lsm, 0 indexes | PostgreSQL |
+| Build | 2026-11-08 | 2026-12-28 |
 | --- | --- | --- |
-| `823d0e85`, 2026-11-08 | 22,288 | 22,405 |
-| `24d5ccfa`, 2026-12-27 | 24,289 | 22,785 |
+| digres at `823d0e85` | 22,288 | 23,712 |
+| digres at `6ce601d7` | | 24,286 |
+| PostgreSQL | 22,405 | 22,785 |
 
-- digres adds about 2,000 a statement. PostgreSQL adds 380 on
-  the same box, so most of digres's increase is its own.
-- The index count still adds nothing: 24,281 to 24,366 for 0 to
-  16 indexes, lsm or btree.
-- A point read also pays it: 44,369 on digres against 41,195.
+**The machine's part.** The same commit, built again, costs
+1,424 more today. glibc went from 2.39-0ubuntu8.12 to 8.14 on
+2026-12-16, and gcc 13.3.0 had a patch update. Which of them
+adds the cost is not known: the old glibc is gone. PostgreSQL's
+own count rose 380, but its build also changed.
 
-**The cause is not known.** It is a commit between `823d0e85` and
-`24d5ccfa`, or several.
+**The code's part.** `main` costs 574 more than `823d0e85` on
+today's machine. By callgrind (§2.1's method), it is spread over
+many small per-transaction hooks that features since 2026-11-08
+added, each 20 to 30 instructions: the Column Store's counts and
+file sets, the dropped stores, dg's lists of scans, cursors and
+read batches, and libc mutexes. The transaction's clock is sm's
+now, in place of PostgreSQL's, not in addition to it.
 
-**First to do:** build `823d0e85` release, and count `WHERE
-false` on a table of no index (`COUNTS=0 bench/idxopen.sh`) to
-confirm the old count on today's box. Then bisect, and attribute
-the new instructions by callgrind, as in §2.1.
+**Not done.** An early return in each of five hooks, when it has
+nothing to do, saved 35 a statement (0.14%). It was not kept.
+Callgrind charged 82 to `sm1::finish_drops()` with the early
+return in place, so its names in these hooks are not reliable.
+
+**How to repeat it.** Build the old commit in a worktree, as
+`make -C dg release -j4`: its sm links the system RocksDB 8.9.
+Count both builds on the same day, with the same client.
 
 ### 2.16 A commit's sync takes 1.3 ms, because the log file grows
 
