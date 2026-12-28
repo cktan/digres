@@ -4258,81 +4258,45 @@ The setting is the only change to the server.
 
 ### dg issue 91: a queued seal can count the same committed rows twice
 
-**In progress since 2026-12-28.** Open (P3), reproduced again
-on `10efbe2c`. A seal can count the same rows in its scan and in
-the commit's count. This can make it retry early and delay the
-next eligible seal.
+**Closed 2026-12-28 (was P3).** A seal job could count the same
+rows in its scan and in the commit's count. The job then retried
+early, and the next eligible seal came late.
 
-**Original reproduction on `05b14517`.** Set the row group size
-to 100 and pause the worker before its first job. Commit 100
-rows, delete four, then commit two more. Release the worker.
-It runs two jobs with 98 live rows. Insert two more rows. No
-row group seals. In a control run, delete only two rows and
-make no insert while the job waits. The worker runs one job,
-and the final insert of two rows seals a group.
+**Cause.** A job clears the table's count, and sets a cut: a
+commit's count with a `commit_ts` at or below the cut is dropped,
+as the scan has its rows. The job set the cut to
+`sm1::visible_ts()` before it took the table lock. A commit
+that held the lock committed above the cut, and the scan saw its
+rows after the wait, so the commit also counted them. With 96
+live rows and two rows inserted under the exclusive table lock,
+the sealer ran two jobs at 98 rows. It left all 100 rows in the
+delta store after two more inserts.
 
-**Cause.** [The count restore][seal-found-overlap] adds the
-98 rows it saw to the two already counted after enqueue.
-Those two were visible to the scan. The sum of 100 queues
-a second job. That job finds the same 98 rows and subtracts
-20 from the count, so the next two inserts do not trigger it.
+**The fix.** [`tbl_seal()`][seal-scan-stmt] scans in a statement
+of its own, after it takes the table lock. Before the scan,
+[the sealer's hook][seal-at-scan] does three things in one hold
+of the sealer's mutex:
+1. It takes the scan's snapshot by the new
+   [`sm1::stmt_snapshot()`][stmt-snapshot].
+2. It clears the count.
+3. It sets the cut to the snapshot.
 
-**Partial fix.** In `671f58c7`, the job clears the count before
-each seal. The original reproduction now runs one job, and the
-next two inserts seal. The new sm3 test covers it. A commit
-between the clear and the snapshot can still count twice.
+A commit reports its count after it is visible. So a count that
+arrives before the hold is of rows the scan sees, and a count
+after it is compared with the scan's own snapshot. The window of
+a few microseconds between the cut and the snapshot is gone too.
+A job that fails before the lock now keeps the count.
 
-**Remaining reproduction.** Use the same 100-row threshold.
-Pause the worker, commit 100 rows, and delete four. For the
-next two inserts, release the worker from an sm1 commit
-callback and wait for it to finish. The rows are visible, and
-[sm3 has yet to apply their count][seal-apply-counts]. The job
-restores the 98 rows it saw. When the callback returns, sm3
-adds two and queues a second job. That job finds 98 again and
-subtracts 20. After two more inserts, all 100 rows stay in the
-delta store. With the count applied before the worker starts,
-one job runs at 98 and the final two inserts seal a group.
+**Tests.** A new `test_colstore.cc` test pauses the job before
+its first attempt. It inserts two rows under the exclusive table
+lock, waits until the job waits for the lock, and commits. It
+failed on the old code, 3 runs of 3. A new `test_xct.cc` test
+checks `sm1::stmt_snapshot()` at each isolation level. No mvcc or
+`.rel` scenario, and no dg test, can pause the sealer's worker.
 
-**Partial fix in `2a5af04c`.** A count carries the `commit_ts`
-of its transaction, and a seal job sets a cut for the table.
-The cut covers commits visible when the job sets it:
-1. sm1 gives `sm1::committed_ts()`, the `commit_ts` of the thread's
-   last commit, and `sm1::visible_ts()`, the newest snapshot.
-2. Before each seal, in one hold of the sealer's mutex, the job
-   clears the count and sets the cut of the table to
-   `sm1::visible_ts()`. The scan's snapshot is at least that.
-3. A count with a `commit_ts` at or below the cut is dropped: the
-   scan has counted its rows, in what it found.
-4. A job that fails for good gives back the cut.
-
-**Reproduction with a table lock.** Pause a seal job before
-it sets the cut. Leave 96 live rows. Take the exclusive
-table lock and insert two rows in the same transaction.
-Release the worker and wait for its request for the table
-lock. Hold the lock for 250 ms, then commit. The sealer
-runs two jobs at 98 live rows and leaves all 100 in the
-delta store after two more inserts. In the control, commit
-before releasing the worker. It runs one job at 98 and the
-final two inserts seal a group.
-
-**Cause.** The job sets the cut before [taking the table
-lock][seal-table-lock]. The READ COMMITTED scan takes its
-snapshot after the wait. It sees the two rows, whose
-`commit_ts` is above the cut, so the commit also counts
-them. The gap can last as long as the lock wait.
-
-**What closes it.** Apply the scan's own snapshot to the
-commit counts. Test a commit that releases the table lock
-after the sealer starts to wait.
-
-**Tests.** `test_colstore.cc` checks a commit visible before
-the cut whose count arrives after the scan. With the cut
-disabled, that test fails. `test_xct.cc` tests the two sm1
-calls.
-
-[seal-found-overlap]: sm/sm3/src/colstore/sealer.cc#L139
-[seal-apply-counts]: sm/sm3/src/catalog/session.cc#L752
-[seal-table-lock]: sm/sm3/src/table/table.cc#L2414
+[seal-scan-stmt]: sm/sm3/src/table/table.cc#L2326
+[seal-at-scan]: sm/sm3/src/colstore/sealer.cc#L185
+[stmt-snapshot]: sm/sm1/src/xct.cc#L2018
 
 ### dg issue 92: a row lock can still make a seal lose its count
 

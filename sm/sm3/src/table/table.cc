@@ -2294,7 +2294,8 @@ int tbl_update_at(table_t *table, place_t place, uint64_t id,
  * writes made are left for the caller's abort. With too few rows, found
  * is the rows, bytes and total bytes the delta store holds.
  */
-static int seal_rows(table_t *table, bool &sealed, col_delta_t &found) {
+static int seal_rows(table_t *table, bool &sealed, col_delta_t &found,
+                     const std::function<int()> &at_scan) {
   sealed = false;
   found = col_delta_t();
   if (!table->def->column_store) {
@@ -2319,8 +2320,20 @@ static int seal_rows(table_t *table, bool &sealed, col_delta_t &found) {
     auto few = [&] {
       return ids.size() < max_rows && bytes < max_bytes && total < max_total;
     };
+    // The scan reads at the snapshot of a statement of its own, which
+    // at_scan can take first; the cursor keeps it after the statement.
     sm2::rel_scan_t *sc = nullptr;
-    if (sm2::rel_scan(table->rel, 0, UINT64_MAX, sc) != 0) {
+    stmt_t outer;
+    if (stmt_begin(table->session, outer) != 0) {
+      return -1;
+    }
+    int got = (at_scan ? at_scan() : 0) == 0
+                  ? sm2::rel_scan(table->rel, 0, UINT64_MAX, sc)
+                  : -1;
+    if (stmt_end(table->session, outer) != 0 || got != 0) {
+      if (sc) {
+        sm2::rel_scanend(sc);
+      }
       return -1;
     }
     uint64_t id;
@@ -2417,12 +2430,15 @@ static int seal_rows(table_t *table, bool &sealed, col_delta_t &found) {
  */
 int tbl_seal(session_t *session, uint64_t oid, bool &sealed) {
   col_delta_t found;
-  return tbl_seal(session, oid, sealed, found);
+  return tbl_seal(session, oid, sealed, found, nullptr);
 }
 
-/* As above; with too few rows, found is what the delta store holds. */
-int tbl_seal(session_t *session, uint64_t oid, bool &sealed,
-             col_delta_t &found) {
+/*
+ * As above; with too few rows, found is what the delta store holds, and
+ * at_scan runs before the scan takes its snapshot (colstore.h).
+ */
+int tbl_seal(session_t *session, uint64_t oid, bool &sealed, col_delta_t &found,
+             const std::function<int()> &at_scan) {
   sealed = false;
   found = col_delta_t();
   // 1. A transaction of its own.
@@ -2433,7 +2449,7 @@ int tbl_seal(session_t *session, uint64_t oid, bool &sealed,
   table_t *t = nullptr;
   int rc = tbl_open(session, oid, sm1::SM_LOCKMODE_IX, t);
   if (rc == 0) {
-    rc = seal_rows(t, sealed, found);
+    rc = seal_rows(t, sealed, found, at_scan);
     tbl_close(t);
   }
   // 3. Commit, or abort.

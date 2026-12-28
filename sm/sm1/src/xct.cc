@@ -2014,6 +2014,17 @@ int sm1::stmt_advance(sm1::session_t *session) {
   return ::stmt_advance(session);
 }
 
+/* The running statement's snapshot, taken now if not yet; see sm1.h. */
+int sm1::stmt_snapshot(sm1::session_t *session, uint64_t &ts) {
+  // Require an active, non-prepared transaction.
+  if (xct_check_active(session) != 0) {
+    return -1;
+  }
+  // As a read takes it (../XCTMGR.md §5).
+  ts = xct_read_view(session).snapshot_ts;
+  return 0;
+}
+
 /* QA only: make the session's lock requests fail where they would wait. */
 int sm1::set_qa_nowait(sm1::session_t *session, bool on) {
   if (!session) {

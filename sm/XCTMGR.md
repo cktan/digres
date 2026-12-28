@@ -381,6 +381,11 @@ still read everything committed while it waited. `xct_read_view`
 takes it. `xct_view`, which a write uses to validate a storeid
 and a key, only reads it once taken.
 
+`sm1::stmt_snapshot` takes the snapshot as a read would, and
+gives its `snapshot_ts`. A caller that must know which commits a
+scan sees takes it first: the sealer of the Column Store does so
+([`COLSTORE.md`](COLSTORE.md) §10.4).
+
 ### 5.2 The statement mark
 
 **A statement does not see its own writes.** `sm1::stmt_begin`

@@ -1043,16 +1043,17 @@ no rw-edge.
   few rows: it then puts the rows it found back into the count,
   and a table that has two such jobs in a row has a fifth of a row
   group taken off the count, so that it is not read at each
-  commit (dg issue 52). The job clears the count when it begins,
+  commit (dg issue 52). The job clears the count before its scan,
   as the rows the count holds are committed, and its scan sees
   them (dg issue 91). A commit reports its count after it is
   visible, so a commit can be visible to the scan and report
   later: each count has the `commit_ts` of its transaction
-  (`sm1::committed_ts`), and the job sets a cut for the table, the
-  newest snapshot (`sm1::visible_ts`) when it clears the count. A
-  count of a `commit_ts` at or below the cut is dropped: the scan
-  has counted those rows. A commit between the read of the cut
-  and the scan's snapshot counts twice, a gap of microseconds. A
+  (`sm1::committed_ts`). With the table locked, the job takes the
+  scan's snapshot (`sm1::stmt_snapshot`), clears the count, and
+  sets a cut for the table to the snapshot, all in one hold of the
+  sealer's mutex. A count of a `commit_ts` at or below the cut is
+  dropped: the scan has counted those rows. A count above it is
+  of rows the scan does not see, and counts. A
   seal is best effort: it passes over a row
   that is locked or changed since the scan, and a job with too few
   rows left takes none, and keeps no count of the lock (dg issue

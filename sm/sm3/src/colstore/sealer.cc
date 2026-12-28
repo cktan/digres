@@ -68,10 +68,9 @@ struct sealer_t {
      (../../COLSTORE.md §11.4): tried each second. */
   std::set<tbl_ver_t> cleanups;
   std::unordered_map<uint64_t, col_delta_t> counts; /* delta rows put */
-  /* The newest snapshot the seal scan of a table did or will see, from
-     the start of its last scan: the rows of a commit_ts at or below
-     it, which the scan counts, are not counted when their commit
-     reports (dg issue 91). */
+  /* The snapshot of the last seal scan of a table: the rows of a
+     commit_ts at or below it, which the scan counts, are not counted
+     when their commit reports (dg issue 91). */
   std::unordered_map<uint64_t, uint64_t> cut;
   /* Jobs of a table in a row that found too few rows (dg issue 52). */
   std::unordered_map<uint64_t, uint32_t> fruitless;
@@ -153,14 +152,15 @@ void count_found(sealer_t *z, uint64_t oid, const col_delta_t &found,
  * tries the row group again, once. A table dropped since ends the job.
  * Too few rows are the count again (count_found). The rows the count
  * holds, and those whose commit is visible but not counted yet, are in
- * the seal's scan, and count_found would count them twice (dg issue 91):
- * before each seal, in one hold of z->mu,
- * 1. Clear the count: its rows are committed before the next step.
- * 2. Read the newest snapshot, which the scan sees at least. Set the
- *    cut to it, so that a commit at or below it that reports later is
- *    not counted. A commit above it counts, though the scan may see it
- *    too, if it is visible before the scan takes its snapshot: a gap of
- *    a few microseconds.
+ * the seal's scan, and count_found would count them twice (dg issue 91).
+ * So with the table locked, before the scan, in one hold of z->mu:
+ * 1. Take the scan's snapshot (sm1::stmt_snapshot). A commit reports
+ *    its count after it is visible, so every count held now is of rows
+ *    the scan sees.
+ * 2. Clear the count.
+ * 3. Set the cut to the snapshot: a commit at or below it that reports
+ *    later is in the scan, and is not counted; one above it is not in
+ *    the scan, and counts.
  * A seal that fails for good gives back the cut of the last scan that
  * ended, or of the last job: no attempt since gave its rows to the count
  * (dg issue 97). The cut of a failed first attempt is not that cut.
@@ -180,13 +180,22 @@ void seal_table(sealer_t *z, session_t *ss, uint64_t oid) {
     std::function<int()> before;
     {
       std::lock_guard<std::mutex> h(z->mu);
-      z->counts.erase(oid);
-      uint64_t &cut = z->cut[oid];
-      cut = std::max(cut, sm1::visible_ts(ss->sm1));
-      scan_cut = cut;
       before = z->test_before_seal;
     }
-    if ((!before || before() == 0) && tbl_seal(ss, oid, sealed, found) == 0) {
+    auto at_scan = [&] {
+      std::lock_guard<std::mutex> h(z->mu);
+      uint64_t snapshot = 0;
+      if (sm1::stmt_snapshot(ss->sm1, snapshot) != 0) {
+        return -1;
+      }
+      z->counts.erase(oid);
+      uint64_t &cut = z->cut[oid];
+      cut = std::max(cut, snapshot);
+      scan_cut = cut;
+      return 0;
+    };
+    if ((!before || before() == 0) &&
+        tbl_seal(ss, oid, sealed, found, at_scan) == 0) {
       if (!sealed) {
         count_found(z, oid, found, any_sealed);
         return;

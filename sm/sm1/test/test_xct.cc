@@ -116,6 +116,53 @@ TEST_CASE("committed_ts is the commit_ts of the thread's last commit") {
   CHECK(sm1::committed_ts() == 0);
 }
 
+TEST_CASE("stmt_snapshot is the snapshot the statement's reads see") {
+  // Verify sm1::stmt_snapshot at each level.
+  // 1. Read committed, a statement begun: the snapshot is the
+  //    visible_ts of the call. After another session commits, it stays,
+  //    and a read does not see that commit.
+  // 2. Read committed, no statement: the snapshot moves with each commit,
+  //    as each read takes its own.
+  // 3. Repeatable read: the snapshot sm1::begin took stays.
+  // 4. Outside a transaction: SM_ERR_NOTRANS.
+  xct_fixture_t f;
+  sm1::session_t *s = f.first();
+  sm1::session_t *other = f.open();
+  std::string_view d;
+  // 1. A statement.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::stmt_begin(s) == 0);
+  uint64_t ts = 0, again = 0;
+  REQUIRE(sm1::stmt_snapshot(s, ts) == 0);
+  CHECK(ts == sm1::visible_ts(s));
+  REQUIRE(commit_one(other, f.store(), "k1") == 0);
+  REQUIRE(sm1::stmt_snapshot(s, again) == 0);
+  CHECK(again == ts);
+  CHECK(sm1::committed_ts() > ts);
+  CHECK(sm1::read(s, f.store(), "k1", d) == 1);
+  REQUIRE(sm1::commit(s) == 0);
+  // 2. No statement.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::stmt_snapshot(s, ts) == 0);
+  REQUIRE(commit_one(other, f.store(), "k2") == 0);
+  REQUIRE(sm1::stmt_snapshot(s, again) == 0);
+  CHECK(again >= sm1::committed_ts());
+  CHECK(again > ts);
+  REQUIRE(sm1::commit(s) == 0);
+  // 3. Repeatable read.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::repeatable_read) == 0);
+  REQUIRE(sm1::stmt_snapshot(s, ts) == 0);
+  REQUIRE(commit_one(other, f.store(), "k3") == 0);
+  REQUIRE(sm1::stmt_snapshot(s, again) == 0);
+  CHECK(again == ts);
+  CHECK(sm1::read(s, f.store(), "k3", d) == 1);
+  REQUIRE(sm1::commit(s) == 0);
+  // 4. No transaction.
+  CHECK(sm1::stmt_snapshot(s, ts) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_NOTRANS);
+  sm1::closedb(other);
+}
+
 TEST_CASE("on_commit functions run after the commit, newest first, once") {
   // Verify when sm1::on_commit's functions run, and when they do not.
   // 1. A then B are added and the transaction commits: B ran before

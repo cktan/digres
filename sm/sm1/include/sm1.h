@@ -855,6 +855,17 @@ int stmt_end(session_t* session, const stmt_t& outer);
 int stmt_advance(session_t* session);
 
 /*
+ * The snapshot_ts the running statement's reads see, into ts: under
+ * sm1::xctlevel_t::read_committed with a statement begun, taken now if
+ * no read has taken it yet, as the first read would; else the snapshot
+ * the next read takes. A caller that must know which commits a read
+ * sees takes it first, and reads at it.
+ *
+ * Errors: SM_ERR_NOTRANS, SM_ERR_PREPARED.
+ */
+int stmt_snapshot(session_t* session, uint64_t& ts);
+
+/*
  * Read at the newest committed state, at every level, while on: each
  * read and each cursor opened meanwhile sees every key's newest
  * committed version, and the transaction's own writes as before, as

@@ -4657,6 +4657,81 @@ TEST_CASE("rows a seal job saw are not counted again when their commit "
   sm3::sealer_detach(db.cat);
 }
 
+// Verify rows committed under a table lock a seal job waits for are counted
+// once (dg issue 91).
+// 1. Attach a sealer, with row groups of 100 rows, whose worker waits at a
+//    gate before its first job, and whose job waits at a second gate before
+//    its first attempt.
+// 2. Commit 100 rows, which queues the seal. Delete four.
+// 3. Open the first gate, and wait until the job is at the second.
+// 4. Take the exclusive table lock, and insert two rows in that
+//    transaction.
+// 5. Open the second gate, and wait until the job waits for the table lock.
+//    Commit: the job's scan sees 98 live rows, and finds too few.
+// 6. Commit two rows: 100 are live, and the table is sealed.
+TEST_CASE("rows committed under a table lock a seal waits for are counted "
+          "once") {
+  col_db_t db(100);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  sm1::env_t *env = db.env();
+  // 1. The gates.
+  std::promise<void> open_gate, open_job, at_job;
+  std::shared_future<void> gate = open_gate.get_future().share();
+  std::shared_future<void> job = open_job.get_future().share();
+  std::atomic<bool> first = true;
+  REQUIRE(sm3::sealer_attach(db.cat, [env, gate]() -> sm1::session_t * {
+            gate.wait();
+            sm1::session_t *s = nullptr;
+            return sm1::opendb(env, "db", s) == 0 ? s : nullptr;
+          }) == 0);
+  sm3::sealer_test_before_seal(db.cat, [&] {
+    if (first.exchange(false)) {
+      at_job.set_value();
+      job.wait();
+    }
+    return 0;
+  });
+  // 2. The rows.
+  insert_rows(db, c, 0, 100);
+  std::vector<uint64_t> ids = table_ids(db, c);
+  delete_ids(db, c, {ids[0], ids[1], ids[2], ids[3]});
+  // 3. The job, at its gate.
+  open_gate.set_value();
+  at_job.get_future().wait();
+  // 4. The lock, and two rows.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_EX, t) == 0);
+  for (int i = 100; i < 102; i++) {
+    row_t r(i, "n" + std::to_string(i % 7));
+    uint64_t id;
+    REQUIRE(sm3::tbl_insert(t, r.d, r.null, id) == 0);
+  }
+  sm3::tbl_close(t);
+  // 5. The job's wait, then the commit.
+  open_job.set_value();
+  auto waits = [&] {
+    std::vector<sm1::lock_status_t> locks;
+    REQUIRE(sm1::lock_status(env, locks) == 0);
+    return std::any_of(locks.begin(), locks.end(),
+                       [](const auto &l) { return !l.granted; });
+  };
+  for (int i = 0; i < 10000 && !waits(); i++) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  REQUIRE(waits());
+  db.commit();
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, c) == 0);
+  // 6. Two rows.
+  insert_rows(db, c, 102, 104);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, c) == 1);
+  sm3::sealer_detach(db.cat);
+}
+
 // Verify a commit's count that arrives after both attempts of a seal job
 // failed is not discarded (dg issue 97).
 // 1. Attach a sealer, with row groups of 100 rows, whose worker waits at a

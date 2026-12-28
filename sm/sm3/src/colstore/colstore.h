@@ -692,9 +692,12 @@ void sealer_test_before_seal(const catalog_t *cat, std::function<int()> fn);
 /*
  * tbl_seal (sm3.h), and with too few rows, found is the rows, bytes and
  * total bytes the delta store holds: the sealer counts them again.
+ * at_scan, if set, runs with the table locked, in a statement whose
+ * snapshot the scan of the delta store reads at, before the scan takes
+ * it (sm1::stmt_snapshot): a failure ends the seal.
  */
-int tbl_seal(session_t *session, uint64_t oid, bool &sealed,
-             col_delta_t &found);
+int tbl_seal(session_t *session, uint64_t oid, bool &sealed, col_delta_t &found,
+             const std::function<int()> &at_scan);
 
 /*
  * Count delete markers committed on version ver of row group rg_id
