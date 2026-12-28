@@ -4,6 +4,26 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2026-12-28: no scan for a write by a unique key
+
+- **Code:** `wip-sm-seqscan-cost` against `main`, release
+  builds, same machine, scale 100, `pgbench` with its
+  `VACUUM`. Median tps of 3 runs of 30 s.
+- Three rules for when not to scan:
+
+| rule | 1 | 16 | 64 | dg suite |
+|--|--|--|--|--|
+| any lookup by key | +20% | +24% | +46% | `join` fails |
+| parameters only | +12% | +15% | +32% | passes |
+| `UPDATE` and `DELETE` | +23% | +24% | +45% | passes |
+
+### What we learned
+
+- With parameters only, PostgreSQL made a new plan at every
+  run, as the kept one looked dear.
+- The last rule is the one kept:
+  [`ISSUE.md`](../ISSUE.md) §2.17.
+
 ## 2026-12-28: a sequential scan after VACUUM
 
 - **Code:** `f9c81d32`, same machine, scale 100, tpcb-like,

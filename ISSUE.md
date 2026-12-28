@@ -1854,7 +1854,7 @@ at about half of PostgreSQL's tps, from CPU cost.
 
 ### 2.17 After `VACUUM`, a small hot table gets a sequential scan
 
-**Open (P1), in progress, measured 2026-12-28.** digres scans
+**Open (P2), partly fixed 2026-12-28.** digres scanned
 `pgbench_branches` sequentially after `VACUUM`, and tpcb-like
 loses 20% to 30% of its throughput.
 
@@ -1914,12 +1914,19 @@ Time of `select * from pgbench_branches where bid = 7`:
 | just after `VACUUM` | 0.017 ms | 0.032 ms |
 | after 20 s of updates | 0.006 ms | 0.18 to 0.29 ms |
 
-**Where to fix.** Charge a sequential scan of an sm table more
-in the planner, so that it loses to a matching primary key even
-when the table is compact. The charge is not chosen or tested.
+**Done:** an `UPDATE` or `DELETE` that pins every column of a
+unique index of its table no longer scans it
+([`dg/WORKNOTE.md`](dg/WORKNOTE.md) step 512). Release builds,
+`pgbench` with its `VACUUM`, median tps of 3 runs of 30 s:
 
-Do not turn `enable_seqscan` off for the server. Queries that
-need a full scan would suffer.
+| clients | before | after |
+|--|--|--|
+| 1 | 1,004 | 1,233 |
+| 16 | 4,072 | 5,043 |
+| 64 | 5,114 | 7,423 |
+
+**Still open:** a `SELECT` by key, `SELECT ... FOR UPDATE` too,
+can still scan a small hot table. Its cost was not measured.
 
 ## 3. digres: known issues
 
