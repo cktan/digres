@@ -7770,14 +7770,18 @@ static void vacuum_table(Oid oid, const char *name, bool skip_locked,
 /*
  * VACUUM: each table rels names, or with none every table in sm, its store
  * compacted (sm_tbl_compact()), so a lookup visits one sorted run and the
- * versions no reader needs are dropped.  skip_locked is SKIP_LOCKED.
+ * versions no reader needs are dropped.  skip_locked is SKIP_LOCKED.  sm
+ * does not stop inside a table: a cancel or a timeout is acted on as the
+ * table ends.
  */
 void smstore_vacuum(List *rels, bool skip_locked) {
   ListCell *l;
 
   if (rels == NIL) {
-    for (const auto &[oid, name] : every_table())
+    for (const auto &[oid, name] : every_table()) {
       vacuum_table(oid, name.c_str(), skip_locked, false);
+      CHECK_FOR_INTERRUPTS();
+    }
     return;
   }
   foreach (l, rels) {
@@ -7785,6 +7789,7 @@ void smstore_vacuum(List *rels, bool skip_locked) {
 
     vacuum_table(RangeVarGetRelid(vrel->relation, NoLock, false),
                  vrel->relation->relname, skip_locked, true);
+    CHECK_FOR_INTERRUPTS();
   }
 }
 

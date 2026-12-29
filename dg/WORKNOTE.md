@@ -14679,3 +14679,13 @@ measures of the moves into ty, steps 458 to 464.
   `sm_tbl_compact()` says, and checks nothing between two.
 - **Test**: `test/analyze_timeout.sql`, and
   `../sm/sm3/test/test_analyze_stop.cc`.
+
+## 517. A cancel or a timeout stops `VACUUM` between tables
+
+- **Was**: `smstore_vacuum()` checked for no interrupt. A
+  `VACUUM` of many tables went on to its end after a timeout, and
+  succeeded (dg issue 113).
+- **Now**: it checks after each table, the last one too.
+- **Left**: `sm_tbl_compact()` cannot be stopped inside a table.
+  A cancel of one large table waits for its end, and then fails.
+- **Test**: `test/vacuum_timeout.sql`.

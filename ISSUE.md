@@ -5338,29 +5338,33 @@ second change of a row by one statement.
 
 ### dg issue 113: VACUUM loses a cancel or a timeout
 
-**In progress (P3), found while issue 1.36 (a cancel does not stop
-`ANALYZE`) was fixed.** `VACUUM` of many tables goes on to its
-end after a `statement_timeout`. Then it succeeds, with no error:
-the request is lost.
+**Fixed 2026-12-29 (was P3)**, [`dg/WORKNOTE.md`](dg/WORKNOTE.md)
+step 517. Found while issue 1.36 (a cancel does not stop
+`ANALYZE`) was fixed. `VACUUM` of many tables went on to its end
+after a `statement_timeout`. Then it succeeded, with no error:
+the request was lost.
 
-**Measured** on the debug build, one run each: 40 tables of
-20,000 rows, of about 200 bytes, in one `VACUUM`:
+**Measured** before the fix, on the debug build, one run each:
+40 tables of 20,000 rows, of about 200 bytes, in one `VACUUM`:
 
 | `VACUUM` | digres | PostgreSQL 18.6 |
 | --- | --- | --- |
 | no timeout | 871 ms | 302 ms |
 | `statement_timeout` of 60 ms | succeeds after 1016 ms | fails after 71 ms |
 
-**Cause.** [`smstore_vacuum()`][vac-dg] does not call
+**Cause.** [`smstore_vacuum()`][vac-dg] did not call
 `CHECK_FOR_INTERRUPTS()` between tables, nor after the last.
 `sm_tbl_compact()` cannot be stopped inside a table either
 ([`dg/WORKNOTE.md`](dg/WORKNOTE.md) step 516), which is not this
 issue.
 
-**What closes it.** Call `CHECK_FOR_INTERRUPTS()` after each
-table, as `smstore_analyze()` does. Its cost is one test a table.
-The table in progress still runs to its end. The test: a timeout
-fails a `VACUUM` of many tables.
+**The fix.** `smstore_vacuum()` calls `CHECK_FOR_INTERRUPTS()`
+after each table, as `smstore_analyze()` does. The table in
+progress still runs to its end.
+
+**Test.** `dg/test/vacuum_timeout.sql`: a `statement_timeout`
+fails a `VACUUM` of several tables, and of one. `sm` and
+`sm/sm1/mvcc` cannot express it, as the check is digres's.
 
 [vac-dg]: dg/src/backend/access/sm/smstore.c#L7775
 
