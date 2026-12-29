@@ -5240,6 +5240,61 @@ Relation 6243 is `pg_parameter_acl`, which digres does not have.
 **What closes it.** Take the parameter's ACL as the default one,
 with no lookup, so that the check fails with `42501`.
 
+### dg issue 112: ANALYZE fails when it names a table twice
+
+**Open (P3), found while issue 1.36 (a cancel does not stop
+`ANALYZE`) was fixed.** Reproduced at `02b12d84` and with that
+fix. PostgreSQL 18.6 analyzes the table twice, with no error.
+
+```sql
+ANALYZE t, t;
+-- XX000: could not analyze a table: the row was already changed
+-- by this statement
+```
+
+It fails in a transaction block too. Two `ANALYZE t` statements
+in one block succeed, and so does `VACUUM t, t`.
+
+**Cause.** [`smstore_analyze()`][an-twice] analyzes all its
+tables in one statement of sm. The second analyze writes the statistics
+rows that the first one wrote, and sm1 refuses a second change
+of a row by one statement.
+
+**What closes it,** from one of:
+
+- Start a new statement in sm after each table.
+- Pass over a table that the list has named already.
+
+[an-twice]: dg/src/backend/access/sm/smstore.c#L7800
+
+### dg issue 113: VACUUM loses a cancel or a timeout
+
+**Open (P3), found while issue 1.36 (a cancel does not stop
+`ANALYZE`) was fixed.** `VACUUM` of many tables goes on to its
+end after a `statement_timeout`. Then it succeeds, with no error:
+the request is lost.
+
+**Measured** on the debug build, one run each: 40 tables of
+20,000 rows, of about 200 bytes, in one `VACUUM`:
+
+| `VACUUM` | digres | PostgreSQL 18.6 |
+| --- | --- | --- |
+| no timeout | 871 ms | 302 ms |
+| `statement_timeout` of 60 ms | succeeds after 1016 ms | fails after 71 ms |
+
+**Cause.** [`smstore_vacuum()`][vac-dg] does not call
+`CHECK_FOR_INTERRUPTS()` between tables, nor after the last.
+`sm_tbl_compact()` cannot be stopped inside a table either
+([`dg/WORKNOTE.md`](dg/WORKNOTE.md) step 516), which is not this
+issue.
+
+**What closes it.** Call `CHECK_FOR_INTERRUPTS()` after each
+table, as `smstore_analyze()` does. Its cost is one test a table.
+The table in progress still runs to its end. The test: a timeout
+fails a `VACUUM` of many tables.
+
+[vac-dg]: dg/src/backend/access/sm/smstore.c#L7775
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
