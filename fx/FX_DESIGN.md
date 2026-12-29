@@ -172,7 +172,7 @@ aggregation does (`SPILL_PLAN.md`):
 A group is thus wholly in the table or wholly in one file, in
 input order: the result is the one of a pass with no limit, and
 there is no combine step. A plan with no spill directory fails
-with `FX_ERR_LIMIT` at the limit. The files are sm0's raw row
+with `FX_ERR_LIMIT` at the limit. The files are sm0's row
 files in a directory the caller names. The caller's hooks keep
 its limit on temporary files and look for a cancel: dg's
 `fx_scan.c` gives the hooks of `temp_file_limit`,

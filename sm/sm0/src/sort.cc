@@ -11,7 +11,7 @@
  * points to a record, and holds 8 bytes of its key inline, so that
  * most compares touch no record.
  *
- * Records that overrun the budget go to runs: raw row files of
+ * Records that overrun the budget go to runs: row files of
  * records (sm0_rfile.h), each written once and read once, start to
  * end. A merge reads them in
  * step, through a heap of one head record a run.
@@ -463,8 +463,6 @@ int new_run(sort_t *sort, size_t &at) {
     opt.buffer_bytes = sort->options.buffer_bytes;
     // A sort has one thread, and a small share of fds.
     opt.fd_share = sort->options.fd_share;
-    // A run is the Sort's own records, with their own lengths.
-    opt.raw = true;
     if (0 != sm0::rfile_registry_open(opt, sort->reg)) {
       return -1;
     }

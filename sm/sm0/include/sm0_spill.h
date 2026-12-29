@@ -13,8 +13,7 @@
  *   sm0::spill_options_t opt;
  *   sm0::spill_ptr_t sp;
  *   sm0::spill_open(reg.get(), opt, sp);
- *   void *dest;
- *   sm0::spill_emplace(sp, hval, len, dest);   // then memcpy len bytes
+ *   sm0::spill_write(sp, hval, row, n);
  *   sm0::spill_close(sp);                      // the writes are over
  *   for (int b = 0; b < sm0::spill_buckets(sp); b++) {
  *     sm0::rfilescan_t *scan = nullptr;
@@ -24,9 +23,8 @@
  *                                              // sp goes: the files
  *                                              // go with it
  *
- * A record goes to bucket hval % buckets. A raw registry (sm0_rfile.h)
- * takes bytes in place of records, with spill_write. To run a bucket again with
- * the same routing, give each level its own hash: spill_rehash mixes a
+ * A record goes to bucket hval % buckets. To run a bucket again with the
+ * same routing, give each level its own hash: spill_rehash mixes a
  * level's seed into the hash, as hop does, so that records that shared
  * a bucket part at the next level.
  *
@@ -41,7 +39,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <string_view>
 
 namespace sm0 {
 
@@ -83,23 +80,11 @@ void spill_free(spill_t *spill);
 int spill_buckets(const spill_t *spill);
 
 /*
- * Make room for a record of len bytes, with the hash hval, in its
- * bucket's file, and give its place in dest, to be copied at once.
+ * Add the n bytes of data, a record, to the file of the bucket of hval. The
+ * caller knows where its records end, and the hash is stored nowhere. Each
+ * call counts as a row in spill_rows.
  *
- * Errors: SM_ERR_INVALID (len, or the writes are over), and rfile's.
- */
-int spill_emplace(spill_t *spill, uint64_t hval, uint32_t len, void *&dest);
-
-/* Add a copy of record: emplace, and copy. */
-int spill_put(spill_t *spill, uint64_t hval, std::string_view record);
-
-/*
- * On a raw registry: add the n bytes of data to the file of the bucket of
- * hval. The caller frames its records, and the hash is stored nowhere.
- * Each call counts as a row in spill_rows.
- *
- * Errors: SM_ERR_INVALID (a registry that is not raw, or the writes are
- * over), and rfile's.
+ * Errors: SM_ERR_INVALID (the writes are over), and rfile's.
  */
 int spill_write(spill_t *spill, uint64_t hval, const void *data, size_t n);
 
@@ -119,7 +104,7 @@ int spill_rfile_id(const spill_t *spill, int bucket);
 uint64_t spill_rows(const spill_t *spill, int bucket);
 uint64_t spill_rows(const spill_t *spill);
 
-/* The bytes of the records, without their headers, in all buckets. */
+/* The bytes of the records, in all buckets. */
 uint64_t spill_bytes(const spill_t *spill);
 
 /*
