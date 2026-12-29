@@ -102,6 +102,9 @@ int read_runs(sm3::table_t *table, uint64_t n, const std::vector<run_t> &runs,
   std::string_view tuple;
   // The next row, into id and tuple: have it, or be done.
   auto next = [&]() {
+    if (sm3::analyze_check_stop() != 0) {
+      return -1;
+    }
     int rc = sm3::tbl_scannxt(c, id, tuple);
     have = rc == 0;
     done = rc == 1;
@@ -200,6 +203,9 @@ int read_slots(sm3::table_t *table, uint64_t s,
   std::string_view tuple;
   // The next row, into tuple: have it, or be done.
   auto next = [&]() {
+    if (0 != sm3::analyze_check_stop()) {
+      return -1;
+    }
     int rc = sm3::tbl_scannxt(c, id, tuple);
     have = 0 == rc;
     done = 1 == rc;
@@ -287,6 +293,9 @@ int sample_by_key(sm3::table_t *table, uint64_t want, std::mt19937_64 &rng,
     int rc;
     while (0 == (rc = sm3::tbl_scannxt(c, id, t))) {
       keep(sm3::tbl_scan_key(c), t);
+      if (0 != sm3::analyze_check_stop()) {
+        return -1;
+      }
     }
     if (rc < 0) {
       return -1;
@@ -329,11 +338,10 @@ int sample_by_key(sm3::table_t *table, uint64_t want, std::mt19937_64 &rng,
       out.rows_read > 0 ? static_cast<int32_t>(res.bytes / out.rows_read) : 0;
   // Key order, the rows' own, for the correlation of each column's
   // order with it.
-  std::sort(out.rows.begin(), out.rows.end(),
-            [](const sm3::sample_row_t &x, const sm3::sample_row_t &y) {
-              return x.key < y.key;
-            });
-  return 0;
+  return sm3::analyze_sort(
+      out.rows, [](const sm3::sample_row_t &x, const sm3::sample_row_t &y) {
+        return x.key < y.key;
+      });
 }
 
 } // namespace
@@ -463,6 +471,9 @@ int sample_columnar(sm3::table_t *table, uint64_t want, std::mt19937_64 &rng,
   reservoir_t res{out, want, rng};
   uint64_t rg_live = 0, place = 0;
   for (const sm1::fileset_t &f : rgs) {
+    if (sm3::analyze_check_stop() != 0) {
+      return -1;
+    }
     // 2. Its live rows.
     sm3::rg_meta_t meta;
     std::vector<bool> dead;
@@ -521,6 +532,9 @@ int sample_columnar(sm3::table_t *table, uint64_t want, std::mt19937_64 &rng,
   while ((rc = sm3::tbl_scannxt(c, id, t)) == 0) {
     delta++;
     bytes += static_cast<double>(t.size());
+    if (sm3::analyze_check_stop() != 0) {
+      return -1;
+    }
   }
   if (rc < 0) {
     return -1;
@@ -537,11 +551,10 @@ int sample_columnar(sm3::table_t *table, uint64_t want, std::mt19937_64 &rng,
   out.rg_rows = static_cast<double>(rg_live);
   out.whole = out.rows.size() == total;
   out.avg_row_bytes = total > 0 ? static_cast<int32_t>(bytes / total) : 0;
-  std::sort(out.rows.begin(), out.rows.end(),
-            [](const sm3::sample_row_t &x, const sm3::sample_row_t &y) {
-              return x.id < y.id;
-            });
-  return 0;
+  return sm3::analyze_sort(
+      out.rows, [](const sm3::sample_row_t &x, const sm3::sample_row_t &y) {
+        return x.id < y.id;
+      });
 }
 
 } // namespace
@@ -659,10 +672,9 @@ int sample_table(table_t *table, int32_t target, std::mt19937_64 &rng,
   out.avg_row_bytes =
       out.rows_read > 0 ? static_cast<int32_t>(res.bytes / out.rows_read) : 0;
   // Rowno order, for the correlation of each column's order with it.
-  std::sort(
-      out.rows.begin(), out.rows.end(),
+  return analyze_sort(
+      out.rows,
       [](const sample_row_t &x, const sample_row_t &y) { return x.id < y.id; });
-  return 0;
 }
 
 } // namespace sm3

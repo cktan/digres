@@ -335,6 +335,9 @@ leaves no bit behind.
   `sm3::tbl_load_add()` polls once instead, before the row goes in.
 - sm1's buffer pool polls `sm_should_stop()` while it looks for a
   frame to take.
+- sm3's analyze polls `sm_should_stop()` at each row it samples,
+  decodes and sorts. It writes nothing before its end, so the
+  caller can call it again.
 - sm3's builder workers are sm's own threads, with a bit of
   sm's own: a detach raises it in each worker building one of
   the catalog's indexes, so one waiting on a transaction does

@@ -129,6 +129,9 @@ int compute_scalar_stats(const sm2::key_column_t &col,
 
   // The sortable values, each with its key.
   for (int i = 0; i < samplerows; i++) {
+    if (analyze_check_stop() != 0) {
+      return -1;
+    }
     if (isnull[i]) {
       null_cnt++;
       continue;
@@ -187,10 +190,12 @@ int compute_scalar_stats(const sm2::key_column_t &col,
 
   if (values_cnt > 0) {
     // Equal keys together, each group in sample order.
-    std::sort(items.begin(), items.end(), [](const item_t &a, const item_t &b) {
-      int c = a.key.compare(b.key);
-      return c != 0 ? c < 0 : a.tupno < b.tupno;
-    });
+    if (analyze_sort(items, [](const item_t &a, const item_t &b) {
+          int c = a.key.compare(b.key);
+          return c != 0 ? c < 0 : a.tupno < b.tupno;
+        }) != 0) {
+      return -1;
+    }
     // The common values, and the correlation of order with the sample's.
     int num_mcv = target, num_bins = target;
     std::vector<track_t> track;

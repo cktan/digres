@@ -14664,3 +14664,18 @@ measures of the moves into ty, steps 458 to 464.
   the lock, so the next open does not wait.
 - **Test**: `test/truncate_savepoint.sql`, row store and column
   store. PostgreSQL 18.6 prints the same.
+
+## 516. A cancel or a timeout stops `ANALYZE`
+
+- **Was**: sm's analyze looked for no interrupt, and digres
+  checked none after it. The request was lost, and `ANALYZE`
+  succeeded (ISSUE.md 1.36 at the top).
+- **Now**: sm's analyze polls `sm_should_stop()` at each row, and
+  sorts in pieces that it merges, so a long sort stops too.
+  `smstore_analyze()` checks for interrupts after each table.
+- **Cost**: 0% to 2% of an `ANALYZE` at the default target. At
+  target 10000, 6% more memory.
+- **Left**: `VACUUM` still cannot be stopped inside a table, as
+  `sm_tbl_compact()` says, and checks nothing between two.
+- **Test**: `test/analyze_timeout.sql`, and
+  `../sm/sm3/test/test_analyze_stop.cc`.

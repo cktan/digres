@@ -3281,7 +3281,9 @@ heap holds no bytes and whose sample reads no row, as a new or
 truncated one, is not analyzed, and the call returns 0.
 
 Errors: `SM_ERR_INVALID` (a `target` below 1, a temporary table,
-or an index to evaluate and no evaluator).
+or an index to evaluate and no evaluator); `SM_ERR_INTERRUPTED`
+(an interrupt stopped the wait or the work; nothing is recorded,
+and the caller may call again).
 
 ### `sm_tbl_tryanalyze`
 

@@ -1476,14 +1476,14 @@ target in a regular suite, so that it does not break unseen.
 
 ### 1.36 A cancel or a timeout does not stop ANALYZE
 
-**In progress 2026-12-29 (P3), on `wip-analyze-interrupt`.**
-Found by reading, and reproduced on digres at `5a1430f9`.
-`ANALYZE` of a table goes on to its end after a cancel or a
-`statement_timeout`. Then it succeeds, with no error:
-the request is lost. PostgreSQL 18.6 stops at once.
+**Fixed 2026-12-29 (was P3)**, [`dg/WORKNOTE.md`](dg/WORKNOTE.md)
+step 516. Found by reading, and reproduced on digres at
+`5a1430f9`. `ANALYZE` of a table went on to its end after a
+cancel or a `statement_timeout`. Then it succeeded, with no
+error: the request was lost. PostgreSQL 18.6 stops at once.
 
-**Measured** on the debug build, on a row store table of
-3,000,000 rows of about 270 bytes, with
+**Measured** before the fix, on the debug build, on a row store
+table of 3,000,000 rows of about 270 bytes, with
 `default_statistics_target` 10000:
 
 | `ANALYZE` | digres | PostgreSQL 18.6 |
@@ -1491,53 +1491,56 @@ the request is lost. PostgreSQL 18.6 stops at once.
 | `statement_timeout` of 50 ms | succeeds after 6.9 s | fails after 52 ms |
 | `pg_cancel_backend()` after about 0.3 s | succeeds after 7.1 s | fails after 325 ms |
 
-- With the default target, 100, the same table takes 0.1 s, so
-  the wait is short. A table of 1,000,000 short rows took 0.7 s.
-- `ANALYZE r, c` with a timeout of 50 ms ran for 0.7 s and
-  succeeded too. So a cancel is not seen between two tables.
-
-**Reproduce:**
-
-```sql
-CREATE TABLE w (a int PRIMARY KEY, b text);
-INSERT INTO w SELECT g, repeat(md5(g::text), 8)
-  FROM generate_series(1, 3000000) g;
-SET default_statistics_target = 10000;
-SET statement_timeout = 50;
-ANALYZE w;   -- must fail with 57014, and it succeeds
-```
-
 **Cause.**
 
-1. No loop in `sm/sm3/src/analyze` polls `sm_should_stop()`:
-   [`read_runs()`][an-runs], [`read_slots()`][an-slots] and
-   [`sample_columnar()`][an-col] read to their end. Only a wait
-   inside the call, as for a lock, ends on an interrupt.
+1. No loop in `sm/sm3/src/analyze` polled `sm_should_stop()`.
+   Only a wait inside the call, as for a lock, ended on an
+   interrupt.
 2. digres calls it through [`waiting()`][an-dg], which acts on an
    interrupt only if the call fails with `SM_ERR_INTERRUPTED`.
-   After a success nothing calls `CHECK_FOR_INTERRUPTS()`.
+   After a success nothing called `CHECK_FOR_INTERRUPTS()`.
 
-**What closes it.**
+**The fix.**
 
-1. Poll `sm_should_stop()` in the sampler, once every some
-   hundred rows and once a row group, and fail with
-   `SM_ERR_INTERRUPTED`. Poll it in the loop over the columns
-   too. `ANALYZE` writes nothing before its end, so a call that
-   stops leaves nothing to undo.
-2. Call `CHECK_FOR_INTERRUPTS()` after each table in
-   `smstore.c`.
+1. Each loop over rows in the sampler and the estimators calls
+   [`analyze_check_stop()`][an-stop], once a row, or once a row
+   group.
+2. [`analyze_sort()`][an-sort] replaces `std::sort`, which
+   nothing can stop: it took 2.1 s of the 6 s. It sorts pieces of
+   65,536 items, then merges them, and polls at each item merged.
+3. `smstore_analyze()` calls `CHECK_FOR_INTERRUPTS()` after each
+   table.
 
-Do not poll the pending bits: `waiting()` calls again, from the
-start, after an interrupt that stops nothing.
+`ANALYZE` writes nothing before its end, so a call that stops
+leaves nothing to undo.
 
-**Tests to add.** `sm/sm3/test`: an interrupt raised before the
-call, and one raised part way, on both storages. `dg/test`: a
-`statement_timeout` that fails an `ANALYZE`.
+**What it gives and costs,** on the release build and the same
+rows:
 
-[an-runs]: sm/sm3/src/analyze/sample.cc#L92
-[an-slots]: sm/sm3/src/analyze/sample.cc#L177
-[an-col]: sm/sm3/src/analyze/sample.cc#L435
-[an-dg]: dg/src/backend/access/sm/smstore.c#L7581
+- At target 10000 a timeout ends it at most about 0.6 s late,
+  with some of that to free 2 GB. The longest work with no poll
+  left is `floyd()`, which draws the slots, about 0.5 s.
+- At the default target, 100, it takes 0% to 2% more, near the
+  noise. Its sample is one piece, so its sort is as before.
+- At target 10000 one run took 6.7 s, not 6.0 s. The most memory
+  used was 3.06 GB, not 2.90 GB, for the merges' buffer.
+
+**Tests.**
+
+- `sm/sm3/test/test_analyze_stop.cc` stops an analyze at 42 of
+  its polls, on a table with no key, one with a key and an index
+  on an expression, and a column store table. With any one of the
+  nine polls in the `.cc` files removed, it fails.
+- `dg/test/analyze_timeout.sql`: a `statement_timeout` fails
+  `ANALYZE`, on tables with a key and without. A column store
+  table's takes some milliseconds, too short for a timer.
+- `sm/sm1/mvcc` cannot express it: sm1 has no analyze.
+- No test covers the `CHECK_FOR_INTERRUPTS()` between tables: a
+  table of any rows is stopped by sm's polls first.
+
+[an-dg]: dg/src/backend/access/sm/smstore.c#L481
+[an-stop]: sm/sm3/src/analyze/analyze.cc#L214
+[an-sort]: sm/sm3/src/analyze/analyze.h#L55
 
 ## 2. Costs to profile
 

@@ -7793,14 +7793,18 @@ void smstore_vacuum(List *rels, bool skip_locked) {
  * by sm in this transaction, so the statistics commit and roll back with
  * it (STATISTICS.md section 2.1).  Each takes default_statistics_target; a
  * column list is refused.  skip_locked is SKIP_LOCKED: a table held X,
- * or being analyzed by another transaction, is not waited for.
+ * or being analyzed by another transaction, is not waited for.  sm stops at
+ * a row for a cancel or a timeout (waiting()); one that comes as a table
+ * ends is acted on before the next.
  */
 void smstore_analyze(List *rels, bool verbose, bool skip_locked) {
   ListCell *l;
 
   if (rels == NIL) {
-    for (const auto &[oid, name] : every_table())
+    for (const auto &[oid, name] : every_table()) {
       analyze_table(oid, name.c_str(), verbose, skip_locked, false);
+      CHECK_FOR_INTERRUPTS();
+    }
     return;
   }
   foreach (l, rels) {
@@ -7811,6 +7815,7 @@ void smstore_analyze(List *rels, bool verbose, bool skip_locked) {
                       errmsg("ANALYZE of chosen columns is not supported yet")));
     analyze_table(RangeVarGetRelid(vrel->relation, NoLock, false),
                   vrel->relation->relname, verbose, skip_locked, true);
+    CHECK_FOR_INTERRUPTS();
   }
 }
 

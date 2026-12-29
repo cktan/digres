@@ -1346,6 +1346,11 @@ sm3's own.
   commit. At REPEATABLE READ and above the second then fails on
   the first's newer version, which is retryable. The host's
   analyze runs at READ COMMITTED.
+- **An interrupt stops it.** Each loop over rows polls
+  `sm_should_stop()`, and the analyze fails with
+  `SM_ERR_INTERRUPTED`. It writes nothing before its end, so the
+  caller can call it again. `analyze_sort()` merges sorted
+  pieces, as `std::sort` cannot be stopped.
 - **`tbl_tryanalyze` does not wait.** It returns 1, having
   sampled and recorded nothing, if another transaction's analyze
   holds that lock. SQL's `ANALYZE (SKIP_LOCKED)` asks so.
@@ -1430,5 +1435,6 @@ Paths are relative to each level.
 | `sm1/test/test_stats.cc` | `disk` and `mem` follow a load before and after a flush; probes rise with level-0 files and fall after compaction |
 | `sm3/test/test_sample.cc` | Floyd's draws; the row count against a full count, dense and sparse; a small table read whole by its runs; an emptied table read no further than the budget; a table with a primary key sampled by slots |
 | `sm3/test/test_estimate.cc` | each statistic against known truth on uniform, skewed, clustered and mostly-null data; text under a non-deterministic collation groups as it compares; `tbl_analyze` end to end, with an evaluator |
+| `sm3/test/test_analyze_stop.cc` | an analyze stops for an interrupt at any of its polls, on both storages, and records nothing; its sort orders as `std::sort` |
 | `sm3/test/test_stats.cc` | statistics survive a restart; an aborted analyze leaves the old; a planner holding one is unaffected by the next publish; an entry is loaded on first use and not at startup; §9.7's DDL table |
 | `rel/test/test_stats.rel` | a script analyzes a table with a partial and an expression index, and prints what it expects |

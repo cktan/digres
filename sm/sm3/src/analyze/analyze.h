@@ -13,7 +13,9 @@
 
 #include "sm3.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <random>
 #include <span>
 #include <string>
@@ -29,6 +31,54 @@ constexpr uint64_t rows_per_target = 300;
  * after: what bounds its reads, whatever the table's size.
  */
 constexpr uint64_t budget_factor = 10;
+
+/*
+ * 0, or -1 with SM_ERR_INTERRUPTED if the calling thread is to stop its
+ * work (sm_should_stop()): a relaxed load with nothing pending. The loops
+ * of an analyze ask it at each row. An analyze writes nothing before its
+ * end, so one that stops leaves nothing to undo.
+ */
+int analyze_check_stop();
+
+/* The most items analyze_sort sorts at once, milliseconds of work. */
+constexpr size_t sort_piece = 1 << 16;
+
+/*
+ * Sort v by less, as std::sort, but stop for an interrupt: std::sort
+ * cannot, and takes seconds over a sample of millions. Returns 0, or -1
+ * with SM_ERR_INTERRUPTED and v's items lost. A sample of the default
+ * target is one piece; a larger one needs memory for half its items.
+ * 1. Sort each piece of sort_piece items.
+ * 2. Merge the sorted runs two by two, until one is left. The left run
+ *    of a pair moves out to a buffer, and the two merge into its place.
+ */
+template <typename T, typename F> int analyze_sort(std::vector<T> &v, F less) {
+  const size_t n = v.size();
+  // 1. The pieces.
+  for (size_t lo = 0; lo < n; lo += sort_piece) {
+    if (analyze_check_stop() != 0) {
+      return -1;
+    }
+    std::sort(v.begin() + lo, v.begin() + std::min(n, lo + sort_piece), less);
+  }
+  // 2. The merges.
+  std::vector<T> left;
+  for (size_t width = sort_piece; width < n; width *= 2) {
+    for (size_t lo = 0; lo + width < n; lo += 2 * width) {
+      const size_t hi = std::min(n, lo + 2 * width);
+      size_t i = 0, j = lo + width, k = lo;
+      left.assign(std::make_move_iterator(v.begin() + lo),
+                  std::make_move_iterator(v.begin() + j));
+      while (i < left.size()) {
+        if (analyze_check_stop() != 0) {
+          return -1;
+        }
+        v[k++] = std::move(j < hi && less(v[j], left[i]) ? v[j++] : left[i++]);
+      }
+    }
+  }
+  return 0;
+}
 
 /*
  * One sampled row: its _id and its tuple, as sm2 encodes it; in a

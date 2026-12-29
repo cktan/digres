@@ -2479,7 +2479,8 @@ int cat_get_stats(session_t* session, uint64_t oid,
  *    cat_put_stats.
  * A table whose heap holds no bytes and whose sample reads no row,
  * as a new or truncated one, is not analyzed, and keeps the
- * statistics it had.
+ * statistics it had. An interrupt that stops work (sm_should_stop())
+ * fails it with SM_ERR_INTERRUPTED before step 4.
  */
 int tbl_analyze(table_t* table, int32_t target);
 

@@ -14,6 +14,7 @@
 #include "../colstore/colstore.h"
 #include "catalog.h"
 #include "internal.h"
+#include "sm_sys.h"
 
 #include <cstring>
 #include <memory>
@@ -64,6 +65,9 @@ int analyze_index(sm3::table_t *table, const sm3::table_def_t &def,
   std::unique_ptr<bool[]> row_null(new bool[ncol]);
   std::unique_ptr<bool[]> out_null(new bool[exprs.size() + 1]);
   for (const sm3::sample_row_t &r : s.rows) {
+    if (sm3::analyze_check_stop() != 0) {
+      return -1;
+    }
     // The row's every column, as the evaluator is shown one.
     for (size_t c = 0; c < ncol; c++) {
       if (sm2::tup_decode(def.desc, r.tuple, c, row[c], row_null[c]) != 0) {
@@ -153,6 +157,9 @@ int columnar_values(const sm3::column_def_t &col,
   std::vector<std::string_view> bytes(n);
   size_t words = 0;
   for (size_t i = 0; i < n; i++) {
+    if (sm3::analyze_check_stop() != 0) {
+      return -1;
+    }
     bool absent = false;
     if (sm3::rg_row_next(cur[i], bytes[i], isnull[i], absent) != 0) {
       return -1;
@@ -202,6 +209,14 @@ int columnar_values(const sm3::column_def_t &col,
 } // namespace
 
 namespace sm3 {
+
+/* Whether an analyze is to stop; see analyze.h. */
+int analyze_check_stop() {
+  if (sm_should_stop()) {
+    return sm1::seterr(sm1::SM_ERR_INTERRUPTED, "analyze: interrupted");
+  }
+  return 0;
+}
 
 /* Analyze a table with rng's draws; see analyze.h. */
 int analyze_table(table_t *table, int32_t target, std::mt19937_64 &rng,
@@ -271,8 +286,9 @@ int analyze_table(table_t *table, int32_t target, std::mt19937_64 &rng,
       continue;
     }
     for (size_t i = 0; i < n && !def.column_store; i++) {
-      if (sm2::tup_decode(def.desc, s.rows[i].tuple, c, values[i], isnull[i]) !=
-          0) {
+      if (analyze_check_stop() != 0 ||
+          sm2::tup_decode(def.desc, s.rows[i].tuple, c, values[i], isnull[i]) !=
+              0) {
         return -1;
       }
     }
