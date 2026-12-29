@@ -399,20 +399,20 @@ DuckDB uses row groups of 122,880 rows, and SQL Server at most
    lock on them.
 3. Take X on the inputs, NOWAIT. If a writer holds one, try again
    later. The file is kept.
-4. Read the delete markers that came since step 2 read the
-   inputs, and put them on the segment at their new places.
+4. Read the deletes entries again. Put the rows deleted since
+   the write of the file on the segment, at their new places.
 5. Put the segment's keys, erase the inputs' keys, and commit.
 
 - **The lock is short.** Today, RG compaction holds X while it
   writes the files.
 - **`rg_map_rno` stays, with one more field.** The segment
   stores, for each input, its first `rno` and its dropped set.
-  Shadow markers work as today.
 - **Elimination goes, and the moved-in version with it.** An RG
   under half live merges with its neighbours. This removes a rule
   of first-committer-wins from sm1.
-- **The fold works on a block.** Its validmap has a bit for each
-  row of a block, so a fold writes no more than today.
+- **A deletes entry covers a block.** Its bitmap has a bit for
+  each row of a block, so a delete writes no more than today,
+  and two writers conflict no more often.
 - **The disk cost is one more write of each row**, and the old
   files until no snapshot reads them.
 
