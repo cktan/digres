@@ -2544,7 +2544,7 @@ measure the cost on a write load first.
 
 ### 2.22 Inserts at 64 clients are slower than PostgreSQL
 
-**Priority: P2. In progress 2026-12-29, on `wip-insert-batch`.**
+**Priority: P2.**
 
 At 1 client digres inserts faster than PostgreSQL 18. At 64
 clients it is slower.
@@ -2576,9 +2576,12 @@ its commit. Each write goes through the write queue and takes
 PostgreSQL's 3.1 ms. The case with the primary key alone was not
 profiled.
 
-**What closes it.** One RocksDB write for a row and its index
-entries is the first thing to try. The check for a duplicate key
-and its write must stay atomic, so it needs a design.
+**Fixed for the 3 more indexes, 2026-12-29.** A row and its non-unique LSM
+entries go in one RocksDB write
+([`sm/INSERT_BATCH_PLAN.md`](sm/INSERT_BATCH_PLAN.md)). At 64
+clients the insert went from 12,283 to 16,839 tps
+([results](bench/results/20261229-insert-batch.md)). The case
+with the primary key alone is unchanged, and still open.
 
 ### 2.23 A range of 100 rows by a secondary index is slow
 

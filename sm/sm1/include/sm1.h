@@ -1622,12 +1622,30 @@ bool scan_rolled_back(const scan_t* scan);
  */
 int store_chained(session_t* session, uint64_t storeid, bool& out);
 
-/* sm1::insert, of a chained key. */
+/*
+ * An entry to write with a new chained row, in the row's WriteBatch
+ * (../INSERT_BATCH_PLAN.md): a key of a versioned store of the
+ * row's database, that no one but the row's writer writes.
+ */
+struct put_t {
+    uint64_t    storeid;
+    std::string key;
+    std::string value;
+};
+
+/*
+ * sm1::insert, of a chained key. With entries, puts each of them
+ * too, atomically, and checks none for a duplicate: each key must be
+ * free whenever the row's key is, as a non-unique index's entry is,
+ * whose key ends with the row's.
+ */
 int chain_insert(session_t* session, uint64_t storeid,
-                 std::string_view key, std::string_view data);
-/* sm1::insert_new, of a chained key. */
+                 std::string_view key, std::string_view data,
+                 const std::vector<put_t>* entries = nullptr);
+/* sm1::insert_new, of a chained key, with entries as chain_insert. */
 int chain_insert_new(session_t* session, uint64_t storeid,
-                     std::string_view key, std::string_view data);
+                     std::string_view key, std::string_view data,
+                     const std::vector<put_t>* entries = nullptr);
 /*
  * Whether an update keeps its row's key (../LOCKMGR.md §1.13): given
  * ctx, the tuple the update replaces and the new one, true if no key

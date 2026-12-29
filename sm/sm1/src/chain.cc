@@ -396,13 +396,55 @@ static void stamp_copy(db_t *db, chain_version_t *v) {
 }
 
 /*
+ * The checks of the entries a chained insert carries, as a write of
+ * each would make them: 0, or -1. Each store must share the row's
+ * RocksDB, so that one WriteBatch holds them all.
+ */
+int check_entries(sm1::session_t *s, const store_t &row,
+                  const std::vector<sm1::put_t> &entries) {
+  for (const sm1::put_t &e : entries) {
+    if (access_enter(s, xct_view(s), e.storeid, e.key.data(), e.key.size()) !=
+        0) {
+      return -1;
+    }
+    const store_t &st = session_store(s, e.storeid);
+    if (!st.cf) {
+      return -1;
+    }
+    if (st.rdb != row.rdb || st.owner != row.owner) {
+      return set_error(sm1::SM_ERR_INVALID,
+                       "an entry's store is not beside its row's");
+    }
+    if (load_open_on(s, e.storeid)) {
+      return set_error(sm1::SM_ERR_INVALID,
+                       "a bulk load is open into the store");
+    }
+  }
+  return 0;
+}
+
+/* The first entry another holder's lock keeps s from writing, or nullptr. */
+const sm1::put_t *locked_entry(sm1::session_t *s,
+                               const std::vector<sm1::put_t> *entries) {
+  if (entries) {
+    for (const sm1::put_t &e : *entries) {
+      if (lock_write_check(s, e.storeid, e.key) != 0) {
+        return &e;
+      }
+    }
+  }
+  return nullptr;
+}
+
+/*
  * Check existence, then put one new chained version (../ROWSTORE.md §4.2).
  * With pin, the row an update or erase replaces is pinned into it once
  * the write is made; on failure pin keeps what it held.
  */
 int chain_write(sm1::session_t *s, uint64_t storeid, write_op_t op,
                 rocksdb::Slice key, rocksdb::Slice data, sm1::rawpin_t *pin,
-                sm1::key_kept_fn kept, void *ctx) {
+                sm1::key_kept_fn kept, void *ctx,
+                const std::vector<sm1::put_t> *entries) {
   const store_t &st = chained_store(s, storeid);
   if (!st.cf) {
     return -1;
@@ -417,8 +459,14 @@ int chain_write(sm1::session_t *s, uint64_t storeid, write_op_t op,
   if (load_open_on(s, storeid)) {
     return set_error(sm1::SM_ERR_INVALID, "a bulk load is open into the store");
   }
+  // Refuse a bad entry before anything is written.
+  if (entries && 0 != check_entries(s, st, *entries)) {
+    return -1;
+  }
+  const size_t nentry = entries ? entries->size() : 0;
   // Check the key and put the version under its latch, so no other
-  // write of it comes between (../LOCKMGR.md §1.7).
+  // write of it comes between (../LOCKMGR.md §1.7). The entries need
+  // no latch: only the writer of this row writes their keys.
   std::unique_lock<std::mutex> latch(lock_latch(s->db, storeid, key));
   const bool inserting = op == WRITE_INSERT || op == WRITE_INSERT_NEW ||
                          op == WRITE_INSERT_SEALED ||
@@ -472,15 +520,27 @@ int chain_write(sm1::session_t *s, uint64_t storeid, write_op_t op,
         mode = sm1::SM_LOCKMODE_NKU;
       }
     }
-    // Another transaction's explicit lock that the write conflicts
-    // with: wait for it, without the latch. A temporary store is the
-    // session's alone. Done looking otherwise: this write goes on with
-    // the latch held.
-    if (st.owner || lock_write_check(s, storeid, key, mode) == 0) {
+    // Another transaction's explicit lock that the write, of the row
+    // or of an entry, conflicts with: wait for it, without the latch.
+    // A temporary store is the session's alone. Done looking
+    // otherwise: this write goes on with the latch held.
+    if (st.owner) {
       break;
     }
+    uint64_t locked_store = storeid;
+    rocksdb::Slice locked_key = key;
+    sm1::lockmode_t locked_mode = mode;
+    if (lock_write_check(s, storeid, key, mode) == 0) {
+      const sm1::put_t *e = locked_entry(s, entries);
+      if (nullptr == e) {
+        break;
+      }
+      locked_store = e->storeid;
+      locked_key = e->key;
+      locked_mode = sm1::SM_LOCKMODE_EX;
+    }
     latch.unlock();
-    waited = lock_wait(s, lock_row_id(storeid, key), mode);
+    waited = lock_wait(s, lock_row_id(locked_store, locked_key), locked_mode);
     if (waited != 0) {
       return lock_wait_error(s, waited);
     }
@@ -539,7 +599,7 @@ int chain_write(sm1::session_t *s, uint64_t storeid, write_op_t op,
                : set_error(sm1::SM_ERR_NOTFOUND, "key does not exist");
   }
   // Refuse a transaction's 2^32nd write.
-  if (s->seq == UINT32_MAX) {
+  if (nentry >= UINT32_MAX - s->seq) {
     return set_error(sm1::SM_ERR_INVALID, "too many writes in one transaction");
   }
   // Allocate the xid at the first write (../XCTMGR.md §2.1).
@@ -613,6 +673,22 @@ int chain_write(sm1::session_t *s, uint64_t storeid, write_op_t op,
     }
   }
   batch_put(batch, st, curr_key(key), chain_value(nv, false), bytes);
+  // The entries' versions, each with the next seq, the row's first:
+  // a rollback, newest first, removes them before the row.
+  std::vector<size_t> entry_bytes(nentry);
+  for (size_t i = 0; i < nentry; i++) {
+    const sm1::put_t &e = (*entries)[i];
+    const store_t &est = session_store(s, e.storeid);
+#ifndef NDEBUG
+    if (0 != access_assert_free(s, e.storeid, e.key)) {
+      return -1;
+    }
+#endif
+    std::string vkey = version_key(e.key, wts, seq + 1 + i);
+    std::string vval = version_value(0, s->xid, e.value);
+    batch.Put(est.cf, vkey, vval);
+    entry_bytes[i] = vkey.size() + vval.size();
+  }
   // Put the versions eagerly; they are not synced (../ROWSTORE.md §4 step 5).
   rocksdb::Status status = st.rdb->Write(xct_write_options(s, st), &batch);
   if (!status.ok()) {
@@ -624,14 +700,22 @@ int chain_write(sm1::session_t *s, uint64_t storeid, write_op_t op,
   // Advance seq, and make the write visible to ourselves.
   // Kept until the caller asks (sm1::wrote_over_moved_in).
   s->over_moved_in = s->over_moved_in || over_moved_in;
-  s->seq = seq;
-  s->seq_hwm = seq;
+  s->seq = seq + nentry;
+  s->seq_hwm = s->seq;
   s->wts_hi = wts;
   // The write used the re-read; the next needs its own.
   lock_clear_latest(s, storeid, key);
   // So a rollback to a savepoint can put the chain back
   // (../ROWSTORE.md §4.7).
   access_undo_add(s, {storeid, key.ToString(), wts, seq, true});
+  // Count and record each entry, as its own write would.
+  for (size_t i = 0; i < nentry; i++) {
+    const sm1::put_t &e = (*entries)[i];
+    count_write(session_store(s, e.storeid), e.key, entry_bytes[i]);
+    lock_clear_latest(s, e.storeid, e.key);
+    access_undo_add(
+        s, {e.storeid, e.key, wts, static_cast<uint32_t>(seq + 1 + i)});
+  }
   // The row replaced, for the caller's old image.
   if (pin && !inserting) {
     pin_checked(c, pin);
@@ -644,6 +728,9 @@ int chain_write(sm1::session_t *s, uint64_t storeid, write_op_t op,
   // After the put, look for readers the write invalidates (../ROWSTORE.md
   // §3.7).
   ssi_on_write(s, storeid, key);
+  for (size_t i = 0; i < nentry; i++) {
+    ssi_on_write(s, (*entries)[i].storeid, (*entries)[i].key);
+  }
   return 0;
 }
 
@@ -654,7 +741,8 @@ int chain_write(sm1::session_t *s, uint64_t storeid, write_op_t op,
 int write_chained(sm1::session_t *s, write_op_t op, uint64_t storeid,
                   std::string_view key, std::string_view data,
                   sm1::rawpin_t *pin = nullptr, std::string_view *old = nullptr,
-                  sm1::key_kept_fn kept = nullptr, void *ctx = nullptr) {
+                  sm1::key_kept_fn kept = nullptr, void *ctx = nullptr,
+                  const std::vector<sm1::put_t> *entries = nullptr) {
   if (old) {
     *old = std::string_view();
   }
@@ -671,7 +759,8 @@ int write_chained(sm1::session_t *s, write_op_t op, uint64_t storeid,
     return -1;
   }
   int r = chain_write(s, storeid, op, rocksdb::Slice(key.data(), key.size()),
-                      rocksdb::Slice(data.data(), data.size()), pin, kept, ctx);
+                      rocksdb::Slice(data.data(), data.size()), pin, kept, ctx,
+                      entries);
   if (0 == r && pin && old) {
     *old = std::string_view(pin->row.data(), pin->row.size());
   }
@@ -1688,14 +1777,18 @@ int sm1::store_chained(sm1::session_t *session, uint64_t storeid, bool &out) {
 
 /* Insert a key into a chained store; see sm1.h. */
 int sm1::chain_insert(sm1::session_t *session, uint64_t storeid,
-                      std::string_view key, std::string_view data) {
-  return write_chained(session, WRITE_INSERT, storeid, key, data);
+                      std::string_view key, std::string_view data,
+                      const std::vector<sm1::put_t> *entries) {
+  return write_chained(session, WRITE_INSERT, storeid, key, data, nullptr,
+                       nullptr, nullptr, nullptr, entries);
 }
 
 /* Insert a chained key never written before; see sm1.h. */
 int sm1::chain_insert_new(sm1::session_t *session, uint64_t storeid,
-                          std::string_view key, std::string_view data) {
-  return write_chained(session, WRITE_INSERT_NEW, storeid, key, data);
+                          std::string_view key, std::string_view data,
+                          const std::vector<sm1::put_t> *entries) {
+  return write_chained(session, WRITE_INSERT_NEW, storeid, key, data, nullptr,
+                       nullptr, nullptr, nullptr, entries);
 }
 
 /* Replace a chained key's value; see sm1.h. */

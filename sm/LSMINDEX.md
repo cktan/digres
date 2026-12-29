@@ -650,9 +650,13 @@ The row always comes first. INDEXBUILD.md relies on that order.
 `tbl_insert`:
 
 1. Refuse a NULL in a `NOT NULL` column.
-2. Write the row, which gives its row key.
-3. For each maintained index: fetch what it needs out of line,
-   make the entry, and add it if the row belongs.
+2. Write the row. For each maintained non-unique LSM index of a
+   chained row store table, make the entry when the row key is
+   known, and put it in the row's own `WriteBatch`
+   ([`INSERT_BATCH_PLAN.md`](INSERT_BATCH_PLAN.md)). No check is
+   made for a duplicate entry.
+3. For each other maintained index: fetch what it needs out of
+   line, make the entry, and add it if the row belongs.
 
 `tbl_update`:
 

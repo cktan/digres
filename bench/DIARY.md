@@ -4,6 +4,21 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2026-12-29: index entries in the row's write
+
+- **Code:** `wip-insert-batch` against `e9fa929e`, the `idx3`
+  insert, old and new in turn, 3 rounds.
+- **Figures:** [`results/20261229-insert-batch.md`](results/20261229-insert-batch.md).
+
+### What we learned
+
+- +14% at 1 client, +43% at 16, +37% at 64.
+- An insert makes 1 RocksDB write before its commit, not 4.
+
+### Next
+
+- The same for an update of an indexed column, if it matters.
+
 ## 2026-12-29: profile of the insert at 64 clients
 
 - **Code:** `e9fa929e`, release build, the `idx3` insert of the

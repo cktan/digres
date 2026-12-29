@@ -813,16 +813,56 @@ int insert_row(table_t *table, std::span<const sm2::datum_t> values,
                std::span<const bool> isnull, uint64_t reserved, uint64_t &id) {
   uint64_t r = reserved;
   std::string key;
-  if ((reserved == 0 ? sm2::rel_insert(table->rel, values, isnull, r, &key)
+  // A pointer the caller gave is fetched for the indexes that need
+  // its value; the row stores a copy of its own.
+  image_t row(vals_t{values, isnull});
+  // A non-unique LSM entry's key ends with its row's, so no one else
+  // writes it: it goes in the row's own write (../INSERT_BATCH_PLAN.md).
+  std::vector<bool> with_row(table->indexes.size(), false);
+  bool any = false;
+  if (reserved == 0 && !table->def->column_store &&
+      sm2::rel_chained(table->rel)) {
+    for (size_t i = 0; i < table->indexes.size(); i++) {
+      const sm3::index_def_t &x = table->def->indexes[i];
+      with_row[i] = maintained(table, i) && !x.tree && !x.unique;
+      any = any || with_row[i];
+    }
+  }
+  const sm2::row_entries_fn entries = [&](std::string_view row_key,
+                                          std::vector<sm1::put_t> &puts) {
+    for (size_t i = 0; i < table->indexes.size(); i++) {
+      if (!with_row[i]) {
+        continue;
+      }
+      entry_t e;
+      if (fetch_for(table, table->def->indexes[i], row) != 0 ||
+          make_entry(table, i, row.row(), e) != 0) {
+        return -1;
+      }
+      if (!e.belongs) {
+        continue;
+      }
+      if (sm3::use_index(table, i) != 0) {
+        return -1;
+      }
+      picked_t inc(row.row(), table->def->indexes[i].include_attnums);
+      sm1::put_t put;
+      if (sm2::idx_entry(table->indexes[i], e.d(), e.null(), row_key, inc.d(),
+                         inc.null(), put) != 0) {
+        return -1;
+      }
+      puts.push_back(std::move(put));
+    }
+    return 0;
+  };
+  if ((reserved == 0 ? sm2::rel_insert(table->rel, values, isnull, r, &key,
+                                       any ? &entries : nullptr)
                      : sm2::rel_insert_at(table->rel, reserved, values, isnull,
                                           &key)) != 0) {
     return row_failed(table);
   }
-  // A pointer the caller gave is fetched for the indexes that need
-  // its value; the row has stored a copy of its own.
-  image_t row(vals_t{values, isnull});
   for (size_t i = 0; i < table->indexes.size(); i++) {
-    if (!maintained(table, i)) {
+    if (!maintained(table, i) || with_row[i]) {
       continue;
     }
     entry_t e;

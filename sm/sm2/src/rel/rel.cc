@@ -104,7 +104,8 @@ int next_id(sm2::rel_t *rel, uint64_t &id) {
  * moved_in, it is a moved-in version (sm1::insert_moved_in).
  */
 int write_new(sm2::rel_t *rel, std::string_view key, std::string_view tuple,
-              bool written = false, bool moved_in = false) {
+              bool written = false, bool moved_in = false,
+              const std::vector<sm1::put_t> *entries = nullptr) {
   std::string k = row_key(rel->relid, key);
   if (moved_in) {
     return rel->chained
@@ -114,8 +115,10 @@ int write_new(sm2::rel_t *rel, std::string_view key, std::string_view tuple,
   }
   if (rel->chained) {
     return rel->key.empty() && !written
-               ? sm1::chain_insert_new(rel->session, rel->storeid, k, tuple)
-               : sm1::chain_insert(rel->session, rel->storeid, k, tuple);
+               ? sm1::chain_insert_new(rel->session, rel->storeid, k, tuple,
+                                       entries)
+               : sm1::chain_insert(rel->session, rel->storeid, k, tuple,
+                                   entries);
   }
   return rel->key.empty() && !written
              ? sm1::insert_new(rel->session, rel->storeid, k, tuple)
@@ -487,7 +490,8 @@ int key_of(sm2::rel_t *rel, uint64_t id, std::span<const sm2::datum_t> d,
 int insert_row(sm2::rel_t *rel, std::span<const sm2::datum_t> datums,
                std::span<const bool> isnull, uint64_t &id, std::string &key,
                uint64_t reserved = 0, bool written = false,
-               bool moved_in = false) {
+               bool moved_in = false,
+               const sm2::row_entries_fn *entries = nullptr) {
   ready_t row;
   if (make_ready(rel, datums, isnull, false, row) != 0) {
     return -1;
@@ -507,7 +511,18 @@ int insert_row(sm2::rel_t *rel, std::span<const sm2::datum_t> datums,
     }
     k = sm2::id_key(r);
   }
-  if (write_new(rel, k, row.tuple, written, moved_in) != 0 ||
+  // The entries written with the row, which its key makes.
+  std::vector<sm1::put_t> puts;
+  if (entries) {
+    if (!rel->chained || moved_in) {
+      return sm1::seterr(sm1::SM_ERR_INVALID,
+                         "rel: entries go with a chained row only");
+    }
+    if ((*entries)(k, puts) != 0) {
+      return -1;
+    }
+  }
+  if (write_new(rel, k, row.tuple, written, moved_in, &puts) != 0 ||
       write_moved(rel, row, moved_in) != 0) {
     return -1;
   }
@@ -790,9 +805,10 @@ int rel_insert(rel_t *rel, std::string_view tuple, uint64_t &id,
 
 /* Insert a row by datum_t and isnull; see sm2.h. */
 int rel_insert(rel_t *rel, std::span<const datum_t> datums,
-               std::span<const bool> isnull, uint64_t &id, std::string *key) {
+               std::span<const bool> isnull, uint64_t &id, std::string *key,
+               const row_entries_fn *entries) {
   std::string k;
-  if (insert_row(rel, datums, isnull, id, k) != 0) {
+  if (insert_row(rel, datums, isnull, id, k, 0, false, false, entries) != 0) {
     return -1;
   }
   if (nullptr != key) {

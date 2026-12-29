@@ -517,6 +517,20 @@ static int entry_of(index_t *index, std::span<const datum_t> key,
                     std::span<const bool>(nulls.get(), datums.size()), value);
 }
 
+/* The entry idx_insert would write to an LSM index; see sm2.h. */
+int idx_entry(index_t *index, std::span<const datum_t> key,
+              std::span<const bool> key_isnull, std::string_view row,
+              std::span<const datum_t> include,
+              std::span<const bool> include_isnull, sm1::put_t &out) {
+  if (index->tree || index->unique) {
+    return sm1::seterr(sm1::SM_ERR_INVALID,
+                       "index: idx_entry takes a non-unique LSM index");
+  }
+  out.storeid = index->storeid;
+  return entry_of(index, key, key_isnull, row, include, include_isnull, out.key,
+                  out.value);
+}
+
 /* Add the entry for the row with key row; see sm2.h. */
 int idx_insert(index_t *index, std::span<const datum_t> key,
                std::span<const bool> key_isnull, std::string_view row,

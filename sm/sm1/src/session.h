@@ -990,6 +990,15 @@ int access_skip(sm1::session_t *session, const version_t &v,
 int access_enter(sm1::session_t *session, const view_t &view, uint64_t storeid,
                  const char *key, size_t klen);
 
+#ifndef NDEBUG
+/*
+ * Assert that key, an entry about to be put with a new row, has no
+ * live version and no other transaction's write in flight: 0, or -1.
+ */
+int access_assert_free(sm1::session_t *session, uint64_t storeid,
+                       rocksdb::Slice key);
+#endif
+
 /* Record a write for savepoint rollback, if a savepoint can reach it. */
 void access_undo_add(sm1::session_t *session, sm1::session_t::undo_t undo);
 

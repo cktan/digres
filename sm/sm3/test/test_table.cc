@@ -566,6 +566,46 @@ TEST_CASE("a write that fails partway is the caller's to roll back") {
   REQUIRE(sm3::commit(f.a) == 0);
 }
 
+TEST_CASE("an insert's entries written with its row go when it does") {
+  // Verify that jobs_state's entry, put in the row's own write
+  // (../INSERT_BATCH_PLAN.md), is undone with the row.
+  // 1. A inserts row 7, sets a savepoint, inserts row 8, and rolls
+  //    back: the indexes hold row 7 alone.
+  // 2. A aborts: they hold nothing.
+  // 3. A inserts rows 7 and 8 and commits: both are under "free".
+  // 4. The same at each isolation level.
+  for (sm1::xctlevel_t level : all_levels) {
+    CAPTURE(static_cast<int>(level));
+    jobs_t f;
+    start(f.a, level);
+    sm3::table_t *t = f.write(f.a);
+    uint64_t r7 = put(t, 7, "free", std::nullopt);
+    int sp = sm3::savepoint(f.a);
+    REQUIRE(sp > 0);
+    put(t, 8, "free", std::nullopt);
+    REQUIRE(sm3::rollback(f.a, sp) == 0);
+    check_agree(t);
+    CHECK(under(t, f.jobs_state, "free") == std::vector<uint64_t>{r7});
+    sm3::tbl_close(t);
+    REQUIRE(sm3::abort(f.a) == 0);
+
+    start(f.a, level);
+    t = f.write(f.a);
+    CHECK(under(t, f.jobs_state, "free").empty());
+    r7 = put(t, 7, "free", std::nullopt);
+    uint64_t r8 = put(t, 8, "free", std::nullopt);
+    sm3::tbl_close(t);
+    REQUIRE(sm3::commit(f.a) == 0);
+
+    start(f.b, level);
+    t = f.write(f.b, sm1::SM_LOCKMODE_IS);
+    check_agree(t);
+    CHECK(under(t, f.jobs_state, "free") == std::vector<uint64_t>{r7, r8});
+    sm3::tbl_close(t);
+    REQUIRE(sm3::commit(f.b) == 0);
+  }
+}
+
 TEST_CASE("read committed: the entry removed is the newest image's") {
   // Verify the index fix-up after SM_ERR_UPDATED (../INDEXBUILD.md §2).
   // 1. Row 7 is free. A and B both read it.

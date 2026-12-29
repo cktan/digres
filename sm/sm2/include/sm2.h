@@ -782,10 +782,22 @@ int rel_key(rel_t* rel, std::span<const datum_t> datums,
 int rel_insert(rel_t* rel, std::string_view tuple, uint64_t& id,
                std::string* key = nullptr);
 
-/* Encode datums and isnull, then insert under a new _id. */
+/*
+ * The entries to write with a new row: given the row's key, it adds
+ * them to entries (idx_entry()) and returns 0, or -1.
+ */
+using row_entries_fn = std::function<int(std::string_view key,
+                                         std::vector<sm1::put_t>& entries)>;
+
+/*
+ * Encode datums and isnull, then insert under a new _id. With
+ * entries, of a chained rel only, the entries it gives are written
+ * with the row, atomically (../INSERT_BATCH_PLAN.md).
+ */
 int rel_insert(rel_t* rel, std::span<const datum_t> datums,
                std::span<const bool> isnull, uint64_t& id,
-               std::string* key = nullptr);
+               std::string* key = nullptr,
+               const row_entries_fn* entries = nullptr);
 
 /*
  * Draw an _id from a keyless rel's sequence, for a row rel_insert_at
@@ -1331,6 +1343,16 @@ int idx_entry_key(const index_t* index, std::span<const datum_t> key,
  * row's key, as a bytea (../ROWSTORE.md §2.2).
  */
 std::span<const attribute_t> idx_value_schema(const index_t* index);
+
+/*
+ * The key and value that idx_insert would give sm1 for a non-unique
+ * LSM index, in out, writing nothing: to write with a new row
+ * (rel_insert()). SM_ERR_INVALID for any other index.
+ */
+int idx_entry(index_t* index, std::span<const datum_t> key,
+              std::span<const bool> key_isnull, std::string_view row,
+              std::span<const datum_t> include,
+              std::span<const bool> include_isnull, sm1::put_t& out);
 
 /*
  * Add the entry for the row with key row: its key columns' datums

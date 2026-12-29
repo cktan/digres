@@ -1267,6 +1267,25 @@ void access_undo_add(sm1::session_t *s, sm1::session_t::undo_t undo) {
   }
 }
 
+#ifndef NDEBUG
+/* The read that a chained insert's entries skip, for chain.cc. */
+int access_assert_free(sm1::session_t *s, uint64_t storeid,
+                       rocksdb::Slice key) {
+  const store_t &st = store_of(s, storeid);
+  if (!st.cf) {
+    return -1;
+  }
+  bool live;
+  uint64_t commit_ts, inflight;
+  if (0 != latest_version(s, st, key, &live, &commit_ts, nullptr, nullptr,
+                          &inflight)) {
+    return -1;
+  }
+  assert(!live && inflight == 0);
+  return 0;
+}
+#endif
+
 /* The visibility test of ../XCTMGR.md §3.3, for chain.cc. */
 int access_visible(db_t *db, const version_t &v, const view_t &view, bool *dead,
                    uint64_t *commit_ts) {
