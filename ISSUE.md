@@ -2544,7 +2544,8 @@ measure the cost on a write load first.
 
 ### 2.22 Inserts at 64 clients are slower than PostgreSQL
 
-**Priority: P2.**
+**Priority: P2. In progress 2026-12-29: profile of the primary
+key only case.**
 
 At 1 client digres inserts faster than PostgreSQL 18. At 64
 clients it is slower.
