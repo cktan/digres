@@ -947,6 +947,36 @@ for i in $(seq 20); do
     { fail "copy to program output"; break; }
 done
 
+# Verify that an error names the signal that ended a program, in sessions at
+# once, and that a signal with no name is said to have none (ISSUE.md 1.37).
+# 1. In each of 8 sessions, COPY FROM PROGRAM a shell that ends itself: by
+#    SIGKILL in the even ones, by the real-time signal 40 in the odd ones.
+# 2. Confirm each error has its own signal's number and name.
+local_psql -q -c 'create table prog_signal (a int)' || fail "prog_signal"
+pids=()
+for i in $(seq 8); do
+  local_psql -c "copy prog_signal from program 'kill -$((i % 2 ? 40 : 9)) \$\$'" \
+    > "$work/signal.$i" 2>&1 &
+  pids+=($!)
+done
+wait "${pids[@]}"
+for i in $(seq 8); do
+  want="signal 9: Killed"
+  [ $((i % 2)) = 1 ] && want="signal 40: unrecognized signal"
+  grep -q "child process was terminated by $want" "$work/signal.$i" ||
+    fail "the signal that ended a program ($(head -2 "$work/signal.$i"))"
+done
+local_psql -q -c 'drop table prog_signal' || fail "prog_signal dropped"
+
+# Verify that digres calls no libc routine whose state every thread shares,
+# where a reentrant one does its work (ISSUE.md 1.37).
+# 1. List the routines the binary takes from a shared library.
+# 2. Confirm none is one of these.
+shared_state=$(nm -D --undefined-only build/digres |
+  sed -n 's/^ *U \([a-z_]*\)@.*/\1/p' |
+  grep -xE 's?random|s?rand|strsignal|strtok|lgamma|(local|gm|c|asc)time|get(pw|gr)(nam|[ug]id)')
+[ -z "$shared_state" ] || fail "not reentrant: ${shared_state//$'\n'/ }"
+
 # Verify that sessions run at once, each a thread of the one server process.
 # 1. Open 8 sessions, and run a statement in each while all are open.
 # 2. Confirm each answered.
@@ -7335,10 +7365,12 @@ for round in $(seq 8); do
 done
 
 #@ groups all
-grep -sq "terminated by signal" "$work/log" "$work/log2" "$work/log3" \
+# Not the two that the programs of prog_signal ended themselves with.
+grep -sh "terminated by signal" "$work/log" "$work/log2" "$work/log3" \
   "$work/log4" "$work/log5" "$work/log6" "$work/log7" "$work/log8" \
   "$work/log9" "$work/log10" "$work/log11" "$work/log13" \
-  "$work/log14" &&
+  "$work/log14" |
+  grep -qvE "child process was terminated by signal (9: Killed|40: unrecognized signal)$" &&
   fail "a process crashed"
 grep -sq "ThreadSanitizer" "$work/log" "$work/log2" "$work/log3" \
   "$work/log4" "$work/log5" "$work/log6" "$work/log7" "$work/log8" \

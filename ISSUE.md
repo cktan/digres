@@ -1544,38 +1544,46 @@ rows:
 
 ### 1.37 `dg` calls non-reentrant `srandom()` and `strsignal()` from worker threads
 
-**In progress (P3), found by reading at `e9fa929e`.** Two POSIX
-MT-unsafe libc routines run in `dg` after threads start.
+**Fixed 2026-12-29 (was P3)**, [`dg/WORKNOTE.md`](dg/WORKNOTE.md)
+step 519. Found by reading at `e9fa929e`. `dg` called two libc
+routines after threads start that POSIX does not make safe for
+threads.
 
 **Cause.**
 
-1. [`InitProcessGlobals()`][dg-srandom] calls `srandom()` on
-   every new session thread through
-   [`InitPostmasterChild()`][dg-pmchild]. Each thread mutates
-   the process-wide `random()` state at the same time.
-2. [`pg_strsignal()`][dg-strsignal] calls `strsignal()`, which
-   is not thread-safe (POSIX `race:strsignal`, with a shared
-   buffer for unknown signals). Callers include
-   [`postmaster.c`][dg-pm-sig] and [`wait_error.c`][dg-wait-sig].
-3. Under `#ifdef ENABLE_GSS` (currently off in `dg/Makefile`),
-   `auth.c`, `be-gssapi-common.c`, and `be-secure-gssapi.c`
-   call `setenv()` during session auth, which would race with
-   `getenv()` in other threads if GSSAPI is enabled.
+1. [`InitProcessGlobals()`][dg-srandom] called `srandom()` on
+   every new session thread, through
+   [`InitPostmasterChild()`][dg-pmchild]. The state of `random()`
+   is the process's.
+2. [`pg_strsignal()`][dg-strsignal] called `strsignal()`. Its
+   callers include [`postmaster.c`][dg-pm-sig] and
+   [`wait_error.c`][dg-wait-sig].
 
-**What closes it.**
+**Effect.** None seen. In glibc 2.44, `strsignal()` has a buffer
+for each thread, as a test program showed, and `srandom()` takes
+a lock. So this was a rule not kept, and one lock at each new
+session, not a race.
 
-1. Call `srandom()` once before the first thread starts, or
-   drop it if nothing in digres uses `random()`.
-2. Replace `strsignal()` in `pg_strsignal()` with a
-   thread-safe lookup (such as glibc's `sigdescr_np()`, or a
-   static table).
-3. Keep `ENABLE_GSS` off unless its `setenv()` calls are
-   replaced.
+**The fix.**
 
-[dg-srandom]: dg/src/backend/postmaster/postmaster.c#L1370
+1. The call of `srandom()` is gone: nothing in digres, or in the
+   libraries it links, calls `random()`.
+2. `pg_strsignal()` calls glibc's `sigdescr_np()`. The names are
+   the same. A real-time signal has none, and is now an
+   "unrecognized signal", with its number beside it.
+
+**Left.** The `setenv()` calls in `auth.c`, `be-gssapi-common.c`
+and `be-secure-gssapi.c` are under `ENABLE_GSS`, which digres
+does not define. They must be replaced before it is.
+
+**Tests.** `dg/test/server.sh`: eight sessions at once each get
+the name of the signal that ended their program. And the binary
+calls no such routine, by its symbols: the old one fails this.
+
+[dg-srandom]: dg/src/backend/postmaster/postmaster.c#L1342
 [dg-pmchild]: dg/src/backend/utils/init/miscinit.c#L104
-[dg-strsignal]: dg/src/port/pgstrsignal.c#L44
-[dg-pm-sig]: dg/src/backend/postmaster/postmaster.c#L1779
+[dg-strsignal]: dg/src/port/pgstrsignal.c#L34
+[dg-pm-sig]: dg/src/backend/postmaster/postmaster.c#L1773
 [dg-wait-sig]: dg/src/common/wait_error.c#L68
 
 ### 1.38 `rfile_write()` with `n == 0` calls `memcpy(nullptr, ...)` and hides failure

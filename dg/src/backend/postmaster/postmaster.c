@@ -1333,9 +1333,11 @@ static CAC_state canAcceptConnections(BackendType backend_type) {
 }
 
 /*
- * InitProcessGlobals -- set MyStartTime[stamp], random seeds
+ * InitProcessGlobals -- set MyStartTime[stamp], random seed
  *
- * Called early in the postmaster and every backend.
+ * Called early in the postmaster and every backend.  random(3) gets no seed:
+ * its state is the process's, which every thread shares, and nothing here
+ * calls it.
  */
 void InitProcessGlobals(void) {
   MyStartTimestamp = GetCurrentTimestamp();
@@ -1361,14 +1363,6 @@ void InitProcessGlobals(void) {
 
     pg_prng_seed(&pg_global_prng_state, rseed);
   }
-
-  /*
-   * Also make sure that we've set a good seed for random(3).  Use of that
-   * is deprecated in core Postgres, but extensions might use it.
-   */
-#ifndef WIN32
-  srandom(pg_prng_uint32(&pg_global_prng_state));
-#endif
 }
 
 /*

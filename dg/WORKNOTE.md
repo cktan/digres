@@ -14701,3 +14701,18 @@ measures of the moves into ty, steps 458 to 464.
   has a snapshot of its own.
 - **Test**: `test/analyze_twice.sql`, and two statements of
   pgregress's `vacuum`, which run again.
+
+## 519. No `srandom()` and no `strsignal()` in a session's thread
+
+- **Was**: each new session's thread seeded `random()`, whose
+  state is the process's, and `pg_strsignal()` called
+  `strsignal()`. POSIX makes neither safe for threads. glibc's
+  own are, so nothing failed (ISSUE.md 1.37 at the top).
+- **Now**: the seed is gone, as nothing calls `random()`.
+  `pg_strsignal()` calls `sigdescr_np()`.
+- **Changed**: a real-time signal has no name now:
+  "signal 40: unrecognized signal", not "Real-time signal 6".
+- **Left**: `HAVE_STRSIGNAL` in `pg_config.h`, which nothing
+  reads.
+- **Test**: `test/server.sh`: the signal that ended a program,
+  and the libc routines the binary calls.
