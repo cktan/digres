@@ -1542,6 +1542,63 @@ rows:
 [an-stop]: sm/sm3/src/analyze/analyze.cc#L214
 [an-sort]: sm/sm3/src/analyze/analyze.h#L55
 
+### 1.37 `dg` calls non-reentrant `srandom()` and `strsignal()` from worker threads
+
+**Open (P3), found by reading at `e9fa929e`.** Two POSIX
+MT-unsafe libc routines run in `dg` after threads start.
+
+**Cause.**
+
+1. [`InitProcessGlobals()`][dg-srandom] calls `srandom()` on
+   every new session thread through
+   [`InitPostmasterChild()`][dg-pmchild]. Each thread mutates
+   the process-wide `random()` state at the same time.
+2. [`pg_strsignal()`][dg-strsignal] calls `strsignal()`, which
+   is not thread-safe (POSIX `race:strsignal`, with a shared
+   buffer for unknown signals). Callers include
+   [`postmaster.c`][dg-pm-sig] and [`wait_error.c`][dg-wait-sig].
+3. Under `#ifdef ENABLE_GSS` (currently off in `dg/Makefile`),
+   `auth.c`, `be-gssapi-common.c`, and `be-secure-gssapi.c`
+   call `setenv()` during session auth, which would race with
+   `getenv()` in other threads if GSSAPI is enabled.
+
+**What closes it.**
+
+1. Call `srandom()` once before the first thread starts, or
+   drop it if nothing in digres uses `random()`.
+2. Replace `strsignal()` in `pg_strsignal()` with a
+   thread-safe lookup (such as glibc's `sigdescr_np()`, or a
+   static table).
+3. Keep `ENABLE_GSS` off unless its `setenv()` calls are
+   replaced.
+
+[dg-srandom]: dg/src/backend/postmaster/postmaster.c#L1370
+[dg-pmchild]: dg/src/backend/utils/init/miscinit.c#L104
+[dg-strsignal]: dg/src/port/pgstrsignal.c#L44
+[dg-pm-sig]: dg/src/backend/postmaster/postmaster.c#L1779
+[dg-wait-sig]: dg/src/common/wait_error.c#L68
+
+### 1.38 `rfile_write()` with `n == 0` calls `memcpy(nullptr, ...)` and hides failure
+
+**Open (P3), found by reading at `e9fa929e`.** Calling
+[`rfile_write()`][rf-write] with `n == 0` on an unallocated or
+failed raw file invokes undefined behavior and returns `0`.
+
+**Cause.** The fast path checks
+`file->raw && n <= file->wbuf.cap - file->wtop`. When `wbuf` is
+empty or cleared after a write failure (`cap == 0`, `wtop == 0`,
+`p == nullptr`), `n == 0` satisfies the check. It calls
+`memcpy(nullptr, data, 0)` (UB in C/C++) and returns `0`
+without calling `check_whole()`. `fx` is not hit today because
+row widths are at least 1 byte.
+
+**What closes it.** Require `n > 0` in the fast path (or handle
+`n == 0` after `check_whole()`), and add a unit test in
+`sm/sm0/test` that writes `0` bytes to a fresh and a failed
+`rfile`.
+
+[rf-write]: sm/sm0/src/rfile.cc#L473
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
