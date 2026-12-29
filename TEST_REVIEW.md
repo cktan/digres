@@ -13,12 +13,15 @@ Each number says where it comes from:
 - **Read**: found by reading the code.
 - **Estimated**: a guess from the measured numbers.
 
-## 1. The answer on tiers A and B
+## 1. The answer on check-in and nightly tests
 
-**Add a nightly tier B. Do not cut tier A.**
+The **check-in tests** run before each check-in. The **nightly
+tests** run each night.
 
-- Tier A is all of `make -j4 test`, as it is today. The whole
-  run took 3 min 28 s after the build (measured, from
+**Add nightly tests. Do not cut the check-in tests.**
+
+- The check-in tests are all of `make -j4 test`, as it is today.
+  The whole run took 3 min 28 s after the build (measured, from
   `build/test-logs`). That is short enough to run before each
   check-in.
 - The 80/20 guess is right for lines of code. Suites that take
@@ -26,9 +29,9 @@ Each number says where it comes from:
 - The split still gains little. The suites run side by side, so
   the longest one sets the time. Without the slow 80% the run
   is about 2 minutes shorter (estimated).
-- Tier B is not the slow part of today's tests. It is the work
-  that no command runs today: sanitizers on whole suites,
-  fuzzing with new seeds, crash loops, and long stress.
+- The nightly tests are not the slow part of today's tests. They
+  are the work that no command runs today: sanitizers on whole
+  suites, fuzzing with new seeds, crash loops, and long stress.
 - The bugs just found (§4) show why. For three of them we looked
   up the faulty lines: the tests ran those lines, and passed.
   More of the same tests does not find such bugs. Another kind of
@@ -218,11 +221,11 @@ by design before it can pass or fail.
 
 | Script | Time | Tier |
 | --- | --- | --- |
-| `pair.py`, 576 cases of two sessions | 28 s | A |
-| `ssi.py`, `misc.py`, `acl.py` | seconds each | A |
-| `fuzz.py`, `query.py`, `expr.py` | 50 s a batch | B, new seeds |
-| `idx.py`, `conc.py` | as long as asked | B |
-| `crash.sh`, 3 rounds of `kill -9` | about half a minute (estimated) | B, many rounds |
+| `pair.py`, 576 cases of two sessions | 28 s | check-in |
+| `ssi.py`, `misc.py`, `acl.py` | seconds each | check-in |
+| `fuzz.py`, `query.py`, `expr.py` | 50 s a batch | nightly, new seeds |
+| `idx.py`, `conc.py` | as long as asked | nightly |
+| `crash.sh`, 3 rounds of `kill -9` | about half a minute (estimated) | nightly, many rounds |
 
 ## 5. The largest gaps
 
@@ -265,7 +268,7 @@ by design before it can pass or fail.
 
 ## 6. The proposal
 
-### 6.1 Tier A, before check-in
+### 6.1 Check-in tests
 
 - **Contents:** all of `make -j4 test`, with `pair.py`, `ssi.py`,
   `misc.py` and `acl.py` as one more dg stage.
@@ -274,10 +277,10 @@ by design before it can pass or fail.
   (estimated).
 - **On a `wip-` branch:** `./test.sh --changed`, which exists,
   and picks the parts from the changed paths.
-- **Rule:** A has no random seed. The same commit gives the same
-  result.
+- **Rule:** the check-in tests have no random seed. The same
+  commit gives the same result.
 
-### 6.2 Tier B, each night
+### 6.2 Nightly tests
 
 Times are measured where §3.3 or the text gives them, and
 estimated for the rest.
@@ -289,7 +292,7 @@ estimated for the rest.
 | `fuzz.py`, `query.py`, `expr.py` with new seeds | wrong results | 60 min |
 | `idx.py`, `conc.py`, random serializable histories | order of events | 30 min |
 | `crash.sh`, 50 rounds, with seals and folds running | lost or torn rows | 15 min |
-| Tier A on the release build | errors that `-O3` or `NDEBUG` shows | 10 min |
+| The check-in tests on the release build | errors that `-O3` or `NDEBUG` shows | 10 min |
 | `make -C dg isolation` | locks, against PostgreSQL's specs | 6 min (measured: 379 s, passed) |
 | `slt` with `select5.test`, `slt-corpus`, `leaks` | wrong results, leaks | about 20 min |
 
@@ -300,17 +303,17 @@ estimated for the rest.
 
 ### 6.3 How a test gets its tier
 
-A test is in A unless one of these is true:
+A test is a check-in test unless one of these is true:
 
 - it needs a special build;
 - it takes a random seed, or is better the longer it runs;
 - one case takes more than 20 s alone, and cannot be made
   shorter. The rule is for a case, not for a suite or a dg stage.
 
-Mark a B case of doctest with `TEST_SUITE("nightly")`. `make
-test` then excludes it with `-tse=nightly`. No case needs the
-mark today. dg's B jobs are scripts that `stages.sh` does not
-list.
+Mark a nightly case of doctest with `TEST_SUITE("nightly")`.
+`make test` then excludes it with `-tse=nightly`. No case needs
+the mark today. dg's nightly jobs are scripts that `stages.sh`
+does not list.
 
 ### 6.4 How it runs, and what a failure leaves
 
@@ -328,13 +331,13 @@ One new script, `nightly.sh`, beside `test.sh`:
    `cron` can report it.
 
 Reproduce a failure on that commit first, then on `main`. A fixed
-bug adds a small test to A, not only a seed to B.
+bug adds a small check-in test, not only a nightly seed.
 
 ### 6.5 Rules of `CLAUDE.md` that change
 
-- **Verification:** A stays the gate for a merge, unchanged. Add:
-  read the last nightly summary before a merge, and do not merge
-  a change to threads or locks over a red one.
+- **Verification:** the check-in tests stay the gate for a merge,
+  unchanged. Add: read the last nightly summary before a merge,
+  and do not merge a change to threads or locks over a red one.
 - **A change to threads, latches or shared state:** run the
   thread sanitizer on the parts it touches before the merge. Do
   not wait for the night.
@@ -347,10 +350,10 @@ bug adds a small test to A, not only a seed to B.
 ### 6.6 The order of work
 
 1. **Repair the sanitizer targets**: add the RocksDB suppression,
-   and the BTI preload for sm and aa. All of B's thread jobs need
-   it.
-2. **Move the review scripts into `dg/test`**, and add the A
-   stage.
+   and the BTI preload for sm and aa. All the nightly thread
+   jobs need it.
+2. **Move the review scripts into `dg/test`**, and add the
+   check-in stage.
 3. **Widen the sanitizer lists** of sm1, sm2 and sm3 to the whole
    suites.
 4. **Write `nightly.sh`** with the jobs that exist.
@@ -362,11 +365,14 @@ bug adds a small test to A, not only a seed to B.
 
 ## 7. Decisions for the user
 
-- Which machine runs B, and at what hour? The development machine
-  is too small to share with other work for 4 hours.
-- May B write an entry in `ISSUE.md` itself, or only a summary?
-- May tier A need PostgreSQL 18.6 for the new stage? `pgregress`
-  says SKIPPED without it, and the new stage can do the same.
+- Which machine runs the nightly tests, and at what hour? The
+  development machine is too small to share with other work for 4
+  hours.
+- May the nightly run write an entry in `ISSUE.md` itself, or
+  only a summary?
+- May the check-in tests need PostgreSQL 18.6 for the new stage?
+  `pgregress` says SKIPPED without it, and the new stage can do
+  the same.
 - `RANGE` with an offset is refused today. Build it, or give it a
   clear error?
 
@@ -376,5 +382,6 @@ bug adds a small test to A, not only a seed to B.
 - ty, sq and fx instrumented inside digres, and rel and the mvcc
   scenarios, under the thread sanitizer.
 - ASan on sm1, sm2, sm3 and dg. They have no target for it.
-- Tier A on the release build, `slt-corpus` and `leaks`.
-- Any B job for a whole night.
+- The check-in tests on the release build, `slt-corpus` and
+  `leaks`.
+- Any nightly job for a whole night.
