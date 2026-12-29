@@ -1780,14 +1780,24 @@ static int col_seen(table_t *table, uint64_t id) {
 }
 
 /*
+ * Take X on row group rg_id, held to the commit: its other writers wait,
+ * and its compaction and its elimination give up. 0 or -1.
+ */
+static int lock_rg(table_t *table, uint64_t rg_id) {
+  return sm1::lock_row(table->session->sm1, table->def->storeid,
+                       rg_lock_key(rg_id), sm1::SM_LOCKMODE_EX, false,
+                       rglock_relid);
+}
+
+/*
  * Hide row id, just written at another place than written, from the
- * transaction's own reads of the version its snapshot sees, by a
- * shadow marker there (../COLSTORE.md §9): for a writer older than
- * the RG compaction or the elimination that moved the row. A row the
- * snapshot sees in no row group, or at written, whose marker the
+ * transaction's own reads of the version its snapshot sees, by a bit of
+ * that version's deletes entry (../COLSTORE.md §9): for a writer older
+ * than the RG compaction or the elimination that moved the row. A row the
+ * snapshot sees in no row group, or at written, whose bit the
  * running statement does not see yet, needs none.
  */
-static int shadow_seen(table_t *table, uint64_t id, place_t written = {}) {
+static int hide_seen(table_t *table, uint64_t id, place_t written = {}) {
   place_t seen;
   int f = col_find_seen(table, id, seen);
   if (f != 0) {
@@ -1796,8 +1806,15 @@ static int shadow_seen(table_t *table, uint64_t id, place_t written = {}) {
   if (seen == written) {
     return 0;
   }
-  return sm1::insert(table->session->sm1, table->def->storeid, marker_key(seen),
-                     "");
+  // The row group's lock guards every version's entry.
+  rg_deletes_t *d = nullptr;
+  if (lock_rg(table, seen.rg_id) != 0 ||
+      col_hold_deletes(table, seen.rg_id, seen.ver, d) != 0) {
+    return -1;
+  }
+  return col_bit(d->own, seen.rno)
+             ? 0
+             : col_put_delete(table->session, *d, seen.rno);
 }
 
 /*
@@ -1862,17 +1879,17 @@ std::function<void()> col_meta_hook;
  * error. values is null for a delete.
  * 1. A write in the delta store over a moved-in version that the
  *    snapshot does not see: the snapshot sees the row in a row group,
- *    where a shadow marker hides it.
- * 2. Take the row's lock, then find the row group of its newest
- *    committed copy. The lock keeps an elimination from moving the row
- *    after it is found (col_eliminate tries it), so the place, and the
- *    row read there, stay (ISSUE.md 1.7). None: the row may have moved
- *    into the delta store before, by an elimination; then write it there
- *    again. Else, of a row the transaction sees, it was changed since.
+ * where a bit of its old version hides it.
+ * 2. Find the row group of its newest committed copy, take the row
+ *    group's lock and then the row's, and find it again if it is no
+ *    longer there. The locks keep an elimination from moving the row,
+ *    so the place, and the row read there, stay (ISSUE.md 1.7). None: the row
+ * may have moved into the delta store before, by an elimination; then write it
+ * there again. Else, of a row the transaction sees, it was changed since.
  * 3. With ref, read the row as it is, before it is written.
- * 4. Delete it there by its marker; an update puts values into the
+ * 4. Delete it there by its bit; an update puts values into the
  *    delta store as its new version.
- * 5. The snapshot sees the row at an older place: a shadow marker.
+ * 5. The snapshot sees the row at an older place: a bit there too.
  *    A delete whose snapshot sees the row in the delta store, older
  *    than the seal that took it: a tombstone of its own there.
  * 6. With ref, pin the row read into ref, for old to view.
@@ -1893,7 +1910,7 @@ static int col_write(table_t *table, uint64_t id,
     //    write, so a failed one leaves nothing for the next.
     const bool over = sm1::wrote_over_moved_in(table->session->sm1);
     if (rc == 0) {
-      return over ? shadow_seen(table, id) : 0;
+      return over ? hide_seen(table, id) : 0;
     }
     if (sm1::errnum() != sm1::SM_ERR_NOTFOUND &&
         sm1::errnum() != sm1::SM_ERR_SEALED) {
@@ -1903,16 +1920,34 @@ static int col_write(table_t *table, uint64_t id,
     if (col_write_hook) {
       col_write_hook();
     }
-    // 2. Its place in a row group, under its lock, as its write takes
-    //    it: an elimination in flight that holds it is waited for.
+    // 2. Its place in a row group, under the row group's lock and its
+    //    own, in the order of mark_deleted(): an elimination in flight
+    //    that holds them is waited for.
     std::string key;
-    if (id_key(table, id, key) != 0 ||
-        sm2::rel_lock(table->rel, key, sm1::SM_LOCKMODE_EX, false) != 0) {
+    if (id_key(table, id, key) != 0) {
       return -1;
     }
-    int f = col_find_latest(table, id, place);
-    if (f < 0) {
-      return -1;
+    int f = 0;
+    for (bool locked = false;; locked = true) {
+      f = col_find_latest(table, id, place);
+      if (f < 0) {
+        return -1;
+      }
+      if (f == 1 && locked) {
+        break;
+      }
+      if ((f == 0 && lock_rg(table, place.rg_id) != 0) ||
+          sm2::rel_lock(table->rel, key, sm1::SM_LOCKMODE_EX, false) != 0) {
+        return -1;
+      }
+      // Moved or deleted while a lock was waited for: found again.
+      int at = f == 0 ? col_live_at(table, place) : 0;
+      if (at < 0) {
+        return -1;
+      }
+      if (at == 1) {
+        break;
+      }
     }
     if (f == 0) {
       if (col_found_hook) {
@@ -1952,10 +1987,10 @@ static int col_write(table_t *table, uint64_t id,
                                  "column store: no row " + std::to_string(id));
     }
   }
-  // 4. The write; 5. a shadow marker at an older place.
+  // 4. The write; 5. the bit at an older place.
   if ((values ? tbl_update_at(table, place, id, *values, isnull)
               : tbl_delete_at(table, place, id)) != 0 ||
-      shadow_seen(table, id, place) != 0 ||
+      hide_seen(table, id, place) != 0 ||
       (sealed && !values && hide_sealed(table, id) != 0)) {
     return -1;
   }
@@ -2074,48 +2109,6 @@ static int lock_row(table_t *table, uint64_t id, sm1::lockmode_t mode,
 }
 
 /*
- * Whether row id at place is deleted by a bit of its validmap: 0 if
- * not; else -1, as a write that meets another's marker fails
- * (row_gone): SM_ERR_CONFLICT above read committed, and at read
- * committed SM_ERR_UPDATED for a row updated since, whose new version
- * is in the delta store, or SM_ERR_NOTFOUND. A bit the transaction's
- * view sees, above read committed, is SM_ERR_NOTFOUND
- * (../COLSTORE.md §9).
- */
-static int need_not_folded(table_t *table, place_t place, uint64_t id) {
-  sm1::session_t *s = table->session->sm1;
-  const std::string key = validmap_key(place.rg_id, place.ver);
-  // 1. The newest validmap: a fold holds X on the row group, so none
-  //    runs while this writer holds IX.
-  bool was = false;
-  if (sm1::view_latest(s, true, &was) != 0) {
-    return -1;
-  }
-  std::string_view bits;
-  int r = sm1::read(s, table->def->storeid, key, bits);
-  bool newest = r == 0 && validmap_test(bits, place.rno);
-  sm1::view_latest(s, was);
-  if (r < 0) {
-    return -1;
-  }
-  if (!newest) {
-    return 0;
-  }
-  // 2. Set: deleted before the view, or since it.
-  r = sm1::read(s, table->def->storeid, key, bits);
-  if (r < 0) {
-    return -1;
-  }
-  bool seen = r == 0 && validmap_test(bits, place.rno);
-  if (seen && table->session->level != sm1::xctlevel_t::read_committed) {
-    return sm1::seterr(sm1::SM_ERR_NOTFOUND,
-                       "column store: the row was deleted");
-  }
-  // 3. Since the view, or at read committed: deleted, or updated.
-  return row_gone(table, id);
-}
-
-/*
  * The newest place of row id, read at place, a row group's place
  * (../COLSTORE.md §9, §8.1):
  * 1. Its row group's newest version is place's: the row is there.
@@ -2165,15 +2158,11 @@ static int newest_place(table_t *table, uint64_t id, place_t &place,
 }
 
 /*
- * Fail a write of row id that its row group no longer holds live: as a
- * write that meets another's marker does (../COLSTORE.md §9).
+ * Fail a write of row id, deleted in its row group: SM_ERR_UPDATED if its
+ * newest version is live, in the delta store, which the caller then reads;
+ * else SM_ERR_NOTFOUND.
  */
-static int row_gone(table_t *table, uint64_t id) {
-  if (table->session->level != sm1::xctlevel_t::read_committed) {
-    return sm1::seterr(sm1::SM_ERR_CONFLICT,
-                       "column store: the row was changed since the "
-                       "snapshot");
-  }
+static int row_changed(table_t *table, uint64_t id) {
   std::string_view tuple;
   int r = tbl_read_latest(table, id, tuple);
   if (r < 0) {
@@ -2187,19 +2176,68 @@ static int row_gone(table_t *table, uint64_t id) {
 }
 
 /*
- * Delete row id, at place in a row group, by its marker
- * (../COLSTORE.md §9):
- * 1. Take the row's exclusive lock, on its _id, as any write of it
+ * Fail a write of row id that its row group no longer holds live: as a
+ * write that meets another's delete does (../COLSTORE.md §9).
+ */
+static int row_gone(table_t *table, uint64_t id) {
+  if (table->session->level != sm1::xctlevel_t::read_committed) {
+    return sm1::seterr(sm1::SM_ERR_CONFLICT,
+                       "column store: the row was changed since the "
+                       "snapshot");
+  }
+  return row_changed(table, id);
+}
+/*
+ * Whether row id, at place, the newest one, is live, for a write that holds
+ * its row group's deletes d: 0, or -1:
+ * 1. Deleted by this transaction. By the running statement, or one inside
+ *    it, whose write it does not see: SM_ERR_SELFMODIFIED, as a row store's
+ *    write of its own row. By an earlier one: SM_ERR_UPDATED if its new
+ *    version is in the delta store, else SM_ERR_NOTFOUND.
+ * 2. Deleted by another. Above read committed it is one the view sees, as
+ *    col_hold_deletes() failed on a later one: SM_ERR_NOTFOUND.
+ * 3. At read committed, as in 1 by an earlier one (row_gone).
+ */
+static int need_live(table_t *table, place_t place, uint64_t id,
+                     const rg_deletes_t &d) {
+  // 1. Its own.
+  if (col_bit(d.own, place.rno)) {
+    std::vector<uint8_t> dead;
+    uint32_t n = 0;
+    if (col_dead(table, place.rg_id, place.ver, place.rno + 1, dead, n) != 0) {
+      return -1;
+    }
+    if (dead.empty() || 0 == dead[place.rno]) {
+      return sm1::seterr(sm1::SM_ERR_SELFMODIFIED,
+                         "the row was already changed by this statement");
+    }
+    return row_changed(table, id);
+  }
+  if (!col_bit(d.base, place.rno)) {
+    return 0;
+  }
+  // 2. and 3. Another's.
+  return table->session->level != sm1::xctlevel_t::read_committed
+             ? sm1::seterr(sm1::SM_ERR_NOTFOUND,
+                           "column store: the row was deleted")
+             : row_changed(table, id);
+}
+
+/*
+ * Delete row id, at place in a row group, by a bit of its version's deletes
+ * entry (../COLSTORE.md §9):
+ * 1. Take X on the row group, which keeps its other writers, its
+ *    compaction and its elimination out until the commit. It comes before
+ *    the row's lock: a writer that held the row and waited for the row
+ *    group would deadlock with one that holds the row group.
+ * 2. Take the row's exclusive lock, on its _id, as any write of it
  *    does: a FOR UPDATE holder is waited for.
- * 2. Take IX on the row group, which keeps its fold, its compaction
- *    and its elimination out until the commit.
  * 3. The row's newest place; an eliminated row group says so.
- * 4. A bit of the validmap set: the row was deleted, and folded.
- * 5. Put the marker, and a shadow marker at an older place.
- * 6. A marker there already that the running statement put: the
- *    statement changed the row already (SM_ERR_SELFMODIFIED).
- * 7. Another, at read committed, is a delete since, or an update
- *    since whose new version is in the delta store.
+ * 4. Hold the deletes of that version, and of the older one the snapshot
+ *    sees, if it is another: a commit since the snapshot fails here.
+ * 5. A row deleted already fails (need_live).
+ * 6. Put the bit, and one at the older place for the transaction's own
+ *    reads of that version.
  * Returns 0; 2 if the row group is eliminated, with nothing written;
  * or -1.
  */
@@ -2207,67 +2245,38 @@ static int mark_deleted(table_t *table, place_t place, uint64_t id) {
   if (need_writable(table) != 0) {
     return -1;
   }
-  // 1. The row's lock.
+  // 1. The row group's lock; 2. the row's.
   std::string key;
-  if (0 != id_key(table, id, key) ||
+  if (0 != id_key(table, id, key) || 0 != lock_rg(table, place.rg_id) ||
       0 != sm2::rel_lock(table->rel, key, sm1::SM_LOCKMODE_EX, false)) {
     return -1;
   }
-  // 2. IX on the row group, held to the commit: its fold, compaction
-  //    and elimination wait for no writer, and give up while one
-  //    holds it.
-  sm1::session_t *s = table->session->sm1;
-  if (sm1::lock_row(s, table->def->storeid, rg_lock_key(place.rg_id),
-                    sm1::SM_LOCKMODE_IX, false, rglock_relid) != 0) {
-    return -1;
-  }
   // 3. The newest place.
-  place_t shadow;
-  int v = newest_place(table, id, place, shadow);
+  place_t older;
+  int v = newest_place(table, id, place, older);
   if (v == 2) {
     return 2;
   }
   if (v != 0) {
     return v < 0 ? -1 : row_gone(table, id);
   }
-  // 4. Folded.
-  if (need_not_folded(table, place, id) != 0) {
+  // 4. The deletes; 5. the row.
+  rg_deletes_t *d = nullptr, *old = nullptr;
+  if (col_hold_deletes(table, place.rg_id, place.ver, d) != 0 ||
+      (0 != older.rg_id &&
+       col_hold_deletes(table, older.rg_id, older.ver, old) != 0) ||
+      need_live(table, place, id, *d) != 0) {
     return -1;
   }
-  // 5. The marker.
-  if (sm1::insert(s, table->def->storeid, marker_key(place), "") == 0) {
-    // A shadow marker at the place the snapshot sees, for the
-    // transaction's own reads of that version (../COLSTORE.md §9).
-    if (0 != shadow.rg_id &&
-        sm1::insert(s, table->def->storeid, marker_key(shadow), "") != 0) {
-      return -1;
-    }
-    // Counted at the commit, for RG compaction (§11.1).
-    counts_here(table->session)
-        .marks[{table->def->oid, place.rg_id, place.ver}]++;
-    return 0;
-  }
-  if (sm1::errnum() != sm1::SM_ERR_DUPKEY) {
+  // 6. The bits.
+  if (col_put_delete(table->session, *d, place.rno) != 0 ||
+      (old && col_put_delete(table->session, *old, older.rno) != 0)) {
     return -1;
   }
-  // 6. The statement's own marker: the marker's lock, taken as a row
-  //    read, fails with SM_ERR_SELFMODIFIED, as a row store's write
-  //    does. It is taken only here, past a marker there already.
-  if (sm1::lock_row(s, table->def->storeid, marker_key(place),
-                    sm1::SM_LOCKMODE_EX, true, marker_relid) != 0) {
-    return -1;
-  }
-  // 7. Another's.
-  std::string_view tuple;
-  int r = tbl_read_latest(table, id, tuple);
-  if (r < 0) {
-    return -1;
-  }
-  return r == 0 ? sm1::seterr(sm1::SM_ERR_UPDATED,
-                              "column store: the row was updated since; "
-                              "read it again, in the delta store")
-                : sm1::seterr(sm1::SM_ERR_NOTFOUND,
-                              "column store: the row was deleted");
+  // Counted at the commit, for RG compaction (§11.1).
+  counts_here(table->session)
+      .marks[{table->def->oid, place.rg_id, place.ver}]++;
+  return 0;
 }
 
 /*
@@ -2573,19 +2582,6 @@ int tbl_eliminate_rg(table_t *table, uint64_t rg_id, uint32_t ver, bool &done) {
   return eliminate(table, rg_id, ver, done);
 }
 
-/* Fold a column store table's row group version; see sm3.h. */
-int tbl_fold(table_t *table, uint64_t rg_id, uint32_t ver, bool &done) {
-  done = false;
-  if (!table->def->column_store) {
-    return sm1::seterr(sm1::SM_ERR_INVALID, "table: " + table->def->name +
-                                                " is no column store table");
-  }
-  if (need_writable(table) != 0) {
-    return -1;
-  }
-  return col_fold(table, rg_id, ver, done);
-}
-
 /* The row groups' versions a transaction sees; see sm3.h. */
 int tbl_row_groups(table_t *table, std::vector<rg_info_t> &out) {
   out.clear();
@@ -2600,30 +2596,24 @@ int tbl_row_groups(table_t *table, std::vector<rg_info_t> &out) {
   // In (rg_id, ver) order, as fileset_list gives them.
   for (const sm1::fileset_t &f : sets) {
     rg_meta_t meta;
-    std::vector<uint8_t> dead;
-    uint32_t ndead = 0, markers = 0;
+    uint32_t ndead = 0;
     if (rg_meta_decode(f.payload, meta) != 0 ||
-        col_dead(table, f.rg_id, f.ver, meta.rows, dead, ndead, markers) != 0) {
+        col_count_dead(table, f.rg_id, f.ver, ndead) != 0) {
       return -1;
     }
-    out.push_back({f.rg_id, f.ver, meta.rows, ndead, markers});
+    out.push_back({f.rg_id, f.ver, meta.rows, ndead});
   }
   return 0;
 }
 
-/* The delete markers of a row group's version; see sm3.h. */
-int tbl_rg_markers(table_t *table, uint64_t rg_id, uint32_t ver, size_t &n) {
+/* The rows a version's deletes entry counts; see sm3.h. */
+int tbl_rg_deletes(table_t *table, uint64_t rg_id, uint32_t ver, uint32_t &n) {
   n = 0;
   if (!table->def->column_store) {
     return sm1::seterr(sm1::SM_ERR_INVALID, "table: " + table->def->name +
                                                 " is no column store table");
   }
-  std::vector<uint32_t> rnos;
-  if (col_markers(table, rg_id, ver, rnos) != 0) {
-    return -1;
-  }
-  n = rnos.size();
-  return 0;
+  return col_count_dead(table, rg_id, ver, n);
 }
 
 /* Clean up an old version of a column store table; see sm3.h. */

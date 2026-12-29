@@ -937,22 +937,22 @@ names it, to the values of `row` (`sm_tbl_update_at`).
 ### `(row-groups table)`
 The versions of row groups of the column store table that the
 transaction sees, in `(rg-id, ver)` order (`sm_tbl_row_groups`):
-an array of tables of `:rg-id`, `:ver`, `:rows`, `:dead`, the
-rows its validmap and markers name, and `:markers`.
+an array of tables of `:rg-id`, `:ver`, `:rows`, and `:dead`,
+its rows deleted.
 
-### `(fold-rg table rg-id ver)`, `(compact-rg table rg-id ver)`, `(eliminate-rg table rg-id ver)`, `(cleanup-rg table rg-id ver)`
+### `(compact-rg table rg-id ver)`, `(eliminate-rg table rg-id ver)`, `(cleanup-rg table rg-id ver)`
 Run a job of the sealer by hand on version `ver` of row group
 `rg-id`, in the
-transaction, which runs at READ COMMITTED (`sm_tbl_rg_job`): the
-fold, RG compaction, elimination or the cleanup
+transaction, which runs at READ COMMITTED (`sm_tbl_rg_job`): RG
+compaction, elimination or the cleanup
 ([`../COLSTORE.md`](../COLSTORE.md) §11). `true` if it did;
 `false` if it gave up on a writer or a lock holder, or must wait
 for the watermark.
 
-### `(markers-of table rg-id ver)`
-The count of delete markers of version `ver` of row group `rg-id`
-that the
-transaction sees, of an old version too (`sm_tbl_rg_markers`).
+### `(deletes-of table rg-id ver)`
+The count of rows deleted from version `ver` of row group `rg-id`
+that the transaction sees, of an old version too
+(`sm_tbl_rg_deletes`).
 
 ### `(set-rg-rows n)`
 Sets the row group size for column store tables in the

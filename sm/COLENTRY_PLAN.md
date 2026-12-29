@@ -1,7 +1,9 @@
 # COLENTRY_PLAN: what RocksDB holds for each RG and each CG
 
 Status: a plan of 2026-12-29. Step 1, the baseline, is done.
-Step 2, the flag bytes, is built.
+Part A is built: step 2, the flag bytes; step 3, the RG's lock
+before the row's; step 4, the deletes entry; and step 5, the fold
+and the markers removed. Part B is not begun.
 [`COLSTORE.md`](COLSTORE.md) is the design of record.
 
 The plan has two parts, and part A comes first:
@@ -103,7 +105,7 @@ and ends in `~wts ‖ ~seq`.
 | zonemap | relid `0x0007`: `att ‖ rg_id ‖ ver` | min, max, nulls, file size, CRC | new |
 | CG statistics | relid `0x0006`: `att ‖ rg_id ‖ ver` | sketch, values of the stored rows | was one for each RG |
 | filter | relid `0x0004` | as now | none |
-| marker | relid `0x0002` | | removed |
+| marker | relid `0x0002` | | removed in part A |
 
 - **`ver` stays in the deletes key.** RG compaction gives rows
   new numbers, and an old snapshot still reads the old version.
@@ -135,11 +137,13 @@ keeps:
 
 | Field | What it is |
 | --- | --- |
-| `own` | a bitmap of the rows that this transaction deleted: a `vector<uint8_t>` of 8 rows a byte, as the validmap |
+| `base` | a bitmap of the rows that others had deleted when it took X on the RG: 8 rows a byte, as the validmap |
+| `own` | a bitmap of the rows that this transaction deleted |
+| `written` | true if the store has an entry that the transaction sees |
 | `dirty` | true if `own` has a bit that is not written yet |
 
-- **The memory is one bit for each row of the RGs it changes**:
-  12.5 MB for a delete of 100,000,000 rows. It needs no limit and
+- **The memory is two bits for each row of the RGs it changes**:
+  25 MB for a delete of 100,000,000 rows. It needs no limit and
   no spill.
 - **An undo list serves the savepoints.** While a savepoint is
   set, each new bit is also put on a list. A rollback to the
@@ -179,11 +183,15 @@ keeps:
 
 The flush writes each dirty entry, and is one function:
 
-1. Begin an inner statement (`stmt_begin(s, outer)`).
-2. For each dirty entry, read the newest entry, with
-   `view_latest` on.
-3. OR `own` into it, count the bits, and write it with
-   `sm1::insert` or `sm1::update`.
+1. If a statement runs, begin an inner one (`stmt_begin(s,
+   outer)`).
+2. For each dirty entry, OR `base` and `own`, count the bits, and
+   write the entry with `sm1::insert` or `sm1::update`. `base`
+   needs no new read, as X on the RG keeps it the newest.
+3. If the update fails with `SM_ERR_UPDATED`, read the newest
+   entry (`sm1::read_latest`), and update again. At READ
+   COMMITTED, sm1 asks this of a write over a commit that is newer
+   than the transaction's begin.
 4. Clear `dirty`, and end the inner statement.
 
 The flush runs before each of these:
@@ -191,7 +199,9 @@ The flush runs before each of these:
 | Event | Why |
 | --- | --- |
 | a statement begins, inner ones too | it must see the writes before it |
-| an inner statement ends | the outer statement goes on with nothing dirty |
+| a statement ends, inner ones too | the next one must see its writes |
+| the statement's mark moves (`stmt_advance`) | the next query of a rule must see them |
+| a delete with no statement running | the next read must see it |
 | a savepoint is set | the write must be older than the savepoint |
 | a prepare or a commit | the write must be in the transaction |
 
@@ -320,6 +330,7 @@ A scan with the bound `day > '2026-12-01'` that reads `amount`:
 | prepare, then a restart | the entry and X on the RG are in the prepared record; the sealer gives up on the RG |
 | an old REPEATABLE READ snapshot reads | it reads the entry's version at its snapshot |
 | READ COMMITTED finds its row changed | the bit is in the newest entry; it reads the row again, as now |
+| a second query at READ COMMITTED, at the snapshot of the first (a rule's) | it sees the rows that others had deleted when the first took the RG: `QUESTION.md` 10 |
 | a cursor open across a delete of its own transaction | its view is fixed, so it does not see the bit |
 | a trigger or a function deletes in the same RG | an inner statement: a flush before it and after it |
 | RG compaction between the snapshot and the write | the bit goes in both versions (§4.2 step 7) |

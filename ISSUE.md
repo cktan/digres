@@ -1428,8 +1428,8 @@ express it: sm1 has no unique index.
 `sm/sm3/src/colstore/sealer.cc` at `2976420f`, and reproduced on
 digres.** While a transaction holds
 `ACCESS EXCLUSIVE` on a column store table that has a job, no
-other column store table of the database is sealed, folded,
-compacted or cleaned up. Their rows stay in the delta store, and
+other column store table of the database is sealed, compacted or
+cleaned up. Their rows stay in the delta store, and
 scans of them slow down, until that transaction ends.
 
 **Reproduce**, on the debug build, where a row group is 1,000
@@ -1447,8 +1447,8 @@ rows:
 
 **Cause.** A catalog has one sealer thread. Each job opens its
 table with a `tbl_open()` that waits, with no limit:
-[seal][seal-open], [compaction][compact-open], [fold][fold-open]
-and [cleanup][cleanup-open]. A cleanup is tried again each
+[seal][seal-open], [compaction][compact-open] and
+[cleanup][cleanup-open]. A cleanup is tried again each
 second, so one that is pending is enough.
 
 **What closes it.** Open the table with `tbl_try_open`'s lock,
@@ -1463,7 +1463,6 @@ sealed only after another row group's rows, or a scan.
 
 [seal-open]: sm/sm3/src/table/table.cc#L2450
 [compact-open]: sm/sm3/src/colstore/sealer.cc#L297
-[fold-open]: sm/sm3/src/colstore/sealer.cc#L336
 [cleanup-open]: sm/sm3/src/colstore/sealer.cc#L365
 [seal-job]: sm/sm3/src/colstore/sealer.cc#L494
 
@@ -2075,20 +2074,19 @@ lists, so only sm3 tests it.
 ### 2.9 Sealer misses wide-row RGs on commit and retains retired entries
 
 **Open (P3), found by inspection of `12acd6db`.** Deleting rows
-from a wide-row RG never triggers commit-time fold or
-compaction, and the sealer's in-memory maps grow without bound
-over server uptime.
+from a wide-row RG never triggers commit-time compaction, and the
+sealer's in-memory maps grow without bound over server uptime.
 
-**Cause.** [`sealer_count_marks()`][sealer-marks] compares
-marker counts against `rg_rows(cat) / 5` (2,000) and
-`rg_rows(cat) / 100` (100), not the RG's actual row count. A
+**Cause.** [`sealer_count_deletes()`][sealer-marks] compares the
+rows deleted against `rg_rows(cat) / 5` (2,000), not the RG's
+actual row count. A
 wide-row RG capped by `rg_bytes` or `rg_total_bytes` holds only
 tens or hundreds of rows and never crosses the threshold on
 commit. In addition, [`sealer_t`'s maps][sealer-maps]
-(`counts`, `cut`, `fruitless`, `marks`, `fold_marks`) are never
+(`counts`, `cut`, `fruitless`, `marks`) are never
 pruned when a table is dropped or an RG version is retired.
 
-**What closes it.** Trigger fold and compaction against each
+**What closes it.** Trigger compaction against each
 RG's actual row count (or byte share) and evict map entries on
 table drop and RG retirement.
 

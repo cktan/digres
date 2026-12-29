@@ -56,6 +56,7 @@ void drop_from(sm3::session_t *s, int d) {
   while (!s->col_counts.empty() && s->col_counts.back().depth >= d) {
     s->col_counts.pop_back();
   }
+  sm3::col_undo_deletes(s, d);
   // The function sm1 keeps for the prepare goes with what it was added
   // under (dg issue 67).
   if (s->prepare_held && s->prepare_held_depth >= d) {
@@ -146,7 +147,7 @@ void apply_counts(const sm3::catalog_t *cat, const sm3::col_counts_t &c,
   }
   for (const auto &[key, n] : c.marks) {
     const auto &[oid, rg_id, ver] = key;
-    sm3::sealer_count_marks(cat, oid, rg_id, ver, n);
+    sm3::sealer_count_deletes(cat, oid, rg_id, ver, n);
   }
 }
 
@@ -529,12 +530,17 @@ int begin(session_t *s, sm1::xctlevel_t level, bool read_only) {
   s->depth = 0;
   s->snap_seq = seq;
   s->stmt_pinned = false;
+  s->in_stmt = false;
   s->in_txn = true;
   return 0;
 }
 
 /* Begin a statement; see sm3.h. */
 int stmt_begin(session_t *s) {
+  // The statement sees every write before it.
+  if (col_flush_deletes(s) != 0) {
+    return -1;
+  }
   // As begin does, and for the same reason; only a READ COMMITTED
   // statement takes a snapshot of its own.
   uint64_t seq = s->cat->seq.load();
@@ -545,11 +551,17 @@ int stmt_begin(session_t *s) {
     s->snap_seq = seq;
     s->stmt_pinned = true;
   }
+  s->in_stmt = true;
   return 0;
 }
 
 /* Begin a statement inside another; see sm3.h. */
 int stmt_begin(session_t *s, stmt_t &outer) {
+  // It sees the outer one's writes so far.
+  if (col_flush_deletes(s) != 0) {
+    return -1;
+  }
+  outer.in_stmt = s->in_stmt;
   outer.snap_seq = s->snap_seq;
   outer.pinned = s->stmt_pinned;
   uint64_t seq = s->cat->seq.load();
@@ -560,22 +572,32 @@ int stmt_begin(session_t *s, stmt_t &outer) {
     s->snap_seq = seq;
     s->stmt_pinned = true;
   }
+  s->in_stmt = true;
   return 0;
 }
 
 /* End a statement begun inside another; see sm3.h. */
 int stmt_end(session_t *s, const stmt_t &outer) {
+  // What the statement deleted is its own write, not the outer one's.
+  if (col_flush_deletes(s) != 0) {
+    return -1;
+  }
   if (sm1::stmt_end(s->sm1, outer.sm1) != 0) {
     return -1;
   }
   // The outer statement's view of the catalog, with its snapshot.
   s->snap_seq = outer.snap_seq;
   s->stmt_pinned = outer.pinned;
+  s->in_stmt = outer.in_stmt;
   return 0;
 }
 
 /* Advance the running statement's mark; see sm3.h. */
 int stmt_advance(session_t *s) {
+  // Its later reads see its writes so far.
+  if (col_flush_deletes(s) != 0) {
+    return -1;
+  }
   // The snapshot stays, so snap_seq does: only sm1's mark moves.
   return sm1::stmt_advance(s->sm1);
 }
@@ -614,6 +636,10 @@ bool index_usable(const session_t *session, const table_def_t &def,
 
 /* Set a savepoint; changes from now are made at its depth. */
 int savepoint(session_t *s) {
+  // The writes before the savepoint are under it, so none is undone.
+  if (col_flush_deletes(s) != 0) {
+    return -1;
+  }
   int d = sm1::savepoint(s->sm1);
   if (d > 0) {
     s->depth = d;
@@ -674,6 +700,12 @@ int forget(session_t *s, int depth) {
     c.depth = std::min(c.depth, depth - 1);
   }
   merge_counts(s, depth);
+  for (auto &[name, d] : s->deletes) {
+    d.depth = std::min(d.depth, depth - 1);
+  }
+  for (rg_delete_undo_t &u : s->del_undo) {
+    u.depth = std::min(u.depth, depth - 1);
+  }
   s->prepare_held_depth = std::min(s->prepare_held_depth, depth - 1);
   s->depth = depth - 1;
   return 0;
@@ -750,6 +782,10 @@ static void reap_after_commit(session_t *s, const std::vector<uint64_t> &nsps) {
 
 /* Commit; after a drop of a table, sweep for orphan sequences. */
 int commit(session_t *s) {
+  // A commit that cannot write its deletes does not commit.
+  if (col_flush_deletes(s) != 0) {
+    return -1;
+  }
   // Taken first: a failed commit, and the sweep's own, clear it.
   std::vector<uint64_t> nsps = std::move(s->drop_nsps);
   s->drop_nsps.clear();
@@ -782,6 +818,10 @@ int prepare(session_t *s, std::string_view gid) {
     return sm1::seterr(sm1::SM_ERR_INVALID,
                        "prepare: a transaction that made DDL cannot be "
                        "prepared");
+  }
+  // The deletes are the prepared transaction's, as any write.
+  if (col_flush_deletes(s) != 0) {
+    return -1;
   }
   // Its pins go before the prepare, as sm1's went, whether or not
   // it succeeds.

@@ -10,9 +10,8 @@
  * own. The insert path counts the rows put into a column store
  * table's delta store, and their bytes, and queues the table at a
  * full row group's rows or bytes; a scan that reads that many of
- * them queues it too, for counts a restart lost. The same worker folds a row
- * group's delete markers into its validmap, compacts a row group that delete
- * markers committed on it have made a fifth dead into its next version,
+ * them queues it too, for counts a restart lost. The same worker compacts
+ * a row group that deletes have made a fifth dead into its next version,
  * eliminates one at its last version or under half live, and cleans up the
  * versions no snapshot sees (../../COLSTORE.md §11.1 to §10.4).
  */
@@ -40,11 +39,11 @@ namespace sm3 {
 namespace {
 
 /* The kinds of a sealer's job. */
-enum job_kind_t : int { job_seal = 0, job_compact = 1, job_fold = 2 };
+enum job_kind_t : int { job_seal = 0, job_compact = 1 };
 
 /*
- * A job: (table, 0, 0, seal), or (table, rg_id, ver, compaction or
- * fold).
+ * A job: (table, 0, 0, seal), or (table, rg_id, ver,
+ * compaction).
  */
 using job_t = std::tuple<uint64_t, uint64_t, uint32_t, int>;
 
@@ -60,10 +59,9 @@ struct sealer_t {
   /* Jobs, in order. */
   std::deque<job_t> queue;
   std::set<job_t> queued; /* the jobs in queue */
-  /* Delete markers committed on a version, by (table, rg_id, ver):
-     since its last compaction's job, and since its last fold's. */
+  /* Rows committed as deleted from a version, by (table, rg_id, ver),
+     since its last compaction's job. */
   std::map<tbl_ver_t, uint64_t> marks;
-  std::map<tbl_ver_t, uint64_t> fold_marks;
   /* Old versions to clean up, once no snapshot sees them
      (../../COLSTORE.md §11.4): tried each second. */
   std::set<tbl_ver_t> cleanups;
@@ -221,16 +219,14 @@ void seal_table(sealer_t *z, session_t *ss, uint64_t oid) {
 /*
  * The live rows of version ver of row group rg_id, whose RG key value
  * is value, into live, its rows into rows, and its version 0's rows
- * into rows0: its rows less those its validmap and its delete
- * markers name.
+ * into rows0: its rows less those its deletes entry counts.
  */
 int live_rows(table_t *t, uint64_t rg_id, uint32_t ver, std::string_view value,
               uint64_t &live, uint64_t &rows, uint64_t &rows0) {
   rg_meta_t meta;
-  std::vector<uint8_t> dead;
-  uint32_t ndead = 0, markers = 0;
+  uint32_t ndead = 0;
   if (rg_meta_decode(value, meta) != 0 ||
-      col_dead(t, rg_id, ver, meta.rows, dead, ndead, markers) != 0) {
+      col_count_dead(t, rg_id, ver, ndead) != 0) {
     return -1;
   }
   rows = meta.rows;
@@ -282,8 +278,8 @@ int rg_plan(table_t *t, uint64_t rg_id, uint32_t ver, int &plan) {
  * Compact or eliminate version ver of row group rg_id of table oid, as
  * rg_plan says, in
  * a READ COMMITTED transaction of its own. A writer in flight makes it
- * give up: the next delete markers committed on the row group queue
- * it again. The version done leaves its markers and validmap to the
+ * give up: the next deletes committed on the row group queue
+ * it again. The version done leaves its deletes entry to the
  * snapshots that see it; they go after, by a cleanup.
  */
 void compact_rg(sealer_t *z, session_t *ss, uint64_t oid, uint64_t rg_id,
@@ -316,36 +312,6 @@ void compact_rg(sealer_t *z, session_t *ss, uint64_t oid, uint64_t rg_id,
     sm0::log_msg(sm1::loglevel_t::warn,
                  "column store: the compaction of row group {} version {} "
                  "of table {} failed: {}",
-                 rg_id, ver, oid, sm1::errmsg());
-  }
-  abort(ss);
-}
-
-/*
- * Fold version ver of row group rg_id of table oid (§11.1), in a
- * READ COMMITTED transaction of its own. A writer in flight makes it
- * give up: the next delete markers committed on it, or a scan, queue
- * it again.
- */
-void fold_rg(session_t *ss, uint64_t oid, uint64_t rg_id, uint32_t ver) {
-  if (begin(ss, sm1::xctlevel_t::read_committed) != 0) {
-    return;
-  }
-  table_t *t = nullptr;
-  bool done = false;
-  int rc = tbl_open(ss, oid, sm1::SM_LOCKMODE_IX, t);
-  if (rc == 0) {
-    rc = tbl_fold(t, rg_id, ver, done);
-    tbl_close(t);
-  }
-  if (rc == 0 && commit(ss) == 0) {
-    return;
-  }
-  // A table gone since ends the job.
-  if (sm1::errnum() != sm1::SM_ERR_NOTFOUND) {
-    sm0::log_msg(sm1::loglevel_t::warn,
-                 "column store: the fold of row group {} version {} of "
-                 "table {} failed: {}",
                  rg_id, ver, oid, sm1::errmsg());
   }
   abort(ss);
@@ -400,7 +366,7 @@ void cleanup_pass(sealer_t *z, const std::set<tbl_ver_t> &todo) {
 /*
  * The first pass, at the sealer's start (../../COLSTORE.md §11.4): a
  * restart lost the cleanups' hints, so each column store table's old
- * versions with markers or a validmap left are found again.
+ * versions with a deletes entry left are found again.
  * 1. List the column store tables of the catalog.
  * 2. For each, in a READ COMMITTED transaction, find its old versions.
  * 3. Give each a cleanup hint.
@@ -503,10 +469,8 @@ void work(sealer_t *z) {
     if (s && session_open(z->cat, s, ss) == 0) {
       if (job_seal == kind) {
         seal_table(z, ss, oid);
-      } else if (job_compact == kind) {
-        compact_rg(z, ss, oid, rg_id, ver);
       } else {
-        fold_rg(ss, oid, rg_id, ver);
+        compact_rg(z, ss, oid, rg_id, ver);
       }
       session_close(ss);
     }
@@ -583,9 +547,9 @@ void sealer_count(const catalog_t *cat, uint64_t oid, const col_delta_t &d,
   }
 }
 
-/* Count delete markers committed on a version; see colstore.h. */
-void sealer_count_marks(const catalog_t *cat, uint64_t oid, uint64_t rg_id,
-                        uint32_t ver, uint64_t marks) {
+/* Count rows committed as deleted from a version; see colstore.h. */
+void sealer_count_deletes(const catalog_t *cat, uint64_t oid, uint64_t rg_id,
+                          uint32_t ver, uint64_t marks) {
   std::lock_guard<std::mutex> g(g_mu);
   sealer_t *z = sealer_of(cat);
   if (!z) {
@@ -594,20 +558,11 @@ void sealer_count_marks(const catalog_t *cat, uint64_t oid, uint64_t rg_id,
   std::lock_guard<std::mutex> h(z->mu);
   const tbl_ver_t key{oid, rg_id, ver};
   uint64_t &n = z->marks[key];
-  uint64_t &f = z->fold_marks[key];
   n += marks;
-  f += marks;
   // A fifth of a row group's rows (../COLSTORE.md §11.1): compact it.
   if (n >= rg_rows(cat) / 5) {
     z->marks.erase(key);
-    z->fold_marks.erase(key);
     enqueue_locked(z, oid, rg_id, ver, job_compact);
-    return;
-  }
-  // 1% of its rows (../COLSTORE.md §11.1): fold its markers.
-  if (f >= std::max<uint64_t>(1, rg_rows(cat) / 100)) {
-    z->fold_marks.erase(key);
-    enqueue_locked(z, oid, rg_id, ver, job_fold);
   }
 }
 
@@ -619,17 +574,6 @@ void sealer_enqueue_rg(const catalog_t *cat, uint64_t oid, uint64_t rg_id,
   if (z) {
     std::lock_guard<std::mutex> h(z->mu);
     enqueue_locked(z, oid, rg_id, ver, job_compact);
-  }
-}
-
-/* Queue a row group's version for its fold; see colstore.h. */
-void sealer_enqueue_fold(const catalog_t *cat, uint64_t oid, uint64_t rg_id,
-                         uint32_t ver) {
-  std::lock_guard<std::mutex> g(g_mu);
-  sealer_t *z = sealer_of(cat);
-  if (z) {
-    std::lock_guard<std::mutex> h(z->mu);
-    enqueue_locked(z, oid, rg_id, ver, job_fold);
   }
 }
 

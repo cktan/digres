@@ -1,5 +1,43 @@
 # Questions
 
+## 10. A rule's second query, and an RG that others wrote (2026-12-29)
+
+**Branch:** `wip-colentry-2`. It goes on as recommended.
+
+**Question.** A deletes entry holds the deleted rows of a whole
+row group (RG). At READ COMMITTED, a write puts its own deletes on
+top of the newest entry. So the entry it writes also has the rows
+that others deleted after the statement's snapshot. Should a later
+query of the same statement, at the same snapshot, see those?
+
+An example, with rows 5 and 7 in RG 1:
+
+1. T, at READ COMMITTED, starts a statement that a rule rewrote
+   into two queries. Its snapshot is 100.
+2. U updates row 7 and commits at 105. Row 7's old copy in RG 1
+   is dead. Its new version is in the delta store.
+3. T's first query deletes row 5. The entry it writes has bits 5
+   and 7.
+4. T's second query reads at snapshot 100. The old copy of row 7
+   is dead in the entry, and its new version is too new. The
+   query misses row 7.
+
+Only a query that follows a write at the same snapshot is so: a
+rule's, by `sm_stmt_advance`. A trigger's, a function's, and the
+next statement's take a new snapshot. REPEATABLE READ is not
+affected, as the write fails with `SM_ERR_CONFLICT`.
+
+| Option | Cost |
+| --- | --- |
+| A. Accept it, and say so in `COLSTORE.md` §9 | the case above |
+| B. Fail such a write with a retryable error | READ COMMITTED statements fail for a write of another row |
+| C. Keep the entry that the snapshot sees too, and give it, with the own deletes, to reads at that snapshot | a third bitmap for each version written, one more read of RocksDB at the first write, and a rule for when a snapshot is that one |
+
+**Recommended: A.** Rules on a column store table are rare, and
+the user accepted that writers of one RG meet. C can follow
+later, with no change of what is stored.
+
+
 ## 9. Keep a scan's RocksDB iterator across transactions? (2026-12-19)
 
 **Branch:** none. The recommended answer builds nothing; the work

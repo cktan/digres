@@ -300,12 +300,12 @@ Owed, and blocking nothing above:
     ([`COLANNEX_PLAN.md`](COLANNEX_PLAN.md)), and its row holds
     its 31-byte pointer. Datums handed out with no tuple remove
     the limit (§5.4, §12).
-  - **A lookup by `_id` reads every RG key, and CGs whole**
-    (§8). It reads the `_id` filter, the `_id` CG alone, and one
-    marker, of each RG that may hold the row; only the RG that
-    holds it live has its other CGs read. Left: the RG keys, all
-    read for each lookup, and a CG decoded whole for its one row.
-    On 21 RGs of 10k rows, one whose `_id` range holds every
+  - **A lookup by `_id` reads every RG key, and CGs whole** (§8).
+    It reads the `_id` filter, the `_id` CG alone, and the
+    deletes entry, of each RG that may hold the row; only the RG
+    that holds it live has its other CGs read. Left: the RG keys,
+    all read for each lookup, and a CG decoded whole for its one
+    row. On 21 RGs of 10k rows, one whose `_id` range holds every
     other's, a read by `_id` went from 225 to 90 µs, and a delete
     by `_id` from 560 to 85 µs (`-O3`); `cg_open` is about half
     of what is left.
@@ -329,7 +329,7 @@ Owed, and blocking nothing above:
       would do;
     - `NOT BETWEEN` and `SYMMETRIC` are not pushed: a set of
       two ranges would do.
-  - **The commit's trigger of RG compaction is 2,000 markers**,
+  - **The commit's trigger of RG compaction is 2,000 deletes**,
     a fifth of a full RG, whatever the RG's rows; a scan
     catches a small RG (§11.1).
   - **Tests not written yet:**

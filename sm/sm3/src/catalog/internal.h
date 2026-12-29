@@ -63,12 +63,36 @@ using col_ver_t = std::tuple<uint64_t, uint64_t, uint32_t>;
  * What a transaction counted at one savepoint depth, for the sealer at
  * its commit (../COLSTORE.md §10.4, §11.1): the rows it put into each
  * column store table's delta store, and their bytes, by table oid; and
- * the delete markers it put on each row group's version.
+ * the rows it deleted from each row group's version.
  */
 struct col_counts_t {
   int depth = 0;
   std::unordered_map<uint64_t, col_delta_t> inserts;
   std::map<col_ver_t, uint64_t> marks;
+};
+
+/* A version of a row group, by its table's store: (storeid, rg_id, ver). */
+using rg_name_t = std::tuple<uint64_t, uint64_t, uint32_t>;
+
+/*
+ * The deletes of one version of a row group that a transaction changed
+ * (../COLSTORE.md §9): two bitmaps, a bit a row as its deletes entry has
+ * them, each as long as its last bit set needs. The transaction holds X on
+ * the row group, so base stays the newest committed one.
+ */
+struct rg_deletes_t {
+  std::vector<uint8_t> base; /* what others committed */
+  std::vector<uint8_t> own;  /* the rows this transaction deleted */
+  bool written = false;      /* the entry exists, as this transaction sees */
+  bool dirty = false;        /* own has a bit that is not written yet */
+  int depth = 0;             /* the savepoint depth it was read at */
+};
+
+/* A bit put in a transaction's own at a savepoint depth, to take back. */
+struct rg_delete_undo_t {
+  rg_deletes_t *of;
+  uint32_t rno;
+  int depth;
 };
 
 struct session_t;
@@ -301,6 +325,18 @@ struct sm3::session_t {
    */
   std::shared_ptr<std::vector<col_counts_t>> prepare_held;
   int prepare_held_depth = 0;
+  /*
+   * The deletes the transaction made in row groups, one entry for each
+   * version it changed, and the bits put since a savepoint. del_dirty is
+   * set while an entry is dirty: col_flush_deletes() writes them before a
+   * statement begins or ends, a savepoint, a prepare and a commit, or at
+   * once with no statement running.
+   */
+  std::map<rg_name_t, rg_deletes_t> deletes;
+  std::vector<rg_delete_undo_t> del_undo;
+  bool del_dirty = false;
+  bool in_stmt = false; /* a statement runs: reads see writes before it */
+
   bool in_txn = false;      /* between begin and commit or abort */
   uint64_t snap_seq = 0;    /* cat->seq, noted before the snapshot */
   bool stmt_pinned = false; /* stmt_begin was called: statement snapshots */

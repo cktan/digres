@@ -2791,7 +2791,7 @@ static Janet cfun_seal_wait(int32_t argc, Janet *argv) {
 /*
  * (row-groups table): the versions of row groups of a column store
  * table that the transaction sees, an array of tables of :rg-id :ver
- * :rows :dead :markers, in (rg-id, ver) order.
+ * :rows :dead, in (rg-id, ver) order.
  */
 static Janet cfun_row_groups(int32_t argc, Janet *argv) {
   janet_fixarity(argc, 1);
@@ -2808,14 +2808,12 @@ static Janet cfun_row_groups(int32_t argc, Janet *argv) {
   }
   JanetArray *out = janet_array(static_cast<int32_t>(rgs.size()));
   for (const sm_rg_info_t &r : rgs) {
-    JanetTable *t = janet_table(5);
+    JanetTable *t = janet_table(4);
     janet_table_put(t, janet_ckeywordv("rg-id"),
                     janet_wrap_number(static_cast<double>(r.rg_id)));
     janet_table_put(t, janet_ckeywordv("ver"), janet_wrap_number(r.ver));
     janet_table_put(t, janet_ckeywordv("rows"), janet_wrap_number(r.rows));
     janet_table_put(t, janet_ckeywordv("dead"), janet_wrap_number(r.dead));
-    janet_table_put(t, janet_ckeywordv("markers"),
-                    janet_wrap_number(r.markers));
     janet_array_push(out, janet_wrap_table(t));
   }
   return janet_wrap_array(out);
@@ -2841,11 +2839,6 @@ static Janet rg_job(int32_t argc, Janet *argv, sm_rg_job_t job,
   return janet_wrap_boolean(done);
 }
 
-/* (fold-rg table rg-id ver): fold the version's markers; whether it did. */
-static Janet cfun_fold_rg(int32_t argc, Janet *argv) {
-  return rg_job(argc, argv, SM_RG_FOLD, "fold-rg");
-}
-
 /* (compact-rg table rg-id ver): compact the version; whether it did. */
 static Janet cfun_compact_rg(int32_t argc, Janet *argv) {
   return rg_job(argc, argv, SM_RG_COMPACT, "compact-rg");
@@ -2861,19 +2854,19 @@ static Janet cfun_cleanup_rg(int32_t argc, Janet *argv) {
   return rg_job(argc, argv, SM_RG_CLEANUP, "cleanup-rg");
 }
 
-/* (markers-of table rg-id ver): the delete markers of the version. */
-static Janet cfun_markers_of(int32_t argc, Janet *argv) {
+/* (deletes-of table rg-id ver): the rows deleted from the version. */
+static Janet cfun_deletes_of(int32_t argc, Janet *argv) {
   janet_fixarity(argc, 3);
   session_ctx_t *s = require_session();
   table_def_t *p_tdef =
-      need_table(s, identifier_of(argv[0]), SM_LOCKMODE_IS, "markers-of");
+      need_table(s, identifier_of(argv[0]), SM_LOCKMODE_IS, "deletes-of");
   uint64_t rg_id = static_cast<uint64_t>(janet_getinteger64(argv, 1));
   uint32_t ver = static_cast<uint32_t>(janet_getinteger64(argv, 2));
-  size_t n = 0;
-  if (sm_tbl_rg_markers(p_tdef->tbl, rg_id, ver, &n) != 0) {
-    panic_sm_error("markers-of sm_tbl_rg_markers");
+  uint32_t n = 0;
+  if (sm_tbl_rg_deletes(p_tdef->tbl, rg_id, ver, &n) != 0) {
+    panic_sm_error("deletes-of sm_tbl_rg_deletes");
   }
-  return janet_wrap_number(static_cast<double>(n));
+  return janet_wrap_number(n);
 }
 
 /* (set-rg-rows n): the rows of a full row group, for tests. */
@@ -4146,11 +4139,10 @@ static const JanetReg s_rel_cfuns[] = {
     {"_delete-at", cfun_delete_at, "internal"},
     {"_update-at", cfun_update_at, "internal"},
     {"_row-groups", cfun_row_groups, "internal"},
-    {"_fold-rg", cfun_fold_rg, "internal"},
     {"_compact-rg", cfun_compact_rg, "internal"},
     {"_eliminate-rg", cfun_eliminate_rg, "internal"},
     {"_cleanup-rg", cfun_cleanup_rg, "internal"},
-    {"_markers-of", cfun_markers_of, "internal"},
+    {"_deletes-of", cfun_deletes_of, "internal"},
     {"set-rg-rows", cfun_set_rg_rows,
      "(set-rg-rows n) -- the rows of a full row group, for tests"},
     {"set-rg-bytes", cfun_set_rg_bytes,
@@ -4347,16 +4339,14 @@ static const char *s_prelude = R"janet(
   ~(_update-at (string ',tbl) ,place ,id ,row))
 (defmacro row-groups [tbl]
   ~(_row-groups (string ',tbl)))
-(defmacro fold-rg [tbl rg-id ver]
-  ~(_fold-rg (string ',tbl) ,rg-id ,ver))
 (defmacro compact-rg [tbl rg-id ver]
   ~(_compact-rg (string ',tbl) ,rg-id ,ver))
 (defmacro eliminate-rg [tbl rg-id ver]
   ~(_eliminate-rg (string ',tbl) ,rg-id ,ver))
 (defmacro cleanup-rg [tbl rg-id ver]
   ~(_cleanup-rg (string ',tbl) ,rg-id ,ver))
-(defmacro markers-of [tbl rg-id ver]
-  ~(_markers-of (string ',tbl) ,rg-id ,ver))
+(defmacro deletes-of [tbl rg-id ver]
+  ~(_deletes-of (string ',tbl) ,rg-id ,ver))
 
 (defmacro idx-scan [idx & rest]
   ~(_idx-scan (string ',idx) ,;rest))

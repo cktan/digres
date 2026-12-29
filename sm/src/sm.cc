@@ -2224,8 +2224,7 @@ int sm_tbl_row_groups(sm_tbl_t *tbl, sm_rg_info_t *out, size_t cap, size_t *n) {
     }
     *n = rgs.size();
     for (size_t i = 0; i < rgs.size() && i < cap; i++) {
-      out[i] = {rgs[i].rg_id, rgs[i].ver, rgs[i].rows, rgs[i].dead,
-                rgs[i].markers};
+      out[i] = {rgs[i].rg_id, rgs[i].ver, rgs[i].rows, rgs[i].dead};
     }
     return 0;
   });
@@ -2239,8 +2238,6 @@ int sm_tbl_rg_job(sm_tbl_t *tbl, sm_rg_job_t job, uint64_t rg_id, uint32_t ver,
       return null_arg("sm_tbl_rg_job", "tbl or done");
     }
     switch (job) {
-    case SM_RG_FOLD:
-      return sm3::tbl_fold(tbl->table, rg_id, ver, *done);
     case SM_RG_COMPACT:
       return sm3::tbl_compact_rg(tbl->table, rg_id, ver, *done);
     case SM_RG_ELIMINATE:
@@ -2252,13 +2249,14 @@ int sm_tbl_rg_job(sm_tbl_t *tbl, sm_rg_job_t job, uint64_t rg_id, uint32_t ver,
   });
 }
 
-/* The delete markers of a file set; see sm.h. */
-int sm_tbl_rg_markers(sm_tbl_t *tbl, uint64_t rg_id, uint32_t ver, size_t *n) {
+/* The rows deleted from a file set; see sm.h. */
+int sm_tbl_rg_deletes(sm_tbl_t *tbl, uint64_t rg_id, uint32_t ver,
+                      uint32_t *n) {
   return guard(tbl ? tbl->session : nullptr, [&] {
     if (!tbl || !n) {
-      return null_arg("sm_tbl_rg_markers", "tbl or n");
+      return null_arg("sm_tbl_rg_deletes", "tbl or n");
     }
-    return sm3::tbl_rg_markers(tbl->table, rg_id, ver, *n);
+    return sm3::tbl_rg_deletes(tbl->table, rg_id, ver, *n);
   });
 }
 
