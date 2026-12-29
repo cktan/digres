@@ -2473,6 +2473,75 @@ measure the cost on a write load first.
   that hold the oldest log.
 - Make `CHECKPOINT` flush all column families.
 
+### 2.22 Inserts at 64 clients are slower than PostgreSQL
+
+**Priority: P2. Open.**
+
+At 1 client digres inserts faster than PostgreSQL 18. At 64
+clients it is slower.
+
+**Measured** on 2026-12-28, release build of `2976420f`, with
+[`bench/suites/rowstore/`](bench/suites/rowstore/README.md).
+One row a transaction, in a table of 10 million rows. Median tps
+of 3 runs of 60 s
+([results](bench/results/20261228-rowstore.md)).
+
+| Indexes | Clients | digres | PostgreSQL | digres / PG |
+| --- | --: | --: | --: | --: |
+| primary key | 1 | 1853 | 1607 | 1.15 |
+| primary key | 16 | 10085 | 8747 | 1.15 |
+| primary key | 64 | 16105 | 18489 | 0.87 |
+| and 3 more | 1 | 1527 | 858 | 1.78 |
+| and 3 more | 16 | 6239 | 6738 | 0.93 |
+| and 3 more | 64 | 12236 | 17486 | 0.70 |
+
+digres's 3 more indexes are LSM indexes, and PostgreSQL's are
+B-tree indexes. The machine has 4 processors, which `pgbench`
+shares.
+
+**Cause.** Not known. No profile was taken.
+
+**What closes it.** Profile the server at 64 clients, with 3
+more indexes: its CPU and its waits.
+
+### 2.23 A range of 100 rows by a secondary index is slow
+
+**Priority: P2. Open.**
+
+digres reads 100 rows by a range of a secondary index at 0.44 to
+0.66 times PostgreSQL's rate.
+
+```
+select count(*), sum(n), sum(length(filler)) from t
+where k1 between $1 and $1 + 99;
+```
+
+**Measured** with the same suite and build as the inserts above.
+The values of `k1` are spread over the table, so each row is in
+a place of its own.
+
+| Clients | digres tps | PostgreSQL tps | digres / PG |
+| --: | --: | --: | --: |
+| 1 | 3407 | 7826 | 0.44 |
+| 16 | 12817 | 21704 | 0.59 |
+| 64 | 12833 | 19454 | 0.66 |
+
+A read of one row by `k1` is slow too: 25,727 tps at 1 client,
+against 43,666 for PostgreSQL, and 36,600 for digres by the
+primary key.
+
+**Plans.** digres uses an index scan. PostgreSQL uses a bitmap
+heap scan. digres has no bitmap scan for a row store table, by
+design (the header of `dg/src/backend/access/sm/smindex.c`).
+
+**Cause.** Not known. A likely part is that digres reads each
+row by its primary key, one at a time. Not verified, and no
+profile was taken.
+
+**What closes it.** Profile the read of one row by `k1` first,
+as it has the same cost for each row. Then measure what a fetch
+of the rows in one batch gains.
+
 ## 3. digres: known issues
 
 Moved here from `dg/ISSUE.md`. The numbers are digres's own, and
