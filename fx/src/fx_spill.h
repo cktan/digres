@@ -6,7 +6,7 @@
 /*
  * fx_spill.h -- the rows of a grouped aggregation that do not fit the
  * table: written to 16 files by their hash, and read back as a source
- * (SPILL_PLAN.md). The files are sm0's row files (sm/RFILE.md), and
+ * (SPILL_PLAN.md). The files are sm0's raw row files (sm/RFILE.md), and
  * the files of a level are an sm0 spill.
  *
  * The bucket routing and the write buffer of a file are the design of

@@ -1609,7 +1609,7 @@ and a failed file. It failed before the fix, and the UB sanitizer
 reported the null pointers. Only sm0 can express it: `fx` and
 `dg` write no row of 0 bytes.
 
-[rf-write]: sm/sm0/src/rfile.cc#L407
+[rf-write]: sm/sm0/src/rfile.cc#L475
 
 ## 2. Costs to profile
 

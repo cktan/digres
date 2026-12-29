@@ -154,7 +154,7 @@ of each.
 - [`SORT_PLAN.md`](SORT_PLAN.md) — the plan the Sort was built
   from
 - [`RFILE.md`](RFILE.md) — Row Files and Spill: temporary files of
-  bytes, and a hash that sends records to them
+  records, and a hash that sends records to them
 - [`BTREELOAD_PLAN.md`](BTREELOAD_PLAN.md) — the plan for a bulk
   load that builds a B-tree from the bottom up
 - [`COLDECODE_PLAN.md`](COLDECODE_PLAN.md) — the plan for a CG

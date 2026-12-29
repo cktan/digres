@@ -12,6 +12,8 @@
 
 #include "sm0_error.h"
 
+#include <string.h>
+
 #include <algorithm>
 #include <bit>
 #include <vector>
@@ -113,6 +115,39 @@ void spill_free(spill_t *spill) {
 
 int spill_buckets(const spill_t *spill) {
   return static_cast<int>(spill->bucket.size());
+}
+
+int spill_emplace(spill_t *spill, uint64_t hval, uint32_t len, void *&dest) {
+  if (spill->closed) {
+    return set_error(SM_ERR_INVALID, "spill: the writes are over");
+  }
+  spill_t::bucket_t &bk = spill->bucket[hval % spill->bucket.size()];
+  if (nullptr == bk.file && 0 != rfile_open(spill->reg, bk.id, bk.file)) {
+    return -1;
+  }
+  if (0 != rfile_emplace(bk.file, len, hval, dest)) {
+    return -1;
+  }
+  if (spill->has_bloom) {
+    spill->bloom.add(hval);
+  }
+  bk.rows++;
+  spill->bytes += len;
+  return 0;
+}
+
+int spill_put(spill_t *spill, uint64_t hval, std::string_view record) {
+  void *dest = nullptr;
+  if (record.size() > RFILE_MAX_RECORD) {
+    return set_error(SM_ERR_INVALID, "spill: a record of {} bytes",
+                     record.size());
+  }
+  if (0 !=
+      spill_emplace(spill, hval, static_cast<uint32_t>(record.size()), dest)) {
+    return -1;
+  }
+  memcpy(dest, record.data(), record.size());
+  return 0;
 }
 
 int spill_write(spill_t *spill, uint64_t hval, const void *data, size_t n) {

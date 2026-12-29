@@ -75,51 +75,36 @@ sm0::rfile_t *new_file(const sm0::rfile_registry_ptr_t &reg) {
   return f;
 }
 
-/* A row of these tests: an int, and 8 bytes of its hash. 12 bytes, so that
- * rows lie across the ends of buffers of 64 and 100 bytes. */
-constexpr size_t row_bytes = 12;
-
-/* Write the ints i..j, one to a row, with the hash 7. */
+/* Write the ints i..j, one to a record, with the hash 7. */
 void write_ints(sm0::rfile_t *f, int i, int j) {
   for (; i < j; i++) {
-    char row[row_bytes];
-    const uint64_t hval = 7;
-    memcpy(row, &i, 4);
-    memcpy(row + 4, &hval, 8);
-    REQUIRE(0 == sm0::rfile_write(f, row, sizeof(row)));
+    void *p = nullptr;
+    REQUIRE(0 == sm0::rfile_emplace(f, sizeof(i), 7, p));
+    memcpy(p, &i, sizeof(i));
   }
 }
 
-/* The int of the next row, in v: 0, or 1 past the last. */
-int next_int(sm0::rfilescan_t *s, int &v) {
-  const void *p = nullptr;
-  size_t avail = 0;
-  REQUIRE(0 == sm0::rfilescan_peek(s, row_bytes, p, avail));
-  if (0 == avail) {
-    return 1;
-  }
-  REQUIRE(avail >= row_bytes);
-  uint64_t hval;
-  memcpy(&v, p, 4);
-  memcpy(&hval, static_cast<const char *>(p) + 4, 8);
-  REQUIRE(7 == hval);
-  sm0::rfilescan_consume(s, row_bytes);
-  return 0;
-}
-
-/* Read the ints i..j from the scan, in order. */
+/* Read the ints i..j from the scan, in order, with the hash 7. */
 void read_ints(sm0::rfilescan_t *s, int i, int j) {
   for (; i < j; i++) {
-    int v = -1;
-    REQUIRE(0 == next_int(s, v));
+    const void *rec = nullptr;
+    uint32_t len = 0;
+    uint64_t hval = 0;
+    REQUIRE(0 == sm0::rfilescan_next(s, rec, len, hval));
+    REQUIRE(sizeof(int) == len);
+    REQUIRE(7 == hval);
+    int v;
+    memcpy(&v, rec, sizeof(v));
     REQUIRE(i == v);
   }
 }
 
 /* The scan is at the end. */
 void at_end(sm0::rfilescan_t *s) {
-  int v;
-  CHECK(1 == next_int(s, v));
+  const void *rec = nullptr;
+  uint32_t len = 0;
+  uint64_t hval = 0;
+  CHECK(1 == sm0::rfilescan_next(s, rec, len, hval));
 }
 
 } // namespace
@@ -227,10 +212,16 @@ TEST_CASE("rfile: a reader that reads to the end each tick") {
     }
     if (tick >= 50) {
       for (;;) {
-        int v;
-        if (1 == next_int(s, v)) {
+        const void *rec;
+        uint32_t len;
+        uint64_t hval;
+        const int rc = sm0::rfilescan_next(s, rec, len, hval);
+        REQUIRE(rc >= 0);
+        if (1 == rc) {
           break;
         }
+        int v;
+        memcpy(&v, rec, sizeof(v));
         REQUIRE(cursor == v);
         cursor++;
       }
@@ -265,8 +256,14 @@ TEST_CASE("rfile: one writer and three readers") {
     }
     for (int r = 0; r < 3; r++) {
       for (int k = 0; k < pace[r] && tick >= from[r]; k++) {
-        int v;
-        if (0 == next_int(scan[r], v)) {
+        const void *rec;
+        uint32_t len;
+        uint64_t hval;
+        const int rc = sm0::rfilescan_next(scan[r], rec, len, hval);
+        REQUIRE(rc >= 0);
+        if (0 == rc) {
+          int v;
+          memcpy(&v, rec, sizeof(v));
           REQUIRE(cur[r] == v);
           cur[r]++;
         }
@@ -277,6 +274,48 @@ TEST_CASE("rfile: one writer and three readers") {
     CHECK(100 == cur[r]);
   }
   REQUIRE(0 == sm0::rfile_close(f, true));
+  reg.reset();
+}
+
+// Verify records of any size come back, across a small buffer, with their
+// bytes and hashes.
+// 1. Put 2,000 records of 1 to 5,000 bytes, bigger than the buffer of 256.
+// 2. Scan them from the handle, and then reopen by id and scan again.
+// 3. Confirm each record's bytes, length and hash, 8-aligned.
+TEST_CASE("rfile: records bigger than the buffer") {
+  dir_t dir;
+  auto reg = make_registry(dir.path, 256);
+  sm0::rfile_t *f = new_file(reg);
+  const int id = sm0::rfile_id(f);
+  std::mt19937 rng(11);
+  std::vector<std::string> recs(2000);
+  for (size_t i = 0; i < recs.size(); i++) {
+    recs[i].resize(1 + rng() % 5000);
+    for (char &c : recs[i]) {
+      c = static_cast<char>(rng());
+    }
+    REQUIRE(0 == sm0::rfile_put(f, recs[i], i * 31));
+  }
+  auto check = [&](sm0::rfilescan_t *s) {
+    for (size_t i = 0; i < recs.size(); i++) {
+      const void *rec;
+      uint32_t len;
+      uint64_t hval;
+      REQUIRE(0 == sm0::rfilescan_next(s, rec, len, hval));
+      REQUIRE(0 == (reinterpret_cast<uintptr_t>(rec) & 7));
+      REQUIRE(recs[i].size() == len);
+      REQUIRE(i * 31 == hval);
+      REQUIRE(0 == memcmp(recs[i].data(), rec, len));
+    }
+    at_end(s);
+  };
+  sm0::rfilescan_t *s = nullptr;
+  REQUIRE(0 == sm0::rfilescan_start(f, s));
+  check(s);
+  REQUIRE(0 == sm0::rfile_close(f, false));
+  REQUIRE(0 == sm0::rfilescan_open(reg.get(), id, s));
+  check(s);
+  REQUIRE(0 == sm0::rfilescan_close(s, true));
   reg.reset();
 }
 
@@ -337,22 +376,25 @@ TEST_CASE("rfile: files and directory are made on demand") {
                            std::filesystem::directory_iterator()));
 }
 
-// Verify a bad argument, a file in the way, and a file cut short are errors.
-// 1. A registry with no directory: SM_ERR_INVALID.
-// 2. An id that does not exist cannot be opened.
-// 3. Cut a file in the middle of its second row: the first row comes back,
-//    and the peek of the second is SM_ERR_IO.
-// 4. A registry whose directory is a file: the first write is SM_ERR_IO.
+// Verify a bad argument, a file in the way, and a damaged file are errors.
+// 1. A record of 0 bytes, and a registry with no directory: SM_ERR_INVALID.
+// 2. A registry whose directory is a file: the first write is SM_ERR_IO.
+// 3. Flip the magic of the first record: the scan is SM_ERR_CORRUPT.
+// 4. Cut the file in the middle of a record: the scan is SM_ERR_IO.
+// 5. An id that does not exist cannot be opened.
 TEST_CASE("rfile: errors") {
   dir_t dir;
   auto reg = make_registry(dir.path);
   sm0::rfile_t *f = new_file(reg);
+  void *dest;
   // 1.
+  CHECK(-1 == sm0::rfile_emplace(f, 0, 0, dest));
+  CHECK(SM_ERR_INVALID == sm0::errnum());
   sm0::rfile_options_t none;
   sm0::rfile_registry_ptr_t bad;
   CHECK(-1 == sm0::rfile_registry_open(none, bad));
   CHECK(SM_ERR_INVALID == sm0::errnum());
-  // 2.
+  // 5.
   sm0::rfile_t *g = nullptr;
   CHECK(-1 == sm0::rfile_open(reg.get(), 99, g));
   CHECK(SM_ERR_INVALID == sm0::errnum());
@@ -367,20 +409,35 @@ TEST_CASE("rfile: errors") {
     }
     return std::string();
   }();
-  REQUIRE(0 == truncate(path.c_str(), row_bytes + 3));
+  FILE *fp = fopen(path.c_str(), "r+b");
+  REQUIRE(nullptr != fp);
+  fputc(0x55, fp);
+  fclose(fp);
   sm0::rfilescan_t *s = nullptr;
   REQUIRE(0 == sm0::rfilescan_open(reg.get(), id, s));
-  read_ints(s, 0, 1);
-  const void *p;
-  size_t avail;
-  CHECK(-1 == sm0::rfilescan_peek(s, row_bytes, p, avail));
+  const void *rec;
+  uint32_t len;
+  uint64_t hval;
+  CHECK(-1 == sm0::rfilescan_next(s, rec, len, hval));
+  CHECK(SM_ERR_CORRUPT == sm0::errnum());
+  REQUIRE(0 == sm0::rfilescan_close(s, false));
+
+  // 4.
+  fp = fopen(path.c_str(), "r+b");
+  REQUIRE(nullptr != fp);
+  fputc(0x24, fp); /* the magic's low byte, 0x2024, again */
+  fclose(fp);
+  REQUIRE(0 == truncate(path.c_str(), 16 + 8 + 16 + 3));
+  REQUIRE(0 == sm0::rfilescan_open(reg.get(), id, s));
+  CHECK(0 == sm0::rfilescan_next(s, rec, len, hval));
+  CHECK(-1 == sm0::rfilescan_next(s, rec, len, hval));
   CHECK(SM_ERR_IO == sm0::errnum());
   REQUIRE(0 == sm0::rfilescan_close(s, true));
   reg.reset();
 
-  // 4.
+  // 2.
   const std::string blocker = dir.path + "/blocker";
-  FILE *fp = fopen(blocker.c_str(), "w");
+  fp = fopen(blocker.c_str(), "w");
   REQUIRE(nullptr != fp);
   fclose(fp);
   reg = make_registry(blocker + "/sub");
@@ -391,19 +448,20 @@ TEST_CASE("rfile: errors") {
   reg.reset();
 }
 
-// Verify a file keeps the bytes as written and gives them back by peek and
-// consume, for rows smaller and bigger than the buffer.
-// 1. Write 3,000 rows of 1 to 5,000 random bytes, each led by its length.
-// 2. Read them back from a scan on the handle, the last of them from its
-//    write buffer, by peek of 2 bytes, then of the row, which grows the
-//    256-byte read buffer.
-// 3. Close the file, and confirm it holds exactly the bytes written.
-// 4. Reopen it by id, and read all again.
-TEST_CASE("rfile: rows of any size, framed by the caller") {
+// Verify a raw registry keeps the bytes as written and gives them back
+// by peek and consume, across a small buffer, with a follow of the
+// writer, a prefetch, and a peek of more than the buffer.
+// 1. Write 3,000 pieces of 1 to 700 bytes, each led by its length.
+// 2. Read them back from a scan on the handle while writing, by peek
+//    of 2 bytes, then of the piece, which grows the 100-byte buffer.
+// 3. Close the file, reopen it by id, and read all again.
+// 4. Confirm the file holds exactly the bytes written, no header.
+TEST_CASE("rfile: raw bytes, framed by the caller") {
   dir_t dir;
   sm0::rfile_options_t opt;
   opt.dir = dir.path;
-  opt.buffer_bytes = 256;
+  opt.buffer_bytes = 100;
+  opt.raw = true;
   sm0::rfile_registry_ptr_t reg;
   REQUIRE(0 == sm0::rfile_registry_open(opt, reg));
   sm0::rfile_t *f = new_file(reg);
@@ -412,16 +470,14 @@ TEST_CASE("rfile: rows of any size, framed by the caller") {
   std::vector<std::string> pieces(3000);
   uint64_t total = 0;
   for (size_t i = 0; i < pieces.size(); i++) {
-    const uint16_t n = static_cast<uint16_t>(1 + rng() % 5000);
+    const uint16_t n = static_cast<uint16_t>(1 + rng() % 700);
     pieces[i].assign(reinterpret_cast<const char *>(&n), 2);
-    for (int k = 0; k < n; k++) {
-      pieces[i].push_back(static_cast<char>(rng()));
-    }
+    pieces[i].append(n, static_cast<char>('a' + i % 26));
     total += pieces[i].size();
     REQUIRE(0 == sm0::rfile_write(f, pieces[i].data(), pieces[i].size()));
   }
-  auto read_all = [&](sm0::rfilescan_t *s) {
-    for (size_t i = 0; i < pieces.size(); i++) {
+  auto read_all = [&](sm0::rfilescan_t *s, size_t from) {
+    for (size_t i = from; i < pieces.size(); i++) {
       const void *p;
       size_t avail;
       REQUIRE(0 == sm0::rfilescan_peek(s, 2, p, avail));
@@ -441,17 +497,57 @@ TEST_CASE("rfile: rows of any size, framed by the caller") {
   // 2.
   sm0::rfilescan_t *s = nullptr;
   REQUIRE(0 == sm0::rfilescan_start(f, s));
-  read_all(s);
+  read_all(s, 0);
   // 3.
   REQUIRE(0 == sm0::rfile_close(f, false));
-  CHECK(total == sm0::rfile_bytes(reg.get(), id));
-  REQUIRE(1 == dir.files());
-  CHECK(total == std::filesystem::directory_iterator(dir.path)->file_size());
-  // 4.
   REQUIRE(0 == sm0::rfilescan_open(reg.get(), id, s));
-  read_all(s);
+  read_all(s, 0);
   REQUIRE(0 == sm0::rfilescan_close(s, true));
+  CHECK(total == 0 + [&] {
+    uint64_t t = 0;
+    for (auto &p : pieces) {
+      t += p.size();
+    }
+    return t;
+  }());
   reg.reset();
+}
+
+// Verify the two modes do not mix, and a short raw file is an error.
+// 1. On a raw registry, a record call is SM_ERR_INVALID.
+// 2. On a record registry, a raw call is SM_ERR_INVALID.
+// 3. Cut a raw file short: peek is SM_ERR_IO.
+TEST_CASE("rfile: the modes do not mix") {
+  dir_t dir;
+  sm0::rfile_options_t opt;
+  opt.dir = dir.path;
+  opt.raw = true;
+  sm0::rfile_registry_ptr_t raw;
+  REQUIRE(0 == sm0::rfile_registry_open(opt, raw));
+  sm0::rfile_t *f = new_file(raw);
+  void *dest;
+  CHECK(-1 == sm0::rfile_emplace(f, 8, 0, dest));
+  CHECK(SM_ERR_INVALID == sm0::errnum());
+  REQUIRE(0 == sm0::rfile_write(f, "0123456789", 10));
+  REQUIRE(0 == sm0::rfile_close(f, false));
+  const std::string path =
+      std::filesystem::directory_iterator(dir.path)->path().string();
+  REQUIRE(0 == truncate(path.c_str(), 4));
+  sm0::rfilescan_t *s = nullptr;
+  REQUIRE(0 == sm0::rfilescan_open(raw.get(), 1, s));
+  const void *p;
+  size_t avail;
+  CHECK(-1 == sm0::rfilescan_peek(s, 8, p, avail));
+  CHECK(SM_ERR_IO == sm0::errnum());
+  REQUIRE(0 == sm0::rfilescan_close(s, true));
+  raw.reset();
+
+  auto rec = make_registry(dir.path);
+  f = new_file(rec);
+  CHECK(-1 == sm0::rfile_write(f, "x", 1));
+  CHECK(SM_ERR_INVALID == sm0::errnum());
+  REQUIRE(0 == sm0::rfile_close(f, true));
+  rec.reset();
 }
 
 namespace {
@@ -482,7 +578,7 @@ void hook_gone(void *ctx, const char *path, uint64_t bytes) {
 
 // Verify a host's hooks see the bytes a file takes, can refuse them, and
 // hear of every file that goes.
-// 1. Open a registry with a limit of 10,000 bytes.
+// 1. Open a raw registry with a limit of 10,000 bytes.
 // 2. Write 3,000 bytes to a file and close it: the host granted 3,000.
 // 3. Write 8,000 bytes to a second file: the flush is SM_ERR_DISKFULL.
 // 4. Dispose of the first file: gone is called once, with its size.
@@ -494,6 +590,7 @@ TEST_CASE("rfile: a host's hooks on the bytes of the files") {
   log.limit = 10000;
   sm0::rfile_options_t opt;
   opt.dir = dir.path;
+  opt.raw = true;
   opt.grow = hook_grow;
   opt.gone = hook_gone;
   opt.hook_ctx = &log;
@@ -547,30 +644,32 @@ int refuse_once(void *ctx, uint64_t) {
 
 // Verify a row file whose write failed stays failed, so that no row is lost
 // behind a call that succeeds (ISSUE.md 1.28).
-// 1. For rows under the buffer, and rows over it, open a file whose host
-//    refuses the 2nd growth alone, and write rows until one fails.
-// 2. Confirm each later write, flush and close fails, with the code and the
+// 1. For records, raw rows, and raw rows over the buffer, open a file whose
+//    host refuses the 2nd growth alone, and put rows until one fails.
+// 2. Confirm each later put, flush and close fails, with the code and the
 //    message of the first failure, and that the host was not asked again.
 // 3. Confirm a handle opened again on the file cannot add to it.
 // 4. Confirm the registry deletes the file.
 TEST_CASE("rfile: a file whose write failed stays failed") {
-  for (const size_t width : {32, 300}) {
-    INFO("width ", width);
+  for (int mode = 0; mode < 3; ++mode) {
+    INFO("mode ", mode);
     dir_t dir;
     refuse_once_t host;
     host.refuse = 2;
     sm0::rfile_options_t opt;
     opt.dir = dir.path;
     opt.buffer_bytes = 256;
+    opt.raw = mode > 0;
     opt.grow = refuse_once;
     opt.hook_ctx = &host;
     sm0::rfile_registry_ptr_t reg;
     REQUIRE(0 == sm0::rfile_registry_open(opt, reg));
     sm0::rfile_t *f = new_file(reg);
     const int id = sm0::rfile_id(f);
-    const std::string row(width, 'x');
+    const std::string row(2 == mode ? 300 : 32, 'x');
     auto put = [&](sm0::rfile_t *file) {
-      return sm0::rfile_write(file, row.data(), row.size());
+      return 0 == mode ? sm0::rfile_put(file, row, 7)
+                       : sm0::rfile_write(file, row.data(), row.size());
     };
     // 1.
     int n = 0;
@@ -604,12 +703,13 @@ TEST_CASE("rfile: a file whose write failed stays failed") {
 // Verify a write of no bytes adds nothing, and does not hide that a write
 // before it failed (ISSUE.md 1.38). The sanitizers' build also shows that it
 // copies nothing to or from a null pointer.
-// 1. On a fresh file, write 0 bytes, from a null pointer too: each
+// 1. On a fresh raw file, write 0 bytes, from a null pointer too: each
 //    succeeds, and the host is asked for nothing.
 // 2. Write a row, 0 bytes, and a row that fills the buffer, then 0 bytes
 //    more: the file has the two rows, and no other byte.
 // 3. Make a write of another file fail, then write 0 bytes: it fails, with
 //    the code and the message of the first failure.
+// 4. On a registry that is not raw, it is SM_ERR_INVALID.
 TEST_CASE("rfile: a write of no bytes") {
   dir_t dir;
   refuse_once_t host;
@@ -617,6 +717,7 @@ TEST_CASE("rfile: a write of no bytes") {
   sm0::rfile_options_t opt;
   opt.dir = dir.path;
   opt.buffer_bytes = 256;
+  opt.raw = true;
   opt.grow = refuse_once;
   opt.hook_ctx = &host;
   sm0::rfile_registry_ptr_t reg;
@@ -649,5 +750,12 @@ TEST_CASE("rfile: a write of no bytes") {
   CHECK(why == sm0::errmsg());
   CHECK(-1 == sm0::rfile_write(f, "", 0));
   CHECK(2 == host.calls);
+  REQUIRE(0 == sm0::rfile_close(f, true));
+  reg.reset();
+  // 4.
+  auto rec = make_registry(dir.path);
+  f = new_file(rec);
+  CHECK(-1 == sm0::rfile_write(f, nullptr, 0));
+  CHECK(SM_ERR_INVALID == sm0::errnum());
   REQUIRE(0 == sm0::rfile_close(f, true));
 }

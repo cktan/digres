@@ -19,7 +19,7 @@ What is taken from hop, and changed to fit fx's batches:
 - The bucket routing of `spill.c`, and the write buffer of
   `rfile.c`. They are now in sm0 (`sm0_spill.h`, `sm0_rfile.h`,
   [`../sm/RFILE.md`](../sm/RFILE.md)), and fx uses them as they
-  are (section 5).
+  are, in the headerless (raw) mode (section 5).
 - The driver of the levels (`start_subhagg` and `hagg_finalize`):
   emit, free, then a child on each file. Its stack is `fx_next`'s
   child execution, and not an iterator with a stack.
@@ -117,8 +117,8 @@ is empty.
 
 ## 5. The spill files
 
-The files are sm0's row files, and the 16 files of a level are
-an sm0 spill ([`../sm/RFILE.md`](../sm/RFILE.md)). The plan
+The files are sm0's raw row files, and the 16 files of a level
+are an sm0 spill ([`../sm/RFILE.md`](../sm/RFILE.md)). The plan
 gets an optional `fx_spill_t`, which says where they go:
 
 | Field | What it is |
@@ -133,7 +133,7 @@ gets an optional `fx_spill_t`, which says where they go:
   file give `FX_ERR_SPILL`. `FX_ERR_SPILL` follows
   `FX_ERR_LIMIT`. The host keeps its own message, as a source
   does.
-- A file holds the row's bytes and no header. The rows are of
+- A file is raw: the row's bytes and no header. The rows are of
   fixed width, so fx finds a row's end by its layout, and the
   hash is not stored: a child level hashes the keys again with
   its seed. The bucket of a row is its hash bits 32 to 35, and

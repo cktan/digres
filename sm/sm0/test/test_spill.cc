@@ -53,12 +53,9 @@ void *operator new(std::size_t n) {
   return p;
 }
 
-/* The program's operator delete, to match. Not inline: gcc would see its
- * free() beside a call of operator new, and warn that they do not match. */
-__attribute__((noinline)) void operator delete(void *p) noexcept { free(p); }
-__attribute__((noinline)) void operator delete(void *p, std::size_t) noexcept {
-  free(p);
-}
+/* The program's operator delete, to match. */
+void operator delete(void *p) noexcept { free(p); }
+void operator delete(void *p, std::size_t) noexcept { free(p); }
 
 namespace {
 
@@ -97,40 +94,24 @@ sm0::rfile_registry_ptr_t make_registry(const std::string &dir,
   return reg;
 }
 
+/* A record that holds an int. */
+std::string rec_of(int v) {
+  return std::string(reinterpret_cast<char *>(&v), 4);
+}
+
+/* The int a record holds. */
+int int_of(const void *rec) {
+  int v;
+  memcpy(&v, rec, sizeof(v));
+  return v;
+}
+
 /* A hash of an int: any mix, that spreads. */
 uint64_t hash_of(int v) {
   return sm0::spill_rehash(static_cast<uint64_t>(v), 1);
 }
 
-/* A row of these tests: an int, and the hash it was routed by. */
-constexpr size_t row_bytes = 12;
-
-/* Spill the int v by hval. No check of doctest's here, nor in next_row: it
- * would catch an allocation failure that a test makes. */
-int put(sm0::spill_t *sp, uint64_t hval, int v) {
-  char row[row_bytes];
-  memcpy(row, &v, 4);
-  memcpy(row + 4, &hval, 8);
-  return sm0::spill_write(sp, hval, row, sizeof(row));
-}
-
-/* The next row of a scan: 0, or 1 past the last, or -1. */
-int next_row(sm0::rfilescan_t *s, int &v, uint64_t &hval) {
-  const void *p = nullptr;
-  size_t avail = 0;
-  if (0 != sm0::rfilescan_peek(s, row_bytes, p, avail)) {
-    return -1;
-  }
-  if (avail < row_bytes) {
-    return 0 == avail ? 1 : -1;
-  }
-  memcpy(&v, p, 4);
-  memcpy(&hval, static_cast<const char *>(p) + 4, 8);
-  sm0::rfilescan_consume(s, row_bytes);
-  return 0;
-}
-
-/* Read a bucket's rows: the ints, in order, with their hashes. */
+/* Read a bucket's records: the ints, in order, with their hashes. */
 std::vector<std::pair<int, uint64_t>>
 read_bucket(const sm0::rfile_registry_ptr_t &reg, const sm0::spill_ptr_t &sp,
             int b) {
@@ -138,11 +119,13 @@ read_bucket(const sm0::rfile_registry_ptr_t &reg, const sm0::spill_ptr_t &sp,
   sm0::rfilescan_t *s = nullptr;
   REQUIRE(0 ==
           sm0::rfilescan_open(reg.get(), sm0::spill_rfile_id(sp.get(), b), s));
-  int v;
+  const void *rec;
+  uint32_t len;
   uint64_t hval;
   int rc;
-  while (0 == (rc = next_row(s, v, hval))) {
-    out.emplace_back(v, hval);
+  while (0 == (rc = sm0::rfilescan_next(s, rec, len, hval))) {
+    REQUIRE(4 == len);
+    out.emplace_back(int_of(rec), hval);
   }
   REQUIRE(1 == rc);
   REQUIRE(0 == sm0::rfilescan_close(s, false));
@@ -153,58 +136,50 @@ read_bucket(const sm0::rfile_registry_ptr_t &reg, const sm0::spill_ptr_t &sp,
 
 // Verify a spill sends each record to the bucket of its hash, and gives
 // every record back, in order within a bucket.
-// 1. Open a spill of 8 buckets, the default, and of 16, and put 10,000 ints
-//    with their hashes.
+// 1. Open a spill of 8 buckets, and put 10,000 ints with their hashes.
 // 2. Close it: the writes are over, and a put is an error.
 // 3. Read each bucket by its id.
-// 4. Confirm each record is in bucket hash % buckets, in the order put, that
-//    the counts match, that all 10,000 are there once, and that the files
-//    hold the records' 120,000 bytes and no more.
+// 4. Confirm each record is in bucket hash % 8, in the order put, that
+//    the counts match, and that all 10,000 are there once.
 // 5. Free the spill: the files are deleted.
 TEST_CASE("spill: records go to the bucket of their hash") {
-  for (const int buckets : {8, 16}) {
-    INFO("buckets ", buckets);
-    dir_t dir;
-    auto reg = make_registry(dir.path);
-    sm0::spill_options_t opt;
-    CHECK(8 == opt.buckets);
-    opt.buckets = buckets;
-    sm0::spill_ptr_t sp;
-    REQUIRE(0 == sm0::spill_open(reg.get(), opt, sp));
-    CHECK(buckets == sm0::spill_buckets(sp.get()));
-    for (int i = 0; i < 10000; i++) {
-      REQUIRE(0 == put(sp.get(), hash_of(i), i));
-    }
-    CHECK(10000 == sm0::spill_rows(sp.get()));
-    CHECK(120000 == sm0::spill_bytes(sp.get()));
-    REQUIRE(0 == sm0::spill_close(sp.get()));
-    CHECK(0 == sm0::spill_close(sp.get()));
-    CHECK(-1 == put(sp.get(), 1, 1));
-    CHECK(SM_ERR_INVALID == sm0::errnum());
-
-    std::set<int> seen;
-    uint64_t counted = 0, bytes = 0;
-    for (int b = 0; b < buckets; b++) {
-      const auto got = read_bucket(reg, sp, b);
-      CHECK(sm0::spill_rows(sp.get(), b) == got.size());
-      counted += got.size();
-      bytes += sm0::rfile_bytes(reg.get(), sm0::spill_rfile_id(sp.get(), b));
-      int last = -1;
-      for (const auto &[v, h] : got) {
-        CHECK(hash_of(v) == h);
-        CHECK(b == static_cast<int>(h % buckets));
-        CHECK(v > last);
-        last = v;
-        CHECK(seen.insert(v).second);
-      }
-    }
-    CHECK(10000 == counted);
-    CHECK(10000 == seen.size());
-    CHECK(120000 == bytes);
-    CHECK(static_cast<size_t>(buckets) == dir.files());
-    sp.reset();
-    CHECK(0 == dir.files());
+  dir_t dir;
+  auto reg = make_registry(dir.path);
+  sm0::spill_options_t opt;
+  sm0::spill_ptr_t sp;
+  REQUIRE(0 == sm0::spill_open(reg.get(), opt, sp));
+  CHECK(8 == sm0::spill_buckets(sp.get()));
+  for (int i = 0; i < 10000; i++) {
+    REQUIRE(0 == sm0::spill_put(sp.get(), hash_of(i), rec_of(i)));
   }
+  CHECK(10000 == sm0::spill_rows(sp.get()));
+  CHECK(40000 == sm0::spill_bytes(sp.get()));
+  REQUIRE(0 == sm0::spill_close(sp.get()));
+  CHECK(0 == sm0::spill_close(sp.get()));
+  CHECK(-1 == sm0::spill_put(sp.get(), 1, rec_of(1)));
+  CHECK(SM_ERR_INVALID == sm0::errnum());
+
+  std::set<int> seen;
+  uint64_t counted = 0;
+  for (int b = 0; b < 8; b++) {
+    const auto got = read_bucket(reg, sp, b);
+    CHECK(sm0::spill_rows(sp.get(), b) == got.size());
+    counted += got.size();
+    int last = -1;
+    for (const auto &[v, h] : got) {
+      CHECK(hash_of(v) == h);
+      CHECK(b == static_cast<int>(h % 8));
+      CHECK(v > last);
+      last = v;
+      CHECK(seen.insert(v).second);
+    }
+  }
+  CHECK(10000 == counted);
+  CHECK(10000 == seen.size());
+  CHECK(8 == dir.files());
+  sp.reset();
+  CHECK(0 == dir.files());
+  reg.reset();
 }
 
 // Verify a spill of no record makes no file, and one with a few buckets
@@ -221,7 +196,8 @@ TEST_CASE("spill: a file only for a bucket that has a record") {
   REQUIRE(0 == sm0::spill_open(reg.get(), opt, sp));
   CHECK(0 == dir.files());
   for (uint64_t b : {2, 5, 11}) {
-    REQUIRE(0 == put(sp.get(), b + 16 * 100, static_cast<int>(b)));
+    REQUIRE(0 == sm0::spill_put(sp.get(), b + 16 * 100,
+                                rec_of(static_cast<int>(b))));
   }
   REQUIRE(0 == sm0::spill_close(sp.get()));
   CHECK(3 == dir.files());
@@ -249,7 +225,7 @@ TEST_CASE("spill: the bloom filter") {
   sm0::spill_ptr_t sp;
   REQUIRE(0 == sm0::spill_open(reg.get(), opt, sp));
   for (int i = 0; i < 1000; i++) {
-    REQUIRE(0 == put(sp.get(), hash_of(i), i));
+    REQUIRE(0 == sm0::spill_put(sp.get(), hash_of(i), rec_of(i)));
   }
   for (int i = 0; i < 1000; i++) {
     CHECK(!sm0::spill_can_ignore(sp.get(), hash_of(i)));
@@ -283,7 +259,7 @@ TEST_CASE("spill: a bucket run again at the next level") {
   sm0::spill_ptr_t l0, l1;
   REQUIRE(0 == sm0::spill_open(reg.get(), opt, l0));
   for (int i = 0; i < 20000; i++) {
-    REQUIRE(0 == put(l0.get(), hash_of(i), i));
+    REQUIRE(0 == sm0::spill_put(l0.get(), hash_of(i), rec_of(i)));
   }
   REQUIRE(0 == sm0::spill_close(l0.get()));
   const auto first = read_bucket(reg, l0, 3);
@@ -291,7 +267,7 @@ TEST_CASE("spill: a bucket run again at the next level") {
 
   REQUIRE(0 == sm0::spill_open(reg.get(), opt, l1));
   for (const auto &[v, h] : first) {
-    REQUIRE(0 == put(l1.get(), sm0::spill_rehash(h, 1), v));
+    REQUIRE(0 == sm0::spill_put(l1.get(), sm0::spill_rehash(h, 1), rec_of(v)));
   }
   REQUIRE(0 == sm0::spill_close(l1.get()));
   std::set<int> second;
@@ -314,8 +290,9 @@ TEST_CASE("spill: a bucket run again at the next level") {
   CHECK(0 == dir.files());
 }
 
-// Verify a bad number of buckets is refused.
+// Verify a bad number of buckets, and a record of no bytes, are refused.
 // 1. Open a spill of 0 buckets, and of 5,000: SM_ERR_INVALID.
+// 2. Put a record of 0 bytes: SM_ERR_INVALID.
 TEST_CASE("spill: errors") {
   dir_t dir;
   auto reg = make_registry(dir.path);
@@ -327,7 +304,88 @@ TEST_CASE("spill: errors") {
   opt.buckets = 5000;
   CHECK(-1 == sm0::spill_open(reg.get(), opt, sp));
   CHECK(SM_ERR_INVALID == sm0::errnum());
+  opt.buckets = 4;
+  REQUIRE(0 == sm0::spill_open(reg.get(), opt, sp));
+  CHECK(-1 == sm0::spill_put(sp.get(), 1, std::string_view()));
+  CHECK(SM_ERR_INVALID == sm0::errnum());
+  sp.reset();
   reg.reset();
+}
+
+// Verify a spill on a raw registry routes the caller's bytes by hash, and
+// they come back in order, framed by the caller.
+// 1. Open a raw registry and a spill of 16 buckets.
+// 2. Write 20,000 rows of 12 bytes (an int, and 8 bytes of its square),
+//    each by the hash of the int.
+// 3. Close it, and read each bucket by peek and consume, 12 bytes a row.
+// 4. Confirm each row is in bucket hash % 16, in order, 20,000 in all,
+//    and the files have no header: 240,000 bytes.
+// 5. Confirm a record call on it, and a raw call on a record registry,
+//    are SM_ERR_INVALID.
+TEST_CASE("spill: raw bytes, by hash") {
+  dir_t dir;
+  sm0::rfile_options_t ropt;
+  ropt.dir = dir.path;
+  ropt.raw = true;
+  ropt.buffer_bytes = 4096;
+  sm0::rfile_registry_ptr_t reg;
+  REQUIRE(0 == sm0::rfile_registry_open(ropt, reg));
+  sm0::spill_options_t opt;
+  opt.buckets = 16;
+  sm0::spill_ptr_t sp;
+  REQUIRE(0 == sm0::spill_open(reg.get(), opt, sp));
+  for (int i = 0; i < 20000; i++) {
+    char row[12];
+    const uint64_t sq = static_cast<uint64_t>(i) * i;
+    memcpy(row, &i, 4);
+    memcpy(row + 4, &sq, 8);
+    REQUIRE(0 == sm0::spill_write(sp.get(), hash_of(i), row, sizeof(row)));
+  }
+  CHECK(20000 == sm0::spill_rows(sp.get()));
+  CHECK(240000 == sm0::spill_bytes(sp.get()));
+  CHECK(-1 == sm0::spill_put(sp.get(), 1, rec_of(1)));
+  CHECK(SM_ERR_INVALID == sm0::errnum());
+  REQUIRE(0 == sm0::spill_close(sp.get()));
+
+  uint64_t total = 0;
+  for (int b = 0; b < 16; b++) {
+    sm0::rfilescan_t *s = nullptr;
+    REQUIRE(0 == sm0::rfilescan_open(reg.get(),
+                                     sm0::spill_rfile_id(sp.get(), b), s));
+    int last = -1;
+    for (;;) {
+      const void *p;
+      size_t avail;
+      REQUIRE(0 == sm0::rfilescan_peek(s, 12, p, avail));
+      if (0 == avail) {
+        break;
+      }
+      REQUIRE(avail >= 12);
+      int v;
+      uint64_t sq;
+      memcpy(&v, p, 4);
+      memcpy(&sq, static_cast<const char *>(p) + 4, 8);
+      CHECK(static_cast<uint64_t>(v) * v == sq);
+      CHECK(b == static_cast<int>(hash_of(v) % 16));
+      CHECK(v > last);
+      last = v;
+      total++;
+      sm0::rfilescan_consume(s, 12);
+    }
+    REQUIRE(0 == sm0::rfilescan_close(s, false));
+  }
+  CHECK(20000 == total);
+  sp.reset();
+  reg.reset();
+  CHECK(0 == dir.files());
+
+  // 5.
+  auto rec = make_registry(dir.path);
+  REQUIRE(0 == sm0::spill_open(rec.get(), opt, sp));
+  CHECK(-1 == sm0::spill_write(sp.get(), 1, "x", 1));
+  CHECK(SM_ERR_INVALID == sm0::errnum());
+  sp.reset();
+  rec.reset();
 }
 
 // Verify a spill that fails to allocate, at any point, is cleaned up: no
@@ -353,7 +411,7 @@ TEST_CASE("spill: an allocation failure at any point") {
       try {
         if (0 == sm0::spill_open(reg.get(), opt, sp)) {
           for (int i = 0; i < 40; i++) {
-            put(sp.get(), hash_of(i), i);
+            sm0::spill_put(sp.get(), hash_of(i), rec_of(i));
           }
         }
       } catch (const std::bad_alloc &) {
@@ -394,7 +452,7 @@ TEST_CASE("spill: an allocation failure over one fd") {
       try {
         int rc = sm0::spill_open(reg.get(), opt, sp);
         for (int i = 0; 0 == rc && i < 40; i++) {
-          rc = put(sp.get(), i, i);
+          rc = sm0::spill_put(sp.get(), i, "a record");
         }
         if (0 == rc) {
           rc = sm0::spill_close(sp.get());
@@ -404,9 +462,10 @@ TEST_CASE("spill: an allocation failure over one fd") {
           rc = sm0::rfilescan_open(reg.get(), sm0::spill_rfile_id(sp.get(), b),
                                    s);
           const sm0::rfilescan_ptr_t scan(s);
-          int v;
+          const void *rec;
+          uint32_t len;
           uint64_t hval;
-          while (0 == rc && 0 == next_row(s, v, hval)) {
+          while (0 == rc && 0 == sm0::rfilescan_next(s, rec, len, hval)) {
             rows++;
           }
         }
@@ -435,7 +494,7 @@ int refusing_grow(void *ctx, uint64_t) {
 
 // Verify spill_close stops at the first failure: a host that refuses a
 // growth is asked once, and the files after it are discarded.
-// 1. Open a registry whose host refuses every growth, and a spill of 8
+// 1. Open a raw registry whose host refuses every growth, and a spill of 8
 //    buckets, and write a row to each, which the buffers hold.
 // 2. Close the spill: it fails with SM_ERR_DISKFULL.
 // 3. Confirm the host was asked once, and then, with the spill freed and
@@ -445,6 +504,7 @@ TEST_CASE("spill: close stops at the first refusal") {
   int asks = 0;
   sm0::rfile_options_t ropt;
   ropt.dir = dir.path;
+  ropt.raw = true;
   ropt.grow = refusing_grow;
   ropt.hook_ctx = &asks;
   sm0::rfile_registry_ptr_t reg;
@@ -467,7 +527,7 @@ TEST_CASE("spill: close stops at the first refusal") {
 
 // Verify a spill whose write failed cannot be closed as if it were whole
 // (ISSUE.md 1.28).
-// 1. Open a spill of 1 bucket, with a buffer of 64 bytes, and a host that
+// 1. Open a raw spill of 1 bucket, with a buffer of 64 bytes, and a host that
 //    refuses every growth.
 // 2. Write rows of 32 bytes until one fails.
 // 3. Confirm the next write and the close fail, and no file is left.
@@ -476,6 +536,7 @@ TEST_CASE("spill: a close after a failed write fails") {
   int asks = 0;
   sm0::rfile_options_t ropt;
   ropt.dir = dir.path;
+  ropt.raw = true;
   ropt.buffer_bytes = 64;
   ropt.grow = refusing_grow;
   ropt.hook_ctx = &asks;

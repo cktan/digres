@@ -1,6 +1,6 @@
 # RFILE: Row Files and Spill
 
-A **row file** is a temporary file of bytes, written once in
+A **row file** is a temporary file of records, written once in
 order and read back in order. A **spill** sends the records of an
 operator that does not fit its memory to a fixed number of row
 files, by a hash, so that each file can be run again alone. Both
@@ -22,8 +22,8 @@ state. hop's hash aggregation is the model of a user: see
 - A registry, its files, its scans and its spill belong to one
   thread. Their file descriptors are one virtual fd cache, which
   takes no lock. Create, use and free them on the same thread.
-- The bytes from `rfilescan_peek` are good only until the next
-  call on the scan.
+- A record from `rfilescan_next` is good only until the next call
+  on the scan.
 - The registry deletes every file it made when it is freed.
   After a crash the files stay: the caller owns the directory.
 - sm does not count these files against any limit. A host that
@@ -34,16 +34,21 @@ state. hop's hash aggregation is the model of a user: see
 
 ## 1. Row file
 
-### 1.1 What a file holds
+### 1.1 Record format
 
-A file holds the bytes the caller writes and no more: no header,
-no hash and no padding. The caller must know where each of its
-records ends. There are two ways in use:
+A record in a file is a 16-byte header, the bytes, and zeros up
+to a multiple of 8.
 
-- **A length first.** Each record of the Sort starts with its
-  length.
-- **One width.** All the rows that fx puts in a file have the
-  same width.
+| Field | Bytes | Meaning |
+| --- | --- | --- |
+| magic | 2 | `0x2024`; a scan stops with `SM_ERR_CORRUPT` on any other |
+| padding | 1 | the zeros after the bytes |
+| unused | 1 | zero |
+| len | 4 | the bytes, 1 to `RFILE_MAX_RECORD` (1 GiB) |
+| hval | 8 | a hash the caller gives; a spill routes by it |
+
+A record's place in a buffer is 8-aligned, so a caller can use
+it as a struct.
 
 ### 1.2 Registry
 
@@ -65,44 +70,60 @@ reopens at its next use.
 
 ### 1.3 Writing
 
-`rfile_open` gives a handle, and `rfile_write` adds bytes at the
-end of the file.
+`rfile_open` gives a handle. `rfile_emplace` gives the place of
+a record in the handle's write buffer, and the caller copies the
+bytes there. `rfile_put` does both for a `string_view`.
 
-1. The bytes go into the handle's write buffer, of
-   `buffer_bytes`.
-2. Bytes that do not fit flush the buffer first.
-3. A write bigger than the buffer goes out as it is, after what
-   the buffer holds.
-4. A write of 0 bytes adds nothing.
-5. A flush writes at the end of the file with `sm_vfd_writev`.
-6. `rfile_close` flushes, unless the call disposes of the file.
-7. A write that fails is final for the file, as rows are lost.
+1. The buffer starts at `buffer_bytes` and holds whole records.
+2. A record that does not fit flushes the buffer first.
+3. A record bigger than the buffer makes the buffer bigger.
+4. A flush writes at the end of the file with `sm_vfd_writev`.
+5. `rfile_close` flushes, unless the call disposes of the file.
+6. A write that fails is final for the file, as rows are lost.
    Each later write, flush and close fails with the same error,
    and so does a handle opened again on the file. Only a close
    that disposes of the file succeeds.
 
 ### 1.4 Scanning
 
-A scan reads the bytes of a file in the order they were written.
+A scan reads the records of a handle in the order they were put.
 Any number of scans may run on one handle at once.
 
-1. `rfilescan_peek(want)` gives the bytes ahead of the scan: at
-   least `want` of them, if the file has so many. Fewer means the
-   end of the file.
-2. `rfilescan_consume(n)` steps past `n` bytes of the peek.
-3. A scan has its own read buffer, which starts at `buffer_bytes`
-   and grows for a bigger `want`.
-4. When the scan reaches what the writer has put and not yet
+1. A scan has its own read buffer, which starts at `buffer_bytes`
+   and grows for a bigger record.
+2. When the scan reaches what the writer has put and not yet
    flushed, it reads that from the writer's buffer. A reader
    follows its writer without a flush.
-5. `rfilescan_mark` and `rfilescan_restore` go back to a place.
+3. `rfilescan_mark` and `rfilescan_restore` go back to a record.
    A mark inside the read buffer costs no read.
-6. A file shorter than it was written is `SM_ERR_IO`.
+4. `rfilescan_next` returns 1 at the end. A header with a bad
+   magic or length, or a record cut short, is `SM_ERR_CORRUPT`.
 
 `rfilescan_open` opens a handle and a scan together, and its
 close closes both. That is how a spill's bucket is read.
 
-### 1.5 Ownership and hooks
+### 1.5 Raw registry
+
+A registry made with `raw` in its options holds **raw** files:
+the bytes the caller writes, with no header, no hash and no
+padding. The caller frames its own records. The Sort does this:
+each of its records starts with its length.
+
+1. `rfile_write` adds bytes at the end. It copies into the write
+   buffer, and a write over the buffer goes out as it is.
+2. `rfilescan_peek(want)` gives the bytes ahead of the scan: at
+   least `want` of them, if the file has so many. Fewer means the
+   end of the file. A `want` over the read buffer grows it.
+3. `rfilescan_consume(n)` steps past `n` bytes of the peek.
+4. A peek is good until the next call on the scan.
+5. A file shorter than it was written is `SM_ERR_IO`.
+
+A registry is raw or it is not. A record call on a raw registry
+is `SM_ERR_INVALID`, and so is a byte call on the other. A raw
+file costs no bytes past the caller's own, so a user that keeps
+many small records, as the Sort does, pays no header for each.
+
+### 1.6 Ownership and hooks
 
 A registry is a `shared_ptr`. Every open file, scan and spill
 holds one, so the registry lives until the last of them is
@@ -136,9 +157,8 @@ bucket `hval % buckets`.
 
 1. `spill_open` takes a registry and makes the ids. No file is
    on disk until a record goes to its bucket.
-2. `spill_write` adds a record. A bucket's handle opens at its
-   first record. The hash is not stored: the caller puts it in
-   the record, or computes it again.
+2. `spill_emplace` and `spill_put` add a record. A bucket's
+   handle opens at its first record.
 3. `spill_close` flushes and closes every handle, and no record
    may be added after. The files stay, to be read by
    `spill_rfile_id` and `rfilescan_open`. At the first failure
@@ -175,10 +195,10 @@ of the hash are free for the bucket.
 
 | Code | When |
 | --- | --- |
-| `SM_ERR_INVALID` | no directory; no buffer; fewer than 1 fd; buckets out of 1 to 1024; a write after `spill_close`; no such id |
+| `SM_ERR_INVALID` | no directory; fewer than 1 fd; a record of 0 bytes or over the maximum; buckets out of 1 to 1024; a put after `spill_close`; no such id |
 | `SM_ERR_IO` | the directory or a file cannot be made, written or read; a file shorter than it was written |
 | `SM_ERR_DISKFULL` | `ENOSPC`, from the virtual fd |
-| `SM_ERR_CORRUPT` | a peek of more than 2 GiB |
+| `SM_ERR_CORRUPT` | a bad record header, or a last record cut short |
 
 `rfile_close` returns -1 if its flush fails, and closes the
 handle anyway.
@@ -189,8 +209,9 @@ handle anyway.
 
 - hop's `rfilepq`, a priority queue that merges sorted files.
   The Sort merges its own runs.
-- hop's record header, with a length and a hash, 16 bytes for
-  each record. sm0 had it, and no one used it.
+- The Sort uses a raw registry for its runs, and not the
+  records of rfile: see [`SORT.md`](SORT.md). A record header
+  would add 16 bytes and padding to each of its records.
 - Interrupts. rfile and spill never look for one: a call is
   short, and a host that must stop a plan does it between calls
   (fx has a `check` hook for this). The Sort checks in its own

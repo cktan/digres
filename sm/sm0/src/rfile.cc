@@ -31,6 +31,22 @@ namespace {
 /* Registries made in this process: it names the files of each. */
 std::atomic<uint64_t> registry_numbers{0};
 
+/* A record's header, before its bytes. A record is 8-aligned. */
+constexpr uint16_t REC_MAGIC = 0x2024;
+struct rec_header_t {
+  uint16_t magic;
+  uint8_t padding; /* the bytes after the record, to the next 8 */
+  uint8_t unused;
+  uint32_t len; /* the record's bytes, without header or padding */
+  uint64_t hval;
+};
+static_assert(16 == sizeof(rec_header_t));
+
+/* The bytes a record of len takes in a file. */
+inline uint64_t record_size(uint32_t len) {
+  return (sizeof(rec_header_t) + static_cast<uint64_t>(len) + 7) & ~7ull;
+}
+
 /* A buffer of bytes. */
 struct bytes_t {
   std::unique_ptr<char[]> p;
@@ -80,6 +96,7 @@ struct rfile_t {
   rfile_registry_ptr_t hold; /* keeps the registry while the handle is open */
   rfile_registry_t *reg = nullptr;
   int id = 0;
+  bool raw = false; /* the registry's, for the fast paths */
   bytes_t wbuf;
   size_t wtop = 0; /* the bytes in wbuf */
   std::vector<rfilescan_t *> scans;
@@ -87,6 +104,7 @@ struct rfile_t {
 
 struct rfilescan_t {
   rfile_t *file = nullptr;
+  bool raw = false; /* the registry's, for the fast path */
   bool owns_file = false;
   bytes_t rbuf;
   size_t bot = 0, top = 0; /* rbuf[bot..top) is read from the file */
@@ -221,19 +239,26 @@ int flush_buffer(rfile_t *f) {
   return 0;
 }
 
-/* Make room for n more bytes, at most buffer_bytes, in the write buffer. */
+/* Make room for n more bytes in the write buffer. */
 int ensure_write(rfile_t *f, size_t n) {
   if (nullptr == f->wbuf.p) {
     // A handle on a file that failed has no buffer, and gets none.
     if (0 != check_whole(f)) {
       return -1;
     }
-    f->wbuf.grow(f->reg->options.buffer_bytes, 0);
+    f->wbuf.grow(std::max<size_t>(f->reg->options.buffer_bytes, n), 0);
   }
   if (f->wbuf.cap - f->wtop >= n) {
     return 0;
   }
-  return flush_buffer(f);
+  if (0 != flush_buffer(f)) {
+    return -1;
+  }
+  if (f->wbuf.cap < n) {
+    // A record bigger than the buffer: a buffer that fits it.
+    f->wbuf.grow(n + n / 4, 0);
+  }
+  return 0;
 }
 
 /*
@@ -367,6 +392,7 @@ int rfile_open(rfile_registry_t *reg, int id, rfile_t *&out) {
   f->hold = reg->shared_from_this();
   f->reg = reg;
   f->id = id;
+  f->raw = reg->options.raw;
   reg->entries[id].open = true;
   reg->handles++;
   out = f;
@@ -375,15 +401,57 @@ int rfile_open(rfile_registry_t *reg, int id, rfile_t *&out) {
 
 int rfile_id(const rfile_t *file) { return file->id; }
 
+int rfile_emplace(rfile_t *file, uint32_t len, uint64_t hval, void *&dest) {
+  if (file->reg->options.raw) {
+    return set_error(SM_ERR_INVALID, "rfile: a raw registry has no records");
+  }
+  if (0 == len || len > RFILE_MAX_RECORD) {
+    return set_error(SM_ERR_INVALID, "rfile: a record of {} bytes", len);
+  }
+  const uint64_t size = record_size(len);
+  if (0 != ensure_write(file, size)) {
+    return -1;
+  }
+  char *at = file->wbuf.p.get() + file->wtop;
+  auto *h = reinterpret_cast<rec_header_t *>(at);
+  h->magic = REC_MAGIC;
+  h->padding = static_cast<uint8_t>(size - sizeof(*h) - len);
+  h->unused = 0;
+  h->len = len;
+  h->hval = hval;
+  // The padding is zero, so the file is the same bytes every run.
+  memset(at + sizeof(*h) + len, 0, h->padding);
+  file->wtop += size;
+  dest = at + sizeof(*h);
+  return 0;
+}
+
+int rfile_put(rfile_t *file, std::string_view record, uint64_t hval) {
+  void *dest = nullptr;
+  if (record.size() > RFILE_MAX_RECORD) {
+    return set_error(SM_ERR_INVALID, "rfile: a record of {} bytes",
+                     record.size());
+  }
+  if (0 !=
+      rfile_emplace(file, static_cast<uint32_t>(record.size()), hval, dest)) {
+    return -1;
+  }
+  memcpy(dest, record.data(), record.size());
+  return 0;
+}
+
 namespace {
 
 /*
- * The write that is not the usual one: a buffer to make or to flush, a
- * write over the buffer, or one of no bytes.
+ * The write that is not the usual one: a registry that is not raw, a
+ * buffer to make or to flush, a write over the buffer, or one of no bytes.
  * It is a function of its own so that the usual write is a leaf, with no frame.
  */
 __attribute__((noinline)) int write_slow(rfile_t *file, const void *data,
                                          size_t n) {
+  if (!file->raw) {
+    return set_error(SM_ERR_INVALID, "rfile: only a raw registry writes bytes");
+  }
   if (0 == n) {
     // Nothing to add, but a write that failed before is still an error.
     return check_whole(file);
@@ -405,9 +473,9 @@ __attribute__((noinline)) int write_slow(rfile_t *file, const void *data,
 } // namespace
 
 int rfile_write(rfile_t *file, const void *data, size_t n) {
-  // The usual write: it fits the buffer. No bytes, n - 1 the most a
+  // The usual write: raw, and it fits the buffer. No bytes, n - 1 the most a
   // size_t holds, never do: they go the slow way, with no test here for them.
-  if (__builtin_expect(n - 1 < file->wbuf.cap - file->wtop, 1)) {
+  if (__builtin_expect(file->raw && n - 1 < file->wbuf.cap - file->wtop, 1)) {
     memcpy(file->wbuf.p.get() + file->wtop, data, n);
     file->wtop += n;
     return 0;
@@ -444,6 +512,7 @@ int rfile_close(rfile_t *file, bool dispose) {
 int rfilescan_start(rfile_t *file, rfilescan_t *&out) {
   auto s = std::make_unique<rfilescan_t>();
   s->file = file;
+  s->raw = file->raw;
   file->scans.push_back(s.get());
   out = s.release();
   return 0;
@@ -464,14 +533,57 @@ int rfilescan_open(rfile_registry_t *reg, int id, rfilescan_t *&out) {
   return 0;
 }
 
+int rfilescan_next(rfilescan_t *scan, const void *&record, uint32_t &len,
+                   uint64_t &hval) {
+  if (scan->file->reg->options.raw) {
+    return set_error(SM_ERR_INVALID, "rfile: a raw registry has no records");
+  }
+  for (;;) {
+    const size_t inuse = scan->top - scan->bot;
+    if (inuse >= sizeof(rec_header_t)) {
+      auto *h = reinterpret_cast<const rec_header_t *>(scan->rbuf.p.get() +
+                                                       scan->bot);
+      if (REC_MAGIC != h->magic) {
+        return set_error(SM_ERR_CORRUPT, "rfile: a record has a bad magic");
+      }
+      const uint64_t size = record_size(h->len);
+      if (0 == h->len || h->len > RFILE_MAX_RECORD ||
+          sizeof(*h) + h->len + h->padding != size) {
+        return set_error(SM_ERR_CORRUPT, "rfile: a record has a bad length");
+      }
+      if (inuse >= size) {
+        record = reinterpret_cast<const char *>(h) + sizeof(*h);
+        len = h->len;
+        hval = h->hval;
+        scan->bot += size;
+        return 0;
+      }
+    }
+    if (0 != read_more(scan)) {
+      return -1;
+    }
+    if (scan->top - scan->bot == inuse) {
+      // Nothing was added: the end of the file.
+      if (0 == inuse) {
+        return 1;
+      }
+      return set_error(SM_ERR_CORRUPT, "rfile: the last record is cut short");
+    }
+  }
+}
+
 namespace {
 
 /*
- * The peek that is not the usual one: there are bytes to read. It is a
- * function of its own so that the usual peek is a leaf, with no frame.
+ * The peek that is not the usual one: a registry that is not raw, or
+ * bytes to read. It is a function of its own so that the usual peek is
+ * a leaf, with no frame.
  */
 __attribute__((noinline)) int peek_slow(rfilescan_t *scan, size_t want,
                                         const void *&data, size_t &avail) {
+  if (!scan->raw) {
+    return set_error(SM_ERR_INVALID, "rfile: only a raw registry peeks");
+  }
   for (;;) {
     const size_t inuse = scan->top - scan->bot;
     if (inuse >= want) {
@@ -494,8 +606,8 @@ __attribute__((noinline)) int peek_slow(rfilescan_t *scan, size_t want,
 
 int rfilescan_peek(rfilescan_t *scan, size_t want, const void *&data,
                    size_t &avail) {
-  // The usual peek: the buffer holds enough.
-  if (__builtin_expect(scan->top - scan->bot >= want, 1)) {
+  // The usual peek: raw, and the buffer holds enough.
+  if (__builtin_expect(scan->raw && scan->top - scan->bot >= want, 1)) {
     data = scan->rbuf.p.get() + scan->bot;
     avail = scan->top - scan->bot;
     return 0;

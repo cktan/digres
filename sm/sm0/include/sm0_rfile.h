@@ -4,8 +4,8 @@
  */
 
 /*
- * sm0_rfile.h -- row files: temporary files of bytes, written in order
- * and read back in order (../../RFILE.md). The design and the
+ * sm0_rfile.h -- row files: temporary files of records, written in
+ * order and read back in order (../../RFILE.md). The design and the
  * code are those of hop's rfile.c and rfilereg.c (the author's), on
  * sm0's virtual files.
  *
@@ -17,22 +17,20 @@
  *   sm0::rfile_new(reg, id);
  *   sm0::rfile_t *f = nullptr;
  *   sm0::rfile_open(reg, id, f);
- *   sm0::rfile_write(f, row, n);
+ *   void *dest;
+ *   sm0::rfile_emplace(f, len, hval, dest);   // then memcpy len bytes
  *   sm0::rfilescan_t *scan = nullptr;
  *   sm0::rfilescan_start(f, scan);
- *   while (0 == sm0::rfilescan_peek(scan, n, data, avail) && avail >= n) {
- *     ...                                     // the n bytes at data
- *     sm0::rfilescan_consume(scan, n);
- *   }
+ *   while (0 == sm0::rfilescan_next(scan, rec, len, hval)) { ... }
  *   sm0::rfile_close(f, false);
  *                                             // reg goes: every file
  *                                             // left is deleted
  *
- * A file holds the bytes the caller writes and no more. The caller knows
- * where each of its rows ends: they have one width, or lead with their
- * length, as the Sort's do. A registry owns the files of one user, on one
- * thread: its virtual fds are one cache (sm_vfd.h), which takes no lock. A call
- * returns 0, or -1 with the thread's error set. Nothing here throws.
+ * A record is bytes and a 64-bit hash the caller gives, which a spill
+ * routes by. A registry owns the files of one user, on one thread: its
+ * virtual fds are one cache (sm_vfd.h), which takes no lock. A call
+ * returns 0, or -1 with the thread's error set; a scan's next returns 1
+ * past the last record. Nothing here throws.
  */
 #ifndef SM0_RFILE_H
 #define SM0_RFILE_H
@@ -41,6 +39,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace sm0 {
 
@@ -76,11 +75,25 @@ struct rfile_options_t {
   /* The real fds the registry's files hold: a file closed for want of
    * one reopens at its next use. At least 1. */
   int fd_share = 4;
+  /*
+   * Headerless: the files hold the bytes the caller writes and no more,
+   * in place of records. The caller frames its own records, as the Sort
+   * does with its lengths, and finds their ends on reading. A registry
+   * is one mode: rfile_write, rfilescan_peek and rfilescan_consume are
+   * for a raw one, and the record calls are for the other.
+   */
+  bool raw = false;
   /* The host's hooks, both optional, and their argument. */
   rfile_grow_fn grow = nullptr;
   rfile_gone_fn gone = nullptr;
   void *hook_ctx = nullptr;
 };
+
+/*
+ * The longest record, in bytes. A record's header, 16 bytes, and its
+ * padding to 8 are on top of it.
+ */
+constexpr uint32_t RFILE_MAX_RECORD = 1u << 30;
 
 /*
  * Make a registry. It makes no file and no directory until a file has
@@ -146,16 +159,30 @@ struct rfile_closer_t {
 using rfile_ptr_t = std::unique_ptr<rfile_t, rfile_closer_t>;
 
 /*
- * Add n bytes at the end of the file, through the write buffer. A write
- * over the buffer goes out as it is, after the buffer. One of 0 bytes adds
- * nothing, and data may then be NULL.
+ * Make room for a record of len bytes, 1 to RFILE_MAX_RECORD, with
+ * the hash hval, and give its place in dest. The caller must copy the
+ * record there before any other call on the file.
  *
- * A write that fails here, in rfile_flush or in rfile_close is the file's
- * for good, as it lost bytes: each later write, flush and close that keeps
- * the file fails with the same error. The file is then good for a close
- * that deletes it, or rfile_drop.
+ * A write that fails here, in rfile_write, rfile_flush or rfile_close is the
+ * file's for good, as it lost rows: each later write, flush and close that
+ * keeps the file fails with the same error. The file is then good for a
+ * close that deletes it, or rfile_drop.
  *
- * Errors: SM_ERR_IO, SM_ERR_DISKFULL, and the errors of a virtual fd.
+ * Errors: SM_ERR_INVALID (len), SM_ERR_IO, SM_ERR_DISKFULL, and the
+ * errors of a virtual fd.
+ */
+int rfile_emplace(rfile_t *file, uint32_t len, uint64_t hval, void *&dest);
+
+/* Add a copy of record: emplace, and copy. */
+int rfile_put(rfile_t *file, std::string_view record, uint64_t hval);
+
+/*
+ * Raw registry: add n bytes at the end of the file, through the write
+ * buffer. A write over the buffer goes out as it is, after the buffer.
+ * One of 0 bytes adds nothing, and data may then be NULL.
+ *
+ * Errors: SM_ERR_INVALID (a registry that is not raw), and the errors of
+ * rfile_emplace.
  */
 int rfile_write(rfile_t *file, const void *data, size_t n);
 
@@ -175,7 +202,7 @@ int rfile_flush(rfile_t *file);
 int rfile_close(rfile_t *file, bool dispose);
 
 /*
- * Start a scan at the first byte. Any number of scans may run on a
+ * Start a scan at the first record. Any number of scans may run on a
  * handle, and read what the writer has put so far, and what it puts
  * after.
  */
@@ -188,17 +215,28 @@ int rfilescan_start(rfile_t *file, rfilescan_t *&out);
 int rfilescan_open(rfile_registry_t *reg, int id, rfilescan_t *&out);
 
 /*
- * Give the bytes ahead of the scan, at least want of them
+ * The next record: 0 with its bytes, length and hash, good until the
+ * next call on the scan; 1 past the last.
+ *
+ * Errors: SM_ERR_CORRUPT (a bad record header, or a last record cut
+ * short), SM_ERR_IO (a read, or a file shorter than it was written).
+ */
+int rfilescan_next(rfilescan_t *scan, const void *&record, uint32_t &len,
+                   uint64_t &hval);
+
+/*
+ * Raw registry: give the bytes ahead of the scan, at least want of them
  * if the file has that many, in data, and how many in avail: fewer than
  * want means the end of the file. The bytes are good until the next call
  * on the scan, and a want over the read buffer grows it.
  *
- * Errors: SM_ERR_IO (a read, or a file shorter than it was written).
+ * Errors: SM_ERR_INVALID (a registry that is not raw), SM_ERR_IO (a
+ * read, or a file shorter than it was written).
  */
 int rfilescan_peek(rfilescan_t *scan, size_t want, const void *&data,
                    size_t &avail);
 
-/* Step past the first n of the bytes peek gave. */
+/* Raw registry: step past the first n of the bytes peek gave. */
 void rfilescan_consume(rfilescan_t *scan, size_t n);
 
 /* RAII for a scan: letting go of it ends it, as rfilescan_close(scan,
@@ -208,10 +246,10 @@ struct rfilescan_closer_t {
 };
 using rfilescan_ptr_t = std::unique_ptr<rfilescan_t, rfilescan_closer_t>;
 
-/* Remember the place of the next byte. */
+/* Remember the place of the next record. */
 void rfilescan_mark(rfilescan_t *scan);
 
-/* Go back to the remembered place: the next byte is the one marked. */
+/* Go back to the remembered place: the next record is the one marked. */
 int rfilescan_restore(rfilescan_t *scan);
 
 /*
