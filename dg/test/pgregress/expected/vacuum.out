@@ -348,11 +348,9 @@ ANALYZE vactst, does_not_exist, vacparted;
 ERROR:  relation "does_not_exist" does not exist
 --dg-cascade
 --dg ANALYZE vactst (i), vacparted (does_not_exist);
---dg-skip: could not analyze a table: the row was already changed by this statement
---dg ANALYZE vactst, vactst;
+ANALYZE vactst, vactst;
 BEGIN;  -- ANALYZE behaves differently inside a transaction block
---dg-skip: could not analyze a table: the row was already changed by this statement
---dg ANALYZE vactst, vactst;
+ANALYZE vactst, vactst;
 COMMIT;
 --
 -- Tests for ANALYZE ONLY / VACUUM ONLY on partitioned tables

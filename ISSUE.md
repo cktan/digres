@@ -5311,9 +5311,10 @@ with no lookup, so that the check fails with `42501`.
 
 ### dg issue 112: ANALYZE fails when it names a table twice
 
-**In progress (P3), found while issue 1.36 (a cancel does not stop
-`ANALYZE`) was fixed.** Reproduced at `02b12d84` and with that
-fix. PostgreSQL 18.6 analyzes the table twice, with no error.
+**Fixed 2026-12-29 (was P3)**, [`dg/WORKNOTE.md`](dg/WORKNOTE.md)
+step 518. Found while issue 1.36 (a cancel does not stop
+`ANALYZE`) was fixed, and reproduced at `02b12d84`. PostgreSQL
+18.6 analyzes the table twice, with no error.
 
 ```sql
 ANALYZE t, t;
@@ -5321,20 +5322,24 @@ ANALYZE t, t;
 -- by this statement
 ```
 
-It fails in a transaction block too. Two `ANALYZE t` statements
-in one block succeed, and so does `VACUUM t, t`.
+It failed in a transaction block too. Two `ANALYZE t` statements
+in one block succeeded, and so did `VACUUM t, t`.
 
-**Cause.** [`smstore_analyze()`][an-twice] analyzes all its
-tables in one statement of sm. The second analyze writes the
+**Cause.** [`smstore_analyze()`][an-twice] analyzed all its
+tables in one statement of sm. The second analyze wrote the
 statistics rows that the first one wrote, and sm1 refuses a
 second change of a row by one statement.
 
-**What closes it,** from one of:
+**The fix.** `smstore_analyze()` calls
+`CommandCounterIncrement()` after each table the list names, so
+each is a statement of sm's.
 
-- Start a new statement in sm after each table.
-- Pass over a table that the list has named already.
+**Tests.** `dg/test/analyze_twice.sql`, for both kinds of store
+and at each isolation level. Two statements of pgregress's
+`vacuum` run again. `sm` cannot express it: it refuses the second
+change by design.
 
-[an-twice]: dg/src/backend/access/sm/smstore.c#L7800
+[an-twice]: dg/src/backend/access/sm/smstore.c#L7807
 
 ### dg issue 113: VACUUM loses a cancel or a timeout
 
@@ -5366,7 +5371,7 @@ progress still runs to its end.
 fails a `VACUUM` of several tables, and of one. `sm` and
 `sm/sm1/mvcc` cannot express it, as the check is digres's.
 
-[vac-dg]: dg/src/backend/access/sm/smstore.c#L7775
+[vac-dg]: dg/src/backend/access/sm/smstore.c#L7777
 
 ## 4. RocksDB: known issues
 

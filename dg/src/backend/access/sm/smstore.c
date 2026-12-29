@@ -7800,7 +7800,9 @@ void smstore_vacuum(List *rels, bool skip_locked) {
  * column list is refused.  skip_locked is SKIP_LOCKED: a table held X,
  * or being analyzed by another transaction, is not waited for.  sm stops at
  * a row for a cancel or a timeout (waiting()); one that comes as a table
- * ends is acted on before the next.
+ * ends is acted on before the next.  Each named table is a statement of
+ * sm's, which refuses to change a row twice in one: a list may name a table
+ * twice.
  */
 void smstore_analyze(List *rels, bool verbose, bool skip_locked) {
   ListCell *l;
@@ -7821,6 +7823,8 @@ void smstore_analyze(List *rels, bool verbose, bool skip_locked) {
     analyze_table(RangeVarGetRelid(vrel->relation, NoLock, false),
                   vrel->relation->relname, verbose, skip_locked, true);
     CHECK_FOR_INTERRUPTS();
+    /* The next may be the same table, whose statistics rows this wrote. */
+    CommandCounterIncrement();
   }
 }
 

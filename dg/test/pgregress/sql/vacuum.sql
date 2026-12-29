@@ -349,11 +349,9 @@ VACUUM (FREEZE) does_not_exist, vaccluster;
 ANALYZE vactst, does_not_exist, vacparted;
 --dg-cascade
 --dg ANALYZE vactst (i), vacparted (does_not_exist);
---dg-skip: could not analyze a table: the row was already changed by this statement
---dg ANALYZE vactst, vactst;
+ANALYZE vactst, vactst;
 BEGIN;  -- ANALYZE behaves differently inside a transaction block
---dg-skip: could not analyze a table: the row was already changed by this statement
---dg ANALYZE vactst, vactst;
+ANALYZE vactst, vactst;
 COMMIT;
 
 --

@@ -14689,3 +14689,15 @@ measures of the moves into ty, steps 458 to 464.
 - **Left**: `sm_tbl_compact()` cannot be stopped inside a table.
   A cancel of one large table waits for its end, and then fails.
 - **Test**: `test/vacuum_timeout.sql`.
+
+## 518. `ANALYZE` can name a table twice
+
+- **Was**: `ANALYZE t, t` failed, "the row was already changed
+  by this statement". All the tables were analyzed in one
+  statement of sm, and the second analyze wrote the same
+  statistics rows (dg issue 112).
+- **Now**: `smstore_analyze()` calls `CommandCounterIncrement()`
+  after each table the list names. At READ COMMITTED each then
+  has a snapshot of its own.
+- **Test**: `test/analyze_twice.sql`, and two statements of
+  pgregress's `vacuum`, which run again.
