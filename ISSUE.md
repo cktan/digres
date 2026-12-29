@@ -1352,8 +1352,9 @@ declared `READ ONLY` and not, and `dg/test/freed_pivot_ssi.sh`.
 
 ### 1.33 ON CONFLICT DO NOTHING fails on a concurrent insert
 
-**Open (P2), found by a two-session comparison with PostgreSQL
-18.6 at `2976420f`.** `INSERT ... ON CONFLICT DO NOTHING`, with
+**Open (P2), in progress 2026-12-29, found by a two-session
+comparison with PostgreSQL 18.6 at `2976420f`.** `INSERT ... ON
+CONFLICT DO NOTHING`, with
 no conflict target, fails with `XX000`:
 
 ```
