@@ -5256,9 +5256,9 @@ It fails in a transaction block too. Two `ANALYZE t` statements
 in one block succeed, and so does `VACUUM t, t`.
 
 **Cause.** [`smstore_analyze()`][an-twice] analyzes all its
-tables in one statement of sm. The second analyze writes the statistics
-rows that the first one wrote, and sm1 refuses a second change
-of a row by one statement.
+tables in one statement of sm. The second analyze writes the
+statistics rows that the first one wrote, and sm1 refuses a
+second change of a row by one statement.
 
 **What closes it,** from one of:
 
