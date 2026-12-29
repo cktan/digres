@@ -1588,24 +1588,28 @@ calls no such routine, by its symbols: the old one fails this.
 
 ### 1.38 `rfile_write()` with `n == 0` calls `memcpy(nullptr, ...)` and hides failure
 
-**In progress (P3), found by reading at `e9fa929e`.** Calling
-[`rfile_write()`][rf-write] with `n == 0` on an unallocated or
-failed raw file invokes undefined behavior and returns `0`.
+**Fixed 2026-12-29 (was P3)**. Found by reading at `e9fa929e`,
+and reproduced by a unit test at `c5c2f913`.
+[`rfile_write()`][rf-write] with `n == 0` returned 0 on a raw
+file whose write had failed. On a file with no buffer yet it also
+called `memcpy()` with a null pointer, which is undefined.
 
-**Cause.** The fast path checks
-`file->raw && n <= file->wbuf.cap - file->wtop`. When `wbuf` is
-empty or cleared after a write failure (`cap == 0`, `wtop == 0`,
-`p == nullptr`), `n == 0` satisfies the check. It calls
-`memcpy(nullptr, data, 0)` (UB in C/C++) and returns `0`
-without calling `check_whole()`. `fx` is not hit today because
-row widths are at least 1 byte.
+**Cause.** The fast path tested `n <= cap - wtop`. With no
+buffer, both are 0, so 0 bytes passed the test, and
+`check_whole()` was not called. `fx` does not write 0 bytes: its
+rows have at least 1.
 
-**What closes it.** Require `n > 0` in the fast path (or handle
-`n == 0` after `check_whole()`), and add a unit test in
-`sm/sm0/test` that writes `0` bytes to a fresh and a failed
-`rfile`.
+**The fix.** The fast path tests `n - 1 < cap - wtop`, which 0
+bytes never pass. `write_slow()` then returns what
+`check_whole()` says, and copies nothing. The usual write has one
+subtraction more, and no more branches.
 
-[rf-write]: sm/sm0/src/rfile.cc#L473
+**Tests.** sm0: "rfile: a write of no bytes", on a fresh, a used
+and a failed file. It failed before the fix, and the UB sanitizer
+reported the null pointers. Only sm0 can express it: `fx` and
+`dg` write no row of 0 bytes.
+
+[rf-write]: sm/sm0/src/rfile.cc#L475
 
 ## 2. Costs to profile
 

@@ -13,6 +13,7 @@
 #include "doctest.h"
 
 #include "sm0.h"
+#include "sm0_error.h"
 #include "sm0_rfile.h"
 #include "sm_error.h"
 
@@ -697,4 +698,64 @@ TEST_CASE("rfile: a file whose write failed stays failed") {
     reg.reset();
     CHECK(0 == dir.files());
   }
+}
+
+// Verify a write of no bytes adds nothing, and does not hide that a write
+// before it failed (ISSUE.md 1.38). The sanitizers' build also shows that it
+// copies nothing to or from a null pointer.
+// 1. On a fresh raw file, write 0 bytes, from a null pointer too: each
+//    succeeds, and the host is asked for nothing.
+// 2. Write a row, 0 bytes, and a row that fills the buffer, then 0 bytes
+//    more: the file has the two rows, and no other byte.
+// 3. Make a write of another file fail, then write 0 bytes: it fails, with
+//    the code and the message of the first failure.
+// 4. On a registry that is not raw, it is SM_ERR_INVALID.
+TEST_CASE("rfile: a write of no bytes") {
+  dir_t dir;
+  refuse_once_t host;
+  host.refuse = 2;
+  sm0::rfile_options_t opt;
+  opt.dir = dir.path;
+  opt.buffer_bytes = 256;
+  opt.raw = true;
+  opt.grow = refuse_once;
+  opt.hook_ctx = &host;
+  sm0::rfile_registry_ptr_t reg;
+  REQUIRE(0 == sm0::rfile_registry_open(opt, reg));
+  // 1.
+  sm0::rfile_t *f = new_file(reg);
+  const int id = sm0::rfile_id(f);
+  CHECK(0 == sm0::rfile_write(f, nullptr, 0));
+  CHECK(0 == sm0::rfile_write(f, "", 0));
+  CHECK(0 == host.calls);
+  // 2.
+  const std::string row(128, 'x');
+  REQUIRE(0 == sm0::rfile_write(f, row.data(), row.size()));
+  CHECK(0 == sm0::rfile_write(f, nullptr, 0));
+  REQUIRE(0 == sm0::rfile_write(f, row.data(), row.size()));
+  CHECK(0 == sm0::rfile_write(f, nullptr, 0));
+  CHECK(0 == host.calls);
+  REQUIRE(0 == sm0::rfile_close(f, false));
+  CHECK(1 == host.calls);
+  CHECK(256 == sm0::rfile_bytes(reg.get(), id));
+  // 3.
+  f = new_file(reg);
+  const std::string big(300, 'y');
+  REQUIRE(-1 == sm0::rfile_write(f, big.data(), big.size()));
+  REQUIRE(SM_ERR_DISKFULL == sm0::errnum());
+  const std::string why = sm0::errmsg();
+  sm0::set_error(SM_ERR_INVALID, "another error");
+  CHECK(-1 == sm0::rfile_write(f, nullptr, 0));
+  CHECK(SM_ERR_DISKFULL == sm0::errnum());
+  CHECK(why == sm0::errmsg());
+  CHECK(-1 == sm0::rfile_write(f, "", 0));
+  CHECK(2 == host.calls);
+  REQUIRE(0 == sm0::rfile_close(f, true));
+  reg.reset();
+  // 4.
+  auto rec = make_registry(dir.path);
+  f = new_file(rec);
+  CHECK(-1 == sm0::rfile_write(f, nullptr, 0));
+  CHECK(SM_ERR_INVALID == sm0::errnum());
+  REQUIRE(0 == sm0::rfile_close(f, true));
 }

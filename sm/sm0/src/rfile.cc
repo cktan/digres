@@ -444,13 +444,17 @@ namespace {
 
 /*
  * The write that is not the usual one: a registry that is not raw, a
- * buffer to make or to flush, or a write over the buffer. It is a
- * function of its own so that the usual write is a leaf, with no frame.
+ * buffer to make or to flush, a write over the buffer, or one of no bytes.
+ * It is a function of its own so that the usual write is a leaf, with no frame.
  */
 __attribute__((noinline)) int write_slow(rfile_t *file, const void *data,
                                          size_t n) {
   if (!file->raw) {
     return set_error(SM_ERR_INVALID, "rfile: only a raw registry writes bytes");
+  }
+  if (0 == n) {
+    // Nothing to add, but a write that failed before is still an error.
+    return check_whole(file);
   }
   if (n > file->reg->options.buffer_bytes) {
     // Over the buffer: out as it is, after what the buffer holds.
@@ -469,8 +473,9 @@ __attribute__((noinline)) int write_slow(rfile_t *file, const void *data,
 } // namespace
 
 int rfile_write(rfile_t *file, const void *data, size_t n) {
-  // The usual write: raw, and it fits the buffer.
-  if (__builtin_expect(file->raw && n <= file->wbuf.cap - file->wtop, 1)) {
+  // The usual write: raw, and it fits the buffer. No bytes, n - 1 the most a
+  // size_t holds, never do: they go the slow way, with no test here for them.
+  if (__builtin_expect(file->raw && n - 1 < file->wbuf.cap - file->wtop, 1)) {
     memcpy(file->wbuf.p.get() + file->wtop, data, n);
     file->wtop += n;
     return 0;

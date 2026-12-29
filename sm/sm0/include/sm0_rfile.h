@@ -179,6 +179,7 @@ int rfile_put(rfile_t *file, std::string_view record, uint64_t hval);
 /*
  * Raw registry: add n bytes at the end of the file, through the write
  * buffer. A write over the buffer goes out as it is, after the buffer.
+ * One of 0 bytes adds nothing, and data may then be NULL.
  *
  * Errors: SM_ERR_INVALID (a registry that is not raw), and the errors of
  * rfile_emplace.
