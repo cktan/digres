@@ -2532,7 +2532,7 @@ measure the cost on a write load first.
 
 ### 2.22 Inserts at 64 clients are slower than PostgreSQL
 
-**Priority: P2. In progress 2026-12-29: being profiled.**
+**Priority: P2. Open, profiled 2026-12-29.**
 
 At 1 client digres inserts faster than PostgreSQL 18. At 64
 clients it is slower.
@@ -2556,10 +2556,17 @@ digres's 3 more indexes are LSM indexes, and PostgreSQL's are
 B-tree indexes. The machine has 4 processors, which `pgbench`
 shares.
 
-**Cause.** Not known. No profile was taken.
+**Cause, partly known**
+([profile](bench/results/20261229-insert64.md)). With 3 more
+indexes, digres writes to RocksDB 4 times for one row, before
+its commit. Each write goes through the write queue and takes
+0.56 ms on the mean. The commit takes 2.7 ms, less than
+PostgreSQL's 3.1 ms. The case with the primary key alone was not
+profiled.
 
-**What closes it.** Profile the server at 64 clients, with 3
-more indexes: its CPU and its waits.
+**What closes it.** One RocksDB write for a row and its index
+entries is the first thing to try. The check for a duplicate key
+and its write must stay atomic, so it needs a design.
 
 ### 2.23 A range of 100 rows by a secondary index is slow
 

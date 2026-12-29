@@ -4,6 +4,24 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2026-12-29: profile of the insert at 64 clients
+
+- **Code:** `e9fa929e`, release build, the `idx3` insert of the
+  row store suite.
+- **Figures:** [`results/20261229-insert64.md`](results/20261229-insert64.md).
+
+### What we learned
+
+- digres 12,037 tps, PostgreSQL 17,721. digres uses twice the
+  CPU a transaction.
+- The commit is faster than PostgreSQL's: 2.7 ms against 3.1.
+- A row takes 4 RocksDB writes of 0.56 ms each, before the
+  commit.
+
+### Next
+
+- Try one RocksDB write for a row and its index entries.
+
 ## 2026-12-28: the first run of the row store suite
 
 - **Code:** `2976420f`, release builds, against PostgreSQL 18.6.
