@@ -1476,9 +1476,10 @@ target in a regular suite, so that it does not break unseen.
 
 ### 1.36 A cancel or a timeout does not stop ANALYZE
 
-**Open (P3), found by reading, and reproduced on digres at
-`5a1430f9`.** `ANALYZE` of a table goes on to its end after a
-cancel or a `statement_timeout`. Then it succeeds, with no error:
+**In progress 2026-12-29 (P3), on `wip-analyze-interrupt`.**
+Found by reading, and reproduced on digres at `5a1430f9`.
+`ANALYZE` of a table goes on to its end after a cancel or a
+`statement_timeout`. Then it succeeds, with no error:
 the request is lost. PostgreSQL 18.6 stops at once.
 
 **Measured** on the debug build, on a row store table of
