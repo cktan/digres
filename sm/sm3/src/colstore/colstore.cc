@@ -167,7 +167,8 @@ int rg_meta_encode(const rg_meta_t &meta, std::string &out) {
 }
 
 /* Decode an RG key's value; see colstore.h. */
-int rg_meta_decode(std::string_view in, rg_meta_t &meta) {
+int rg_meta_decode(std::string_view in, rg_meta_t &meta,
+                   const std::vector<uint8_t> *want) {
   meta = rg_meta_t();
   if (in.size() < 28 || sm0::get_be32(in.data()) != rg_meta_version) {
     return corrupt("an RG key's value is cut short, or of another version");
@@ -177,6 +178,8 @@ int rg_meta_decode(std::string_view in, rg_meta_t &meta) {
   meta.id_max = sm0::get_be64(in.data() + 16);
   uint32_t n = sm0::get_be32(in.data() + 24);
   in.remove_prefix(28);
+  // Each column takes 20 bytes or more: n is checked as they are read.
+  meta.cols.reserve(std::min<size_t>(n, in.size() / 20));
   for (uint32_t i = 0; i < n; i++) {
     if (in.size() < 20) {
       return corrupt("an RG key's column is cut short");
@@ -191,7 +194,10 @@ int rg_meta_decode(std::string_view in, rg_meta_t &meta) {
       return corrupt("an RG key's statistics are cut short");
     }
     std::string_view st = in.substr(0, len);
-    if (sm2::cg_stats_decode(st, c.stats) != 0) {
+    const bool wanted =
+        !want || c.attnum < 0 ||
+        (static_cast<size_t>(c.attnum) < want->size() && (*want)[c.attnum]);
+    if (wanted && sm2::cg_stats_decode(st, c.stats) != 0) {
       return -1;
     }
     in.remove_prefix(len);
@@ -1132,6 +1138,14 @@ int col_scan_open(table_t *table, std::vector<uint8_t> cols,
   c->id_lo = id_lo;
   c->id_hi = id_hi;
   const table_def_t &def = tbl_def(table);
+  // The zonemaps it reads: of the columns read, or all, and the bounds'.
+  c->zonemaps = c->cols;
+  c->zonemaps.resize(def.columns.size(), c->cols.empty());
+  for (const col_bound_t &b : c->bounds) {
+    if (b.attnum >= 0 && static_cast<size_t>(b.attnum) < def.columns.size()) {
+      c->zonemaps[b.attnum] = 1;
+    }
+  }
   c->values.assign(def.columns.size(), 0);
   c->isnull.reset(new bool[def.columns.size()]);
   // The row groups the transaction sees: their RG keys alone.
@@ -1214,7 +1228,7 @@ int advance_rgs(col_scan_t *c) {
     }
     const sm1::fileset_t &f = c->rgs[c->next++];
     rg_meta_t meta;
-    if (rg_meta_decode(f.payload, meta) != 0) {
+    if (rg_meta_decode(f.payload, meta, &c->zonemaps) != 0) {
       return -1;
     }
     int m = may_hold(c, f.rg_id, f.ver, meta);

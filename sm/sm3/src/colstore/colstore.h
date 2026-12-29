@@ -138,10 +138,13 @@ bool rg_map_rno(const rg_meta_t &from, uint32_t rno, const rg_meta_t &to,
 
 /*
  * Encode and decode an RG key's value: 0, or -1 with the error set; decode
- * fails SM_ERR_CORRUPT.
+ * fails SM_ERR_CORRUPT. With want, a flag for each attnum, decode leaves
+ * the zonemap of a column with no flag set empty, and its size and CRC as
+ * they are: a table of 100 columns has 100 zonemaps, and a scan reads few.
  */
 int rg_meta_encode(const rg_meta_t &meta, std::string &out);
-int rg_meta_decode(std::string_view in, rg_meta_t &meta);
+int rg_meta_decode(std::string_view in, rg_meta_t &meta,
+                   const std::vector<uint8_t> *want = nullptr);
 
 /*
  * The rows a full row group stores in its stats key for ANALYZE; one of
@@ -339,6 +342,7 @@ struct col_scan_t {
   rg_read_t rg;
   std::vector<uint8_t> cols; /* the columns read; empty: all */
   std::vector<col_bound_t> bounds;
+  std::vector<uint8_t> zonemaps; /* the columns whose zonemaps it reads */
   uint64_t id_lo = 0, id_hi = UINT64_MAX;
   std::vector<sm2::datum_t> values;
   std::unique_ptr<bool[]> isnull;

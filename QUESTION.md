@@ -1,5 +1,43 @@
 # Questions
 
+## 11. Split the zonemaps out of the RG key? (2026-12-29)
+
+**Branch:** `wip-colentry-3`, which has option B built. Part B of
+[`sm/COLENTRY_PLAN.md`](sm/COLENTRY_PLAN.md) stops here, as its
+step "record the baseline of a wide table" says.
+
+**Question.** Part B gives each column of each row group (RG) two
+entries of its own: a zonemap and its `ANALYZE` statistics. Its
+reason was the cost of the RG key, which holds the zonemaps of
+every column. Is it still wanted, now that the cost is measured?
+
+A table of 1,000,000 rows in 100 RGs, with 100 columns, and one
+with 3. Medians of two rounds, in ms:
+
+| Query | 3 columns | 100 columns, now | 100 columns, option B |
+| --- | --: | --: | --: |
+| `sum(c1)` | 11.0 | 11.1 | 10.3 |
+| `sum(c1)`, a bound that leaves one RG | 0.37 | 1.35 | 0.77 |
+| `sum(c1)`, a bound that leaves no RG | 0.23 | 1.21 | 0.55 |
+
+In the last query, 82% of the time decodes RG keys, and 6% reads
+them from RocksDB. A scan of 2 columns decodes 100 zonemaps, two
+strings each. So the bytes of the RG key are not the cost.
+
+| Option | Gain | Cost |
+| --- | --- | --- |
+| A. Part B as planned: two entries for each column of each RG | the 0.98 ms, less a cursor for each bound; not built, not measured | about 20,000 keys where 200 are, for this table; `SELECT *` and `ANALYZE` read an entry for each column |
+| B. Keep the RG key, and decode only the zonemaps that a scan asks for | 0.66 ms of the 0.98 ms | about 20 lines; the layout does not change |
+| C. Nothing | nothing | nothing |
+
+The split of the `ANALYZE` statistics has no use from SQL today:
+digres refuses `ANALYZE t (a)` ("not supported yet"). A whole
+`ANALYZE` of the wide table takes 95 ms.
+
+**Recommended: B**, and drop part B of the plan. Take A up again
+if a table has so many RGs that the read of their keys counts, or
+when `ANALYZE t (a)` is built.
+
 ## 10. A rule's second query, and an RG that others wrote (2026-12-29)
 
 **Branch:** `wip-colentry-2`. It goes on as recommended.

@@ -297,6 +297,10 @@ RG key.
 The value is about 50 bytes for each column. A table of 30
 columns has RG keys of about 1.5 KB.
 
+A scan decodes the zonemaps of the columns that it reads or has a
+bound on, and skips the others (`rg_meta_decode`): to decode every
+zonemap of a wide table costs more than to read its RG keys.
+
 ### 4.5 File sets
 
 A file set is sm1's: a group of immutable files, and the

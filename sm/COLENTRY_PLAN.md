@@ -1,8 +1,9 @@
 # COLENTRY_PLAN: what RocksDB holds for each RG and each CG
 
 Status: a plan of 2026-12-29. Step 1, the baseline, is done.
-Part A is built and measured: §1.1 has the numbers. Part B is not
-begun.
+Part A is built and measured: §1.1 has the numbers. Part B
+stopped at its baseline, which does not support it:
+`QUESTION.md` 11 has the numbers, and the user decides.
 [`COLSTORE.md`](COLSTORE.md) is the design of record.
 
 The plan has two parts, and part A comes first:
@@ -59,7 +60,9 @@ its own:
   run, a filter that dropped 6% of the rows took 13.5 ms, and one
   that dropped none took 12.9 ms.
 
-Part B has no measurement yet. Its first step makes one.
+For part B, the baseline shows that a scan of a wide table spends
+its time on the decode of the RG keys, and not on their read:
+`QUESTION.md` 11.
 
 ### 1.1 Part A, measured
 
@@ -395,7 +398,8 @@ suites. Benchmarks use the release build.
    100 RGs, and a narrow table of 3 columns. Time a scan of 2
    columns, a bound that drops 99% of the RGs, `SELECT *`,
    `ANALYZE`, and the load. → verify: the RG key's read is a cost
-   that matters. If it is not, stop, and ask the user.
+   that matters. If it is not, stop, and ask the user. → done on
+   2026-12-29: it is not, `QUESTION.md` 11.
 8. **Split the zonemaps out of the RG key.** Do §5.1. → verify:
    the suites pass; the wide table gains, and the narrow one is
    within 5%.

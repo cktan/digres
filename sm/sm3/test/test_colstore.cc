@@ -5839,6 +5839,48 @@ TEST_CASE("a snapshot older than a delete reads the older deletes entry") {
   sm3::session_close(ss2);
 }
 
+// Verify an RG key decoded for some columns has the zonemaps of those alone,
+// and every column's size and CRC.
+// 1. Load R rows, and decode the RG key whole: a and b have zonemaps.
+// 2. Decode it for b: b's zonemap is as before, a's is empty, and the _id
+//    CG's is there.
+// 3. Sizes, CRCs and the row count are the same.
+TEST_CASE("an RG key decoded for some columns") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. Whole.
+  load_rows(db, c, rg_n);
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+  std::vector<sm1::fileset_t> sets;
+  REQUIRE(sm1::fileset_list(sm3::session_sm1(db.ss), sm3::tbl_def(t).storeid,
+                            sets) == 0);
+  REQUIRE(sets.size() == 1);
+  sm3::rg_meta_t all, some;
+  REQUIRE(sm3::rg_meta_decode(sets[0].payload, all) == 0);
+  REQUIRE(all.cols.size() == 3);
+  // 2. For b.
+  const std::vector<uint8_t> want{0, 1};
+  REQUIRE(sm3::rg_meta_decode(sets[0].payload, some, &want) == 0);
+  REQUIRE(some.cols.size() == 3);
+  for (size_t i = 0; i < 3; i++) {
+    const sm3::rg_col_t &x = all.cols[i], &y = some.cols[i];
+    CHECK_FALSE(x.stats.min.empty());
+    CHECK(y.stats.min == (y.attnum == 0 ? std::string() : x.stats.min));
+    CHECK(y.stats.max == (y.attnum == 0 ? std::string() : x.stats.max));
+    // 3. The rest.
+    CHECK(x.attnum == y.attnum);
+    CHECK(x.size == y.size);
+    CHECK(x.crc == y.crc);
+  }
+  CHECK(some.rows == all.rows);
+  sm3::tbl_close(t);
+  db.commit();
+}
+
 // Verify a REPEATABLE READ writer of a row group that another transaction
 // deleted another row of since its snapshot conflicts, and that a READ
 // COMMITTED one keeps both deletes.
