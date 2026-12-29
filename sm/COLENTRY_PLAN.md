@@ -81,6 +81,25 @@ The same runs, with the deletes entry, on 2026-12-29:
 - **The medians move by about 1 ms from run to run**, so the
   rows of this table differ by little more than noise.
 
+What a writer pays, on the same 1,000,000 rows in 100 RGs. Each
+number is the median of 4 runs, in ms:
+
+| Work | Before | Deletes entry |
+| --- | --: | --: |
+| one `DELETE` of 5% of the rows | 565 | 250 |
+| one `UPDATE` of 5% of the rows | 880 | 565 |
+| 2,000 deletes of a row in one RG, one transaction | 1,395 | 970 |
+| 2,000 deletes of a row over all RGs, one transaction | 1,030 | 1,040 |
+| 2,000 deletes of a row over all RGs, a transaction each | 3,635 | 3,785 |
+| 8 sessions, 1,000 deletes each over all RGs, a transaction each | 1,510 | 1,585 |
+| 8 sessions, 1,000 deletes each in one RG, a transaction each | 2,890 | 11,405 |
+
+- **Sessions that write one RG are 4 times slower.** Each waits
+  for the commit of the one before it, so their commits do not
+  share a write to the disk. This is the cost that §2 accepts.
+- **A delete of one row costs about 4% more**, which is less
+  than the runs differ.
+
 ---
 
 ## 2. A worked example
