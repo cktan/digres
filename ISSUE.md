@@ -5049,8 +5049,8 @@ server that exits at once, the fixed script failed in 1 s, not
 
 ### dg issue 108: a TRUNCATE rolled back to a savepoint breaks the table
 
-**Open (P2), found by a comparison with PostgreSQL 18.6 at
-`2976420f`.** After `ROLLBACK TO` undoes a `TRUNCATE`, the next
+**In progress 2026-12-29 (P2), on `wip-truncate-savepoint`.**
+Found by a comparison with PostgreSQL 18.6 at `2976420f`. After `ROLLBACK TO` undoes a `TRUNCATE`, the next
 statement on the table fails with `XX000`, "could not scan a
 table: store N does not exist". It needs an `ACCESS EXCLUSIVE`
 lock on the table from before the savepoint: an earlier
