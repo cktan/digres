@@ -2864,7 +2864,7 @@ int sm_vec_scanopen(sm_tbl_t *tbl, const int32_t *attnums, size_t nattnums,
     if (!def.column_store)
       return sm1::seterr(SM_ERR_INVALID,
                          "batch scan needs a column store table");
-    std::vector<bool> cols(def.columns.size());
+    std::vector<uint8_t> cols(def.columns.size());
     for (size_t i = 0; i < nattnums; ++i) {
       const int32_t a = attnums[i];
       if (a < 0 || static_cast<size_t>(a) >= def.columns.size() ||
@@ -2902,7 +2902,7 @@ int sm_vec_scanopen(sm_tbl_t *tbl, const int32_t *attnums, size_t nattnums,
 /* Read a batch and transfer its buffer owners; see sm.h. */
 int sm_vec_scannxt(sm_vec_scan_t *scan, uint32_t max_delta,
                    ty_chunk_vec_t *vecs, std::shared_ptr<const void> *owners,
-                   std::vector<bool> &deleted) {
+                   std::vector<uint8_t> &deleted) {
   return guard(nullptr, [&] {
     if (!scan || !vecs || !owners || max_delta == 0 ||
         max_delta > TY_CHUNK_ITEM_MAX)
@@ -2948,12 +2948,12 @@ int sm_row_scanopen_columns(sm_tbl_t *tbl, const bool *cols, size_t ncols,
     }
     if (0 == nbounds) {
       if (sm3::tbl_scan_columns(tbl->table,
-                                std::vector<bool>(cols, cols + ncols), {}, 0,
+                                std::vector<uint8_t>(cols, cols + ncols), {}, 0,
                                 UINT64_MAX, scan) != 0) {
         return -1;
       }
     } else if (sm3::tbl_scan_filtered(tbl->table,
-                                      std::vector<bool>(cols, cols + ncols),
+                                      std::vector<uint8_t>(cols, cols + ncols),
                                       filters, 0, UINT64_MAX, scan) != 0) {
       return -1;
     }

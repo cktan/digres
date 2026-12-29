@@ -144,7 +144,7 @@ struct index_eval_t {
   ExprState *pred; /* NULL: no predicate */
   std::vector<ExprState *> exprs;
   std::vector<int16> typlens; /* each expression's type's */
-  std::vector<bool> typbyvals;
+  std::vector<uint8_t> typbyvals;
   TupleTableSlot *slot; /* the row, virtual, as sm shows it */
 };
 
@@ -4523,7 +4523,7 @@ sm_vec_scan_t *smstore_begin_vec_scan(Relation rel, const AttrNumber *attnums,
 bool smstore_next_vec_batch(sm_vec_scan_t *scan, uint32 max_delta,
                             ty_chunk_vec_t *vecs,
                             std::shared_ptr<const void> *owners,
-                            std::vector<bool> &deleted) {
+                            std::vector<uint8_t> &deleted) {
   const int rc = sm_vec_scannxt(scan, std::min(max_delta, TY_CHUNK_ITEM_MAX),
                                 vecs, owners, deleted);
   if (rc < 0)

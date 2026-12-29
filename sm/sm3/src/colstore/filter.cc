@@ -785,7 +785,7 @@ int open_filter(table_t *table, std::string_view program,
   f->first = first;
   f->last = last;
   f->sslots = std::move(slots);
-  std::vector<bool> cols(def.columns.size(), false);
+  std::vector<uint8_t> cols(def.columns.size(), false);
   // 1. Compile the program, and check it against the columns.
   if (program.empty()) {
     if (!attnums.empty() || !stypes.empty()) {
@@ -1164,7 +1164,7 @@ int open_by_filters(table_t *table, const col_filters_t &filters,
 } // namespace
 
 /* Open a scan whose predicates prune row groups only; see sm3.h. */
-int tbl_scan_pruned(table_t *table, std::vector<bool> cols,
+int tbl_scan_pruned(table_t *table, std::vector<uint8_t> cols,
                     const col_filters_t &filters, uint64_t first, uint64_t last,
                     scan_t *&out) {
   const table_def_t &def = tbl_def(table);
@@ -1265,7 +1265,7 @@ void col_scan_filter_free(col_filter_t *f) {
 
 /* Attach a filter of filters to the row group scan of cursor; see sm3.h. */
 int tbl_filter_attach(table_t *table, const col_filters_t &filters,
-                      std::vector<bool> cols, uint64_t first, uint64_t last,
+                      std::vector<uint8_t> cols, uint64_t first, uint64_t last,
                       col_scan_t *&out) {
   out = nullptr;
   col_filter_t *f = nullptr;

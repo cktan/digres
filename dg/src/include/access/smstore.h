@@ -335,7 +335,7 @@ extern sm_vec_scan_t *smstore_begin_vec_scan(Relation rel,
 extern bool smstore_next_vec_batch(sm_vec_scan_t *scan, uint32 max_delta,
                                    ty_chunk_vec_t *vecs,
                                    std::shared_ptr<const void> *owners,
-                                   std::vector<bool> &deleted);
+                                   std::vector<uint8_t> &deleted);
 extern void smstore_end_vec_scan(sm_vec_scan_t *scan);
 extern int64 smstore_count_int4_lt(Relation rel, AttrNumber attnum, int32 bound);
 extern void smstore_scan_seek(smstore_scan_t *scan, uint64 rowno);

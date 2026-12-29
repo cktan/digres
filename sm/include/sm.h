@@ -723,12 +723,13 @@ int sm_vec_scanopen(sm_tbl_t* tbl, const int32_t* attnums, size_t nattnums,
  * column of the scan, in the order it was opened, its ty vector in vecs[i]
  * and the owner of its buffers in owners[i], so nattnums of each. The
  * columns of a batch have the same rows. The owner keeps a vector's
- * buffers alive after the scan advances or closes. deleted is empty if
+ * buffers alive after the scan advances or closes. deleted has a byte a
+ * row, TY_VEC_NOTVALID (ty_vec.h) if it is deleted, else 0; it is empty if
  * every row is live. Return 1 at the end or -1.
  */
 int sm_vec_scannxt(sm_vec_scan_t* scan, uint32_t max_delta,
                    ty_chunk_vec_t* vecs, std::shared_ptr<const void>* owners,
-                   std::vector<bool>& deleted);
+                   std::vector<uint8_t>& deleted);
 
 /* Close the scan. Release each batch when its last user is done. */
 void sm_vec_scanclose(sm_vec_scan_t* scan);

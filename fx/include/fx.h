@@ -108,8 +108,9 @@ typedef ty_eval_type_t fx_type_t;
  * zero. A column is a ty_chunk_vec_t (ty_chunk.h): flat, or a dictionary
  * of codes. Its flags are 0 or TY_VEC_NULL, or nullptr for no null.
  *
- * dead is nullptr, or n bytes, a row's byte not 0 if the row is not
- * visible: sm's deleted rows. fx does not read a dead row's values.
+ * dead is nullptr, or n bytes, a row's byte TY_VEC_NOTVALID if the row is
+ * not visible, else 0: sm's deleted rows. fx does not read a dead row's
+ * values.
  *
  * Everything a batch points to stays valid until the next call of the
  * source's next, or its close.

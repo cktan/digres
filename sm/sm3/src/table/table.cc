@@ -2600,7 +2600,7 @@ int tbl_row_groups(table_t *table, std::vector<rg_info_t> &out) {
   // In (rg_id, ver) order, as fileset_list gives them.
   for (const sm1::fileset_t &f : sets) {
     rg_meta_t meta;
-    std::vector<bool> dead;
+    std::vector<uint8_t> dead;
     uint32_t ndead = 0, markers = 0;
     if (rg_meta_decode(f.payload, meta) != 0 ||
         col_dead(table, f.rg_id, f.ver, meta.rows, dead, ndead, markers) != 0) {
@@ -2863,7 +2863,7 @@ int tbl_scan(table_t *table, uint64_t first, uint64_t last, scan_t *&out) {
  * Open a cursor over a column store table's columns; see sm3.h. The delta
  * store and the row group list open at one snapshot (at_one_snapshot).
  */
-int tbl_scan_columns(table_t *table, std::vector<bool> cols,
+int tbl_scan_columns(table_t *table, std::vector<uint8_t> cols,
                      std::vector<col_bound_t> bounds, uint64_t first,
                      uint64_t last, scan_t *&out) {
   const bool col = table->def->column_store;
@@ -2897,7 +2897,7 @@ int tbl_scan_columns(table_t *table, std::vector<bool> cols,
 }
 
 /* Open a cursor over a column store table's filtered rows; see sm3.h. */
-int tbl_scan_filtered(table_t *table, std::vector<bool> cols,
+int tbl_scan_filtered(table_t *table, std::vector<uint8_t> cols,
                       const col_filters_t &filters, uint64_t first,
                       uint64_t last, scan_t *&out) {
   if (!table->def->column_store) {
@@ -3655,7 +3655,7 @@ int missing_vec(const column_def_t &col, uint32_t n, ty_chunk_vec_t &vec,
 int tbl_vec_batch_next(scan_t *scan, std::span<const int32_t> attnums,
                        uint32_t max_delta, ty_chunk_vec_t *vecs,
                        std::shared_ptr<const void> *owners,
-                       std::vector<bool> &deleted) {
+                       std::vector<uint8_t> &deleted) {
   if (scan->closed)
     return sm1::seterr(sm1::SM_ERR_SCANCLOSED, "table: cursor is closed");
 

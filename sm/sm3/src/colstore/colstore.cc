@@ -16,7 +16,10 @@
 #include "sm0_codec.h"
 #include "sm0_crc.h"
 #include "sm0_defer.h"
+#include "ty_vec.h"
 
+#include <algorithm>
+#include <bit>
 #include <cstring>
 
 namespace {
@@ -667,7 +670,7 @@ namespace {
  * _id CG, read already, which r takes. Returns 0 or -1.
  */
 int rg_read_cgs(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
-                const std::vector<bool> &cols, rg_read_t &r,
+                const std::vector<uint8_t> &cols, rg_read_t &r,
                 sm2::cg_t *ids = nullptr) {
   rg_read_close(r);
   r.ids = ids;
@@ -677,7 +680,7 @@ int rg_read_cgs(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
   r.ver = ver;
   r.meta = std::move(meta);
   r.cgs.assign(def.columns.size(), nullptr);
-  std::vector<bool> in_rg(def.columns.size(), false);
+  std::vector<uint8_t> in_rg(def.columns.size(), false);
   // 1. Each CG wanted: its file, checked against its RG key.
   for (const rg_col_t &c : r.meta.cols) {
     bool want =
@@ -730,21 +733,55 @@ int rg_read_cgs(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
 
 /* Read a row group for a scan; see colstore.h. */
 int rg_read_open(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
-                 const std::vector<bool> &cols, rg_read_t &r) {
+                 const std::vector<uint8_t> &cols, rg_read_t &r) {
   // 1. Its CGs.
   if (rg_read_cgs(table, rg_id, ver, std::move(meta), cols, r) != 0) {
     return -1;
   }
-  // 2. Its rows deleted, at the transaction's view, as a bitmap by
+  // 2. Its rows deleted, at the transaction's view, as flags by
   //    rno: its validmap's, and its markers' (../COLSTORE.md §12).
   return col_dead(table, rg_id, ver, sm2::cg_rows(r.ids), r.deleted, r.ndeleted,
                   r.nmarkers);
 }
 
+namespace {
+
+/*
+ * Set flags[i] to TY_VEC_NOTVALID for each bit i set of bits, a validmap's
+ * bytes, and return the number set; the other flags are 0 already. A
+ * validmap is mostly zeros, so 8 rows with none dead cost one test:
+ * 1. Copy the byte into each of 8 lanes, and keep bit k in lane k.
+ * 2. Make each lane that is not 0 a 1: no lane carries into the next.
+ */
+uint32_t validmap_flags(std::string_view bits, std::vector<uint8_t> &flags) {
+  static_assert(1 == TY_VEC_NOTVALID);
+  static_assert(std::endian::native == std::endian::little);
+  uint32_t set = 0;
+  const size_t n = flags.size();
+  for (size_t at = 0; at < n && at / 8 < bits.size(); at += 8) {
+    const uint64_t b = static_cast<unsigned char>(bits[at / 8]);
+    if (0 == b) {
+      continue;
+    }
+    // 1. and 2.
+    uint64_t x = (b * 0x0101010101010101u) & 0x8040201008040201u;
+    x = ((x + 0x7f7f7f7f7f7f7f7fu) >> 7) & 0x0101010101010101u;
+    const size_t len = std::min<size_t>(8, n - at);
+    if (len < 8) {
+      x &= (uint64_t(1) << (8 * len)) - 1;
+    }
+    memcpy(&flags[at], &x, len);
+    set += static_cast<uint32_t>(std::popcount(x));
+  }
+  return set;
+}
+
+} // namespace
+
 /* A version's rows deleted; see colstore.h. */
 int col_dead(table_t *table, uint64_t rg_id, uint32_t ver, uint32_t rows,
-             std::vector<bool> &dead, uint32_t &ndead, uint32_t &markers) {
-  dead.assign(rows, false);
+             std::vector<uint8_t> &dead, uint32_t &ndead, uint32_t &markers) {
+  dead.clear();
   ndead = 0;
   markers = 0;
   // 1. The validmap, if a fold wrote one.
@@ -755,21 +792,20 @@ int col_dead(table_t *table, uint64_t rg_id, uint32_t ver, uint32_t rows,
     return -1;
   }
   if (r == 0) {
-    for (uint32_t i = 0; i < rows; i++) {
-      if (validmap_test(bits, i)) {
-        dead[i] = true;
-        ndead++;
-      }
-    }
+    dead.assign(rows, 0);
+    ndead = validmap_flags(bits, dead);
   }
   // 2. The markers not folded yet.
   std::vector<uint32_t> rnos;
   if (col_markers(table, rg_id, ver, rnos) != 0) {
     return -1;
   }
+  if (!rnos.empty() && dead.empty()) {
+    dead.assign(rows, 0);
+  }
   for (uint32_t rno : rnos) {
-    if (rno < rows && !dead[rno]) {
-      dead[rno] = true;
+    if (rno < rows && 0 == dead[rno]) {
+      dead[rno] = TY_VEC_NOTVALID;
       ndead++;
       markers++;
     }
@@ -909,7 +945,7 @@ int rg_build_to_delta(
 }
 
 /* Open the row group part of a scan; see colstore.h. */
-int col_scan_open(table_t *table, std::vector<bool> cols,
+int col_scan_open(table_t *table, std::vector<uint8_t> cols,
                   std::vector<col_bound_t> bounds, uint64_t id_lo,
                   uint64_t id_hi, col_scan_t *&out) {
   out = nullptr;

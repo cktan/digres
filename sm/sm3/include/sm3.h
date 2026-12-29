@@ -2019,7 +2019,7 @@ struct col_bound_t {
  * does not filter: the caller tests each row. A column not read is
  * null in the rows of the row groups. On any other table, tbl_scan.
  */
-int tbl_scan_columns(table_t* table, std::vector<bool> cols,
+int tbl_scan_columns(table_t* table, std::vector<uint8_t> cols,
                      std::vector<col_bound_t> bounds, uint64_t first,
                      uint64_t last, scan_t*& out);
 
@@ -2029,14 +2029,14 @@ int tbl_scan_columns(table_t* table, std::vector<bool> cols,
  * an attnum twice in it gets the same vector twice. A delta row's
  * 4-byte varlena header is 4-byte aligned, and a null fixed value is
  * zero bytes. vecs[i] and owners[i] are the vector of attnums[i]
- * and what keeps its buffers alive; deleted has a set bit for each deleted
- * row of a row group, and is empty if every row is live. Returns 0 with a
- * batch, 1 at the end, or -1.
+ * and what keeps its buffers alive; deleted has a byte a row of a row group,
+ * TY_VEC_NOTVALID if it is deleted, else 0, and is empty if every row is
+ * live. Returns 0 with a batch, 1 at the end, or -1.
  */
 int tbl_vec_batch_next(scan_t* scan, std::span<const int32_t> attnums,
                        uint32_t max_delta, ty_chunk_vec_t* vecs,
                        std::shared_ptr<const void>* owners,
-                       std::vector<bool>& deleted);
+                       std::vector<uint8_t>& deleted);
 
 /* A filter of a column store table's rows (../COLSTORE.md §12.2). */
 struct col_filter_t;
@@ -2161,7 +2161,7 @@ int tbl_filter_open(table_t* table, const col_filters_t& filters,
  * each row, as it does any, for a filter may be wider than its quals.
  * The columns of filters are read too. Returns 0 or -1.
  */
-int tbl_scan_filtered(table_t* table, std::vector<bool> cols,
+int tbl_scan_filtered(table_t* table, std::vector<uint8_t> cols,
                       const col_filters_t& filters, uint64_t first,
                       uint64_t last, scan_t*& out);
 
@@ -2172,7 +2172,7 @@ int tbl_scan_filtered(table_t* table, std::vector<bool> cols,
  * and filters no row. A "not equal" predicate prunes nothing. On
  * any other table, tbl_scan_columns. Returns 0 or -1.
  */
-int tbl_scan_pruned(table_t* table, std::vector<bool> cols,
+int tbl_scan_pruned(table_t* table, std::vector<uint8_t> cols,
                     const col_filters_t& filters, uint64_t first,
                     uint64_t last, scan_t*& out);
 

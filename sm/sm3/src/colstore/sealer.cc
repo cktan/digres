@@ -227,7 +227,7 @@ void seal_table(sealer_t *z, session_t *ss, uint64_t oid) {
 int live_rows(table_t *t, uint64_t rg_id, uint32_t ver, std::string_view value,
               uint64_t &live, uint64_t &rows, uint64_t &rows0) {
   rg_meta_t meta;
-  std::vector<bool> dead;
+  std::vector<uint8_t> dead;
   uint32_t ndead = 0, markers = 0;
   if (rg_meta_decode(value, meta) != 0 ||
       col_dead(t, rg_id, ver, meta.rows, dead, ndead, markers) != 0) {

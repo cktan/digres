@@ -222,7 +222,7 @@ struct rg_build_t {
   std::string dropped;
   std::vector<uint64_t> ids;
   std::vector<std::vector<std::string>> vals; /* by column */
-  std::vector<std::vector<bool>> nulls;       /* by column */
+  std::vector<std::vector<uint8_t>> nulls;    /* by column */
   /* By column: an annexed value's key, cut, and hash; else empty, 0. */
   std::vector<std::vector<std::string>> keys;
   std::vector<std::vector<uint64_t>> hashes;
@@ -281,11 +281,11 @@ struct rg_read_t {
   rg_meta_t meta;
   std::vector<sm2::cg_t *> cgs; /* by column; nullptr: not read */
   /* By column: added since, no CG here, read as its missing value. */
-  std::vector<bool> added;
+  std::vector<uint8_t> added;
   sm2::cg_t *ids = nullptr;
-  std::vector<bool> deleted; /* by rno: its validmap's, or a marker's */
-  uint32_t ndeleted = 0;     /* the bits set in deleted */
-  uint32_t nmarkers = 0;     /* the rows of deleted its markers name */
+  std::vector<uint8_t> deleted; /* col_dead's flags by rno; empty: none */
+  uint32_t ndeleted = 0;        /* the rows of deleted set */
+  uint32_t nmarkers = 0;        /* the rows of deleted its markers name */
   uint32_t at = 0;
   uint32_t last = 0; /* the rno of the row read last */
 };
@@ -300,7 +300,7 @@ void rg_read_close(rg_read_t &r);
  * Returns 0 or -1.
  */
 int rg_read_open(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
-                 const std::vector<bool> &cols, rg_read_t &r);
+                 const std::vector<uint8_t> &cols, rg_read_t &r);
 
 /*
  * The next live row of r, as datums into values and isnull, one per
@@ -338,7 +338,7 @@ struct col_scan_t {
   size_t next = 0;
   bool open = false;
   rg_read_t rg;
-  std::vector<bool> cols; /* the columns read; empty: all */
+  std::vector<uint8_t> cols; /* the columns read; empty: all */
   std::vector<col_bound_t> bounds;
   uint64_t id_lo = 0, id_hi = UINT64_MAX;
   std::vector<sm2::datum_t> values;
@@ -372,7 +372,7 @@ int col_scan_filter_rg(col_scan_t *c);
  * Returns 0 or -1.
  */
 int tbl_filter_attach(table_t *table, const col_filters_t &filters,
-                      std::vector<bool> cols, uint64_t first, uint64_t last,
+                      std::vector<uint8_t> cols, uint64_t first, uint64_t last,
                       col_scan_t *&out);
 
 /* Free the filter of a scan, which does not own the scan's row groups. */
@@ -390,7 +390,7 @@ int col_filter_delta_row(col_filter_t *f, std::string_view tuple, bool &keep);
  * view: the columns cols, every one if empty; the rows that may meet
  * bounds; the _ids id_lo to id_hi. Returns 0 or -1.
  */
-int col_scan_open(table_t *table, std::vector<bool> cols,
+int col_scan_open(table_t *table, std::vector<uint8_t> cols,
                   std::vector<col_bound_t> bounds, uint64_t id_lo,
                   uint64_t id_hi, col_scan_t *&out);
 
@@ -466,11 +466,12 @@ inline bool validmap_test(std::string_view bits, uint32_t rno) {
  * The rows of version ver of row group rg_id that are deleted, as the
  * transaction
  * sees them: the bits of its validmap, and its markers. Into dead,
- * a bit for each of its rows rows; ndead the bits set, and markers
+ * a byte for each of its rows rows, TY_VEC_NOTVALID if it is deleted,
+ * else 0, or none if no row is; ndead the rows deleted, and markers
  * those its markers name. Returns 0 or -1.
  */
 int col_dead(table_t *table, uint64_t rg_id, uint32_t ver, uint32_t rows,
-             std::vector<bool> &dead, uint32_t &ndead, uint32_t &markers);
+             std::vector<uint8_t> &dead, uint32_t &ndead, uint32_t &markers);
 
 /*
  * The live version of row group rg_id at the newest committed state,

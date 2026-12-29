@@ -1,7 +1,7 @@
 # COLENTRY_PLAN: what RocksDB holds for each RG and each CG
 
 Status: a plan of 2026-12-29. Step 1, the baseline, is done.
-Nothing is built.
+Step 2, the flag bytes, is built.
 [`COLSTORE.md`](COLSTORE.md) is the design of record.
 
 The plan has two parts, and part A comes first:

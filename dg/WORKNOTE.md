@@ -14716,3 +14716,19 @@ measures of the moves into ty, steps 458 to 464.
   reads.
 - **Test**: `test/server.sh`: the signal that ended a program,
   and the libc routines the binary calls.
+
+## 520. The deleted rows of a batch come as flag bytes
+
+- **Was**: sm gave a column store batch's deleted rows as a
+  `vector<bool>`, which `fx_sm_next()` copied to bytes, a row at a
+  time, and fx copied again.
+- **Now**: `sm_vec_scannxt()` gives a byte a row,
+  `TY_VEC_NOTVALID` or 0, and none if every row is live.
+  `fx_sm_next()` passes that array on, and fx copies it with
+  `memcpy`.
+- **Went with it**: every `vector<bool>` of `fx_scan.c` and
+  `smstore_next_vec_batch()`.
+- **Left**: `smstore.c`'s `typbyvals`, now a `vector<uint8_t>`
+  too, is otherwise as it was.
+- **Test**: `../sm/sm3/test/test_colstore.cc`, "the flags of a row
+  group's deleted rows".

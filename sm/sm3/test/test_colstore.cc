@@ -156,7 +156,7 @@ uint64_t make(col_db_t &db, const char *name, bool column_store) {
 /* The next batch of a scan that reads the one column attnum. */
 int next_vec(sm3::scan_t *scan, int32_t attnum, uint32_t max_delta,
              ty_chunk_vec_t &vec, std::shared_ptr<const void> &owner,
-             std::vector<bool> &deleted) {
+             std::vector<uint8_t> &deleted) {
   return sm3::tbl_vec_batch_next(scan, std::span<const int32_t>(&attnum, 1),
                                  max_delta, &vec, &owner, deleted);
 }
@@ -288,7 +288,7 @@ void load_rows(col_db_t &db, uint64_t c, int n, bool commit = true) {
 
 /* What a scan of c gives: the a of each row, and its b, or "-". */
 std::map<int32_t, std::string> scan_rows(col_db_t &db, uint64_t c,
-                                         std::vector<bool> cols = {},
+                                         std::vector<uint8_t> cols = {},
                                          std::vector<sm3::col_bound_t> b = {}) {
   std::map<int32_t, std::string> out;
   db.begin(sm1::xctlevel_t::repeatable_read);
@@ -843,7 +843,7 @@ TEST_CASE("an int4 batch holds its column after scan close") {
           0);
   ty_chunk_vec_t sealed{}, delta{};
   std::shared_ptr<const void> sealed_owner, delta_owner;
-  std::vector<bool> dead, delta_dead;
+  std::vector<uint8_t> dead, delta_dead;
   REQUIRE(next_vec(scan, 0, 10, sealed, sealed_owner, dead) == 0);
   REQUIRE(next_vec(scan, 0, 10, delta, delta_owner, delta_dead) == 0);
   sm3::tbl_scanend(scan);
@@ -915,7 +915,7 @@ TEST_CASE("a batch scan of several columns keeps their rows together") {
   for (;;) {
     ty_chunk_vec_t vecs[4]{};
     std::shared_ptr<const void> owners[4];
-    std::vector<bool> dead;
+    std::vector<uint8_t> dead;
     const int rc = sm3::tbl_vec_batch_next(scan, cols, 100, vecs, owners, dead);
     REQUIRE(rc >= 0);
     if (rc == 1)
@@ -1037,7 +1037,7 @@ TEST_CASE("a batch scan gives text columns as pointers to varlenas") {
   for (;;) {
     ty_chunk_vec_t vecs[3]{};
     std::shared_ptr<const void> owners[3];
-    std::vector<bool> dead;
+    std::vector<uint8_t> dead;
     const int rc = sm3::tbl_vec_batch_next(scan, cols, 100, vecs, owners, dead);
     REQUIRE(rc >= 0);
     if (rc == 1)
@@ -1117,7 +1117,7 @@ TEST_CASE("a batch of delta rows flags a null in its first row") {
   const int32_t cols[2] = {1, 0};
   ty_chunk_vec_t vecs[2]{};
   std::shared_ptr<const void> owners[2];
-  std::vector<bool> dead;
+  std::vector<uint8_t> dead;
   REQUIRE(sm3::tbl_vec_batch_next(scan, cols, 10, vecs, owners, dead) == 0);
   REQUIRE(vecs[0].n == 3);
   REQUIRE(vecs[0].flags != nullptr);
@@ -1166,7 +1166,7 @@ TEST_CASE("a batch scan gives a column added later as its missing value") {
   const int32_t cols[2] = {2, 3};
   ty_chunk_vec_t vecs[2]{};
   std::shared_ptr<const void> owners[2];
-  std::vector<bool> dead;
+  std::vector<uint8_t> dead;
   REQUIRE(sm3::tbl_vec_batch_next(scan, cols, 10, vecs, owners, dead) == 0);
   REQUIRE(vecs[0].n == static_cast<uint32_t>(rg_n));
   REQUIRE(vecs[1].n == static_cast<uint32_t>(rg_n));
@@ -1219,7 +1219,7 @@ TEST_CASE("a bounded int4 batch scan prunes row groups and no rows") {
     for (;;) {
       ty_chunk_vec_t vec{};
       std::shared_ptr<const void> owner;
-      std::vector<bool> dead;
+      std::vector<uint8_t> dead;
       const int rc = next_vec(scan, 0, 100, vec, owner, dead);
       REQUIRE(rc >= 0);
       if (rc == 1)
@@ -1291,7 +1291,7 @@ TEST_CASE("an equality prunes row groups by zonemap and by filter") {
     for (;;) {
       ty_chunk_vec_t vec{};
       std::shared_ptr<const void> owner;
-      std::vector<bool> dead;
+      std::vector<uint8_t> dead;
       const int rc = next_vec(scan, 0, 100, vec, owner, dead);
       REQUIRE(rc >= 0);
       if (rc == 1)
@@ -2455,7 +2455,7 @@ void flip_byte(col_db_t &db, const std::string &name, size_t at) {
 }
 
 /* A scan of c's columns cols: 0 if it reads every row, else the error. */
-int scan_error(col_db_t &db, uint64_t c, std::vector<bool> cols) {
+int scan_error(col_db_t &db, uint64_t c, std::vector<uint8_t> cols) {
   db.begin(sm1::xctlevel_t::repeatable_read);
   sm3::table_t *t = nullptr;
   REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
@@ -5736,7 +5736,7 @@ std::pair<uint32_t, uint32_t> dead_of(col_db_t &db, uint64_t c, rgv_t rv,
   db.begin();
   sm3::table_t *t = nullptr;
   REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
-  std::vector<bool> dead;
+  std::vector<uint8_t> dead;
   uint32_t ndead = 0, markers = 0;
   REQUIRE(sm3::col_dead(t, rv.rg_id, rv.ver, rows, dead, ndead, markers) == 0);
   sm3::tbl_close(t);
@@ -5762,6 +5762,73 @@ size_t count_in(sm3::session_t *ss, uint64_t c) {
 }
 
 } // namespace
+
+// Verify each deleted row, and no other, has its flag, from markers and from
+// a validmap, whatever the count of rows is.
+// 1. Load R rows: with none deleted, there are no flags.
+// 2. Delete every 7th row, the first 16, and the last.
+// 3. Read the flags for R rows, and for 1, 7, 8, 9 and R - 3: each is
+//    TY_VEC_NOTVALID for a deleted row, else 0, and ndead counts them.
+// 4. Fold the row group, and read the same flags.
+TEST_CASE("the flags of a row group's deleted rows") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. No flags.
+  load_rows(db, c, rg_n);
+  const rgv_t rv = rgv(where(db, c, 500).first);
+  auto flags = [&](uint32_t rows, uint32_t &ndead) {
+    db.begin();
+    sm3::table_t *t = nullptr;
+    REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+    std::vector<uint8_t> dead;
+    uint32_t markers = 0;
+    REQUIRE(sm3::col_dead(t, rv.rg_id, rv.ver, rows, dead, ndead, markers) ==
+            0);
+    sm3::tbl_close(t);
+    db.commit();
+    return dead;
+  };
+  uint32_t n = 0;
+  CHECK(flags(rg_n, n).empty());
+  CHECK(0 == n);
+  // 2. The deletes: row a is at rno a.
+  auto gone = [](uint32_t r) {
+    return r < 16 || 0 == r % 7 || r == uint32_t(rg_n) - 1;
+  };
+  delete_rows(db, c, 0, 16);
+  std::vector<uint64_t> ids;
+  for (uint32_t r = 16; r < uint32_t(rg_n); r++) {
+    if (gone(r)) {
+      auto [place, id] = where(db, c, int(r));
+      REQUIRE(place.rno == r);
+      ids.push_back(id);
+    }
+  }
+  delete_ids(db, c, ids);
+  auto check = [&] {
+    for (uint32_t rows : {uint32_t(rg_n), 1u, 7u, 8u, 9u, uint32_t(rg_n) - 3}) {
+      const std::vector<uint8_t> got = flags(rows, n);
+      REQUIRE(got.size() == rows);
+      uint32_t want = 0, wrong = 0;
+      for (uint32_t r = 0; r < rows; r++) {
+        want += gone(r);
+        wrong += got[r] != (gone(r) ? TY_VEC_NOTVALID : 0);
+      }
+      CHECK(0 == wrong);
+      CHECK(want == n);
+    }
+  };
+  // 3. From markers.
+  check();
+  // 4. From the validmap.
+  sm3::session_t *ss = nullptr;
+  REQUIRE(sm3::session_open(db.cat, db.open(), ss) == 0);
+  CHECK(fold(ss, c, rv));
+  check();
+  sm3::session_close(ss);
+}
 
 // Verify a fold moves a row group's delete markers into its validmap,
 // and that a snapshot older than the fold counts the same rows.
@@ -9325,7 +9392,7 @@ namespace {
 
 /* The a of each row a scan of c with filters hands out, and its b. */
 std::map<int32_t, std::string> scan_filtered(col_db_t &db, uint64_t c,
-                                             std::vector<bool> cols,
+                                             std::vector<uint8_t> cols,
                                              const sm3::col_filters_t &fs) {
   std::map<int32_t, std::string> out;
   db.begin(sm1::xctlevel_t::repeatable_read);
@@ -9485,7 +9552,7 @@ TEST_CASE("a batch of delta rows packs a uuid and aligns its varlenas") {
   const int32_t cols[3] = {4, 5, 6};
   ty_chunk_vec_t vecs[3]{};
   std::shared_ptr<const void> owners[3];
-  std::vector<bool> dead;
+  std::vector<uint8_t> dead;
   REQUIRE(sm3::tbl_vec_batch_next(scan, cols, 100, vecs, owners, dead) == 0);
   REQUIRE(vecs[0].n == static_cast<uint32_t>(n));
   REQUIRE(vecs[1].n == static_cast<uint32_t>(n));
@@ -9549,7 +9616,7 @@ TEST_CASE("a batch scan of one column twice gives it twice") {
   const int32_t cols[2] = {0, 0};
   ty_chunk_vec_t vecs[2]{};
   std::shared_ptr<const void> owners[2];
-  std::vector<bool> dead;
+  std::vector<uint8_t> dead;
   REQUIRE(sm3::tbl_vec_batch_next(scan, cols, 10, vecs, owners, dead) == 0);
   // 2. The sealed rows share the vector.
   REQUIRE(vecs[0].n == static_cast<uint32_t>(rg_n));
