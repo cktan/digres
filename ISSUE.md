@@ -5242,7 +5242,7 @@ with no lookup, so that the check fails with `42501`.
 
 ### dg issue 112: ANALYZE fails when it names a table twice
 
-**Open (P3), found while issue 1.36 (a cancel does not stop
+**In progress (P3), found while issue 1.36 (a cancel does not stop
 `ANALYZE`) was fixed.** Reproduced at `02b12d84` and with that
 fix. PostgreSQL 18.6 analyzes the table twice, with no error.
 
@@ -5269,7 +5269,7 @@ second change of a row by one statement.
 
 ### dg issue 113: VACUUM loses a cancel or a timeout
 
-**Open (P3), found while issue 1.36 (a cancel does not stop
+**In progress (P3), found while issue 1.36 (a cancel does not stop
 `ANALYZE`) was fixed.** `VACUUM` of many tables goes on to its
 end after a `statement_timeout`. Then it succeeds, with no error:
 the request is lost.
