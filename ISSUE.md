@@ -1544,7 +1544,7 @@ rows:
 
 ### 1.37 `dg` calls non-reentrant `srandom()` and `strsignal()` from worker threads
 
-**Open (P3), found by reading at `e9fa929e`.** Two POSIX
+**In progress (P3), found by reading at `e9fa929e`.** Two POSIX
 MT-unsafe libc routines run in `dg` after threads start.
 
 **Cause.**
@@ -1580,7 +1580,7 @@ MT-unsafe libc routines run in `dg` after threads start.
 
 ### 1.38 `rfile_write()` with `n == 0` calls `memcpy(nullptr, ...)` and hides failure
 
-**Open (P3), found by reading at `e9fa929e`.** Calling
+**In progress (P3), found by reading at `e9fa929e`.** Calling
 [`rfile_write()`][rf-write] with `n == 0` on an unallocated or
 failed raw file invokes undefined behavior and returns `0`.
 
