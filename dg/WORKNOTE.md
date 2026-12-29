@@ -14652,3 +14652,15 @@ measures of the moves into ty, steps 458 to 464.
   sanitizer's server is run so.
 - **Left**: the `make tsan` of `../sm/sm1`, `../sm/sm3` and
   `../aa` do not preload it.
+
+## 515. A `TRUNCATE` rolled back to a savepoint leaves the table usable
+
+- **Was**: with an exclusive lock from before the savepoint, the
+  `TRUNCATE` used the outer level's handle and moved it to the
+  new store. `ROLLBACK TO` dropped that store and kept the
+  handle, so the next statement failed (dg issue 108).
+- **Now**: `smstore_truncate()` gives the handle the current
+  nesting level, and `close_subxact_tables()` closes it. sm keeps
+  the lock, so the next open does not wait.
+- **Test**: `test/truncate_savepoint.sql`, row store and column
+  store. PostgreSQL 18.6 prints the same.

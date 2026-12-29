@@ -1474,6 +1474,70 @@ target in a regular suite, so that it does not break unseen.
 
 [spill-new]: sm/sm0/test/test_spill.cc#L41
 
+### 1.36 A cancel or a timeout does not stop ANALYZE
+
+**Open (P3), found by reading, and reproduced on digres at
+`5a1430f9`.** `ANALYZE` of a table goes on to its end after a
+cancel or a `statement_timeout`. Then it succeeds, with no error:
+the request is lost. PostgreSQL 18.6 stops at once.
+
+**Measured** on the debug build, on a row store table of
+3,000,000 rows of about 270 bytes, with
+`default_statistics_target` 10000:
+
+| `ANALYZE` | digres | PostgreSQL 18.6 |
+| --- | --- | --- |
+| `statement_timeout` of 50 ms | succeeds after 6.9 s | fails after 52 ms |
+| `pg_cancel_backend()` after about 0.3 s | succeeds after 7.1 s | fails after 325 ms |
+
+- With the default target, 100, the same table takes 0.1 s, so
+  the wait is short. A table of 1,000,000 short rows took 0.7 s.
+- `ANALYZE r, c` with a timeout of 50 ms ran for 0.7 s and
+  succeeded too. So a cancel is not seen between two tables.
+
+**Reproduce:**
+
+```sql
+CREATE TABLE w (a int PRIMARY KEY, b text);
+INSERT INTO w SELECT g, repeat(md5(g::text), 8)
+  FROM generate_series(1, 3000000) g;
+SET default_statistics_target = 10000;
+SET statement_timeout = 50;
+ANALYZE w;   -- must fail with 57014, and it succeeds
+```
+
+**Cause.**
+
+1. No loop in `sm/sm3/src/analyze` polls `sm_should_stop()`:
+   [`read_runs()`][an-runs], [`read_slots()`][an-slots] and
+   [`sample_columnar()`][an-col] read to their end. Only a wait
+   inside the call, as for a lock, ends on an interrupt.
+2. digres calls it through [`waiting()`][an-dg], which acts on an
+   interrupt only if the call fails with `SM_ERR_INTERRUPTED`.
+   After a success nothing calls `CHECK_FOR_INTERRUPTS()`.
+
+**What closes it.**
+
+1. Poll `sm_should_stop()` in the sampler, once every some
+   hundred rows and once a row group, and fail with
+   `SM_ERR_INTERRUPTED`. Poll it in the loop over the columns
+   too. `ANALYZE` writes nothing before its end, so a call that
+   stops leaves nothing to undo.
+2. Call `CHECK_FOR_INTERRUPTS()` after each table in
+   `smstore.c`.
+
+Do not poll the pending bits: `waiting()` calls again, from the
+start, after an interrupt that stops nothing.
+
+**Tests to add.** `sm/sm3/test`: an interrupt raised before the
+call, and one raised part way, on both storages. `dg/test`: a
+`statement_timeout` that fails an `ANALYZE`.
+
+[an-runs]: sm/sm3/src/analyze/sample.cc#L92
+[an-slots]: sm/sm3/src/analyze/sample.cc#L177
+[an-col]: sm/sm3/src/analyze/sample.cc#L435
+[an-dg]: dg/src/backend/access/sm/smstore.c#L7581
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
@@ -5049,14 +5113,15 @@ server that exits at once, the fixed script failed in 1 s, not
 
 ### dg issue 108: a TRUNCATE rolled back to a savepoint breaks the table
 
-**In progress 2026-12-29 (P2), on `wip-truncate-savepoint`.**
-Found by a comparison with PostgreSQL 18.6 at `2976420f`. After `ROLLBACK TO` undoes a `TRUNCATE`, the next
-statement on the table fails with `XX000`, "could not scan a
-table: store N does not exist". It needs an `ACCESS EXCLUSIVE`
+**Fixed 2026-12-29 (was P2)**, [`dg/WORKNOTE.md`](dg/WORKNOTE.md)
+step 515. Found by a comparison with PostgreSQL 18.6 at
+`2976420f`. After `ROLLBACK TO` undid a `TRUNCATE`, the next
+statement on the table failed with `XX000`, "could not scan a
+table: store N does not exist". It needed an `ACCESS EXCLUSIVE`
 lock on the table from before the savepoint: an earlier
 `TRUNCATE`, or `LOCK TABLE`. Row store and column store tables
-both fail. The transaction aborts, and no row is lost. A commit
-with no other use of the table keeps the right rows.
+both failed. The transaction aborted, and no row was lost. A
+commit with no other use of the table kept the right rows.
 
 **Reproduce:**
 
@@ -5084,13 +5149,14 @@ SELECT count(*) FROM t;   -- must be 2
 With no exclusive lock before the savepoint, the handle is the
 subtransaction's own, and it works.
 
-**What closes it.** `smstore_truncate()` marks the handle it
-truncated with the current nesting level, so that the rollback
-closes it. The table lock is sm's and stays with the outer level.
-Check that a handle an open cursor holds is still kept.
+**The fix.** `smstore_truncate()` gives the handle it truncates
+the current nesting level, so the rollback closes it. The next
+use opens one afresh. sm keeps the outer level's lock, so that
+open does not wait. The cost is one assignment a `TRUNCATE`.
 
-**Tests to add.** `dg/test`, a `.sql` file: the case above, two
-`TRUNCATE`s, and an insert after the rollback, on both storages.
+**Test.** `dg/test/truncate_savepoint.sql`, on both storages.
+sm's own tests cannot show it: the fault was in digres's list of
+handles.
 
 [trunc-dg]: dg/src/backend/access/sm/smstore.c#L7990
 [trunc-close]: dg/src/backend/access/sm/smstore.c#L586

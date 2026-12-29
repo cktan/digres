@@ -7995,6 +7995,18 @@ void smstore_truncate(Relation rel) {
     ereport(ERROR, (errcode(ERRCODE_UNDEFINED_TABLE),
                     errmsg("relation \"%s\" does not exist",
                            RelationGetRelationName(rel))));
+
+  /*
+   * The handle is this subtransaction's from here, even one an outer level
+   * opened: a rollback drops the new store the truncate moves it to, and
+   * must close it (close_subxact_tables()).  sm keeps the outer level's
+   * lock, so the next use opens the table afresh with no wait.
+   */
+  std::vector<open_table_t> &handles = open_tables()[oid];
+
+  for (open_table_t &ot : handles)
+    if (ot.tbl == tbl)
+      ot.level = GetCurrentTransactionNestLevel();
   if (sm_tbl_truncate(tbl) != 0)
     sm_error("truncate a table");
 
@@ -8003,8 +8015,6 @@ void smstore_truncate(Relation rel) {
    * truncated it knows: close the transaction's other handles of it, so the
    * next use opens one afresh.
    */
-  std::vector<open_table_t> &handles = open_tables()[oid];
-
   for (size_t i = 0; i < handles.size();) {
     if (handles[i].tbl != tbl) {
       sm_tbl_close(handles[i].tbl);
