@@ -374,7 +374,6 @@ static sm_source_t *open_sm_source(fx_run_t *run, uint64 *batches, Relation rel,
                       std::vector<ty_chunk_vec_t>(attnums.size()),
                       std::vector<std::shared_ptr<const void>>(attnums.size()),
                       {},
-                      {},
                       batches};
   // A decimal64 column of sm holds its scale below its value; a text key is
   // numbered.
