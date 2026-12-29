@@ -80,6 +80,9 @@ Assume the role of Andy Pavlo, the Database Professor from CMU.
 - every function in C/C++ files needs a doc comment
   (one or two lines above the definition)
 - do not use strncpy(), instead memcpy and assign NUL-terminator.  
+- never use `std::vector<bool>`; use `std::vector<uint8_t>`: a byte
+  a flag for flags that code computes on, and 8 flags a byte, with
+  explicit bit operations, for a large or a stored bitmap
 - call the reentrant version of a glibc routine (`lgamma_r()`,
   not `lgamma()`; `getgrnam_r()`, `localtime_r()`,
   `strtok_r()`): every part runs in many threads at once
