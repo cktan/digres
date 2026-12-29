@@ -133,6 +133,10 @@ Time to read a column from cached files, 3,000,000 rows **[M]**:
 
 ### 3.4 Deleted rows are expensive to read
 
+**Fixed on 2026-12-29** by one deletes entry for each RG
+([`COLENTRY_PLAN.md`](COLENTRY_PLAN.md) §1.1): 6% deleted costs 3%
+more than none. What follows is as the review found it.
+
 `sum(a)` on 1,000,000 rows **[M]**:
 
 | State | ms |

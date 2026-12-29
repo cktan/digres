@@ -1,9 +1,8 @@
 # COLENTRY_PLAN: what RocksDB holds for each RG and each CG
 
 Status: a plan of 2026-12-29. Step 1, the baseline, is done.
-Part A is built: step 2, the flag bytes; step 3, the RG's lock
-before the row's; step 4, the deletes entry; and step 5, the fold
-and the markers removed. Part B is not begun.
+Part A is built and measured: §1.1 has the numbers. Part B is not
+begun.
 [`COLSTORE.md`](COLSTORE.md) is the design of record.
 
 The plan has two parts, and part A comes first:
@@ -61,6 +60,23 @@ its own:
   that dropped none took 12.9 ms.
 
 Part B has no measurement yet. Its first step makes one.
+
+### 1.1 Part A, measured
+
+The same runs, with the deletes entry, on 2026-12-29:
+
+| Deleted | At once, ms | 60 s later, ms | Before, 60 s later, ms |
+| --: | --: | --: | --: |
+| 0% | 8.6 (7.0) | 8.6 (7.2) | 10.2 |
+| 0.5% | 8.1 (7.4) | 8.3 (7.1) | 11.2 |
+| 1% | 9.4 (7.4) | 8.6 (7.2) | 13.4 |
+| 6% | 8.1 (7.3) | 8.9 (7.5) | 23.0 |
+| 19% | 8.6 (7.0) | 9.4 (7.3) | 49.6 |
+
+- **6% deleted costs 3% more than 0%**, a minute later. The goal
+  was 10% at most.
+- **The medians move by about 1 ms from run to run**, so the
+  rows of this table differ by little more than noise.
 
 ---
 
@@ -370,7 +386,8 @@ suites. Benchmarks use the release build.
 5. **Remove the fold and the markers.** Do §4.5. → verify: no
    code or document names them; the suites pass.
 6. **Measure again.** → verify: 6% deleted costs at most 10% more
-   than 0%, and a scan with no deleted row is not slower.
+   than 0%, and a scan with no deleted row is not slower. → done
+   on 2026-12-29: §1.1.
 
 **Part B**
 

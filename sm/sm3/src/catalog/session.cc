@@ -782,9 +782,13 @@ static void reap_after_commit(session_t *s, const std::vector<uint64_t> &nsps) {
 
 /* Commit; after a drop of a table, sweep for orphan sequences. */
 int commit(session_t *s) {
-  // A commit that cannot write its deletes does not commit.
+  // A commit that cannot write its deletes aborts, as one that fails later:
+  // the caller has no transaction after it.
   if (col_flush_deletes(s) != 0) {
-    return -1;
+    const sm1::errnum_t e = sm1::errnum();
+    const std::string msg = sm1::errmsg();
+    (void)abort(s);
+    return sm1::seterr(e, msg);
   }
   // Taken first: a failed commit, and the sweep's own, clear it.
   std::vector<uint64_t> nsps = std::move(s->drop_nsps);
