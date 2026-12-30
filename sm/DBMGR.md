@@ -1058,6 +1058,11 @@ log over zeros.
   With none being made it is zeroed in place. If the rename
   fails, as when the spare's database was dropped, the log is
   made the long way.
+- **The zeroing stops when nobody wants the spare.**
+  `sm1::rmdb` stops the thread, if the spare is in the
+  database's directory, before it removes the directory
+  (`walfs_drop_dir`). A detach stops it too. The thread looks at
+  a flag before each 1 MB.
 - **A directory's first log starts no spare,** so a database that
   never switches logs writes no second 64 MB. It removes a spare
   a crash left there. RocksDB ignores such a file until then.

@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -647,6 +648,128 @@ TEST_CASE("only WSL's kernels zero-fill new logs") {
     CHECK(prealloc_kept(env) == 0);
     REQUIRE(sm1::detach(env, 1) == 0);
   }
+}
+
+/* Append a small record to f and sync it, wal_often_syncs times. */
+void commit_often(rocksdb::FSWritableFile *f) {
+  rocksdb::IOOptions io;
+  for (uint64_t i = 0; i < wal_often_syncs; i++) {
+    REQUIRE(f->Append("record", io, nullptr).ok());
+    REQUIRE(f->Sync(io, nullptr).ok());
+  }
+}
+
+/* Whether path is there within 10 seconds. */
+bool comes_up(const std::string &path) {
+  for (int i = 0; i < 10000 && !std::filesystem::exists(path); i++) {
+    usleep(1000);
+  }
+  return std::filesystem::exists(path);
+}
+
+/* Whether this process has a spare log open, deleted or not. */
+bool spare_is_open() {
+  std::error_code ec;
+  for (const auto &e : std::filesystem::directory_iterator("/proc/self/fd")) {
+    std::string to = std::filesystem::read_symlink(e.path(), ec).string();
+    if (!ec && to.find(wal_spare_name) != std::string::npos) {
+      return true;
+    }
+  }
+  return false;
+}
+
+TEST_CASE("a spare log being zeroed is stopped, not waited for") {
+  // Verify that the spare's thread ends early once nobody wants the spare
+  // (../DBMGR.md section 8.4). At 512 MB, with a pause of 10 ms after each
+  // 1 MB, it would take 5 s at least to end by itself.
+  // 1. Start a spare in one directory of two.
+  // 2. Drop the other directory: the spare is still being made.
+  // 3. Drop its own: the spare is gone, and its thread, within 3 s.
+  // 4. Start one again there, and end the Env: the same.
+  const uint64_t bytes = 512ULL << 20;
+  tmpdir_t tmp;
+  const std::string dir = std::string(tmp.path()) + "/a";
+  const std::string other = std::string(tmp.path()) + "/b";
+  const std::string spare = dir + "/" + wal_spare_name;
+  std::filesystem::create_directory(dir);
+  std::filesystem::create_directory(other);
+  std::unique_ptr<rocksdb::Env> env = walfs_env(bytes, wal_fill_t::reserve);
+  auto start_spare = [&] {
+    std::unique_ptr<rocksdb::FSWritableFile> f;
+    REQUIRE(env->GetFileSystem()
+                ->NewWritableFile(dir + "/000001.log", rocksdb::FileOptions(),
+                                  &f, nullptr)
+                .ok());
+    commit_often(f.get());
+    REQUIRE(comes_up(spare));
+  };
+  // Seconds that f takes.
+  auto seconds = [](auto f) {
+    auto from = std::chrono::steady_clock::now();
+    f();
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                         from)
+        .count();
+  };
+
+  // 1.
+  start_spare();
+  // 2.
+  walfs_drop_dir(env.get(), other);
+  CHECK(std::filesystem::exists(spare));
+  CHECK(spare_is_open());
+  // 3.
+  CHECK(seconds([&] { walfs_drop_dir(env.get(), dir); }) < 3);
+  CHECK(!std::filesystem::exists(spare));
+  CHECK(!spare_is_open());
+  // 4.
+  start_spare();
+  CHECK(seconds([&] { env.reset(); }) < 3);
+  CHECK(!std::filesystem::exists(spare));
+  CHECK(!spare_is_open());
+}
+
+TEST_CASE("a database is dropped while its next log is zeroed") {
+  // Verify that sm1::rmdb stops the thread that zeroes a spare in the
+  // database's directory, before it removes the directory: the thread could
+  // make the file again there, or write on into a deleted one.
+  // 1. Off WSL, commit often to a database, until its spare is being made.
+  // 2. Close and drop it, at once.
+  // 3. Its directory is gone, and nothing has the spare open.
+  wsl_is_t off_wsl(0);
+  tmpdir_t tmp;
+  REQUIRE(sm1::init(tmp.path()) == 0);
+  sm1::env_t *env = nullptr;
+  REQUIRE(sm1::attach(tmp.path(), env, nullptr) == 0);
+  REQUIRE(sm1::mkdb(env, "d") == 0);
+  uint64_t id = 0;
+  REQUIRE(sm1::dbid(env, "d", &id) == 0);
+  const std::string dir = env_db_path(env, id);
+
+  // 1.
+  sm1::session_t *s = nullptr;
+  REQUIRE(sm1::opendb(env, "d", s, nullptr) == 0);
+  uint64_t store = 0;
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::mkstore(s, store) == 0);
+  REQUIRE(sm1::commit(s) == 0);
+  for (uint64_t i = 0; i < 2 * wal_often_syncs; i++) {
+    REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+    put(s, store, std::to_string(i), "v");
+    REQUIRE(sm1::commit(s) == 0);
+    if (std::filesystem::exists(dir + "/" + wal_spare_name)) {
+      break;
+    }
+  }
+  REQUIRE(comes_up(dir + "/" + wal_spare_name));
+  // 2.
+  REQUIRE(sm1::closedb(s) == 0);
+  REQUIRE_MESSAGE(sm1::rmdb(env, "d") == 0, sm1::errmsg());
+  // 3.
+  CHECK(!std::filesystem::exists(dir));
+  CHECK(!spare_is_open());
+  REQUIRE(sm1::detach(env, 0) == 0);
 }
 
 TEST_CASE("a new log is the spare a background thread zeroed") {

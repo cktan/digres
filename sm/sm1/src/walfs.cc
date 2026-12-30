@@ -70,9 +70,10 @@ bool is_wal(const std::string &fname) {
  * whether all of it was. A log left short grows as RocksDB writes it,
  * which costs a sync more, not a record. With gently, sync each 1 MB and
  * pause after it: one sync of it all would hold up every commit meanwhile.
+ * Once *stop is set, if stop is given, end within 1 MB: not all of it was.
  */
-bool zero_fill(const std::string &fname, uint64_t bytes, int flags,
-               bool gently) {
+bool zero_fill(const std::string &fname, uint64_t bytes, int flags, bool gently,
+               const std::atomic<bool> *stop) {
   static const char zeros[1 << 20] = {};
   // A descriptor of our own: RocksDB's writes from offset 0 on its.
   int fd = open(fname.c_str(), O_WRONLY | O_CLOEXEC | flags, 0644);
@@ -81,6 +82,11 @@ bool zero_fill(const std::string &fname, uint64_t bytes, int flags,
   }
   uint64_t off = 0;
   while (off < bytes) {
+    if (stop && stop->load(std::memory_order_relaxed)) {
+      // Nobody takes the file now: a last sync would be for nothing.
+      close(fd);
+      return false;
+    }
     size_t n = bytes - off < sizeof(zeros) ? bytes - off : sizeof(zeros);
     ssize_t w = pwrite(fd, zeros, n, static_cast<off_t>(off));
     if (w <= 0) {
@@ -198,13 +204,8 @@ public:
   /* The name RocksDB knows this file system by. */
   const char *Name() const override { return kClassName(); }
 
-  /* Wait for the spare's thread, and remove what it made. */
-  ~walfs_t() override {
-    std::string spare = take_spare(true);
-    if (!spare.empty()) {
-      unlink(spare.c_str());
-    }
-  }
+  /* Stop the spare's thread, and remove what it made. */
+  ~walfs_t() override { drop_spare(nullptr); }
 
   /*
    * Make the file. A log takes the spare. With none, it is reserved, or
@@ -237,7 +238,7 @@ public:
       if (reserved) {
         reserve(fname, m_prealloc_bytes);
       } else {
-        (void)zero_fill(fname, m_prealloc_bytes, 0, false);
+        (void)zero_fill(fname, m_prealloc_bytes, 0, false, nullptr);
       }
       made_log(fname, result);
     }
@@ -261,6 +262,29 @@ public:
     // should wait for. pthread_create fails with a code, not a throw,
     // in this RocksDB callback (sm/CODE.md section 5).
     m_zeroing = 0 == pthread_create(&m_zeroer, nullptr, zero_main, this);
+  }
+
+  /*
+   * Remove the spare, if it is in the directory *dir, or wherever it is if
+   * dir is null, and forget *dir. One being made is stopped, not waited
+   * for: that is 64 MB, with a pause after each 1 MB.
+   */
+  void drop_spare(const std::string *dir) {
+    std::lock_guard<std::mutex> guard(m_mutex);
+    if (dir) {
+      m_dirs.erase(*dir);
+    }
+    if (!m_zeroing || (dir && dir_of(m_spare) != *dir)) {
+      return;
+    }
+    m_stop.store(true, std::memory_order_relaxed);
+    pthread_join(m_zeroer, nullptr);
+    m_stop.store(false, std::memory_order_relaxed);
+    m_zeroing = false;
+    if (m_spare_ok) {
+      // It was done; its thread removes one that is not.
+      unlink(m_spare.c_str());
+    }
   }
 
 private:
@@ -328,9 +352,9 @@ private:
     // Off WSL no log waits for the spare, and commits run meanwhile.
     fs->m_spare_ok =
         zero_fill(fs->m_spare, fs->m_prealloc_bytes, O_CREAT | O_TRUNC,
-                  wal_fill_t::reserve == fs->m_fill);
+                  wal_fill_t::reserve == fs->m_fill, &fs->m_stop);
     if (!fs->m_spare_ok) {
-      // The disk is full, say: give back what it took.
+      // The disk is full, say, or it was stopped: give back what it took.
       unlink(fs->m_spare.c_str());
     }
     fs->m_spare_done.store(true, std::memory_order_release);
@@ -339,12 +363,13 @@ private:
 
   uint64_t m_prealloc_bytes;
   wal_fill_t m_fill;
-  std::mutex m_mutex;      /* guards all below, but m_spare_ok, _done */
+  std::mutex m_mutex;      /* guards all below, but m_spare_ok, atomics */
   pthread_t m_zeroer;      /* the spare's, joined to take it */
   bool m_zeroing = false;  /* whether m_zeroer is yet to be joined */
   std::string m_spare;     /* the spare's path; fixed while zeroing */
   bool m_spare_ok = false; /* written by m_zeroer, read after join */
   std::atomic<bool> m_spare_done{false}; /* set as m_zeroer ends */
+  std::atomic<bool> m_stop{false};       /* tells m_zeroer to end early */
   std::set<std::string> m_dirs;          /* directories that have had a log */
 };
 
@@ -457,6 +482,16 @@ std::unique_ptr<rocksdb::Env> walfs_env(uint64_t prealloc_bytes,
                                         wal_fill_t fill) {
   return rocksdb::NewCompositeEnv(std::make_shared<walfs_t>(
       rocksdb::FileSystem::Default(), prealloc_bytes, fill));
+}
+
+/* Remove dir's spare, its thread stopped first; see walfs.h. */
+void walfs_drop_dir(rocksdb::Env *env, const std::string &dir) {
+  if (nullptr == env) {
+    return;
+  }
+  if (walfs_t *fs = env->GetFileSystem()->CheckedCast<walfs_t>()) {
+    fs->drop_spare(&dir);
+  }
 }
 
 } // namespace sm1_internal

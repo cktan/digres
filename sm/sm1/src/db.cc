@@ -230,10 +230,15 @@ int rmdb(sm1::env_t *env, const char *dbname) {
     return set_status_error(s, "write root db");
   }
 
+  // Stop the thread that zeroes the database's next log: it would write
+  // to the directory as it is removed.
+  const std::string path = env_db_path(env, dbid);
+  walfs_drop_dir(env->wal_env.get(), path);
+
   // Destroy the directory. If this fails the database is
   // already gone by name, and the next sm1::attach sweeps the
   // directory; the error still reports that it is left.
-  return env_destroy_db_dir(env_db_path(env, dbid));
+  return env_destroy_db_dir(path);
 }
 
 /* sm1::lsdb, minus the out-of-memory guard. */

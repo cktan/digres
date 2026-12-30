@@ -66,6 +66,13 @@ std::unique_ptr<rocksdb::Env> walfs_env(uint64_t prealloc_bytes,
                                         wal_fill_t fill = wal_fill_t::zeros);
 
 /*
+ * Before the directory dir of a database is removed: remove the spare in it,
+ * if it is there, and stop the thread that makes it, so nothing writes to dir
+ * any more. No log in dir may be open. env is of walfs_env, or null for none.
+ */
+void walfs_drop_dir(rocksdb::Env *env, const std::string &dir);
+
+/*
  * Time a sync after a small append and after a small overwrite, in a
  * scratch file in dir, the medians in microseconds into *append_us and
  * *overwrite_us. Returns 0, or -1 if the file could not be written.

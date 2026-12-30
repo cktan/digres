@@ -1847,44 +1847,37 @@ keep the queue busy at will.
 
 ### 1.45 `walfs_t` races `sm1::rmdb()`, steals spares across databases, and stalls shutdown
 
-**Open (P2), in progress since 2026-12-30, found by reading at
-`0fa4d1cc`.** One
-[`walfs_t`][walfs-env] instance serves every database in an
-`env_t`, with a single background thread `m_zeroer` and one
-`m_spare` path. Three problems result after `b0445ab7` added
-gentle zero-filling (64 MB, `fdatasync()` + 10 ms pause per MB,
-taking at least 640 ms):
+**Fixed 2026-12-30 (was P2). Found by reading at `0fa4d1cc`,
+reproduced on `7b2fbbbb`.** One thread zeroes the next log ahead,
+as a spare, for every database of a home
+([`walfs_t`][walfs-env]). It takes 640 ms at least for 64 MB,
+and nothing could stop it.
 
-1. **`sm1::rmdb()` races `m_zeroer`.** [`rmdb()`][sm1-rmdb]
-   closes the idle `db_t` and removes its directory via
-   `env_destroy_db_dir()` without stopping or joining
-   `m_zeroer`. If `m_zeroer` opens (`O_CREAT | O_TRUNC`) or
-   writes `<db_dir>/sm_walspare` while `remove_all()` runs,
-   `sm1::rmdb()` can fail with `ENOTEMPTY`, or `m_zeroer` keeps
-   writing and syncing up to 64 MB into an unlinked file on disk.
-2. **Cross-database spare theft.** [`take_spare()`][walfs-take]
-   never checks whether `dir_of(m_spare) == dir_of(fname)`. A
-   second database's `NewWritableFile()` claims the first
-   database's finished `sm_walspare` and renames it across
-   database directories via `ReuseWritableFile()`. `m_dirs` also
-   retains dropped database directories until `env_t` detaches.
-3. **Uninterruptible shutdown stall.** [`~walfs_t()`][walfs-dtor]
-   calls `take_spare(true)` and joins `m_zeroer` with no stop
-   flag. `sm1::detach()` and server shutdown block for the full
-   remaining gentle zero-fill only to `unlink()` the spare.
+1. **`sm1::rmdb()` did not stop the thread.** The thread wrote
+   on into a file that was deleted, up to 64 MB. It could also
+   make the file as the directory was removed, and the drop
+   would then fail. That second case is by reading alone.
+2. **A detach, and so a shutdown, waited for the thread,** only
+   to delete the spare.
 
-**What closes it.** Add an atomic stop flag that `zero_fill()`
-checks each 1 MB (and before `usleep()`), expose a cancel-for-dir
-call that `rmdb()` invokes before removing a database directory,
-and have `take_spare()` match `dir_of(fname)` (or keep spares per
-database). Add tests in `sm/sm1/test/test_crash.cc` for dropping
-a database while its spare is zeroing and for two databases
-sharing one `walfs_env()`.
+**Fix.** `zero_fill()` looks at a stop flag before each 1 MB.
+`walfs_t::drop_spare()` sets it, joins the thread and removes the
+spare. `~walfs_t()` calls it, and so does `rmdb()`, through
+`walfs_drop_dir()`, for the directory that it is to remove.
 
-[walfs-env]: sm/sm1/src/env.cc#L289
-[sm1-rmdb]: sm/sm1/src/db.cc#L237
-[walfs-take]: sm/sm1/src/walfs.cc#L304
-[walfs-dtor]: sm/sm1/src/walfs.cc#L202
+**Not a fault: a database's log takes another's spare.** That is
+the design ([`DBMGR.md`](sm/DBMGR.md) §8.4): a home has one
+spare, and any database's next log takes it by a rename. If only
+its own database could take it, an idle database would keep the
+one spare from a busy one. If the rename fails, the log is made
+the long way.
+
+**Tests.** Two cases in `sm/sm1/test/test_crash.cc`: "a spare log
+being zeroed is stopped, not waited for", and "a database is
+dropped while its next log is zeroed". Both fail without the fix.
+`rel` and dg cannot express it, as they do not see the thread.
+
+[walfs-env]: sm/sm1/src/walfs.cc
 
 ### 1.46 `InterruptsStopWork()` consumes cancel/die bits under holdoff, so later waits miss them
 
