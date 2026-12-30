@@ -658,7 +658,9 @@ of the version that it rewrites (§11.2).
   plain.
 - **The `_id` CG is like any other CG.** It has a zonemap and a
   filter key (§6), and nothing more. There is no map from `_id`
-  to `rg_id`.
+  to `rg_id`. A batch scan, which fx reads, gives no `_id`: it
+  does not read the `_id` CG, and takes the row count from the RG
+  key.
 - **The `_id` ranges of RGs can overlap.** An updated row has a
   dead copy in an old RG, and a later seal puts its new version
   into a new RG. The deletes entries decide which copy is
@@ -1303,7 +1305,7 @@ All access is by scan. A scan takes three things from digres:
 | Input | What it is |
 | --- | --- |
 | a snapshot | as every scan takes |
-| the projection | the set of columns that the plan needs; the scan reads only their CGs, and the `_id` CG |
+| the projection | the set of columns that the plan needs; the scan reads only their CGs, and the `_id` CG if it gives rows (a batch scan does not) |
 | the bounds | a conjunction of bounds, one or more for each column: a range (`lo` and `hi`, each inclusive, exclusive or open), an `IN` set, `IS NULL` or `IS NOT NULL` |
 
 - **digres derives the bounds when the scan begins**

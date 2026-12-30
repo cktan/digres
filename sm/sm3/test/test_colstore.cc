@@ -10030,3 +10030,86 @@ TEST_CASE("the sealer keeps a job whose session does not open") {
   CHECK(soon([&] { return row_groups(db, c) == 1; }));
   sm3::sealer_detach(db.cat);
 }
+
+// Verify a batch scan does not read the _id files, and a row scan does
+// (ISSUE 2.19).
+// 1. Make two row groups and five delta rows, and delete a row of the
+//    first row group.
+// 2. Remove the _id file of each row group from the disk.
+// 3. A batch scan of a gives each live row once: the deleted row is
+//    flagged, and the row counts are right.
+// 4. A row scan fails, as it gives each row's _id.
+TEST_CASE("a batch scan does not read the _id files") {
+  constexpr int r = 100;
+  col_db_t db(r);
+  db.begin();
+  const uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. The rows.
+  for (int g = 0; g < 2; g++) {
+    insert_rows(db, c, g * r, (g + 1) * r);
+    REQUIRE(seal(db.ss, c));
+  }
+  insert_rows(db, c, 2 * r, 2 * r + 5);
+  delete_ids(db, c, {where(db, c, 3).second});
+  REQUIRE(row_groups(db, c) == 2);
+  // 2. The files.
+  std::vector<std::filesystem::path> gone;
+  for (const auto &e :
+       std::filesystem::recursive_directory_iterator(db.path())) {
+    if (e.is_regular_file() && e.path().extension() == ".id" &&
+        e.path().string().find("/colstore/") != std::string::npos) {
+      gone.push_back(e.path());
+    }
+  }
+  REQUIRE(gone.size() == 2);
+  for (const auto &path : gone) {
+    REQUIRE(std::filesystem::remove(path));
+  }
+  // 3. The batch scan.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+  sm3::scan_t *scan = nullptr;
+  REQUIRE(sm3::tbl_scan_columns(t, {true, false}, {}, 0, UINT64_MAX, scan) ==
+          0);
+  std::vector<int> seen(2 * r + 5, 0);
+  std::vector<uint32_t> sizes;
+  for (;;) {
+    ty_chunk_vec_t vec{};
+    std::shared_ptr<const void> owner;
+    std::vector<uint8_t> dead;
+    const int rc = next_vec(scan, 0, 100, vec, owner, dead);
+    REQUIRE_MESSAGE(rc >= 0, sm1::errmsg());
+    if (1 == rc) {
+      break;
+    }
+    sizes.push_back(vec.n);
+    for (uint32_t i = 0; i < vec.n; i++) {
+      if (!dead.empty() && dead[i]) {
+        continue;
+      }
+      int32_t a;
+      memcpy(&a,
+             static_cast<const uint8_t *>(vec.values) +
+                 (vec.codes ? vec.codes[i] : i) * sizeof a,
+             sizeof a);
+      REQUIRE((a >= 0 && a < 2 * r + 5));
+      seen[a]++;
+    }
+  }
+  sm3::tbl_scanend(scan);
+  CHECK(sizes == std::vector<uint32_t>{r, r, 5});
+  for (int a = 0; a < 2 * r + 5; a++) {
+    CHECK(seen[a] == (3 == a ? 0 : 1));
+  }
+  // 4. The row scan.
+  REQUIRE(sm3::tbl_scan_columns(t, {true, false}, {}, 0, UINT64_MAX, scan) ==
+          0);
+  uint64_t id;
+  std::string_view tuple;
+  CHECK(sm3::tbl_scannxt(scan, id, tuple) == -1);
+  sm3::tbl_scanend(scan);
+  sm3::tbl_close(t);
+  sm3::rollback(db.ss, 0);
+}

@@ -16,6 +16,7 @@
 # 9. Verify min and max of a real give back a signaling NaN's bits.
 # 10. Verify aggregates over a join of two column store tables.
 # 11. Verify the planner's rows and cost for an aggregate on fx.
+# 12. Verify an aggregate on fx does not read the _id files.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 digres=${DIGRES:-$root/dg/build/digres}
@@ -631,5 +632,28 @@ n=$(estimate rows "$by_id ORDER BY 2" 'Sort')
 fits=$(estimate cost "$by_id" 'Custom Scan (FX')
 spills=$(PGOPTIONS='-c work_mem=64kB' estimate cost "$by_id" 'Custom Scan (FX')
 ((fits < spills)) || { echo "costs: $fits in memory, $spills with a spill"; exit 1; }
+
+# 12. An aggregate on fx does not read the _id files (ISSUE 2.19).
+# 1. Keep the answers of an aggregate, one with a key, and a join.
+# 2. Remove every _id file of the server's column store tables: no
+#    statement after this part may need one.
+# 3. The three give the same answers.
+# 4. PostgreSQL's executor, which a HAVING calls for, fails: the files
+#    are gone, and its scan gives each row's _id.
+no_ids=("SELECT count(*), sum(a), max(b) FROM fx_est"
+  "SELECT few, sum(a) FROM fx_est GROUP BY few ORDER BY 1"
+  "SELECT count(*) FROM fx_est x JOIN fx_est y ON x.id = y.id")
+for _ in $(seq 300); do
+  [[ $(batches "SELECT count(a) FROM fx_est") -ge 2 ]] && break
+  sleep 0.1
+done
+for stmt in "${no_ids[@]}"; do q -c "$stmt"; done > "$work/ids.before"
+[[ -n $(find "$work/data" -path '*/colstore/*' -type f -name '*.id' -print -delete) ]]
+for stmt in "${no_ids[@]}"; do q -c "$stmt"; done > "$work/ids.after"
+diff -u "$work/ids.before" "$work/ids.after"
+if q -c "SELECT sum(a) FROM fx_est HAVING count(*) > 0" > /dev/null; then
+  echo "a row scan did not need the _id files"
+  exit 1
+fi
 
 echo "fx_scan: PASSED ($work)"

@@ -284,7 +284,7 @@ struct rg_read_t {
   std::vector<sm2::cg_t *> cgs; /* by column; nullptr: not read */
   /* By column: added since, no CG here, read as its missing value. */
   std::vector<uint8_t> added;
-  sm2::cg_t *ids = nullptr;
+  sm2::cg_t *ids = nullptr;     /* the _id CG; nullptr: not read */
   std::vector<uint8_t> deleted; /* col_dead's flags by rno; empty: none */
   uint32_t ndeleted = 0;        /* the rows of deleted set */
 
@@ -298,11 +298,11 @@ void rg_read_close(rg_read_t &r);
 /*
  * Read version ver of row group rg_id, with metadata meta, for a
  * scan of table: the CGs of the columns in cols, every column if
- * cols is empty, and its rows deleted at the transaction's view.
- * Returns 0 or -1.
+ * cols is empty, the _id CG if with_ids, and its rows deleted at the
+ * transaction's view. Returns 0 or -1.
  */
 int rg_read_open(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
-                 const std::vector<uint8_t> &cols, rg_read_t &r);
+                 const std::vector<uint8_t> &cols, bool with_ids, rg_read_t &r);
 
 /*
  * The next live row of r, as datums into values and isnull, one per
@@ -401,8 +401,10 @@ int col_scan_open(table_t *table, std::vector<uint8_t> cols,
  * Open the next row group of c that may hold a row, as c->rg, and
  * set c->open: 0, 1 past the last row group, or -1. The caller
  * closes c->rg (rg_read_close) and clears c->open when it is done.
+ * With with_ids false c->rg has no _id CG: the caller must be done with
+ * c->rg before any call that gives a row by its _id.
  */
-int col_scan_advance(col_scan_t *c);
+int col_scan_advance(col_scan_t *c, bool with_ids = true);
 
 /*
  * The next row of the row groups: 0 with id, the row's datums and

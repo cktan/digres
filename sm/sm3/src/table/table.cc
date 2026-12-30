@@ -3660,7 +3660,9 @@ int tbl_vec_batch_next(scan_t *scan, std::span<const int32_t> attnums,
   const table_def_t &def = *scan->pin->def;
   while (scan->col) {
     auto *col = scan->col;
-    const int rc = col_scan_advance(col);
+    // A batch gives no _id: the _id CG is not read, and the row group's
+    // metadata has its row count.
+    const int rc = col_scan_advance(col, false);
     if (rc != 0) {
       if (rc < 0)
         return -1;
@@ -3669,7 +3671,7 @@ int tbl_vec_batch_next(scan_t *scan, std::span<const int32_t> attnums,
       break;
     }
     rg_read_t &rg = col->rg;
-    const uint32_t n = sm2::cg_rows(rg.ids);
+    const uint32_t n = rg.meta.rows;
     if (rg.ndeleted == n) {
       rg_read_close(rg);
       col->open = false;

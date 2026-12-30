@@ -650,13 +650,13 @@ namespace {
 
 /*
  * Read the CGs of version ver of row group rg_id, with metadata meta,
- * into r: the _id CG, and those of the columns in cols, every column
- * if cols is empty; not its rows deleted. ids, if not nullptr, is its
- * _id CG, read already, which r takes. Returns 0 or -1.
+ * into r: the _id CG if with_ids, and those of the columns in cols, every
+ * column if cols is empty; not its rows deleted. ids, if not nullptr, is
+ * its _id CG, read already, which r takes. Returns 0 or -1.
  */
 int rg_read_cgs(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
                 const std::vector<uint8_t> &cols, rg_read_t &r,
-                sm2::cg_t *ids = nullptr) {
+                bool with_ids = true, sm2::cg_t *ids = nullptr) {
   rg_read_close(r);
   r.ids = ids;
   const table_def_t &def = tbl_def(table);
@@ -668,13 +668,14 @@ int rg_read_cgs(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
   std::vector<uint8_t> in_rg(def.columns.size(), false);
   // 1. Each CG wanted: its file, checked against its RG key.
   for (const rg_col_t &c : r.meta.cols) {
-    bool want =
-        c.attnum < 0 ||
-        (static_cast<size_t>(c.attnum) < def.columns.size() &&
-         !def.columns[c.attnum].dropped &&
-         (cols.empty() ||
-          (static_cast<size_t>(c.attnum) < cols.size() && cols[c.attnum])));
-    if (!want || (c.attnum < 0 && r.ids)) {
+    bool want = c.attnum < 0
+                    ? with_ids && !r.ids
+                    : static_cast<size_t>(c.attnum) < def.columns.size() &&
+                          !def.columns[c.attnum].dropped &&
+                          (cols.empty() ||
+                           (static_cast<size_t>(c.attnum) < cols.size() &&
+                            cols[c.attnum]));
+    if (!want) {
       continue;
     }
     std::string file;
@@ -708,7 +709,7 @@ int rg_read_cgs(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
     r.added[a] = !in_rg[a] && !cd.dropped && cd.missing.has_value() &&
                  (cols.empty() || (a < cols.size() && cols[a]));
   }
-  if (!r.ids) {
+  if (with_ids && !r.ids) {
     return corrupt(rg_ver_name(rg_id, ver) + " has no _id CG");
   }
   return 0;
@@ -718,15 +719,15 @@ int rg_read_cgs(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
 
 /* Read a row group for a scan; see colstore.h. */
 int rg_read_open(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
-                 const std::vector<uint8_t> &cols, rg_read_t &r) {
+                 const std::vector<uint8_t> &cols, bool with_ids,
+                 rg_read_t &r) {
   // 1. Its CGs.
-  if (rg_read_cgs(table, rg_id, ver, std::move(meta), cols, r) != 0) {
+  if (rg_read_cgs(table, rg_id, ver, std::move(meta), cols, r, with_ids) != 0) {
     return -1;
   }
   // 2. Its rows deleted, at the transaction's view, as flags by
   //    rno (../COLSTORE.md §12).
-  return col_dead(table, rg_id, ver, sm2::cg_rows(r.ids), r.deleted,
-                  r.ndeleted);
+  return col_dead(table, rg_id, ver, r.meta.rows, r.deleted, r.ndeleted);
 }
 
 namespace {
@@ -1221,7 +1222,7 @@ int may_hold(col_scan_t *c, uint64_t rg_id, uint32_t ver,
 
 /* Open the next row group of c that may hold a row: col_scan_advance at
  * the snapshot it reads at. */
-int advance_rgs(col_scan_t *c) {
+int advance_rgs(col_scan_t *c, bool with_ids) {
   for (;;) {
     if (c->next >= c->rgs.size()) {
       return 1;
@@ -1239,7 +1240,7 @@ int advance_rgs(col_scan_t *c) {
       continue;
     }
     if (rg_read_open(c->table, f.rg_id, f.ver, std::move(meta), c->cols,
-                     c->rg) != 0) {
+                     with_ids, c->rg) != 0) {
       return -1;
     }
     c->open = true;
@@ -1262,12 +1263,12 @@ int advance_rgs(col_scan_t *c) {
  * their own: at the newest state, a row updated since would be dead in
  * its row group and missing from the delta store (ISSUE.md 1.25).
  */
-int col_scan_advance(col_scan_t *c) {
+int col_scan_advance(col_scan_t *c, bool with_ids) {
   if (!c->snapshot) {
-    return advance_rgs(c);
+    return advance_rgs(c, with_ids);
   }
   return at_snapshot(tbl_session(c->table), *c->snapshot,
-                     [&] { return advance_rgs(c); });
+                     [&] { return advance_rgs(c, with_ids); });
 }
 
 /* The next row of the row groups, as datums; see colstore.h. */
@@ -1518,7 +1519,8 @@ int col_lookup(table_t *table, uint64_t id, place_t &place,
     // 6. The row, from every CG of the version: its _id CG kept.
     sm2::cg_t *ids = r.ids;
     r.ids = nullptr;
-    if (rg_read_cgs(table, f.rg_id, f.ver, std::move(meta), {}, r, ids) != 0) {
+    if (rg_read_cgs(table, f.rg_id, f.ver, std::move(meta), {}, r, true, ids) !=
+        0) {
       return -1;
     }
     const size_t ncols = def.columns.size();
@@ -1713,7 +1715,7 @@ int col_compact(table_t *table, uint64_t rg_id, uint32_t ver, bool &done) {
   // 2. The live rows.
   rg_read_t r;
   defer { rg_read_close(r); };
-  if (rg_read_open(table, rg_id, ver, meta, {}, r) != 0) {
+  if (rg_read_open(table, rg_id, ver, meta, {}, true, r) != 0) {
     return j.give_up(-1);
   }
   // The next version is named at the start: its annex pointers name it.
@@ -1784,7 +1786,7 @@ int col_eliminate(table_t *table, uint64_t rg_id, uint32_t ver,
   // 2. The live rows, each one's lock tried; 3. each moved in.
   rg_read_t r;
   defer { rg_read_close(r); };
-  if (rg_read_open(table, rg_id, ver, j.meta, {}, r) != 0) {
+  if (rg_read_open(table, rg_id, ver, j.meta, {}, true, r) != 0) {
     return j.give_up(-1);
   }
   const size_t ncols = tbl_def(table).columns.size();

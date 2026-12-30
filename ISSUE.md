@@ -2493,17 +2493,33 @@ sm, rel and mvcc cannot express it.
 
 ### 2.19 A column store scan reads `_id` when nothing uses it
 
-**Open (P3), in progress since 2026-12-30. Found by the design
-review at `2976420f`, and read in the code.**
-[`rg_read_cgs()`][rg-cgs] reads, checks and opens the
-`_id` file of each row group, whatever columns the scan asks for.
-Only a scan that writes or locks rows needs it. The review
-estimates 6 ms of the 26 ms of `sum(int4)` over 3,000,000 rows.
+**Fixed 2026-12-30 (was P3).** Found by the design review at
+`2976420f`. `rg_read_cgs()` read, checked and opened the `_id`
+file of each row group, whatever columns the scan asked for.
 
-**What closes it.** The caller says whether it needs the `_id`s. A
-delete or an update of a row still must get them.
+**The fix.** `tbl_vec_batch_next()`, the batch scan that fx
+reads, gives no `_id`. It needed the file for the row count
+alone, which the RG key has too, so it does not read the file
+now. Row scans, filters, deletes and compaction still read it.
 
-[rg-cgs]: sm/sm3/src/colstore/colstore.cc#L669
+**Measured** on a release build, 3,000,000 rows, median of 25
+runs in ms, old and new builds in turn:
+
+| Statement | before | after |
+| --- | --: | --: |
+| `count(b)` | 15.0 | 8.1 |
+| `sum(a)` | 23.0 | 16.1 |
+| `sum(a), min(b), max(id)` | 48.9 | 41.7 |
+| `g, sum(a) ... GROUP BY g` | 52.3 | 45.3 |
+
+**Left.** A row scan of PostgreSQL's executor still reads the
+file, for a plain `SELECT` too. The file is about 7 ms of 243 ms
+for 3,000,000 rows, so it was left as it is. An aggregate on fx no
+longer reports an `_id` file that is damaged.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`, "a batch scan does not
+read the _id files", and `dg/test/fx_scan.sh`, part 12. rel has
+no batch scan, and sm1 has no column store.
 
 ### 2.20 A few deleted rows make a column store scan much slower
 
