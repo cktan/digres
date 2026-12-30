@@ -2524,7 +2524,8 @@ the output.
 
 ### 1.68 FX scans and joins check dictionary codes of dead rows
 
-**Open. Reproduced 2026-12-30.** The contract for `fx_batch_t`
+**Open, in progress since 2026-12-30. Reproduced 2026-12-30.**
+The contract for `fx_batch_t`
 in [fx.h](fx/include/fx.h) says FX skips dead row values.
 It leaves unclear whether a dead row needs a valid code.
 
