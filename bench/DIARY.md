@@ -4,6 +4,22 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2026-12-30: profile of the 100-row range read
+
+- **Code:** `main` at `3859e984`.
+- **Figures:** [`results/20261230-range.md`](results/20261230-range.md).
+
+### What we learned
+
+- The bitmap scan is not the cause: PostgreSQL without it is
+  faster still.
+- A row costs digres 2.4 µs and PostgreSQL 0.9 µs.
+- 54% of a query's CPU is RocksDB `MultiGet`, all in the cache.
+
+### Next
+
+- Time `MultiGet` alone, with other table settings.
+
 ## 2026-12-30: `allow_concurrent_memtable_write=false`
 
 - **Code:** `main` at `ad431b21`, old and new in turn.

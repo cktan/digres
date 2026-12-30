@@ -2628,7 +2628,7 @@ not adopted. No next step is known.
 
 ### 2.23 A range of 100 rows by a secondary index is slow
 
-**Priority: P2. In progress 2026-12-30: profile.**
+**Priority: P2. Open.**
 
 digres reads 100 rows by a range of a secondary index at 0.44 to
 0.66 times PostgreSQL's rate.
@@ -2652,17 +2652,17 @@ A read of one row by `k1` is slow too: 25,727 tps at 1 client,
 against 43,666 for PostgreSQL, and 36,600 for digres by the
 primary key.
 
-**Plans.** digres uses an index scan. PostgreSQL uses a bitmap
-heap scan. digres has no bitmap scan for a row store table, by
-design (the header of `dg/src/backend/access/sm/smindex.c`).
+**Cause** ([profile](bench/results/20261230-range.md)). Each
+row costs digres 2.4 µs and PostgreSQL 0.9 µs. 54% of a query's
+CPU is RocksDB's `MultiGet` of the rows: the block index, the
+block cache and the data block, once for each row. All of it is
+in the cache. The rows are already read in batches of 8.
 
-**Cause.** Not known. A likely part is that digres reads each
-row by its primary key, one at a time. Not verified, and no
-profile was taken.
+**Not the cause.** digres has no bitmap scan for a row store
+table, but PostgreSQL without its bitmap scan is faster still.
 
-**What closes it.** Profile the read of one row by `k1` first,
-as it has the same cost for each row. Then measure what a fetch
-of the rows in one batch gains.
+**What closes it.** Time `MultiGet` alone on scattered keys,
+with other table settings, before a change in digres.
 
 ## 3. digres: known issues
 
