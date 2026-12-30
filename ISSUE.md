@@ -1845,6 +1845,160 @@ long pass does not hold the queue back.
 cleanups`, in `sm/sm3/test/test_colstore.cc`. rel and dg cannot
 keep the queue busy at will.
 
+### 1.45 `walfs_t` races `sm1::rmdb()`, steals spares across databases, and stalls shutdown
+
+**Open (P2), found by reading at `0fa4d1cc`.** One
+[`walfs_t`][walfs-env] instance serves every database in an
+`env_t`, with a single background thread `m_zeroer` and one
+`m_spare` path. Three problems result after `b0445ab7` added
+gentle zero-filling (64 MB, `fdatasync()` + 10 ms pause per MB,
+taking at least 640 ms):
+
+1. **`sm1::rmdb()` races `m_zeroer`.** [`rmdb()`][sm1-rmdb]
+   closes the idle `db_t` and removes its directory via
+   `env_destroy_db_dir()` without stopping or joining
+   `m_zeroer`. If `m_zeroer` opens (`O_CREAT | O_TRUNC`) or
+   writes `<db_dir>/sm_walspare` while `remove_all()` runs,
+   `sm1::rmdb()` can fail with `ENOTEMPTY`, or `m_zeroer` keeps
+   writing and syncing up to 64 MB into an unlinked file on disk.
+2. **Cross-database spare theft.** [`take_spare()`][walfs-take]
+   never checks whether `dir_of(m_spare) == dir_of(fname)`. A
+   second database's `NewWritableFile()` claims the first
+   database's finished `sm_walspare` and renames it across
+   database directories via `ReuseWritableFile()`. `m_dirs` also
+   retains dropped database directories until `env_t` detaches.
+3. **Uninterruptible shutdown stall.** [`~walfs_t()`][walfs-dtor]
+   calls `take_spare(true)` and joins `m_zeroer` with no stop
+   flag. `sm1::detach()` and server shutdown block for the full
+   remaining gentle zero-fill only to `unlink()` the spare.
+
+**What closes it.** Add an atomic stop flag that `zero_fill()`
+checks each 1 MB (and before `usleep()`), expose a cancel-for-dir
+call that `rmdb()` invokes before removing a database directory,
+and have `take_spare()` match `dir_of(fname)` (or keep spares per
+database). Add tests in `sm/sm1/test/test_crash.cc` for dropping
+a database while its spare is zeroing and for two databases
+sharing one `walfs_env()`.
+
+[walfs-env]: sm/sm1/src/env.cc#L289
+[sm1-rmdb]: sm/sm1/src/db.cc#L237
+[walfs-take]: sm/sm1/src/walfs.cc#L304
+[walfs-dtor]: sm/sm1/src/walfs.cc#L202
+
+### 1.46 `InterruptsStopWork()` consumes cancel/die bits under holdoff, so later waits miss them
+
+**Open (P2), found by reading at `0fa4d1cc`.**
+[`InterruptsStopWork()`][dg-stop-work] calls
+`InterruptSelf(sm_take(INTERRUPT_CANCEL | INTERRUPT_DIE))` before
+it checks `InterruptHoldoffCount`, `CritSectionCount`, or
+`QueryCancelHoldoffCount`.
+
+**Cause.**
+
+1. While interrupts or query cancels are held off,
+   `InterruptsStopWork()` clears `INTERRUPT_CANCEL` and
+   `INTERRUPT_DIE` from `t->pending`, sets PostgreSQL's
+   `QueryCancelPending` or `ProcDiePending` flag, and returns
+   `false`.
+2. When holdoff later drops (`RESUME_INTERRUPTS()` and
+   `RESUME_CANCEL_INTERRUPTS()` do not call
+   `CHECK_FOR_INTERRUPTS()`), the backend can enter
+   [`sm_wait_work()`][sm0-wait-work] or
+   [`sm_should_stop()`][sm0-should-stop].
+3. Both `sm_wait()` and `sm_should_stop()` test only
+   `t->pending & t->wait_mask`. Because the bit was already
+   taken (and likewise when `ClientConnectionLost` is set in
+   [`pqcomm.c`][dg-pqcomm-lost] or `DeliverInterrupts()` ran
+   under holdoff), `sm_wait_work()` blocks without waking and
+   `sm_should_stop()` returns `false` without calling
+   `InterruptsStopWork()`.
+
+**What closes it.** Do not take `INTERRUPT_CANCEL` or
+`INTERRUPT_DIE` while holdoff prevents stopping, or re-raise the
+bit via `InterruptSelfLater()` / check `InterruptPending` on
+entry to `waiting()` (or before `sm_wait_work()` sleeps) once
+holdoff is 0. Add a test in `sm/sm0/test/test_interrupt.cc` or
+`dg/test/` where a cancel arrives under holdoff before a lock
+wait.
+
+[dg-stop-work]: dg/src/backend/storage/ipc/procsignal.c#L154
+[sm0-wait-work]: sm/sm0/src/interrupt.cc#L288
+[sm0-should-stop]: sm/sm0/src/interrupt.cc#L279
+[dg-pqcomm-lost]: dg/src/backend/libpq/pqcomm.c#L1283
+
+### 1.47 `make_ready()` skips TOAST and fails `SM_ERR_ROWTOOLONG` when nulls push a row over 64 KB
+
+**Open (P3), found by reading at `048fc69b`.**
+[`make_ready()`][rel-make-ready] subtracts `null_len` from `len`
+before deciding whether to move variable-width datums to TOAST,
+and then never checks whether the full tuple still exceeds
+`sm2::max_tup_len` (65,535 bytes).
+
+**Effect.**
+
+1. Take a table with 1,010 `name` columns (64 bytes each, 64,640
+   bytes in place) and one `text` column holding 1,000 bytes.
+2. With all 1,010 `name` columns non-null, `len = 65,646` and
+   `null_len = 0`. `make_ready()` TOASTs the 1,000-byte `text`
+   column to a 24-byte pointer (`len = 64,666`), and `INSERT`
+   succeeds.
+3. With those 1,010 `name` columns set to `NULL` and the same
+   1,000-byte `text`, `tup_size()` gives `len = 65,773` and
+   `null_len = 64,640`. `make_ready()` sets
+   `len -= null_len` (`1,133 <= toast_threshold`), skips TOAST,
+   and `tup_encode()` fails with `SM_ERR_ROWTOOLONG` even though
+   TOASTing the `text` column would shrink the tuple to 64,793
+   bytes (`<= 65,535`).
+
+**What closes it.** Keep `len` as the full tuple length in
+`make_ready()`, and continue TOASTing while
+`len - null_len > sm2::toast_threshold` or
+`len > sm2::max_tup_len`. Add a test in
+`sm/sm2/test/test_toast.cc` with ~64 KB of null fixed-width
+columns plus a TOASTable `text` datum that crosses
+`max_tup_len`.
+
+[rel-make-ready]: sm/sm2/src/rel/rel.cc#L282
+
+### 1.48 `sm1::rmstore()` still fails with `SM_ERR_NOTFOUND` under a pinned `READ COMMITTED` statement snapshot
+
+**Open (P2), found by reading at `e6515b08`.** Commit `e6515b08`
+(dg issue 116) added [`delete_catalog_row()`][rmstore-del] so
+`sm1::rmstore()` at `READ COMMITTED` can drop a store created
+after the transaction began. However, [`rmstore()`][rmstore-lk]
+still validates `storeid` first with
+`catalog_lookup(s, xct_view(s), storeid)`.
+
+**Cause.**
+
+1. Under `sm1::stmt_begin()` at `READ COMMITTED`, any read
+   before `rmstore()` pins `s->stmt_taken = true` and
+   `s->stmt_snapshot_ts = T0`. [`xct_view()`][xct-view-stmt]
+   then returns `T0`, not `visible_ts`.
+2. If another session commits a new store `S` at `T1 > T0`
+   (for example, while this statement waits for a table lock
+   after an earlier `sm1::read()`, as in `DROP SCHEMA s CASCADE`
+   when `s` holds a sequence and a table being truncated),
+   `catalog_lookup(s, xct_view(s), S)` returns `1` and
+   `rmstore()` fails with `SM_ERR_NOTFOUND` before reaching
+   `delete_catalog_row()`.
+3. [`test_access.cc`][rmstore-test] missed this because it never
+   calls `sm1::stmt_begin(s)` before its initial `get()`, so
+   `s->stmt_taken` stayed `false`.
+
+**What closes it.** At `READ COMMITTED`, look up `storeid` at
+`visible_ts` (or fall back to `delete_catalog_row()` when
+`s->level == read_committed` and `xct_view(s)` misses it) so
+pinned statement snapshots match `sm1.h`'s contract. Add
+`sm1::stmt_begin(s)` coverage in `sm/sm1/test/test_access.cc`
+and a `DROP SCHEMA ... CASCADE` wait case in
+`dg/test/truncate_wait.sh`.
+
+[rmstore-del]: sm/sm1/src/catalog.cc#L126
+[rmstore-lk]: sm/sm1/src/catalog.cc#L159
+[xct-view-stmt]: sm/sm1/src/xct.cc#L1577
+[rmstore-test]: sm/sm1/test/test_access.cc#L1115
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
@@ -6041,6 +6195,38 @@ fetch that finds nothing at the snapshot reads at the newest
 state ([`sm/TOAST.md`](sm/TOAST.md) §2.9). Tests:
 `dg/test/toast_latest.sh`, `sm/rel/test/test_toast.rel`, and unit
 tests of sm1 and sm2.
+
+### dg issue 122: `smstore_relation_now()` misreports a dropped table as a view
+
+**Open (P3), found by reading at `42afa886`.** A lockless lookup
+of an uncached table by oid can report the table as a view
+(`RELKIND_VIEW`) if another session drops it mid-lookup, or if
+sm returns an error.
+
+**Cause.** [`smstore_relation_now()`][rel-now] reads the
+relation's name via `smstore_relation_name()`, then makes a
+second lockless call to `sm_cat_table_version_oid()` to decide
+between `RELKIND_RELATION` and `RELKIND_VIEW`.
+
+1. If another transaction commits `DROP TABLE` between the two
+   calls, `sm_cat_table_version_oid()` returns `1`, and the
+   `else` branch sets `*kind = RELKIND_VIEW` and returns `true`.
+2. If `sm_cat_table_version_oid()` returns an error (`< 0`), the
+   `else` branch swallows it and also reports `RELKIND_VIEW`.
+3. [`RelationGetClassForm()`][rel-form] also calls
+   `smstore_find_index_table()` twice (once itself, once inside
+   `smstore_relation_now()`), even though
+   `smstore_relation_name()` already learns the relation's kind
+   and index table during its single lookup.
+
+**What closes it.** Have `smstore_relation_name()` (or a shared
+helper) return the relation's kind and table oid directly from
+the lookup that produced the name, and propagate any error via
+`sm_error()`. Add a unit or concurrency test for a dropped table
+lookup if practical.
+
+[rel-now]: dg/src/backend/access/sm/smstore.c#L3265-L3279
+[rel-form]: dg/src/backend/utils/cache/relcache.c#L1953-L1974
 
 ## 4. RocksDB: known issues
 
