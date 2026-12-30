@@ -936,6 +936,16 @@ void scan_release(sm1::scan_t *scan);
 int catalog_lookup(sm1::session_t *session, const view_t &view,
                    uint64_t storeid);
 
+/* The session's view, moved to the newest committed state. */
+view_t newest_view(sm1::session_t *session);
+
+/*
+ * Delete key, a store's or a sequence's row of the catalog, also if
+ * it is newer than the snapshot at READ COMMITTED. One that another
+ * transaction deleted is SM_ERR_UPDATED.
+ */
+int delete_catalog_row(sm1::session_t *session, const std::string &key);
+
 /*
  * The store storeid's handle, as db_store() gives it, from the
  * session's own (../DBMGR.md): one with no CF if there is no

@@ -1204,6 +1204,76 @@ TEST_CASE("a statement that has read drops a store made since") {
   sm1::closedb(other);
 }
 
+TEST_CASE("a drop of a sequence newer than the snapshot") {
+  // Verify sm1::rmseq of a sequence made after the transaction, or its
+  // statement, began, as a DROP that waited meets it (issue 1.51 in
+  // ISSUE.md).
+  // 1. s begins and reads, in a statement or not. Another session makes a
+  //    sequence, and commits.
+  // 2. At READ COMMITTED s drops it, rolls that back to a savepoint, drops
+  //    it again and commits: the name is free.
+  // 3. One that another session made and dropped meanwhile is not found,
+  //    and s goes on.
+  // 4. At REPEATABLE READ and SERIALIZABLE, s does not see it.
+  db_fixture_t f;
+  sm1::session_t *s = f.session();
+  sm1::session_t *other = f.open_other();
+  uint64_t store = mkstore_committed(s);
+  auto make = [&](const char *name) {
+    REQUIRE(sm1::begin(other, sm1::xctlevel_t::read_committed) == 0);
+    REQUIRE(sm1::mkseq(other, name, 1, 1) == 0);
+    REQUIRE(sm1::commit(other) == 0);
+  };
+  for (bool stmt : {false, true}) {
+    CAPTURE(stmt);
+    // 1.
+    REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+    if (stmt) {
+      REQUIRE(sm1::stmt_begin(s) == 0);
+    }
+    CHECK(get(s, store, "k") == "<none>");
+    make("new");
+    // 2.
+    int depth = sm1::savepoint(s);
+    REQUIRE(depth > 0);
+    REQUIRE_MESSAGE(sm1::rmseq(s, "new") == 0, sm1::errmsg());
+    REQUIRE(sm1::rollback(s, depth) == 0);
+    REQUIRE_MESSAGE(sm1::rmseq(s, "new") == 0, sm1::errmsg());
+    REQUIRE(sm1::commit(s) == 0);
+    make("new");
+    REQUIRE(sm1::begin(other, sm1::xctlevel_t::read_committed) == 0);
+    REQUIRE(sm1::rmseq(other, "new") == 0);
+    REQUIRE(sm1::commit(other) == 0);
+    // 3.
+    REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+    if (stmt) {
+      REQUIRE(sm1::stmt_begin(s) == 0);
+    }
+    CHECK(get(s, store, "k") == "<none>");
+    make("gone");
+    REQUIRE(sm1::begin(other, sm1::xctlevel_t::read_committed) == 0);
+    REQUIRE(sm1::rmseq(other, "gone") == 0);
+    REQUIRE(sm1::commit(other) == 0);
+    CHECK(sm1::rmseq(s, "gone") == -1);
+    CHECK(sm1::errnum() == sm1::SM_ERR_NOTFOUND);
+    REQUIRE(sm1::commit(s) == 0);
+  }
+  // 4.
+  for (sm1::xctlevel_t level :
+       {sm1::xctlevel_t::repeatable_read, sm1::xctlevel_t::serializable}) {
+    REQUIRE(sm1::begin(s, level) == 0);
+    CHECK(get(s, store, "k") == "<none>");
+    make("late");
+    CHECK(sm1::rmseq(s, "late") == -1);
+    CHECK(sm1::errnum() == sm1::SM_ERR_NOTFOUND);
+    REQUIRE(sm1::abort(s) == 0);
+    REQUIRE(sm1::begin(other, sm1::xctlevel_t::read_committed) == 0);
+    REQUIRE(sm1::rmseq(other, "late") == 0);
+    REQUIRE(sm1::commit(other) == 0);
+  }
+  sm1::closedb(other);
+}
+
 TEST_CASE("object ids start at 1000, below which none is handed out") {
   // Verify the reserved range of object ids (../XCTMGR.md §2.3).
   // 1. The first store a new database makes is 1000.

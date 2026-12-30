@@ -15046,3 +15046,11 @@ measures of the moves into ty, steps 458 to 464.
   `custom_scan_tlist`, as its tuple is no row of the table. The
   error is the row store's.
 - **Test**: `test/cursor_aggregate.sql`.
+
+## 544. A DROP drops what is newer than its statement
+
+- **Was**: a `DROP` that waited, and then came to an object made
+  during the wait, failed in sm (issue 1.51 in ISSUE.md).
+- **Now**: sm erases the newest version at READ COMMITTED.
+  Nothing changed in `dg/`.
+- **Test**: step 5 of `test/drop_race.sh`.

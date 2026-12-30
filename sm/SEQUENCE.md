@@ -110,9 +110,12 @@ A row of another size is `SM_ERR_CORRUPT`. A name is 1 to
   up at the transaction's view: a live name is `SM_ERR_EXISTS`.
   It allocates a seqid and inserts the row. A concurrent insert
   of the name is reported as `SM_ERR_EXISTS` too.
-- **`sm1::rmseq`** looks the name up the same way: none is
-  `SM_ERR_NOTFOUND`. It deletes the row and remembers the seqid
-  in `dropped_seqs`, which a rollback to a savepoint cuts back.
+- **`sm1::rmseq`** looks the name up the same way, but at the
+  newest state at READ COMMITTED: none is `SM_ERR_NOTFOUND`. It
+  deletes the row, which there may be newer than the snapshot,
+  as `sm1::rmstore` does ([`DBMGR.md`](DBMGR.md) §7.2). It
+  remembers the seqid in `dropped_seqs`, which a rollback to a
+  savepoint cuts back.
 - **A commit that writes only `"S"` or `"U"` rows leaves
   `last_ddl_ts` alone**: no store lookup reads them
   ([`DBMGR.md`](DBMGR.md)).

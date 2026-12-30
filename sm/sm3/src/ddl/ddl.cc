@@ -15,6 +15,7 @@
 
 #include "../catalog/internal.h"
 #include "../colstore/colstore.h"
+#include "sm0_defer.h"
 
 #include <algorithm>
 #include <functional>
@@ -1452,6 +1453,19 @@ int drop_index(session_t *session, uint64_t table, uint64_t oid) {
   std::string end{static_cast<char>(q >> 8), static_cast<char>(q & 0xFF)};
   std::vector<std::string> entries;
   sm1::scan_t *c = nullptr;
+  // At read committed they are read and erased at the newest state,
+  // which the table's X keeps as it is: some of them, or the store
+  // itself, can be newer than the statement.
+  bool newest = session->level == sm1::xctlevel_t::read_committed;
+  bool was = false;
+  if (newest && sm1::view_latest(session->sm1, true, &was) != 0) {
+    return -1;
+  }
+  defer {
+    if (newest) {
+      sm1::view_latest(session->sm1, was);
+    }
+  };
   if (sm1::scan(session->sm1, rec.storeid, start.data(), start.size(), 1,
                 end.data(), end.size(), 0, c) != 0) {
     return -1;

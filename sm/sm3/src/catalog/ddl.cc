@@ -259,13 +259,17 @@ int del_part(sm3::session_t *session, sm2::catkv_t *kv, sm3::kind_t kind,
   return del_key(session, kv, key);
 }
 
-/* Erase name's NAME entry in nspoid. */
-int erase_name(sm2::catkv_t *kv, uint64_t nspoid, std::string_view name) {
+/*
+ * Erase name's NAME entry in nspoid: the newest committed one, which
+ * can be newer than the statement's snapshot (issue 1.51 in ISSUE.md).
+ */
+int erase_name(sm3::session_t *session, sm2::catkv_t *kv, uint64_t nspoid,
+               std::string_view name) {
   std::string key;
   if (sm3::name_key(nspoid, name, key) != 0) {
     return -1;
   }
-  return sm2::catkv_erase(kv, key);
+  return del_key(session, kv, key);
 }
 
 /* Erase key, if it is there, as of the newest commit and under its lock X. */
@@ -494,7 +498,7 @@ int cat_del_namespace(session_t *session, uint64_t oid) {
                    : -1;
   }
   if (sm2::catkv_erase(kv.get(), key) != 0 ||
-      erase_name(kv.get(), nsp_of_namespaces, name) != 0) {
+      erase_name(session, kv.get(), nsp_of_namespaces, name) != 0) {
     return -1;
   }
   overlay_nspace(session, oid, std::nullopt);
@@ -603,7 +607,8 @@ int cat_put_table(session_t *session, uint64_t oid, const table_rec_t &rec) {
     }
   }
   for (const auto &[name, what] : had) {
-    if (!names.count(name) && erase_name(kv.get(), rec.nspoid, name) != 0) {
+    if (!names.count(name) &&
+        erase_name(session, kv.get(), rec.nspoid, name) != 0) {
       return -1;
     }
   }
@@ -855,11 +860,11 @@ int cat_del_table(session_t *session, uint64_t oid) {
   }
   // Its names, then its record: each column, each index, and
   // its own fields.
-  if (erase_name(kv.get(), rec.nspoid, rec.name) != 0) {
+  if (erase_name(session, kv.get(), rec.nspoid, rec.name) != 0) {
     return -1;
   }
   for (const index_rec_t &x : rec.indexes) {
-    if (erase_name(kv.get(), rec.nspoid, x.name) != 0 ||
+    if (erase_name(session, kv.get(), rec.nspoid, x.name) != 0 ||
         del_part(session, kv.get(), kind_t::index, oid, x.oid) != 0 ||
         del_index_state(session, kv.get(), oid, x.oid) != 0) {
       return -1;
@@ -1198,7 +1203,7 @@ int cat_del_sequence(session_t *session, uint64_t oid) {
   }
   sequence_rec_t rec;
   if (decode_sequence(v, rec) != 0 || sm2::catkv_erase(kv.get(), key) != 0 ||
-      erase_name(kv.get(), rec.nspoid, rec.name) != 0 ||
+      erase_name(session, kv.get(), rec.nspoid, rec.name) != 0 ||
       sm1::rmseq(session->sm1, sequence_counter(oid)) != 0) {
     return -1;
   }
@@ -1339,7 +1344,7 @@ int cat_put_view(session_t *session, uint64_t oid, const view_def_t &def,
     if (old->name != def.name &&
         (insert_name(kv.get(), def.nspoid, def.name,
                      {kind_t::view, oid, std::nullopt}) != 0 ||
-         erase_name(kv.get(), old->nspoid, old->name) != 0)) {
+         erase_name(session, kv.get(), old->nspoid, old->name) != 0)) {
       return -1;
     }
     if (put_key(session, kv.get(), key, blob) != 0) {
@@ -1362,7 +1367,7 @@ int cat_del_view(session_t *session, uint64_t oid, const view_def_t &def) {
   if (open_kv(session->sm1, kv) != 0 ||
       entity_key(kind_t::view, oid, key) != 0 ||
       del_key(session, kv.get(), key) != 0 ||
-      erase_name(kv.get(), def.nspoid, def.name) != 0) {
+      erase_name(session, kv.get(), def.nspoid, def.name) != 0) {
     return -1;
   }
   overlay_view(session, oid, nullptr);

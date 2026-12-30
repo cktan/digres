@@ -1,0 +1,73 @@
+# test_drop_newer.rel -- a drop, in a statement, of what another session
+# made after the statement began (issue 1.51 in ISSUE.md).
+#
+# 1. A statement of s1 reads a table. s2 makes a table with an index, a
+#    second table and a sequence, and commits. s1 drops the index, both
+#    tables and the sequence, and commits.
+# 2. Each name is free: s2 makes them again. An abort of s1's drop, in a
+#    statement as old, brings the table back.
+
+(def test-dir (string (or (os/getenv "REL_TMP") "/tmp") "/sm_rel_test_drop_newer"))
+(rm-rf test-dir)
+(env-init test-dir)
+(env-attach test-dir)
+
+(db-create "dndb")
+
+(session-open s1 "dndb")
+(session-open s2 "dndb")
+
+(session-use s1)
+(begin :rc)
+    (table-create other (columns (id :int4 :not-null)))
+(commit)
+
+# 1. The drops of what is newer than the statement.
+(begin :rc)
+    (stmt-begin)
+    (assert-count 0 (scan other))
+
+    (session-use s2)
+(begin :rc)
+    (table-create jobs (columns (id :int4 :not-null)))
+    (index-create jobs_id (table jobs) (key (id :asc)) :unique true)
+    (insert jobs [1])
+    (table-create more (columns (id :int4 :not-null)))
+    (seq-create ids)
+(commit)
+
+(session-use s1)
+    (index-drop jobs_id)
+    (table-drop jobs)
+    (table-drop more)
+    (seq-drop ids)
+(commit)
+
+# 2. The names are free, and an abort undoes a drop.
+(begin :rc)
+    (stmt-begin)
+    (assert-count 0 (scan other))
+
+    (session-use s2)
+(begin :rc)
+    (table-create jobs (columns (id :int4 :not-null)))
+    (index-create jobs_id (table jobs) (key (id :asc)) :unique true)
+    (insert jobs [2])
+    (table-create more (columns (id :int4 :not-null)))
+    (seq-create ids)
+(commit)
+
+(session-use s1)
+    (table-drop jobs)
+(abort)
+
+(begin :rc)
+    (assert-count 1 (scan jobs))
+    (assert-count 1 (idx-scan jobs_id))
+(commit)
+
+(session-close s1)
+(session-close s2)
+(env-detach)
+(rm-rf test-dir)
+(print "test_drop_newer.rel: PASSED")

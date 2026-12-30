@@ -167,8 +167,11 @@ int rmseq(sm1::session_t *s, const char *name) {
     return 0;
   }
   seqdef_t def;
-  // Resolve the name at the transaction's view.
-  int r = seq_lookup(s, xct_view(s), name, &def);
+  // Resolve the name at the transaction's view; at READ COMMITTED at
+  // the newest state, as it may be newer than the snapshot, as a store
+  // may (sm1::rmstore).
+  bool rc = sm1::xctlevel_t::read_committed == s->level;
+  int r = seq_lookup(s, rc ? newest_view(s) : xct_view(s), name, &def);
   // Fail on a lookup error.
   if (r < 0) {
     return -1;
@@ -178,8 +181,9 @@ int rmseq(sm1::session_t *s, const char *name) {
     return set_error(sm1::SM_ERR_NOTFOUND, "sequence {} does not exist", name);
   }
   // Delete the catalog row.
-  if (access_write(s, 0, WRITE_DELETE, seq_key(name), rocksdb::Slice(),
-                   nullptr) != 0) {
+  if ((rc ? delete_catalog_row(s, seq_key(name))
+          : access_write(s, 0, WRITE_DELETE, seq_key(name), rocksdb::Slice(),
+                         nullptr)) != 0) {
     return -1;
   }
   // Remember the seqid, so commit drops its lease.

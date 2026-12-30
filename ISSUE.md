@@ -2040,9 +2040,9 @@ index build, and `rel` calls the same function.
 
 ### 1.51 A `DROP` of a table made after the statement began fails
 
-**Open (P3), in progress since 2026-12-30, seen and reproduced
-2026-12-30 at `932c8e97`.** A `DROP` that waits, and then comes to an object that another
-session made during the wait, fails:
+**Fixed 2026-12-30 (was P3), seen and reproduced at
+`932c8e97`.** A `DROP` that waits, and then comes to an object
+that another session made during the wait, failed:
 
 ```sql
 CREATE TABLE t (a int);
@@ -2055,20 +2055,38 @@ CREATE TABLE t (a int);
 --    sm1_read_latest it first
 ```
 
-PostgreSQL drops both. `DROP VIEW` and `DROP INDEX` fail in the
-same way, each time. With no wait it is rare: 1 to 4 of 60,000 or
-more `DROP`s of a name that another session makes and drops.
+PostgreSQL drops both. Each kind failed in the same way, each
+time: a view, an index, a sequence, a view that `CASCADE` finds,
+and a table with a new index. With no wait it was rare: 1 to 4 of
+60,000 or more `DROP`s of a name that another session made and
+dropped.
 
-**Cause.** By reading alone. dg finds the new object, as it looks
-a name up as last committed. `erase_name()`
-([`ddl.cc`](sm/sm3/src/catalog/ddl.cc)) then erases its name with
-no read of the newest version first, so sm1 judges the erase at
-the statement's older snapshot. `erase_if_there()` beside it does
-read the newest version.
+**Cause.** dg finds the new object, as it looks a name up as last
+committed. Three erases were then judged at an older snapshot,
+with no read of the newest version first:
 
-**What closes it.** Read the newest version of the name under its
-lock before the erase, as `erase_if_there()` does. Then look for
-the same gap in the other catalog erases.
+1. `erase_name()` ([`ddl.cc`](sm/sm3/src/catalog/ddl.cc)), for
+   the name of each object.
+2. `sm1::rmseq()`, for a sequence, or a table that has one.
+3. `drop_index()`, for the entries of an index that is no tree.
+   It read them at the statement's snapshot too. By reading
+   alone, it left newer entries behind, which no index used.
+
+**Fix.** At READ COMMITTED:
+
+1. `erase_name()` reads the newest version under its lock, as
+   each other erase of the catalog does.
+2. `sm1::rmseq()` looks at the newest state, and deletes the row
+   as `sm1::rmstore()` does (issue 1.48).
+3. `drop_index()` reads and erases at the newest state. The
+   table's X keeps that as it is.
+
+A name that another session just dropped can be taken again, as
+before: `RENAME` and `CREATE INDEX` were compared too.
+
+**Tests.** `sm/sm1/test/test_access.cc`,
+`sm/rel/test/test_drop_newer.rel` and step 5 of
+`dg/test/drop_race.sh`.
 
 ## 2. Costs to profile
 

@@ -15,6 +15,11 @@
 #    over, while two others drop it as the role with no privilege, one with
 #    IF EXISTS. Each is told that it is not the owner, or that there is no
 #    such object, and nothing else.
+# 5. A DROP of two objects waits for the first, and another session makes
+#    the second meanwhile: the DROP drops it too, though it is newer than
+#    the statement (../ISSUE.md, issue 1.51). For a table with a sequence
+#    of its own, a view that CASCADE finds, an index of each kind on a new
+#    table, and a sequence.
 # Sourced by server.sh, using its server, and its held and background
 # sessions.
 
@@ -95,6 +100,36 @@ for kind in table view index sequence; do
     "$work/dr_all" | sort | uniq -c | head -n 3)
   [ -z "$got" ] || fail "drop race: $kind: $got"
 done
+
+# 5. An object newer than the statement.
+n=0
+while IFS='|' read -r hold drop make; do
+  n=$((n + 1))
+  local_psql -c 'create table dr_1 (a int)' \
+    -c 'create index dr_i on dr_1 (a)' -c 'create sequence dr_s' \
+    >> "$work/dr.log" 2>&1
+  held_start dr_n$n
+  held_send dr_n$n "begin; $hold; select 'holds';"
+  held_wait dr_n$n holds || fail "drop race: newer: the holder: $hold"
+  bg_start dr_b -c "$drop"
+  bg_waiting dr_b || fail "drop race: newer: did not wait: $drop"
+  local_psql -v ON_ERROR_STOP=1 -c "$make" >> "$work/dr.log" 2>&1 ||
+    fail "drop race: newer: $make"
+  held_send dr_n$n "rollback;"
+  held_end dr_n$n
+  bg_end dr_b || fail "drop race: newer: $drop: $(cat "$work/dr_b.out")"
+  got=$(local_psql -c "select count(*) from pg_class
+    where relname like 'dr\_new%'")
+  [ "$got" = 0 ] || fail "drop race: newer: $drop: $got left"
+  local_psql -c 'drop table if exists dr_1, dr_2 cascade' \
+    -c 'drop sequence if exists dr_s' >> "$work/dr.log" 2>&1
+done << 'OUT'
+lock table dr_1|drop table dr_1, dr_new|create table dr_new (a int primary key, b serial)
+lock table dr_1|drop table dr_1, dr_new_t cascade|create table dr_new_t (a int); create view dr_new_v as select a from dr_new_t
+lock table dr_1|drop index dr_i, dr_new|create table dr_2 (a int); insert into dr_2 values (1); create index dr_new on dr_2 (a)
+lock table dr_1|drop index dr_i, dr_new|create table dr_2 (a int); insert into dr_2 values (1); create index dr_new on dr_2 using lsm (a)
+drop sequence dr_s|drop sequence dr_s, dr_new|create sequence dr_new
+OUT
 local_psql -c 'drop table if exists dr_t, dr_table cascade' \
   -c 'drop view if exists dr_view' -c 'drop sequence if exists dr_sequence' \
   -c 'drop role dr_r' >> "$work/dr.log" 2>&1
