@@ -1643,12 +1643,11 @@ int tbl_fetch_cols(table_t *table, const std::vector<int32_t> &atts,
 }
 
 /*
- * Read a column store table's row with _id id from the row group that
+ * Copy a column store table's row with _id id from the row group that
  * holds it live (../COLSTORE.md §8), as the transaction sees it, or
  * newest committed with latest, into out: 1 if none does.
  */
-static int col_read(table_t *table, uint64_t id, bool latest,
-                    std::string &out) {
+static int col_read(table_t *table, uint64_t id, bool latest, row_copy_t &out) {
   sm1::session_t *s = table->session->sm1;
   bool was = false;
   if (latest && sm1::view_latest(s, true, &was) != 0) {
@@ -1683,17 +1682,29 @@ static bool col_elsewhere(const table_t *table, int rc) {
 /*
  * A read of row id whose read of the delta store gave rc: in a column
  * store table, a row the delta store has no version of, or the seal's
- * tombstone of (col_elsewhere), is read from its row group, held in
- * the table until the next such read. rc for any other table.
+ * tombstone of (col_elsewhere), is read from its row group, and its
+ * tuple held in the table until the next such read. rc for any other
+ * table.
  */
 static int col_reread(table_t *table, uint64_t id, bool latest, int rc,
                       std::string_view &tuple) {
   if (!col_elsewhere(table, rc)) {
     return rc;
   }
-  rc = col_read(table, id, latest, table->col_row);
-  tuple = rc == 0 ? std::string_view(table->col_row) : std::string_view();
-  return rc;
+  tuple = {};
+  row_copy_t row;
+  rc = col_read(table, id, latest, row);
+  if (rc != 0) {
+    return rc;
+  }
+  if (sm2::tup_encode(
+          table->def->desc, row.values,
+          std::span<const bool>(row.isnull.get(), row.values.size()),
+          table->col_row) != 0) {
+    return -1;
+  }
+  tuple = table->col_row;
+  return 0;
 }
 
 /* Read the row with _id id; see sm3.h. */
@@ -1741,7 +1752,10 @@ static int read_into(table_t *table, pin_ref_t &ref, std::string_view &tuple,
   return 0;
 }
 
-/* As col_reread, into a pin, pointing ref at it; the pin holds the row. */
+/*
+ * As col_reread, into a pin, pointing ref at it. The pin holds a row group's
+ * row as datums, and tuple is empty.
+ */
 static int col_reread(table_t *table, uint64_t id, bool latest, int rc,
                       pin_ref_t &ref, std::string_view &tuple) {
   if (!col_elsewhere(table, rc)) {
@@ -1751,14 +1765,13 @@ static int col_reread(table_t *table, uint64_t id, bool latest, int rc,
   if (!p) {
     p = pin_take(table->session);
   }
-  rc = col_read(table, id, latest, p->own);
+  tuple = {};
+  rc = col_read(table, id, latest, p->held);
   if (rc != 0) {
     pin_put(p);
-    tuple = {};
     return rc;
   }
-  tuple = p->own;
-  pin_hold(p, table->def, tuple, ref);
+  pin_hold_copy(p, table->def, ref);
   return 0;
 }
 
@@ -1892,7 +1905,7 @@ std::function<void()> col_meta_hook;
  * 5. The snapshot sees the row at an older place: a bit there too.
  *    A delete whose snapshot sees the row in the delta store, older
  *    than the seal that took it: a tombstone of its own there.
- * 6. With ref, pin the row read into ref, for old to view.
+ * 6. With ref, pin the row read into ref, as datums: old is empty.
  */
 static int col_write(table_t *table, uint64_t id,
                      const std::function<int()> &write,
@@ -1977,10 +1990,16 @@ static int col_write(table_t *table, uint64_t id,
                : sm1::seterr(sm1::SM_ERR_NOTFOUND,
                              "column store: no row " + std::to_string(id));
   }
-  // 3. The row as it is.
-  std::string was;
+  // 3. The row as it is, in a pin that goes to ref once it is written.
+  pin_t *was = nullptr;
+  defer {
+    if (was) {
+      pin_put(was);
+    }
+  };
   if (ref) {
-    int f = col_read(table, id, true, was);
+    was = pin_take(table->session);
+    int f = col_read(table, id, true, was->held);
     if (f != 0) {
       return f < 0 ? -1
                    : sm1::seterr(sm1::SM_ERR_NOTFOUND,
@@ -1996,13 +2015,10 @@ static int col_write(table_t *table, uint64_t id,
   }
   // 6. The row as it was, pinned.
   if (ref) {
-    pin_t *p = pin_reread(*ref);
-    if (!p) {
-      p = pin_take(table->session);
-    }
-    p->own = std::move(was);
-    *old = p->own;
-    pin_hold(p, table->def, *old, *ref);
+    unpin(*ref);
+    pin_hold_copy(was, table->def, *ref);
+    was = nullptr;
+    *old = {};
   }
   return 0;
 }
@@ -2163,8 +2179,14 @@ static int newest_place(table_t *table, uint64_t id, place_t &place,
  * else SM_ERR_NOTFOUND.
  */
 static int row_changed(table_t *table, uint64_t id) {
+  // Whether it is there is all that is asked, so no row group's row is
+  // read, only its place.
   std::string_view tuple;
-  int r = tbl_read_latest(table, id, tuple);
+  int r = sm2::rel_read_latest(table->rel, sm2::id_key(id), tuple);
+  if (col_elsewhere(table, r)) {
+    place_t place;
+    r = col_find_latest(table, id, place);
+  }
   if (r < 0) {
     return -1;
   }
@@ -4362,12 +4384,13 @@ static int copy_rows(table_t *from, table_t *to, const column_conv_t *conv) {
   }
   deformed_t row(def.schema.size());
   uint64_t id;
-  std::string_view tuple;
+  // By ref: a row group's row may be too long for a tuple.
+  pin_ref_t ref;
   int rc;
-  while ((rc = tbl_scannxt(scan, id, tuple)) == 0) {
+  while ((rc = tbl_scannxt(scan, id, ref)) == 0) {
     std::vector<std::string> own;
     uint64_t got;
-    if (sm2::tup_deform(def.desc, tuple, row.d, {row.null.get(), row.n}) != 0 ||
+    if (pin_deform(ref, 0, row.n, row.d, {row.null.get(), row.n}) != 0 ||
         tbl_fetch_cols(from, all, row.d, {row.null.get(), row.n}, own) != 0) {
       return -1;
     }

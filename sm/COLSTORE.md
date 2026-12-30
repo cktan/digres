@@ -8,11 +8,10 @@ match, from statistics kept in RocksDB.
 
 A value past 2,048 bytes, up to 1 GB, is in the annex of its RG
 version, and its CG holds an annex pointer to it
-([`COLANNEX_PLAN.md`](COLANNEX_PLAN.md)). A row of more than
-64 KB in place, more than 31 values near 2,048 bytes, can be
-read, but not updated, deleted or locked while it is in an RG
-(§12.3). [`NEXT.md`](NEXT.md) lists the parts not built. §16
-lists the questions that are still open.
+([`COLANNEX_PLAN.md`](COLANNEX_PLAN.md)). A row in an RG can be
+longer than a tuple holds, 65,535 bytes (§12.3).
+[`NEXT.md`](NEXT.md) lists the parts not built. §16 lists the
+questions that are still open.
 
 ---
 
@@ -459,8 +458,8 @@ or less is in place (`col_max_value` in
   value** (`sm3/src/ddl/ddl.cc`): an RG with no CG of the column
   gives the value to every row, in place in the tuple.
 - **A row of many values in place can pass 64 KB**, the most an
-  sm2 tuple holds. A scan reads such a row as datums, but a write
-  or a lock of it in an RG needs the tuple, and fails (§12.3).
+  sm2 tuple holds. A scan, a write and a lock of it read its
+  datums, and form no tuple (§12.3).
 
 ### 5.5 A CG in memory
 
@@ -1540,8 +1539,8 @@ The program is
 
 ### 12.3 A row of an RG as datums
 
-A scan read by ref alone, as digres reads, hands out an RG's row
-as the datums that it decoded, and forms no sm2 tuple. A pin
+A row read by ref alone, as digres reads, is handed out as the
+datums that the RG decodes to, with no sm2 tuple formed. A pin
 ([`SM_API.md`](SM_API.md)) has a kind, bytes or datums:
 
 1. `col_scan_row()` leaves the row's datums and null flags in the
@@ -1551,20 +1550,25 @@ as the datums that it decoded, and forms no sm2 tuple. A pin
 3. `pin_deform()` and `pin_decode()` of a datums pin copy datums
    out. They parse nothing.
 4. `pin_tuple()` of a datums pin encodes the tuple at its first
-   call, into a string of the pin. digres asks for it to write or
-   to lock the row, in a scan that reads every column.
+   call, into a string of the pin. digres does not ask for it.
 5. `tbl_scannxt()` with a `tuple` gives the bytes, with a ref or
-   without. The index build uses them.
+   without.
+6. A read by `_id` into a pin, and a delete or an update that
+   hands back the old row, copy the row into the pin
+   (`row_copy()`): the RG closes before the call returns.
+   `pin_copy()` copies a cursor's row the same way. digres keeps
+   the row that it deletes so, for `RETURNING`.
 
-- **A row of more than 65,535 bytes as a tuple is read, sorted
-  and copied, but not written or locked.** `UPDATE`, `DELETE` and
-  `SELECT ... FOR UPDATE` of it fail, as each needs the tuple
-  ([`ISSUE.md`](../ISSUE.md), dg issue 114). An annexed value
-  counts as its 31-byte pointer, so only a row of many values in
-  place is so long. In the delta store, the row's long values are
-  in TOAST, and its tuple is short: there it has no such limit.
-- **A datum by reference points into the CG's decoded body**
-  (§5.5). It lasts as long as the ref, as any value does. The
+- **A row longer than a tuple, 65,535 bytes, is read, written and
+  locked as any other**, by its ref. Only a call that asks for
+  its bytes fails: `pin_tuple()`, or a read with no ref. An
+  annexed value counts as its 31-byte pointer, so only a row of
+  many values in place is so long. In the delta store, the row's
+  long values are in TOAST, and its tuple is short.
+- **A lock tells whether the row changed since the snapshot** by
+  a compare of the two versions' columns, not of their tuples.
+- **A datum by reference of a cursor's row points into the CG's
+  decoded body** (§5.5). It lasts as long as the ref, as any value does. The
   next `tbl_scannxt()` makes the ref stale, and the RG closes
   only in a later call (`rg_read_close()`).
 - **A rollback to a savepoint** leaves a column cursor open, so

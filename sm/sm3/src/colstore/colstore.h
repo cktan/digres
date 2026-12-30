@@ -551,14 +551,33 @@ int col_cleanup(table_t *table, uint64_t rg_id, uint32_t ver, bool &done);
 int col_orphans(table_t *table, std::set<rg_ver_t> &vers);
 
 /*
+ * A row of a row group kept after the row group is closed: a datum and a
+ * null flag for each column. A by-reference datum points into bytes. It
+ * is no tuple, so it has no limit on its length (../COLSTORE.md §12.3).
+ */
+struct row_copy_t {
+  std::vector<sm2::datum_t> values;
+  std::unique_ptr<bool[]> isnull;
+  std::string bytes;
+};
+
+/*
+ * Copy a row of a table defined by def, values and isnull one each a
+ * column, into out, whose buffers are reused. values may not point into
+ * out. Returns 0 or -1.
+ */
+int row_copy(const table_def_t &def, const sm2::datum_t *values,
+             const bool *isnull, row_copy_t &out);
+
+/*
  * Look up row id in the row groups the transaction sees
  * (../COLSTORE.md §8): the place of its live copy into place, and,
- * with tuple, its row encoded there. Of a version, it reads the _id
+ * with row, a copy of its row there. Of a version, it reads the _id
  * filter, then the _id CG alone, and its deletes entry;
  * every CG only of the version that holds the row live. 0, 1 if no
  * row group holds it live, or -1.
  */
-int col_lookup(table_t *table, uint64_t id, place_t &place, std::string *tuple);
+int col_lookup(table_t *table, uint64_t id, place_t &place, row_copy_t *row);
 
 /*
  * The place of row id's live copy in a row group, at the newest

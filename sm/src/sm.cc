@@ -262,6 +262,83 @@ void view_out(std::string_view v, const void **data, size_t *len) {
   *len = v.size();
 }
 
+/*
+ * The tuple of the row ref pins into *data and *len, both given or both
+ * null: null for a caller that reads the row by its ref, for whom no tuple
+ * is made of a row group's row. If it cannot be made, -1, and ref lets go of
+ * the row.
+ */
+int tuple_out(const char *fn, sm3::pin_ref_t &ref, const void **data,
+              size_t *len) {
+  if (!data && !len) {
+    return 0;
+  }
+  if (!data || !len) {
+    return null_arg(fn, data ? "len" : "the tuple's pointer");
+  }
+  std::string_view v;
+  if (0 != sm3::pin_tuple(ref, v)) {
+    sm3::unpin(ref);
+    return -1;
+  }
+  view_out(v, data, len);
+  return 0;
+}
+
+/*
+ * A write by write, of a row named by its key or its _id: without ref it is
+ * given no pin; with ref, the row it replaces is pinned there, and its
+ * tuple is *old and *len, if they are given.
+ */
+template <typename F>
+int write_by_ref(const char *fn, sm_pin_ref_t *ref, const void **old,
+                 size_t *len, F write) {
+  if (!ref) {
+    return write(nullptr, nullptr);
+  }
+  if (!old != !len) {
+    return null_arg(fn, "old or len");
+  }
+  if (old) {
+    *old = nullptr;
+    *len = 0;
+  }
+  sm3::pin_ref_t r = pin_ref_of(*ref);
+  std::string_view v;
+  int rc = write(&r, &v);
+  if (0 == rc) {
+    rc = tuple_out(fn, r, old, len);
+  }
+  // The ref is set either way: the old row, or what it held.
+  *ref = sm_pin_ref_t{r.pin, r.gen};
+  return rc;
+}
+
+/*
+ * A read by read, of a row named by its key or its _id: with ref, into the
+ * pin it then names, which is set either way, and its tuple into *tuple and
+ * *len, if they are given.
+ */
+template <typename F>
+int read_by_ref(const char *fn, sm_pin_ref_t *ref, const void **tuple,
+                size_t *len, F read) {
+  std::string_view v;
+  if (!ref) {
+    int rc = read(nullptr, v);
+    if (0 == rc) {
+      view_out(v, tuple, len);
+    }
+    return rc;
+  }
+  sm3::pin_ref_t r = pin_ref_of(*ref);
+  int rc = read(&r, v);
+  if (0 == rc) {
+    rc = tuple_out(fn, r, tuple, len);
+  }
+  *ref = sm_pin_ref_t{r.pin, r.gen};
+  return rc;
+}
+
 } // namespace
 
 namespace {
@@ -887,6 +964,19 @@ int sm_pin_decode(sm_pin_ref_t ref, size_t ordinal, sm_datum_t *val,
                   bool *isnull) {
   return guard(nullptr, [&] {
     return sm3::pin_decode(pin_ref_of(ref), ordinal, *val, *isnull);
+  });
+}
+
+/* Copy the row a ref pins into a pin of its own. */
+int sm_pin_copy(sm_pin_ref_t from, sm_pin_ref_t *ref) {
+  return guard(nullptr, [&] {
+    if (!ref) {
+      return null_arg("sm_pin_copy", "ref");
+    }
+    sm3::pin_ref_t r;
+    int rc = sm3::pin_copy(pin_ref_of(from), r);
+    *ref = sm_pin_ref_t{r.pin, r.gen};
+    return rc;
   });
 }
 
@@ -2174,20 +2264,11 @@ int sm_tbl_update(sm_tbl_t *tbl, uint64_t id, const sm_datum_t *values,
     if (!ref) {
       return sm3::tbl_update(tbl->table, id, {values, n}, {isnull, n});
     }
-    if (!old || !len) {
-      return null_arg("sm_tbl_update", "old or len");
-    }
-    sm3::pin_ref_t r = pin_ref_of(*ref);
-    std::string_view v;
-    int rc = sm3::tbl_update(tbl->table, id, {values, n}, {isnull, n}, r, v);
-    // The ref is set either way: the old row, or what it held.
-    *ref = sm_pin_ref_t{r.pin, r.gen};
-    *old = nullptr;
-    *len = 0;
-    if (0 == rc) {
-      view_out(v, old, len);
-    }
-    return rc;
+    return write_by_ref("sm_tbl_update", ref, old, len,
+                        [&](sm3::pin_ref_t *r, std::string_view *v) {
+                          return sm3::tbl_update(tbl->table, id, {values, n},
+                                                 {isnull, n}, *r, *v);
+                        });
   });
 }
 
@@ -2323,20 +2404,10 @@ int sm_tbl_delete(sm_tbl_t *tbl, uint64_t id, sm_pin_ref_t *ref,
     if (!ref) {
       return sm3::tbl_delete(tbl->table, id);
     }
-    if (!old || !len) {
-      return null_arg("sm_tbl_delete", "old or len");
-    }
-    sm3::pin_ref_t r = pin_ref_of(*ref);
-    std::string_view v;
-    int rc = sm3::tbl_delete(tbl->table, id, r, v);
-    // The ref is set either way: the old row, or what it held.
-    *ref = sm_pin_ref_t{r.pin, r.gen};
-    *old = nullptr;
-    *len = 0;
-    if (0 == rc) {
-      view_out(v, old, len);
-    }
-    return rc;
+    return write_by_ref("sm_tbl_delete", ref, old, len,
+                        [&](sm3::pin_ref_t *r, std::string_view *v) {
+                          return sm3::tbl_delete(tbl->table, id, *r, *v);
+                        });
   });
 }
 
@@ -2359,15 +2430,10 @@ int sm_tbl_read(sm_tbl_t *tbl, uint64_t id, sm_pin_ref_t *ref,
     if (!ref) {
       return null_arg("sm_tbl_read", "ref");
     }
-    sm3::pin_ref_t r = pin_ref_of(*ref);
-    std::string_view v;
-    int rc = sm3::tbl_read(tbl->table, id, r, v);
-    // The ref is set either way: a pin, or none.
-    *ref = sm_pin_ref_t{r.pin, r.gen};
-    if (rc == 0) {
-      view_out(v, tuple, len);
-    }
-    return rc;
+    return read_by_ref("sm_tbl_read", ref, tuple, len,
+                       [&](sm3::pin_ref_t *r, std::string_view &v) {
+                         return sm3::tbl_read(tbl->table, id, *r, v);
+                       });
   });
 }
 
@@ -2450,15 +2516,10 @@ int sm_tbl_read_latest(sm_tbl_t *tbl, uint64_t id, sm_pin_ref_t *ref,
     if (!ref) {
       return null_arg("sm_tbl_read_latest", "ref");
     }
-    sm3::pin_ref_t r = pin_ref_of(*ref);
-    std::string_view v;
-    int rc = sm3::tbl_read_latest(tbl->table, id, r, v);
-    // The ref is set either way: a pin, or none.
-    *ref = sm_pin_ref_t{r.pin, r.gen};
-    if (rc == 0) {
-      view_out(v, tuple, len);
-    }
-    return rc;
+    return read_by_ref("sm_tbl_read_latest", ref, tuple, len,
+                       [&](sm3::pin_ref_t *r, std::string_view &v) {
+                         return sm3::tbl_read_latest(tbl->table, id, *r, v);
+                       });
   });
 }
 
@@ -2507,53 +2568,6 @@ int row_key_in(const char *fn, const sm_tbl_t *tbl, const sm_row_key_t &key,
   return 0;
 }
 
-/*
- * A write by write, of a row named by its key, for fn: with ref,
- * the row it replaced pinned there, and viewed by *old and *len.
- */
-template <typename F>
-int write_by_key(const char *fn, sm_pin_ref_t *ref, const void **old,
-                 size_t *len, F write) {
-  if (!ref) {
-    return write(nullptr, nullptr);
-  }
-  if (!old || !len) {
-    return null_arg(fn, "old or len");
-  }
-  sm3::pin_ref_t r = pin_ref_of(*ref);
-  std::string_view v;
-  int rc = write(&r, &v);
-  // The ref is set either way: the old row, or what it held.
-  *ref = sm_pin_ref_t{r.pin, r.gen};
-  *old = nullptr;
-  *len = 0;
-  if (0 == rc) {
-    view_out(v, old, len);
-  }
-  return rc;
-}
-
-/*
- * A read by read, of a row named by its key: with ref, into the pin
- * it then names, which is set either way.
- */
-template <typename F>
-int read_by_key(sm_pin_ref_t *ref, const void **tuple, size_t *len, F read) {
-  std::string_view v;
-  int rc;
-  if (!ref) {
-    rc = read(nullptr, v);
-  } else {
-    sm3::pin_ref_t r = pin_ref_of(*ref);
-    rc = read(&r, v);
-    *ref = sm_pin_ref_t{r.pin, r.gen};
-  }
-  if (0 == rc) {
-    view_out(v, tuple, len);
-  }
-  return rc;
-}
-
 } // namespace
 
 /* Replace the row a key names, and fix its index entries. */
@@ -2566,7 +2580,7 @@ int sm_tbl_update(sm_tbl_t *tbl, const sm_row_key_t &key,
         0 != check_row("sm_tbl_update", tbl, values, isnull, n)) {
       return -1;
     }
-    return write_by_key("sm_tbl_update", ref, old, len,
+    return write_by_ref("sm_tbl_update", ref, old, len,
                         [&](sm3::pin_ref_t *r, std::string_view *v) {
                           return r ? sm3::tbl_update(tbl->table, k, {values, n},
                                                      {isnull, n}, *r, *v)
@@ -2584,7 +2598,7 @@ int sm_tbl_delete(sm_tbl_t *tbl, const sm_row_key_t &key, sm_pin_ref_t *ref,
     if (0 != row_key_in("sm_tbl_delete", tbl, key, k)) {
       return -1;
     }
-    return write_by_key("sm_tbl_delete", ref, old, len,
+    return write_by_ref("sm_tbl_delete", ref, old, len,
                         [&](sm3::pin_ref_t *r, std::string_view *v) {
                           return r ? sm3::tbl_delete(tbl->table, k, *r, *v)
                                    : sm3::tbl_delete(tbl->table, k);
@@ -2606,7 +2620,7 @@ int sm_tbl_read(sm_tbl_t *tbl, const sm_row_key_t &key, sm_pin_ref_t *ref,
     if (0 != row_key_in("sm_tbl_read", tbl, key, k)) {
       return -1;
     }
-    return read_by_key(ref, tuple, len,
+    return read_by_ref("sm_tbl_read", ref, tuple, len,
                        [&](sm3::pin_ref_t *r, std::string_view &v) {
                          return r ? sm3::tbl_read(tbl->table, k, *r, v)
                                   : sm3::tbl_read(tbl->table, k, v);
@@ -2628,7 +2642,7 @@ int sm_tbl_read_latest(sm_tbl_t *tbl, const sm_row_key_t &key,
     if (0 != row_key_in("sm_tbl_read_latest", tbl, key, k)) {
       return -1;
     }
-    return read_by_key(ref, tuple, len,
+    return read_by_ref("sm_tbl_read_latest", ref, tuple, len,
                        [&](sm3::pin_ref_t *r, std::string_view &v) {
                          return r ? sm3::tbl_read_latest(tbl->table, k, *r, v)
                                   : sm3::tbl_read_latest(tbl->table, k, v);

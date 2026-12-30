@@ -1441,9 +1441,42 @@ int find_row(table_t *table, uint64_t id, bool latest, place_t &place) {
 
 } // namespace
 
+/* Copy a row's datums; see colstore.h. */
+int row_copy(const table_def_t &def, const sm2::datum_t *values,
+             const bool *isnull, row_copy_t &out) {
+  const size_t ncols = def.columns.size();
+  if (out.values.size() != ncols || !out.isnull) {
+    out.values.resize(ncols);
+    out.isnull.reset(new bool[ncols]);
+  }
+  out.bytes.clear();
+  // 1. Each value: a by-reference one as its offset in bytes, which may
+  //    still move.
+  for (size_t i = 0; i < ncols; i++) {
+    out.isnull[i] = isnull[i];
+    out.values[i] = isnull[i] ? 0 : values[i];
+    const column_def_t &c = def.columns[i];
+    if (isnull[i] || c.type->byval) {
+      continue;
+    }
+    std::string_view v;
+    if (sm2::datum_bytes(c.type, c.typmod, values[i], v) != 0) {
+      return -1;
+    }
+    out.values[i] = out.bytes.size();
+    out.bytes.append(v);
+  }
+  // 2. bytes stays where it is now: the offsets become pointers.
+  for (size_t i = 0; i < ncols; i++) {
+    if (!isnull[i] && !def.columns[i].type->byval) {
+      out.values[i] = sm2::datum_from_ptr(out.bytes.data() + out.values[i]);
+    }
+  }
+  return 0;
+}
+
 /* Look up row id in the row groups; see colstore.h. */
-int col_lookup(table_t *table, uint64_t id, place_t &place,
-               std::string *tuple) {
+int col_lookup(table_t *table, uint64_t id, place_t &place, row_copy_t *row) {
   place = place_t();
   const table_def_t &def = tbl_def(table);
   sm1::session_t *s = tbl_session(table)->sm1;
@@ -1513,7 +1546,7 @@ int col_lookup(table_t *table, uint64_t id, place_t &place,
       continue;
     }
     place = {f.rg_id, f.ver, rno};
-    if (!tuple) {
+    if (!row) {
       return 0;
     }
     // 6. The row, from every CG of the version: its _id CG kept.
@@ -1533,8 +1566,7 @@ int col_lookup(table_t *table, uint64_t id, place_t &place,
     if (rc != 0) {
       return rc < 0 ? -1 : corrupt(rg_ver_name(f.rg_id, f.ver) + " lost a row");
     }
-    return sm2::tup_encode(def.desc, values,
-                           std::span<const bool>(isnull.get(), ncols), *tuple);
+    return row_copy(def, values.data(), isnull.get(), *row);
   }
   return 1;
 }

@@ -117,8 +117,8 @@ int has_live_row(sm3::session_t *session, uint64_t oid, bool temp, bool &live) {
   int rc = sm3::tbl_scan_rows(t, scan);
   if (0 == rc) {
     uint64_t rowno = 0;
-    std::string_view tuple;
-    rc = sm3::tbl_scannxt(scan, rowno, tuple);
+    sm3::pin_ref_t ref;
+    rc = sm3::tbl_scannxt(scan, rowno, ref);
     sm3::tbl_scanend(scan);
   }
   sm3::tbl_close(t);
@@ -738,12 +738,13 @@ int set_not_null(session_t *session, uint64_t oid, std::string_view name,
   scan_t *scan = nullptr;
   int rc = tbl_scan_rows(t, scan);
   uint64_t rowno = 0;
-  std::string_view tuple;
-  while (0 == rc && 0 == (rc = tbl_scannxt(scan, rowno, tuple))) {
+  // By ref: a row group's row may be too long for a tuple.
+  pin_ref_t ref;
+  while (0 == rc && 0 == (rc = tbl_scannxt(scan, rowno, ref))) {
     sm2::datum_t d;
     bool isnull = false;
     // A row older than the column reads its missing value, or null.
-    if (0 != sm2::tup_decode(tbl_def(t).desc, tuple, at, d, isnull)) {
+    if (0 != pin_decode(ref, at, d, isnull)) {
       rc = -1;
     } else if (isnull) {
       rc = sm1::seterr(sm1::SM_ERR_NOTNULL, "set not null: column " +

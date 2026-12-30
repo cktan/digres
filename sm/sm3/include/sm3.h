@@ -1509,7 +1509,18 @@ int pin_deform_cols(pin_ref_t ref, std::span<const uint32_t> cols,
 int pin_decode(pin_ref_t ref, size_t ordinal, sm2::datum_t& val,
                bool& isnull);
 
-/* The row's bytes, valid while the pin is; SM_ERR_INVALID if stale. */
+/*
+ * Copy the row from pins into a pin of its own, which ref then names, for a
+ * caller that keeps a cursor's row past the cursor's next one. 0, or -1
+ * with ref zero.
+ */
+int pin_copy(pin_ref_t from, pin_ref_t& ref);
+
+/*
+ * The row's bytes, valid while the pin is; SM_ERR_INVALID if stale. A row
+ * group's row is encoded at the first call, and fails if it is longer than
+ * sm2::max_tup_len: read it with the calls above.
+ */
 int pin_tuple(pin_ref_t ref, std::string_view& tuple);
 
 /*
@@ -1674,7 +1685,9 @@ int tbl_insert_arbiter(table_t* table, std::span<const sm2::datum_t> values,
  * hands that image back pinned into ref: valid until the pin is
  * released. The pin ref held before is released only when the
  * write succeeds, so values may point into its row; on failure old
- * is empty, and ref keeps what it held.
+ * is empty, and ref keeps what it held. A row replaced in a row group
+ * is pinned as datums, and old is empty: pin_deform reads it, and
+ * pin_tuple makes its bytes.
  */
 int tbl_update(table_t* table, uint64_t id,
                std::span<const sm2::datum_t> values,
@@ -1847,7 +1860,9 @@ int tbl_read(table_t* table, uint64_t id, std::string_view& tuple);
  * it and tuple viewing its row, valid until the pin is released, 1
  * if there is none, or -1. A pin ref names still is released
  * first; on 1 or -1 ref is zero. A rollback to a savepoint releases
- * no pin, nor does the drop of the row's store.
+ * no pin, nor does the drop of the row's store. A row group's row is
+ * pinned as datums, and tuple is empty, as tbl_scannxt's with a ref
+ * alone.
  */
 int tbl_read(table_t* table, uint64_t id, pin_ref_t& ref,
              std::string_view& tuple);

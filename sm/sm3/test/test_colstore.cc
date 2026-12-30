@@ -4168,6 +4168,215 @@ TEST_CASE("a bulk load of rows too wide for a tuple stores them for ANALYZE") {
   db.commit();
 }
 
+// Verify a row of a row group too wide for one tuple is read, written and
+// locked by its _id, as any other (dg issue 114).
+// 1. Load 32 rows of 40 text columns of 1,800 bytes, 72,000 bytes a row, as
+//    the test above: 2 row groups, and the delta store.
+// 2. Read two rows, into two pins: each gives its own values, by
+//    pin_deform, pin_deform_cols and pin_decode, while the other is held.
+//    pin_tuple of one fails, and leaves the row pinned.
+// 3. Copy a scan's row (pin_copy): it stays after the scan has moved on and
+//    ended. A copy of a delta store's row does too, by its bytes. A stale
+//    ref is not copied.
+// 4. At READ COMMITTED, lock a row and read its newest version.
+// 5. Delete a row: it is handed back. A second delete finds none.
+// 6. Update a row with its own values but one, and delete one by its place.
+// 7. A row too wide is not read as bytes: the read with no pin fails.
+// 8. The table holds two rows less, and the row updated.
+// 9. Update rows 7 to 19 with their own values, and seal them: their newest
+//    versions are in a new row group, as wide. A delete of row 7 at its old
+//    place, at READ COMMITTED, is told that the row was updated.
+TEST_CASE("a row too wide for a tuple is written in its row group") {
+  col_db_t db(0, true);
+  REQUIRE(sm3::cat_set_rg_bytes(db.cat, 1000000) == 0);
+  // 1. The rows: column c of row r is the letter r + c, its first bytes r.
+  constexpr int n = 40;
+  std::vector<sm3::column_spec_t> cols;
+  for (int c = 0; c < n; c++) {
+    cols.push_back({"c" + std::to_string(c), sm2::type_text.code, -1, false});
+  }
+  auto value = [](int r, int c) {
+    std::string v = std::to_string(r) + "." + std::to_string(c) + ".";
+    v.resize(1800, char('a' + (r + c) % 26));
+    return v;
+  };
+  // A text's bytes, one in place.
+  auto text = [](sm2::datum_t d) {
+    std::string_view v;
+    REQUIRE(sm2::datum_bytes(&sm2::type_text, -1, d, v) == 0);
+    return std::string(sm2::varlena_payload(v));
+  };
+  uint64_t oid = 0;
+  db.begin();
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "wide", cols, oid, true) ==
+          0);
+  db.commit();
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, oid, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::loader_t *l = nullptr;
+  REQUIRE(sm3::tbl_load_open(t, l) == 0);
+  std::vector<uint64_t> ids(32);
+  for (int r = 0; r < 32; r++) {
+    std::vector<std::string> v;
+    std::vector<sm2::datum_t> d;
+    for (int c = 0; c < n; c++) {
+      v.push_back(sm2::make_varlena(value(r, c)));
+    }
+    for (const std::string &x : v) {
+      d.push_back(sm2::datum_from_ptr(x.data()));
+    }
+    bool null[n] = {};
+    REQUIRE_MESSAGE(sm3::tbl_load_add(l, d, null, ids[r]) == 0, sm1::errmsg());
+  }
+  REQUIRE_MESSAGE(sm3::tbl_load_close(l) == 0, std::string(sm1::errmsg()));
+  sm3::tbl_close(t);
+  db.commit();
+  REQUIRE(row_groups(db, oid) == 2);
+  // Whether ref pins row r, every column of it.
+  auto holds = [&](sm3::pin_ref_t ref, int r) {
+    std::vector<sm2::datum_t> d(n);
+    bool null[n];
+    if (sm3::pin_deform(ref, 0, n, d, null) != 0) {
+      return false;
+    }
+    for (int c = 0; c < n; c++) {
+      if (null[c] || text(d[c]) != value(r, c)) {
+        return false;
+      }
+    }
+    return true;
+  };
+  // 2. Two reads.
+  db.begin(sm1::xctlevel_t::read_committed);
+  REQUIRE(sm3::tbl_open(db.ss, oid, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::pin_ref_t a{}, b{};
+  std::string_view tuple;
+  REQUIRE_MESSAGE(sm3::tbl_read(t, ids[0], a, tuple) == 0, sm1::errmsg());
+  REQUIRE_MESSAGE(sm3::tbl_read(t, ids[20], b, tuple) == 0, sm1::errmsg());
+  CHECK(tuple.empty());
+  CHECK(holds(a, 0));
+  CHECK(holds(b, 20));
+  std::vector<sm2::datum_t> d(n);
+  bool null[n];
+  const uint32_t some[] = {3, 39};
+  REQUIRE(sm3::pin_deform_cols(a, some, d, null) == 0);
+  CHECK(text(d[39]) == value(0, 39));
+  REQUIRE(sm3::pin_decode(b, 7, d[0], null[0]) == 0);
+  CHECK(text(d[0]) == value(20, 7));
+  CHECK(sm3::pin_tuple(a, tuple) == -1);
+  CHECK(holds(a, 0));
+  // 3. The copies.
+  sm3::scan_t *scan = nullptr;
+  REQUIRE(sm3::tbl_scan_rows(t, scan) == 0);
+  std::vector<sm3::pin_ref_t> copies(32);
+  sm3::pin_ref_t ref{};
+  uint64_t id = 0;
+  int rc;
+  while ((rc = sm3::tbl_scannxt(scan, id, ref)) == 0) {
+    REQUIRE(id - ids[0] < 32);
+    REQUIRE_MESSAGE(sm3::pin_copy(ref, copies[id - ids[0]]) == 0,
+                    sm1::errmsg());
+  }
+  CHECK(rc == 1);
+  sm3::tbl_scanend(scan);
+  CHECK(holds(copies[1], 1));
+  CHECK(holds(copies[19], 19));
+  // The delta store's: its long values are in TOAST.
+  REQUIRE(sm3::pin_decode(copies[31], 0, d[0], null[0]) == 0);
+  CHECK_FALSE(null[0]);
+  for (sm3::pin_ref_t &c : copies) {
+    sm3::unpin(c);
+  }
+  CHECK(sm3::pin_copy(ref, b) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+  CHECK(b.pin == nullptr);
+  // 4. The lock, and the newest version.
+  REQUIRE(sm3::tbl_lock(t, ids[2], sm1::SM_LOCKMODE_EX) == 0);
+  REQUIRE_MESSAGE(sm3::tbl_read_latest(t, ids[2], a, tuple) == 0,
+                  std::string(sm1::errmsg()));
+  CHECK(holds(a, 2));
+  // 5. A delete, and again.
+  REQUIRE_MESSAGE(sm3::tbl_delete(t, ids[3], a, tuple) == 0, sm1::errmsg());
+  CHECK(holds(a, 3));
+  CHECK(sm3::tbl_delete(t, ids[3], a, tuple) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_NOTFOUND);
+  CHECK(holds(a, 3));
+  // 6. An update whose values point into the pin it replaces.
+  REQUIRE(sm3::tbl_read(t, ids[4], a, tuple) == 0);
+  REQUIRE(sm3::pin_deform(a, 0, n, d, null) == 0);
+  const std::string x = sm2::make_varlena("x");
+  d[5] = sm2::datum_from_ptr(x.data());
+  REQUIRE_MESSAGE(sm3::tbl_update(t, ids[4], d, {null, n}, a, tuple) == 0,
+                  sm1::errmsg());
+  CHECK(holds(a, 4));
+  REQUIRE(sm3::tbl_scan(t, ids[6], ids[6], scan) == 0);
+  REQUIRE(sm3::tbl_scannxt(scan, id, ref) == 0);
+  const sm3::place_t place = sm3::tbl_scan_place(scan);
+  CHECK(place.rg_id != 0);
+  CHECK_MESSAGE(sm3::tbl_delete_at(t, place, id) == 0, sm1::errmsg());
+  sm3::tbl_scanend(scan);
+  // 7. With no pin.
+  CHECK(sm3::tbl_read(t, ids[7], tuple) == -1);
+  CHECK(tuple.empty());
+  sm3::unpin(a);
+  sm3::tbl_close(t);
+  db.commit();
+  // 8. What is left.
+  db.begin();
+  REQUIRE(sm3::tbl_open(db.ss, oid, sm1::SM_LOCKMODE_IS, t) == 0);
+  size_t left = 0;
+  REQUIRE(sm3::tbl_scan_rows(t, scan) == 0);
+  while ((rc = sm3::tbl_scannxt(scan, id, ref)) == 0) {
+    left++;
+    CHECK((id != ids[3] && id != ids[6]));
+  }
+  CHECK(rc == 1);
+  sm3::tbl_scanend(scan);
+  CHECK(left == 30);
+  REQUIRE(sm3::tbl_read(t, ids[4], a, tuple) == 0);
+  REQUIRE(sm3::pin_decode(a, 5, d[5], null[5]) == 0);
+  CHECK(text(d[5]) == "x");
+  sm3::unpin(a);
+  sm3::tbl_close(t);
+  db.commit();
+  // 9. A row in a newer row group.
+  const auto [old, id7] = [&] {
+    db.begin();
+    REQUIRE(sm3::tbl_open(db.ss, oid, sm1::SM_LOCKMODE_IS, t) == 0);
+    REQUIRE(sm3::tbl_scan(t, ids[7], ids[7], scan) == 0);
+    REQUIRE(sm3::tbl_scannxt(scan, id, ref) == 0);
+    std::pair<sm3::place_t, uint64_t> at(sm3::tbl_scan_place(scan), id);
+    sm3::tbl_scanend(scan);
+    sm3::tbl_close(t);
+    db.commit();
+    return at;
+  }();
+  REQUIRE(old.rg_id != 0);
+  db.begin();
+  REQUIRE(sm3::tbl_open(db.ss, oid, sm1::SM_LOCKMODE_IX, t) == 0);
+  for (int r = 7; r < 20; r++) {
+    REQUIRE(sm3::tbl_read(t, ids[r], a, tuple) == 0);
+    REQUIRE(sm3::pin_deform(a, 0, n, d, null) == 0);
+    REQUIRE_MESSAGE(sm3::tbl_update(t, ids[r], d, {null, n}) == 0,
+                    sm1::errmsg());
+  }
+  sm3::unpin(a);
+  sm3::tbl_close(t);
+  db.commit();
+  REQUIRE(seal(db.ss, oid));
+  db.begin(sm1::xctlevel_t::read_committed);
+  REQUIRE(sm3::tbl_open(db.ss, oid, sm1::SM_LOCKMODE_IX, t) == 0);
+  REQUIRE_MESSAGE(sm3::tbl_read(t, id7, a, tuple) == 0, sm1::errmsg());
+  CHECK(tuple.empty());
+  CHECK(holds(a, 7));
+  sm3::unpin(a);
+  CHECK(sm3::tbl_delete_at(t, old, id7) == -1);
+  CHECK_MESSAGE(sm1::errnum() == sm1::SM_ERR_UPDATED, sm1::errmsg());
+  sm3::tbl_close(t);
+  sm3::abort(db.ss);
+}
+
 // Verify a table with no row group gets no column statistics, and its row
 // count (../COLSTATS_PLAN.md §3.5).
 // 1. Insert 50 rows into the delta store, with row groups of 100 rows.

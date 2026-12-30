@@ -237,7 +237,7 @@ Some calls give the catch-all no session, because they write
 nothing. Their transaction stays active after either code. These
 calls are the cursor calls (`sm_rel_*`, `sm_idx_*`),
 `sm_pin_deform`, `sm_pin_deform_cols`, `sm_pin_decode`,
-`sm_pin_tuple`,
+`sm_pin_tuple`, `sm_pin_copy`,
 `sm_tbl_deform`, `sm_tbl_decode`, `sm_tbl_idx_deform`,
 `sm_session_tag`, `sm_set_deadlock_ms`, `sm_set_lock_wait_hook`,
 `sm_cat_index_wait`, and every call on an environment. A call
@@ -286,7 +286,7 @@ it in place and copy only what it keeps:
 | --- | --- |
 | a cursor: `sm_row_scannxt`, `sm_idx_scannxt` | the next call on that cursor, its close, or the end of its transaction; for `sm_row_scannxt`, also `sm_release_all_pins` |
 | a point read: `sm_tbl_read`, `sm_tbl_read_latest` without a ref | the next call on the same session |
-| a read into a pin ref, or the old row of a write | the pin's release: the next read into the same ref, `sm_unpin`, `sm_release_all_pins`, `sm_prepare`, or the end of the transaction |
+| a read into a pin ref, the old row of a write, or `sm_pin_copy` | the pin's release: the next read into the same ref, `sm_unpin`, `sm_release_all_pins`, `sm_prepare`, or the end of the transaction |
 | a cursor into a pin ref: `sm_row_scannxt` with a ref | as the cursor's row: the ref goes stale with it |
 | `sm_tbl_deform`, `sm_tbl_decode`, `sm_tbl_idx_deform`, `sm_pin_deform`, `sm_pin_deform_cols`, `sm_pin_decode` | the life of the row given to them |
 | `sm_row_scan_cols`, `sm_idx_scan_key` | the next call on the cursor |
@@ -2774,12 +2774,19 @@ fails with `SM_ERR_MOVED`.
 `sm_tbl_update` replaces the row with `_id` `id`, or the row
 `key` names.
 
-With `ref`, `old` and `len` must be given too. The call pins the
-tuple it replaced into `*ref`, and `*old` and `*len` view it
-until the pin's release. At READ COMMITTED that tuple is the
-newest, not the one the caller read. The row `*ref` held before
-goes only when the write succeeds, so `values` may point into it.
-On failure `*old` is NULL and `*ref` keeps what it held.
+With `ref`, the call pins the row it replaced into `*ref`. At
+READ COMMITTED that row is the newest, not the one the caller
+read. The row `*ref` held before goes only when the write
+succeeds, so `values` may point into it. On failure `*old` is
+NULL and `*ref` keeps what it held.
+
+- With `old` and `len`, they view the row's tuple until the pin's
+  release.
+- With both NULL, the caller reads the row by `sm_pin_deform`. No
+  tuple is made of a column store table's row in a row group,
+  which can be longer than a tuple holds, 65,535 bytes.
+- The tuple of such a long row, if asked for, fails the call
+  after the write, with `*ref` zero. The caller rolls back.
 
 Errors: `SM_ERR_UPDATED`, `SM_ERR_SELFMODIFIED`, `SM_ERR_MOVED`,
 `SM_ERR_INVALID`, and the rules for each write.
@@ -2901,6 +2908,10 @@ none. `*tuple` and `*len` are set only on 0.
   tuple is valid until the pin's release. It releases a pin
   `*ref` names first, and `*ref` is zero on 1 or -1. `ref` must
   not be NULL by `_id`. By key, NULL means no pin.
+- With a ref, `tuple` and `len` may both be NULL, for a caller
+  that reads the row by `sm_pin_deform`. Only so is a row of a
+  column store table read that is longer than a tuple holds,
+  65,535 bytes: the other forms fail.
 
 ### `sm_tbl_read_latest`
 
@@ -3092,6 +3103,19 @@ does.
 
 Errors: `SM_ERR_INVALID` (a stale ref).
 
+### `sm_pin_copy`
+
+```cpp
+int sm_pin_copy(sm_pin_ref_t from, sm_pin_ref_t* ref);
+```
+
+Copies the row `from` pins into a pin of its own, which `*ref`
+then names until `sm_unpin`. It is for a caller that keeps a
+cursor's row past the cursor's next one. It does not release what
+`*ref` held. On -1, `*ref` is zero.
+
+Errors: `SM_ERR_INVALID` (a stale ref).
+
 ### `sm_pin_tuple`
 
 ```cpp
@@ -3103,7 +3127,8 @@ pin holds datums: the first call makes the bytes, which last as
 long as the ref. On a stale ref, `*tuple` is NULL and `*len` is
 0.
 
-Errors: `SM_ERR_INVALID` (a stale ref).
+Errors: `SM_ERR_INVALID` (a stale ref), `SM_ERR_ROWTOOLONG` (a
+row group's row longer than a tuple holds, 65,535 bytes).
 
 ### `sm_tbl_decode`
 

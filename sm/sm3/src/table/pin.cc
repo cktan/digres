@@ -127,6 +127,36 @@ void pin_hold(pin_t *p, const std::shared_ptr<const table_def_t> &def,
   ref = pin_ref_t{p, p->gen};
 }
 
+/* Hold a taken pin's own copy of a row; see pin.h. */
+void pin_hold_copy(pin_t *p, const std::shared_ptr<const table_def_t> &def,
+                   pin_ref_t &ref) {
+  pin_hold(p, def, {}, ref);
+  p->datums = p->held.values.data();
+  p->nulls = p->held.isnull.get();
+  p->deformed = 0;
+}
+
+/* Copy a pinned row into a pin of its own; see sm3.h. */
+int pin_copy(pin_ref_t from, pin_ref_t &ref) {
+  ref = pin_ref_t{};
+  if (!live(from)) {
+    return stale();
+  }
+  pin_t *p = pin_take(from.pin->session);
+  if (!from.pin->datums) {
+    p->own = from.pin->row;
+    pin_hold(p, from.pin->def, p->own, ref);
+    return 0;
+  }
+  if (row_copy(*from.pin->def, from.pin->datums, from.pin->nulls, p->held) !=
+      0) {
+    pin_put(p);
+    return -1;
+  }
+  pin_hold_copy(p, from.pin->def, ref);
+  return 0;
+}
+
 /* Give back a taken pin; see pin.h. */
 void pin_put(pin_t *p) {
   // No ref was given out for it, but drop what it may hold.

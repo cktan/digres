@@ -1,0 +1,109 @@
+# test_colwide.rel -- a column store table's rows longer than a tuple,
+# 65,535 bytes, with every value in place, written and locked in their row
+# group, through sm.h (dg issue 114), with row groups of 4 rows and TOAST
+# on. It counts on no debug build's limits.
+#
+# 1. A bulk load of 8 rows of 40 texts of 1,984 bytes, 79,000 bytes a row:
+#    2 row groups. Read by _id, each reads back whole.
+# 2. A row is deleted by its _id, and one updated: each gives the row it
+#    replaces. A savepoint's rollback brings both back.
+# 3. A locked row, and its newest version, read by S2 at READ COMMITTED,
+#    whose own delete is by the row's place. S1's REPEATABLE READ snapshot
+#    still reads the row.
+# 4. SET NOT NULL, then a rewrite of the table (ALTER COLUMN TYPE), read
+#    every row. The rows left read back whole.
+
+(def test-dir (string (or (os/getenv "REL_TMP") "/tmp") "/sm_rel_test_colwide"))
+(rm-rf test-dir)
+(env-init test-dir)
+(env-attach test-dir :toast true)
+(db-create "wdb")
+(session-open s1 "wdb")
+(session-open s2 "wdb")
+(session-use s1)
+(set-rg-rows 4)
+
+(def ncols 40)
+
+# Row a's values: a, then 40 texts, each its own, with tag in them.
+(defn wide [a &opt tag]
+  (default tag "v")
+  (def out @[a])
+  (for c 0 ncols
+    (def head (string tag a "." c "."))
+    (array/push out (string head (string/repeat "x" (- 1984 (length head))))))
+  (tuple ;out))
+
+# The rows of the table as a scan gives them, by a.
+(defn rows-of [t]
+  (def out @{})
+  (each r (_scan t)
+    (put out ((r 1) 0) (tuple ;(r 1))))
+  out)
+
+# 1. The load.
+(begin :rc)
+    (_table-create "w"
+      (tuple (tuple 'columns '(a :int4)
+                    ;(map (fn [c] (tuple (symbol "c" c) :text)) (range ncols)))
+             :column-store))
+(commit)
+(def want @{})
+(begin :rc)
+    (def rows (map wide (range 8)))
+    (def ids (load w rows))
+(commit)
+(each r rows (put want (r 0) r))
+(begin :rc)
+    (assert-eq (length (row-groups w)) 2 "2 row groups")
+    (assert-eq (deep= (rows-of "w") want) true "each row whole, by a scan")
+    (assert-eq (deep= (tuple ;(read w (ids 7))) (want 7)) true "by read")
+(commit)
+
+# 2. A delete and an update, rolled back, then for good.
+(begin :rc)
+    (def sp (savepoint))
+        (assert-eq (deep= (tuple ;(delete w (ids 0))) (want 0)) true
+                   "the row deleted")
+        (assert-eq (deep= (tuple ;(update w (ids 1) (wide 1 "u"))) (want 1))
+                   true "the row replaced")
+    (rollback sp)
+    (assert-eq (deep= (rows-of "w") want) true "after the rollback")
+    (delete w (ids 0))
+    (update w (ids 1) (wide 1 "u"))
+(commit)
+(put want 0 nil)
+(put want 1 (wide 1 "u"))
+(begin :rc)
+    (assert-eq (deep= (rows-of "w") want) true "after the writes")
+(commit)
+
+# 3. A lock, the newest version, and an older snapshot.
+(begin :rr)
+    (assert-eq (deep= (rows-of "w") want) true "S1's snapshot")
+(session-use s2)
+(begin :rc)
+    (lock-row w (ids 5) :exclusive)
+    (assert-eq (deep= (tuple ;(read-latest w (ids 5))) (want 5)) true
+               "the newest version")
+    (delete-at w (place-of w (ids 5)) (ids 5))
+    (assert-nil (read w (ids 5)) "deleted")
+(commit)
+(session-use s1)
+    (assert-eq (deep= (tuple ;(read w (ids 5))) (want 5)) true
+               "S1 still reads it")
+(commit)
+(put want 5 nil)
+
+# 4. SET NOT NULL, and a rewrite.
+(begin :rc)
+    (set-not-null w c39)
+    (alter-column-type w a :int8)
+(commit)
+(begin :rc)
+    (assert-eq (deep= (rows-of "w") want) true "after the rewrite")
+(commit)
+
+(session-close s2)
+(session-close s1)
+(env-detach)

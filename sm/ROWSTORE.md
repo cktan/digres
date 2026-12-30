@@ -1945,10 +1945,13 @@ Why it is laid out so:
   `sm_pin_deform_cols(ref, cols, ncols, values, isnull, natts)`,
   `sm_pin_decode(ref, ordinal, val, isnull)`,
   `sm_pin_tuple(ref, tuple, len)`** read a pinned row.
+- **`sm_pin_copy(from, ref)`** copies a pinned row into a pin of
+  its own.
 - **`sm_row_scannxt`** has a form that hands back the row's ref,
   not its bytes.
 - **`sm_tbl_read`, `sm_tbl_read_latest`, `sm_tbl_update`,
-  `sm_tbl_delete`** take a ref and hand back a view.
+  `sm_tbl_delete`** take a ref and hand back a view, or the ref
+  alone.
 - **`sm_tbl_deform`, `sm_tbl_decode`** stay, for bytes a client
   holds itself.
 - **The order of close** is `sm3::session_close` before

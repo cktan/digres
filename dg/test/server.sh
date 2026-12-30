@@ -7196,6 +7196,8 @@ source test/interrupt_write.sh
 source test/truncate_wait.sh
 # LOCK TABLE of a view locks what the view reads.
 source test/lock_view.sh
+# Two sessions write and lock one column store row too long for a tuple.
+source test/columnar_wide_lock.sh
 # Check a check constraint against rows committed after the snapshot.
 source test/check_rr_validate.sh
 # ALTER COLUMN at REPEATABLE READ, and of an identity column.
