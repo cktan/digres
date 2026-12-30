@@ -3709,6 +3709,15 @@ struct smstore_scan_t {
   int ra_rc[read_batch_max];
   const char *cur_key;
   size_t cur_klen;
+  /*
+   * An index scan's relations.  Where its index has expressions, what
+   * computes them from a row the scan reads (entry_from_row()), made at the
+   * first such read: all NULL until then.
+   */
+  Relation heap_rel, index_rel;
+  IndexInfo *index_info;
+  EState *estate;
+  TupleTableSlot *row_slot;
 };
 
 /*
@@ -4636,6 +4645,10 @@ void smstore_endscan(smstore_scan_t *scan) {
     pfree(scan->slot_end);
   if (scan->point_key)
     pfree(scan->point_key);
+  if (NULL != scan->estate) {
+    ExecDropSingleTupleTableSlot(scan->row_slot);
+    FreeExecutorState(scan->estate);
+  }
   /* After what it read by the handle: a retired one may close here. */
   release_table(scan);
   pfree(scan);
@@ -9911,6 +9924,8 @@ smstore_scan_t *smstore_index_beginscan(Relation heap, Relation index,
                              "yet")));
 
   scan = (smstore_scan_t *)palloc0(sizeof(smstore_scan_t));
+  scan->heap_rel = heap;
+  scan->index_rel = index;
   /* The arrays' places are made only for a scan with an array key. */
   bool have_arrays = false;
   for (int i = 0; i < nkeys; i++)
@@ -10474,6 +10489,32 @@ static void entry_includes(smstore_scan_t *scan, TupleTableSlot *slot) {
 }
 
 /*
+ * The index's columns, computed from the row ref pins, into slot, as
+ * PostgreSQL computes an entry: entry_from_row() for an index with
+ * expressions, which are no column of the table.  A value by reference lasts
+ * until the next row is read.
+ */
+static void expressions_from_row(smstore_scan_t *scan, sm_pin_ref_t ref,
+                                 TupleTableSlot *slot) {
+  if (NULL == scan->estate) {
+    /* In the scan's context: the caller's is reset for each row. */
+    MemoryContext old = MemoryContextSwitchTo(GetMemoryChunkContext(scan));
+
+    scan->index_info = BuildIndexInfo(scan->index_rel);
+    scan->estate = CreateExecutorState();
+    scan->row_slot = MakeSingleTupleTableSlot(
+        CreateTupleDescCopy(RelationGetDescr(scan->heap_rel)), &TTSOpsSmRow);
+    MemoryContextSwitchTo(old);
+  }
+  ResetPerTupleExprContext(scan->estate);
+  ExecClearTuple(scan->row_slot);
+  ref_into_slot(ref, scan->cur_rowno, scan->row_slot);
+  GetPerTupleExprContext(scan->estate)->ecxt_scantuple = scan->row_slot;
+  FormIndexDatum(scan->index_info, scan->row_slot, scan->estate,
+                 slot->tts_values, slot->tts_isnull);
+}
+
+/*
  * The columns the index holds of the row of the scan's last entry into
  * slot, in the index's order: false if the transaction does not see the
  * row.  For an entry whose key does not give its columns back, and for a
@@ -10503,6 +10544,15 @@ static bool entry_from_row(smstore_scan_t *scan, TupleTableSlot *slot) {
     }
     scan->cur_pinned = true;
   }
+  /* An expression's column has no table column: attnum 0. */
+  for (int i = 0; i < scan->form->indnatts; i++)
+    if (0 == scan->form->indkey.values[i]) {
+      expressions_from_row(scan,
+                           scan->cursor != NULL && !scan->point ? scan->row_ref
+                                                                : scan->ref,
+                           slot);
+      return true;
+    }
   for (int i = 0; i < scan->form->indnatts; i++)
     if (sm_tbl_decode(scan->tbl, tuple, len, scan->form->indkey.values[i] - 1,
                       (sm_datum_t *)&slot->tts_values[i],

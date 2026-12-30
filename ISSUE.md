@@ -7185,12 +7185,11 @@ does (`dg/WORKNOTE.md` step 551).
 
 ### dg issue 133: an index-only scan of an expression index fails when it reads the row
 
-**Open (P2), in progress since 2026-12-30, found while fixing
-issue 1.56, and reproduced on `2f4208e2`.** An index-only scan
+**Fixed 2026-12-30 (was P2), found while fixing issue 1.56.** An index-only scan
 reads the row when the key does not give the columns back, as for
 a key too long for an entry. `entry_from_row()` in `smstore.c`
-reads each index column as a table column. An expression has no
-table column, so the statement fails:
+read each index column as a table column. An expression has no
+table column, so the statement failed:
 
 ```sql
 CREATE TABLE e (id int, t text);
@@ -7204,9 +7203,13 @@ SELECT length(t) FROM e WHERE t || '' < 'b';
 -- the schema's 2
 ```
 
-**What closes it.** `entry_from_row()` computes the expression
-columns from the row. 1.56 makes a float `-0` read the row too,
-so this goes in first, or with it.
+**The fix.** For an index with expressions, `entry_from_row()`
+computes the columns from the row with `FormIndexDatum()`. It is
+set up at the first row that a scan reads, so other scans pay
+nothing.
+
+**Test.** `dg/test/expression_reread.sql`, whose output is that
+of PostgreSQL 18.6.
 
 ## 4. RocksDB: known issues
 

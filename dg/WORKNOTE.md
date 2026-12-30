@@ -15151,3 +15151,12 @@ measures of the moves into ty, steps 458 to 464.
 - **Now**: sm flags the entry, and the scan reads its row. dg is
   unchanged.
 - **Test**: `test/negative_zero.sql`.
+
+## 553. An expression index's index-only scan reads its row
+
+- **Was**: where the key did not give the columns back, the scan
+  read each index column as a table column, and an expression
+  failed it (dg issue 133 in ISSUE.md).
+- **Now**: `expressions_from_row()` computes them with
+  `FormIndexDatum()`, on a slot of the row.
+- **Test**: `test/expression_reread.sql`.
