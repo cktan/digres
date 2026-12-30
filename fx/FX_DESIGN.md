@@ -66,6 +66,8 @@ A source is the only way rows enter fx. It fills a batch:
   are 0 or `TY_VEC_NULL`.
 - `dead`: nothing, or one byte a row. A byte that is not 0
   means the row is not visible. This is sm's deleted rows.
+  A dead row's values mean nothing. Its dictionary code may
+  be out of range. The same code on a live row is an error.
 - `n`: at most `FX_BATCH_MAX`, the row count of a row group.
 
 The source keeps a batch valid until its next call. A

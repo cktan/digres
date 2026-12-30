@@ -85,6 +85,25 @@ struct side_t {
   }
 };
 
+/* Make the rows of a dictionary column flat from row r on, whose code is out
+ * of range: a dead row's code may be, and gives zero bytes. It is apart, and
+ * not inlined, to keep pull()'s loop as fast as with no dead row. */
+[[gnu::noinline]] int gather_dead(uint32_t r, const ty_chunk_vec_t &vec,
+                                  uint32_t w, const uint8_t *dead,
+                                  uint8_t *flat) {
+  const uint8_t *d = static_cast<const uint8_t *>(vec.values);
+  for (; r < vec.n; ++r) {
+    uint8_t *o = flat + static_cast<size_t>(r) * w;
+    if (vec.codes[r] < vec.dict_n)
+      memcpy(o, d + static_cast<size_t>(vec.codes[r]) * w, w);
+    else if (dead && dead[r])
+      memset(o, 0, w);
+    else
+      return fx_set_error(FX_ERR_INVALID, "a dictionary code is out of range");
+  }
+  return 0;
+}
+
 /* Read the next batch of src into s, and make its columns flat: 0, 1 at the
  * end, or -1 with the error set. */
 int pull(side_t &s, const fx_source_t &src) {
@@ -115,9 +134,11 @@ int pull(side_t &s, const fx_source_t &src) {
     s.flat[c].resize(static_cast<size_t>(w) * n);
     const uint8_t *d = static_cast<const uint8_t *>(vec.values);
     for (uint32_t r = 0; r < n; ++r) {
-      if (vec.codes[r] >= vec.dict_n)
-        return fx_set_error(FX_ERR_INVALID,
-                            "a dictionary code is out of range");
+      if (vec.codes[r] >= vec.dict_n) {
+        if (0 != gather_dead(r, vec, w, s.batch.dead, s.flat[c].data()))
+          return -1;
+        break;
+      }
       memcpy(s.flat[c].data() + static_cast<size_t>(r) * w,
              d + static_cast<size_t>(vec.codes[r]) * w, w);
     }

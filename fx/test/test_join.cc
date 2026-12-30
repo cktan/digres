@@ -270,6 +270,50 @@ TEST_CASE("join: each kind, past the limit") {
   }
 }
 
+// Verify that a join reads no dictionary code of a dead row, on either side,
+// and that a live row's code past the dictionary is an error.
+// 1. Join a dictionary column to itself, the second row of one side with a
+//    code out of range, and dead on both: one pair comes.
+// 2. Make that row live on its side, and confirm the error.
+TEST_CASE("join: a dictionary code of a dead row") {
+  for (bool build_bad : {true, false}) {
+    for (uint8_t dead : {TY_VEC_NOTVALID, 0}) {
+      CAPTURE(build_bad);
+      CAPTURE(dead);
+      auto side = [&](bool bad) {
+        mem_batch_t b;
+        b.n = 2;
+        b.cols.push_back(
+            dict_of<int64_t>({42}, {0, static_cast<uint16_t>(bad ? 1 : 0)}));
+        b.dead = {0, bad ? dead : static_cast<uint8_t>(TY_VEC_NOTVALID)};
+        mem_source_t s;
+        s.batches.push_back(std::move(b));
+        return s;
+      };
+      mem_source_t build = side(build_bad), probe = side(!build_bad);
+      fx_join_plan_t plan;
+      plan.probe_columns = plan.build_columns = {TY_EVAL_I64};
+      plan.probe_keys = plan.build_keys = {0};
+      fx_join_t *j;
+      fx_result_t r;
+      REQUIRE(0 == fx_join_open(plan, mem_src(build), mem_src(probe), j));
+      if (dead) {
+        // 1.
+        REQUIRE(0 == fx_join_next(j, r));
+        CHECK(1 == r.n);
+        CHECK(42 == result_at<int64_t>(r.cols[0], 0));
+        CHECK(42 == result_at<int64_t>(r.cols[1], 0));
+        CHECK(1 == fx_join_next(j, r));
+      } else {
+        // 2.
+        CHECK(-1 == fx_join_next(j, r));
+        CHECK(FX_ERR_INVALID == fx_errnum());
+      }
+      fx_join_close(j);
+    }
+  }
+}
+
 // Verify a join on two keys, and one with a dictionary column and dead rows,
 // past the limit.
 // 1. Run a full join on two keys with a spill.

@@ -2524,25 +2524,26 @@ the output.
 
 ### 1.68 FX scans and joins check dictionary codes of dead rows
 
-**Open, in progress since 2026-12-30. Reproduced 2026-12-30.**
-The contract for `fx_batch_t`
-in [fx.h](fx/include/fx.h) says FX skips dead row values.
-It leaves unclear whether a dead row needs a valid code.
+**Fixed 2026-12-30. Reproduced 2026-12-30.** A source can mark a
+row of a batch dead, and fx skips it. fx still failed with "a
+dictionary code is out of range" if the code of a dead row was
+past the dictionary. `gather()`
+([`fx_exec.cc`](fx/src/fx_exec.cc)) and `pull()`
+([`fx_join.cc`](fx/src/fx_join.cc)) checked the code of every
+row, and did not look at `dead`.
 
-1. Supply an `i64` dictionary with one value, 42.
-2. Give it codes `[0, 0]` and mark only the second row dead.
-3. Project the column or join the batch to itself on it.
-   Both calls succeed.
-4. Change only the second code to 1. Both calls now fail
-   with `FX_ERR_INVALID` and "a dictionary code is out of range".
+**Fix.** On a code that is out of range, both look at `dead`. A
+dead row gets zero bytes, and a live row is still an error. The
+loops over good codes are as fast as before: from the first bad
+code, the rest of the batch goes to `gather_dead()`, which is
+apart. The contract of `fx_batch_t` in
+[`fx.h`](fx/include/fx.h) says now that the code of a dead row
+may be out of range.
 
-[gather](fx/src/fx_exec.cc) and [pull](fx/src/fx_join.cc)
-check and copy every entry before they exclude dead rows.
-
-**What closes it.** Skip dead rows during dictionary
-decoding in both paths. Test that each returns one row and
-that the same invalid code on a live row still fails.
-If all codes must be valid, document and test that rule.
+**Tests.** "fx: a dictionary code of a dead row" for each width
+of a value, and with a filter and a sum. "join: a dictionary code
+of a dead row" for each side. Both failed before the fix. sm and
+SQL cannot express it: sm gives a dead row a good code.
 
 ### 1.69 FX gives conflicting rules for filters on computed columns
 

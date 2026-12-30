@@ -230,6 +230,76 @@ TEST_CASE("fx: null rows are given") {
   fx_close(x);
 }
 
+/* One value of T in a dictionary, for two rows whose second has a code past
+ * it: the row is dead, or not. Return what a plan that gives the column does.
+ */
+template <class T> static int run_bad_code(fx_type_t type, T v, bool dead) {
+  mem_source_t s;
+  s.batches.push_back(
+      batch_of({dict_of<T>({v}, {0, 1})},
+               {0, static_cast<uint8_t>(dead ? TY_VEC_NOTVALID : 0)}));
+  fx_plan_t plan;
+  plan.columns = {type};
+  plan.out_cols = {0};
+  fx_exec_t *x;
+  fx_result_t r;
+  REQUIRE(0 == fx_open(plan, mem_src(s), x));
+  const int rc = fx_next(x, r);
+  if (0 == rc) {
+    CHECK(1 == r.n);
+    CHECK(0 == memcmp(r.cols[0].values, &v, sizeof(T)));
+    CHECK(1 == fx_next(x, r));
+  }
+  fx_close(x);
+  return rc;
+}
+
+// Verify that a dead row's dictionary code may be anything, as its value may,
+// and that a live row's code past the dictionary is an error.
+// 1. For each width of a value, give a dead row a code out of range: the live
+//    row comes alone.
+// 2. Give the same code to a live row, and confirm the error.
+// 3. Do both in a batch whose filter and sum read the column.
+TEST_CASE("fx: a dictionary code of a dead row") {
+  // 1.
+  CHECK(0 == run_bad_code<uint8_t>(TY_EVAL_BOOL, 1, true));
+  CHECK(0 == run_bad_code<int16_t>(TY_EVAL_I16, 42, true));
+  CHECK(0 == run_bad_code<int32_t>(TY_EVAL_I32, 42, true));
+  CHECK(0 == run_bad_code<int64_t>(TY_EVAL_I64, 42, true));
+  CHECK(0 == run_bad_code<ty_int128_t>(TY_EVAL_D128, 42, true));
+
+  // 2.
+  CHECK(-1 == run_bad_code<uint8_t>(TY_EVAL_BOOL, 1, false));
+  CHECK(FX_ERR_INVALID == fx_errnum());
+  CHECK(-1 == run_bad_code<int16_t>(TY_EVAL_I16, 42, false));
+  CHECK(-1 == run_bad_code<int32_t>(TY_EVAL_I32, 42, false));
+  CHECK(-1 == run_bad_code<int64_t>(TY_EVAL_I64, 42, false));
+  CHECK(-1 == run_bad_code<ty_int128_t>(TY_EVAL_D128, 42, false));
+
+  // 3.
+  for (uint8_t dead : {TY_VEC_NOTVALID, 0}) {
+    fx_plan_t plan =
+        agg_plan({TY_EVAL_I32}, {{FX_AGG_COUNT_STAR}, {FX_AGG_SUM, 0}});
+    plan.filter = LT_20000;
+    plan.filter_cols = {0};
+    mem_source_t s;
+    s.batches.push_back(
+        batch_of({dict_of<int32_t>({5, 7}, {0, 65535, 1})}, {0, dead, 0}));
+    fx_exec_t *x;
+    fx_result_t r;
+    REQUIRE(0 == fx_open(plan, mem_src(s), x));
+    if (dead) {
+      REQUIRE(0 == fx_next(x, r));
+      CHECK(2 == result_at<int64_t>(r.cols[0], 0));
+      CHECK(12 == result_at<int64_t>(r.cols[1], 0));
+    } else {
+      CHECK(-1 == fx_next(x, r));
+      CHECK(FX_ERR_INVALID == fx_errnum());
+    }
+    fx_close(x);
+  }
+}
+
 // Verify a row that fails in the filter fails the statement, and a dead
 // row that would fail does not.
 // 1. Filter "x / y > 0" on a batch where row 1 divides by zero.

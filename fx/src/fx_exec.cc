@@ -261,16 +261,35 @@ int accumulate_rows(const fx_group_table_t &g, size_t k, fx_agg_kind_t kind,
   return 0;
 }
 
+/* The rest of gather() from row r on, whose code is out of range: a dead row's
+ * code may be, and gives zero bytes. It is apart, and not inlined, to keep
+ * gather()'s loop as fast as with no dead row. */
+template <class W>
+[[gnu::noinline]] int gather_dead(uint32_t r, uint32_t n, const uint16_t *codes,
+                                  uint32_t dict_n, const W *d,
+                                  const uint8_t *dead, W *o) {
+  for (; r < n; ++r) {
+    if (codes[r] < dict_n)
+      memcpy(&o[r], &d[codes[r]], sizeof(W));
+    else if (dead && dead[r])
+      memset(&o[r], 0, sizeof(W));
+    else
+      return fx_set_error(FX_ERR_INVALID, "a dictionary code is out of range");
+  }
+  return 0;
+}
+
 /* Gather a dictionary's rows into flat values of width w. The dictionary
- * is read with memcpy: ty_chunk_vec_t gives its values 8 bytes, not w. */
+ * is read with memcpy: ty_chunk_vec_t gives its values 8 bytes, not w.
+ * dead is the batch's, or nullptr. */
 template <class W>
 int gather(uint32_t n, const uint16_t *codes, uint32_t dict_n, const void *dict,
-           void *out) {
+           const uint8_t *dead, void *out) {
   const W *d = static_cast<const W *>(dict);
   W *o = static_cast<W *>(out);
   for (uint32_t r = 0; r < n; ++r) {
     if (codes[r] >= dict_n)
-      return fx_set_error(FX_ERR_INVALID, "a dictionary code is out of range");
+      return gather_dead(r, n, codes, dict_n, d, dead, o);
     memcpy(&o[r], &d[codes[r]], sizeof(W));
   }
   return 0;
@@ -383,23 +402,23 @@ int load_column(fx_exec_t &x, int32_t c) {
   switch (w) {
   case 1:
     rc = gather<uint8_t>(x.batch.n, vec.codes, vec.dict_n, vec.values,
-                         col.flat.data());
+                         x.batch.dead, col.flat.data());
     break;
   case 2:
     rc = gather<uint16_t>(x.batch.n, vec.codes, vec.dict_n, vec.values,
-                          col.flat.data());
+                          x.batch.dead, col.flat.data());
     break;
   case 4:
     rc = gather<uint32_t>(x.batch.n, vec.codes, vec.dict_n, vec.values,
-                          col.flat.data());
+                          x.batch.dead, col.flat.data());
     break;
   case 16:
     rc = gather<ty_int128_t>(x.batch.n, vec.codes, vec.dict_n, vec.values,
-                             col.flat.data());
+                             x.batch.dead, col.flat.data());
     break;
   default:
     rc = gather<uint64_t>(x.batch.n, vec.codes, vec.dict_n, vec.values,
-                          col.flat.data());
+                          x.batch.dead, col.flat.data());
     break;
   }
   col.values = col.flat.data();
