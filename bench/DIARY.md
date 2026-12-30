@@ -4,6 +4,18 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2026-12-30: `allow_concurrent_memtable_write=false`
+
+- **Code:** `main` at `ad431b21`, old and new in turn.
+- **Figures:** [`results/20261230-memtable-write.md`](results/20261230-memtable-write.md).
+
+### What we learned
+
+- The row write fell from 0.66 to 0.26 ms. Throughput did not
+  follow: -2% at 16 clients, +1% to +3% at 64.
+- Server CPU fell about 7% at 16 and 64 clients.
+- Not adopted.
+
 ## 2026-12-30: waits and work in the row's RocksDB write
 
 - **Code:** `main` at `433d83bb`, the `pk` insert, 64 clients.

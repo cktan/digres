@@ -1591,6 +1591,10 @@ GC.md gives the trade-off of reclaiming space by compaction.
 - **Versions with `disableWAL`.** It loses committed data: a
   crash keeps the record and loses the versions.
 - **`enable_pipelined_write`.** It does not help the queue.
+- **`allow_concurrent_memtable_write=false`.** A row's write
+  waits less, but throughput hardly moves: -2% at 16 clients, +1%
+  to +3% at 64
+  ([measured](../bench/results/20261230-memtable-write.md)).
 - **A wake of every waiter when a sync ends.** Each woken commit
   would take the mutex in turn before one of them led, and the
   WAL sync would sit idle: 27% of the time at 16 clients. So a

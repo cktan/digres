@@ -2601,9 +2601,11 @@ with the primary key alone is unchanged, and still open.
 17,604 tps against 18,847 on 2026-12-29. The commit is not
 slower than PostgreSQL's. The row's RocksDB write before it takes
 0.46 ms. It is nearly all waiting for other threads of RocksDB's
-write group ([split](bench/results/20261230-rowwrite.md)). The
-RocksDB option to try next is
-`allow_concurrent_memtable_write=false`.
+write group ([split](bench/results/20261230-rowwrite.md)).
+`allow_concurrent_memtable_write=false` cut the write to less
+than half, but throughput rose by only 1%
+([measured](bench/results/20261230-memtable-write.md)), so it was
+not adopted. No next step is known.
 
 ### 2.23 A range of 100 rows by a secondary index is slow
 
