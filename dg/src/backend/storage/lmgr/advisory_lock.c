@@ -225,6 +225,9 @@ bool advisory_lock(const advisory_key_t &key, bool exclusive, bool session,
   advisory_wait_arg_t arg = {t, me, &key, mode};
 
   Assert(me != nullptr);
+  /* A flag set before the wait does not end it: see smstore.c's waiting(). */
+  if (!dontwait)
+    CHECK_FOR_INTERRUPTS();
   /* Hold the table's mutex to read and change the holders. */
   std::unique_lock<std::mutex> guard(t->mu);
   for (;;) {

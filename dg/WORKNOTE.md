@@ -14928,3 +14928,15 @@ measures of the moves into ty, steps 458 to 464.
 - **Now**: sm reads and erases such a value. `smstore.c` did not
   change: `SM_ERR_UPDATED` from a write is again of its row alone.
 - **Test**: `test/toast_latest.sh`, in group 4 of `server.sh`.
+
+## 534. An interrupt that was held off ends the next wait
+
+- **Was**: a timeout or a cancel that came while COPY read from
+  its client left only a flag of PostgreSQL's. A wait in sm sees
+  only the bits, so the copy's next wait for another transaction
+  did not end (ISSUE.md 1.46 at the top).
+- **Now**: `waiting()`, `smstore_load_end()` and the wait for an
+  advisory lock call `CHECK_FOR_INTERRUPTS()` before they wait.
+- **Rule**: a new call into sm that may wait goes through
+  `waiting()`.
+- **Test**: `test/copy_cancel.sh`.

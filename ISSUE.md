@@ -1887,45 +1887,38 @@ sharing one `walfs_env()`.
 
 ### 1.46 `InterruptsStopWork()` consumes cancel/die bits under holdoff, so later waits miss them
 
-**Open (P2), in progress since 2026-12-30, found by reading at
-`0fa4d1cc`.**
-[`InterruptsStopWork()`][dg-stop-work] calls
-`InterruptSelf(sm_take(INTERRUPT_CANCEL | INTERRUPT_DIE))` before
-it checks `InterruptHoldoffCount`, `CritSectionCount`, or
-`QueryCancelHoldoffCount`.
+**Fixed 2026-12-30 (was P2). Found by reading at `0fa4d1cc`,
+reproduced on `abb4e61e`.** A `statement_timeout` or a cancel
+that came while `COPY FROM STDIN` read from its client could be
+lost. If the copy then waited for another transaction, it waited
+until that transaction ended. PostgreSQL ends it at once.
 
-**Cause.**
+1. Session A inserts key 1, and does not commit.
+2. Session B copies key 1, and its client pauses. The timeout
+   comes in the pause, while a cancel is held off.
+3. The client sends the end of the data. The flush of the last
+   rows waits for A, and nothing ended it.
 
-1. While interrupts or query cancels are held off,
-   `InterruptsStopWork()` clears `INTERRUPT_CANCEL` and
-   `INTERRUPT_DIE` from `t->pending`, sets PostgreSQL's
-   `QueryCancelPending` or `ProcDiePending` flag, and returns
-   `false`.
-2. When holdoff later drops (`RESUME_INTERRUPTS()` and
-   `RESUME_CANCEL_INTERRUPTS()` do not call
-   `CHECK_FOR_INTERRUPTS()`), the backend can enter
-   [`sm_wait_work()`][sm0-wait-work] or
-   [`sm_should_stop()`][sm0-should-stop].
-3. Both `sm_wait()` and `sm_should_stop()` test only
-   `t->pending & t->wait_mask`. Because the bit was already
-   taken (and likewise when `ClientConnectionLost` is set in
-   [`pqcomm.c`][dg-pqcomm-lost] or `DeliverInterrupts()` ran
-   under holdoff), `sm_wait_work()` blocks without waking and
-   `sm_should_stop()` returns `false` without calling
-   `InterruptsStopWork()`.
+An advisory lock that a column's default takes waited so too.
 
-**What closes it.** Do not take `INTERRUPT_CANCEL` or
-`INTERRUPT_DIE` while holdoff prevents stopping, or re-raise the
-bit via `InterruptSelfLater()` / check `InterruptPending` on
-entry to `waiting()` (or before `sm_wait_work()` sleeps) once
-holdoff is 0. Add a test in `sm/sm0/test/test_interrupt.cc` or
-`dg/test/` where a cancel arrives under holdoff before a lock
-wait.
+**Cause.** An interrupt that comes under a holdoff gives up its
+bit, and leaves a flag of PostgreSQL's for the next
+`CHECK_FOR_INTERRUPTS()`. A wait in sm sees only the bits. COPY
+came from its read to the flush with no check between them.
+
+**Fix.** `waiting()` in `smstore.c`, `smstore_load_end()` and the
+wait for an advisory lock call `CHECK_FOR_INTERRUPTS()` before
+they wait. It costs two loads for each call into sm that may
+wait. A lost client's flag (`pqcomm.c`) is seen there too.
+
+[`InterruptsStopWork()`][dg-stop-work] still takes the bits
+under a holdoff. A bit left there would end each wait at once,
+again and again.
+
+**Test.** `dg/test/copy_cancel.sh`, which fails on the old code.
+sm's own tests cannot express it, as the flags are digres's.
 
 [dg-stop-work]: dg/src/backend/storage/ipc/procsignal.c#L154
-[sm0-wait-work]: sm/sm0/src/interrupt.cc#L288
-[sm0-should-stop]: sm/sm0/src/interrupt.cc#L279
-[dg-pqcomm-lost]: dg/src/backend/libpq/pqcomm.c#L1283
 
 ### 1.47 `make_ready()` skips TOAST and fails `SM_ERR_ROWTOOLONG` when nulls push a row over 64 KB
 

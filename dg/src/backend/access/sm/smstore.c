@@ -463,16 +463,21 @@ static void sm_error(const char *what) {
  * timer is armed here: smstore_lock_wait() times each lock or transaction
  * wait inside the call by lock_timeout, and the call's other work is not
  * timed.
- * 1. Call f.  An interrupt that calls for an error ends sm's wait, with
+ * 1. Raise the error that an earlier interrupt calls for.  One that came
+ *    while interrupts were held off, as COPY does to read from its client,
+ *    is a flag of PostgreSQL's by now, and sm's wait sees only the bits
+ *    still pending: it would not end (../ISSUE.md 1.46).
+ * 2. Call f.  An interrupt that calls for an error ends sm's wait, with
  *    SM_ERR_INTERRUPTED; any other is acted on in the wait, which goes on
  *    (InterruptsStopWork()).
- * 2. On SM_ERR_INTERRUPTED, call CHECK_FOR_INTERRUPTS(), which raises the
+ * 3. On SM_ERR_INTERRUPTED, call CHECK_FOR_INTERRUPTS(), which raises the
  *    error a cancel, an end or a timeout calls for.
- * 3. Return what f returned.  f is never called again: it may have written
+ * 4. Return what f returned.  f is never called again: it may have written
  *    a row before the wait, which a second call would write twice
  *    (../ISSUE.md 1.41).
  */
 template <class F> static int waiting(F f) {
+  CHECK_FOR_INTERRUPTS();
   int rc = f();
 
   /* Only -1 is an error: 1, a lock not had at once, is an answer. */
@@ -3477,17 +3482,19 @@ void smstore_load(Relation rel, TupleTableSlot **slots, int n) {
 /*
  * End the bulk load begun on rel, if one is: its rows are in the table, and
  * a key that two of them share fails here.
- * 1. End the load in sm.  Its final sort stops on an interrupt, with
+ * 1. Raise the error that an earlier interrupt calls for, as waiting() does.
+ * 2. End the load in sm.  Its final sort stops on an interrupt, with
  *    SM_ERR_INTERRUPTED, and the load is over: it is not called again.
- * 2. On that error, call CHECK_FOR_INTERRUPTS(): it raises the error a
+ * 3. On that error, call CHECK_FOR_INTERRUPTS(): it raises the error a
  *    cancel, an end or a timeout calls for, as waiting() does.
- * 3. Else, or if the interrupt called for nothing, raise sm's error.
+ * 4. Else, or if the interrupt called for nothing, raise sm's error.
  */
 void smstore_load_end(Relation rel) {
   Oid oid = RelationGetRelid(rel);
 
   if (load_oid != oid)
     return;
+  CHECK_FOR_INTERRUPTS();
   load_oid = InvalidOid;
   if (sm_tbl_load_end(open_table(oid, SM_LOCKMODE_IX)) == 0)
     return;

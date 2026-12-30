@@ -7192,6 +7192,8 @@ source test/guc_local.sh
 source test/copy_alarm.sh
 # An interrupt that ends nothing leaves a waiting write whole.
 source test/interrupt_write.sh
+# An interrupt held off while COPY reads ends the wait that comes next.
+source test/copy_cancel.sh
 # A statement that waited for a TRUNCATE replaces or drops its new store.
 source test/truncate_wait.sh
 # LOCK TABLE of a view locks what the view reads.
