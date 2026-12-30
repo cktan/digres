@@ -1950,42 +1950,38 @@ columns plus a TOASTable `text` datum that crosses
 
 ### 1.48 `sm1::rmstore()` still fails with `SM_ERR_NOTFOUND` under a pinned `READ COMMITTED` statement snapshot
 
-**Open (P2), in progress since 2026-12-30, found by reading at
-`e6515b08`.** Commit `e6515b08` (dg issue 116) added [`delete_catalog_row()`][rmstore-del] so
-`sm1::rmstore()` at `READ COMMITTED` can drop a store created
-after the transaction began. However, [`rmstore()`][rmstore-lk]
-still validates `storeid` first with
-`catalog_lookup(s, xct_view(s), storeid)`.
+**Fixed 2026-12-30 (was P2), found by reading at `e6515b08`,
+reproduced at `9803fa9c`.** Session B drops two tables, and the
+first has a `serial` column. If B waits for A's `TRUNCATE` of the
+second, B failed after A's commit:
+
+```sql
+CREATE TABLE a (a serial);
+CREATE TABLE t (a int PRIMARY KEY);
+-- A: BEGIN; TRUNCATE t;
+-- B, which waits: DROP TABLE a, t;
+-- A: COMMIT;
+-- B: ERROR:  could not drop a table: store 1001030 does not exist
+```
+
+`DROP SCHEMA ... CASCADE` of the two failed in the same way.
 
 **Cause.**
 
-1. Under `sm1::stmt_begin()` at `READ COMMITTED`, any read
-   before `rmstore()` pins `s->stmt_taken = true` and
-   `s->stmt_snapshot_ts = T0`. [`xct_view()`][xct-view-stmt]
-   then returns `T0`, not `visible_ts`.
-2. If another session commits a new store `S` at `T1 > T0`
-   (for example, while this statement waits for a table lock
-   after an earlier `sm1::read()`, as in `DROP SCHEMA s CASCADE`
-   when `s` holds a sequence and a table being truncated),
-   `catalog_lookup(s, xct_view(s), S)` returns `1` and
-   `rmstore()` fails with `SM_ERR_NOTFOUND` before reaching
-   `delete_catalog_row()`.
-3. [`test_access.cc`][rmstore-test] missed this because it never
-   calls `sm1::stmt_begin(s)` before its initial `get()`, so
-   `s->stmt_taken` stayed `false`.
+1. To drop `a`, B reads the record of the sequence that `a` owns.
+   This read takes the statement's snapshot
+   (`sm1::stmt_begin()`).
+2. A gives `t` a new store, and commits.
+3. `sm1::rmstore()` looked for the new store at the statement's
+   snapshot, which is older, and did not find it. It failed
+   before `delete_catalog_row()` (dg issue 116).
 
-**What closes it.** At `READ COMMITTED`, look up `storeid` at
-`visible_ts` (or fall back to `delete_catalog_row()` when
-`s->level == read_committed` and `xct_view(s)` misses it) so
-pinned statement snapshots match `sm1.h`'s contract. Add
-`sm1::stmt_begin(s)` coverage in `sm/sm1/test/test_access.cc`
-and a `DROP SCHEMA ... CASCADE` wait case in
-`dg/test/truncate_wait.sh`.
-
-[rmstore-del]: sm/sm1/src/catalog.cc#L126
-[rmstore-lk]: sm/sm1/src/catalog.cc#L159
-[xct-view-stmt]: sm/sm1/src/xct.cc#L1577
-[rmstore-test]: sm/sm1/test/test_access.cc#L1115
+**What closed it.** At READ COMMITTED, `sm1::rmstore()` looks
+again at the newest state for a store that the snapshot does not
+have ([`sm/DBMGR.md`](sm/DBMGR.md) §7.2). A store that the
+snapshot has, and another transaction dropped, is still
+`SM_ERR_UPDATED`. Tests: `sm/sm1/test/test_access.cc`,
+`sm/rel/test/test_truncate.rel`, `dg/test/truncate_wait.sh`.
 
 ## 2. Costs to profile
 

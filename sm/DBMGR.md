@@ -639,8 +639,10 @@ newest catalog version is a tombstone, and stays one.
 
 1. Require an active transaction. Refuse storeid 0 with
    `SM_ERR_INVALID`.
-2. Look the storeid up at the transaction's view. Fail with
-   `SM_ERR_NOTFOUND` if it is not live.
+2. Look the storeid up at the transaction's view. At READ
+   COMMITTED, look again at the newest state if it is not live
+   there: the store may be newer than the snapshot the statement
+   reads at. Fail with `SM_ERR_NOTFOUND` if it is not live.
 3. Refuse a store with a bulk load open into it: the load would
    ingest into a dropped store.
 4. For a temporary store, add it to `dropped` and stop. It goes

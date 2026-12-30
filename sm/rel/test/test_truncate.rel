@@ -10,6 +10,8 @@
 # 5. A truncate waits for another session's, and goes ahead once that
 #    commits, though the store it drops is newer than its snapshot. So
 #    does a drop of the table (dg issue 116 in ISSUE.md).
+# 6. So do both in a statement that read another table before it waited,
+#    whose snapshot is older than the store (issue 1.48 in ISSUE.md).
 
 (def test-dir (string (or (os/getenv "REL_TMP") "/tmp") "/sm_rel_test_truncate"))
 (rm-rf test-dir)
@@ -115,6 +117,42 @@
     (assert-err :err-blocked (table-drop jobs))
 
     (session-use s2)
+(commit)
+
+(session-use s1)
+    (table-drop jobs)
+(commit)
+
+# 6. A statement of s1 reads other, and comes after s2's truncate: s1's
+#    truncate first, and then its drop.
+(begin :rc)
+    (table-create jobs (columns (id :int4 :not-null)))
+    (table-create other (columns (id :int4 :not-null)))
+(commit)
+
+(begin :rc)
+    (stmt-begin)
+    (assert-count 0 (scan other))
+
+    (session-use s2)
+(begin :rc)
+    (truncate jobs)
+    (insert jobs [1])
+(commit)
+
+(session-use s1)
+    (truncate jobs)
+    (stmt-begin)
+    (assert-count 0 (scan jobs))
+(commit)
+
+(begin :rc)
+    (stmt-begin)
+    (assert-count 0 (scan other))
+
+    (session-use s2)
+(begin :rc)
+    (truncate jobs)
 (commit)
 
 (session-use s1)

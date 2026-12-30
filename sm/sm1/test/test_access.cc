@@ -1155,6 +1155,55 @@ TEST_CASE("read committed drops a store made since it began") {
   sm1::closedb(other);
 }
 
+TEST_CASE("a statement that has read drops a store made since") {
+  // Verify sm1::rmstore of a store newer than the snapshot its statement
+  // reads at, as a DROP TABLE of two tables that waited for a TRUNCATE of
+  // the second drops it (sm1::stmt_begin, READ COMMITTED).
+  // 1. s begins a statement and reads, which takes the statement's snapshot.
+  // 2. Another session makes a store, writes "k" in an old one, and commits.
+  // 3. s drops the new store. Its reads stay at the statement's snapshot.
+  // 4. A store made and dropped since the snapshot is not found.
+  // 5. A store the snapshot has, dropped since, is SM_ERR_UPDATED.
+  // 6. s goes on, and commits: the new store is gone.
+  db_fixture_t f;
+  sm1::session_t *s = f.session();
+  sm1::session_t *other = f.open_other();
+  uint64_t old = mkstore_committed(s);
+  uint64_t seen = mkstore_committed(s);
+
+  // 1.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::stmt_begin(s) == 0);
+  CHECK(get(s, old, "k") == "<none>");
+  // 2.
+  uint64_t store = mkstore_committed(other);
+  uint64_t gone = mkstore_committed(other);
+  REQUIRE(sm1::begin(other, sm1::xctlevel_t::read_committed) == 0);
+  put(other, old, "k", "v");
+  REQUIRE(sm1::commit(other) == 0);
+  // 3.
+  CHECK(sm1::rmstore(s, store, true) == 0);
+  CHECK(get(s, old, "k") == "<none>");
+  // 4.
+  REQUIRE(sm1::begin(other, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::rmstore(other, gone) == 0);
+  REQUIRE(sm1::rmstore(other, seen) == 0);
+  REQUIRE(sm1::commit(other) == 0);
+  CHECK(sm1::rmstore(s, gone) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_NOTFOUND);
+  // 5.
+  CHECK(sm1::rmstore(s, seen) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_UPDATED);
+  // 6.
+  CHECK(get(s, old, "k") == "<none>");
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(sm1::begin(other, sm1::xctlevel_t::read_committed) == 0);
+  CHECK(sm1::rmstore(other, store) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_NOTFOUND);
+  REQUIRE(sm1::commit(other) == 0);
+  sm1::closedb(other);
+}
+
 TEST_CASE("object ids start at 1000, below which none is handed out") {
   // Verify the reserved range of object ids (../XCTMGR.md §2.3).
   // 1. The first store a new database makes is 1000.

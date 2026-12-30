@@ -1193,7 +1193,8 @@ int mkstore(session_t* session, uint64_t& storeid, bool temporary = false,
  * once its files are deleted (../../GC.md §6).
  *
  * At READ COMMITTED it drops a store made since the transaction's
- * snapshot too, as a TRUNCATE that waited for another's must. One
+ * snapshot, or the statement's (sm1::stmt_begin), too, as a
+ * TRUNCATE that waited for another's must. One
  * that another transaction dropped meanwhile is SM_ERR_UPDATED.
  *
  * Errors: SM_ERR_NOTFOUND, SM_ERR_NOTRANS, SM_ERR_CONFLICT
