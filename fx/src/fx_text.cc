@@ -244,11 +244,11 @@ int read_columns(const node_t &n, columns_t &cols) {
 
 /* Note in used each column the form reads. */
 void mark_used(const node_t &n, const columns_t &cols,
-               std::vector<bool> &used) {
+               std::vector<uint8_t> &used) {
   if (node_t::ATOM == n.kind) {
     const int c = cols.find(n.atom);
     if (c >= 0)
-      used[c] = true;
+      used[c] = 1;
     return;
   }
   for (const node_t &k : n.kids)
@@ -259,7 +259,7 @@ void mark_used(const node_t &n, const columns_t &cols,
 int read_filter(const node_t &n, const columns_t &cols, fx_plan_t &plan) {
   if (2 != n.kids.size())
     return fail_at(n, "a filter is (filter expression)");
-  std::vector<bool> used(cols.names.size(), false);
+  std::vector<uint8_t> used(cols.names.size(), 0);
   mark_used(n.kids[1], cols, used);
   std::string text = "(fn [";
   bool first = true;
@@ -291,7 +291,7 @@ int read_calc(const node_t &n, columns_t &cols, fx_plan_t &plan) {
     return fail_at(n.kids[1], "a calc's name is not valid");
   if (cols.find(n.kids[1].atom) >= 0)
     return fail_at(n.kids[1], "two columns have one name");
-  std::vector<bool> used(cols.names.size(), false);
+  std::vector<uint8_t> used(cols.names.size(), 0);
   mark_used(n.kids[2], cols, used);
   fx_calc_t calc;
   std::string text = "(fn [";

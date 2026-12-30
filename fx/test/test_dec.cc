@@ -47,7 +47,7 @@ struct data_t {
   std::vector<int32_t> key;
   std::vector<int64_t> p;
   std::vector<ty_int128_t> q;
-  std::vector<bool> p_null, q_null, dead;
+  std::vector<uint8_t> p_null, q_null, dead;
 };
 
 /* n deterministic rows; p has up to 15 digits, q up to 30. */

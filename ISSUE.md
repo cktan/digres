@@ -2730,15 +2730,11 @@ Test zero and an absent nonzero ID with no timers armed.
 
 ### 1.78 FX still uses packed flags for computed values
 
-**Open (P3), in progress since 2026-12-30. Found by inspection
-2026-12-30.** The repository rules require a byte per computed flag. The earlier review
-of insert costs noted this in passing. The fix for ty did
-not cover FX.
-
-**What closes it.** Replace `std::vector<bool>` with
-`std::vector<uint8_t>` in [fx_text.cc](fx/src/fx_text.cc)
-and in `test_dec.cc`, `test_fx.cc` and `test_join.cc`
-under `fx/test/`. Check the FX and digres suites.
+**Fixed 2026-12-30 (was P3).** The repository rules require a byte
+per computed flag. `fx/src/fx_text.cc`, and `test_dec.cc`,
+`test_fx.cc` and `test_join.cc` under `fx/test/`, now use
+`std::vector<uint8_t>`. No part of the repository uses
+`std::vector<bool>`.
 
 ### 1.79 Past the limit on time zones, a zone's abbreviation crashes the server
 
@@ -4010,8 +4006,8 @@ three runs:
 | 4 | 48 | 46 | 10.35 µs | 9.90 µs |
 
 `test_key.cc`, `test_cg.cc` and `test_index.cc` of sm2 do not use
-the type now either. `fx/src/fx_text.cc` still does, three times,
-and `ty` does (issue 1.66).
+the type now either. `ty` and `fx` followed (issues 1.66 and
+1.78).
 
 **Tests.** The rows and entries do not change. The tests of sm3
 and dg insert with each kind of index.

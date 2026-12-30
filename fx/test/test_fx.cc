@@ -571,10 +571,12 @@ struct ref_group_t {
 
 /* The reference: the groups of the rows (key, v) that are live and pass v <
  * limit if limit is not INT32_MIN, in the order the keys first appear. */
-static std::vector<ref_group_t>
-ref_groups(const std::vector<int32_t> &key, const std::vector<bool> &key_null,
-           const std::vector<int32_t> &v, const std::vector<bool> &v_null,
-           const std::vector<bool> &dead, int32_t limit) {
+static std::vector<ref_group_t> ref_groups(const std::vector<int32_t> &key,
+                                           const std::vector<uint8_t> &key_null,
+                                           const std::vector<int32_t> &v,
+                                           const std::vector<uint8_t> &v_null,
+                                           const std::vector<uint8_t> &dead,
+                                           int32_t limit) {
   std::vector<ref_group_t> out;
   for (size_t r = 0; r < key.size(); ++r) {
     if (dead[r])
@@ -671,7 +673,7 @@ TEST_CASE("fx: group by one key") {
   // 1.
   const uint32_t N = 25000;
   std::vector<int32_t> key(N), v(N);
-  std::vector<bool> key_null(N), v_null(N), dead(N);
+  std::vector<uint8_t> key_null(N), v_null(N), dead(N);
   for (uint32_t r = 0; r < N; ++r) {
     key[r] = static_cast<int32_t>((r * 7919u) % 1500) - 700;
     key_null[r] = 0 == r % 97;
@@ -946,7 +948,7 @@ TEST_CASE("fx: three keys against a map") {
   std::vector<int64_t> k2(N);
   std::vector<uint8_t> k3(N);
   std::vector<int32_t> v(N);
-  std::vector<bool> n1(N), n2(N), n3(N);
+  std::vector<uint8_t> n1(N), n2(N), n3(N);
   uint64_t seed = 12345;
   auto rnd = [&]() {
     seed = seed * 6364136223846793005ull + 1442695040888963407ull;
@@ -973,7 +975,7 @@ TEST_CASE("fx: three keys against a map") {
       return std::decay_t<decltype(vec)>(vec.begin() + from,
                                          vec.begin() + from + 10000);
     };
-    auto nulls = [&](const std::vector<bool> &n) {
+    auto nulls = [&](const std::vector<uint8_t> &n) {
       std::vector<uint32_t> out;
       for (uint32_t i = 0; i < 10000; ++i)
         if (n[from + i])

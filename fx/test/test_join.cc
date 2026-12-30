@@ -125,7 +125,7 @@ std::vector<std::string> expect(const data_t &p, const data_t &b,
   auto is_null = [](const data_t &d, size_t r) {
     return std::find(d.knull.begin(), d.knull.end(), r) != d.knull.end();
   };
-  std::vector<bool> hit(b.k.size(), false);
+  std::vector<uint8_t> hit(b.k.size(), 0);
   const bool semi_anti = FX_JOIN_SEMI == kind || FX_JOIN_ANTI == kind;
   for (size_t i = 0; i < p.k.size(); ++i) {
     bool matched = false;
@@ -135,7 +135,7 @@ std::vector<std::string> expect(const data_t &p, const data_t &b,
       if (2 == nkeys && p.k2[i] != b.k2[j])
         continue;
       matched = true;
-      hit[j] = true;
+      hit[j] = 1;
       if (!semi_anti)
         out.push_back(encode(p, i) + encode(b, j));
     }
