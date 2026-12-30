@@ -2500,15 +2500,11 @@ bytes.
 
 ### 1.66 `ty` uses `std::vector<bool>`
 
-**Open (P3), in progress since 2026-12-30, found by a review of
-`ty/` at `40acb604`.** `CLAUDE.md` forbids it. It is in [`ty_chunk_build()`][chunk-bool]
-and [`tyvec_err_merge()`][merge-bool], and in
-`ty/test/test_chunk.cc` and `test_vec.cc`.
-
-**What closes it.** Use `std::vector<uint8_t>`, a byte a flag.
-
-[chunk-bool]: ty/src/chunk.cc#L712
-[merge-bool]: ty/src/vec.cc#L1256
+**Fixed 2026-12-30 (was P3), found by a review of `ty/` at
+`40acb604`.** `CLAUDE.md` forbids it. `ty_chunk_build()`,
+`tyvec_err_merge()`, `test_chunk.cc` and `test_vec.cc` now use
+`std::vector<uint8_t>`, a byte a flag. Nothing else changed, so
+there is no new test.
 
 ### 1.67 `to_char()` of a `bigint` with `EEEE` emits `10e+NN` when rounding carries
 

@@ -1253,12 +1253,12 @@ int tyvec_err_merge(uint32_t n, const uint8_t *flag,
   if (err_b.empty() || &err == &err_b) {
     return 0;
   }
-  std::vector<bool> in_err;
+  std::vector<uint8_t> in_err;
   if (!err.empty()) {
-    in_err.assign(n, false);
+    in_err.assign(n, 0);
     for (const ty_rowerr_t &e : err) {
       if (e.row < n) {
-        in_err[e.row] = true;
+        in_err[e.row] = 1;
       }
     }
   }

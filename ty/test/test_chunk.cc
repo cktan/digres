@@ -173,7 +173,7 @@ std::string pointer(uint8_t tag, size_t len, uint8_t n) {
 
 /* Values from datums, with nulls where null[i] is set. */
 std::vector<ty_chunk_value_t> values(const std::vector<std::string> &d,
-                                     const std::vector<bool> &null = {}) {
+                                     const std::vector<uint8_t> &null = {}) {
   std::vector<ty_chunk_value_t> v;
   for (size_t i = 0; i < d.size(); i++) {
     v.push_back({d[i], i < null.size() && null[i], {}, 0});
@@ -404,7 +404,7 @@ TEST_CASE("a chunk reads back in each encoding") {
   CHECK(b.stats.distinct == 2);
   // 3. Distinct text, every tenth null.
   std::vector<std::string> names;
-  std::vector<bool> null;
+  std::vector<uint8_t> null;
   for (int i = 0; i < 500; i++) {
     names.push_back(datum(type_text, "name" + std::to_string(i)));
     null.push_back(i % 10 == 0);
@@ -649,7 +649,7 @@ TEST_CASE("a fixed type's chunk holds its values' bytes alone") {
         CAPTURE(k);
         // 1. The values, in an order that is not sorted.
         std::vector<std::string> d;
-        std::vector<bool> null;
+        std::vector<uint8_t> null;
         std::set<uint32_t> kinds;
         for (size_t i = 0; i < n; i++) {
           d.push_back(datum_of(*t, uint32_t(n - 1 - i) % k));
@@ -699,7 +699,7 @@ TEST_CASE("a chunk of each width reads back as arrays") {
         }
         // 3. The nulls.
         for (int nulls = 0; nulls < 4; nulls++) {
-          std::vector<bool> null;
+          std::vector<uint8_t> null;
           for (uint32_t i = 0; i < n; i++) {
             null.push_back(1 == nulls   ? i % 7 == 0
                            : 2 == nulls ? i != n / 2
@@ -1056,7 +1056,7 @@ TEST_CASE("a chunk's body cut short fails to open") {
         one_t{&type_text, true, 97}, one_t{&type_text, false, 3},
         one_t{&type_text, true, 3}, one_t{&type_w16, true, 3}}) {
     std::vector<std::string> d;
-    std::vector<bool> null;
+    std::vector<uint8_t> null;
     for (uint32_t i = 0; i < 90; i++) {
       d.push_back(datum_of(*o.type, o.kinds ? i * 41 % o.kinds : i * 5));
       null.push_back(o.nulls && i % 9 == 4);
@@ -1137,7 +1137,7 @@ TEST_CASE("pruning never skips a match") {
     int spread = 1 + static_cast<int>(rng() % 1000);
     std::vector<int> v(n);
     std::vector<std::string> d(n);
-    std::vector<bool> null(n);
+    std::vector<uint8_t> null(n);
     for (int i = 0; i < n; i++) {
       v[i] = static_cast<int>(rng() % spread) - spread / 2;
       d[i] = datum(type_int4, std::to_string(v[i]));
@@ -1359,7 +1359,7 @@ TEST_CASE("a chunk's sketch counts its distinct keys") {
     INFO(distinct);
     const int rows = 5 == distinct ? 900 : 1000;
     std::vector<std::string> d, keys;
-    std::vector<bool> null;
+    std::vector<uint8_t> null;
     for (int i = 0; i < rows; i++) {
       const std::string t = std::to_string(distinct ? i % distinct : 0);
       d.push_back(datum(type_int4, t));

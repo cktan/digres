@@ -1420,10 +1420,10 @@ TEST_CASE("tyvec_dict_mark marks the entries no row uses") {
                         varlenas ? dict.data() : nullptr,
                         varlenas ? out.data() : nullptr, dict_flag.data());
         // 3. Each entry.
-        std::vector<bool> used(dict_n, false);
+        std::vector<uint8_t> used(dict_n, 0);
         for (uint32_t i = 0; i < n; i++) {
           if (!flags || 0 == flag[i]) {
-            used[codes[i]] = true;
+            used[codes[i]] = 1;
           }
         }
         CAPTURE(dict_n);

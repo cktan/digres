@@ -710,7 +710,7 @@ int ty_chunk_build(const ty_chunk_desc_t &desc,
   }
   // 1. Each value's key, for the statistics, the filter and order.
   std::vector<std::string> keys(n);
-  std::vector<bool> nulls(n, false);
+  std::vector<uint8_t> nulls(n, 0);
   std::unordered_set<std::string> distinct;
   std::unordered_set<uint64_t> hashes;
   std::string last;
@@ -719,7 +719,7 @@ int ty_chunk_build(const ty_chunk_desc_t &desc,
   st.sorted = !external;
   for (size_t i = 0; i < n; i++) {
     if (values[i].isnull) {
-      nulls[i] = true;
+      nulls[i] = 1;
       st.nulls++;
       continue;
     }
