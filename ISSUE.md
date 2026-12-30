@@ -1887,7 +1887,8 @@ sharing one `walfs_env()`.
 
 ### 1.46 `InterruptsStopWork()` consumes cancel/die bits under holdoff, so later waits miss them
 
-**Open (P2), found by reading at `0fa4d1cc`.**
+**Open (P2), in progress since 2026-12-30, found by reading at
+`0fa4d1cc`.**
 [`InterruptsStopWork()`][dg-stop-work] calls
 `InterruptSelf(sm_take(INTERRUPT_CANCEL | INTERRUPT_DIE))` before
 it checks `InterruptHoldoffCount`, `CritSectionCount`, or
