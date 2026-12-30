@@ -5981,8 +5981,8 @@ such floats as errors, and `dg/test/select_decin_ops.sql`.
 
 ### dg issue 111: SET of a restricted parameter gives a wrong error
 
-**Open (P3), found by a comparison of privileges with PostgreSQL
-18.6 at `2976420f`.** A role that is not a superuser runs `SET
+**Open (P3), in progress since 2026-12-30, found by a comparison
+of privileges with PostgreSQL 18.6 at `2976420f`.** A role that is not a superuser runs `SET
 log_statement = 'none'`, `SET log_min_duration_statement = 5` or
 `ALTER SYSTEM`. digres refuses, as it must, but with the wrong
 error:
