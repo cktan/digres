@@ -2037,8 +2037,8 @@ a missing table.
 
 ### 1.51 A `DROP` of a table made after the statement began fails
 
-**Open (P3), seen and reproduced 2026-12-30 at `932c8e97`.** A
-`DROP` that waits, and then comes to an object that another
+**Open (P3), in progress since 2026-12-30, seen and reproduced
+2026-12-30 at `932c8e97`.** A `DROP` that waits, and then comes to an object that another
 session made during the wait, fails:
 
 ```sql
