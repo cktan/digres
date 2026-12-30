@@ -52,7 +52,7 @@ passed by pointer.
 
 ```
 make -j4          build/libsm0.a, and the test binary
-make test         build, then run the tests
+make test         build, then run the tests, and again as make asan
 make tsan         the tests under the thread sanitizer
 make asan         the tests under the address and UB sanitizers
 make format       clang-format include/, src/ and test/ in place

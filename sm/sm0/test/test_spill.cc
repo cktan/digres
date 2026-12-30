@@ -53,9 +53,23 @@ void *operator new(std::size_t n) {
   return p;
 }
 
+/*
+ * The form that returns nullptr, over the one above, as the library's own
+ * is. The address sanitizer's is not, and its memory is not free()'s:
+ * std::stable_sort allocates by this form (../../../ISSUE.md, 1.35).
+ */
+void *operator new(std::size_t n, const std::nothrow_t &) noexcept {
+  try {
+    return operator new(n);
+  } catch (const std::bad_alloc &) {
+    return nullptr;
+  }
+}
+
 /* The program's operator delete, to match. */
 void operator delete(void *p) noexcept { free(p); }
 void operator delete(void *p, std::size_t) noexcept { free(p); }
+void operator delete(void *p, const std::nothrow_t &) noexcept { free(p); }
 
 namespace {
 

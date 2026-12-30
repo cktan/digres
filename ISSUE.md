@@ -1472,23 +1472,22 @@ has no sealer.
 
 ### 1.35 sm0's `make asan` stops at the first sort test
 
-**Open (P3), in progress since 2026-12-30, found by running it at
-`2976420f`.** `make -C sm/sm0 asan` aborts with `alloc-dealloc-mismatch (operator new vs free)`
-in `test_sort.cc`, so no later test runs under the sanitizer.
+**Fixed 2026-12-30 (was P3), found by running it at `2976420f`.**
+`make -C sm/sm0 asan` aborted with `alloc-dealloc-mismatch
+(operator new vs free)` in `test_sort.cc`, so no later test ran
+under the sanitizer.
 
-**Cause.** The fault is the test's. [`test_spill.cc`][spill-new]
-replaces `operator new` and `operator delete` for the whole test
-program, with `malloc()` and `free()`. It does not replace the
+**Cause.** The fault was the test's. `test_spill.cc` replaces
+`operator new` and `operator delete` for the whole test program,
+with `malloc()` and `free()`. It did not replace the
 `std::nothrow_t` form. `std::stable_sort` allocates with that form
 and frees with the replaced one.
 
-With `ASAN_OPTIONS=alloc_dealloc_mismatch=0` all 116 test cases
-pass, with no other report.
-
-**What closes it.** Replace the `nothrow` form too, and run the
-target in a regular suite, so that it does not break unseen.
-
-[spill-new]: sm/sm0/test/test_spill.cc#L41
+**What closed it.** `test_spill.cc` replaces the `nothrow` form
+too: it calls the other, as the C++ library's does. All 118 test
+cases pass under the sanitizers. sm0's `make test` now runs
+`make asan`, so it cannot break unseen: about 7 s more a run, and
+30 s once for its build.
 
 ### 1.36 A cancel or a timeout does not stop ANALYZE
 

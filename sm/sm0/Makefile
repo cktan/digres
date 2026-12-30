@@ -6,7 +6,7 @@
 # system services sm and dg build on (sm_sys.h).
 #
 #   make -j4          libsm0.a, and the test binary
-#   make test         build, then run the tests
+#   make test         build, then run the tests, and again as make asan
 #   make tsan         the tests under the thread sanitizer
 #   make asan         the tests under the address and UB sanitizers
 #   make format       clang-format include/, src/ and test/ in place
@@ -83,8 +83,13 @@ $(BUILD)/test/%.o: test/%.cc $(FLAGS_FILE)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
+# The plain build's tests run under the sanitizers too, so that asan does
+# not break unseen; a build of another place, as asan's own, runs once.
 test: all
 	$(RUN) $(TEST_BIN) -E
+ifeq ($(BUILD),build)
+	$(MAKE) asan
+endif
 
 # The tests again, built apart under a sanitizer. The thread
 # sanitizer cannot run with the address space randomised, hence
