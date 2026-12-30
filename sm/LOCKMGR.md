@@ -426,14 +426,17 @@ A session waits on a lock, or on a transaction.
   version lets the writer through with no wait for the whole
   transaction.
 
-**Every wait can be cut short.** sm1 waits through `sm_wait()`
-([`sm0/INTERRUPT.md`](sm0/INTERRUPT.md)). A bit in the thread's
-wait mask ends the wait with `SM_ERR_INTERRUPTED`: not an abort,
-with the transaction left active, as after `SM_ERR_BLOCKED`. The
-interrupt goes to a thread, because it is the thread that blocks.
-sm1 takes no bit, so the bit stays pending until the host takes
-it and every later wait fails at once too. An interrupt is then
-never lost to a wait that began a moment late. A host builds
+**Every wait can be cut short.** sm1 waits through
+`sm_wait_work()` ([`sm0/INTERRUPT.md`](sm0/INTERRUPT.md) §5.1). A
+bit in the thread's wait mask that the host's stop function says
+stops the work, or any bit with no such function, ends the wait
+with `SM_ERR_INTERRUPTED`: not an abort, with the transaction
+left active, as after `SM_ERR_BLOCKED`. A bit that stops nothing
+leaves the wait to go on, since the call may have written already
+and must not be repeated. The interrupt goes to a thread, because
+it is the thread that blocks. sm1 takes no bit, so a bit the host
+leaves pending ends every later wait at once too. An interrupt is
+then never lost to a wait that began a moment late. A host builds
 query cancel, statement timeout and lock timeout from this. Two
 waits of a commit past its record cannot be cut short
 ([`XCTMGR.md`](XCTMGR.md)). A pin's wait is the Buffer Manager's

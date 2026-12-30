@@ -464,27 +464,26 @@ static void sm_error(const char *what) {
 }
 
 /*
- * Call f, a call into sm that may wait for another transaction, until it
- * does not fail on an interrupted wait.  No timer is armed here:
- * smstore_lock_wait() times each lock or transaction wait inside the call
- * by lock_timeout, and the call's other work is not timed.
- * 1. Call f.  An interrupt in this thread's wait mask ends sm's wait, with
- *    SM_ERR_INTERRUPTED (miscinit.c sets the mask).
- * 2. Return what f returned, unless it failed with SM_ERR_INTERRUPTED.
- * 3. Call CHECK_FOR_INTERRUPTS().  It acts on the interrupt, raising the
+ * Call f, a call into sm that may wait for another transaction, once.  No
+ * timer is armed here: smstore_lock_wait() times each lock or transaction
+ * wait inside the call by lock_timeout, and the call's other work is not
+ * timed.
+ * 1. Call f.  An interrupt that calls for an error ends sm's wait, with
+ *    SM_ERR_INTERRUPTED; any other is acted on in the wait, which goes on
+ *    (InterruptsStopWork()).
+ * 2. On SM_ERR_INTERRUPTED, call CHECK_FOR_INTERRUPTS(), which raises the
  *    error a cancel, an end or a timeout calls for.
- * 4. Go to step 1.  An interrupt that calls for nothing, or that must wait
- *    until interrupts are allowed, has been taken, so the call waits again.
+ * 3. Return what f returned.  f is never called again: it may have written
+ *    a row before the wait, which a second call would write twice
+ *    (../ISSUE.md 1.41).
  */
 template <class F> static int waiting(F f) {
-  for (;;) {
-    int rc = f();
+  int rc = f();
 
-    /* Only -1 is an error: 1, a lock not had at once, is an answer. */
-    if (rc != -1 || sm_errnum() != SM_ERR_INTERRUPTED)
-      return rc;
+  /* Only -1 is an error: 1, a lock not had at once, is an answer. */
+  if (-1 == rc && SM_ERR_INTERRUPTED == sm_errnum())
     CHECK_FOR_INTERRUPTS();
-  }
+  return rc;
 }
 
 /*

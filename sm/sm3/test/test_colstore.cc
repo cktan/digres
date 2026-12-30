@@ -14,6 +14,7 @@
 #include "db.h"
 #include "doctest.h"
 #include "sm3.h"
+#include "sm_sys.h"
 #include "ty_vec.h"
 
 #include <atomic>
@@ -6523,6 +6524,159 @@ TEST_CASE("an RR writer older than an elimination writes the moved-in row") {
   sm3::session_close(ss2);
   sm3::session_close(ss3);
   sm3::session_close(ss4);
+}
+
+// Verify a write of a moved-in row, interrupted harmlessly as it waits to
+// hide the row's old version, is whole: the row is not seen twice, nor a
+// deleted one still (ISSUE.md 1.43).
+// 1. Load R rows and compact to version 3. W and H (REPEATABLE READ) see
+//    it. Compact version 3 away: its rows are in the delta store.
+// 2. H deletes a = R/2 by its old place, which locks the row group.
+// 3. A thread running W updates, or deletes, a = 6R/10 by its _id: it
+//    writes the delta row, and waits for the row group to hide the old.
+// 4. Interrupt the thread 3 times; the host's stop function says go on:
+//    the call has not returned.
+// 5. H aborts: the call succeeds. W sees the row once with its new value,
+//    or not at all.
+TEST_CASE("a write that hides an old version goes on past an interrupt") {
+  for (bool update : {true, false}) {
+    CAPTURE(update);
+    col_db_t db;
+    db.begin();
+    uint64_t c = make(db, "c", true);
+    db.commit();
+    // 1. Version 3, seen by W and H; then eliminated.
+    const int a5 = rg_n / 2, a6 = rg_n * 6 / 10;
+    load_rows(db, c, rg_n);
+    sm3::session_t *job = nullptr, *w = nullptr, *h = nullptr;
+    REQUIRE(sm3::session_open(db.cat, db.open(), job) == 0);
+    REQUIRE(sm3::session_open(db.cat, db.open(), w) == 0);
+    REQUIRE(sm3::session_open(db.cat, db.open(), h) == 0);
+    rgv_t v3 = to_version3(db, job, c);
+    REQUIRE(sm3::begin(w, sm1::xctlevel_t::repeatable_read) == 0);
+    REQUIRE(sm3::begin(h, sm1::xctlevel_t::repeatable_read) == 0);
+    auto [p5, id5] = where_in(h, c, a5);
+    uint64_t id6 = where_in(w, c, a6).second;
+    REQUIRE(compact(job, c, v3));
+    // 2. H holds the row group.
+    sm3::table_t *th = nullptr, *tw = nullptr;
+    REQUIRE(sm3::tbl_open(h, c, sm1::SM_LOCKMODE_IX, th) == 0);
+    REQUIRE_MESSAGE(sm3::tbl_delete_at(th, p5, id5) == 0, sm1::errmsg());
+    sm3::tbl_close(th);
+    // 3. W's write.
+    sm_set_stop_fn([] {
+      sm_take(1);
+      return false;
+    });
+    REQUIRE(sm3::tbl_open(w, c, sm1::SM_LOCKMODE_IX, tw) == 0);
+    std::promise<sm_thread_ref_t> who;
+    std::atomic<bool> returned{false};
+    int rc = -2;
+    std::string why;
+    std::thread t([&] {
+      who.set_value(sm_thread_self());
+      row_t r(a6, "w");
+      rc = update ? sm3::tbl_update(tw, id6, r.d, r.null)
+                  : sm3::tbl_delete(tw, id6);
+      why = sm1::errmsg();
+      returned = true;
+    });
+    // 4. The interrupts.
+    sm_thread_ref_t waiter = who.get_future().get();
+    for (int i = 0; i < 3; i++) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      sm_interrupt(waiter, 1);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK_FALSE(returned);
+    // 5. H goes.
+    sm3::abort(h);
+    t.join();
+    sm_set_stop_fn(nullptr);
+    CHECK_MESSAGE(rc == 0, why);
+    sm3::tbl_close(tw);
+    CHECK(sees(w, c, a6) == update);
+    CHECK(count_in(w, c) == size_t(rg_n - cut3 - (update ? 0 : 1)));
+    REQUIRE_MESSAGE(sm3::commit(w) == 0, sm1::errmsg());
+    auto rows = scan_rows(db, c);
+    CHECK(rows.size() == size_t(rg_n - cut3 - (update ? 0 : 1)));
+    CHECK(rows.count(a6) == (update ? 1 : 0));
+    sm3::session_close(job);
+    sm3::session_close(w);
+    sm3::session_close(h);
+  }
+}
+
+// Verify the one order of locks a writer older than an elimination can
+// invert, the row's before the row group's, costs a deadlock that sm1 ends,
+// and nothing else (../COLSTORE.md section 9.1, ISSUE.md 1.43).
+// 1. Load R rows and compact to version 3. W and H (REPEATABLE READ) see
+//    it. Compact version 3 away: its rows are in the delta store.
+// 2. H deletes a = R/2 by its old place, which locks the row group.
+// 3. A thread running W deletes a = 6R/10 by its _id: it holds the row, and
+//    waits for the row group.
+// 4. H deletes a = 6R/10 by its old place, and so waits for the row. One
+//    of the two fails with SM_ERR_DEADLOCK, and the other's delete goes.
+// 5. The one left commits: its rows are gone, and only its.
+TEST_CASE("a row group locked after its row is a deadlock that sm1 ends") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. Version 3, seen by W and H; then eliminated.
+  const int a5 = rg_n / 2, a6 = rg_n * 6 / 10;
+  load_rows(db, c, rg_n);
+  sm3::session_t *job = nullptr, *w = nullptr, *h = nullptr;
+  REQUIRE(sm3::session_open(db.cat, db.open(), job) == 0);
+  REQUIRE(sm3::session_open(db.cat, db.open(), w) == 0);
+  REQUIRE(sm3::session_open(db.cat, db.open(), h) == 0);
+  rgv_t v3 = to_version3(db, job, c);
+  REQUIRE(sm3::begin(w, sm1::xctlevel_t::repeatable_read) == 0);
+  REQUIRE(sm3::begin(h, sm1::xctlevel_t::repeatable_read) == 0);
+  auto [p5, id5] = where_in(h, c, a5);
+  auto [p6, id6] = where_in(h, c, a6);
+  const uint64_t row6 = id6;
+  CHECK(where_in(w, c, a6).second == id6);
+  REQUIRE(compact(job, c, v3));
+  // 2. H holds the row group.
+  sm3::table_t *th = nullptr, *tw = nullptr;
+  REQUIRE(sm3::tbl_open(h, c, sm1::SM_LOCKMODE_IX, th) == 0);
+  REQUIRE_MESSAGE(sm3::tbl_delete_at(th, p5, id5) == 0, sm1::errmsg());
+  // 3. W holds the row.
+  REQUIRE(sm3::tbl_open(w, c, sm1::SM_LOCKMODE_IX, tw) == 0);
+  int rc_w = -2, err_w = 0;
+  std::thread t([&] {
+    rc_w = sm3::tbl_delete(tw, row6);
+    err_w = sm1::errnum();
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  // 4. The cycle.
+  int rc_h = sm3::tbl_delete_at(th, p6, id6);
+  int err_h = sm1::errnum();
+  if (rc_h != 0) {
+    // H's end lets W go on.
+    sm3::tbl_close(th);
+    sm3::abort(h);
+  }
+  t.join();
+  CHECK((rc_h == 0) != (rc_w == 0));
+  CHECK((rc_h == 0 ? err_w : err_h) == sm1::SM_ERR_DEADLOCK);
+  sm3::tbl_close(tw);
+  // 5. The one left.
+  if (rc_h == 0) {
+    sm3::tbl_close(th);
+    sm3::abort(w);
+    REQUIRE_MESSAGE(sm3::commit(h) == 0, sm1::errmsg());
+  } else {
+    REQUIRE_MESSAGE(sm3::commit(w) == 0, sm1::errmsg());
+  }
+  auto rows = scan_rows(db, c);
+  CHECK(rows.size() == size_t(rg_n - cut3 - (rc_h == 0 ? 2 : 1)));
+  CHECK(rows.count(a6) == 0);
+  CHECK(rows.count(a5) == (rc_h == 0 ? 0 : 1));
+  sm3::session_close(job);
+  sm3::session_close(w);
+  sm3::session_close(h);
 }
 
 // Verify a writer by _id alone, as digres names a row it has not

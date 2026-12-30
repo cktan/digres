@@ -909,10 +909,17 @@ lock modes are sm1's ([`LOCKMGR.md`](LOCKMGR.md) §1.4).
   finds the row's RG first, takes both locks, and finds the row
   again if it is no longer live there (`col_write`,
   `col_live_at`).
-- **Two deadlocks stay possible**, as between any two writers,
-  and the Lock Manager ends them: two transactions that write
-  two RGs in opposite orders, and a `FOR UPDATE` of a row, which
-  takes no lock on the RG, and then a write of it.
+- **Three deadlocks stay possible**, as between any two writers,
+  and the Lock Manager ends them. One transaction aborts, and no
+  write is left half done:
+  1. Two transactions write two RGs in opposite orders.
+  2. A transaction takes a `FOR UPDATE` of a row, which takes no
+     lock on the RG, and then writes the row.
+  3. A writer by `_id` holds the row before it finds the RG: a
+     move took the row while it waited (`col_write`), or its
+     snapshot is older than the move, and it must still hide the
+     row's old version (`hide_seen`). This is rare. To take the
+     locks in order would need a savepoint for each row written.
 - **A writer checks the newest version after X.** A writer can
   wait for X while RG compaction or elimination holds it, and get
   it after that commits. So after X, it reads the RG's newest

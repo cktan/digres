@@ -235,7 +235,7 @@ bool try_pin(std::atomic<uint32_t> &state, bool ex, bool past_wait) {
 } // namespace
 
 /*
- * Pin f, found for tag, waiting by sm_wait: 0; 1 if f holds another
+ * Pin f, found for tag, waiting by sm_wait_work: 0; 1 if f holds another
  * page by now, nothing pinned; -1 if a wait was interrupted.
  * 1. Spin on the fast path, which yields to a sleeper's wait bit.
  * 2. Take the wait queue's mu, held from here to the wait.
@@ -278,8 +278,7 @@ int bufpool_t::acquire(frame_t *f, bool ex, const tag_t &tag) {
     // Step 6. Counted until it has mu again, woken or interrupted.
     bool slept = false;
     q.sleepers++;
-    sm_wait_result_t r =
-        sm_wait(&guard, &q.cv, woke, &slept, sm_wait_mask(), SM_FOREVER);
+    sm_wait_result_t r = sm_wait_work(&guard, &q.cv, woke, &slept, SM_FOREVER);
     q.sleepers--;
     if (SM_WAIT_INTERRUPTED == r) {
       return interrupted();

@@ -1501,9 +1501,9 @@ int sm_cat_view_readers(sm_session_t* session, uint64_t oid,
  * SM_ERR_NOTFOUND if there is no such table or index;
  * SM_ERR_INVALID if it is pending and no build of it runs.
  *
- * An interrupt to the calling thread, a bit in its wait mask
- * (sm_sys.h), ends the wait with SM_ERR_INTERRUPTED; the bit stays
- * pending, for the caller to take.
+ * An interrupt to the calling thread that stops the work, as the host's
+ * stop function judges it (sm_sys.h), ends the wait with
+ * SM_ERR_INTERRUPTED, for the caller to act on.
  */
 int sm_cat_index_wait(sm_session_t* session, uint64_t table, uint64_t index);
 

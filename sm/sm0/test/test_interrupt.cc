@@ -129,6 +129,78 @@ TEST_CASE("an interrupt from another thread wakes a wait under way") {
   CHECK(result == SM_WAIT_INTERRUPTED);
 }
 
+namespace {
+
+/* What stop_or_go() finds and answers; one test at a time. */
+std::mutex *g_wait_mu = nullptr;
+std::atomic<int> g_asked{0};
+std::atomic<bool> g_stop{false};
+std::atomic<bool> g_mu_free{true};
+
+/* A host's stop function: take the bits, and answer g_stop. */
+bool stop_or_go() {
+  if (g_wait_mu->try_lock()) {
+    g_wait_mu->unlock();
+  } else {
+    g_mu_free = false;
+  }
+  sm_take(B1);
+  g_asked++;
+  return g_stop;
+}
+
+} // namespace
+
+TEST_CASE("a wait in work that cannot be repeated ends only to stop it") {
+  // Verify sm_wait_work() asks the host about each interrupt.
+  // 1. A thread waits; its host's function takes the bit and says go on.
+  // 2. Raise B1 in it twice: the function is asked each time, with the
+  //    wait's mutex free, and the wait goes on.
+  // 3. The function now says stop: raise B1, and the wait ends interrupted.
+  // 4. A deadline still ends such a wait.
+  std::mutex mu;
+  std::condition_variable cv;
+  g_wait_mu = &mu;
+  g_asked = 0;
+  g_stop = false;
+  g_mu_free = true;
+  sm_set_stop_fn(stop_or_go);
+  auto never = [](void *) { return false; };
+  std::promise<sm_thread_ref_t> who;
+  std::atomic<bool> returned{false};
+  sm_wait_result_t result = SM_WAIT_DONE;
+  std::thread waiter = start_publishing(&who, [&] {
+    std::unique_lock<std::mutex> lock(mu);
+    result = sm_wait_work(&lock, &cv, never, nullptr, SM_FOREVER);
+    returned = true;
+  });
+  sm_thread_ref_t t = who.get_future().get();
+  auto ask = [&](int n) {
+    sm_interrupt(t, B1);
+    for (int i = 0; i < 5000 && g_asked < n; i++) {
+      sleep_ms(1);
+    }
+    CHECK(g_asked == n);
+  };
+  ask(1);
+  ask(2);
+  sleep_ms(20);
+  CHECK_FALSE(returned);
+  CHECK(g_mu_free);
+
+  // 3.
+  g_stop = true;
+  ask(3);
+  waiter.join();
+  CHECK(result == SM_WAIT_INTERRUPTED);
+
+  // 4.
+  std::unique_lock<std::mutex> lock(mu);
+  CHECK(sm_wait_work(&lock, &cv, never, nullptr, sm_now_us() + 1000) ==
+        SM_WAIT_TIMED_OUT);
+  sm_set_stop_fn(nullptr);
+}
+
 TEST_CASE("an interrupt that waits for a busy waiter writes the wake fd once") {
   // Verify sm_interrupt writes the thread's wake fd once, not once per
   // try of a waiter's mutex another thread holds.

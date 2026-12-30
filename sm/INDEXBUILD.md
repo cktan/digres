@@ -435,8 +435,8 @@ the commit of `CREATE INDEX` (`smstore_wait_indexes()`).
   snapshot is new enough to scan the index. Inside one it fails
   with `SM_ERR_INTRANS`.
 - **An interrupt ends the wait.** A bit of the thread's wait mask
-  ends it with `SM_ERR_INTERRUPTED`, and the bit stays for the
-  caller to take.
+  that stops the work ([`sm0/INTERRUPT.md`](sm0/INTERRUPT.md)
+  §5.1) ends it with `SM_ERR_INTERRUPTED`.
 - **A pending index with no build coming** fails with
   `SM_ERR_INVALID`: a build a detach cut short, or one given up.
   An index is queued before it is published, so one seen pending

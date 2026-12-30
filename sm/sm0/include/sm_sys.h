@@ -146,12 +146,13 @@ uint32_t sm_wait_mask(void);
 
 /*
  * Whether the calling thread is to stop the work a library is doing on
- * its behalf that cannot be retried, such as a sort, for an interrupt
- * pending in its wait mask (INTERRUPT.md). Set by the host, once, for
- * every thread: it may act on what is pending, as running a timer's
- * handler, and says whether what is pending now stops the work. It must
- * not unwind: it runs inside the library's call. No function, the
- * default: any bit in the mask stops it.
+ * its behalf that cannot be retried, such as a sort or a row's write, for
+ * an interrupt pending in its wait mask (INTERRUPT.md). Set by the host,
+ * once, for every thread: it may act on what is pending, as running a
+ * timer's handler, and says whether what is pending now stops the work. It
+ * must not unwind: it runs inside the library's call. When it says no, it
+ * has taken every bit it judged: one left would end the next wait at once,
+ * again and again. No function, the default: any bit in the mask stops it.
  */
 typedef bool (*sm_stop_fn)(void);
 void sm_set_stop_fn(sm_stop_fn fn);
@@ -162,6 +163,19 @@ void sm_set_stop_fn(sm_stop_fn fn);
  * function says, or true with none.
  */
 bool sm_should_stop(void);
+
+/*
+ * sm_wait() for a library's call that has begun work it cannot repeat, on
+ * the thread's wait mask: an interrupt ends the wait only if it stops the
+ * work.
+ * 1. Wait as sm_wait() does. Done, or timed out: return it.
+ * 2. Interrupted: let go of lock, as the host's function may take its time,
+ *    and ask sm_should_stop(). Take lock again.
+ * 3. To stop: return SM_WAIT_INTERRUPTED. Else go to step 1.
+ */
+sm_wait_result_t sm_wait_work(std::unique_lock<std::mutex> *lock,
+                              std::condition_variable *cv, sm_wait_pred_t done,
+                              void *arg, int64_t deadline_us);
 
 /* ---- time ---- */
 

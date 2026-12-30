@@ -20,6 +20,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <future>
 #include <memory>
 #include <string>
 #include <thread>
@@ -705,6 +706,45 @@ TEST_CASE("bufpool: a pin's waits can be interrupted") {
     CHECK(sm1::SM_ERR_INTERRUPTED == err);
   }
   pool.unpin(f);
+}
+
+TEST_CASE("bufpool: an interrupt that stops nothing ends no pin's wait") {
+  // Verify a pin waits on through an interrupt the host passes over.
+  // 1. Pin a page exclusive; a thread's pin of it waits.
+  // 2. Interrupt that thread, the host's stop function taking the bit and
+  //    saying go on: the pin still waits.
+  // 3. Unpin: the thread's pin succeeds.
+  bufpool_t pool(1);
+  store_t st;
+  fill(st, 1);
+  bufpool_t::frame_t *f = nullptr;
+  std::string_view b;
+  REQUIRE(0 == pin(pool, st, 0, true, 0, f, b));
+  sm_set_stop_fn([] {
+    sm_take(1);
+    return false;
+  });
+  std::promise<sm_thread_ref_t> who;
+  std::atomic<int> rc{-2};
+  std::thread t([&] {
+    who.set_value(sm_thread_self());
+    bufpool_t::frame_t *r = nullptr;
+    std::string_view v;
+    int got = pin(pool, st, 0, false, 0, r, v);
+    if (0 == got) {
+      pool.unpin(r);
+    }
+    rc = got;
+  });
+  sm_thread_ref_t waiter = who.get_future().get();
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  sm_interrupt(waiter, 1);
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  CHECK(-2 == rc);
+  pool.unpin(f);
+  t.join();
+  CHECK(0 == rc);
+  sm_set_stop_fn(nullptr);
 }
 
 TEST_CASE("bufpool: under writers and readers a pin always sees the store") {

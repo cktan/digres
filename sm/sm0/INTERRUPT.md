@@ -196,13 +196,14 @@ itself does not read it.
 
 sm is the first such library. Its waits a caller can block in
 -- for a row lock, for a row another transaction is writing,
-and the deadlock wait -- use `sm_wait()` with the wait mask.
-An interrupt in the mask ends the wait, and the call fails with
-the sm error `SM_ERR_INTERRUPTED`. That is not an abort:
-the transaction stays as it was, holding what it held, and the
-caller decides what the interrupt meant and whether to abort.
-sm never takes a bit, so every later wait the thread makes
-fails the same way until the caller takes it.
+and the deadlock wait -- use the wait mask, by `sm_wait_work()`
+(§5.1). An interrupt in the mask that stops the work ends the
+wait, and the call fails with the sm error `SM_ERR_INTERRUPTED`.
+That is not an abort: the transaction stays as it was, holding
+what it held. A row call may have written part of its work, so
+the caller rolls back to a savepoint, or aborts. It does not
+repeat the call. sm itself never takes a bit, so every later wait
+the thread makes fails the same way until the host takes it.
 
 sm1's waits share a condition variable per partition of a
 database's lock table (`lock_cv`), and one for every wait for a
@@ -214,15 +215,21 @@ optimisation.
 
 ### 5.1 Work that cannot be retried
 
-A wait can end on any bit in the mask: the caller acts on the
-interrupt and calls again. Some work cannot be called again
-once it fails part way, such as a bulk load's final sort. For
-it, a bit in the mask is not enough to stop: the host says.
+A wait of the host's own can end on any bit in the mask: the host
+acts on the interrupt and waits again. Work in a library cannot
+be called again once it fails part way: a bulk load's final sort,
+or a write that has put its row in and waits for another
+transaction on an index's key. For it, a bit in the mask is not
+enough to stop: the host says.
 
 ```cpp
 typedef bool (*sm_stop_fn)(void);
 void sm_set_stop_fn(sm_stop_fn fn);  // the host's, for every thread
 bool sm_should_stop(void);
+sm_wait_result_t sm_wait_work(std::unique_lock<std::mutex> *lock,
+                              std::condition_variable *cv,
+                              sm_wait_pred_t done, void *arg,
+                              int64_t deadline_us);
 ```
 
 `sm_should_stop()` is false at once, a relaxed load, with no bit
@@ -233,7 +240,19 @@ the call. An `ALARM` asks the host to check its timeouts; most
 do not stop a statement, such as a client connection check, and
 the host answers false for them.
 
-Such work polls `sm_should_stop()` in place of the pending bits.
+When it answers false, the function has taken every bit that it
+judged. One left pending would end the next wait at once.
+
+Such work polls `sm_should_stop()` in place of the pending bits,
+and waits with `sm_wait_work()` in place of `sm_wait()`:
+
+1. Wait as `sm_wait()` does, on the thread's wait mask. Done, or
+   timed out: return it.
+2. Interrupted: release the mutex, ask `sm_should_stop()`, and
+   take the mutex again. The function can then cancel a timer,
+   which may wait for a wakeup that needs that mutex.
+3. To stop: return `SM_WAIT_INTERRUPTED`. Else go to step 1.
+
 Work a caller retries from its start polls it once there, before
 it changes anything, so a failure leaves nothing to redo.
 
@@ -322,12 +341,14 @@ leaves no bit behind.
 ## 8. How sm uses it
 
 - sm1's waits for another transaction, on a lock or an
-  uncommitted writer, are a `sm_wait()` on the lock table's
-  condition with `sm_wait_mask()`, and its deadline is the
-  next deadlock check. An interrupt fails the call with
+  uncommitted writer, are a `sm_wait_work()` (§5.1) on the lock
+  table's condition, and its deadline is the next deadlock check.
+  An interrupt that stops the work fails the call with
   `SM_ERR_INTERRUPTED`; sm takes no bit.
 - sm3's wait for an index build (`builder_wait`) is a
-  `sm_wait()` on the builder's condition, the same way.
+  `sm_wait_work()` on the builder's condition, the same way.
+- A wait for a page of sm1's buffer pool is a `sm_wait_work()`
+  too.
 - sm0's sort polls `sm_should_stop()` (§5.1). A sort opened with
   `interruptible_input` off, as a bulk load's streams are, polls
   only as it ends: a load's row goes into several streams, and one
@@ -364,11 +385,16 @@ leaves no bit behind.
   multiplexes them on it as it did on SIGALRM, in place of a
   POSIX timer per thread.
 - `SM_ERR_INTERRUPTED` from an sm call goes to its usual cancel
-  or terminate processing.
+  or terminate processing. The call is not repeated (`waiting()`
+  in `access/sm/smstore.c`).
 - Its stop function (§5.1) is `InterruptsStopWork()`
-  (`storage/ipc/procsignal.c`): it runs the `ALARM` handler, then
-  says whether `ProcessInterrupts()` would raise an error. A cancel,
-  an end or a quit stays pending for `CHECK_FOR_INTERRUPTS()`.
+  (`storage/ipc/procsignal.c`): it runs the handlers of `ALARM`,
+  `CANCEL` and `DIE`, which set flags, then says whether
+  `ProcessInterrupts()` would raise an error. The flags stay for
+  `CHECK_FOR_INTERRUPTS()`, and so does a `QUIT`.
+- A client connection check that comes due in sm's call is done
+  there, by the stop function, which arms the next one. A client
+  that is gone stops the work.
 - `timeout.c` leaves no timer armed for a timeout disabled
   (`cancel_alarm()`): PostgreSQL leaves it, as a SIGALRM that finds
   nothing due is harmless, but here its `ALARM` would still be

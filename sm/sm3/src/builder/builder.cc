@@ -463,14 +463,14 @@ int builder_wait(session_t *session, uint64_t table, uint64_t oid) {
       return sm1::seterr(sm1::SM_ERR_INVALID,
                          "index wait: no build of the index is running");
     }
-    // Until something changes, or an interrupt to this thread
-    // ends the wait; the bit stays, for the caller to take.
+    // Until something changes, or an interrupt to this thread stops the
+    // wait, for the caller to act on.
     std::pair<builder_t *, uint64_t> at{&b, gen};
     auto moved = [](void *arg) {
       auto *p = static_cast<std::pair<builder_t *, uint64_t> *>(arg);
       return p->first->gen != p->second;
     };
-    if (sm_wait(&lock, &b.cv, moved, &at, sm_wait_mask(), SM_FOREVER) ==
+    if (sm_wait_work(&lock, &b.cv, moved, &at, SM_FOREVER) ==
         SM_WAIT_INTERRUPTED) {
       return sm1::seterr(sm1::SM_ERR_INTERRUPTED,
                          "index wait: the wait was interrupted");

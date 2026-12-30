@@ -167,9 +167,10 @@ two differ, [`CLAUDE.md`](../CLAUDE.md) wins.
 ## 7. Threads, waits and logging
 
 - **Every wait can be cut short.** A wait on behalf of a
-  caller is an `sm_wait()` with the thread's `sm_wait_mask()`,
-  and fails with `SM_ERR_INTERRUPTED` when a bit in the mask
-  is pending. sm takes no bit: the host does
+  caller is an `sm_wait_work()`, and fails with
+  `SM_ERR_INTERRUPTED` when a pending bit of the thread's wait
+  mask stops the work, as the host says. sm takes no bit: the
+  host does
   ([`sm1/SM1_DESIGN.md`](sm1/SM1_DESIGN.md),
   [`sm0/INTERRUPT.md`](sm0/INTERRUPT.md)). One wait in sm1
   is an exception, past a commit's claim: a queued commit's wait

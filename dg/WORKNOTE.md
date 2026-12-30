@@ -14777,3 +14777,21 @@ measures of the moves into ty, steps 458 to 464.
 - **Left**: it flushes the session's database only, where
   PostgreSQL's is for the whole server. It cannot be cancelled.
 - **Test**: `test/server.sh`, group 1.
+
+## 524. An interrupt that ends no statement ends no wait in sm
+
+- **Was**: any interrupt in the wait mask ended a wait in sm, and
+  `waiting()` called sm again if `CHECK_FOR_INTERRUPTS()` raised
+  nothing. But a write puts its row, or a key, in before it waits
+  on a unique index. With `client_connection_check_interval` set,
+  an `INSERT` that waited stored its row once for each check
+  (ISSUE.md 1.41 at the top).
+- **Now**: sm asks `InterruptsStopWork()` inside the wait, and
+  waits on if it says no. `waiting()` calls sm once.
+- **The connection check** is done inside the wait too, with
+  `poll()`: `pq_check_connection()` can raise an error, which
+  must not unwind through sm.
+- **Changed**: `lock_timeout` counts the whole wait. Before, each
+  check began it again, so a check more often than the timeout
+  kept it from ending the wait.
+- **Test**: `test/interrupt_write.sh`, in `server.sh`'s group 4.

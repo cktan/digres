@@ -1711,55 +1711,52 @@ chained store (under `key_class_version`).
 
 ### 1.41 `tbl_insert_arbiter()` leaks its savepoint and entries on error, corrupting unique indexes
 
-**Open (P1), in progress since 2026-12-30, found by reading at
-`142679d6`.** When [`tbl_insert_arbiter()`][arb-leak] returns an error after
-creating its internal savepoint `mark`, it neither rolls back
-nor forgets `mark`. Under `dg`,
-[`smstore_insert_arbiter()`][arb-dg] calls it inside
-`waiting()`, which retries on a harmless `SM_ERR_INTERRUPTED`
-(such as `client_connection_check_interval`).
+**Fixed 2026-12-30 (was P1), found by reading at `142679d6`.**
+The cause was wider than the title. Any write that waits for
+another transaction could be done twice, or left half done.
 
-**Effect.**
+**Cause.** A write puts its row, or a key of it, in before it
+waits on a unique index. Any interrupt in the thread's wait mask
+ended the wait with `SM_ERR_INTERRUPTED`. dg's `waiting()` then
+called sm again if the interrupt called for no error, as a check
+of `client_connection_check_interval` does. `sm.h` says that the
+caller of a row call that failed must roll back first.
 
-1. Session A runs `BEGIN; INSERT INTO t VALUES (1, 100);` on
-   `t (id int primary key, u int unique)`.
-2. Session B sets `client_connection_check_interval = '10ms'`
-   and runs `BEGIN; INSERT INTO t VALUES (1, 200) ON CONFLICT
-   DO NOTHING;`.
-3. `tbl_insert_arbiter()` sets `mark` (depth 1), inserts
-   `u = 200 -> id = 1` into `t_u`, and waits on `id = 1`.
-4. The connection check raises `SM_ERR_INTERRUPTED`. Line 1084
-   returns `-1` without rolling back `mark`, leaving both
-   `mark` and the uncommitted `u = 200` entry in place.
-5. `waiting()` retries `sm_tbl_insert_arbiter()` in the same
-   statement. The retry sets depth 2, hits `SM_ERR_DUPKEY` on
-   its own leaked `u = 200` entry, rolls back only depth 2, and
-   calls `find_now()` on `u = 200`.
-6. If Session A commits `(1, 100)`, `find_now()` reads A's row
-   via B's leaked index entry and returns a conflict. When B
-   commits, `t_u` holds a corrupt phantom entry `u = 200 -> 1`
-   pointing at `(1, 100)`.
-7. If Session A aborts, `find_now()` sees no row, loops via
-   `goto look`, and pushes savepoints until `sm1::savepoint()`
-   fails with `savepoint stack is full at 64`.
+**Effect**, reproduced with a check every 10 ms. Session A holds
+`u = 5`, a unique column, not committed, and session B waits on
+it for about a second:
 
-**Second leak.** [`find_now()`][arb-find-now] uses
-`if (rc < 0 || rollback(...) || forget(...))`. Short-circuit
-evaluation skips `rollback()` and `forget()` whenever `rc < 0`
-(for example, `SM_ERR_INTERRUPTED` while waiting in
-`rel_lock()` or `idx_find_latest()`), leaking its savepoint and
-locks across `waiting()` retries too.
+| B's statement | A | Before |
+| --- | --- | --- |
+| `INSERT`, table with no key | aborts | 79 copies of the row |
+| `INSERT`, table with a key | aborts | an error, duplicate key |
+| `UPDATE ... SET u = 5` | aborts | the row changed, `UPDATE 0` |
+| `ON CONFLICT DO NOTHING` | commits | `u = 5` stays in the index, with no row |
+| `ON CONFLICT DO NOTHING` | aborts | a loop with no end, which no cancel stops |
 
-**What closes it.** Roll back and forget `mark` on every error
-path in `tbl_insert_arbiter()` (both the LSM and tree loops)
-and in `find_now()`, while keeping the original `sm1::errnum()`
-and `sm1::errmsg()`. Test `SM_ERR_INTERRUPTED` after the first
-arbiter write in `sm/sm3/test/test_arbiter.cc` and under
-`client_connection_check_interval` in `dg/test/server.sh`.
+With the setting at 0, its default, no such check comes.
 
-[arb-leak]: sm/sm3/src/table/table.cc#L1070
-[arb-dg]: dg/src/backend/access/sm/smstore.c#L3324
-[arb-find-now]: sm/sm3/src/table/table.cc#L950
+**Fix.** The calls are not repeated, so no path needs to take its
+writes back:
+
+- **sm**: a wait asks the host whether the interrupt stops the
+  work (`sm_wait_work()`, [`INTERRUPT.md`](sm/sm0/INTERRUPT.md)
+  §5.1). If not, it waits on. This covers waits for a lock, a
+  transaction, a page and an index build.
+- **dg**: `InterruptsStopWork()` does the connection check inside
+  the wait, and `waiting()` calls sm once.
+- **No cost** to a call that is not interrupted.
+
+`tbl_insert_arbiter()` and `find_now()` still leave their
+savepoint when they fail, as any failed row call may: the caller
+rolls back.
+
+**Tests.** `sm/sm0/test/test_interrupt.cc`,
+`sm/sm1/test/test_lock.cc` and `test_bufpool.cc`,
+`sm/sm3/test/test_arbiter.cc`, and `dg/test/interrupt_write.sh`,
+which also ends a wait by `lock_timeout`, by a cancel, and by a
+client that is gone. The scenarios of `sm/sm1/mvcc` and rel
+cannot send an interrupt.
 
 ### 1.42 `rg_job_t::give_up()` leaks its `sm1` savepoint on give-up and error
 
@@ -1809,59 +1806,41 @@ transaction.
 
 ### 1.43 `col_write()` and `hide_seen()` invert the `rg -> row` lock order and leak partial writes on interrupt
 
-**Open (P1), in progress since 2026-12-30, found by reading at
-`f5c738a7`.** [`mark_deleted()`][col-mark-del] takes `lock_rg(rg_id)` before
-`sm2::rel_lock(row)` so concurrent RG writers cannot deadlock.
-Three paths break that lock order, and `hide_seen()` also breaks
-retry atomicity under `dg`'s `waiting()` loop:
+**Fixed 2026-12-30 (was P1), found by reading at `f5c738a7`.**
+Two faults, and only the first could give wrong data.
 
-1. **`col_write()` retry loop.** In [`col_write()`][col-w-loop],
-   iteration 1 skips `lock_rg()` when `col_find_latest()`
-   returns `f == 1`, takes `rel_lock(key)`, and loops with
-   `locked = true`. If a concurrent seal puts the row into an RG
-   before iteration 2, iteration 2 calls `lock_rg(place.rg_id)`
-   while holding `rel_lock(key)` (`row -> rg`). If the row moves
-   from `rg_1` to `rg_2` between iterations, iteration 2 also
-   takes `lock_rg(rg_2)` while holding `rel_lock(key)` and
-   `lock_rg(rg_1)`. For a missing row (`f == 1`), the loop also
-   scans all RGs twice and takes an `EX` lock on a nonexistent
-   `_id`.
-2. **`hide_seen()` after a write.** After `write()` modifies a
-   moved-in delta row ([`col_write()`][col-w-over]) or after
-   step 4 deletes/updates a re-sealed `place` in `rg_2`
-   ([`col_write()`][col-w-s5]), [`hide_seen()`][col-hide-seen]
-   calls `lock_rg(seen.rg_id)` while holding the row's write
-   lock (and `rg_2`). A writer holding `seen.rg_id` and locking
-   `id` deadlocks (`row -> rg` vs `rg -> row`). Worse, if
-   `lock_rg(seen.rg_id)` fails with a harmless
-   `SM_ERR_INTERRUPTED` (such as
-   `client_connection_check_interval`), the delta or `rg_2`
-   write is already applied while `seen.rg_id` stays unhidden.
-   `dg`'s `waiting()` retries `sm_tbl_update()` /
-   `sm_tbl_delete()`, hits `SM_ERR_SELFMODIFIED`, and skips the
-   row; later reads in the same transaction see both the old RG
-   row and the new delta row (or still see a deleted row).
-3. **`SELECT ... FOR UPDATE` before `UPDATE`/`DELETE`.**
-   [`lock_row()`][col-lock-row] locks only `_id`, so a later
-   `mark_deleted()` acquires `lock_rg()` while holding `_id` and
-   deadlocks against another writer holding `lock_rg()` and
-   locking `_id`.
+**A write left half done: fixed.** `col_write()` writes the row
+in the delta store, and then `hide_seen()` waits for the lock of
+the row group that holds the old version. An interrupt that
+called for no error ended that wait, and dg repeated the call.
+The repeat found the row changed by its own statement, and
+skipped it. Later reads in the transaction saw the row twice, or
+saw a deleted row. Now such an interrupt does not end the wait
+(§1.41).
 
-**What closes it.** Take `lock_rg(seen.rg_id)` before modifying
-the row (or roll back an internal savepoint on `hide_seen()`
-error), avoid taking `lock_rg()` after `rel_lock()` in
-`col_write()`'s loop (and stop immediately when `f == 1` with no
-live copy), and decide whether `lock_row()` or deadlock retry
-handles the `FOR UPDATE` cycle. Test `SM_ERR_INTERRUPTED` during
-`hide_seen()` and concurrent `col_write()` / `mark_deleted()`
-in `sm/sm3/test/test_colstore.cc`.
+**The order of locks: kept.** A writer takes the lock of the row
+group (RG) before the row's. Three paths take the row's first:
 
-[col-mark-del]: sm/sm3/src/table/table.cc#L2244
-[col-w-loop]: sm/sm3/src/table/table.cc#L1931
-[col-w-over]: sm/sm3/src/table/table.cc#L1913
-[col-w-s5]: sm/sm3/src/table/table.cc#L1993
-[col-hide-seen]: sm/sm3/src/table/table.cc#L1800
-[col-lock-row]: sm/sm3/src/table/table.cc#L2095
+1. `col_write()`, when a seal or an elimination moves the row
+   between its look and its lock.
+2. `hide_seen()`, for a writer whose snapshot is older than an
+   elimination.
+3. `SELECT ... FOR UPDATE`, and then a write of the row. This one
+   was accepted on 2026-12-29
+   ([`COLENTRY_PLAN.md`](sm/COLENTRY_PLAN.md)).
+
+Each can cost a deadlock. The Lock Manager finds it and aborts
+one transaction, and the other's write goes. The first two need a
+writer by `_id` to race a move of its row. To take the locks in
+order would need a savepoint for each row written. So the order
+stays, and [`COLSTORE.md`](sm/COLSTORE.md) §9.1 now lists all
+three.
+
+**Tests.** `sm/sm3/test/test_colstore.cc`, "a write that hides an
+old version goes on past an interrupt" and "a row group locked
+after its row is a deadlock that sm1 ends". From SQL the first
+needs an elimination at the right moment, which `dg/test` cannot
+time.
 
 ### 1.44 Sealer starves `z->waiting` and `z->cleanups` while `z->queue` stays busy
 

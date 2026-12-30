@@ -211,7 +211,7 @@ What an error leaves behind:
 | `SM_ERR_SELFMODIFIED` | the statement already changed this row | active; nothing is written; skip the row |
 | `SM_ERR_BLOCKED` | would wait, under `sm_set_qa_nowait` or in a call that does not wait | active; repeat the call |
 | `SM_ERR_READONLY` | a write in a transaction begun read-only | active; nothing is written |
-| `SM_ERR_INTERRUPTED` | an interrupt to the thread ended a wait | active; it holds what it held |
+| `SM_ERR_INTERRUPTED` | an interrupt that stops the work ended a wait (`sm_set_stop_fn`) | active; it holds what it held. A row call may have written part of its work: do not repeat it, but roll back to a savepoint, or abort |
 | `SM_ERR_SCANCLOSED` | a rollback closed the cursor | active; end the cursor |
 | `SM_ERR_MOVED` | the newest version of the key is a move's tombstone | active; the row lives under another key |
 | `SM_ERR_UNDOLIMIT`, `SM_ERR_DOOMED` | a rollback to a savepoint failed | only `sm_abort` works |
@@ -2400,9 +2400,9 @@ int sm_cat_index_wait(sm_session_t* session, uint64_t table, uint64_t index);
 
 Waits until the build of the table's index has ended, for a
 caller that wants the index at once. Returns 0 once it is valid.
-An interrupt to the calling thread, a bit in its wait mask
-(`sm_sys.h`), ends the wait, and the bit stays pending for the
-caller to take.
+An interrupt to the calling thread that stops the work, as the
+host's stop function judges it (`sm_sys.h`), ends the wait, for
+the caller to act on.
 
 Errors:
 

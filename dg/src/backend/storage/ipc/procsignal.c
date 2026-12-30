@@ -16,11 +16,13 @@
  */
 #include "postgres.h"
 
+#include <poll.h>
 #include <signal.h>
 #include <unistd.h>
 
 #include <mutex>
 
+#include "libpq/libpq-be.h"
 #include "miscadmin.h"
 #include "port/pg_bitutils.h"
 #include "storage/ipc.h"
@@ -31,6 +33,7 @@
 #include "utils/control_block.h"
 #include "tcop/tcopprot.h"
 #include "utils/memutils.h"
+#include "utils/timeout.h"
 #include "utils/wait_event.h"
 
 /*
@@ -112,32 +115,54 @@ void InterruptSelf(uint32 bits) {
 void InterruptSelfLater(uint32 bits) { sm_interrupt(sm_thread_self(), bits); }
 
 /*
+ * Do the connection check that is due, as ProcessInterrupts() does, but
+ * raise no error: a lost client sets ClientConnectionLost, and one still
+ * there arms the next check.
+ */
+static void check_client_connection(void) {
+  CheckClientConnectionPending = false;
+  if (tcb->guc.client_connection_check_interval <= 0 || NULL == MyProcPort)
+    return;
+
+  /* Not pq_check_connection(), whose wait event set may raise an error. */
+  struct pollfd p = {MyProcPort->sock, POLLRDHUP, 0};
+
+  if (0 < poll(&p, 1, 0) &&
+      0 != (p.revents & (POLLRDHUP | POLLHUP | POLLERR))) {
+    ClientConnectionLost = true;
+    InterruptPending = true;
+  } else
+    enable_timeout_after(CLIENT_CONNECTION_CHECK_TIMEOUT,
+                         tcb->guc.client_connection_check_interval);
+}
+
+/*
  * Whether this thread is to stop work in sm that cannot be retried, such
- * as a bulk load's final sort (sm_sys.h's sm_set_stop_fn): whether
- * ProcessInterrupts() would raise an error.  It runs inside sm, so it
- * raises none, and runs only the ALARM handler, whose timeout handlers
- * set flags; a cancel, an end or a quit stays pending for the next
- * CHECK_FOR_INTERRUPTS().  A harmless ALARM, a connection check's, ends
- * nothing.
- * 1. Take a pending ALARM and run its handler: a timeout due sets its flag
- *    or raises a cancel.
- * 2. With interrupts held off, stop nothing, as ProcessInterrupts() acts
+ * as a bulk load's final sort, or a write that waits for another
+ * transaction (sm_sys.h's sm_set_stop_fn): whether ProcessInterrupts()
+ * would raise an error.  It runs inside sm, so it raises none.
+ * 1. A quit stops it, and stays pending: its handler ends the server.
+ * 2. Take a pending ALARM and run its handler: a timeout due sets its flag
+ *    or raises a cancel.  Then take a cancel and an end, whose handlers
+ *    set flags too.  None is left pending: it would end sm's next wait.
+ * 3. With interrupts held off, stop nothing, as ProcessInterrupts() acts
  *    on nothing then.
- * 3. Stop for an end, a lost client, a transaction's timeout, or a cancel
- *    not held off, raised or delivered.
+ * 4. Do a connection check that is due.
+ * 5. Stop for an end, a lost client, a transaction's timeout, or a cancel
+ *    not held off.  The flags stay for the next CHECK_FOR_INTERRUPTS().
  */
 bool InterruptsStopWork(void) {
-  if (0 != sm_take(INTERRUPT_ALARM))
-    InterruptSelf(INTERRUPT_ALARM);
+  if (0 != (sm_pending() & INTERRUPT_QUIT))
+    return true;
+  InterruptSelf(sm_take(INTERRUPT_ALARM));
+  InterruptSelf(sm_take(INTERRUPT_CANCEL | INTERRUPT_DIE));
   if (InterruptHoldoffCount != 0 || CritSectionCount != 0)
     return false;
-  uint32 pending = sm_pending();
-  bool cancel = QueryCancelPending || 0 != (pending & INTERRUPT_CANCEL);
-
+  if (CheckClientConnectionPending)
+    check_client_connection();
   return ProcDiePending || ClientConnectionLost ||
-         0 != (pending & (INTERRUPT_DIE | INTERRUPT_QUIT)) ||
          (TransactionTimeoutPending && tcb->guc.TransactionTimeout > 0) ||
-         (cancel && QueryCancelHoldoffCount == 0);
+         (QueryCancelPending && QueryCancelHoldoffCount == 0);
 }
 
 /* Run the handler of each bit pending for this thread, taking them. */

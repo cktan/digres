@@ -12,8 +12,10 @@
 #include "db.h"
 #include "doctest.h"
 #include "sm3.h"
+#include "sm_sys.h"
 
 #include <chrono>
+#include <future>
 #include <optional>
 #include <string>
 #include <thread>
@@ -239,6 +241,65 @@ TEST_CASE("an insert with arbiters waits for a key's writer, and then sees "
   sm3::abort(f.a);
   sm3::tbl_close(tb);
   REQUIRE(sm3::commit(f.b) == 0);
+}
+
+TEST_CASE("a write that waits after it wrote goes on past a harmless "
+          "interrupt") {
+  // Verify an insert is done once although interrupts come as it waits,
+  // with a key or its row already written (ISSUE.md 1.41).
+  // 1. Session a inserts id 1, name "x", and does not commit.
+  // 2. A thread running b writes id 2, name "x": tbl_insert_arbiter puts
+  //    2 into kv_id, or tbl_insert puts the row in, and waits at kv_name.
+  // 3. Interrupt the thread 3 times; the host's stop function says go on:
+  //    the call has not returned.
+  // 4. a aborts: b's call inserts the row. b commits: one row.
+  // 5. The same, and a commits: the arbiter's insert is a conflict, with
+  //    a's rowno, and id 2 is free: a later insert of it goes in.
+  sm_set_stop_fn([] {
+    sm_take(1);
+    return false;
+  });
+  enum class how_t { arbiter_free, insert_free, arbiter_taken };
+  for (how_t how :
+       {how_t::arbiter_free, how_t::insert_free, how_t::arbiter_taken}) {
+    CAPTURE(static_cast<int>(how));
+    kv_t f;
+    start(f.a);
+    start(f.b);
+    sm3::table_t *ta = f.write(f.a), *tb = f.write(f.b);
+    uint64_t ra = 0, rb = 0;
+    REQUIRE(upsert(ta, 1, "x", ra) == 0);
+    std::promise<sm_thread_ref_t> who;
+    std::atomic<bool> returned{false};
+    int rc = -2;
+    std::thread t([&] {
+      who.set_value(sm_thread_self());
+      row_t r(2, "x", 20);
+      rc = how == how_t::insert_free ? sm3::tbl_insert(tb, r.d(), r.null(), rb)
+                                     : upsert(tb, 2, "x", rb);
+      returned = true;
+    });
+    sm_thread_ref_t waiter = who.get_future().get();
+    for (int i = 0; i < 3; i++) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      sm_interrupt(waiter, 1);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK_FALSE(returned);
+    sm3::tbl_close(ta);
+    const bool taken = how == how_t::arbiter_taken;
+    REQUIRE((taken ? sm3::commit(f.a) : sm3::abort(f.a)) == 0);
+    t.join();
+    CHECK(rc == (taken ? 1 : 0));
+    if (taken) {
+      CHECK(rb == ra);
+      CHECK(upsert(tb, 2, "y", rb) == 0);
+    }
+    CHECK(count(tb) == (taken ? 2 : 1));
+    sm3::tbl_close(tb);
+    REQUIRE(sm3::commit(f.b) == 0);
+  }
+  sm_set_stop_fn(nullptr);
 }
 
 TEST_CASE("a conflict leaves nothing locked, and a key lost in a race is "

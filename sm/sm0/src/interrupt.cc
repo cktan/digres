@@ -284,6 +284,25 @@ bool sm_should_stop(void) {
   return nullptr == fn || fn();
 }
 
+/* Wait on cv for a call that cannot be repeated; see sm_sys.h. */
+sm_wait_result_t sm_wait_work(std::unique_lock<std::mutex> *lock,
+                              std::condition_variable *cv, sm_wait_pred_t done,
+                              void *arg, int64_t deadline_us) {
+  for (;;) {
+    sm_wait_result_t r =
+        sm_wait(lock, cv, done, arg, sm_wait_mask(), deadline_us);
+    if (SM_WAIT_INTERRUPTED != r) {
+      return r;
+    }
+    lock->unlock();
+    const bool stop = sm_should_stop();
+    lock->lock();
+    if (stop) {
+      return r;
+    }
+  }
+}
+
 /* Now, in microseconds on the monotonic clock. */
 int64_t sm_now_us(void) {
   return std::chrono::duration_cast<std::chrono::microseconds>(

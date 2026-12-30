@@ -904,23 +904,25 @@ There is no call for it: a wait is ended through `sm_sys.h`
 ([`../sm0/INTERRUPT.md`](../sm0/INTERRUPT.md)). A wait for
 another transaction — on
 a lock another holds, or on a row another is writing — is a
-`sm_wait()` on the waiting thread's wait mask
-(`sm_wait_mask()`), and an interrupt to that thread with a
+`sm_wait_work()` on the waiting thread's wait mask
+(`sm_wait_mask()`). An interrupt to that thread with a
 bit in the mask (`sm_interrupt()`) makes the call fail with
-`SM_ERR_INTERRUPTED`. That is not an abort and not retryable:
+`SM_ERR_INTERRUPTED`, unless the host's stop function
+(`sm_set_stop_fn()`) says that it stops nothing. The wait then
+goes on. The failure is not an abort and not retryable:
 the transaction stays active and holds exactly what it held,
 and the caller decides whether to abort it. A host's query
 cancel, statement timeout and lock timeout are all made this
 way, from any thread or an `sm_sys.h` timer.
 
-**sm1 takes no bit.** It stays pending until the thread takes
-it (`sm_take()`), and until then every wait the thread makes
-fails the same way, one begun later included. So an interrupt
-raised just before a wait begins is not lost, a caller that
-goes on after `SM_ERR_INTERRUPTED` cannot wait again by
-mistake, and when the interrupt is spent is the host's
-choice: PostgreSQL's rule, a cancel ends the statement, is
-the host taking the bit as it handles it.
+**sm1 takes no bit.** It stays pending until the thread, or the
+stop function, takes it (`sm_take()`), and until then every wait
+the thread makes fails the same way, one begun later included. So
+an interrupt raised just before a wait begins is not lost, a
+caller that goes on after `SM_ERR_INTERRUPTED` cannot wait again
+by mistake, and when the interrupt is spent is the host's choice:
+PostgreSQL's rule, a cancel ends the statement, is the host
+taking the bit as it handles it.
 
 Every wait a session can be put in for another transaction
 ends this way: sm1 waits in one place, the lock table's

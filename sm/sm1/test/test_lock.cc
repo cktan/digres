@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -667,6 +668,65 @@ TEST_CASE("sm1_lock rejects bad arguments and needs a transaction") {
   CHECK(sm1::lock_row(s, g_store, "absent", sm1::SM_LOCKMODE_EX) == 0);
   REQUIRE(sm1::commit(s) == 0);
   sm1::closedb(s);
+}
+
+TEST_CASE("an interrupt that stops nothing ends no wait for a transaction") {
+  // Verify a write and a lock wait on through an interrupt that the host's
+  // stop function passes over: a caller would repeat the call, which may
+  // have written already (ISSUE.md 1.41).
+  // 1. A updates "x" and locks "z", and does not commit.
+  // 2. B, in a thread, updates "x" (a wait for a writer), or locks "z".
+  // 3. Interrupt that thread 3 times: the function takes the bit and says
+  //    go on, and B still waits.
+  // 4. A aborts: B's call succeeds, called once. After a commit, B's write
+  //    fails instead, with SM_ERR_UPDATED: it did wait for A.
+  lock_fixture_t f;
+  sm_set_stop_fn([] {
+    sm_take(1);
+    return false;
+  });
+  for (auto [write, commits] :
+       {std::pair<bool, bool>{true, false}, std::pair<bool, bool>{true, true},
+        std::pair<bool, bool>{false, true}}) {
+    CAPTURE(write);
+    CAPTURE(commits);
+    sm1::session_t *a = f.open();
+    sm1::session_t *b = f.open();
+    REQUIRE(sm1::begin(a, sm1::xctlevel_t::read_committed) == 0);
+    REQUIRE(sm1::begin(b, sm1::xctlevel_t::read_committed) == 0);
+    REQUIRE(set(a, "x", "a") == 0);
+    REQUIRE(sm1::lock_row(a, g_store, "z", sm1::SM_LOCKMODE_EX) == 0);
+    std::promise<sm_thread_ref_t> who;
+    std::atomic<bool> returned{false};
+    const bool w = write;
+    int rc = -2, err = 0;
+    std::thread tb([&] {
+      who.set_value(sm_thread_self());
+      rc = w ? set(b, "x", "b")
+             : sm1::lock_row(b, g_store, "z", sm1::SM_LOCKMODE_SH);
+      err = sm1::errnum();
+      returned = true;
+    });
+    sm_thread_ref_t waiter = who.get_future().get();
+    for (int i = 0; i < 3; i++) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      sm_interrupt(waiter, 1);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK_FALSE(returned);
+    REQUIRE((commits ? sm1::commit(a) : sm1::abort(a)) == 0);
+    tb.join();
+    if (write && commits) {
+      CHECK(rc == -1);
+      CHECK(err == sm1::SM_ERR_UPDATED);
+    } else {
+      CHECK(rc == 0);
+    }
+    REQUIRE(sm1::abort(b) == 0);
+    sm1::closedb(a);
+    sm1::closedb(b);
+  }
+  sm_set_stop_fn(nullptr);
 }
 
 TEST_CASE("a wait for another transaction can be interrupted") {

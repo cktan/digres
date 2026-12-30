@@ -220,7 +220,7 @@ bool conflicting(entry_t *e, sm1::session_t *s, lmode_t mode, holder_t **mine,
 }
 
 /*
- * The condition of one sleep in sm_wait(): false before it
+ * The condition of one sleep in sm_wait_work(): false before it
  * sleeps, true once it wakes. The wait sleeps once, and the caller
  * looks at the lock table again.
  */
@@ -240,10 +240,11 @@ int deadlock_wait_ms(const sm1::session_t *s) {
 }
 
 /*
- * Sleep once on cv, with its mutex held in guard. Returns false if
- * interrupted: the bit stays pending, for the caller's caller to take.
- * 1. Sleep until woken, until a bit in the thread's wait mask is
- *    raised (sm_sys.h), or until *deadline_us.
+ * Sleep once on cv, with its mutex held in guard. Returns false if an
+ * interrupt stops the call: it is for the caller's caller to act on.
+ * 1. Sleep until woken, until an interrupt that stops the call
+ *    (sm_wait_work()), or until *deadline_us. The call may have written
+ *    already, so an interrupt that stops nothing must not end it.
  * 2. At the deadline, look for a cycle through s.
  * 3. Re-arm *deadline_us.
  */
@@ -252,7 +253,7 @@ bool wait_once(db_t *db, sm1::session_t *s, std::unique_lock<std::mutex> &guard,
   bool slept = false;
 
   // An interrupt raised before this wait ends it at once.
-  switch (sm_wait(&guard, cv, woke, &slept, sm_wait_mask(), *deadline_us)) {
+  switch (sm_wait_work(&guard, cv, woke, &slept, *deadline_us)) {
   case SM_WAIT_DONE:
     return true;
   case SM_WAIT_INTERRUPTED:

@@ -7190,6 +7190,8 @@ source test/freed_pivot_ssi.sh
 source test/guc_local.sh
 # A stale timer ends no bulk load.
 source test/copy_alarm.sh
+# An interrupt that ends nothing leaves a waiting write whole.
+source test/interrupt_write.sh
 # Check a check constraint against rows committed after the snapshot.
 source test/check_rr_validate.sh
 # ALTER COLUMN at REPEATABLE READ, and of an identity column.
