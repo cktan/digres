@@ -277,6 +277,7 @@ void reset(sm1::session_t *s) {
   s->stmt_marked = false;
   s->stmt_seq = 0;
   s->view_latest = false;
+  s->view_ts = 0;
   s->over_moved_in = false;
   // Its store handles of an older store map go (../DBMGR.md).
   uint64_t version = s->db->stores_version.load(std::memory_order_acquire);
@@ -1581,9 +1582,12 @@ view_t xct_view(sm1::session_t *s) {
   if (s->level == sm1::xctlevel_t::read_committed && s->stmt_taken) {
     v.snapshot_ts = s->stmt_snapshot_ts;
   }
-  // Under sm1::view_latest, the newest committed state, at every level.
+  // Under sm1::view_latest, the newest committed state, at every level;
+  // under sm1::view_snapshot, the state when it was turned on.
   if (s->view_latest) {
     v.snapshot_ts = s->db->visible_ts.load();
+  } else if (0 != s->view_ts) {
+    v.snapshot_ts = s->view_ts;
   }
   // Its own writes, up to the last still in effect, and within
   // a statement only those made before it began.
@@ -1885,6 +1889,23 @@ int sm1::view_latest(sm1::session_t *session, bool on, bool *previous) {
     *previous = session->view_latest;
   }
   session->view_latest = on;
+  return 0;
+}
+
+/* Read at one snapshot taken now, or not; see sm1.h. */
+int sm1::view_snapshot(sm1::session_t *session, bool on, bool *previous) {
+  if (xct_check_active(session) != 0) {
+    return -1;
+  }
+  if (nullptr != previous) {
+    *previous = 0 != session->view_ts;
+  }
+  // On already: the snapshot taken first stays.
+  if (!on) {
+    session->view_ts = 0;
+  } else if (0 == session->view_ts) {
+    session->view_ts = session->db->visible_ts.load();
+  }
   return 0;
 }
 

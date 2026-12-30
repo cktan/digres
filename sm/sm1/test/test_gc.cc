@@ -288,6 +288,41 @@ TEST_CASE(
   sm1::closedb(w);
 }
 
+TEST_CASE("view_snapshot: GC keeps what its snapshot sees") {
+  // Verify that a compaction takes away no version that sm1::view_snapshot
+  // sees, though only the transaction's own, older, snapshot is registered
+  // (../XCTMGR.md §5.5).
+  // For a reader R at each level:
+  // 1. R begins and reads "j". Another commits "k" = v1 and "m" = w1.
+  // 2. R turns the snapshot on. Another commits "k" = v2 and erases "m".
+  //    Compact.
+  // 3. R still reads v1 and w1.
+  gc_fixture_t f;
+  sm1::session_t *w = f.open(), *r = f.open();
+  commit_put(w, "j", "x");
+  commit_put(w, "k", "v0");
+  for (sm1::xctlevel_t level :
+       {sm1::xctlevel_t::read_committed, sm1::xctlevel_t::repeatable_read}) {
+    CAPTURE(static_cast<int>(level));
+    REQUIRE(sm1::begin(r, level) == 0);
+    REQUIRE(sm1::stmt_begin(r) == 0);
+    CHECK(get(r, g_store, "j") == "x");
+    commit_set(w, "k", "v1");
+    commit_put(w, "m", "w1");
+    REQUIRE(sm1::view_snapshot(r, true) == 0);
+    commit_set(w, "k", "v2");
+    REQUIRE(sm1::begin(w, sm1::xctlevel_t::read_committed) == 0);
+    REQUIRE(sm1::erase(w, g_store, "m") == 0);
+    REQUIRE(sm1::commit(w) == 0);
+    f.compact(g_store);
+    CHECK(get(r, g_store, "k") == "v1");
+    CHECK(get(r, g_store, "m") == "w1");
+    REQUIRE(sm1::commit(r) == 0);
+  }
+  sm1::closedb(r);
+  sm1::closedb(w);
+}
+
 TEST_CASE("a long-running reader keeps the versions it can see") {
   // Verify the watermark protects a live snapshot, then lets go.
   // 1. Commit "k" = v0; reader R begins and reads v0.

@@ -871,9 +871,9 @@ int stmt_snapshot(session_t* session, uint64_t& ts);
  * committed version, and the transaction's own writes as before, as
  * PostgreSQL's ALTER TABLE reads a table it rewrites or checks at the
  * latest snapshot. The caller holds table locks that prevent writes
- * to what it reads (X for a rewrite), or knows that no write can
- * break what it decides (a foreign key check: the key not valid is
- * enforced on every write), so what is newest stays true. Off
+ * to what it reads (X for a rewrite), so what is newest stays true:
+ * with writers beside it, two reads can see two states
+ * (sm1::view_snapshot). Off
  * again, reads take the transaction's view as before; a
  * transaction's end turns it off. Writes still check for conflicts
  * against the snapshot taken by sm1::begin().
@@ -882,6 +882,18 @@ int stmt_snapshot(session_t* session, uint64_t& ts);
  * Errors: SM_ERR_NOTRANS, SM_ERR_PREPARED.
  */
 int view_latest(session_t* session, bool on, bool* previous = nullptr);
+
+/*
+ * Read at one snapshot of what has committed by this call, at every
+ * level, until off: as sm1::view_latest does, but a commit made meanwhile
+ * is not seen, so all reads agree while others write. On when it is on
+ * already keeps the snapshot. sm1::view_latest, on inside it, goes before
+ * it. GC keeps what the snapshot sees: the transaction holds an older one.
+ *
+ * If previous is set, return there whether it was on, for restoration.
+ * Errors: SM_ERR_NOTRANS, SM_ERR_PREPARED.
+ */
+int view_snapshot(session_t* session, bool on, bool* previous = nullptr);
 
 /*
  * FOR QA ONLY: it lets one thread play several sessions in a

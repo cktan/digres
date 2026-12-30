@@ -15054,3 +15054,15 @@ measures of the moves into ty, steps 458 to 464.
 - **Now**: sm erases the newest version at READ COMMITTED.
   Nothing changed in `dg/`.
 - **Test**: step 5 of `test/drop_race.sh`.
+
+## 545. VALIDATE CONSTRAINT of a foreign key reads at one snapshot
+
+- **Was**: `check_fkey_rows()` read each row at the newest state
+  at that moment. A write during the check could make it report a
+  violation that never was, or fail to read a long key (issue
+  1.49 in ISSUE.md).
+- **Now**: `sm_view_latest()` takes one snapshot, and every read
+  of the check uses it, as `GetLatestSnapshot()` is used in
+  PostgreSQL. `check_fkey_rows()` changed only in its comments.
+- **Test**: `test/fkey_validate_writes.sh`, in group 4 of
+  `server.sh`.

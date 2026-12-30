@@ -990,13 +990,13 @@ int sm_pin_tuple(sm_pin_ref_t ref, const void **tuple, size_t *len) {
   });
 }
 
-/* Set the current read view for DDL checks under table locks. */
+/* Read at a snapshot taken now, for a DDL check; see sm.h. */
 int sm_view_latest(sm_session_t *session, bool on, bool *previous) {
   return guard(session, [&] {
     if (!session) {
       return null_arg("sm_view_latest", "session");
     }
-    return sm1::view_latest(session->sm1, on, previous);
+    return sm1::view_snapshot(session->sm1, on, previous);
   });
 }
 

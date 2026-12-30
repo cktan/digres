@@ -7218,6 +7218,8 @@ source test/ddl_privs.sh
 source test/drop_race.sh
 # Check a check constraint against rows committed after the snapshot.
 source test/check_rr_validate.sh
+# Check a foreign key's rows while other sessions write both tables.
+source test/fkey_validate_writes.sh
 # ALTER COLUMN at REPEATABLE READ, and of an identity column.
 source test/alter_column.sh
 # TLS: a server of its own, with ssl on.

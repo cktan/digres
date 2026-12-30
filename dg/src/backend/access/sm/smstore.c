@@ -6878,10 +6878,10 @@ static void check_fkey_rows(Oid relid, Oid pkoid, Oid oid,
   /*
    * Held to the end of the transaction, as VALIDATE CONSTRAINT takes them.
    * sm maps both to IS (relation_lock_mode()), so a writer goes on, as in
-   * PostgreSQL.  That is sound: the check reads the newest committed rows,
-   * and a foreign key not valid is enforced on every write, so no write
-   * breaks what the check decided.  ADD FOREIGN KEY holds both X already
-   * (sm3::create_fkey).
+   * PostgreSQL.  That is sound: the check reads at one snapshot of the
+   * committed rows, and a foreign key not valid is enforced on every write, so
+   * no write breaks what the check decided.  ADD FOREIGN KEY holds both X
+   * already (sm3::create_fkey).
    */
   Relation rel = table_open(relid, ShareUpdateExclusiveLock);
   Relation pkrel = table_open(pkoid, RowShareLock);
@@ -6896,7 +6896,10 @@ static void check_fkey_rows(Oid relid, Oid pkoid, Oid oid,
   sm_session_t *s = xact_session();
   bool previous;
 
-  /* The newest rows: past the snapshot of a REPEATABLE READ transaction. */
+  /*
+   * One snapshot of the newest rows, as GetLatestSnapshot() is: past the
+   * snapshot of a REPEATABLE READ transaction, and the same for both tables.
+   */
   if (0 != sm_view_latest(s, true, &previous))
     sm_error("read current rows for a foreign key");
   bool checked;

@@ -1957,48 +1957,34 @@ snapshot has, and another transaction dropped, is still
 `SM_ERR_UPDATED`. Tests: `sm/sm1/test/test_access.cc`,
 `sm/rel/test/test_truncate.rel`, `dg/test/truncate_wait.sh`.
 
-### 1.49 `sm1::read_unseen()` always returns 1 under `sm1::view_latest`, breaking concurrent TOAST fetches in `VALIDATE CONSTRAINT`
+### 1.49 `VALIDATE CONSTRAINT` of a foreign key reads two states of its tables
 
-**Open (P2), in progress since 2026-12-30, found by reading
-`d16bcbca` (at `bf6faf00`).**
-`sm1::read_unseen()` ([`access.cc`][read-unseen]) compares a
-version's `commit_ts` against `xct_view(s).snapshot_ts`. When
-`sm1::view_latest(s, true)` is active, `xct_view(s)`
-([`xct.cc`][xct-view]) returns `db->visible_ts.load()`. Every
-committed version satisfies `ts <= visible_ts`, so
-`sm1::read_unseen()` always returns `1`.
+**Closed 2026-12-30 (was P2), found by reading `d16bcbca`,
+reproduced on `932c8e97`.** The check of a foreign key's rows
+lets other sessions write both tables. Each of its reads took
+the newest state at that moment (`sm1::view_latest`), so a write
+during the check could make it fail in two ways:
 
-**Effect in `dg`.** `check_fkey_rows()`
-([`smstore.c`][check-fkey-rows]), called by `ALTER TABLE ...
-VALIDATE CONSTRAINT` on a foreign key, holds
-`ShareUpdateExclusiveLock` (mapped to `IS` in sm, so concurrent
-writes run) and enables `sm_view_latest(s, true)` for
-`RI_Initial_Check()`:
+- **A violation that never was.** A child row and then its parent
+  are deleted. The check had read the child, and then found no
+  parent.
+- **A long key that is not there.** A child row's key is out of
+  line, as in a row over 2 KB, and an update replaces it. The
+  check then reads its chunks at a newer state, where they are
+  erased. `sm1::read_unseen()` finds none, as it looks only for
+  a version committed after the view's snapshot.
 
-1. `RI_Initial_Check()` scans the child table. The `sm1::scan`
-   cursor pins `visible_ts` at scan start (`T1`) and returns a
-   row whose TOAST pointer names datum `D` (`T0 <= T1`).
-2. Before `RI_Initial_Check()` detoasts `D`, another session
-   updates or deletes that row at `T2 > T1`, erasing `D`.
-3. `toast_read()` ([`toast.cc`][toast-read]) runs `read_chunks()`
-   under `view_latest`, which opens a new scan at `>= T2` and
-   sees the tombstone.
-4. `toast_read()` falls back to `sm1::read_unseen()`, which sees
-   `T0 <= visible_ts` and returns `1`. `VALIDATE CONSTRAINT`
-   aborts with `SM_ERR_NOTFOUND` even though GC still holds `D`
-   (`T2 > db_watermark`).
+**The fix.** `sm1::view_snapshot()` takes one snapshot, and every
+read uses it until it is turned off
+([`XCTMGR.md`](sm/XCTMGR.md#55-reading-the-newest-state) §5.5).
+`sm_view_latest()`, which dg calls, now gives that.
+`sm1::view_latest` stays for sm's own reads under a lock that
+keeps writers out.
 
-**What closes it.** Either pin one snapshot for
-`RI_Initial_Check()` instead of calling `sm_view_latest(s, true)`
-so every scan and TOAST fetch in the query reads one consistent
-view, or have `sm1::read_unseen()` ignore `s->view_latest` and
-allow a live version erased after the transaction's snapshot. Add
-a regression test in `sm/sm1/test/test_gc.cc` and `dg/test/`.
-
-[read-unseen]: sm/sm1/src/access.cc#L1618
-[xct-view]: sm/sm1/src/xct.cc#L1574
-[check-fkey-rows]: dg/src/backend/access/sm/smstore.c#L6821
-[toast-read]: sm/sm2/src/rel/toast.cc#L128
+**Tests.** `sm/sm1/test/test_read_latest.cc`,
+`sm/sm1/test/test_gc.cc`, and `dg/test/fkey_validate_writes.sh`.
+The mvcc scripts and the `.rel` tests have no command for this
+view.
 
 ### 1.50 `CREATE INDEX` that loses a race to a `DROP` gives an internal error
 

@@ -352,6 +352,91 @@ TEST_CASE("erase_owned erases a version newer than the snapshot") {
   REQUIRE(sm1::closedb(t) == 0);
 }
 
+TEST_CASE("view_snapshot: every read while on is at one snapshot") {
+  // Verify that sm1::view_snapshot reads what had committed when it was
+  // turned on, past the transaction's own snapshot, and nothing committed
+  // later, at every level (../XCTMGR.md §5.5; issue 1.49).
+  // 1. Begin, and read x: "0". Another session commits x = "1".
+  // 2. Snapshot on: x reads "1".
+  // 3. Another session commits x = "2" and erases y. x still reads "1", y
+  //    "0", and a cursor finds both.
+  // 4. On again: the snapshot stays. A nested view_latest reads "2" and no
+  //    y, and off again x reads "1".
+  // 5. The transaction's own write is seen.
+  // 6. Off: x reads as the transaction's level says.
+  // 7. On again, x reads "2": a new snapshot. The transaction's end turns it
+  //    off; with none it is SM_ERR_NOTRANS.
+  for (sm1::xctlevel_t level :
+       {sm1::xctlevel_t::read_committed, sm1::xctlevel_t::repeatable_read,
+        sm1::xctlevel_t::serializable}) {
+    CAPTURE(static_cast<int>(level));
+    latest_fixture_t f;
+    sm1::session_t *s = f.open();
+    auto read = [&](const char *key) {
+      std::string_view v;
+      int rc = sm1::read(s, g_store, key, v);
+      REQUIRE_MESSAGE(rc >= 0, sm1::errmsg());
+      return rc == 0 ? std::string(v) : std::string("<none>");
+    };
+    auto keys = [&]() {
+      sm1::scan_t *c = nullptr;
+      REQUIRE(sm1::scan(s, g_store, nullptr, 0, 0, nullptr, 0, 0, c) == 0);
+      std::string_view k, d;
+      std::string found;
+      while (sm1::scannxt(c, k, d) == 0) {
+        found += std::string(k) + std::string(d);
+      }
+      sm1::scanend(c);
+      return found;
+    };
+    // 1.
+    REQUIRE(sm1::begin(s, level) == 0);
+    CHECK(read("x") == "0");
+    commit_from_other(f, "x", "1");
+    // 2.
+    bool previous = true;
+    REQUIRE(sm1::view_snapshot(s, true, &previous) == 0);
+    CHECK_FALSE(previous);
+    CHECK(read("x") == "1");
+    // 3.
+    commit_from_other(f, "x", "2");
+    sm1::session_t *u = f.open();
+    REQUIRE(sm1::begin(u, sm1::xctlevel_t::read_committed) == 0);
+    REQUIRE(sm1::erase(u, g_store, "y") == 0);
+    REQUIRE(sm1::commit(u) == 0);
+    REQUIRE(sm1::closedb(u) == 0);
+    CHECK(read("x") == "1");
+    CHECK(read("y") == "0");
+    CHECK(keys() == "x1y0");
+    // 4.
+    REQUIRE(sm1::view_snapshot(s, true, &previous) == 0);
+    CHECK(previous);
+    CHECK(read("x") == "1");
+    REQUIRE(sm1::view_latest(s, true) == 0);
+    CHECK(read("x") == "2");
+    CHECK(read("y") == "<none>");
+    REQUIRE(sm1::view_latest(s, false) == 0);
+    CHECK(read("x") == "1");
+    // 5.
+    REQUIRE(sm1::insert(s, g_store, "own", "v") == 0);
+    CHECK(read("own") == "v");
+    // 6.
+    REQUIRE(sm1::view_snapshot(s, false) == 0);
+    CHECK(read("x") == (level == sm1::xctlevel_t::read_committed ? "2" : "0"));
+    // 7.
+    REQUIRE(sm1::view_snapshot(s, true) == 0);
+    CHECK(read("x") == "2");
+    REQUIRE(sm1::abort(s) == 0);
+    CHECK(sm1::view_snapshot(s, true) == -1);
+    CHECK(sm1::errnum() == sm1::SM_ERR_NOTRANS);
+    commit_from_other(f, "x", "3");
+    REQUIRE(sm1::begin(s, level) == 0);
+    CHECK(read("x") == "3");
+    REQUIRE(sm1::commit(s) == 0);
+    REQUIRE(sm1::closedb(s) == 0);
+  }
+}
+
 TEST_CASE("view_latest: reads see the newest committed state while on") {
   // Verify sm1::view_latest at repeatable read and serializable: a read
   // and a cursor see a version committed after the snapshot, and the

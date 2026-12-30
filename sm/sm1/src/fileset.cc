@@ -872,8 +872,9 @@ int sm1::fileset_list(sm1::session_t *s, uint64_t storeid,
   }
   // A listing is a read: under a statement boundary the first one takes the
   // statement's snapshot, so the reads after it see the same state. Under
-  // view_latest the newest state is read, and no snapshot is taken.
-  view_t view = s->view_latest ? xct_view(s) : xct_read_view(s);
+  // view_latest or view_snapshot its state is read, and no snapshot is taken.
+  view_t view =
+      s->view_latest || 0 != s->view_ts ? xct_view(s) : xct_read_view(s);
   uint64_t epoch = db_read_enter(s->db);
   defer { db_read_leave(s->db, epoch); };
   rocksdb::ReadOptions ro;

@@ -461,17 +461,29 @@ level. The transaction's own writes stay in its view, by its xid
 and mark as before. `sm1::view_latest(session, false)` puts the
 transaction's view back, and the transaction's end turns it off.
 The optional `previous` argument saves the prior setting for
-restoration after a nested check. `sm_view_latest()` exposes this
-to the host for foreign-key validation.
+restoration after a nested check.
+
+**A check with writers beside it reads at one snapshot.** Under
+`view_latest` each read takes a view of its own, so two reads can
+see two states. `sm1::view_snapshot(session, true)` takes
+`visible_ts` once, and every read uses it until it is turned
+off. `sm_view_latest()` gives this to the host. The foreign key
+check needs it:
+
+- A child row and then its parent are deleted between the scans
+  of the two tables. At two states, the child has no parent, and
+  the check reports a violation that never was.
+- A row's long value is replaced after the scan has read the row.
+  At a newer state its chunks are gone.
 
 - **The caller holds table locks that prevent writes** on what
-  it reads. A rewrite holds X. A foreign key check holds only
-  IS, and is sound because the key, not valid, is enforced on
-  every write: no write breaks what the check decided. What is
-  newest when a cursor opens stays true.
-- **No snapshot is registered for it.** The newest committed
-  version of a key is never purged, and a key purged is a
-  deleted one, which the newest state does not hold.
+  it reads. A rewrite holds X, so what is newest when a cursor
+  opens stays true. A foreign key check holds only IS, and is
+  sound because the key, not valid, is enforced on every write:
+  no write breaks what the check decided at its snapshot.
+- **No snapshot is registered for it.** The transaction's own
+  snapshot is older and is registered, so GC keeps what a newer
+  one sees.
 - **Writes are not changed.** They still check for conflicts
   against the transaction's snapshot. A rewrite writes a new
   store, where nothing conflicts.
