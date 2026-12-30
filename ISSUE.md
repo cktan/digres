@@ -2683,6 +2683,49 @@ Changing these results would affect compatibility.
 scales in ty and digres. If the project chooses to depart
 from PostgreSQL here, scale the intermediate products.
 
+### 1.76 The ACL reader keeps malformed items
+
+**Open. Reproduced 2026-12-30** with the aa library source.
+The [ACL tests](aa/test/test_acl.cc) say to stop at the
+first malformed item and keep only the preceding items.
+
+1. Start with `16384,10,2` and a space.
+2. Append `16385,10`. `aa_acl_items()` returns one item.
+3. Replace the suffix with `16385,10,2x`, `16385,4294967296,2`
+   or `16385,10,18446744073709551616`. Each returns two items.
+
+In [aa_acl.cc](aa/src/aa_acl.cc), the reader appends an
+item before it checks the separator. It ignores overflow
+from `strtoull()` and narrows role IDs to 32 bits without
+checking their range. The normal writer emits valid text.
+This test covers malformed input to the library.
+
+**What closes it.** Check the field ranges and the end of
+the item before appending it. Add the three cases to the
+ACL tests and verify that the first item stays unchanged.
+
+### 1.77 Cancelling timer ID zero waits forever
+
+**Open. Reproduced 2026-12-30** in sm0.
+[sm_sys.h](sm/sm0/include/sm_sys.h) reserves zero and says
+that cancellation returns false for an absent ID.
+
+1. Call `sm_timer_cancel(1)` in a fresh process with no
+   timers. It returns false.
+2. Repeat with `sm_timer_cancel(0)`. A two-second timeout
+   stops the process while it waits.
+
+In [interrupt.cc](sm/sm0/src/interrupt.cc), an idle timer
+service sets `firing` to zero. Cancellation waits until
+`firing != id` before it checks whether the ID exists.
+With no timers, nothing can satisfy that wait.
+
+The [digres callers](dg/src/backend/utils/misc/timeout.c)
+already guard against zero. No SQL failure was observed.
+
+**What closes it.** Return false for zero before waiting.
+Test zero and an absent nonzero ID with no timers armed.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
