@@ -4,6 +4,22 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2026-12-29: profile of the primary-key-only insert
+
+- **Code:** `main` at `433d83bb`, the `pk` insert, 64 clients.
+- **Figures:** [`results/20261229-insert64-pk.md`](results/20261229-insert64-pk.md).
+
+### What we learned
+
+- digres 17,604 tps, PostgreSQL 18,847: 0.93, not 0.87.
+- The commit is not slower. The row's RocksDB write before it
+  takes 0.46 ms, and is the gap.
+- Server CPU for a transaction is near: 84 and 80 µs.
+
+### Next
+
+- Split the 0.46 ms into waits and work.
+
 ## 2026-12-29: index entries in the row's write
 
 - **Code:** `wip-insert-batch` against `e9fa929e`, the `idx3`
