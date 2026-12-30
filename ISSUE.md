@@ -7829,7 +7829,7 @@ Reviewed 2026-12-30 at `06be318c`.
 
 ### 6.1 The build guide lists an obsolete threshold for deletes
 
-**Open.** The limits table in [BUILDING.md](BUILDING.md)
+**Open, in progress since 2026-12-30.** The limits table in [BUILDING.md](BUILDING.md)
 says 10 markers in debug or 100 in release queue a fold
 into the validmap. It cites `sealer_count_marks()`, which
 no longer exists.
@@ -7846,7 +7846,7 @@ function for the compaction threshold in the next row.
 
 ### 6.2 The test guide overstates the suites selected for changes
 
-**Open.** [TESTING.md](TESTING.md) says that changes to
+**Open, in progress since 2026-12-30.** [TESTING.md](TESTING.md) says that changes to
 column store code select FX as well as sm2, sm3, rel and dg.
 It also includes aa for changes to rel outside that store.
 
@@ -7863,7 +7863,7 @@ Distinguish a change in FX from one in storage code.
 
 ### 6.3 The API guides omit calls and parameters
 
-**Open.** Three guides differ from the current declarations.
+**Open, in progress since 2026-12-30.** Three guides differ from the current declarations.
 
 - [SM_API.md](sm/SM_API.md) promises one heading per call.
   It omits `sm_cat_index_table()`. The [header](sm/include/sm.h)
@@ -7885,7 +7885,7 @@ the signatures and return values to the current code.
 
 ### 6.4 Six local links lead to missing documents
 
-**Open.** [REPORT.md](REPORT.md) links its December scan
+**Open, in progress since 2026-12-30.** [REPORT.md](REPORT.md) links its December scan
 findings to a missing `REVIEW.md`. The following reports
 link to `../suites/rowstore/README.md`.
 
@@ -7902,7 +7902,7 @@ moved in `60ec0aea`.
 
 ### 6.5 The MVCC guide understates the scenario count
 
-**Open.** [MVCC.md](sm/sm1/mvcc/MVCC.md) says 150 scripts.
+**Open, in progress since 2026-12-30.** [MVCC.md](sm/sm1/mvcc/MVCC.md) says 150 scripts.
 The [Makefile](sm/sm1/Makefile) selects all 152 files in
 [`mvcc/in/`](sm/sm1/mvcc/in/) that end in `.t`. The guide
 names all 152. The five separate C++ cases are correct.
@@ -7912,7 +7912,7 @@ directory. No scenario or expected result needs a change.
 
 ### 6.6 Several guides name obsolete files or omit FX
 
-**Open.** The source tree differs from these references.
+**Open, in progress since 2026-12-30.** The source tree differs from these references.
 
 - [ty/README.md](ty/README.md) names `text_vl.cc` and
   `bytea_vl.cc`. The wrappers are in [text.cc](ty/src/text.cc)
