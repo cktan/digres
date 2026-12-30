@@ -6346,32 +6346,64 @@ it, as the weaker lock was dg's.
 
 ### dg issue 127: `RENAME` and `DROP` lock a table before they check its owner
 
-**Open (P2), in progress since 2026-12-30, reproduced at
-`84a961cb`.** A role that does not own a table can wait for its
-lock X with `ALTER TABLE ... RENAME` or `DROP TABLE`. While it waits behind a long reader, every new
-reader of the table waits behind it. So a role with no privilege
-can hold up a table that it cannot read.
+**Fixed 2026-12-30 (was P2, but it is P3). Reproduced at
+`84a961cb`.** A role that does not own a table could wait for its
+lock X with `ALTER TABLE ... RENAME` or `DROP TABLE`, and was
+refused only once it had the lock. PostgreSQL refuses it at once.
 
-**Seen.** One session read `o` in a transaction. Another, a role
-with no privilege, with a `statement_timeout` of 1 s:
+**Seen.** One session read `o`, and the view `v` on it, in a
+transaction. Another, a role with no privilege, with a
+`statement_timeout` of 0.8 s, got the timeout from each of:
 
-| Statement | digres | PostgreSQL 18.6 |
-| --- | --- | --- |
-| `ALTER TABLE o RENAME TO o2` | timed out | must be owner |
-| `ALTER TABLE o RENAME COLUMN a TO b` | timed out | must be owner |
-| `DROP TABLE o` | timed out | must be owner |
+- `ALTER TABLE` or `ALTER VIEW ... RENAME` of the relation, a
+  column or a constraint;
+- `DROP TABLE` and `DROP VIEW`, also of a name of another kind.
 
-`TRUNCATE`, `CREATE INDEX` and `ALTER TABLE ... ADD COLUMN` are
-refused at once in both. That new readers wait is by reading
-alone.
+**Not so.** This issue first said that every new reader waits
+behind such a role. That is wrong: sm1 keeps no queue
+([`LOCKMGR.md`](sm/LOCKMGR.md)), and a reader and a writer that
+came next went on at once.
 
-**Cause.** `rename_target()` and the drops in `smstore.c` call
-`RangeVarGetRelid()` with `AccessExclusiveLock` and no callback,
-and `check_owner()` after it.
+**Fix.** The checks are the lookup's callback, which comes before
+the lock. A `RENAME` has PostgreSQL's
+`RangeVarCallbackOwnsRelation()`, as `ALTER TABLE` has. A `DROP`
+has `check_drop()`: the kind, then the owner, or the owner of the
+schema. The errors are now PostgreSQL's for each of them.
 
-**What closes it.** Give the lookups a callback that checks the
-owner before the lock, as `AlterTableLookupRelation()` does. A
-`DROP` also allows the owner of the schema.
+**Test.** `dg/test/owner_first.sh`. sm's tests cannot express it,
+as sm knows no owner.
+
+### dg issue 128: a foreign key and `OWNED BY` check no privilege
+
+**Open (P1), in progress since 2026-12-30, reproduced at
+`84a961cb`.** Two statements act on a relation of another role
+with no check. PostgreSQL 18.6 refuses
+both, and so should digres.
+
+1. **`REFERENCES` a table** needs no `REFERENCES` privilege on
+   it. PostgreSQL says `permission denied for table par`. A role that
+   could not read `par` made a foreign key to it, and inserted a
+   row. The owner of `par` could then not delete the row that it
+   referred to. Such a key also tells the role which keys `par`
+   has, as an insert fails for the others: by reading alone.
+2. **`ALTER SEQUENCE ... OWNED BY`** checks the owner of neither
+   the sequence nor the table. PostgreSQL says `must be owner of
+   sequence sq`. A role made a table, gave it another role's
+   sequence, and dropped the table: the sequence was gone. The
+   role needs a table in the schema of the sequence.
+
+**Cause.** `add_fkey()` and `smstore_own_sequence()` in
+`smstore.c` have no check. PostgreSQL's are in
+`checkFkeyPermissions()` and `AlterSequence()`.
+
+**What closes it.**
+
+- For a foreign key, `ACL_REFERENCES` on the table referred to,
+  or on each of its columns, before its lock.
+- For `OWNED BY`, the owner of the sequence. The table must have
+  the same owner, as `process_owned_by()` checks.
+- A look at the other `ALTER SEQUENCE` forms, and at each DDL of
+  `smstore.c`, for the same gap.
 
 ## 4. RocksDB: known issues
 

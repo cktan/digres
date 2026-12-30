@@ -4752,17 +4752,47 @@ static void drop_readers(Oid oid, int32_t attnum, const std::string &what,
                          std::vector<Oid> *dropped);
 
 /*
+ * The checks of a DROP of the relation rv names, relid, of the relkind that
+ * arg points to: RangeVarGetRelidExtended()'s callback, which comes before
+ * the lock, so a role that may not drop it is told so, and waits for no lock
+ * (dg issue 127).
+ */
+static void check_drop(const RangeVar *rv, Oid relid, Oid oldrelid, void *arg) {
+  char expected = *(const char *)arg;
+  char kind;
+
+  /* A catalog a query can read is not sm's to drop: drop_table() says so. */
+  if (!OidIsValid(relid) ||
+      (relid < FirstNormalObjectId && RELKIND_RELATION == expected))
+    return;
+  kind = get_rel_relkind(relid);
+  if ('\0' == kind)
+    return; /* dropped since its name was found: it is looked up again */
+  if (kind != expected && RELKIND_RELATION == expected)
+    ereport(ERROR, (errcode(ERRCODE_WRONG_OBJECT_TYPE),
+                    errmsg("\"%s\" is not a table", rv->relname)));
+  if (kind != expected)
+    ereport(ERROR, (errcode(ERRCODE_WRONG_OBJECT_TYPE),
+                    errmsg("\"%s\" is not a view", rv->relname),
+                    RELKIND_RELATION == kind
+                        ? errhint("Use DROP TABLE to remove a table.")
+                        : 0));
+  check_owner(relid, rv->relname, true);
+}
+
+/*
  * Drop the table rv names, from sm, in this transaction: with its indexes,
  * rows and sequence.  One that is not there is an error, or with missing_ok
  * a notice.
  */
 static void drop_table(RangeVar *rv, bool missing_ok, bool cascade,
                        const std::vector<Oid> &dropping) {
+  char kind = RELKIND_RELATION;
   Oid oid;
-  Relation rel;
 
   /* Locked against other sessions' use until the transaction ends. */
-  oid = RangeVarGetRelid(rv, AccessExclusiveLock, true);
+  oid = RangeVarGetRelidExtended(rv, AccessExclusiveLock, RVR_MISSING_OK,
+                                 check_drop, &kind);
   if (!OidIsValid(oid)) {
     if (drop_schema_missing(rv, missing_ok))
       return;
@@ -4778,12 +4808,6 @@ static void drop_table(RangeVar *rv, bool missing_ok, bool cascade,
     ereport(ERROR, (errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
                     errmsg("permission denied: \"%s\" is a system catalog",
                            rv->relname)));
-  rel = relation_open(oid, NoLock);
-  if (rel->rd_rel->relkind != RELKIND_RELATION)
-    ereport(ERROR, (errcode(ERRCODE_WRONG_OBJECT_TYPE),
-                    errmsg("\"%s\" is not a table", rv->relname)));
-  relation_close(rel, NoLock);
-  check_owner(oid, rv->relname, true);
   drop_readers(oid, -1, std::string("table ") + rv->relname, cascade, {},
                nullptr);
   drop_referencing(oid, rv->relname, cascade, dropping);
@@ -5130,15 +5154,16 @@ void smstore_drop_views(DropStmt *stmt) {
   foreach (l, stmt->objects) {
     RangeVar *rv = makeRangeVarFromNameList((List *)lfirst(l));
     Oid named = dropping[foreach_current_index(l)];
+    char kind = RELKIND_VIEW;
     Oid oid;
-    Relation rel;
 
     /* Dropped already, as a reader of one named before it. */
     if (OidIsValid(named) &&
         std::find(dropped.begin(), dropped.end(), named) != dropped.end())
       continue;
     /* Locked against other sessions' use until the transaction ends. */
-    oid = RangeVarGetRelid(rv, AccessExclusiveLock, true);
+    oid = RangeVarGetRelidExtended(rv, AccessExclusiveLock, RVR_MISSING_OK,
+                                   check_drop, &kind);
     if (!OidIsValid(oid)) {
       if (drop_schema_missing(rv, stmt->missing_ok))
         continue;
@@ -5149,15 +5174,6 @@ void smstore_drop_views(DropStmt *stmt) {
               (errmsg("view \"%s\" does not exist, skipping", rv->relname)));
       continue;
     }
-    rel = relation_open(oid, NoLock);
-    if (rel->rd_rel->relkind != RELKIND_VIEW)
-      ereport(ERROR, (errcode(ERRCODE_WRONG_OBJECT_TYPE),
-                      errmsg("\"%s\" is not a view", rv->relname),
-                      rel->rd_rel->relkind == RELKIND_RELATION
-                          ? errhint("Use DROP TABLE to remove a table.")
-                          : 0));
-    relation_close(rel, NoLock);
-    check_owner(oid, rv->relname, true);
     drop_readers(oid, -1, std::string("view ") + rv->relname,
                  stmt->behavior == DROP_CASCADE, dropping, &dropped);
     drop_view_oid(oid);
@@ -6106,19 +6122,19 @@ static void check_owner(Oid oid, const char *name, bool schema_too) {
  */
 static Oid rename_target(RenameStmt *stmt, ObjectType type, bool *view) {
   /*
-   * Locked against other sessions' use until the transaction ends.  With
-   * no IF EXISTS, a missing schema or relation is PostgreSQL's own error,
-   * as RenameRelation() gives it.
+   * Locked against other sessions' use until the transaction ends, once the
+   * owner is checked (dg issue 127).  With no IF EXISTS, a missing schema or
+   * relation is PostgreSQL's own error, as RenameRelation() gives it.
    */
-  Oid relid =
-      RangeVarGetRelid(stmt->relation, AccessExclusiveLock, stmt->missing_ok);
+  Oid relid = RangeVarGetRelidExtended(stmt->relation, AccessExclusiveLock,
+                                       stmt->missing_ok ? RVR_MISSING_OK : 0,
+                                       RangeVarCallbackOwnsRelation, NULL);
 
   if (!OidIsValid(relid)) {
     ereport(NOTICE, (errmsg("relation \"%s\" does not exist, skipping",
                             stmt->relation->relname)));
     return InvalidOid;
   }
-  check_owner(relid, stmt->relation->relname, false);
   *view = get_rel_relkind(relid) == RELKIND_VIEW;
   if (*view) {
     /* Every session builds its descriptor afresh once this one commits. */
