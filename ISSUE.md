@@ -2209,9 +2209,9 @@ scenarios have no column store.
 
 ### 1.55 `DROP TABLE` can fail with "no error"
 
-**Open (P2), found by a review of `sm/` at `40acb604`, and
-reproduced in SQL.** `DROP TABLE` fails with `could not drop a
-table: no error` when another session drops a sequence of the
+**Open (P2), in progress since 2026-12-30, found by a review of
+`sm/` at `40acb604`, and reproduced in SQL.** `DROP TABLE` fails
+with `could not drop a table: no error` when another session drops a sequence of the
 same schema at the same time. With three sessions that made and
 dropped sequences, 1 of 120 drops of a table failed.
 
