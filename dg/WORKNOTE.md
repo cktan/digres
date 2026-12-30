@@ -15160,3 +15160,14 @@ measures of the moves into ty, steps 458 to 464.
 - **Now**: `expressions_from_row()` computes them with
   `FormIndexDatum()`, on a slot of the row.
 - **Test**: `test/expression_reread.sql`.
+
+## 554. An update default reaches the generated columns
+
+- **Was**: an UPDATE computed a stored generated column again only
+  if the statement assigned a column it reads. An update default
+  is written with no assignment, so the generated column kept its
+  old value (dg issue 137 in ISSUE.md).
+- **Now**: `ExecInitGenerated()` counts each column with an update
+  default as written. `updatedCols` stays as it was, as it is the
+  set for the UPDATE privilege.
+- **Test**: `test/slt/on_update.test`, steps 14 to 16.

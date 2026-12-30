@@ -7557,9 +7557,12 @@ Check the selection with this path alone.
 
 ### dg issue 137: ON UPDATE leaves a stored generated column stale
 
-**Open (P1), in progress since 2026-12-30. Reproduced
-2026-12-30.** A later statement reads the wrong value. A unique index on the generated
-column then accepts rows whose expressions are equal.
+**Fixed 2026-12-30 (was P1). Reproduced 2026-12-30.** An UPDATE
+that left out a column with an update default wrote the default,
+but did not compute the stored generated columns that read it. A
+later statement read the wrong value. A unique index on the
+generated column accepted rows whose expressions are equal. Both
+stores were affected.
 
 ```sql
 CREATE TABLE t (
@@ -7568,31 +7571,40 @@ CREATE TABLE t (
   g int GENERATED ALWAYS AS (v + 1) STORED UNIQUE
 );
 INSERT INTO t(id,x) VALUES (1,1);
-UPDATE t SET x = 2 RETURNING v,g;
-INSERT INTO t(id,x,v) VALUES (2,1,1);
-SELECT id,v,g,v+1 FROM t ORDER BY id;
+UPDATE t SET x = 2 RETURNING v,g;   -- gave (1,1), not (1,2)
 ```
 
-The update returns `(1,1)` instead of `(1,2)`. The insert
-succeeds. Both rows have `v = 1`, but their stored values
-of `g` are 1 and 2. An explicit `SET v = 1` recomputes
-`g` correctly after the second row is removed.
+**Cause.** `ExecInitGenerated()`
+([`nodeModifyTable.c`](dg/src/backend/executor/nodeModifyTable.c))
+skips a generated column that reads no column in `updatedCols`.
+That set has only the columns the statement assigns.
 
-The same stale value occurs with `ON CONFLICT (id) DO UPDATE
-SET x = 2`. The
-[rewriter](dg/src/backend/rewrite/rewriteHandler.c)
-adds the implicit assignment to the target list. It does
-not add it to the set of updated columns there.
+**Fix.** It counts each column with an update default as written
+too, as every UPDATE writes them all. `updatedCols` does not
+change, as it is also the set of columns on which a role needs
+the UPDATE privilege. The cost is one lookup a statement, and
+only for a table with a generated column.
 
-**Both stores are affected.** In each store, insert 25,000
-rows without the unique constraint on `g`. Set `x = x` for
-each ID divisible by seven. After commit, all 3,571 updated
-rows in each store satisfy `g <> v + 1`.
+**Tests.** [`on_update.test`](dg/test/slt/on_update.test), steps
+14 to 16: `RETURNING`, a later read, the unique index, a prepared
+statement, ON CONFLICT DO UPDATE, a view, a cascade, the column
+store, and foreign keys. sm and `rel` cannot express it: sm does
+not know what a generated column is.
 
-**What closes it.** Include implicit writes when deciding
-which stored expressions to recompute. Test both update
-paths, a later read and the unique constraint. Check how
-to detect and repair rows already affected.
+**Rows already affected stay stale** until an UPDATE computes
+them again. For each stored generated column that reads a column
+with an update default, find and repair them so, with the
+column's own expression:
+
+```sql
+SELECT count(*) FROM t WHERE g IS DISTINCT FROM v + 1;
+UPDATE t SET v = v WHERE g IS DISTINCT FROM v + 1;
+```
+
+Assign every column with an update default to itself, as `v` here,
+or the repair writes its default. The repair fails on a unique
+index if two rows are true duplicates: change or delete one
+first. It was tested on 3,571 stale rows in each store.
 
 ### dg issue 138: FX cancellation tests can pass without a timeout
 

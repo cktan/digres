@@ -408,6 +408,23 @@ void ExecInitGenerated(ResultRelInfo *resultRelInfo, EState *estate,
    */
   oldContext = MemoryContextSwitchTo(estate->es_query_cxt);
 
+  /*
+   * digres: an UPDATE writes each column with an update default, assigned or
+   * not (ONUPDATE.md section 6).  updatedCols has only those the statement
+   * assigns, as it is what the role needs UPDATE privilege on.
+   */
+  if (updatedCols && RelationIsSm(rel)) {
+    Node **update_defaults = smstore_update_defaults(RelationGetRelid(rel));
+
+    if (update_defaults) {
+      updatedCols = bms_copy(updatedCols);
+      for (int i = 0; i < natts; i++)
+        if (update_defaults[i])
+          updatedCols = bms_add_member(
+              updatedCols, i + 1 - FirstLowInvalidHeapAttributeNumber);
+    }
+  }
+
   ri_GeneratedExprs = (ExprState **)palloc0(natts * sizeof(ExprState *));
   ri_NumGeneratedNeeded = 0;
 

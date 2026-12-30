@@ -194,8 +194,15 @@ std::string on_update_expr;             /* def: "" if none */
   default gets one, the update default, as `SET c = DEFAULT`
   gets the insert default there. A table with none is asked
   once a statement, and costs nothing a row.
+- **The executor** (`ExecInitGenerated()`,
+  `src/backend/executor/nodeModifyTable.c`): an UPDATE computes
+  a stored generated column again only if it reads a column the
+  UPDATE writes. A column with an update default is always one
+  of those. The statement's own set, `updatedCols`, does not
+  have it, as that set says which columns the role needs the
+  UPDATE privilege on.
 
-Every UPDATE is rewritten there: a plain UPDATE, `WHERE CURRENT
+The rewriter sees every UPDATE: a plain UPDATE, `WHERE CURRENT
 OF`, ON CONFLICT DO UPDATE (whose `SET` list the rewriter
 treats as an UPDATE's), an UPDATE through an updatable view, and
 a foreign key's `ON UPDATE CASCADE` or `SET NULL`, which
@@ -240,6 +247,7 @@ columns a statement named.
 | A transaction begun before midnight that updates after it | `CURRENT_DATE` is its start's date, as the keyword reads in it |
 | An old snapshot, SERIALIZABLE, an open cursor | an ordinary column |
 | An index on the column | its entry changes when the value does (§6) |
+| A stored generated column that reads the column | computed again by each UPDATE (§6) |
 | A cascade from a foreign key | the referencing rows are updated, so written |
 | Temporary tables, tables without a primary key, TRUNCATE | the same path |
 | A table with no update default | one lookup a statement, none a row |

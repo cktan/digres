@@ -28,6 +28,14 @@
 # 13. Refused: a function, CURRENT_TIMESTAMP(3) or an operator as
 #     either default beside ON UPDATE, two update defaults, and two
 #     plain ones beside one; in CREATE TABLE and in ADD COLUMN.
+# 14. A stored generated column that reads a column with an update
+#     default follows it, when the UPDATE leaves that column out: in
+#     RETURNING, in a later read, in a unique index, by a prepared
+#     statement, and by ON CONFLICT DO UPDATE. One that reads no
+#     such column is kept.
+# 15. The same through a view, by a cascade, and in the column store.
+# 16. A foreign key on a column with an update default is checked, on
+#     either side, when the UPDATE leaves the column out.
 
 # 1. Each insert default.
 onlyif digres
@@ -400,3 +408,229 @@ alter table nk add column m timestamptz default now() on update
 onlyif digres
 statement error multiple default values
 alter table nk add column n int4 default 1 on update default 2 on update
+
+# 14. A generated column of a column with an update default.
+onlyif digres
+statement ok
+create table gen (
+  id int4 primary key, x int4,
+  v int4 default 0 default 1 on update,
+  g int4 generated always as (v + 1) stored unique,
+  h int4 generated always as (x * 10) stored,
+  k int4 generated always as (id + 100) stored)
+
+onlyif digres
+statement ok
+insert into gen (id, x) values (1, 1)
+
+onlyif digres
+query IIIII nosort
+update gen set x = 2 returning x, v, g, h, k
+----
+2	1	2	20	101
+
+onlyif digres
+query IIII nosort
+select id, v, g, h from gen
+----
+1	1	2	20
+
+onlyif digres
+query I nosort
+select id from gen where g = 2
+----
+1
+
+onlyif digres
+statement error duplicate key value violates unique constraint
+insert into gen (id, x, v) values (2, 1, 1)
+
+onlyif digres
+query II nosort
+update gen set v = 5 returning v, g
+----
+5	6
+
+onlyif digres
+statement ok
+prepare gen_up (int4) as update gen set x = $1 where id = 1
+
+onlyif digres
+statement ok
+execute gen_up (3)
+
+onlyif digres
+query IIII nosort
+select x, v, g, h from gen
+----
+3	1	2	30
+
+onlyif digres
+statement ok
+update gen set v = 5
+
+onlyif digres
+statement ok
+execute gen_up (4)
+
+onlyif digres
+query IIII nosort
+select x, v, g, h from gen
+----
+4	1	2	40
+
+onlyif digres
+statement ok
+deallocate gen_up
+
+onlyif digres
+statement ok
+update gen set v = default
+
+onlyif digres
+query II nosort
+select v, g from gen
+----
+0	1
+
+onlyif digres
+query IIII nosort
+insert into gen (id, x) values (1, 1)
+on conflict (id) do update set x = 6 returning x, v, g, h
+----
+6	1	2	60
+
+onlyif digres
+query IIII nosort
+select x, v, g, h from gen
+----
+6	1	2	60
+
+# 15. Through a view, by a cascade, and in the column store.
+onlyif digres
+statement ok
+update gen set v = 5
+
+onlyif digres
+statement ok
+create view gen_view as select id, x from gen
+
+onlyif digres
+statement ok
+update gen_view set x = 7
+
+onlyif digres
+query IIII nosort
+select x, v, g, h from gen
+----
+7	1	2	70
+
+onlyif digres
+statement ok
+create table gen_child (
+  id int4 primary key,
+  p int4 references gen (id) on update cascade,
+  v int4 default 0 default 1 on update,
+  g int4 generated always as (v + 1) stored)
+
+onlyif digres
+statement ok
+insert into gen_child (id, p) values (1, 1)
+
+onlyif digres
+statement ok
+update gen set id = 9 where id = 1
+
+onlyif digres
+query IIII nosort
+select id, p, v, g from gen_child
+----
+1	9	1	2
+
+onlyif digres
+statement ok
+create table gen_col (
+  id int4, x int4,
+  v int4 default 0 default 1 on update,
+  g int4 generated always as (v + 1) stored)
+with (storage = columnar)
+
+onlyif digres
+statement ok
+insert into gen_col (id, x) select i, i from generate_series(1, 3000) i
+
+onlyif digres
+statement ok
+update gen_col set x = x where id % 7 = 0
+
+onlyif digres
+query IIII nosort
+select count(*), count(*) filter (where g <> v + 1), sum(v), sum(g)
+from gen_col
+----
+3000	0	428	3428
+
+# 16. A foreign key on a column with an update default.
+onlyif digres
+statement ok
+create table ref_to (k int4 primary key)
+
+onlyif digres
+statement ok
+insert into ref_to values (1), (2)
+
+onlyif digres
+statement ok
+create table ref_from (
+  id int4 primary key, x int4,
+  k int4 default 1 default 3 on update references ref_to (k))
+
+onlyif digres
+statement ok
+insert into ref_from (id, x) values (1, 1)
+
+onlyif digres
+statement error violates foreign key constraint
+update ref_from set x = 2
+
+onlyif digres
+statement ok
+insert into ref_to values (3)
+
+onlyif digres
+query III nosort
+update ref_from set x = 2 returning id, x, k
+----
+1	2	3
+
+onlyif digres
+statement ok
+create table ref_key (
+  id int4 primary key, x int4,
+  k int4 unique default 1 default 2 on update)
+
+onlyif digres
+statement ok
+insert into ref_key (id, x) values (1, 1)
+
+onlyif digres
+statement ok
+create table ref_key_from (k int4 references ref_key (k))
+
+onlyif digres
+statement ok
+insert into ref_key_from values (1)
+
+onlyif digres
+statement error violates foreign key constraint
+update ref_key set x = 2
+
+onlyif digres
+statement ok
+delete from ref_key_from
+
+onlyif digres
+query III nosort
+update ref_key set x = 2 returning id, x, k
+----
+1	2	2
