@@ -2105,6 +2105,205 @@ commit.
 [view-snap]: sm/sm1/src/xct.cc#L1896
 [xct-view-2]: sm/sm1/src/xct.cc#L1589
 
+### 1.53 Committed rows are lost: an OLD id is used again after a restart
+
+**Open (P0), found by a review of `sm/` at `40acb604`, and
+reproduced in SQL.** An `UPDATE` that rolls back can delete rows
+that other transactions committed. It needs a `VACUUM` and a
+restart before it, and no crash.
+
+**To reproduce.**
+
+1. Make `t` of 2,000 rows. Update rows 1 to 1,000, and commit.
+2. Run `VACUUM t`, and restart the server.
+3. In one session, begin, and update rows 1,001 to 2,000.
+4. In another session, `select count(*) from t` gives 2,000 at
+   first, and then 1,000: committed rows are not visible.
+5. Roll back the update. The count stays at 1,000. Rows 1,001 to
+   2,000 are gone, from the table and from its index.
+
+Without the restart, each count is 2,000.
+
+**Cause.** A row's CURR version names its older version by an id,
+`prev`. The ids come from a counter in memory, `next_old`. An
+open sets it to the highest OLD id *left* in the store, plus 1
+([`chain_next_old()`][chain-next]).
+
+1. The update of row `a` writes OLD 1, and `a.prev` is 1.
+2. A compaction drops OLD 1, as no snapshot needs it. `a.prev`
+   is still 1: the compaction filter cannot write CURR.
+3. The database opens again. No OLD id is left, so the counter
+   starts at 1.
+4. An open transaction updates row `b`. The committed version of
+   `b` goes to OLD 1 ([`chain_write()`][chain-id]).
+5. A reader sees that `a` is settled and has a `prev`, and
+   queues it for the row reaper.
+6. [`reap_one()`][reap-one] follows `a.prev`, and deletes OLD 1:
+   the version of `b`.
+7. The abort of `b`'s writer looks for the version before it,
+   finds none, and deletes `b`.
+
+A database that closes when it is idle opens again with the same
+effect, with no restart of the server. A compaction that RocksDB
+starts on its own does what `VACUUM` does.
+
+[`GC.md`](sm/GC.md) §13.3 and §13.5, on when an OLD entry is
+garbage and on the reaper, do not consider an id used again.
+
+**What closes it.** Use the write's own `wts` as the OLD id. It
+comes from `db_alloc_ts()`, has a durable lease, and is never
+used again. Each write that makes an OLD entry has one already,
+so it costs nothing. A `wts` is above each id that the counter
+gave, so the format and the databases that exist stay good.
+
+1. Remove `next_old`, `chain_next_old()`, and its read of each
+   store at open.
+2. Correct [`ROWSTORE.md`](sm/ROWSTORE.md),
+   [`DBMGR.md`](sm/DBMGR.md) and [`GC.md`](sm/GC.md).
+3. Change the checks of `next_old` in `test_chain.cc` and
+   `test_page.cc`.
+
+This does not bring back rows that are lost already.
+
+**Tests.** In `sm/sm1/test/test_chain.cc`: update `a`, compact,
+open the database again, update `b` in an open transaction, reap
+`a`, and read `b` before and after the abort. In `dg/test`: the
+steps above. The mvcc scenarios cannot restart a database.
+
+[chain-next]: sm/sm1/src/chain.cc#L1637
+[chain-id]: sm/sm1/src/chain.cc#L642
+[reap-one]: sm/sm1/src/chain.cc#L1578
+
+### 1.54 A column store table loses rows in a filter on an interval
+
+**Open (P1), found by a review of `sm/` at `40acb604`, and
+reproduced in SQL.** A comparison of an `interval` column with a
+constant returns too few rows from a column store table.
+
+```sql
+create table ci (i interval) with (storage = columnar);
+insert into ci values ('1 mon'), ('30 days'), ('720 hours');
+select count(*) from ci where i = '30 days';
+```
+
+PostgreSQL, and a row table of digres, give 3. The column store
+table gives 1. `=`, `IN`, `<=`, `>=` and `BETWEEN` are wrong,
+for rows in the delta store and for rows in row groups. `<>`,
+`<` and `>` gave the right rows in the test.
+
+**Cause.** sm's key of an interval orders `1 mon` and `30 days`
+as two values ([`TYPE.md`](sm/sm2/TYPE.md) §3.10), and PostgreSQL
+says they are equal. digres refuses an interval as an index key
+for this reason. But [`qual_bounds()`][qual-bounds] still gives
+sm a bound on an interval column, and sm's
+[`pred_bound()`][pred-bound] makes it a range of keys. sm then
+drops rows that the qual would keep, and the qual cannot bring
+them back.
+
+**Other types are right.** The same test compared 17 other types
+with PostgreSQL, in the delta store, in row groups, in a row
+table, and by an index: every operator gave the same rows.
+
+**What closes it.** Return 0 from
+[`bound_strategy()`][bound-strategy] for `INTERVALOID`. `IS NULL`
+and `IS NOT NULL` still prune. The cost is that a comparison on
+an interval column prunes no row group. State in `sm.h` that a
+bound compares keys. Add the test above to
+`dg/test/columnar_filter.sql`.
+
+[qual-bounds]: dg/src/backend/access/sm/smstore.c#L4171
+[bound-strategy]: dg/src/backend/access/sm/smstore.c#L4113
+[pred-bound]: sm/sm3/src/colstore/filter.cc#L931
+
+### 1.55 `DROP TABLE` can fail with "no error"
+
+**Open (P2), found by a review of `sm/` at `40acb604`, and
+reproduced in SQL.** `DROP TABLE` fails with `could not drop a
+table: no error` when another session drops a sequence of the
+same schema at the same time. With three sessions that made and
+dropped sequences, 1 of 120 drops of a table failed.
+
+**Cause.** [`drop_owned_sequences()`][drop-owned] lists the names
+of the schema's sequences, and then looks up each one. A sequence
+that is gone by then gives 1 from `cat_get_sequence()`, with no
+error set. The function returns -1 for it. Its second read of the
+record, under the lock, also fails for a sequence that is gone.
+`DROP COLUMN` calls the same function.
+[`reap_orphan_sequences()`][reap-orphans] has the first of the
+two faults.
+
+**What closes it.** Skip a sequence that is gone, at both reads,
+in both functions. The table to drop cannot own it. The cost is
+nothing. Add an sm3 unit test with a hook between the list and
+the lookup, and a loop of the two drops to `dg/test`.
+
+[drop-owned]: sm/sm3/src/ddl/ddl.cc#L460
+[reap-orphans]: sm/sm3/src/ddl/ddl.cc#L504
+
+### 1.56 An index-only scan gives `0` for a stored `-0`
+
+**Open (P3), found by a review of `sm/` at `40acb604`, and
+reproduced in SQL.** A `float4` or `float8` column holds `-0`. A
+sequential scan prints `-0`, and an index-only scan prints `0`.
+PostgreSQL prints `-0` from both.
+
+**Cause.** [`float_key()`][float-key] writes one key for `-0`
+and `0`, as PostgreSQL says they are equal.
+[`TYPE.md`](sm/sm2/TYPE.md) §1 states that the key gives back
+`0`. An index-only scan then returns the value of the key.
+
+**What closes it.** One of two, for the user to choose:
+
+- State the difference in `dg/UNSUPPORTED.md`. It costs nothing.
+- Read the row when a decoded float is 0. An index-only scan of
+  a column with many zeros then reads many rows.
+
+[float-key]: sm/sm2/src/type/float.cc#L103
+
+### 1.57 No target runs sm1, sm2 and sm3 under the address sanitizer
+
+**Open (P3), found by a review of `sm/` at `40acb604`.** `make
+test` of sm0 runs its tests under the address and UB sanitizers
+too. sm1, sm2 and sm3 have no such target, only `tsan`. The
+review ran all three by hand. The code of `sm/` had no report,
+but two tests are at fault:
+
+- [`test_tuple.cc`][tuple-test], "a tuple is at most 65535
+  bytes": it encodes from strings that are freed already, a
+  read of freed memory. `datums_of()` keeps pointers into a
+  temporary.
+- [`test_tree.cc`][tree-test], "a reread keeps unread entries
+  unread": it does not close its second table handle.
+
+Many tests of sm3 also leave their catalog open, which hides a
+leak in the code.
+
+**What closes it.** Correct the two tests, and close the
+catalogs. Add an `asan` target to sm1, sm2 and sm3, as sm0 has.
+It takes a few minutes a level, so it fits a nightly run better
+than `make test`.
+
+[tuple-test]: sm/sm2/test/test_tuple.cc#L246
+[tree-test]: sm/sm3/test/test_tree.cc#L2661
+
+### 1.58 A failed start of a database's threads leaves it open
+
+**Open (P3), found by reading `40acb604`, not reproduced.** The
+first session on a database starts the threads of its catalog, in
+[`start_builder()`][start-builder]. `std::thread` throws if the
+system has no thread to give. The exception passes through
+[`sm_opendb()`][sm-opendb], which cleans up only after an error
+code. The new sm1 session then stays open, and its catalog, with
+the threads that did start, is never freed. `DROP DATABASE` says
+that the database is open until the server restarts.
+
+**What closes it.** Free the session and the catalog on an
+exception too, with the workers stopped first. Add a unit test
+with a hook that throws.
+
+[start-builder]: sm/src/sm.cc#L521
+[sm-opendb]: sm/src/sm.cc#L808
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
@@ -3257,6 +3456,20 @@ was timed with other settings, and the query with the best ones.
   the blocks are smaller than its estimate;
 - no bloom filter on the last level. A look-up of a missing key,
   as an insert's check for a duplicate, then reads a block.
+
+### 2.24 An insert allocates a `std::vector<bool>` for each row
+
+**Open (P3), found by a review of `sm/` at `40acb604`, not
+measured.** [`insert_row()`][insert-row] makes a
+`std::vector<bool>`, with a flag for each index, for every row it
+inserts. It is a `malloc()` and a `free()` a row, and
+`CLAUDE.md` does not allow the type.
+
+**What closes it.** Keep a `std::vector<uint8_t>` in the table's
+handle, and use it again for each row. `test_key.cc`,
+`test_cg.cc` and `test_index.cc` of sm2 use the type too.
+
+[insert-row]: sm/sm3/src/table/table.cc#L821
 
 ## 3. digres: known issues
 
