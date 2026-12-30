@@ -2480,24 +2480,24 @@ PostgreSQL's text. The sm layers have no such cast.
 
 ### 1.65 A column chunk or a filter made by hand can read past its end
 
-**Open (P3), in progress since 2026-12-30, found by a review of
-`ty/` at `40acb604`, by a fuzz test under the address
-sanitizer.** Two sizes in a chunk's bytes are used too early. A
-checksum stops ordinary damage to a chunk, so this needs bytes
-made for the purpose.
+**Fixed 2026-12-30 (was P3), found by a review of `ty/` at
+`40acb604`, by a fuzz test under the address sanitizer.** Two
+sizes in a chunk's bytes were used too early. A checksum stops
+ordinary damage to a chunk, so this needed bytes made for the
+purpose.
 
-- [`filter_may_hold()`][filter-hold]: `(nbits + 7) / 8` wraps for
-  a bloom filter of 2^32 - 7 bits or more. The check of the size
-  passes, and the read is out of bounds.
-- [`ty_chunk_open()`][chunk-open]: it allocates as many bytes as
-  the tail says the body has, up to 4 GB, before it checks that.
+- `filter_may_hold()`: `(nbits + 7) / 8` wrapped for a bloom
+  filter of 2^32 - 7 bits or more, and the read was out of
+  bounds. The sum is now in 64 bits.
+- `ty_chunk_open()`: it allocated as many bytes as the tail says
+  the body has, up to 4 GB, before it checked that. It now
+  compares the size with that in the zstd frame first.
 
-**What closes it.** Compute the size of the filter in 64 bits.
-Compare the size in the tail with the content size in the zstd
-frame before the allocation. Add both to `ty/test/test_chunk.cc`.
+**What stays.** A tail and a frame that both say 4 GB still take
+4 GB, as only the whole decompression can show that they lie.
 
-[filter-hold]: ty/src/chunk.cc#L419
-[chunk-open]: ty/src/chunk.cc#L1043
+Tests: `ty/test/test_chunk.cc`. The other layers cannot make such
+bytes.
 
 ### 1.66 `ty` uses `std::vector<bool>`
 

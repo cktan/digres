@@ -416,7 +416,8 @@ bool filter_may_hold(std::string_view filter, std::string_view k) {
     uint8_t probes = static_cast<uint8_t>(in[0]);
     uint32_t nbits = get_be32(in.data() + 1);
     in.remove_prefix(5);
-    if (nbits == 0 || in.size() < (nbits + 7) / 8) {
+    // In 64 bits: nbits is the filter's word, and near 2^32 the sum wraps.
+    if (nbits == 0 || in.size() < (size_t(nbits) + 7) / 8) {
       return true;
     }
     uint64_t h = key_hash(k);
@@ -994,7 +995,8 @@ int ty_chunk_build(const ty_chunk_desc_t &desc,
 
 /*
  * Check and decode a chunk; see ty_chunk.h.
- * 1. Check the tail, the CRC32C and the sizes, and decompress the body.
+ * 1. Check the tail, the CRC32C and the sizes, the body's with its zstd
+ *    frame before its memory is taken, and decompress the body.
  * 2. The flag bytes, if a row is null.
  * 3. The values, by the encoding. A fixed type's are copied to an array; a
  *    varlena type's stay in the body.
@@ -1034,6 +1036,9 @@ int ty_chunk_open(std::string_view file, const ty_chunk_type_t &type,
   }
   if (uint64_t(zlen) + slen + flen + tail_size != file.size()) {
     return corrupt("part sizes do not add up");
+  }
+  if (ZSTD_getFrameContentSize(file.data(), zlen) != rawlen) {
+    return corrupt("body size is not its frame's");
   }
   // The chunk is made first, and the body decompressed into the chunk's own
   // string: the varlenas' pointers go into it, and a string that is moved can

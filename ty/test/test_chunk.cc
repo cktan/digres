@@ -1004,6 +1004,40 @@ TEST_CASE("a badly made chunk fails to open") {
             .find("row counts"));
 }
 
+// Verify that the sizes in a chunk's bytes are checked before they are used,
+// with a CRC32C that is right.
+// 1. A tail that says the body has more bytes than its zstd frame, or fewer:
+//    the open fails for that, before it takes the memory.
+// 2. A bloom filter that says it has a number of bits near 2^32, whose bytes
+//    are too few: the chunk may match, and no byte past the filter is read.
+TEST_CASE("a chunk's sizes that its bytes do not have are refused") {
+  // 1. The body's size, in the tail.
+  ty_chunk_built_t b =
+      round_trip(column(type_int4), values({datum(type_int4, "7")}));
+  const uint32_t raw = static_cast<uint32_t>(body_of(b.file).size());
+  for (uint32_t size : {0u, raw - 1, raw + 1, 0xffffffffu}) {
+    CAPTURE(size);
+    std::string f = b.file, n;
+    const size_t t = f.size() - 38;
+    put_be32(n, size);
+    f.replace(t + 18, 4, n);
+    n.clear();
+    put_be32(n, ty_internal::crc32c(0, f.data(), f.size() - 8));
+    f.replace(t + 30, 4, n);
+    CHECK(std::string::npos != open_error(f, type_int4).find("body size"));
+  }
+
+  // 2. The filter's: its kind, 7 probes, and the bits.
+  for (uint32_t nbits : {33u, 0xfffffff8u, 0xfffffff9u, 0xffffffffu}) {
+    CAPTURE(nbits);
+    std::string filter = "\x02\x07";
+    put_be32(filter, nbits);
+    filter.append(4, '\0');
+    CHECK(ty_chunk_may_match(column(type_int4), b.stats, filter,
+                             equal_to(key(type_int4, "7"))));
+  }
+}
+
 // Verify that a body cut short anywhere fails to open, with its CRC32C
 // right: no read goes past it.
 // 1. A chunk of each encoding, of a fixed type and of a varlena, with nulls
