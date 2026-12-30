@@ -2249,7 +2249,7 @@ runs one call at a time.
 
 ### 1.56 An index-only scan gives `0` for a stored `-0`
 
-**Open (P3), found by a review of `sm/` at `40acb604`, and
+**Open (P3), in progress since 2026-12-30, found by a review of `sm/` at `40acb604`, and
 reproduced in SQL.** A `float4` or `float8` column holds `-0`. A
 sequential scan prints `-0`, and an index-only scan prints `0`.
 PostgreSQL prints `-0` from both.
