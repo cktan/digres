@@ -2493,8 +2493,9 @@ sm, rel and mvcc cannot express it.
 
 ### 2.19 A column store scan reads `_id` when nothing uses it
 
-**Open (P3), found by the design review at `2976420f`, and read in
-the code.** [`rg_read_cgs()`][rg-cgs] reads, checks and opens the
+**Open (P3), in progress since 2026-12-30. Found by the design
+review at `2976420f`, and read in the code.**
+[`rg_read_cgs()`][rg-cgs] reads, checks and opens the
 `_id` file of each row group, whatever columns the scan asks for.
 Only a scan that writes or locks rows needs it. The review
 estimates 6 ms of the 26 ms of `sum(int4)` over 3,000,000 rows.
