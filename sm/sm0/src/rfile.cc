@@ -6,7 +6,9 @@
 /*
  * rfile.cc -- row files (include/sm0_rfile.h, ../../RFILE.md). The
  * design and the code are those of hop's rfile.c and rfilereg.c (the
- * author's), on sm0's virtual files and error state.
+ * author's), on sm0's virtual files and error state. A registry is in
+ * record mode or in raw mode; the buffers and the files are the same in
+ * both, and only the calls that write and read differ.
  */
 #include "sm0_rfile.h"
 
@@ -31,7 +33,7 @@ namespace {
 /* Registries made in this process: it names the files of each. */
 std::atomic<uint64_t> registry_numbers{0};
 
-/* A record's header, before its bytes. A record is 8-aligned. */
+/* Record mode: a record's header, before its bytes. A record is 8-aligned. */
 constexpr uint16_t REC_MAGIC = 0x2024;
 struct rec_header_t {
   uint16_t magic;
@@ -96,7 +98,7 @@ struct rfile_t {
   rfile_registry_ptr_t hold; /* keeps the registry while the handle is open */
   rfile_registry_t *reg = nullptr;
   int id = 0;
-  bool raw = false; /* the registry's, for the fast paths */
+  bool raw = false; /* the registry's mode, for the fast paths */
   bytes_t wbuf;
   size_t wtop = 0; /* the bytes in wbuf */
   std::vector<rfilescan_t *> scans;
@@ -104,7 +106,7 @@ struct rfile_t {
 
 struct rfilescan_t {
   rfile_t *file = nullptr;
-  bool raw = false; /* the registry's, for the fast path */
+  bool raw = false; /* the registry's mode, for the fast path */
   bool owns_file = false;
   bytes_t rbuf;
   size_t bot = 0, top = 0; /* rbuf[bot..top) is read from the file */
@@ -443,7 +445,7 @@ int rfile_put(rfile_t *file, std::string_view record, uint64_t hval) {
 namespace {
 
 /*
- * The write that is not the usual one: a registry that is not raw, a
+ * The write that is not the usual one: a registry in record mode, a
  * buffer to make or to flush, a write over the buffer, or one of no bytes.
  * It is a function of its own so that the usual write is a leaf, with no frame.
  */
@@ -473,8 +475,8 @@ __attribute__((noinline)) int write_slow(rfile_t *file, const void *data,
 } // namespace
 
 int rfile_write(rfile_t *file, const void *data, size_t n) {
-  // The usual write: raw, and it fits the buffer. No bytes, n - 1 the most a
-  // size_t holds, never do: they go the slow way, with no test here for them.
+  // The usual write: raw mode, and it fits the buffer. No bytes, n - 1 the most
+  // a size_t holds, never do: they go the slow way, with no test here for them.
   if (__builtin_expect(file->raw && n - 1 < file->wbuf.cap - file->wtop, 1)) {
     memcpy(file->wbuf.p.get() + file->wtop, data, n);
     file->wtop += n;
@@ -575,7 +577,7 @@ int rfilescan_next(rfilescan_t *scan, const void *&record, uint32_t &len,
 namespace {
 
 /*
- * The peek that is not the usual one: a registry that is not raw, or
+ * The peek that is not the usual one: a registry in record mode, or
  * bytes to read. It is a function of its own so that the usual peek is
  * a leaf, with no frame.
  */
@@ -606,7 +608,7 @@ __attribute__((noinline)) int peek_slow(rfilescan_t *scan, size_t want,
 
 int rfilescan_peek(rfilescan_t *scan, size_t want, const void *&data,
                    size_t &avail) {
-  // The usual peek: raw, and the buffer holds enough.
+  // The usual peek: raw mode, and the buffer holds enough.
   if (__builtin_expect(scan->raw && scan->top - scan->bot >= want, 1)) {
     data = scan->rbuf.p.get() + scan->bot;
     avail = scan->top - scan->bot;

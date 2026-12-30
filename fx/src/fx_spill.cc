@@ -63,7 +63,7 @@ int fx_spill_registry_open(const fx_spill_t &cfg,
   else
     opt.prefix = "fx_spill";
   opt.buffer_bytes = buffer_bytes;
-  // The rows are fixed-width: fx frames them, and a file has no header.
+  // Raw mode: the rows are fixed-width, and fx frames them.
   opt.raw = true;
   opt.grow = cfg.grow;
   opt.gone = cfg.gone;

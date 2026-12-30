@@ -4,10 +4,24 @@
  */
 
 /*
- * sm0_rfile.h -- row files: temporary files of records, written in
- * order and read back in order (../../RFILE.md). The design and the
- * code are those of hop's rfile.c and rfilereg.c (the author's), on
- * sm0's virtual files.
+ * sm0_rfile.h -- row files: temporary files, written in order and read
+ * back in order (../../RFILE.md). The design and the code are those of
+ * hop's rfile.c and rfilereg.c (the author's), on sm0's virtual files.
+ *
+ * A registry has one of two modes, which all its files share:
+ *
+ *              record mode (the default)   raw mode (opt.raw = true)
+ *   a file is  records, each with a        the bytes the caller writes,
+ *              header rfile makes          and no more
+ *   write      rfile_emplace, rfile_put    rfile_write
+ *   read       rfilescan_next              rfilescan_peek, _consume
+ *   spill      spill_emplace, spill_put    spill_write
+ *   used by    the tests alone, today      the Sort and fx
+ *
+ * Every other call is for both modes. A write or a read of the other mode
+ * fails with SM_ERR_INVALID; rfilescan_consume alone does not check.
+ *
+ * In record mode:
  *
  *   sm0::rfile_options_t opt;
  *   opt.dir = dir;
@@ -26,11 +40,21 @@
  *                                             // reg goes: every file
  *                                             // left is deleted
  *
- * A record is bytes and a 64-bit hash the caller gives, which a spill
- * routes by. A registry owns the files of one user, on one thread: its
- * virtual fds are one cache (sm_vfd.h), which takes no lock. A call
- * returns 0, or -1 with the thread's error set; a scan's next returns 1
- * past the last record. Nothing here throws.
+ * In raw mode, with opt.raw = true before rfile_registry_open:
+ *
+ *   sm0::rfile_write(f, data, n);
+ *   while (0 == sm0::rfilescan_peek(scan, want, data, avail) &&
+ *          avail >= want) {
+ *     ...                                     // find the record's end
+ *     sm0::rfilescan_consume(scan, n);
+ *   }
+ *
+ * A record of record mode is bytes and a 64-bit hash the caller gives,
+ * which a spill routes by. In raw mode the caller frames its own records.
+ * A registry owns the files of one user, on one thread: its virtual fds
+ * are one cache (sm_vfd.h), which takes no lock. A call returns 0, or -1 with
+ * the thread's error set; rfilescan_next returns 1 past the last record.
+ * Nothing here throws.
  */
 #ifndef SM0_RFILE_H
 #define SM0_RFILE_H
@@ -76,11 +100,10 @@ struct rfile_options_t {
    * one reopens at its next use. At least 1. */
   int fd_share = 4;
   /*
-   * Headerless: the files hold the bytes the caller writes and no more,
-   * in place of records. The caller frames its own records, as the Sort
-   * does with its lengths, and finds their ends on reading. A registry
-   * is one mode: rfile_write, rfilescan_peek and rfilescan_consume are
-   * for a raw one, and the record calls are for the other.
+   * The mode: false for record mode, true for raw mode (the table at the
+   * top of this file). In raw mode the files hold the bytes the caller
+   * writes and no more: the caller frames its own records, as the Sort
+   * does with its lengths, and finds their ends on reading.
    */
   bool raw = false;
   /* The host's hooks, both optional, and their argument. */
@@ -90,8 +113,8 @@ struct rfile_options_t {
 };
 
 /*
- * The longest record, in bytes. A record's header, 16 bytes, and its
- * padding to 8 are on top of it.
+ * Record mode: the longest record, in bytes. A record's header, 16
+ * bytes, and its padding to 8 are on top of it.
  */
 constexpr uint32_t RFILE_MAX_RECORD = 1u << 30;
 
@@ -159,30 +182,29 @@ struct rfile_closer_t {
 using rfile_ptr_t = std::unique_ptr<rfile_t, rfile_closer_t>;
 
 /*
- * Make room for a record of len bytes, 1 to RFILE_MAX_RECORD, with
- * the hash hval, and give its place in dest. The caller must copy the
- * record there before any other call on the file.
+ * Record mode: make room for a record of len bytes, 1 to
+ * RFILE_MAX_RECORD, with the hash hval, and give its place in dest. The
+ * caller must copy the record there before any other call on the file.
  *
- * A write that fails here, in rfile_write, rfile_flush or rfile_close is the
- * file's for good, as it lost rows: each later write, flush and close that
- * keeps the file fails with the same error. The file is then good for a
- * close that deletes it, or rfile_drop.
+ * In both modes, a write that fails here, in rfile_write, rfile_flush or
+ * rfile_close is the file's for good, as it lost rows: each later write, flush
+ * and close that keeps the file fails with the same error. The file is then
+ * good for a close that deletes it, or rfile_drop.
  *
- * Errors: SM_ERR_INVALID (len), SM_ERR_IO, SM_ERR_DISKFULL, and the
- * errors of a virtual fd.
+ * Errors: SM_ERR_INVALID (len, or raw mode), SM_ERR_IO,
+ * SM_ERR_DISKFULL, and the errors of a virtual fd.
  */
 int rfile_emplace(rfile_t *file, uint32_t len, uint64_t hval, void *&dest);
 
-/* Add a copy of record: emplace, and copy. */
+/* Record mode: add a copy of record: emplace, and copy. */
 int rfile_put(rfile_t *file, std::string_view record, uint64_t hval);
 
 /*
- * Raw registry: add n bytes at the end of the file, through the write
+ * Raw mode: add n bytes at the end of the file, through the write
  * buffer. A write over the buffer goes out as it is, after the buffer.
  * One of 0 bytes adds nothing, and data may then be NULL.
  *
- * Errors: SM_ERR_INVALID (a registry that is not raw), and the errors of
- * rfile_emplace.
+ * Errors: SM_ERR_INVALID (record mode), and the errors of rfile_emplace.
  */
 int rfile_write(rfile_t *file, const void *data, size_t n);
 
@@ -202,7 +224,7 @@ int rfile_flush(rfile_t *file);
 int rfile_close(rfile_t *file, bool dispose);
 
 /*
- * Start a scan at the first record. Any number of scans may run on a
+ * Start a scan at the start of the file. Any number of scans may run on a
  * handle, and read what the writer has put so far, and what it puts
  * after.
  */
@@ -215,28 +237,29 @@ int rfilescan_start(rfile_t *file, rfilescan_t *&out);
 int rfilescan_open(rfile_registry_t *reg, int id, rfilescan_t *&out);
 
 /*
- * The next record: 0 with its bytes, length and hash, good until the
- * next call on the scan; 1 past the last.
+ * Record mode: the next record: 0 with its bytes, length and hash, good until
+ * the next call on the scan; 1 past the last.
  *
- * Errors: SM_ERR_CORRUPT (a bad record header, or a last record cut
- * short), SM_ERR_IO (a read, or a file shorter than it was written).
+ * Errors: SM_ERR_INVALID (raw mode), SM_ERR_CORRUPT (a bad record
+ * header, or a last record cut short), SM_ERR_IO (a read, or a file shorter
+ * than it was written).
  */
 int rfilescan_next(rfilescan_t *scan, const void *&record, uint32_t &len,
                    uint64_t &hval);
 
 /*
- * Raw registry: give the bytes ahead of the scan, at least want of them
+ * Raw mode: give the bytes ahead of the scan, at least want of them
  * if the file has that many, in data, and how many in avail: fewer than
  * want means the end of the file. The bytes are good until the next call
  * on the scan, and a want over the read buffer grows it.
  *
- * Errors: SM_ERR_INVALID (a registry that is not raw), SM_ERR_IO (a
- * read, or a file shorter than it was written).
+ * Errors: SM_ERR_INVALID (record mode), SM_ERR_IO (a read, or a file
+ * shorter than it was written).
  */
 int rfilescan_peek(rfilescan_t *scan, size_t want, const void *&data,
                    size_t &avail);
 
-/* Raw registry: step past the first n of the bytes peek gave. */
+/* Raw mode: step past the first n of the bytes peek gave. Not checked. */
 void rfilescan_consume(rfilescan_t *scan, size_t n);
 
 /* RAII for a scan: letting go of it ends it, as rfilescan_close(scan,
@@ -246,10 +269,10 @@ struct rfilescan_closer_t {
 };
 using rfilescan_ptr_t = std::unique_ptr<rfilescan_t, rfilescan_closer_t>;
 
-/* Remember the place of the next record. */
+/* Remember the place of the next record, or in raw mode the next byte. */
 void rfilescan_mark(rfilescan_t *scan);
 
-/* Go back to the remembered place: the next record is the one marked. */
+/* Go back to the remembered place, in either mode. */
 int rfilescan_restore(rfilescan_t *scan);
 
 /*

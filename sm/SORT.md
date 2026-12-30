@@ -154,9 +154,9 @@ A sort is opened **unique** or not.
 ### 1.7 Runs
 
 A run is a file of records, one after the next, and nothing else:
-no header, no index, no checksum and no end mark. A run is a
-**raw** row file ([`RFILE.md`](RFILE.md)): rfile writes and reads
-the bytes, and the Sort frames its own records with their
+no header, no index, no checksum and no end mark. A run is a row
+file in **raw mode** ([`RFILE.md`](RFILE.md)): rfile writes and
+reads the bytes, and the Sort frames its own records with their
 lengths. The Sort keeps each run's record count in memory, and
 rfile knows the file's size, so a short read is `SM_ERR_IO`, not
 an end.

@@ -24,9 +24,10 @@
  *                                              // sp goes: the files
  *                                              // go with it
  *
- * A record goes to bucket hval % buckets. A raw registry (sm0_rfile.h)
- * takes bytes in place of records, with spill_write. To run a bucket again with
- * the same routing, give each level its own hash: spill_rehash mixes a
+ * That is a registry in record mode. One in raw mode (sm0_rfile.h) takes
+ * bytes in place of records, with spill_write, and its files are read by
+ * rfilescan_peek. A record goes to bucket hval % buckets. To run a bucket again
+ * with the same routing, give each level its own hash: spill_rehash mixes a
  * level's seed into the hash, as hop does, so that records that shared
  * a bucket part at the next level.
  *
@@ -83,23 +84,24 @@ void spill_free(spill_t *spill);
 int spill_buckets(const spill_t *spill);
 
 /*
- * Make room for a record of len bytes, with the hash hval, in its
- * bucket's file, and give its place in dest, to be copied at once.
+ * Record mode: make room for a record of len bytes, with the hash hval,
+ * in its bucket's file, and give its place in dest, to be copied at once.
  *
- * Errors: SM_ERR_INVALID (len, or the writes are over), and rfile's.
+ * Errors: SM_ERR_INVALID (len, raw mode, or the writes are over), and
+ * rfile's.
  */
 int spill_emplace(spill_t *spill, uint64_t hval, uint32_t len, void *&dest);
 
-/* Add a copy of record: emplace, and copy. */
+/* Record mode: add a copy of record: emplace, and copy. */
 int spill_put(spill_t *spill, uint64_t hval, std::string_view record);
 
 /*
- * On a raw registry: add the n bytes of data to the file of the bucket of
- * hval. The caller frames its records, and the hash is stored nowhere.
- * Each call counts as a row in spill_rows.
+ * Raw mode: add the n bytes of data to the file of the bucket of hval. The
+ * caller frames its records, and the hash is stored nowhere. Each call counts
+ * as a row in spill_rows.
  *
- * Errors: SM_ERR_INVALID (a registry that is not raw, or the writes are
- * over), and rfile's.
+ * Errors: SM_ERR_INVALID (record mode, or the writes are over), and
+ * rfile's.
  */
 int spill_write(spill_t *spill, uint64_t hval, const void *data, size_t n);
 
@@ -115,7 +117,7 @@ int spill_close(spill_t *spill);
 /* The id of the file of a bucket, for rfilescan_open. */
 int spill_rfile_id(const spill_t *spill, int bucket);
 
-/* The records in a bucket, and in all. */
+/* The records in a bucket, and in all: in raw mode, the spill_write calls. */
 uint64_t spill_rows(const spill_t *spill, int bucket);
 uint64_t spill_rows(const spill_t *spill);
 
