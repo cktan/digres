@@ -7572,7 +7572,8 @@ the switch succeeds. Test both the failure and the retry.
 
 ### dg issue 135: log rotation reports success if redirection fails
 
-**Open. Found by inspection 2026-12-30.**
+**Open, in progress since 2026-12-30. Found by inspection
+2026-12-30.**
 [logfile_rotate_locked()](dg/src/backend/utils/error/logfile.c)
 sets the byte count from the new file before `dup2()`.
 If redirection fails, the function logs the error, records
