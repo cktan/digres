@@ -112,6 +112,13 @@ int mkstore(sm1::session_t *s, uint64_t *out, bool temporary, bool chained) {
   return 0;
 }
 
+/* The session's view, moved to the newest committed state. */
+view_t newest_view(sm1::session_t *s) {
+  view_t v = xct_view(s);
+  v.snapshot_ts = s->db->visible_ts.load();
+  return v;
+}
+
 /*
  * Delete storeid's catalog row, for its drop. At READ COMMITTED the store
  * may be newer than the snapshot, made by a transaction this one waited for
@@ -132,9 +139,7 @@ int delete_catalog_row(sm1::session_t *s, uint64_t storeid) {
   }
   const std::string why(sm1::errmsg());
   // 2.
-  view_t newest = xct_view(s);
-  newest.snapshot_ts = s->db->visible_ts.load();
-  int r = catalog_lookup(s, newest, storeid);
+  int r = catalog_lookup(s, newest_view(s), storeid);
   if (r < 0) {
     return -1;
   }
@@ -158,6 +163,11 @@ int rmstore(sm1::session_t *s, uint64_t storeid, bool locked) {
   }
   // Resolve the storeid at the transaction's view.
   int r = catalog_lookup(s, xct_view(s), storeid);
+  // At READ COMMITTED the store may be newer than the snapshot the
+  // statement reads at: look again at the newest state.
+  if (r == 1 && sm1::xctlevel_t::read_committed == s->level) {
+    r = catalog_lookup(s, newest_view(s), storeid);
+  }
   // Fail on a lookup error.
   if (r < 0) {
     return -1;

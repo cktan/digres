@@ -642,8 +642,9 @@ does.
 
 ### 1.14 Column store filter, stats, and sealer validation gaps
 
-**Open (P3), found by inspection of `12acd6db`.** Four small
-validation and concurrency gaps remain in `sm3`:
+**Open (P3), in progress since 2026-12-30, found by inspection of
+`12acd6db`.** Four small validation and concurrency gaps remain in
+`sm3`:
 
 1. [The code-width assertion][filter-code-assert] checks
    `TY_CHUNK_READ_MAX <= 32768`, off by one: `cr.hi` can equal
@@ -1471,8 +1472,8 @@ has no sealer.
 
 ### 1.35 sm0's `make asan` stops at the first sort test
 
-**Open (P3), found by running it at `2976420f`.** `make -C sm/sm0
-asan` aborts with `alloc-dealloc-mismatch (operator new vs free)`
+**Open (P3), in progress since 2026-12-30, found by running it at
+`2976420f`.** `make -C sm/sm0 asan` aborts with `alloc-dealloc-mismatch (operator new vs free)`
 in `test_sort.cc`, so no later test runs under the sanitizer.
 
 **Cause.** The fault is the test's. [`test_spill.cc`][spill-new]
@@ -1950,42 +1951,38 @@ columns plus a TOASTable `text` datum that crosses
 
 ### 1.48 `sm1::rmstore()` still fails with `SM_ERR_NOTFOUND` under a pinned `READ COMMITTED` statement snapshot
 
-**Open (P2), in progress since 2026-12-30, found by reading at
-`e6515b08`.** Commit `e6515b08` (dg issue 116) added [`delete_catalog_row()`][rmstore-del] so
-`sm1::rmstore()` at `READ COMMITTED` can drop a store created
-after the transaction began. However, [`rmstore()`][rmstore-lk]
-still validates `storeid` first with
-`catalog_lookup(s, xct_view(s), storeid)`.
+**Fixed 2026-12-30 (was P2), found by reading at `e6515b08`,
+reproduced at `9803fa9c`.** Session B drops two tables, and the
+first has a `serial` column. If B waits for A's `TRUNCATE` of the
+second, B failed after A's commit:
+
+```sql
+CREATE TABLE a (a serial);
+CREATE TABLE t (a int PRIMARY KEY);
+-- A: BEGIN; TRUNCATE t;
+-- B, which waits: DROP TABLE a, t;
+-- A: COMMIT;
+-- B: ERROR:  could not drop a table: store 1001030 does not exist
+```
+
+`DROP SCHEMA ... CASCADE` of the two failed in the same way.
 
 **Cause.**
 
-1. Under `sm1::stmt_begin()` at `READ COMMITTED`, any read
-   before `rmstore()` pins `s->stmt_taken = true` and
-   `s->stmt_snapshot_ts = T0`. [`xct_view()`][xct-view-stmt]
-   then returns `T0`, not `visible_ts`.
-2. If another session commits a new store `S` at `T1 > T0`
-   (for example, while this statement waits for a table lock
-   after an earlier `sm1::read()`, as in `DROP SCHEMA s CASCADE`
-   when `s` holds a sequence and a table being truncated),
-   `catalog_lookup(s, xct_view(s), S)` returns `1` and
-   `rmstore()` fails with `SM_ERR_NOTFOUND` before reaching
-   `delete_catalog_row()`.
-3. [`test_access.cc`][rmstore-test] missed this because it never
-   calls `sm1::stmt_begin(s)` before its initial `get()`, so
-   `s->stmt_taken` stayed `false`.
+1. To drop `a`, B reads the record of the sequence that `a` owns.
+   This read takes the statement's snapshot
+   (`sm1::stmt_begin()`).
+2. A gives `t` a new store, and commits.
+3. `sm1::rmstore()` looked for the new store at the statement's
+   snapshot, which is older, and did not find it. It failed
+   before `delete_catalog_row()` (dg issue 116).
 
-**What closes it.** At `READ COMMITTED`, look up `storeid` at
-`visible_ts` (or fall back to `delete_catalog_row()` when
-`s->level == read_committed` and `xct_view(s)` misses it) so
-pinned statement snapshots match `sm1.h`'s contract. Add
-`sm1::stmt_begin(s)` coverage in `sm/sm1/test/test_access.cc`
-and a `DROP SCHEMA ... CASCADE` wait case in
-`dg/test/truncate_wait.sh`.
-
-[rmstore-del]: sm/sm1/src/catalog.cc#L126
-[rmstore-lk]: sm/sm1/src/catalog.cc#L159
-[xct-view-stmt]: sm/sm1/src/xct.cc#L1577
-[rmstore-test]: sm/sm1/test/test_access.cc#L1115
+**What closed it.** At READ COMMITTED, `sm1::rmstore()` looks
+again at the newest state for a store that the snapshot does not
+have ([`sm/DBMGR.md`](sm/DBMGR.md) §7.2). A store that the
+snapshot has, and another transaction dropped, is still
+`SM_ERR_UPDATED`. Tests: `sm/sm1/test/test_access.cc`,
+`sm/rel/test/test_truncate.rel`, `dg/test/truncate_wait.sh`.
 
 ## 2. Costs to profile
 
@@ -6263,18 +6260,32 @@ two-update `FOR KEY SHARE` test in `dg/test/toast_latest.sh`.
 
 ### dg issue 124: a waiting UPDATE can still miss a new TOAST value
 
-**Open (P1), in progress since 2026-12-30, reproduced at
-`70f41656`.** This is the case of dg issue 121, which its fix did
-not close in full. At READ COMMITTED, B's `UPDATE` waits for A,
-which gives the row a value of 64,000 bytes. After A commits, B
-can fail with `could not read a value stored out of line: toast:
-datum N is not there`.
+**Fixed 2026-12-30 (was P1), reproduced at `70f41656`.** This is
+the case of dg issue 121, which its fix did not close in full. At
+READ COMMITTED, B's `UPDATE` waits for A, which gives the row a
+value of 64,000 bytes. After A committed, B could fail with
+`could not read a value stored out of line: toast: datum N is not
+there`. In a loop of this case with 8 workers for 45 s, 68 of
+1,609 runs failed. `dg/test/toast_latest.sh` failed once in a full
+run.
 
-**Seen.** `dg/test/toast_latest.sh` failed once in a full run, for
-`b = b || 'z'` on a table with an index on `left(b, 10)`. In a
-loop of this case with 8 workers for 45 s, 68 of 1,609 runs
-failed. The cause is not known. It is not dg issue 123, which
-needs two updates of the row.
+**Cause.** The leader of a commit batch (`lead_batch()`) did two
+things in the wrong order:
+
+1. It moved A's xid to the commit cache, and woke the writers that
+   waited for the xid.
+2. It raised `visible_ts` past A's commit.
+
+B could go on between the two. It read the row's newest version by
+the xid's status, and then looked for the chunks at `visible_ts`,
+which did not have them yet.
+
+**What closed it.** The leader does both in one hold of `txn_mu`,
+which each lookup of an xid takes, and wakes the writers after it
+([`sm/XCTMGR.md`](sm/XCTMGR.md) §8.2). Test:
+`sm/sm1/test/test_groupsync.cc`, "a commit that has a status is
+visible". The case needs two threads in a race, so the scripts of
+mvcc and rel cannot express it.
 
 ## 4. RocksDB: known issues
 

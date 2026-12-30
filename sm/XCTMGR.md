@@ -184,8 +184,9 @@ The queue is `db_t::commit_head`, a list oldest first, under
   `commit_ts` order, and no claimed `commit_ts` is outside the
   queue and the batch a leader is writing.
 - The leader of a batch, once the batch is written and synced,
-  sets `visible_ts` under `commit_mu`: to one below the queue's
-  first `commit_ts`, or to `global_ts - 1` if the queue is empty.
+  sets `visible_ts` under `commit_mu` and `txn_mu`: to one below
+  the queue's first `commit_ts`, or to `global_ts - 1` if the
+  queue is empty.
 - New values are above what was handed out, so `visible_ts` never
   moves backwards.
 - An `xid` or a `wts` never enters the queue, so only commits in
@@ -1024,13 +1025,13 @@ write of a transaction to a store that is not temporary sets it
 11. Sync the WAL past them, unless `durability_sync` is off, or
     no member of the batch is `logged`. This is the commit point
     of every commit in the batch.
-12. Move each batch member's `xid` from the active table to the
-    commit cache (`enter_cache`), and wake the writers that wait
-    for it.
-13. Under `commit_mu`, raise `visible_ts` to one below the
-    queue's first `commit_ts`, or to `global_ts - 1`; hand the
-    next batch to the queue's first commit. Then wake the next
-    leader, and the batch's other members.
+12. Under `commit_mu`, and in one hold of `txn_mu`, move each
+    batch member's `xid` from the active table to the commit
+    cache (`enter_cache_locked`), and raise `visible_ts` to one
+    below the queue's first `commit_ts`, or to `global_ts - 1`.
+13. Still under `commit_mu`, hand the next batch to the queue's
+    first commit. Then wake the next leader, the writers that
+    wait for the batch's `xid`s, and the batch's other members.
 14. Keep the `on_commit` functions for the entry point.
 15. Release the locks.
 16. Drop the temporary stores it dropped, queue its dropped
@@ -1057,8 +1058,13 @@ wrote can still hold locks from `sm1::lock_row` and
   versions, and they take no lock.
 - The record comes before the cache, so the cache never says
   "committed" of something the disk does not.
-- The cache comes before publication, so no snapshot can include
-  the commit while a lookup would miss it.
+- The cache and publication are one hold of `txn_mu`, which each
+  lookup of an `xid` takes. So no snapshot can include the commit
+  while a lookup would miss it. And no session can find the commit
+  by its `xid` before `visible_ts` covers it. A writer that waits
+  for the `xid` goes on by such a lookup, reads the row's newest
+  version, and then reads what belongs to the row, such as its
+  TOAST chunks, at `visible_ts` (dg issue 124).
 - A writer takes `commit_ts` before it leaves the active table,
   which §2.2 needs.
 - The claim and the join are one hold of `commit_mu`, so the
@@ -1576,7 +1582,7 @@ each `PREPARED` record:
 | --- | --- |
 | `alloc_mu` | the timestamp and object-id leases |
 | `seq_mu` | the Sequences' state and their leases; never held with `alloc_mu` |
-| `commit_mu` | the commit queue and `commit_leading`; a commit's claim of `commit_ts` and SSI check; `visible_ts`'s raise |
+| `commit_mu` | the commit queue and `commit_leading`; a commit's claim of `commit_ts` and SSI check; `visible_ts`'s raise, with `txn_mu` taken inside it |
 | `snap_mu` | `snapshots`, the registered begin snapshots |
 | `txn_mu` | `active`, `xid_owner`, the commit cache |
 | `ssi_mu` | `ssi_nodes`, `ssi_points`, `ssi_ranges`, `ssi_by_xid`, `ssi_restored` |

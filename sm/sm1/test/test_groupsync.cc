@@ -377,6 +377,45 @@ TEST_CASE("a commit is visible only once the WAL is synced past it") {
   REQUIRE(sm1::closedb(b) == 0);
 }
 
+TEST_CASE("a commit that has a status is visible") {
+  // Verify that no session finds a transaction committed before visible_ts
+  // covers it. A writer that waits for it goes on by its status, and then
+  // reads at visible_ts (dg issue 124, ../XCTMGR.md §8.2).
+  // 1. In each round, A writes a key. A thread asks for the status of A's
+  //    xid again and again, until it is committed, and then reads
+  //    visible_ts.
+  // 2. A commits.
+  // 3. visible_ts was at A's commit_ts or past it, in every round.
+  sync_fixture_t f;
+  sm1::session_t *a = f.first();
+  sm1_internal::db_t *db = f.db();
+  int early = 0;
+  for (int i = 0; i < 1000; i++) {
+    // 1.
+    REQUIRE(sm1::begin(a, sm1::xctlevel_t::read_committed) == 0);
+    REQUIRE(sm1::insert(a, f.store(), "k" + std::to_string(i), "v") == 0);
+    const uint64_t xid = a->xid;
+    std::atomic<bool> asking{false};
+    std::future<bool> covered = std::async(std::launch::async, [&] {
+      uint64_t commit_ts = 0;
+      while (sm1_internal::XCT_IN_FLIGHT ==
+             sm1_internal::xct_status(db, xid, &commit_ts)) {
+        asking = true;
+      }
+      return db->visible_ts.load() >= commit_ts;
+    });
+    while (!asking) {
+      std::this_thread::yield();
+    }
+    // 2.
+    int rc = sm1::commit(a);
+    // 3.
+    early += !covered.get();
+    REQUIRE(rc == 0);
+  }
+  CHECK(early == 0);
+}
+
 /*
  * The failed-sync child: make a store and write its storeid to
  * stdout, then commit "a" with its WAL sync failing, which aborts

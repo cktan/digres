@@ -548,8 +548,9 @@ being misjudged:
 - A transaction enters the active table no later than its xid
   allocation, before its first version reaches RocksDB.
 - At commit, the status record is written first. Then the xid
-  enters the commit cache and leaves the active table. Only then
-  is its `commit_ts` published. A reader that misses it in the
+  enters the commit cache and leaves the active table, and its
+  `commit_ts` is published in the same hold of `txn_mu`, so a
+  lookup sees both or neither. A reader that misses it in the
   active table finds it in the cache or `CF:txn`. A reader that
   still finds it there cannot hold a snapshot that includes the
   commit.
@@ -638,8 +639,10 @@ newest catalog version is a tombstone, and stays one.
 
 1. Require an active transaction. Refuse storeid 0 with
    `SM_ERR_INVALID`.
-2. Look the storeid up at the transaction's view. Fail with
-   `SM_ERR_NOTFOUND` if it is not live.
+2. Look the storeid up at the transaction's view. At READ
+   COMMITTED, look again at the newest state if it is not live
+   there: the store may be newer than the snapshot the statement
+   reads at. Fail with `SM_ERR_NOTFOUND` if it is not live.
 3. Refuse a store with a bulk load open into it: the load would
    ingest into a dropped store.
 4. For a temporary store, add it to `dropped` and stop. It goes
@@ -936,11 +939,12 @@ does these steps:
    alone does not. Then it calls `SyncWAL()`, which syncs every
    log up to the current one.
 4. If the write or the sync failed, abort the process (§8.3).
-5. Enter each member into the commit cache.
-6. Under `commit_mu`, raise `visible_ts`, and hand the next batch
-   to the queue's first commit, if any: `commit_leading` stays
-   set for it.
-7. Unlock. Wake the next leader first, then the batch's members.
+5. Under `commit_mu`, and in one hold of `txn_mu`, enter each
+   member into the commit cache, and raise `visible_ts`.
+6. Still under `commit_mu`, hand the next batch to the queue's
+   first commit, if any: `commit_leading` stays set for it.
+7. Unlock. Wake the next leader first, then the writers that wait
+   for the batch's xids, then the batch's members.
 
 A commit that joins the queue while no commit leads leads at
 once. Else it sleeps on a semaphore of its own, until a leader
