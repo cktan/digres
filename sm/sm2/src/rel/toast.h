@@ -25,12 +25,17 @@ constexpr uint16_t toast_relid = 0xFFFF;
 int toast_write(sm1::session_t *session, const toast_ptr_t &p,
                 std::string_view data, bool moved_in = false);
 
-/* Erase the chunks of the datum p names. */
+/*
+ * Erase the chunks of the datum p names, which a row held that the
+ * session has just updated or deleted.
+ */
 int toast_erase(sm1::session_t *session, const toast_ptr_t &p);
 
 /*
- * Read the datum p names into out: SM_ERR_NOTFOUND if none of it
- * is there, SM_ERR_CORRUPT if its chunks do not make its length.
+ * Read the datum p names into out, as the transaction sees the store,
+ * or else at the newest state, for a row read at its newest version:
+ * SM_ERR_NOTFOUND if none of it is there, SM_ERR_CORRUPT if its chunks
+ * do not make its length.
  */
 int toast_read(sm1::session_t *session, const toast_ptr_t &p, std::string &out);
 

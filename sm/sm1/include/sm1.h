@@ -1378,6 +1378,17 @@ int erase(session_t* session, uint64_t storeid,
           std::string_view key, rawpin_t* pin, std::string_view& old);
 
 /*
+ * sm1::erase of a key that belongs to a row this transaction has just
+ * updated or erased, as a chunk of a value the row held out of line
+ * does: every writer of the key writes the row first. The row's write
+ * was judged against the snapshot for both. So at READ COMMITTED the
+ * erase goes ahead against the newest version, where sm1::erase fails
+ * with SM_ERR_UPDATED until sm1::read_latest has read it. It is
+ * sm1::erase in all else, and at the other levels.
+ */
+int erase_owned(session_t* session, uint64_t storeid, std::string_view key);
+
+/*
  * sm1::erase of a row that moved to another key (../ROWSTORE.md
  * ../ROWSTORE.md §2.5): its tombstone is marked a move's. A reader sees it as any
  * tombstone. A writer that meets it as the key's newest version,

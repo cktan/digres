@@ -510,6 +510,8 @@ struct view_t {
  * of a key no version of was ever written (sm1::insert_new);
  * WRITE_MOVE a delete of a row that moved (sm1::erase_moved);
  * WRITE_SEAL a delete whose tombstone is sealed (sm1::erase_sealed);
+ * WRITE_DELETE_OWNED a delete of a key of a row the session wrote
+ * (sm1::erase_owned);
  * WRITE_INSERT_SEALED an insert of a sealed version
  * (sm1::insert_sealed); WRITE_INSERT_MOVED_IN an insert of a
  * moved-in version (sm1::insert_moved_in); WRITE_INSERT_TOMBSTONE an
@@ -522,6 +524,7 @@ enum write_op_t {
   WRITE_DELETE,
   WRITE_MOVE,
   WRITE_SEAL,
+  WRITE_DELETE_OWNED,
   WRITE_INSERT_SEALED,
   WRITE_INSERT_MOVED_IN,
   WRITE_INSERT_TOMBSTONE

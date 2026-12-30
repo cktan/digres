@@ -6157,16 +6157,16 @@ oid gave the same as PostgreSQL 18.6.
 
 ### dg issue 121: a write reports no row, but is done, over a new TOAST value
 
-**Open (P1), in progress since 2026-12-30, found 2026-12-30,
-reproduced on `c13d9f0d`.** At READ COMMITTED, statement B waits
-for A's write of a row. A writes a long value, which goes to
-TOAST, and commits. Then B:
+**Fixed 2026-12-30 (was P1).** Session B is at READ COMMITTED. A
+commits a long value, which goes to TOAST, after B's transaction
+began. Then B's statement on that row went wrong:
 
-- **reports `DELETE 0`, or `UPDATE 0`, and `RETURNING` gives no
-  row, but the row is deleted, or updated**;
-- or fails, if it reads the value: `could not read a value stored
-  out of line: toast: datum 4 is not there`. `SELECT ... FOR
-  UPDATE` fails so too.
+- **`DELETE 0`, or `UPDATE 0`, and `RETURNING` gave no row, but
+  the row was deleted, or updated**;
+- **`INSERT ... ON CONFLICT DO UPDATE` stopped the server** with
+  a segmentation fault;
+- a read of the value, `SELECT ... FOR UPDATE` too, failed with
+  `could not read a value stored out of line`.
 
 ```sql
 CREATE TABLE t (id int PRIMARY KEY, b text);
@@ -6176,23 +6176,26 @@ BEGIN; UPDATE t SET b = (SELECT string_agg(md5(g::text), '')
   FROM generate_series(1, 200) g) WHERE id = 2;
 -- B, which waits: DELETE FROM t WHERE id = 2;
 -- A: COMMIT;
--- B prints DELETE 0. The row is gone.
+-- B printed DELETE 0. The row was gone.
 ```
 
-- In a column store table, any update by A of a row in a row
-  group does it, if the row is over the TOAST threshold: the row
-  moves to the delta store, and its long values to TOAST.
+**Cause.** B works on the row's newest version, whose chunks are
+newer than B's snapshot.
 
-**Cause.** B reads the row's newest version, but its chunks at
-B's snapshot, which is older than A's commit: `toast_read()`
-gives `SM_ERR_NOTFOUND`. For the write, read from the code and
-not traced: sm puts the write, then fails with that code as it
-erases the old value, and `write_result()` in `smstore.c` takes
-the code for a row that is gone.
+1. sm wrote the row, and then erased its chunks with
+   `sm1::erase`. sm1 refused with `SM_ERR_UPDATED`, as for a row
+   that B has not read again.
+2. digres took the code for the row's own, so the executor locked
+   the row and tried again. It found its own write, and passed
+   over the row. `ON CONFLICT` has no old row to try with.
+3. `toast_read()` looked for the chunks at the snapshot alone.
 
-**What closes it.** A read and an erase of a value of the newest
-version that see its chunks. And a code of its own for a chunk
-that is missing, which digres reports as an error.
+**What closed it.** `sm1::erase_owned` erases a key of a row that
+the transaction has just written, with no second judgement. A
+fetch that finds nothing at the snapshot reads at the newest
+state ([`sm/TOAST.md`](sm/TOAST.md) §2.9). Tests:
+`dg/test/toast_latest.sh`, `sm/rel/test/test_toast.rel`, and unit
+tests of sm1 and sm2.
 
 ### dg issue 122: `smstore_relation_now()` misreports a dropped table as a view
 

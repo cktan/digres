@@ -8,9 +8,7 @@
 #    row, or locks it, for each case below; B's statement on each waits.
 # 2. A commits. B's FOR UPDATE of row 3 gives the row A updated, and that of
 #    row 4, whose id A changed, no row: B tests its WHERE again.
-# 3. B's DELETE of row 6, which A deleted, finds none. No statement of B's
-#    reads or writes a long value that A wrote: that fails, in a row store
-#    table too (dg issue 121).
+# 3. B's DELETE of row 6, which A deleted, finds none.
 # 4. A rolls back. B's UPDATE of row 5, its FOR UPDATE of row 7, and its
 #    DELETE of row 8, which A held FOR UPDATE, give the rows as loaded.
 # Sourced by server.sh, using its server, held and background sessions.

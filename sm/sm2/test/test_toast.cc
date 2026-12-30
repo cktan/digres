@@ -685,6 +685,65 @@ TEST_CASE("a snapshot reads the datum it saw, and a later one finds it gone") {
   sm2::rel_close(rb);
 }
 
+TEST_CASE("a row read at its newest version has its datum read and erased") {
+  // Verify that a datum committed after a READ COMMITTED transaction
+  // began is read, and erased with its row, once the row is read at its
+  // newest version (dg issue 121).
+  // For a delete, and for an update to a short value:
+  // 1. A short row is committed. Session A begins a statement and reads
+  //    it; session B updates it to a long datum and commits.
+  // 2. A's write fails with SM_ERR_UPDATED. A reads the newest version,
+  //    and the datum its pointer names.
+  // 3. A writes again: it succeeds, A's statement still reads the
+  //    datum, and no chunk is left once A commits.
+  db_t db;
+  sm1::session_t *a = db.open(), *b = db.open();
+  sm2::rel_t *ra = open_rel(db, a), *rb = open_rel(db, b);
+  const std::string text = text_of(20000);
+  for (bool erase : {true, false}) {
+    CAPTURE(erase);
+    REQUIRE(sm1::begin(b, sm1::xctlevel_t::read_committed) == 0);
+    uint64_t rowno = insert(rb, {1, "v1", std::nullopt});
+    REQUIRE(sm1::commit(b) == 0);
+
+    REQUIRE(sm1::begin(a, sm1::xctlevel_t::read_committed) == 0);
+    sm1::stmt_t outer;
+    REQUIRE(sm1::stmt_begin(a, outer) == 0);
+    read(ra, rowno);
+    REQUIRE(sm1::begin(b, sm1::xctlevel_t::read_committed) == 0);
+    datums_t big({1, text, std::nullopt});
+    REQUIRE(sm2::rel_update(rb, sm2::id_key(rowno), rowno, big.d, big.null) ==
+            0);
+    REQUIRE(sm1::commit(b) == 0);
+
+    datums_t v3({1, "v3", std::nullopt});
+    auto write = [&] {
+      return erase ? sm2::rel_delete(ra, sm2::id_key(rowno))
+                   : sm2::rel_update(ra, sm2::id_key(rowno), rowno, v3.d,
+                                     v3.null);
+    };
+    CHECK(write() == -1);
+    CHECK(sm1::errnum() == sm1::SM_ERR_UPDATED);
+    std::string_view tuple;
+    REQUIRE(sm2::rel_read_latest(ra, sm2::id_key(rowno), tuple) == 0);
+    const std::string ptr = *held(std::string(tuple), 1);
+    std::string out;
+    REQUIRE_MESSAGE(sm2::toast_fetch(ra, ptr, out) == 0, sm1::errmsg());
+    CHECK(out == text);
+
+    REQUIRE_MESSAGE(write() == 0, sm1::errmsg());
+    REQUIRE_MESSAGE(sm2::toast_fetch(ra, ptr, out) == 0, sm1::errmsg());
+    CHECK(out == text);
+    REQUIRE(sm1::stmt_end(a, outer) == 0);
+    REQUIRE(sm1::commit(a) == 0);
+    REQUIRE(sm1::begin(a, sm1::xctlevel_t::read_committed) == 0);
+    CHECK(chunks(db, a) == 0);
+    REQUIRE(sm1::commit(a) == 0);
+  }
+  sm2::rel_close(ra);
+  sm2::rel_close(rb);
+}
+
 TEST_CASE("an update sm1 refuses writes no chunk") {
   // Verify the row is written before its chunks (SM2_DESIGN.md
   // ../TOAST.md §2), so SM_ERR_UPDATED leaves nothing to roll back.

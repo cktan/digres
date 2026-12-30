@@ -323,6 +323,35 @@ TEST_CASE("read_newest: past the snapshot, naming a running writer") {
   REQUIRE(sm1::closedb(r) == 0);
 }
 
+TEST_CASE("erase_owned erases a version newer than the snapshot") {
+  // Verify that sm1::erase_owned, of a key of a row whose own write was
+  // judged, is not judged again at READ COMMITTED, and is at the other
+  // levels.
+  // 1. T begins at READ COMMITTED. Another transaction changes "x".
+  // 2. T's sm1::erase of "x" fails with SM_ERR_UPDATED; its
+  //    sm1::erase_owned of it succeeds, and once more finds no key.
+  // 3. T commits: "x" is gone.
+  // 4. At REPEATABLE READ, the same erase of "y" is a conflict.
+  latest_fixture_t f;
+  sm1::session_t *t = f.open();
+  REQUIRE(sm1::begin(t, sm1::xctlevel_t::read_committed) == 0);
+  commit_from_other(f, "x", "1");
+  CHECK(sm1::erase(t, g_store, "x") == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_UPDATED);
+  REQUIRE_MESSAGE(sm1::erase_owned(t, g_store, "x") == 0, sm1::errmsg());
+  CHECK(sm1::erase_owned(t, g_store, "x") == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_NOTFOUND);
+  REQUIRE(sm1::commit(t) == 0);
+
+  REQUIRE(sm1::begin(t, sm1::xctlevel_t::repeatable_read) == 0);
+  std::string_view v;
+  CHECK(sm1::read(t, g_store, "x", v) == 1);
+  commit_from_other(f, "y", "1");
+  CHECK(sm1::erase_owned(t, g_store, "y") == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_CONFLICT);
+  REQUIRE(sm1::closedb(t) == 0);
+}
+
 TEST_CASE("view_latest: reads see the newest committed state while on") {
   // Verify sm1::view_latest at repeatable read and serializable: a read
   // and a cursor see a version committed after the snapshot, and the
