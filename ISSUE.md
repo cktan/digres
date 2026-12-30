@@ -7764,7 +7764,8 @@ entries.
 
 ### dg issue 141: `GRANT ... ON ALL TABLES IN SCHEMA` fails
 
-**Open (P2). Reproduced 2026-12-30.**
+**Open (P2), in progress since 2026-12-30. Reproduced
+2026-12-30.**
 
 ```sql
 create table g (a int);
