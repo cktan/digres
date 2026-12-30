@@ -9,6 +9,8 @@
  */
 #include <math.h>
 
+#include <algorithm>
+
 #include "error.h"
 #include "ty_decimal.h"
 
@@ -211,6 +213,8 @@ int power_int(const ty_dec128_t *base, int64_t exp, int exp_scale,
     }
     ty_int128_t one = 1;
 
+    // 1 has a digit before the point, so at most 35 places.
+    rscale = std::min(rscale, max_scale - 1);
     if (0 != ty_dec128_scale_up(&one, 0, rscale)) {
       return -1;
     }

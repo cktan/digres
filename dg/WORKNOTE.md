@@ -15103,3 +15103,23 @@ measures of the moves into ty, steps 458 to 464.
 - **Left**: `IN` of more than one interval gives no bound. It is
   right, and reads each row group.
 - **Test**: `test/columnar_filter.sql`.
+
+## 549. A cast to decimal64 takes the typmod, and rounds once
+
+- **Was**: a cast of a `decimal128` to `numeric(17,5)` fitted it
+  to 17 digits, and a length coercion then rounded that to 5
+  places. `1.0000049999999999999` became 1.00001 (issue 1.64 in
+  ISSUE.md). So did a cast of a `float4`, `float8` or `jsonb`.
+- **Now**: these casts have a second argument, the typmod
+  (`d64_cast()`), as PostgreSQL lets a cast function have. The
+  parser then adds no length coercion.
+- **New functions, not new arguments**: a stored expression calls
+  its function by OID, with one argument. The OIDs 8392, 8396,
+  8397 and 8425 stay as they are, and the casts use 8456 to 8459.
+  To change the old ones made an old view fail with `function
+  8392 has no argument defaults`.
+- **Message**: 21 digits into `numeric(10,2)` now give `numeric
+  field overflow`, as in PostgreSQL. It was `value overflows
+  numeric format`; the SQLSTATE, 22003, is the same.
+- **Test**: `test/select_numeric.sql`, which calls an old one
+  too, and `numbin` in `server.sh`.

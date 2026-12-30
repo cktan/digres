@@ -10372,4 +10372,22 @@
 { oid => '8416', descr => 'minimum value of all numeric input values',
   proname => 'min', prokind => 'a', proisstrict => 'f', prorettype => 'decimal64',
   proargtypes => 'decimal64', prosrc => 'aggregate_dummy' },
+# The casts that round to a typmod: 8392, 8396, 8397 and 8425 stay for the
+# expressions stored with them.
+{ oid => '8456', descr => 'convert decimal128 to decimal64, rounded to a typmod',
+  proname => 'decimal64', prorettype => 'decimal64',
+  proargtypes => 'decimal128 int4',
+  prosrc => 'decimal128_decimal64_typmod' },
+{ oid => '8457', descr => 'convert float4 to decimal64, rounded to a typmod',
+  proname => 'decimal64', prorettype => 'decimal64',
+  proargtypes => 'float4 int4',
+  prosrc => 'float4_decimal64_typmod' },
+{ oid => '8458', descr => 'convert float8 to decimal64, rounded to a typmod',
+  proname => 'decimal64', prorettype => 'decimal64',
+  proargtypes => 'float8 int4',
+  prosrc => 'float8_decimal64_typmod' },
+{ oid => '8459', descr => 'convert jsonb to decimal64, rounded to a typmod',
+  proname => 'decimal64', prorettype => 'decimal64',
+  proargtypes => 'jsonb int4',
+  prosrc => 'jsonb_decimal64_typmod' },
 ]

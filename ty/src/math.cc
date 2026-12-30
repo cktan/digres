@@ -13,6 +13,7 @@
 
 #include <math.h>
 
+#include <algorithm>
 #include <cfloat>
 #include <cmath>
 #include <stdio.h>
@@ -311,14 +312,25 @@ int ty_dec128_log(const ty_dec128_t *base, const ty_dec128_t *a, int rscale,
   return ty_dec128_from_double(q, rscale, result);
 }
 
+/* rscale, or fewer places if those and the digits of whole, the part of a
+ * value before the point, are more than 36 digits. */
+static int places_beside(ty_int128_t whole, int rscale) {
+  char dig[48];
+  int n = whole == 0 ? 0 : digits_of(magnitude(whole), dig);
+
+  return std::min(rscale, TY_DEC128_MAX_DIGITS - n);
+}
+
 /*
- * *result = base^n at rscale places, for an integer n.
+ * *result = base^n at rscale places, for an integer n; fewer, if the power
+ * would have more than 36 digits.
  * 1. Multiply base's value n times in 128 bits, while it fits: the power
  *    is then exact, at the scale base's scale times |n|.
  * 2. Else take it in double.
  * 3. For a negative n, divide 1 by the exact power, or take the long
  *    double's.
- * The base is not zero.
+ * The base is not zero. An exact power has at most 36 digits, so to give up
+ * places never rounds it.
  */
 int ty_dec128_pow_int(const ty_dec128_t *base, int64_t n, int rscale,
                       ty_dec128_t *result) {
@@ -350,10 +362,18 @@ int ty_dec128_pow_int(const ty_dec128_t *base, int64_t n, int rscale,
                           result);
   }
   if (n < 0) {
-    ty_dec128_t one = {1, 0};
-    return ty_dec128_div(&one, &p, rscale, false, result);
+    ty_dec128_t one = {1, 0}, whole;
+
+    if (ty_dec128_div(&one, &p, 0, true, &whole) != 0) {
+      return -1;
+    }
+    return ty_dec128_div(&one, &p, places_beside(whole.value, rscale), false,
+                         result);
   }
-  return ty_dec128_round(&p, rscale, result);
+  ty_dec128_t whole;
+
+  (void)ty_dec128_trunc(&p, 0, &whole);
+  return ty_dec128_round(&p, places_beside(whole.value, rscale), result);
 }
 
 /*

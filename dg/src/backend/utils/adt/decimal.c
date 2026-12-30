@@ -2390,9 +2390,29 @@ Datum decimal64_decimal128(PG_FUNCTION_ARGS) {
   PG_RETURN_NUMERIC(d64_numeric(PG_GETARG_DATUM(0)));
 }
 
+/*
+ * num, the argument of a cast to decimal64, under typmod, the cast's:
+ * rounded once, to the typmod's scale.  With no typmod, places are rounded
+ * away to fit 17 digits.  To fit the 17 digits first, and then the typmod,
+ * would round twice.  The casts use the functions that take a typmod; an
+ * expression stored before those were made calls the ones that take none,
+ * with a length coercion after it.
+ */
+static Datum d64_cast(Datum num, int32 typmod) {
+  ty_dec128_t a = dec_ty(DatumGetNumeric(num));
+
+  (void)dec_apply_typmod(&a, typmod, NULL);
+  return d64_from_dec(a);
+}
+
 /* decimal128 to decimal64: places rounded away to fit 17 digits. */
 Datum decimal128_decimal64(PG_FUNCTION_ARGS) {
   return d64_from_dec(dec_ty(PG_GETARG_NUMERIC(0)));
+}
+
+/* decimal128 to decimal64, rounded to a typmod. */
+Datum decimal128_decimal64_typmod(PG_FUNCTION_ARGS) {
+  return d64_cast(PG_GETARG_DATUM(0), PG_GETARG_INT32(1));
 }
 
 /* int2 to decimal64. */
@@ -2417,11 +2437,23 @@ Datum float4_decimal64(PG_FUNCTION_ARGS) {
   return d64_from_dec(dec_ty(DatumGetNumeric(num)));
 }
 
+/* float4 to decimal64, rounded to a typmod. */
+Datum float4_decimal64_typmod(PG_FUNCTION_ARGS) {
+  return d64_cast(DirectFunctionCall1(float4_numeric, PG_GETARG_DATUM(0)),
+                  PG_GETARG_INT32(1));
+}
+
 /* float8 to decimal64, as to numeric. */
 Datum float8_decimal64(PG_FUNCTION_ARGS) {
   Datum num = DirectFunctionCall1(float8_numeric, PG_GETARG_DATUM(0));
 
   return d64_from_dec(dec_ty(DatumGetNumeric(num)));
+}
+
+/* float8 to decimal64, rounded to a typmod. */
+Datum float8_decimal64_typmod(PG_FUNCTION_ARGS) {
+  return d64_cast(DirectFunctionCall1(float8_numeric, PG_GETARG_DATUM(0)),
+                  PG_GETARG_INT32(1));
 }
 
 /* decimal64 to int2, as numeric's. */
@@ -2559,6 +2591,12 @@ Datum jsonb_decimal64(PG_FUNCTION_ARGS) {
   Datum num = DirectFunctionCall1(jsonb_numeric, PG_GETARG_DATUM(0));
 
   return d64_from_dec(dec_ty(DatumGetNumeric(num)));
+}
+
+/* jsonb to decimal64, rounded to a typmod. */
+Datum jsonb_decimal64_typmod(PG_FUNCTION_ARGS) {
+  return d64_cast(DirectFunctionCall1(jsonb_numeric, PG_GETARG_DATUM(0)),
+                  PG_GETARG_INT32(1));
 }
 
 /* decimal64 to money, as numeric's. */

@@ -11,6 +11,8 @@
 
 #include <string.h>
 
+#include <algorithm>
+
 #include "error.h"
 #include "ty_hash.h"
 
@@ -721,35 +723,38 @@ int ty_dec64_div(const ty_dec64_t *a, const ty_dec64_t *b, int rscale,
   return ty_dec64_from_dec128(&q, result);
 }
 
+/* The number of decimal digits of v; 0 has one. */
+static int digits128(ty_int128_t v) {
+  int digits = 1;
+
+  for (; v >= 10 || v <= -10; v /= 10) {
+    digits++;
+  }
+  return digits;
+}
+
 /*
  * *result = a, a decimal128, fitted to a decimal64.
- * 1. If the scale is above 17, round to 17 places.
- * 2. If there are more than 17 digits and places to spare, round away the
- *    extra digits as places, and one place more if rounding up adds a digit.
- * 3. If there are still more than 17 digits, fail.
+ * 1. Find how many places to round away: those past 17, or as many as
+ *    there are digits past 17, if that is more, but no more than a has.
+ * 2. Round them away at once: a value rounded twice can be 1 too high.
+ * 3. If rounding up made an 18th digit, the value is 10^17: drop a zero
+ *    past the point.
+ * 4. If there are still more than 17 digits, fail.
  */
 int ty_dec64_from_dec128(const ty_dec128_t *a, ty_dec64_t *result) {
   ty_int128_t v = a->value;
   int s = a->scale;
 
-  if (s > TY_DEC64_MAX_SCALE) {
-    v = drop_places128(v, s - TY_DEC64_MAX_SCALE, false);
-    s = TY_DEC64_MAX_SCALE;
-  }
-  int digits = 1;
-  for (ty_int128_t t = v; t >= 10 || t <= -10; t /= 10) {
-    digits++;
-  }
-  if (digits > TY_DEC64_MAX_DIGITS && digits - TY_DEC64_MAX_DIGITS <= s) {
-    int excess = digits - TY_DEC64_MAX_DIGITS;
-    v = drop_places128(v, excess, false);
-    s -= excess;
-    digits = 1;
-    for (ty_int128_t t = v; t >= 10 || t <= -10; t /= 10) {
-      digits++;
-    }
-    if (digits > TY_DEC64_MAX_DIGITS && s > 0) {
-      v = drop_places128(v, 1, false);
+  int drop =
+      std::max(s - TY_DEC64_MAX_SCALE, digits128(v) - TY_DEC64_MAX_DIGITS);
+
+  drop = std::min(drop, s);
+  if (drop > 0) {
+    v = drop_places128(v, drop, false);
+    s -= drop;
+    if (s > 0 && (v > d64_max || v < -d64_max)) {
+      v /= 10;
       s--;
     }
   }
@@ -791,7 +796,9 @@ int ty_dec128_factorial(int64_t n, ty_dec128_t *result) {
  * 3. Else num = |operand - low| and den = |high - low|, put to one scale.
  * 4. floor(num * count / den) is made by the bits of count: a quotient
  *    and a remainder, doubled each bit, with num added for a one bit.
- *    num is below den, so no step passes 128 bits.
+ *    num and the remainder are below den, but twice either may pass 128
+ *    bits: so each step compares with what is left to den, and adds only
+ *    a sum that is below den.
  */
 int ty_dec128_width_bucket(const ty_dec128_t *operand, const ty_dec128_t *b1,
                            const ty_dec128_t *b2, int32_t count,
@@ -831,16 +838,18 @@ int ty_dec128_width_bucket(const ty_dec128_t *operand, const ty_dec128_t *b1,
   u128 rem = 0;
   for (int bit = 30; bit >= 0; bit--) {
     q *= 2;
-    rem *= 2;
-    if (rem >= y) {
-      rem -= y;
+    if (rem >= y - rem) {
+      rem -= y - rem;
       q++;
+    } else {
+      rem *= 2;
     }
     if ((count >> bit) & 1) {
-      rem += x;
-      if (rem >= y) {
-        rem -= y;
+      if (rem >= y - x) {
+        rem -= y - x;
         q++;
+      } else {
+        rem += x;
       }
     }
   }

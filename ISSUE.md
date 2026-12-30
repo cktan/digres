@@ -2359,9 +2359,9 @@ has its own, which ends with it.
 
 ### 1.61 `width_bucket()` of `numeric` can return a wrong bucket
 
-**Open (P2), in progress since 2026-12-30, found by a review of
-`ty/` at `40acb604`, and reproduced in SQL.** This gives 1, with no error, and PostgreSQL
-gives 4:
+**Fixed 2026-12-30 (was P2), found by a review of `ty/` at
+`40acb604`, and reproduced in SQL.** This gave 1, with no error,
+and PostgreSQL gives 4:
 
 ```sql
 SELECT width_bucket(999999999999999999.000000000000000000
@@ -2370,21 +2370,23 @@ SELECT width_bucket(999999999999999999.000000000000000000
                     330000000000000000000::numeric(36,0), 1000);
 ```
 
-**Cause.** [`ty_dec128_width_bucket()`][width-bucket] puts the
-operand and the bounds to one scale. The divisor can then be just
-below 2^128, and `rem *= 2` and `rem += x` wrap.
+**Cause.** `ty_dec128_width_bucket()` puts the operand and the
+bounds to one scale. The divisor can then be just below 2^128,
+and `rem *= 2` and `rem += x` wrapped.
 
-**What closes it.** Compare before the double and the add (`rem
->= y - rem`, `rem >= y - x`). Add the case to
-`ty/test/test_decscale.cc` and to `dg/test`.
+**Fix.** It compares with what is left to the divisor before it
+doubles and before it adds, so no step passes 128 bits.
 
-[width-bucket]: ty/src/decimal.cc#L834
+**Tests.** `ty/test/test_decimal.cc` and
+`dg/test/select_numeric.sql`. Of 5,000 random calls, each that
+gives a bucket gives PostgreSQL's; 112 whose differences pass 36
+digits are an error, as before.
 
 ### 1.62 A power of `numeric` fails when its exponent has many places
 
-**Open (P2), in progress since 2026-12-30, found by a review of
-`ty/` at `40acb604`, and reproduced in SQL.** Both fail with `value overflows numeric
-format`. PostgreSQL gives 1000000000000 and 1:
+**Fixed 2026-12-30 (was P2), found by a review of `ty/` at
+`40acb604`, and reproduced in SQL.** Both failed with `value
+overflows numeric format`. PostgreSQL gives 1000000000000 and 1:
 
 ```sql
 SELECT 1000000 ^ 2.000000000000000000000000000000;
@@ -2392,17 +2394,18 @@ SELECT 7 ^ 0.000000000000000000000000000000000000;
 ```
 
 **Cause.** The result takes the scale of the exponent.
-[`ty_dec128_pow_int()`][pow-int] and
-[`power_int()`][power-int], for an exponent of 0, then refuse a
-result of more than 36 digits. `ty_decimal.h` promises fewer
-places in that case.
+`ty_dec128_pow_int()` and `power_int()`, for an exponent of 0,
+refused a result of more than 36 digits. A small base to a
+negative power failed too, as `0.1 ^ -35`.
 
-**What closes it.** Lower the scale until the result has 36
-digits. Add both cases to `ty/test/test_decscale.cc` and to
-`dg/test`.
+**Fix.** The result has as many places as fit 36 digits, as
+`ty_decimal.h` promises. The digits given up are zeros, or those
+of a quotient, which is rounded once.
 
-[pow-int]: ty/src/math.cc#L356
-[power-int]: ty/src/decscale.cc#L214
+**Tests.** `ty/test/test_decscale.cc` and
+`dg/test/select_numeric.sql`. Four lines of
+`ty/test/decscale_known.txt` recorded the error. They now have
+the value, which PostgreSQL 18.6 gives too.
 
 ### 1.63 A `numeric` in base 16, 8 or 2 refuses `_` after its prefix
 
@@ -2422,22 +2425,45 @@ digit follows it. Add the cases to `ty/test/test_decin.cc` and to
 
 ### 1.64 A `numeric` cut to 17 digits or fewer is rounded twice
 
-**Open (P2), in progress since 2026-12-30, found by a review of
-`ty/` at `40acb604`, and reproduced in SQL.** The last digit can be 1 too high. This gives
-`2.1255536701376998`, and the right value ends in `7`:
+**Fixed 2026-12-30 (was P2), found by a review of `ty/` at
+`40acb604`, and reproduced in SQL.** The last digit could be 1
+too high. It was wider than this issue first said: each value of
+more than 17 digits that became a `numeric(p, s)` of p at most
+17 could be wrong, in a cast, an `INSERT`, an `UPDATE` or an
+`ALTER COLUMN TYPE`.
 
 ```sql
 SELECT 2.1255536701376997450::numeric(36,19)::numeric(17,16);
+  -- gave 2.1255536701376998, and the right value ends in 7
+SELECT 0.4999999999999999999::numeric(17,0);
+  -- gave 1, and the right value is 0
 ```
 
-**Cause.** [`ty_dec64_from_dec128()`][dec64-from] rounds to 17
-places, and then rounds that to 17 digits. The first can make a
-half that the second rounds up.
+**Cause.** Two places rounded twice:
 
-**What closes it.** Find how many places go in all, and round
-once. Add the case to `ty/test` and to `dg/test`.
+1. `ty_dec64_from_dec128()` rounded to 17 places, and then
+   rounded that to 17 digits.
+2. A cast to `decimal64` fitted the value to 17 digits, and then
+   a second function, the length coercion, rounded that to the
+   typmod.
 
-[dec64-from]: ty/src/decimal.cc#L736
+**Fix.**
+
+1. `ty_dec64_from_dec128()` finds how many places go in all, and
+   rounds once.
+2. The casts of a `decimal128`, `float4`, `float8` and `jsonb` to
+   `decimal64` take the typmod, and round once to it. The parser
+   then adds no length coercion, so a cast is one call, not two.
+
+**Left.** An expression that an older digres stored, in a view, a
+default, a `CHECK` or an index, calls the old functions, which
+stay. It rounds twice until it is made again. A new query does
+not use an old index on such a cast, as the two expressions
+differ. Values that are stored already do not change.
+
+**Tests.** `ty/test/test_decimal.cc` and
+`dg/test/select_numeric.sql`. 6,000 random casts give
+PostgreSQL's text. The sm layers have no such cast.
 
 ### 1.65 A column chunk or a filter made by hand can read past its end
 
@@ -7117,6 +7143,27 @@ fx has no `ss_currentRelation`, and gave that error already.
 builds of the old code. It is not in `dg/test/colcursor.sh`, as
 this issue first asked: that file tests a benchmark's script. sm
 and fx have no cursors of SQL, so their tests cannot express it.
+
+### dg issue 132: a cast of a JSON null to `numeric(p, s)` is an error
+
+**Open (P3), found 2026-12-30 while issue 1.64 was fixed, and
+reproduced in SQL.** With a p of at most 17, or none, this fails
+with `function 0xb6a2198ba1f4 returned NULL`:
+
+```sql
+SELECT 'null'::jsonb::numeric(17,2);
+```
+
+PostgreSQL gives NULL. `numeric(36,2)` and `int4` are right.
+
+**Cause.** [`jsonb_decimal64()`][jsonb-d64], and
+`jsonb_decimal64_typmod()` after it, call `jsonb_numeric()` by
+`DirectFunctionCall1()`, which refuses a NULL result.
+
+**What closes it.** Return NULL if `jsonb_numeric()` does. Add
+the case to `dg/test/select_jsonb_numbers.sql`.
+
+[jsonb-d64]: dg/src/backend/utils/adt/decimal.c#L2590
 
 ## 4. RocksDB: known issues
 

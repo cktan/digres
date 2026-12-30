@@ -5436,7 +5436,7 @@ build/numbin "host=$work port=$port dbname=postgres" > "$work/numbin.out" 2>&1
 cat > "$work/numbin.expected" <<'OUT'
 insert into nb values ($1, $2): INSERT 0 1
 insert into nb (b) values ($1): INSERT 0 1
-insert into nb (a) values ($1): value overflows numeric format
+insert into nb (a) values ($1): numeric field overflow
 delete from nb where b = $1 * 2 - $1: DELETE 1
 select a, b, a * b, sum(a) over (), -a from nb:
   a: oid 1700 nd=3 w=1 pos dscale=2 digits=1,2345,6800

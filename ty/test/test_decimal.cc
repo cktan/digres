@@ -977,7 +977,8 @@ TEST_CASE("decimal128 exp, ln, log and powers") {
 // 1. Take 0!, 5! and 32!; 33! and a negative fail.
 // 2. Take width_bucket: 5.35 in 0.024 to 10.06 in 5 is 3; before is 0;
 //    at the top is count + 1; a reversed range counts down.
-// 3. Take bad bounds and a bad count: TY_ERR_INVALID.
+// 3. Take a range that is just below 2^128 at the operand's scale.
+// 4. Take bad bounds and a bad count: TY_ERR_INVALID.
 TEST_CASE("decimal128 factorial and width_bucket") {
   ty_dec128_t r;
   int64_t bucket = -1;
@@ -1015,7 +1016,15 @@ TEST_CASE("decimal128 factorial and width_bucket") {
   CHECK(0 == ty_dec128_width_bucket(&op, &one, &ten, 9, &bucket));
   CHECK(5 == bucket);
 
-  // 3. Take bad bounds and a bad count: TY_ERR_INVALID.
+  // 3. Take a range that is just below 2^128 at the operand's scale:
+  //    (10^18 - 1) / (3.3 * 10^20) * 1000 is 3.03, so bucket 4.
+  ty_dec128_t zero = {0, 0};
+  ty_dec128_t top = {33 * ten_to(19), 0};
+  op = {(ten_to(18) - 1) * ten_to(18), 18};
+  CHECK(0 == ty_dec128_width_bucket(&op, &zero, &top, 1000, &bucket));
+  CHECK(4 == bucket);
+
+  // 4. Take bad bounds and a bad count: TY_ERR_INVALID.
   CHECK(-1 == ty_dec128_width_bucket(&op, &one, &one, 5, &bucket));
   CHECK(TY_ERR_INVALID == ty_errnum());
   CHECK(-1 == ty_dec128_width_bucket(&op, &one, &ten, 0, &bucket));
@@ -1025,7 +1034,8 @@ TEST_CASE("decimal128 factorial and width_bucket") {
 // Verify the fit of a decimal128 to a decimal64.
 // 1. A value that fits is itself.
 // 2. Places past 17 are rounded; digits past 17 push out places.
-// 3. An integer part of more than 17 digits fails with TY_ERR_RANGE.
+// 3. The value is rounded once, not to 17 places and then to 17 digits.
+// 4. An integer part of more than 17 digits fails with TY_ERR_RANGE.
 TEST_CASE("decimal64 from decimal128 rounds places to fit 17 digits") {
   ty_dec64_t r;
   ty_int128_t big = ten_to(36) - 1;
@@ -1045,7 +1055,18 @@ TEST_CASE("decimal64 from decimal128 rounds places to fit 17 digits") {
   CHECK(0 == ty_dec64_from_dec128(&a, &r));
   CHECK(10000000000000000 == r.value);
 
-  // 3. An integer part of more than 17 digits fails with TY_ERR_RANGE.
+  // 3. 2.1255536701376997450 is below the half of its 17th digit. A value
+  //    that rounds up to 18 digits gives up one place more.
+  a = {(ty_int128_t)2125553670137699745 * 10, 19};
+  CHECK(0 == ty_dec64_from_dec128(&a, &r));
+  CHECK(21255536701376997 == r.value);
+  CHECK(16 == r.scale);
+  a = {-(ty_int128_t)9999999999999999995ULL, 19};
+  CHECK(0 == ty_dec64_from_dec128(&a, &r));
+  CHECK(-10000000000000000 == r.value);
+  CHECK(16 == r.scale);
+
+  // 4. An integer part of more than 17 digits fails with TY_ERR_RANGE.
   a = {ten_to(18), 0};
   CHECK(-1 == ty_dec64_from_dec128(&a, &r));
   CHECK(TY_ERR_RANGE == ty_errnum());

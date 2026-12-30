@@ -77,7 +77,8 @@ std::string variance(const ty_dec128_t &a, const ty_dec128_t &b) {
 // 1. The scale of a quotient, a root and a logarithm: 16 digits, and not
 //    below the arguments' scales.
 // 2. The power: zero's, a whole one, 1 and -1 to a large one (at once, not
-//    by a billion products), a real one, and its errors.
+//    by a billion products), a real one, and its errors. An exponent of
+//    many places gives as many as fit 36 digits.
 // 3. A typmod rounds, and refuses too many digits.
 // 4. The casts round, and refuse what does not fit; the digits of a value.
 TEST_CASE("a decimal's scales, power, typmod and casts") {
@@ -112,6 +113,21 @@ TEST_CASE("a decimal's scales, power, typmod and casts") {
   a = dec("10"), b = dec("100");
   CHECK(-1 == ty_dec128_power(&a, &b, &r));
   CHECK(TY_ERR_RANGE == ty_errnum());
+  a = dec("1000000"), b = dec("2.000000000000000000000000000000");
+  CHECK(result(ty_dec128_power(&a, &b, &r), r) ==
+        "1000000000000.00000000000000000000000");
+  a = dec("-0.001"), b = dec("-3.000000000000000000000000000000");
+  CHECK(result(ty_dec128_power(&a, &b, &r), r) ==
+        "-1000000000.00000000000000000000000000");
+  a = dec("3"), b = dec("-1.00000000000000000000000000000000000");
+  CHECK(result(ty_dec128_power(&a, &b, &r), r) ==
+        "0.33333333333333333333333333333333333");
+  b = dec("0.000000000000000000000000000000000000");
+  for (const char *base : {"7", "0", "-7"}) {
+    a = dec(base);
+    CHECK(result(ty_dec128_power(&a, &b, &r), r) ==
+          "1.00000000000000000000000000000000000");
+  }
 
   // 3. A typmod.
   a = dec("1.25");

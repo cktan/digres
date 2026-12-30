@@ -60,6 +60,41 @@ SELECT sum(x), avg(x) FROM (VALUES (NULL::int8), (NULL)) v(x);
 SELECT var_pop(x) FROM (VALUES (1.97265625), (1.875), (3.44921875), (3.43359375), (0.61328125), (0.40234375), (2.00390625), (3.109375)) v(x);
 SELECT i, sum(x) OVER w, avg(x) OVER w FROM (VALUES (1, 9223372036854775807::int8), (2, 5), (3, NULL), (4, NULL), (5, -7), (6, -9223372036854775808)) v(i, x) WINDOW w AS (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW);
 SELECT x, round(x, 1), round(x), round(x, -2), trunc(x, 1), trunc(x), trunc(x, -2), ceil(x), floor(x), to_char(x, '999,999.99'), bool_and(ceil(x)::text = ceil(x::decimal128)::text AND ceiling(x)::text = ceiling(x::decimal128)::text AND floor(x)::text = floor(x::decimal128)::text AND round(x, 1)::text = round(x::decimal128, 1)::text AND round(x)::text = round(x::decimal128)::text AND round(x, -2)::text = round(x::decimal128, -2)::text AND trunc(x, 1)::text = trunc(x::decimal128, 1)::text AND trunc(x)::text = trunc(x::decimal128)::text AND trunc(x, -2)::text = trunc(x::decimal128, -2)::text AND to_char(x, '999,999.99') = to_char(x::decimal128, '999,999.99')) OVER () FROM (VALUES (1234.567), (-0.05), (99.95), (-151.25), (-149.5), (149.5), (-7), (9999999999999999.9)) v(x);
+
+-- Verify width_bucket() is right where the bounds, at the operand's
+-- scale, are just below 2^128 (issue 1.61).
+-- 1. Take a range of 3.3 * 10^20 and an operand of 18 places.
+SELECT width_bucket(999999999999999999.000000000000000000, 0, 330000000000000000000, 1000);
+
+-- Verify a power whose exponent has many places gives as many places as
+-- fit 36 digits, and is no error (issue 1.62).
+-- 1. Raise to a whole number, to zero, and to a negative number.
+SELECT 1000000 ^ 2.000000000000000000000000000000 AS a, 7 ^ 0.000000000000000000000000000000000000 AS b,
+  0 ^ 0.000000000000000000000000000000000000 AS c, 0.001 ^ -4.000000000000000000000000000000 AS d;
+
+-- Verify a value is rounded once as it becomes a numeric of 17 digits or
+-- fewer: not to 17 digits, and then to the typmod (issue 1.64).
+-- 1. Cast values just below a half of the last place, of a decimal128, a
+--    float4, a float8, a jsonb and an array.
+-- 2. Cast one just at the half.
+-- 3. Cast with no typmod: 17 digits.
+-- 4. Insert, update and alter a column to such a type.
+-- 5. Call the cast's function of one argument, which an expression
+--    stored by an older digres does: it is still there.
+SELECT 2.1255536701376997450::numeric(36,19)::numeric(17,16) AS a, 1.0000049999999999999::numeric(17,5) AS b,
+  -0.4999999999999999999::numeric(17,0) AS c, 4.99999e-16::float4::numeric(17,15) AS d,
+  4.99999999999e-16::float8::numeric(17,15) AS e, '1.0000049999999999999'::jsonb::numeric(17,5) AS f,
+  ARRAY[1.0000049999999999999, 1.000005]::numeric(17,5)[] AS g;
+SELECT 1.0000050000000000000::numeric(36,19)::numeric(17,5) AS a, -0.5000000000000000000::numeric(17,0) AS b;
+SELECT 2.1255536701376997450::numeric(36,19)::numeric AS a;
+CREATE TEMP TABLE round_once (id int, a numeric(17,5), w numeric(36,19));
+INSERT INTO round_once VALUES (1, 1.0000049999999999999, 1.0000049999999999999), (2, 0, 2.0000049999999999999);
+UPDATE round_once SET a = w WHERE id = 2;
+ALTER TABLE round_once ALTER COLUMN w TYPE numeric(17,5);
+SELECT * FROM round_once ORDER BY id;
+DROP TABLE round_once;
+SELECT decimal64(1.0000049999999999999::decimal128) AS a;
+
 -- decimal64 + decimal64 past 17 digits is an error: the last statement, as
 -- psql stops at a file's first error.
 SELECT 99999999999999999::numeric(17,0) + 99999999999999999::numeric(17,0);

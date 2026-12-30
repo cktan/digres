@@ -5,7 +5,8 @@
 # gen_decscale.py -- write test/decscale_known.txt: what digres's numeric
 # gives for the results that are not exact, at PostgreSQL's scales, and for
 # the casts to the integers, taken from a digres built before the scales
-# moved into ty:
+# moved into ty, but for four powers of more than 36 digits, which that
+# digres refused and PostgreSQL does not (issue 1.62):
 #
 #   test/gen_decscale.py PSQL_ARGS... > test/decscale_known.txt
 #

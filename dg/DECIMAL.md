@@ -205,6 +205,11 @@ typedef struct decimal_t {  /* decimal128's, in two halves */
   own in `pg_cast`, and `int8` and `decimal64` have no common
   type: `coalesce(int8_col, 1.5)` is an error, and a user
   casts one of them.
+- **A cast to `decimal64` rounds once.** The casts of
+  `decimal128`, `float4`, `float8` and `jsonb` take the typmod,
+  and round to it, not to 17 digits first. The functions of one
+  argument stay in `pg_proc` for the expressions stored with
+  them.
 - **A float's places past 36 are rounded away** (decided
   2026-12-30), so a tiny float casts to zero, as it does in
   PostgreSQL with a typmod. It was an overflow error, which
