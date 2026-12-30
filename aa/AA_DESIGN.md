@@ -185,9 +185,12 @@ leave **fewer** privileges granted, never more:
      now. The ACL is the intersection of the old and new ACLs.
      aa remembers the old versions.
 
-   Then, while holding the mutex, it reads the roles again from
-   `pg_global`, so the newest commit always wins. It replaces the
-   roles snapshot, and increases the roles epoch.
+   It then publishes the intermediate versions: it replaces the
+   objects snapshot and increases the objects epoch. So no
+   session sees the database's commit and still has a privilege
+   that the commit took away. It also reads the roles again from
+   `pg_global`, replaces the roles snapshot, and increases the
+   roles epoch.
 2. **The database commits**, or fails to.
 3. **`aa_post_commit()`, after the database commits.** It:
    - writes each object's final owner and ACL;
@@ -197,13 +200,13 @@ leave **fewer** privileges granted, never more:
 
    If this step fails, the server only logs a warning: the
    transaction has already committed. The objects keep their
-   intermediate versions, which are more restrictive. aa also
-   replaces the objects snapshot with those versions and
-   increases the epoch, so the privileges in force are the ones a
-   restart reads. aa does not retry the write.
+   intermediate versions, which are more restrictive, in
+   `pg_global` and in the snapshot. So the privileges in force
+   are the ones a restart reads. aa does not retry the write.
 4. **`aa_abort()`, if the database's commit failed or the
-   transaction aborted.** It discards the session's changes, and
-   writes back the old versions saved in step 1.
+   transaction aborted.** It discards the session's changes,
+   writes back the old versions saved in step 1, and publishes
+   them.
 
 So until both commits are done, an object grants at most what
 both the old and the new version grant.

@@ -15179,3 +15179,12 @@ measures of the moves into ty, steps 458 to 464.
 - **Now**: `aa_commit()` fails the second one. dg is unchanged.
 - **Test**: `test/drop_role_race.sh`,
   `aa/test/test_objects.cc`.
+
+## 555. A REVOKE shows before its transaction's data does
+
+- **Was**: other sessions kept the old ACL until after the
+  database's commit (issue 1.72 in ISSUE.md).
+- **Now**: `aa_commit()` publishes what is to grant less. dg is
+  unchanged.
+- **Test**: `aa/test/test_objects.cc`. No SQL test: the window
+  is inside one commit.

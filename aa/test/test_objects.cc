@@ -895,3 +895,69 @@ TEST_CASE("objects: a dropped role and a name of it conflict") {
   aa_session_free(s1);
   aa_session_free(s2);
 }
+
+/* Whether roleid has SELECT on the table 20000 of the database 1. */
+static bool selects(const home_t &h, aa_session_t *s, aa_oid_t roleid) {
+  return 0 != aa_object_mask(const_cast<home_t &>(h).aa(), s, 1, 20000,
+                             AA_CLASS_RELATION, roleid, AA_SELECT);
+}
+
+// Verify that what a commit takes away is gone from every session once
+// aa_commit() returns, before the database's commit, whose data must
+// not show to a role that lost it (../ISSUE.md, issue 1.72).
+// 1. Grant SELECT on a table to PUBLIC.
+// 2. Revoke it, and call aa_commit() alone: another session that had the
+//    answer cached is refused, and is told the table moved.
+// 3. Abort: it is granted again, in memory and after a restart.
+// 4. Revoke and commit: it stays refused.
+// 5. Change the owner, and call aa_commit() alone: neither owner has the
+//    table. After aa_post_commit() the new one does.
+TEST_CASE("objects: a revoke shows before the database commits") {
+  home_t h;
+  aa_session_t *s1 = aa_session_new(h.aa());
+  aa_session_t *s2 = aa_session_new(h.aa());
+  const aa_acl_item_t mine = {16500, 16500, AA_ALL_RIGHTS_RELATION};
+  aa_moved_t moved;
+
+  // 1.
+  aa_object_t open = table(20000, 16500);
+  open.has_acl = true;
+  open.acl = aa_acl_text({mine, {AA_PUBLIC, 16500, AA_SELECT}});
+  aa_set_object(s1, 1, open);
+  commit(s1);
+  CHECK(selects(h, s2, 30000));
+  CHECK(aa_objects_moved(s2, 1, &moved));
+
+  // 2.
+  aa_object_t shut = open;
+  shut.acl = aa_acl_text({mine});
+  aa_set_object(s1, 1, shut);
+  REQUIRE(0 == aa_commit(s1));
+  CHECK(!selects(h, s2, 30000));
+  CHECK(aa_objects_moved(s2, 1, &moved));
+
+  // 3.
+  REQUIRE(0 == aa_abort(s1));
+  CHECK(selects(h, s2, 30000));
+  CHECK(aa_objects_moved(s2, 1, &moved));
+
+  // 4.
+  aa_set_object(s1, 1, shut);
+  commit(s1);
+  CHECK(!selects(h, s2, 30000));
+
+  // 5.
+  aa_object_t given = shut;
+  given.owner = 16501;
+  given.acl = aa_acl_text({{16501, 16501, AA_ALL_RIGHTS_RELATION}});
+  aa_set_object(s1, 1, given);
+  REQUIRE(0 == aa_commit(s1));
+  CHECK(!selects(h, s2, 16500));
+  CHECK(!selects(h, s2, 16501));
+  REQUIRE(0 == aa_post_commit(s1));
+  CHECK(selects(h, s2, 16501));
+  aa_session_free(s1);
+  aa_session_free(s2);
+  h.restart();
+  CHECK(selects(h, NULL, 16501));
+}

@@ -20,6 +20,7 @@
  *    commit, rather than lose that change. Objects' entries that are to
  *    grant less are written here too, granting only what they grant
  *    before and after.
+ *    Those are published at once, and aa_abort() takes them back.
  * 4. After the database's commit, aa_post_commit() writes the objects'
  *    entries.
  */
@@ -526,6 +527,11 @@ static int write_roles_and(aa_session_t *s, sm_session_t *session,
   return 0;
 }
 
+/* Publish what aa_commit() wrote, or, if undo, take it back; below. */
+static void publish_written(aa_env_t *env,
+                            const std::vector<aa_restore_t> &written,
+                            bool undo);
+
 /* Let go of the objects' commit order, if the session holds it. */
 static void release_objects_order(aa_session_t *s) {
   if (s->objects_committing) {
@@ -691,7 +697,8 @@ static bool drops_named_role(aa_session_t *s,
  *    entry that is to grant less as granting only what it grants before
  *    and after; read the roles back, and commit.
  * 7. Keep those entries as they were, for aa_abort() to put back if the
- *    database's commit fails.
+ *    database's commit fails, and publish them as written, so no session
+ *    sees the database's commit and still holds what it took away.
  * 8. If the roles changed, replace the roles' snapshot with those read.
  */
 int aa_commit(aa_session_t *s) {
@@ -769,6 +776,9 @@ int aa_commit(aa_session_t *s) {
   s->to_restore.clear();
   for (const intermediate_t &i : before)
     s->to_restore.push_back({i.key, i.base, i.base_present, i.middle});
+  /* What is taken away goes before the database's commit shows. */
+  if (!s->to_restore.empty())
+    publish_written(s->env, s->to_restore, false);
   if (!roles)
     return 0;
   s->base.reset();
@@ -812,13 +822,16 @@ int aa_abort(aa_session_t *s) {
   undo_temp(s, 0);
   if (restore.empty())
     return 0;
-  return write_objects(s, [&](sm_tbl_t *tbl) {
+  int rc = write_objects(s, [&](sm_tbl_t *tbl) {
     // An entry that was none goes, so its object is again what none means.
     for (const aa_restore_t &r : restore)
       if (0 != aa_store_write_object(tbl, r.key, r.present ? &r.object : NULL))
         return -1;
     return 0;
   });
+  if (0 == rc)
+    publish_written(s->env, restore, true);
+  return rc;
 }
 
 /*
@@ -840,7 +853,8 @@ static void publish_objects(aa_env_t *env,
       (*next)[key] = c->object;
     else
       next->erase(key);
-    env->changed.push_back({epoch, key, c->present ? c->object.classid : 0});
+    env->changed.push_back(
+        {epoch, key, c->present || c->level < 0 ? c->object.classid : 0});
   }
   for (uint64_t dbid : dropped) {
     next->erase(next->lower_bound(aa_key_t(dbid, 0)),
@@ -858,19 +872,24 @@ static void publish_objects(aa_env_t *env,
 }
 
 /*
- * The final write failed: pg_global keeps the entries aa_commit() wrote,
- * which grant less. Replace the objects' snapshot with them, so the
- * privileges in force are those a restart reads.
+ * Replace the objects' snapshot with the entries aa_commit() wrote, so
+ * what a commit takes away is gone before the database's commit, and the
+ * privileges in force are those a restart reads. If undo, replace it with
+ * the entries as they were before, which aa_abort() wrote back; an entry
+ * that had none goes, its class recorded (level -1), so a host drops what
+ * it caches of its class.
  */
-static void publish_intermediates(aa_env_t *env,
-                                  const std::vector<aa_restore_t> &written) {
+static void publish_written(aa_env_t *env,
+                            const std::vector<aa_restore_t> &written,
+                            bool undo) {
   std::vector<aa_change_t> changes;
   std::map<aa_key_t, const aa_change_t *> last;
 
   // Reserved so the pointers in last stay valid.
   changes.reserve(written.size());
   for (const aa_restore_t &r : written) {
-    changes.push_back({0, r.key, true, r.middle, 0});
+    changes.push_back({undo ? -1 : 0, r.key, !undo || r.present,
+                       undo ? r.object : r.middle, 0});
     last[r.key] = &changes.back();
   }
   publish_objects(env, last, std::vector<uint64_t>());
@@ -882,18 +901,16 @@ static void publish_intermediates(aa_env_t *env,
  * 1. Write each object's entry as the transaction left it.
  * 2. Remove the entries of the databases it dropped.
  * 3. If the writes succeed, replace the objects' snapshot
- *    (publish_objects()).
- * 4. If they fail, replace it with the entries aa_commit() wrote, which
- *    pg_global keeps (publish_intermediates()): less is granted, as
- *    after a restart.
- * 5. Forget the changes, whether the writes succeed or not.
+ *    (publish_objects()). If they fail, it keeps the entries aa_commit()
+ *    published, which pg_global keeps: less is granted, as after a
+ *    restart.
+ * 4. Forget the changes, whether the writes succeed or not.
  */
 int aa_post_commit(aa_session_t *s) {
   // The commit order goes once the snapshot is replaced.
   objects_order_release_t release{s};
   std::map<aa_key_t, const aa_change_t *> last;
   std::shared_ptr<const aa_objects_t> all;
-  std::vector<aa_restore_t> written = std::move(s->to_restore);
   int rc;
 
   s->to_restore.clear();
@@ -918,8 +935,6 @@ int aa_post_commit(aa_session_t *s) {
   });
   if (0 == rc)
     publish_objects(s->env, last, s->dropped_dbs);
-  else if (!written.empty())
-    publish_intermediates(s->env, written);
   s->changes.clear();
   s->dropped_dbs.clear();
   s->version++;

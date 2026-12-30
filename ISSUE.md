@@ -2601,24 +2601,15 @@ them.
 
 ### 1.72 A `REVOKE` takes effect after its transaction's data shows
 
-**Open (P2), in progress since 2026-12-30, found by a review of `aa/` at `c0a36ef9`, and
-reproduced with a unit test of `aa`.** `aa_commit()` writes to
-`pg_global` each entry that is to grant less, but it does not
-publish it. The sessions keep the old entry until
-`aa_post_commit()`, after the database commits.
+**Closed (2026-12-30).** `aa_commit()` publishes the reduced
+entries that it writes, and `aa_abort()` publishes the old ones
+again ([`aa/AA_DESIGN.md`](aa/AA_DESIGN.md) §5). The cost is one
+more copy of the objects' snapshot, for a commit that takes a
+privilege away.
 
-**Effect.** After `BEGIN; REVOKE ...; INSERT ...; COMMIT`, a
-role that lost `SELECT` can read the new row until
-`aa_post_commit()` ends. An owner change has the same window.
-The timing window was not reproduced from SQL.
-[`aa/AA_DESIGN.md`](aa/AA_DESIGN.md) §5 says that an object
-grants at most what both versions grant.
-
-**What closes it.** `aa_commit()` publishes the entries it
-wrote, as `publish_intermediates()` does, and `aa_abort()`
-publishes the old ones again. It costs one more copy of the
-objects' snapshot for a commit that grants less. Test it in
-`aa/test/test_objects.cc`.
+**It was.** The sessions kept the old entry until
+`aa_post_commit()`, so a role that lost `SELECT` could read the
+new rows of the same transaction for a moment.
 
 ### 1.73 A role change can survive a transaction that fails
 
