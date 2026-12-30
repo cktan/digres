@@ -165,8 +165,9 @@ int parse_decimal(const char *cp, ty_dec_digits_t *d, const char **endp,
 }
 
 /*
- * Parse an integer in base 16, 8 or 2 at cp, after its prefix, with single
- * underscores between digits. It must fit 36 digits, as any value does.
+ * Parse an integer in base 16, 8 or 2 at cp, after its prefix, with a single
+ * underscore before any digit, the first too. It must fit 36 digits, as any
+ * value does.
  */
 int parse_nondecimal(const char *cp, int base, ty_dec_digits_t *d,
                      const char **endp, int *why) {
@@ -180,7 +181,7 @@ int parse_nondecimal(const char *cp, int base, ty_dec_digits_t *d,
       digit = isdigit((unsigned char)*cp)
                   ? *cp - '0'
                   : (tolower((unsigned char)*cp) - 'a' + 10);
-    } else if ('_' == *cp && have_digit && isxdigit((unsigned char)cp[1])) {
+    } else if ('_' == *cp && isxdigit((unsigned char)cp[1])) {
       cp++;
       continue;
     } else {

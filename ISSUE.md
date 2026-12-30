@@ -2412,19 +2412,21 @@ the value, which PostgreSQL 18.6 gives too.
 
 ### 1.63 A `numeric` in base 16, 8 or 2 refuses `_` after its prefix
 
-**Open (P3), in progress since 2026-12-30, found by a review of
-`ty/` at `40acb604`, and reproduced in SQL.** `'0x_FF'::numeric` and
-`0x_FFFFFFFFFFFFFFFFFFFF` are syntax errors. PostgreSQL reads
+**Fixed 2026-12-30 (was P3), found by a review of `ty/` at
+`40acb604`, and reproduced in SQL.** `'0x_FF'::numeric` and
+`0x_FFFFFFFFFFFFFFFFFFFF` were syntax errors. PostgreSQL reads
 both, and digres reads `0x_FF` as an integer.
 
-**Cause.** [`parse_nondecimal()`][nondecimal] takes a `_` only
-after a digit.
+**Cause.** `parse_nondecimal()` in `ty/src/decin.cc` took a `_`
+only after a digit.
 
-**What closes it.** Take a `_` before the first digit too, if a
-digit follows it. Add the cases to `ty/test/test_decin.cc` and to
-`dg/test/select_decin_ops.sql`.
+**Fix.** It takes a `_` before the first digit too. `0x_`,
+`0x__1` and `0x_1_` stay errors, as in PostgreSQL 18.6.
 
-[nondecimal]: ty/src/decin.cc#L183
+**Tests.** `ty/test/test_decin.cc` and
+`dg/test/select_decin_ops.sql`. `ty/test/decin_known.txt` had
+recorded the error for `0x_1`: its 11 lines are now PostgreSQL's
+answers.
 
 ### 1.64 A `numeric` cut to 17 digits or fewer is rounded twice
 

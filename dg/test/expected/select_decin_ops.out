@@ -75,6 +75,26 @@ SELECT '0x'::numeric;
 psql:test/select_decin_ops.sql:22: ERROR:  invalid input syntax for type numeric: "0x"
 LINE 1: SELECT '0x'::numeric;
                ^
+-- An underscore may follow the prefix, as in PostgreSQL, but one alone, two
+-- together or one at the end may not (issue 1.63).
+SELECT '0x_FF'::numeric AS a, '-0o_1_7'::numeric AS b, '0b_101'::numeric(5,2) AS c, 0x_FFFFFFFFFFFFFFFFFFFF AS d;
+  a  |  b  |  c   |             d             
+-----+-----+------+---------------------------
+ 255 | -15 | 5.00 | 1208925819614629174706175
+(1 row)
+
+SELECT '0x_'::numeric;
+psql:test/select_decin_ops.sql:26: ERROR:  invalid input syntax for type numeric: "0x_"
+LINE 1: SELECT '0x_'::numeric;
+               ^
+SELECT '0x__1'::numeric;
+psql:test/select_decin_ops.sql:27: ERROR:  invalid input syntax for type numeric: "0x__1"
+LINE 1: SELECT '0x__1'::numeric;
+               ^
+SELECT '0b_1_'::numeric;
+psql:test/select_decin_ops.sql:28: ERROR:  invalid input syntax for type numeric: "0b_1_"
+LINE 1: SELECT '0b_1_'::numeric;
+               ^
 SELECT x, pg_input_is_valid(x, 'numeric(5,2)') AS ok, (pg_input_error_info(x, 'numeric(5,2)')).message FROM (VALUES ('123.456'), ('1234.5'), ('nan'), ('1e1001')) v(x);
     x    | ok |                   message                    
 ---------+----+----------------------------------------------
@@ -103,11 +123,11 @@ SELECT 0.1::float8::numeric(30,20) AS a, 1234567.891::float4::numeric(30,10) AS 
 (1 row)
 
 SELECT 'NaN'::float8::numeric(30,6);
-psql:test/select_decin_ops.sql:27: ERROR:  cannot convert NaN to numeric
+psql:test/select_decin_ops.sql:33: ERROR:  cannot convert NaN to numeric
 SELECT 'Infinity'::float4::numeric(30,6);
-psql:test/select_decin_ops.sql:28: ERROR:  cannot convert infinity to numeric
+psql:test/select_decin_ops.sql:34: ERROR:  cannot convert infinity to numeric
 SELECT 1e40::float8::numeric(36,0);
-psql:test/select_decin_ops.sql:29: ERROR:  value overflows numeric format
+psql:test/select_decin_ops.sql:35: ERROR:  value overflows numeric format
 DETAIL:  A numeric value has at most 36 digits.
 -- A float's places past 36 are rounded away, so a tiny one is zero; text's
 -- are refused (dg issue 110).
@@ -127,7 +147,7 @@ SELECT * FROM dec_tiny ORDER BY i;
 (2 rows)
 
 SELECT '1.5e-36'::numeric;
-psql:test/select_decin_ops.sql:36: ERROR:  value overflows numeric format
+psql:test/select_decin_ops.sql:42: ERROR:  value overflows numeric format
 LINE 1: SELECT '1.5e-36'::numeric;
                ^
 DETAIL:  A numeric value has at most 36 digits.

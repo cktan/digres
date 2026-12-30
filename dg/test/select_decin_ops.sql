@@ -20,6 +20,12 @@ SELECT '-Infinity'::numeric;
 SELECT numeric_in('1e1001', 0, -1);
 SELECT numeric_in(('0x' || repeat('F', 31))::cstring, 0, -1);
 SELECT '0x'::numeric;
+-- An underscore may follow the prefix, as in PostgreSQL, but one alone, two
+-- together or one at the end may not (issue 1.63).
+SELECT '0x_FF'::numeric AS a, '-0o_1_7'::numeric AS b, '0b_101'::numeric(5,2) AS c, 0x_FFFFFFFFFFFFFFFFFFFF AS d;
+SELECT '0x_'::numeric;
+SELECT '0x__1'::numeric;
+SELECT '0b_1_'::numeric;
 SELECT x, pg_input_is_valid(x, 'numeric(5,2)') AS ok, (pg_input_error_info(x, 'numeric(5,2)')).message FROM (VALUES ('123.456'), ('1234.5'), ('nan'), ('1e1001')) v(x);
 SELECT min_scale(1.2500::numeric(10,4)) AS a, trim_scale(1.2500::numeric(10,4)) AS b, min_scale(0.000::numeric(10,3)) AS c, trim_scale(0.000::numeric(10,3)) AS d, trim_scale(123456789012345678901234.500000::numeric(30,6)) AS e;
 SELECT 123456789012345678901234.567891::numeric(30,6)::float8 AS f8, 123456789012345678901234.567891::numeric(30,6)::float4 AS f4, 1.2345::numeric(10,4)::float8 AS d64f8, 1.2345::numeric(10,4)::float4 AS d64f4;

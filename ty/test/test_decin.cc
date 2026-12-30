@@ -79,7 +79,8 @@ std::string vector_path(const char *name) {
 // Verify numeric's text in and out by hand: the forms, the rounding, the
 // limits and each error's kind.
 // 1. Numbers in each form: a sign, spaces, a point, an exponent, the
-//    underscores, and bases 16, 8 and 2.
+//    underscores, and bases 16, 8 and 2, where an underscore may follow
+//    the prefix too.
 // 2. A typmod rounds half away from zero, and refuses too many digits.
 // 3. Past 36 digits: zeros dropped, others refused, not rounded.
 // 4. Each kind of error.
@@ -96,6 +97,9 @@ TEST_CASE("numeric's text in and out") {
   CHECK(in("0x1F") == "31");
   CHECK(in("-0o17") == "-15");
   CHECK(in("0b101") == "5");
+  CHECK(in("0x_FF") == "255");
+  CHECK(in("-0o_1_7") == "-15");
+  CHECK(in("0b_1") == "1");
 
   // 2. A typmod rounds half away from zero, and refuses too many digits.
   CHECK(in("1.25", 3, 1) == "1.3");
@@ -120,7 +124,10 @@ TEST_CASE("numeric's text in and out") {
   CHECK(in("-inf") == "ERR " + std::to_string(TY_DEC_IN_NAN));
   CHECK(in("1e1001") == "ERR " + std::to_string(TY_DEC_IN_RANGE));
   CHECK(TY_ERR_RANGE == ty_errnum());
-  CHECK(in("0x") == "ERR " + std::to_string(TY_DEC_IN_SYNTAX));
+  for (const char *s : {"0x", "0x_", "0x__1", "0x_1_", "0x1__1", "0b_2"}) {
+    CAPTURE(s);
+    CHECK(in(s) == "ERR " + std::to_string(TY_DEC_IN_SYNTAX));
+  }
 }
 
 // Verify the digits a binary form is read into, and the scale functions.

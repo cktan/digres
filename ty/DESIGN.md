@@ -1301,8 +1301,9 @@ all 231 pgregress files and printed digres's own errors.
 and `numeric_out` had it; the code is digres's own, moved.
 `ty_dec128_parse` reads a number with a sign, spaces, a point, an
 exponent and single underscores between digits, or an integer in
-base 16, 8 or 2 after `0x`, `0o` or `0b`. A typmod rounds it half
-away from zero and checks the digits before the point. A value of
+base 16, 8 or 2 after `0x`, `0o` or `0b`, where an underscore may
+follow the prefix too. A typmod rounds it half away from zero and
+checks the digits before the point. A value of
 more than 36 significant digits is refused, not rounded. The
 reason of a refusal is `*why`, one of `TY_DEC_IN_*`, so the host
 words PostgreSQL's message and detail: syntax, NaN or infinity,
