@@ -73,8 +73,11 @@ if ! ssh-keygen -F github.com > /dev/null 2>&1; then
     jq -r '.ssh_keys[] | "github.com " + .')
   echo "$hosts" >> "$HOME/.ssh/known_hosts"
 fi
+# Test this machine's key alone: a key that ssh -A forwards would pass, and
+# git would fail here once that connection ends.
 # ssh -T exits 1 when GitHub knows the key too, as it gives no shell.
-until out=$(ssh -T git@github.com 2>&1 < /dev/null || true)
+until out=$(ssh -o IdentityAgent=none -o IdentitiesOnly=yes -i "$key" \
+  -T git@github.com 2>&1 < /dev/null || true)
   [[ $out == *"successfully authenticated"* ]]; do
   echo "GitHub does not take this machine's key yet: $out"
   echo "Add it at https://github.com/settings/ssh/new :"
