@@ -7212,6 +7212,8 @@ source test/name_lookup.sh
 source test/ddl_deadlock.sh
 # A RENAME or a DROP by a role that may not waits for no lock.
 source test/owner_first.sh
+# A foreign key and OWNED BY ask for the privileges that PostgreSQL asks.
+source test/ddl_privs.sh
 # Check a check constraint against rows committed after the snapshot.
 source test/check_rr_validate.sh
 # ALTER COLUMN at REPEATABLE READ, and of an identity column.

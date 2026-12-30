@@ -15004,3 +15004,14 @@ measures of the moves into ty, steps 458 to 464.
   `RangeVarGetRelidExtended()`: `RangeVarCallbackOwnsRelation()`
   and `check_drop()`.
 - **Test**: `test/owner_first.sh`, in group 4 of `server.sh`.
+
+## 540. A foreign key and OWNED BY check privileges
+
+- **Was**: a role could refer to a table with no `REFERENCES`
+  privilege on it, and give its table another role's sequence (dg
+  issue 128 in ISSUE.md).
+- **Now**: `check_references()`, the lookup's callback, and
+  `smstore_own_sequence()` check, as PostgreSQL does.
+- **Changed**: the sequence of a column that `ALTER TABLE` adds
+  belongs to the table's owner.
+- **Test**: `test/ddl_privs.sh`, in group 4 of `server.sh`.

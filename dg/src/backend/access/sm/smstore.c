@@ -2610,8 +2610,6 @@ ObjectAddress smstore_create_sequence(CreateSeqStmt *stmt) {
   ObjectAddress address;
   ListCell *l;
 
-  if (stmt->ownerId != InvalidOid)
-    refuse_sequence_option("an owner");
   if (stmt->sequence->relpersistence != RELPERSISTENCE_PERMANENT)
     refuse_sequence_option("TEMPORARY or UNLOGGED");
   foreach (l, stmt->options) {
@@ -2661,9 +2659,13 @@ ObjectAddress smstore_create_sequence(CreateSeqStmt *stmt) {
                       errmsg("relation \"%s\" already exists", name)));
     sm_error("create a sequence");
   }
-  /* Its owner, the current role, is pg_global's (ROLE.md). */
-  pg_global_set_owner(pg_global_dbid(MyDatabaseId), RelationRelationId,
-                      (Oid)oid, GetUserId(), false);
+  /*
+   * Its owner is pg_global's (ROLE.md): the current role, or for a column
+   * that ALTER TABLE adds, the table's owner.
+   */
+  pg_global_set_owner(
+      pg_global_dbid(MyDatabaseId), RelationRelationId, (Oid)oid,
+      OidIsValid(stmt->ownerId) ? stmt->ownerId : GetUserId(), false);
   CacheInvalidateCatalog(SequenceRelationId);
   ObjectAddressSet(address, RelationRelationId, (Oid)oid);
   return address;
@@ -5821,11 +5823,6 @@ static void add_generated_column(Oid relid, const char *relname,
     if (!IsA(n, CreateSeqStmt))
       elog(ERROR, "unexpected statement before ADD COLUMN: %d",
            (int)nodeTag(n));
-    /*
-     * Parse analysis gives it the table's owner, as a role; a sequence in sm
-     * has none, as the one CREATE TABLE makes for a serial has none.
-     */
-    castNode(CreateSeqStmt, n)->ownerId = InvalidOid;
     DefineSequence(pstate, castNode(CreateSeqStmt, n));
   }
   /* The column's default names the sequence, which it must see. */
@@ -6524,6 +6521,32 @@ static char *fkey_name(const char *relname, List *cols,
 }
 
 /*
+ * The checks of the table that a foreign key refers to, relid, which rv
+ * names: RangeVarGetRelidExtended()'s callback, before the lock (dg issue
+ * 128).  The privilege is the table's, as digres grants none on a column
+ * (../aa/ROLE.md); PostgreSQL's checkFkeyPermissions() takes one, too.
+ */
+static void check_references(const RangeVar *rv, Oid relid, Oid oldrelid,
+                             void *arg) {
+  bool missing = false;
+  char kind;
+
+  if (!OidIsValid(relid) || relid < FirstNormalObjectId)
+    return;
+  kind = get_rel_relkind(relid);
+  if ('\0' == kind)
+    return; /* dropped since its name was found: it is looked up again */
+  if (RELKIND_RELATION != kind)
+    ereport(ERROR,
+            (errcode(ERRCODE_WRONG_OBJECT_TYPE),
+             errmsg("referenced relation \"%s\" is not a table", rv->relname)));
+  if (ACLCHECK_OK !=
+          pg_class_aclcheck_ext(relid, GetUserId(), ACL_REFERENCES, &missing) &&
+      !missing)
+    aclcheck_error(ACLCHECK_NO_PRIV, OBJECT_TABLE, rv->relname);
+}
+
+/*
  * ALTER TABLE ... ADD FOREIGN KEY, and CREATE TABLE's, which parse analysis
  * makes one of (../sm/FOREIGNKEY.md).
  * 1. Choose the referenced columns, their unique index and the operators,
@@ -6572,7 +6595,8 @@ static void add_fkey(Oid relid, const char *relname, Constraint *con) {
    * Locked X, as sm locks it: so two tables given a key to one other do not
    * both read it, and then ask for X (dg issue 126).
    */
-  Oid pkoid = RangeVarGetRelid(con->pktable, AccessExclusiveLock, false);
+  Oid pkoid = RangeVarGetRelidExtended(con->pktable, AccessExclusiveLock, 0,
+                                       check_references, NULL);
 
   if (pkoid < FirstNormalObjectId)
     ereport(ERROR, (errcode(ERRCODE_WRONG_OBJECT_TYPE),
@@ -8527,7 +8551,9 @@ static int32_t column_place(Relation rel, const char *name) {
  */
 ObjectAddress smstore_own_sequence(AlterSeqStmt *stmt, List *owned_by) {
   /* With no IF EXISTS, a missing schema or sequence is PostgreSQL's error. */
-  Oid oid = RangeVarGetRelid(stmt->sequence, NoLock, stmt->missing_ok);
+  Oid oid = RangeVarGetRelidExtended(stmt->sequence, NoLock,
+                                     stmt->missing_ok ? RVR_MISSING_OK : 0,
+                                     RangeVarCallbackOwnsRelation, NULL);
   int nnames = list_length(owned_by);
   uint64_t table = 0, seq_nspoid;
   int32_t attnum = -1;
@@ -8570,6 +8596,12 @@ ObjectAddress smstore_own_sequence(AlterSeqStmt *stmt, List *owned_by) {
                              rv->relname)));
     /* Locked first, as process_owned_by() locks it, to read its columns. */
     rel = relation_open(relid, AccessShareLock);
+    /* Else a role could give its table, and drop with it, another's. */
+    if (pg_global_owner(relid) != pg_global_owner(oid))
+      ereport(ERROR,
+              (errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+               errmsg("sequence must have same owner as table it is linked "
+                      "to")));
     if (RelationGetNamespace(rel) != (Oid)seq_nspoid)
       ereport(ERROR,
               (errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),

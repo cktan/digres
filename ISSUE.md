@@ -6417,35 +6417,49 @@ as sm knows no owner.
 
 ### dg issue 128: a foreign key and `OWNED BY` check no privilege
 
-**Open (P1), in progress since 2026-12-30, reproduced at
-`84a961cb`.** Two statements act on a relation of another role
-with no check. PostgreSQL 18.6 refuses
-both, and so should digres.
+**Fixed 2026-12-30 (was P1). Reproduced at `84a961cb`.** Two
+statements acted on a relation of another role with no check.
+PostgreSQL 18.6 refuses both.
 
-1. **`REFERENCES` a table** needs no `REFERENCES` privilege on
-   it. PostgreSQL says `permission denied for table par`. A role that
-   could not read `par` made a foreign key to it, and inserted a
-   row. The owner of `par` could then not delete the row that it
-   referred to. Such a key also tells the role which keys `par`
-   has, as an insert fails for the others: by reading alone.
-2. **`ALTER SEQUENCE ... OWNED BY`** checks the owner of neither
-   the sequence nor the table. PostgreSQL says `must be owner of
-   sequence sq`. A role made a table, gave it another role's
-   sequence, and dropped the table: the sequence was gone. The
-   role needs a table in the schema of the sequence.
+1. **`REFERENCES` a table** needed no `REFERENCES` privilege on
+   it. A role that could not read `par` made a foreign key to it,
+   and inserted a row. The owner of `par` could then not delete
+   the row that it referred to. Such a key also tells the role
+   which keys `par` has, as an insert fails for the others: by
+   reading alone.
+2. **`ALTER SEQUENCE ... OWNED BY`** checked the owner of neither
+   the sequence nor the table. A role made a table, gave it
+   another role's sequence, and dropped the table: the sequence
+   was gone.
 
-**Cause.** `add_fkey()` and `smstore_own_sequence()` in
-`smstore.c` have no check. PostgreSQL's are in
-`checkFkeyPermissions()` and `AlterSequence()`.
+**Fix.**
 
-**What closes it.**
+- `check_references()` asks for `REFERENCES` on the table, before
+  its lock: `permission denied for table par`. digres has no
+  privileges of a column, so it asks for none.
+- `smstore_own_sequence()` asks for the owner of the sequence:
+  `must be owner of sequence sq`. The table must have the same
+  owner.
+- For the second rule, the sequence of a column that `ALTER
+  TABLE` adds belongs to the table's owner, as in PostgreSQL. It
+  belonged to the role that ran the statement.
 
-- For a foreign key, `ACL_REFERENCES` on the table referred to,
-  or on each of its columns, before its lock.
-- For `OWNED BY`, the owner of the sequence. The table must have
-  the same owner, as `process_owned_by()` checks.
-- A look at the other `ALTER SEQUENCE` forms, and at each DDL of
-  `smstore.c`, for the same gap.
+**Not repaired.** A sequence that an older build made keeps the
+wrong owner, if a role other than the table's owner added the
+column. `ALTER TABLE ... OWNER TO` another role and back repairs
+it, by reading alone.
+
+**Other statements.** A role with no rights ran 162 statements on
+digres and PostgreSQL: the DDL of each kind of object, `GRANT`,
+roles, `COPY` with files, and DML. No other one was let through
+that PostgreSQL refuses, but `REINDEX` and `CLUSTER`, which do
+nothing in digres. The statements about roles ran again outside a
+transaction block, as digres needs, and were refused as
+PostgreSQL refuses them. Not covered: the objects that digres
+cannot make, as types, functions and statistics.
+
+**Test.** `dg/test/ddl_privs.sh`. sm's tests cannot express it,
+as sm knows no role.
 
 ### dg issue 129: `DROP` that loses a race to `DROP` gives an internal error
 
