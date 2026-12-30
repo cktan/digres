@@ -7543,10 +7543,59 @@ SET x = 2`. The
 adds the implicit assignment to the target list. It does
 not add it to the set of updated columns there.
 
+**Both stores are affected.** In each store, insert 25,000
+rows without the unique constraint on `g`. Set `x = x` for
+each ID divisible by seven. After commit, all 3,571 updated
+rows in each store satisfy `g <> v + 1`.
+
 **What closes it.** Include implicit writes when deciding
 which stored expressions to recompute. Test both update
 paths, a later read and the unique constraint. Check how
 to detect and repair rows already affected.
+
+### dg issue 138: FX cancellation tests can pass without a timeout
+
+**Open. Reproduced 2026-12-30** with the checks from
+[fx_scan.sh](dg/test/fx_scan.sh) in isolation. This is a
+test defect. It does not show that cancellation fails.
+
+1. Substitute a successful query for `q` and zero for
+   `leftover`. Run the spill cancellation check. It passes
+   without any error message.
+2. Leave the preceding join's timeout at the end of
+   `psql.log`. Run the single-key join check with the same
+   substitute. It also passes.
+
+All three timeout queries discard the exit status. The
+spill check tests only file cleanup. The joins check the
+last line of a shared log, which can be an earlier error.
+
+**What closes it.** Require each query to fail. Check its
+own error output for a statement timeout. Keep the checks
+for elapsed time and file cleanup.
+
+### dg issue 139: concurrent parser tests can hide a wrong result
+
+**Open. Reproduced 2026-12-30** with an isolated copy of
+[the parser driver](sq/test/run.sh) and two test programs.
+
+1. Start the driver with a parser that writes a wrong
+   result for the first file. Pause it before it exits.
+2. Run the driver again with a parser that writes the
+   expected results. Let this run finish.
+3. Resume the first parser. Both drivers report success.
+
+[test.sh](test.sh) runs sq and dg concurrently. The
+[sq suite](sq/Makefile) and the [dg stage](dg/test/stages.sh)
+both call the same driver. It writes the same output and
+diff paths under `sq/build/test` for both parsers. The
+second parser can replace the first result before the
+first driver compares it. A partial write can also cause
+a false failure.
+
+**What closes it.** Give each parser a separate output
+directory. Repeat the overlap and verify that only the
+driver with the wrong result fails.
 
 ## 4. RocksDB: known issues
 
