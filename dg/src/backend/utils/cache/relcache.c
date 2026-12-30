@@ -1927,8 +1927,11 @@ static Relation RelationBuildSmIndexDesc(Oid indexoid, Oid table,
  * Copy relid's pg_class form into *form, from its descriptor: for a caller
  * that read it from pg_class's row, which a relation in sm has none of, with
  * no lock.  Its name and schema are sm's now, as pg_class's row would be.  A
- * sequence has no descriptor: its name, schema and kind are sm's.  Returns
- * false if there is no such relation.
+ * sequence has no descriptor: its name, schema and kind are sm's.  Nor is
+ * one built for a relation in sm this session has none of, as that takes
+ * sm's lock, and so waits for a DDL: *form then has what a lookup by oid
+ * reads, its name, schema, owner, kind and persistence.  Returns false if
+ * there is no such relation.
  */
 bool RelationGetClassForm(Oid relid, FormData_pg_class *form) {
   Relation rel;
@@ -1945,6 +1948,28 @@ bool RelationGetClassForm(Oid relid, FormData_pg_class *form) {
     form->relowner = pg_global_owner(relid); /* pg_global's (ROLE.md) */
     form->relkind = RELKIND_SEQUENCE;
     form->relpersistence = RELPERSISTENCE_PERMANENT;
+    return true;
+  }
+  RelationIdCacheLookup(relid, rel);
+  if (relid >= FirstNormalObjectId &&
+      (!RelationIsValid(rel) || !rel->rd_isvalid)) {
+    Oid table = smstore_index_table(relid);
+    char *name;
+    char kind;
+
+    if (!smstore_relation_now(relid, &name, &nspoid, &kind))
+      return false;
+    memset(form, 0, CLASS_TUPLE_SIZE);
+    form->oid = relid;
+    namestrcpy(&form->relname, name);
+    pfree(name);
+    form->relnamespace = nspoid;
+    /* An index's owner is its table's. */
+    form->relowner = pg_global_owner(OidIsValid(table) ? table : relid);
+    form->relkind = kind;
+    form->relpersistence = PG_TEMP_NAMESPACE == nspoid
+                               ? RELPERSISTENCE_TEMP
+                               : RELPERSISTENCE_PERMANENT;
     return true;
   }
   rel = RelationIdGetRelation(relid);

@@ -39,12 +39,20 @@ work=$(mktemp -d "$root/bench/build/leaks/test.XXXXXX")
 socket=$(mktemp -d /tmp/leaks.XXXXXX)
 export TMPDIR=$work PGHOST=$socket PGDATABASE=postgres
 server=
+# End the server, and remove the run's directory if the test passed: a data
+# directory a run fills the disk. A test that failed keeps it.
 cleanup() {
+  local status=$?
   if [[ -n $server ]]; then
     kill -TERM "$server" 2>/dev/null || true
     wait "$server" || true
   fi
   rmdir "$socket"
+  if (( status == 0 )); then
+    rm -rf "$work"
+  else
+    echo "$(basename "$0" .sh): kept $work"
+  fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -265,4 +273,4 @@ if grep -q 'sm_tbl_open' "$work/valgrind.log"; then
   exit 1
 fi
 
-echo "leaks: PASSED ($work)"
+echo "leaks: PASSED"

@@ -7196,6 +7196,8 @@ source test/interrupt_write.sh
 source test/truncate_wait.sh
 # LOCK TABLE of a view locks what the view reads.
 source test/lock_view.sh
+# The name of a relation by its oid waits for no lock.
+source test/name_lookup.sh
 # Check a check constraint against rows committed after the snapshot.
 source test/check_rr_validate.sh
 # ALTER COLUMN at REPEATABLE READ, and of an identity column.

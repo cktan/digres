@@ -3248,18 +3248,24 @@ bool smstore_relation_name(Oid relid, uint64 version, char **name,
 }
 
 /*
- * The name of relid, a table, an index or a view, as this transaction sees it
- * now, palloc'd, or NULL if it is gone.  It takes no lock, as get_rel_name()
- * does to build a descriptor: for a caller that must not wait.
+ * The name, palloc'd, the schema and the relkind of relid, a table, an index
+ * or a view, as this transaction sees it now; false if it is gone.  It takes
+ * no lock, so it waits for no DDL: for a lookup by oid, where the session has
+ * no descriptor of it (RelationGetClassForm()).
  */
-char *smstore_relation_name_now(Oid relid) {
-  char *name;
-  Oid nspoid;
+bool smstore_relation_now(Oid relid, char **name, Oid *nspoid, char *kind) {
+  uint64_t version;
 
   /* No entry is of this version: so the name is always given. */
-  if (!smstore_relation_name(relid, SM_VERSION_OWN, &name, &nspoid))
-    return NULL;
-  return name;
+  if (!smstore_relation_name(relid, SM_VERSION_OWN, name, nspoid))
+    return false;
+  if (OidIsValid(smstore_index_table(relid)))
+    *kind = RELKIND_INDEX;
+  else if (0 == sm_cat_table_version_oid(xact_session(), relid, &version))
+    *kind = RELKIND_RELATION;
+  else
+    *kind = RELKIND_VIEW;
+  return true;
 }
 
 /*

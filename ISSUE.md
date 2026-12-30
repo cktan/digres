@@ -5945,27 +5945,57 @@ PostgreSQL's `lock.sql`, whose output is the same. sm has no
 
 ### dg issue 119: the name of a locked table waits for the lock
 
-**Open (P3), in progress since 2026-12-30, reproduced on
-`aa7a025f`.** A
-session that prints the name of a table by its oid waits while
-another session holds the table exclusively. PostgreSQL prints it
-at once.
+**Fixed 2026-12-30 (was P3).** A session that printed the name of
+a table by its oid waited while another session held the table
+exclusively. PostgreSQL prints it at once.
 
 ```sql
 -- A:
 BEGIN; LOCK TABLE u;
--- B, a new session, which waits (16385 is u's oid):
+-- B, a new session, which waited (16385 is u's oid):
 SELECT 16385::regclass;
 ```
 
-**Cause.** `RelationGetClassForm()` builds the relation's
-descriptor if the session has none. The build takes sm's lock IS.
-Each lookup by oid that goes through it can wait in the same way:
-`get_rel_name()`, `get_rel_relkind()`, `get_rel_namespace()`.
+**Cause.** `RelationGetClassForm()` built the relation's
+descriptor if the session had none. The build takes sm's lock IS.
+Each lookup by oid goes through it: `get_rel_name()`,
+`get_rel_relkind()`, `get_rel_namespace()` and more.
 
-**What closes it.** Answer a name, a schema and a kind from sm's
-catalog with no lock when the session has no descriptor, as
-`smstore_relation_name_now()` does for a name.
+**Fix.** With no valid descriptor, it reads the name, the schema
+and the kind from sm's catalog, with no lock, and builds none.
+With one, nothing changes.
+
+- `LOCK TABLE ... NOWAIT` took the lock before it checked the
+  privilege, to keep that check from a wait. It checks first now,
+  as PostgreSQL does.
+- The cost, on the debug build, for 400 tables never opened: the
+  first query takes 4.4 ms, from 5.3, and a repeat 3.6 ms, from
+  2.2. A repeat found the descriptors that the first one built.
+
+**Tests.** `dg/test/name_lookup.sh`. sm's own lookups took no
+lock before, so its layers have nothing to test.
+
+### dg issue 120: a new session knows no index by its oid
+
+**Open (P3), found 2026-12-30, reproduced on `6dcb4330`.** An
+index's oid prints as a number, and `pg_get_indexdef()` of it is
+null, in a session that has not used the index's table.
+PostgreSQL gives the name and the definition.
+
+```sql
+CREATE TABLE t (a int); CREATE INDEX i ON t (a);
+-- A new session; 16385 is i's oid:
+SELECT 16385::regclass, pg_get_indexdef(16385);
+-- 16385 | (null); after SELECT * FROM t: i | CREATE INDEX ...
+```
+
+**Cause.** sm keeps an index in its table's record. digres finds
+the table of an index in a map of the thread's own
+(`smstore_index_table()`), which has only the tables that the
+thread has met.
+
+**What closes it.** A lookup of an index's table by the index's
+oid in sm's catalog, for an oid that the map does not have.
 
 ## 4. RocksDB: known issues
 
