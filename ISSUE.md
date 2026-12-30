@@ -5877,8 +5877,8 @@ name, so its layers cannot express it.
 
 ### dg issue 116: a TRUNCATE that waits for another fails
 
-**Open (P2), found 2026-12-30, reproduced on `0fa4d1cc`.** A
-`TRUNCATE` that waits for another session's `TRUNCATE` of the
+**Open (P2), in progress since 2026-12-30, found that day,
+reproduced on `0fa4d1cc`.** A `TRUNCATE` that waits for another session's `TRUNCATE` of the
 table fails when that one commits. PostgreSQL runs it.
 
 ```sql
@@ -5907,7 +5907,7 @@ id after its wait.
 
 ### dg issue 117: a DROP SEQUENCE fails another session's statement
 
-**Open (P3), found 2026-12-30, seen once** in 8 sessions that
+**Open (P3), in progress since 2026-12-30, seen once** in 8 sessions that
 each made and dropped a sequence. A `CREATE INDEX` on another
 table failed with `could not read a sequence: no error`.
 
