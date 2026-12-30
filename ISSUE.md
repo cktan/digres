@@ -1916,7 +1916,8 @@ sm's own tests cannot express it, as the flags are digres's.
 
 ### 1.47 `make_ready()` skips TOAST and fails `SM_ERR_ROWTOOLONG` when nulls push a row over 64 KB
 
-**Open (P3), found by reading at `048fc69b`.**
+**Open (P3), in progress since 2026-12-30, found by reading at
+`048fc69b`, reproduced at `a7992878`.**
 [`make_ready()`][rel-make-ready] subtracts `null_len` from `len`
 before deciding whether to move variable-width datums to TOAST,
 and then never checks whether the full tuple still exceeds
