@@ -2580,6 +2580,80 @@ Test both clean reopen cases and a last value below M
 with an increment above one. Verify that crash recovery
 never issues a value twice.
 
+### 1.71 `DROP ROLE` can leave objects of the role it drops
+
+**Open (P2), found by a review of `aa/` at `c0a36ef9`, and
+reproduced in SQL.** `DROP ROLE` checks the committed owners and
+ACLs, and those of its own transaction. No lock holds the role
+against a grant or a new object of a transaction in progress:
+
+```sql
+-- session 1
+BEGIN;
+SET ROLE carl;
+CREATE TABLE c (a int);
+-- session 2
+DROP ROLE carl;   -- succeeds
+-- session 1
+COMMIT;
+```
+
+**Effect.** `c` belongs to `unknown (OID=...)`. An uncommitted
+`GRANT ... TO bob` also survives `DROP ROLE bob`, and the ACL
+keeps the dropped oid. PostgreSQL 18.6 refuses both drops.
+
+**What closes it.** Either `dg` locks the role that a grant or a
+new owner names, as PostgreSQL's `shdepLockAndCheckObject()`
+does, or `aa_commit()` refuses a change that names a role that
+is gone, and a `DROP ROLE` that an entry names.
+
+### 1.72 A `REVOKE` takes effect after its transaction's data shows
+
+**Open (P2), found by a review of `aa/` at `c0a36ef9`, and
+reproduced with a unit test of `aa`.** `aa_commit()` writes to
+`pg_global` each entry that is to grant less, but it does not
+publish it. The sessions keep the old entry until
+`aa_post_commit()`, after the database commits.
+
+**Effect.** After `BEGIN; REVOKE ...; INSERT ...; COMMIT`, a
+role that lost `SELECT` can read the new row until
+`aa_post_commit()` ends. An owner change has the same window.
+The timing window was not reproduced from SQL.
+[`aa/AA_DESIGN.md`](aa/AA_DESIGN.md) §5 says that an object
+grants at most what both versions grant.
+
+**What closes it.** `aa_commit()` publishes the entries it
+wrote, as `publish_intermediates()` does, and `aa_abort()`
+publishes the old ones again. It costs one more copy of the
+objects' snapshot for a commit that grants less. Test it in
+`aa/test/test_objects.cc`.
+
+### 1.73 A role change can survive a transaction that fails
+
+**Open (P3), found by reading `c0a36ef9`, not reproduced.**
+`pg_global_commit()` commits the role changes before the
+database commits. Its comment says that the database's
+transaction has nothing else, as role DDL runs outside a
+transaction block. A `DO` block or a function can run role DDL
+and other statements in one transaction.
+
+**Effect.** If `smstore_commit()` then fails, the role changes
+stay, and `pg_global_abort()` cannot take them back.
+
+**What closes it.** Refuse role DDL where the transaction has
+other work, or state the difference in `dg/UNSUPPORTED.md`.
+
+### 1.74 A transaction with many DDL changes is quadratic in aa
+
+**Open (P3), found by reading `c0a36ef9`, not measured.**
+`aa_find_object()` and `base_epoch_of()` in `aa/src/aa.cc` search
+the session's whole list of changes. A transaction that changes
+`n` objects does work in proportion to `n` squared.
+
+**What closes it.** Keep a map from each key to its last change,
+and drop from it at a subtransaction's abort. Measure first,
+with thousands of tables in one transaction.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
