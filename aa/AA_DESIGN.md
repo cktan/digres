@@ -245,6 +245,24 @@ for example, or a change to a temporary object. Commits that
 change entries wait for one another, each across its database's
 WAL sync.
 
+**A dropped role and a name of it.** Nothing locks a role while
+a transaction names it. So two transactions can pass their own
+checks: one drops a role, and the other makes the role an owner,
+a grantee or a member. `aa_commit()` lets only the first commit.
+
+1. A `DROP ROLE` takes the same mutex as a change of an entry.
+2. A commit that names a role dropped since the server started
+   fails with `AA_ERR_CONFLICT`. Role oids are never reused.
+3. A commit that drops a role fails with `AA_ERR_CONFLICT` if a
+   commit after its check of dependencies made an entry or a
+   membership name the role. It reads the log of changes for
+   this. An older entry of an object that is gone does not
+   block the drop.
+
+PostgreSQL makes the `DROP ROLE` wait instead. A temporary
+object's owner and ACL are the session's alone, so this check
+does not see them.
+
 Role changes (CREATE, ALTER and DROP ROLE) are always committed
 whole in step 1. digres refuses them inside a transaction block,
 so a savepoint never needs to undo them.

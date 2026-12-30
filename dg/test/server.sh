@@ -7221,6 +7221,8 @@ source test/ddl_privs.sh
 source test/param_privs.sh
 # A DROP that loses a race to another DROP finds no such object.
 source test/drop_race.sh
+# A DROP ROLE and a name of the role do not both commit.
+source test/drop_role_race.sh
 # Check a check constraint against rows committed after the snapshot.
 source test/check_rr_validate.sh
 # Check a foreign key's rows while other sessions write both tables.

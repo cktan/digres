@@ -2584,30 +2584,20 @@ never issues a value twice.
 
 ### 1.71 `DROP ROLE` can leave objects of the role it drops
 
-**Open (P2), in progress since 2026-12-30, found by a review of `aa/` at `c0a36ef9`, and
-reproduced in SQL.** `DROP ROLE` checks the committed owners and
-ACLs, and those of its own transaction. No lock holds the role
-against a grant or a new object of a transaction in progress:
+**Closed (2026-12-30).** `aa_commit()` lets only one of the two
+commit ([`aa/AA_DESIGN.md`](aa/AA_DESIGN.md) §5). The `DROP ROLE`
+does not wait, as it does in PostgreSQL: the second commit fails
+with a serialization error. A lock was not used, as
+`LockSharedObject()` takes none in `digres`, and no lock of `sm`
+spans two databases.
 
-```sql
--- session 1
-BEGIN;
-SET ROLE carl;
-CREATE TABLE c (a int);
--- session 2
-DROP ROLE carl;   -- succeeds
--- session 1
-COMMIT;
-```
+**It was.** `DROP ROLE` checked only the committed owners and
+ACLs, so a role could be dropped while a transaction in progress
+made it an owner or a grantee.
 
-**Effect.** `c` belongs to `unknown (OID=...)`. An uncommitted
-`GRANT ... TO bob` also survives `DROP ROLE bob`, and the ACL
-keeps the dropped oid. PostgreSQL 18.6 refuses both drops.
-
-**What closes it.** Either `dg` locks the role that a grant or a
-new owner names, as PostgreSQL's `shdepLockAndCheckObject()`
-does, or `aa_commit()` refuses a change that names a role that
-is gone, and a `DROP ROLE` that an entry names.
+**What remains.** A temporary object's owner and ACL are its
+session's alone. A `DROP ROLE` in another session does not see
+them.
 
 ### 1.72 A `REVOKE` takes effect after its transaction's data shows
 
@@ -7650,6 +7640,27 @@ a false failure.
 **What closes it.** Give each parser a separate output
 directory. Repeat the overlap and verify that only the
 driver with the wrong result fails.
+
+### dg issue 140: `DROP TABLE` keeps the entry of its own sequence
+
+**Open (P3), found during the fix of issue 1.71.** A table with
+a serial column has a sequence of its own. `DROP TABLE` drops the
+sequence, but `pg_global` keeps the sequence's row in
+`pg_object`. `DROP ROLE` passes over it, as the object is gone.
+
+```sql
+create table o (a serial);
+alter table o owner to r;
+drop table o;   -- the sequence's entry still names r
+drop role r;    -- succeeds
+```
+
+**Effect.** `pg_global` grows by a row for each such table. Its
+owner can name a dropped role.
+
+**What closes it.** The path that drops a table's own sequence
+calls `pg_global_forget()`, with a test that counts the
+entries.
 
 ## 4. RocksDB: known issues
 
