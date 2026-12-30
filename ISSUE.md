@@ -7700,8 +7700,9 @@ driver with the wrong result fails.
 
 ### dg issue 140: `DROP TABLE` keeps the entry of its own sequence
 
-**Open (P3), found during the fix of issue 1.71.** A table with
-a serial column has a sequence of its own. `DROP TABLE` drops the
+**Open (P3), in progress since 2026-12-30. Found during the fix
+of issue 1.71.** A table with a serial column has a sequence of
+its own. `DROP TABLE` drops the
 sequence, but `pg_global` keeps the sequence's row in
 `pg_object`. `DROP ROLE` passes over it, as the object is gone.
 
