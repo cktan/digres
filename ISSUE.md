@@ -7665,3 +7665,110 @@ Two developers could both start the same work.
 the published claim.
 
 [preflight]: CLAUDE.md#L149
+
+## 6. Documentation accuracy
+
+Reviewed 2026-12-30 at `06be318c`.
+
+### 6.1 The build guide lists an obsolete threshold for deletes
+
+**Open.** The limits table in [BUILDING.md](BUILDING.md)
+says 10 markers in debug or 100 in release queue a fold
+into the validmap. It cites `sealer_count_marks()`, which
+no longer exists.
+
+[COLSTORE.md](sm/COLSTORE.md) describes the current deletes
+entry. It already contains the validmap. The
+[session](sm/sm3/src/catalog/session.cc) flushes pending
+deletes and reports committed counts to the sealer.
+[sealer_count_deletes()](sm/sm3/src/colstore/sealer.cc)
+queues compaction at one fifth of the configured row count.
+
+**What closes it.** Remove the 1% row. Cite the current
+function for the compaction threshold in the next row.
+
+### 6.2 The test guide overstates the suites selected for changes
+
+**Open.** [TESTING.md](TESTING.md) says that changes to
+column store code select FX as well as sm2, sm3, rel and dg.
+It also includes aa for changes to rel outside that store.
+
+The [selector](test.sh) gives these results for single paths.
+
+| Changed path | Suites selected |
+| --- | --- |
+| `sm/sm2/src/col/cg.cc` | sm2, sm3, rel and dg, column tests only |
+| `fx/src/fx_group.cc` | FX and dg, column tests only |
+| `sm/rel/src/rel_ops.cc` | rel and dg, row tests only |
+
+**What closes it.** Reconcile the guide with the selector.
+Distinguish a change in FX from one in storage code.
+
+### 6.3 The API guides omit calls and parameters
+
+**Open.** Three guides differ from the current declarations.
+
+- [SM_API.md](sm/SM_API.md) promises one heading per call.
+  It omits `sm_cat_index_table()`. The [header](sm/include/sm.h)
+  declares it. It looks up an index's table without a lock.
+- [The sm1 contract](sm/sm1/API.md) omits the optional
+  `entries` argument to `chain_insert()` and
+  `chain_insert_new()`. Both `chain_update()` signatures
+  omit `kept` and `ctx`. See [sm1.h](sm/sm1/include/sm1.h).
+  The shorter calls still compile with the defaults.
+- [ONUPDATE.md](dg/ONUPDATE.md) names a per-column lookup,
+  `smstore_update_default(rel, attno)`. The
+  [implementation](dg/src/backend/access/sm/smstore.c)
+  uses `smstore_update_defaults(Oid relid)`. It returns an
+  array indexed by attribute number minus one, or a null
+  pointer if no column has an update default.
+
+**What closes it.** Document the missing lookup and match
+the signatures and return values to the current code.
+
+### 6.4 Six local links lead to missing documents
+
+**Open.** [REPORT.md](REPORT.md) links its December scan
+findings to a missing `REVIEW.md`. The following reports
+link to `../suites/rowstore/README.md`.
+
+- [Row store](bench/results/20261228-rowstore.md)
+- [Insert batch](bench/results/20261229-insert-batch.md)
+- [Primary key insert](bench/results/20261229-insert64-pk.md)
+- [Insert](bench/results/20261229-insert64.md)
+- [Range read](bench/results/20261230-range.md)
+
+**What closes it.** Restore the review reference or cite
+the original findings directly. Point the five reports to
+the [row store guide](bench/rowstore/README.md), which
+moved in `60ec0aea`.
+
+### 6.5 The MVCC guide understates the scenario count
+
+**Open.** [MVCC.md](sm/sm1/mvcc/MVCC.md) says 150 scripts.
+The [Makefile](sm/sm1/Makefile) selects all 152 files in
+[`mvcc/in/`](sm/sm1/mvcc/in/) that end in `.t`. The guide
+names all 152. The five separate C++ cases are correct.
+
+**What closes it.** Correct the count or refer to the
+directory. No scenario or expected result needs a change.
+
+### 6.6 Several guides name obsolete files or omit FX
+
+**Open.** The source tree differs from these references.
+
+- [ty/README.md](ty/README.md) names `text_vl.cc` and
+  `bytea_vl.cc`. The wrappers are in [text.cc](ty/src/text.cc)
+  and [bytea.cc](ty/src/bytea.cc).
+- [DISTQUERY.md](fx/DISTQUERY.md) names `../ty/ty_vec.h`.
+  The [header](ty/include/ty_vec.h) is under `ty/include/`.
+- [REL.md](sm/rel/REL.md) refers to `../../bench/relq6`
+  for `scan-count`. This path is absent.
+- [BUILDING.md](BUILDING.md), [AGENTS.md](AGENTS.md)
+  and [CLAUDE.md](CLAUDE.md) omit FX from the list of
+  parts that `make format` formats. The [Makefile](Makefile)
+  selects every part except dg.
+
+**What closes it.** Correct the paths and formatting list.
+Replace the missing benchmark reference or identify the
+revision that contains it.
