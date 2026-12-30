@@ -103,7 +103,8 @@ The 2026-12-19 review of `d7b68224` found three scan issues.
 A strict decimal bound outside the column's range can drop a
 matching delta row. A long conjunction can hit the filter
 parser's depth limit. Rewinding a datum-backed pin can leave
-earlier attributes stale. [Check-in review](REVIEW.md)
+earlier attributes stale. The review is no longer in the tree:
+`git show 93f8c785:REVIEW.md`.
 
 ---
 

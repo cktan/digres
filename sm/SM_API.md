@@ -2093,6 +2093,15 @@ int sm_cat_index_oid(sm_session_t* session, uint64_t nspoid,
 Sets `*table` and `*index` to the oids of the index `name` in
 `nspoid` and its table. Returns 0, or 1 if there is none.
 
+### `sm_cat_index_table`
+
+```cpp
+int sm_cat_index_table(sm_session_t* session, uint64_t index, uint64_t* table);
+```
+
+Sets `*table` to the oid of the table of the index `index`.
+Returns 0, or 1 if no table has the index. It takes no lock.
+
 ### `sm_cat_create_sequence`
 
 ```cpp
@@ -2808,7 +2817,7 @@ Deletes the row with `_id` `id`, or the row `key` names. `ref`,
 
 Errors: as `sm_tbl_update`.
 
-### `sm_tbl_delete_at`, `sm_tbl_update_at`, `sm_tbl_seal`
+### `sm_tbl_delete_at`, `sm_tbl_update_at`, `sm_tbl_seal`, `sm_seal_wait`
 
 ```cpp
 int sm_tbl_delete_at(sm_tbl_t* tbl, sm_row_place_t place, uint64_t id);

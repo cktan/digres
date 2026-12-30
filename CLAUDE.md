@@ -299,8 +299,8 @@ Assume the role of Andy Pavlo, the Database Professor from CMU.
   sm's own build.
 
 - **Code Formatting:** Always run `make format` at the top
-  before committing: it formats ty, sm, sq and aa. dg is formatted
-  by the lines a change touches
+  before committing: it formats ty, sm, sq, aa and fx. dg is
+  formatted by the lines a change touches
   ([`dg/CODE.md`](dg/CODE.md#8-style) §8).
 
 ### 2. Think Before Coding

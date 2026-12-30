@@ -7825,7 +7825,8 @@ Reviewed 2026-12-30 at `06be318c`.
 
 ### 6.1 The build guide lists an obsolete threshold for deletes
 
-**Open, in progress since 2026-12-30.** The limits table in [BUILDING.md](BUILDING.md)
+**Fixed 2026-12-30.**
+The limits table in [BUILDING.md](BUILDING.md)
 says 10 markers in debug or 100 in release queue a fold
 into the validmap. It cites `sealer_count_marks()`, which
 no longer exists.
@@ -7837,12 +7838,13 @@ deletes and reports committed counts to the sealer.
 [sealer_count_deletes()](sm/sm3/src/colstore/sealer.cc)
 queues compaction at one fifth of the configured row count.
 
-**What closes it.** Remove the 1% row. Cite the current
-function for the compaction threshold in the next row.
+**Fix.** The row on the validmap is gone. The row on
+compaction names `sealer_count_deletes()`.
 
 ### 6.2 The test guide overstates the suites selected for changes
 
-**Open, in progress since 2026-12-30.** [TESTING.md](TESTING.md) says that changes to
+**Fixed 2026-12-30.**
+[TESTING.md](TESTING.md) says that changes to
 column store code select FX as well as sm2, sm3, rel and dg.
 It also includes aa for changes to rel outside that store.
 
@@ -7854,12 +7856,14 @@ The [selector](test.sh) gives these results for single paths.
 | `fx/src/fx_group.cc` | FX and dg, column tests only |
 | `sm/rel/src/rel_ops.cc` | rel and dg, row tests only |
 
-**What closes it.** Reconcile the guide with the selector.
-Distinguish a change in FX from one in storage code.
+**Fix.** [TESTING.md](TESTING.md) has a table of what each
+path selects. One path of each kind, given to the selector,
+selects what the table says.
 
 ### 6.3 The API guides omit calls and parameters
 
-**Open, in progress since 2026-12-30.** Three guides differ from the current declarations.
+**Fixed 2026-12-30.**
+Three guides differ from the current declarations.
 
 - [SM_API.md](sm/SM_API.md) promises one heading per call.
   It omits `sm_cat_index_table()`. The [header](sm/include/sm.h)
@@ -7876,12 +7880,20 @@ Distinguish a change in FX from one in storage code.
   array indexed by attribute number minus one, or a null
   pointer if no column has an update default.
 
-**What closes it.** Document the missing lookup and match
-the signatures and return values to the current code.
+**Fix.**
+
+- [SM_API.md](sm/SM_API.md) has `sm_cat_index_table()`. The
+  heading of `sm_tbl_seal` now names `sm_seal_wait` too. Each
+  function that [sm.h](sm/include/sm.h) declares has a heading.
+- [The sm1 contract](sm/sm1/API.md) has `entries`, `kept` and
+  `ctx`, and says what each does.
+- [ONUPDATE.md](dg/ONUPDATE.md) names
+  `smstore_update_defaults(relid)` and what it returns.
 
 ### 6.4 Six local links lead to missing documents
 
-**Open, in progress since 2026-12-30.** [REPORT.md](REPORT.md) links its December scan
+**Fixed 2026-12-30.**
+[REPORT.md](REPORT.md) links its December scan
 findings to a missing `REVIEW.md`. The following reports
 link to `../suites/rowstore/README.md`.
 
@@ -7891,24 +7903,26 @@ link to `../suites/rowstore/README.md`.
 - [Insert](bench/results/20261229-insert64.md)
 - [Range read](bench/results/20261230-range.md)
 
-**What closes it.** Restore the review reference or cite
-the original findings directly. Point the five reports to
-the [row store guide](bench/rowstore/README.md), which
-moved in `60ec0aea`.
+**Fix.** [REPORT.md](REPORT.md) gives the revision that has
+the review, `93f8c785`. The five reports link to the
+[row store guide](bench/rowstore/README.md). No local link in
+a tracked `.md` file leads to a missing file.
 
 ### 6.5 The MVCC guide understates the scenario count
 
-**Open, in progress since 2026-12-30.** [MVCC.md](sm/sm1/mvcc/MVCC.md) says 150 scripts.
+**Fixed 2026-12-30.**
+[MVCC.md](sm/sm1/mvcc/MVCC.md) says 150 scripts.
 The [Makefile](sm/sm1/Makefile) selects all 152 files in
 [`mvcc/in/`](sm/sm1/mvcc/in/) that end in `.t`. The guide
 names all 152. The five separate C++ cases are correct.
 
-**What closes it.** Correct the count or refer to the
-directory. No scenario or expected result needs a change.
+**Fix.** [MVCC.md](sm/sm1/mvcc/MVCC.md) refers to the
+directory, and gives no count that can go stale.
 
 ### 6.6 Several guides name obsolete files or omit FX
 
-**Open, in progress since 2026-12-30.** The source tree differs from these references.
+**Fixed 2026-12-30.**
+The source tree differs from these references.
 
 - [ty/README.md](ty/README.md) names `text_vl.cc` and
   `bytea_vl.cc`. The wrappers are in [text.cc](ty/src/text.cc)
@@ -7922,6 +7936,10 @@ directory. No scenario or expected result needs a change.
   parts that `make format` formats. The [Makefile](Makefile)
   selects every part except dg.
 
-**What closes it.** Correct the paths and formatting list.
-Replace the missing benchmark reference or identify the
-revision that contains it.
+**Fix.** The paths in [ty/README.md](ty/README.md) and
+[DISTQUERY.md](fx/DISTQUERY.md) are correct.
+[REL.md](sm/rel/REL.md) gives a revision that has the old
+benchmark, `64493dd9`. The formatting list has fx in
+[BUILDING.md](BUILDING.md), [CLAUDE.md](CLAUDE.md) (which
+[AGENTS.md](AGENTS.md) links to) and a comment of the
+[Makefile](Makefile).

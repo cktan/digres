@@ -186,8 +186,10 @@ std::string on_update_expr;             /* def: "" if none */
   `default_expr` as now and the update default in
   `on_update_expr`.
 - **The table's cached definition** keeps each column's update
-  default, and `smstore_update_default(rel, attno)` gives it as
-  an expression, or NULL.
+  default. `smstore_update_defaults(relid)` gives them as an
+  array of expressions, indexed by attribute number minus one. A
+  column with no update default has NULL there. The function
+  returns NULL if no column has one.
 - **The rewriter** (`rewriteTargetListIU()`,
   `src/backend/rewrite/rewriteHandler.c`): for an UPDATE, a
   column with no entry in the target list and an update

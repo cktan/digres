@@ -186,7 +186,7 @@ prove SSI state is released, `e02` and `e03` run four threads
 for fifty rounds each, with retries, `e06` runs four READ
 COMMITTED threads for forty rounds each, with compaction
 running, and `e07` runs eight threads taking table locks.
-The other 150 scenarios are scripts in `in/`. The harness
+The other scenarios are the scripts in `in/`. The harness
 invokes each script in versioned and chained mode. A script
 can restrict which store mode it exercises
 ([`DRIVER.md`](DRIVER.md#7-chained-mode)).

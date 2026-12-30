@@ -13,7 +13,7 @@ choices marked "for review" in section 13 are not yet decided.
 | executor | the code that takes a plan tree, runs it, and returns its rows |
 | plan tree | a tree of nodes: scan, hash join, aggregation, exchange |
 | node | one operation of a plan tree; it pulls batches from its inputs and returns batches |
-| batch | up to 2,048 rows, as one ty vector a column, with its flags (`../ty/ty_vec.h`) |
+| batch | up to 2,048 rows, as one ty vector a column, with its flags (`../ty/include/ty_vec.h`) |
 | exchange | a node that moves batches between processes; it has a send half and a receive half |
 | slice | a subtree of the plan tree with no exchange inside it; exchanges separate slices |
 | slice instance | one copy of a slice, run by one worker or by the primary |

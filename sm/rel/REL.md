@@ -995,8 +995,9 @@ digres scans its primary key, or every row with no bound
 ### `(scan-count table [:from first] [:to last])`
 The number of rows `scan` gives over the same bounds, counted
 with none decoded: each is stepped to in the cursor's pin, as
-digres's scans step. What a scan costs in sm and RocksDB alone
-(`../../bench/relq6`).
+digres's scans step. It shows what a scan costs in sm and RocksDB
+alone. The old bench `relq6` used it for that:
+`git show 64493dd9:bench/old/relq6/CALLS.md`.
 
 ```janet
 (scan-count users :from 2 :to 10)

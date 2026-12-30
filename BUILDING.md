@@ -107,7 +107,7 @@ one there (`Makefile`):
 export DEBUG=1; make -j4    # debug: dg/build/digres
 unset DEBUG; make -j4       # release: dg/build/digres-release
 make -j4 tsan               # dg/build/digres-tsan, and its tests
-make format                 # clang-format 22 on ty, sm, sq and aa
+make format                 # clang-format 22 on ty, sm, sq, aa and fx
 make clean
 ```
 
@@ -175,8 +175,7 @@ changes to threads, latches, locks or shared state.
 | the longest value an annex holds | 1 GB, the same | 1 GB | `sm2::annex_max_value` |
 | the min and max of a CG's zonemap, cut to | 32 bytes, the same | 32 bytes | `sm2::cg_minmax_max` |
 | an exact filter, its keys in all at most; past it, a bloom filter | 4 KB, the same | 4 KB | `exact_max`, `ty/src/chunk.cc` |
-| the markers that queue a fold into the validmap | 1% of the rows of a row group: 10 | 1%: 100 | `sealer_count_marks`, `sm3/src/colstore/sealer.cc` |
-| the dead rows that queue an RG compaction | a fifth of the rows of a row group: 200 | a fifth: 2,000 | the same |
+| the dead rows that queue an RG compaction | a fifth of the rows of a row group: 200 | a fifth: 2,000 | `sealer_count_deletes`, `sm3/src/colstore/sealer.cc` |
 | the live rows under which a version is eliminated | half of version 0's rows | the same | `rg_plan`, `sm3/src/colstore/sealer.cc` |
 | the versions of a row group | 0 to 3, the same | 0 to 3 | `sm1::fileset_last_ver` |
 | the magic number of a CG file | `TYCD` | `TYC1` | `ty/src/chunk.cc` |

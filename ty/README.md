@@ -65,7 +65,7 @@ A thread that calls `ty_set_alloc` for nothing gets `malloc` and
 | `include/ty_eval.h` | the evaluation engine: a program of an expression, compiled into bytecode ([`EVAL_PLAN.md`](EVAL_PLAN.md)) |
 | `include/ty_print.h` | a value's text, for a test to compare; `tyvec_print` writes a vector by it |
 | `include/ty_error.h` | the error codes |
-| `src/` | the library; `text_raw.h` and `bytea_raw.h` are the operations on a pointer and a length that `text_vl.cc` and `bytea_vl.cc` call |
+| `src/` | the library; `text_raw.h` and `bytea_raw.h` are the operations on a pointer and a length that `text.cc` and `bytea.cc` call |
 | `test/` | the unit tests, in doctest, and the vectors |
 | `test/gen_vectors.py` | a reference of plain Python integers that writes `test/vectors.txt` |
 | `test/vectors.txt` | about 152,000 vectors of the operations of every type, with the result or the error kind |

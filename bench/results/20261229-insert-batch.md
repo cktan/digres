@@ -7,7 +7,7 @@ The measure of
 - **Old:** the release build of `main` at `e9fa929e`. **New:**
   `wip-insert-batch`, which holds later commits of `main` too.
 - **Load:** the `idx3` insert of
-  [`suites/rowstore/`](../suites/rowstore/README.md), 10 million
+  [`bench/rowstore/`](../rowstore/README.md), 10 million
   rows, on the machine of the earlier runs.
 - **Method:** one base. Old and new in turn, each on a fresh
   copy, 15 s of warm-up and 45 s measured, 3 rounds. Median.

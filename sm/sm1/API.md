@@ -2256,14 +2256,18 @@ remove; a rollback to a savepoint puts the chain back.
 
 ```cpp
 int chain_insert(session_t* session, uint64_t storeid,
-                 std::string_view key, std::string_view data);
+                 std::string_view key, std::string_view data,
+                 const std::vector<put_t>* entries = nullptr);
 int chain_insert_new(session_t* session, uint64_t storeid,
-                     std::string_view key, std::string_view data);
-int chain_update(session_t* session, uint64_t storeid,
-                 std::string_view key, std::string_view data);
+                     std::string_view key, std::string_view data,
+                     const std::vector<put_t>* entries = nullptr);
 int chain_update(session_t* session, uint64_t storeid,
                  std::string_view key, std::string_view data,
-                 rawpin_t* pin, std::string_view& old);
+                 key_kept_fn kept = nullptr, void* ctx = nullptr);
+int chain_update(session_t* session, uint64_t storeid,
+                 std::string_view key, std::string_view data,
+                 rawpin_t* pin, std::string_view& old,
+                 key_kept_fn kept = nullptr, void* ctx = nullptr);
 int chain_erase(session_t* session, uint64_t storeid,
                 std::string_view key);
 int chain_erase(session_t* session, uint64_t storeid,
@@ -2302,6 +2306,31 @@ int chain_trylock_row(session_t* session, uint64_t storeid,
                       std::string_view key, lockmode_t mode,
                       bool as_read = false, uint16_t kind = 0);
 ```
+
+`entries` are versioned keys to write with the new row, in one
+WriteBatch: an index's entries, for example
+([`../INSERT_BATCH_PLAN.md`](../INSERT_BATCH_PLAN.md)). An
+`sm1::put_t` holds the `storeid`, the `key` and the `value`.
+
+- The store is one of the row's database. It may be the row's
+  own.
+- The value is at most `sm1::max_datalen` bytes.
+- The insert checks no entry for a duplicate. Each key must be
+  free whenever the row's key is, as the key of a non-unique
+  index's entry is: it ends with the row's key.
+- Only the row's writer may write the key, and no one may lock
+  it.
+
+`kept` says whether an update keeps the row's key
+([`../LOCKMGR.md`](../LOCKMGR.md) §1.13). It gets `ctx`, the
+tuple the update replaces and the new tuple. It returns true if
+no key column changes, and false if in doubt.
+
+- An update that keeps the key is written in NKU. It does not
+  wait for a KS lock.
+- With no `kept`, each update is X.
+- `kept` runs under the key's latch, so it must not call sm1.
+  It is `noexcept`.
 
 `sm1::chain_read_batch` is `sm1::chain_read` of `n` keys in one
 call ([`../ROWSTORE.md`](../ROWSTORE.md)): key `i`'s row into

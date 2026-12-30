@@ -76,11 +76,27 @@ change to one runs the tests of that one:
   have no Column Store test; they run in `row`, and not in `col`.
 - `--changed` reads the paths that differ from `origin/main`,
   and the files not committed. It picks each part and its store,
-  and prints them. A change in `col` code runs the Column Store's
-  tests of sm2, sm3, rel and dg, and fx's. A change in sm2, sm3
-  or rel outside the Column Store runs their row tests, aa and
-  dg's row stages. A change in ty, sm0 or sm1, or a path it does
-  not know, runs everything it builds on.
+  and prints them. The table gives what it picks. A `.md` file
+  needs no test.
+
+| A change in | Runs |
+| --- | --- |
+| fx | fx, and dg's Column Store tests |
+| the Column Store's code or tests in sm2, sm3 or rel | the Column Store's tests of sm2, sm3, rel and dg |
+| dg's `columnar*` tests, `colcursor.sh`, `fx_scan.sh` or `fx_scan.c` | dg's Column Store tests |
+| sm3's `analyze/` | sm3, rel, aa and dg, both stores |
+| the rest of sm2 | the row tests of sm2, sm3, rel and dg, and aa |
+| the rest of sm3 | the row tests of sm3, rel and dg, and aa |
+| the rest of rel | the row tests of rel and dg |
+| ty | every part except sq |
+| sm0 | sm's levels, rel, aa, fx and dg |
+| sm1 | sm1, sm2, sm3, rel, aa and dg |
+| sq | sq and dg |
+| aa | aa and dg |
+| dg's other `.sql` tests, pgregress and slt | dg's row tests |
+| the rest of dg | dg |
+| a path it does not know | every part |
+
 - The split trusts that the Column Store does not depend on row
   code that its tests do not reach. Before a merge into `main`,
   run every test, with no option.

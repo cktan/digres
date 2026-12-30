@@ -17,7 +17,7 @@
 #                       each in build/test-logs (test.sh); make test-ty,
 #                       test-sm, test-sq, test-aa or test-dg, one part's
 #   make -j4 tsan       digres under the thread sanitizer, and its tests
-#   make format         clang-format 22 on ty, sm, sq and aa
+#   make format         clang-format 22 on ty, sm, sq, aa and fx
 #   make clean          remove every part's build directory
 #
 # dg is not formatted here: its tree is formatted by the lines a change
