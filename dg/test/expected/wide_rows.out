@@ -1,0 +1,170 @@
+-- Verify that a wide row with nulls reads right by any set of its
+-- columns: a null keeps its entry in sm's tuple, so each column is at the
+-- same offset in every row (../sm/sm2/TUPLE.md).  Temporary tables, as
+-- the 8 sessions run.sh starts share one database.
+-- 1. Fill a table of 60 columns, in turn int4, int8, text, bool, numeric
+--    and float8, where column i of row r is null if (i + r) % 7 = 0.
+-- 2. Count, for each column alone, the rows where it is not what it was
+--    given: none.
+-- 3. Read a whole row, and one column by a filter on another.
+-- 4. Set a column to null and back, with RETURNING; lock a row FOR UPDATE.
+-- 5. Undo an update to null by a rollback to a savepoint.
+-- 6. Add a column and drop two, then count again, for the old rows and
+--    for new ones.
+-- 7. Read a column out of an index alone, null or not.
+create temp table given as
+  select r, i, case when (i + r) % 7 = 0 then null
+    else case (i - 1) % 6 when 0 then (r * i)::text
+      when 1 then (r * i * 10000000000)::text
+      when 2 then repeat('x', r % 5) || i
+      when 3 then ((r + i) % 2 = 0)::text
+      when 4 then (r * i)::text || '.25'
+      else (r * i)::text || '.5' end end as v
+  from generate_series(1, 50) r, generate_series(1, 60) i;
+-- The statements that name 60 columns are made by psql: \gexec runs what
+-- a query gives, and :wrong is the count of step 2, of the columns there.
+select 'create temp table wide (r int primary key, ' ||
+    string_agg(format('c%s %s', i, (array['int4', 'int8', 'text', 'bool',
+      'numeric(12,2)', 'float8'])[(i - 1) % 6 + 1]), ', ' order by i) || ')'
+  from generate_series(1, 60) i \gexec
+create temp table wide (r int primary key, c1 int4, c2 int8, c3 text, c4 bool, c5 numeric(12,2), c6 float8, c7 int4, c8 int8, c9 text, c10 bool, c11 numeric(12,2), c12 float8, c13 int4, c14 int8, c15 text, c16 bool, c17 numeric(12,2), c18 float8, c19 int4, c20 int8, c21 text, c22 bool, c23 numeric(12,2), c24 float8, c25 int4, c26 int8, c27 text, c28 bool, c29 numeric(12,2), c30 float8, c31 int4, c32 int8, c33 text, c34 bool, c35 numeric(12,2), c36 float8, c37 int4, c38 int8, c39 text, c40 bool, c41 numeric(12,2), c42 float8, c43 int4, c44 int8, c45 text, c46 bool, c47 numeric(12,2), c48 float8, c49 int4, c50 int8, c51 text, c52 bool, c53 numeric(12,2), c54 float8, c55 int4, c56 int8, c57 text, c58 bool, c59 numeric(12,2), c60 float8)
+select 'insert into wide select r, ' ||
+    string_agg(format('max(v) filter (where i = %s)::%s', i,
+      (array['int4', 'int8', 'text', 'bool', 'numeric(12,2)', 'float8'])
+      [(i - 1) % 6 + 1]), ', ' order by i) || ' from given group by r'
+  from generate_series(1, 60) i \gexec
+insert into wide select r, max(v) filter (where i = 1)::int4, max(v) filter (where i = 2)::int8, max(v) filter (where i = 3)::text, max(v) filter (where i = 4)::bool, max(v) filter (where i = 5)::numeric(12,2), max(v) filter (where i = 6)::float8, max(v) filter (where i = 7)::int4, max(v) filter (where i = 8)::int8, max(v) filter (where i = 9)::text, max(v) filter (where i = 10)::bool, max(v) filter (where i = 11)::numeric(12,2), max(v) filter (where i = 12)::float8, max(v) filter (where i = 13)::int4, max(v) filter (where i = 14)::int8, max(v) filter (where i = 15)::text, max(v) filter (where i = 16)::bool, max(v) filter (where i = 17)::numeric(12,2), max(v) filter (where i = 18)::float8, max(v) filter (where i = 19)::int4, max(v) filter (where i = 20)::int8, max(v) filter (where i = 21)::text, max(v) filter (where i = 22)::bool, max(v) filter (where i = 23)::numeric(12,2), max(v) filter (where i = 24)::float8, max(v) filter (where i = 25)::int4, max(v) filter (where i = 26)::int8, max(v) filter (where i = 27)::text, max(v) filter (where i = 28)::bool, max(v) filter (where i = 29)::numeric(12,2), max(v) filter (where i = 30)::float8, max(v) filter (where i = 31)::int4, max(v) filter (where i = 32)::int8, max(v) filter (where i = 33)::text, max(v) filter (where i = 34)::bool, max(v) filter (where i = 35)::numeric(12,2), max(v) filter (where i = 36)::float8, max(v) filter (where i = 37)::int4, max(v) filter (where i = 38)::int8, max(v) filter (where i = 39)::text, max(v) filter (where i = 40)::bool, max(v) filter (where i = 41)::numeric(12,2), max(v) filter (where i = 42)::float8, max(v) filter (where i = 43)::int4, max(v) filter (where i = 44)::int8, max(v) filter (where i = 45)::text, max(v) filter (where i = 46)::bool, max(v) filter (where i = 47)::numeric(12,2), max(v) filter (where i = 48)::float8, max(v) filter (where i = 49)::int4, max(v) filter (where i = 50)::int8, max(v) filter (where i = 51)::text, max(v) filter (where i = 52)::bool, max(v) filter (where i = 53)::numeric(12,2), max(v) filter (where i = 54)::float8, max(v) filter (where i = 55)::int4, max(v) filter (where i = 56)::int8, max(v) filter (where i = 57)::text, max(v) filter (where i = 58)::bool, max(v) filter (where i = 59)::numeric(12,2), max(v) filter (where i = 60)::float8 from given group by r
+select 'select count(*) as cols, sum(n) as wrong from (' ||
+    string_agg(format('select count(*) as n from wide w join given g
+      on g.r = w.r and g.i = %s where w.%s::text is distinct from g.v',
+      substr(attname, 2), attname), ' union all ' order by attnum) || ') x'
+    as wrong from pg_attribute where attrelid = 'wide'::regclass
+    and attname ~ '^c[0-9]+$' and not attisdropped \gset
+:wrong;
+ cols | wrong 
+------+-------
+   60 |     0
+(1 row)
+
+select * from wide where r = 3;
+ r | c1 |     c2      |  c3  | c4 |  c5   |  c6  | c7 |      c8      |  c9  | c10 | c11 | c12  | c13 |     c14      |  c15  | c16 |  c17  | c18 | c19 |     c20      |  c21  | c22 |  c23  | c24  | c25 |     c26      |  c27  | c28 |  c29  | c30  | c31 | c32 |  c33  | c34 |  c35   |  c36  | c37 |      c38      | c39 | c40 |  c41   |  c42  | c43 |      c44      |  c45  | c46 |  c47   |  c48  | c49 |      c50      |  c51  | c52 | c53 |  c54  | c55 |      c56      |  c57  | c58 |  c59   | c60 
+---+----+-------------+------+----+-------+------+----+--------------+------+-----+-----+------+-----+--------------+-------+-----+-------+-----+-----+--------------+-------+-----+-------+------+-----+--------------+-------+-----+-------+------+-----+-----+-------+-----+--------+-------+-----+---------------+-----+-----+--------+-------+-----+---------------+-------+-----+--------+-------+-----+---------------+-------+-----+-----+-------+-----+---------------+-------+-----+--------+-----
+ 3 |  3 | 60000000000 | xxx3 |    | 15.25 | 18.5 | 21 | 240000000000 | xxx9 | f   |     | 36.5 |  39 | 420000000000 | xxx15 | f   | 51.25 |     |  57 | 600000000000 | xxx21 | f   | 69.25 | 72.5 |     | 780000000000 | xxx27 | f   | 87.25 | 90.5 |  93 |     | xxx33 | f   | 105.25 | 108.5 | 111 | 1140000000000 |     | f   | 123.25 | 126.5 | 129 | 1320000000000 | xxx45 |     | 141.25 | 144.5 | 147 | 1500000000000 | xxx51 | f   |     | 162.5 | 165 | 1680000000000 | xxx57 | f   | 177.25 |    
+(1 row)
+
+select r, c60 from wide where c1 = 21;
+ r  |  c60   
+----+--------
+ 21 | 1260.5
+(1 row)
+
+select r, c2 from wide where c59 is null order by r limit 3;
+ r  |      c2      
+----+--------------
+  4 |  80000000000
+ 11 | 220000000000
+ 18 | 360000000000
+(3 rows)
+
+select count(c1), count(c30), count(c60), sum(c55) from wide;
+ count | count | count |  sum  
+-------+-------+-------+-------
+    43 |    43 |    43 | 58905
+(1 row)
+
+update wide set c31 = null where r = 3 returning r, c30, c31, c32, c33;
+ r | c30  | c31 | c32 |  c33  
+---+------+-----+-----+-------
+ 3 | 90.5 |     |     | xxx33
+(1 row)
+
+update wide set c31 = 93 where r = 3 returning r, c30, c31, c32, c33;
+ r | c30  | c31 | c32 |  c33  
+---+------+-----+-----+-------
+ 3 | 90.5 |  93 |     | xxx33
+(1 row)
+
+select c58, c59, c60 from wide where r = 3 for update;
+ c58 |  c59   | c60 
+-----+--------+-----
+ f   | 177.25 |    
+(1 row)
+
+:wrong;
+ cols | wrong 
+------+-------
+   60 |     0
+(1 row)
+
+begin;
+savepoint a;
+update wide set c1 = null, c33 = null, c60 = null;
+select count(c1), count(c2), count(c33), count(c60) from wide;
+ count | count | count | count 
+-------+-------+-------+-------
+     0 |    43 |     0 |     0
+(1 row)
+
+rollback to a;
+:wrong;
+ cols | wrong 
+------+-------
+   60 |     0
+(1 row)
+
+commit;
+alter table wide add column extra int8 default 7;
+alter table wide drop column c2, drop column c33;
+select 'select count(*) as cols, sum(n) as wrong from (' ||
+    string_agg(format('select count(*) as n from wide w join given g
+      on g.r = w.r and g.i = %s where w.%s::text is distinct from g.v',
+      substr(attname, 2), attname), ' union all ' order by attnum) || ') x'
+    as wrong from pg_attribute where attrelid = 'wide'::regclass
+    and attname ~ '^c[0-9]+$' and not attisdropped \gset
+:wrong;
+ cols | wrong 
+------+-------
+   58 |     0
+(1 row)
+
+insert into given select r + 50, i, v from given;
+select format('insert into wide (r, %s) select r + 50, %s from wide',
+    string_agg(attname, ', ' order by attnum),
+    string_agg(attname, ', ' order by attnum))
+  from pg_attribute where attrelid = 'wide'::regclass
+    and attname ~ '^c[0-9]+$' and not attisdropped \gexec
+insert into wide (r, c1, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20, c21, c22, c23, c24, c25, c26, c27, c28, c29, c30, c31, c32, c34, c35, c36, c37, c38, c39, c40, c41, c42, c43, c44, c45, c46, c47, c48, c49, c50, c51, c52, c53, c54, c55, c56, c57, c58, c59, c60) select r + 50, c1, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20, c21, c22, c23, c24, c25, c26, c27, c28, c29, c30, c31, c32, c34, c35, c36, c37, c38, c39, c40, c41, c42, c43, c44, c45, c46, c47, c48, c49, c50, c51, c52, c53, c54, c55, c56, c57, c58, c59, c60 from wide
+:wrong;
+ cols | wrong 
+------+-------
+   58 |     0
+(1 row)
+
+select extra, count(*) from wide group by extra;
+ extra | count 
+-------+-------
+     7 |   100
+(1 row)
+
+create index wide_c1 on wide (c1) include (c32, c39, c60);
+set enable_seqscan = off;
+explain (costs off) select c1, c32, c39, c60 from wide where c1 between 2 and 5;
+               QUERY PLAN                
+-----------------------------------------
+ Index Only Scan using wide_c1 on wide
+   Index Cond: ((c1 >= 2) AND (c1 <= 5))
+(2 rows)
+
+select c1, c32, c39, c60 from wide where c1 between 2 and 5 order by c1, c60;
+ c1 |      c32      |  c39   |  c60  
+----+---------------+--------+-------
+  2 |  640000000000 | xx39   | 120.5
+  2 |  640000000000 | xx39   | 120.5
+  3 |               |        |      
+  3 |               |        |      
+  4 | 1280000000000 | xxxx39 | 240.5
+  4 | 1280000000000 | xxxx39 | 240.5
+  5 | 1600000000000 | 39     | 300.5
+  5 | 1600000000000 | 39     | 300.5
+(8 rows)
+

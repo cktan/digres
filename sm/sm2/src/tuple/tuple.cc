@@ -9,20 +9,18 @@
  *
  *   [ header | null bitmap | fixed part | var data ]
  *
- * The header is a flag byte and natts, the row's attribute count,
- * as a varint. A null takes no space: its bit in the null bitmap,
- * set for null, is all it has. The fixed part holds an entry for
- * each non-null attribute, in schema order, end to end with no
- * padding: a fixed-width datum itself, or a variable-width one's
- * slot, where its varlena starts, counted from the tuple's start,
- * 2 bytes, since no tuple is longer than 65535 bytes. The var
- * data holds those
- * varlenas, PostgreSQL's, each in its shortest form, in schema
- * order and end to end; a varlena's header gives its length. Any
- * attribute is found from the null bitmap and the schema's widths,
- * never by walking the data: tup_desc_t holds each attribute's
- * off[], where its entry starts in a row with no nulls, and an
- * entry is off[k] less the widths of the nulls before it.
+ * The header is 2 bytes: natts, the row's attribute count, and
+ * whether an attribute is null. The null bitmap, there only if one
+ * is, has a bit set for each null. The fixed part holds an entry
+ * for each attribute, in schema order, end to end with no padding:
+ * a fixed-width datum itself, or a variable-width one's slot, where
+ * its varlena starts, counted from the tuple's start, 2 bytes, since
+ * no tuple is longer than 65535 bytes. A null's entry is as wide,
+ * all zeros. The var data holds the varlenas that are not null,
+ * PostgreSQL's, each in its shortest form, in schema order and end
+ * to end; a varlena's header gives its length. So an attribute's
+ * entry is at the same offset in every row: tup_desc_t holds each
+ * one's off[], and its kind, how to read it.
  *
  * A TOAST pointer of sm2's own is stored as it is (rel/toast.cc
  * moves the datum out of line). Compression is not built: a
@@ -34,19 +32,30 @@
 #include "sm2.h"
 
 #include <algorithm>
-#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <string>
 
 namespace {
 
-/* 0x02 and 0x04, once a TOAST bitmap and wide slots, are retired. */
-constexpr uint8_t has_nulls = 0x01;
-constexpr uint8_t reserved = 0xFE;
+/*
+ * The header, 2 bytes: the attribute count in its low 13 bits, two
+ * bits that must be 0, and whether there is a null bitmap.
+ */
+constexpr size_t header_len = 2;
+constexpr uint16_t natts_mask = 0x1FFF;
+constexpr uint16_t reserved = 0x6000;
+constexpr uint16_t has_nulls = 0x8000;
+static_assert(sm2::max_natts == natts_mask);
 
 /* A variable attribute's slot: 2 bytes reach any byte of a tuple. */
 constexpr size_t slot_width = 2;
+
+/*
+ * The fewest attributes of a run (tup_desc_t): in a shorter one, the
+ * start of the run's loop costs more than the loop saves.
+ */
+constexpr size_t min_run = 8;
 
 /* The longest datum a 1-byte varlena header holds. */
 constexpr size_t short_max = 126;
@@ -129,43 +138,15 @@ size_t stored_len(std::string_view v) {
   return sm1::seterr(sm1::SM_ERR_CORRUPT, std::string("tuple: ") + why);
 }
 
+/* Fail with SM_ERR_CORRUPT: a tuple ends within its fixed part. */
+int cut_short() { return corrupt("cut short in its fixed part"); }
+
 /*
  * Fail with SM_ERR_INVALID: the call's arguments are wrong. Cold,
  * as corrupt().
  */
 [[gnu::cold, gnu::noinline]] int invalid(std::string_view why) {
   return sm1::seterr(sm1::SM_ERR_INVALID, "tuple: " + std::string(why));
-}
-
-/* Append v as an unsigned LEB128 varint. */
-void put_varint(uint64_t v, std::string &out) {
-  do {
-    uint8_t byte = v & 0x7F;
-    v >>= 7;
-    out += static_cast<char>(byte | (v != 0 ? 0x80 : 0));
-  } while (v != 0);
-}
-
-/* Read a varint of at most 5 bytes from in at pos; false if malformed. */
-bool get_varint(std::string_view in, size_t &pos, uint64_t &v) {
-  v = 0;
-  for (int shift = 0; shift < 35 && pos < in.size(); shift += 7) {
-    uint8_t byte = static_cast<uint8_t>(in[pos++]);
-    v |= static_cast<uint64_t>(byte & 0x7F) << shift;
-    if (!(byte & 0x80)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/* The bytes varint v takes. */
-size_t varint_len(uint64_t v) {
-  size_t n = 1;
-  while (v >>= 7) {
-    n++;
-  }
-  return n;
 }
 
 /* True if bit i of bitmap is set. */
@@ -198,9 +179,11 @@ size_t entry_width(const sm2::tup_desc_t &desc, size_t i) {
   return w > 0 ? static_cast<size_t>(w) : slot_width;
 }
 
-/* The value of the slot at pos in tuple: where a varlena starts. */
-size_t slot_at(std::string_view tuple, size_t pos) {
-  return sm2::load_le<uint16_t>(tuple.substr(pos, slot_width));
+/* The 2 bytes at pos in tuple, the header or a slot, within it. */
+uint16_t slot_at(std::string_view tuple, size_t pos) {
+  uint16_t v;
+  std::memcpy(&v, tuple.data() + pos, sizeof(v));
+  return v;
 }
 
 /*
@@ -212,28 +195,25 @@ int parse_head(const sm2::tup_desc_t &desc, std::string_view tuple,
                parsed_t &t) {
   t.tuple = tuple;
   // The header.
-  if (tuple.empty()) {
-    return corrupt("empty");
+  if (tuple.size() < header_len) {
+    return corrupt("cut short in its header");
   }
   if (tuple.size() > sm2::max_tup_len) {
     static_assert(65535 == sm2::max_tup_len);
     return corrupt("longer than 65535 bytes");
   }
-  uint8_t flags = static_cast<uint8_t>(tuple[0]);
-  if (flags & reserved) {
-    return corrupt("reserved header flags are set");
+  const uint16_t header = slot_at(tuple, 0);
+  if (header & reserved) {
+    return corrupt("reserved header bits are set");
   }
-  size_t pos = 1;
-  uint64_t natts;
-  if (!get_varint(tuple, pos, natts)) {
-    return corrupt("a malformed attribute count");
-  }
+  size_t pos = header_len;
+  const size_t natts = header & natts_mask;
   if (natts > desc.schema.size()) {
     return corrupt("more attributes than its schema has");
   }
   t.natts = natts;
   // The null bitmap, when there is one.
-  if (flags & has_nulls) {
+  if (header & has_nulls) {
     size_t len = (natts + 7) / 8;
     if (tuple.size() - pos < len) {
       return corrupt("cut short in its null bitmap");
@@ -256,34 +236,24 @@ int parse(const sm2::tup_desc_t &desc, std::string_view tuple, parsed_t &t) {
   if (parse_head(desc, tuple, t) != 0) {
     return -1;
   }
-  // The fixed part, an entry per non-null attribute.
-  size_t pos = t.fixed, natts = t.natts;
-  size_t fixed = 0;
-  for (size_t i = 0; i < natts; i++) {
-    if (!(t.nulls && bit(t.nulls, i))) {
-      fixed += entry_width(desc, i);
-    }
-  }
-  if (tuple.size() - pos < fixed) {
-    return corrupt("cut short in its fixed part");
+  // The fixed part, an entry per attribute.
+  size_t next = t.fixed + desc.off[t.natts];
+  if (next > tuple.size()) {
+    return cut_short();
   }
   // Each slot must point where the varlenas so far end.
-  size_t next = pos + fixed, entry = pos;
-  for (size_t i = 0; i < natts; i++) {
-    if (t.nulls && bit(t.nulls, i)) {
+  for (size_t i = 0; desc.varwidth && i < t.natts; i++) {
+    if (desc.width[i] > 0 || (t.nulls && bit(t.nulls, i))) {
       continue;
     }
-    if (desc.width[i] < 0) {
-      if (slot_at(tuple, entry) != next) {
-        return corrupt("a slot that does not point to its varlena");
-      }
-      size_t len;
-      if (const char *why = varlena_extent(tuple.substr(next), len)) {
-        return corrupt(why);
-      }
-      next += len;
+    if (slot_at(tuple, t.fixed + desc.off[i]) != next) {
+      return corrupt("a slot that does not point to its varlena");
     }
-    entry += entry_width(desc, i);
+    size_t len;
+    if (const char *why = varlena_extent(tuple.substr(next), len)) {
+      return corrupt(why);
+    }
+    next += len;
   }
   if (next != tuple.size()) {
     return corrupt("bytes past its last datum");
@@ -292,234 +262,191 @@ int parse(const sm2::tup_desc_t &desc, std::string_view tuple, parsed_t &t) {
 }
 
 /*
- * Convert bytes of attribute to datum_t representation. A by-value
- * one of 2 or 4 bytes is sign-extended, as every datum built here
- * is (sm2.h, datum_from_int32): an int2, an int4, a date, and a
- * float4 by its bits. One byte is a bool, 0 or 1.
+ * The datum whose bytes are at p, of an attribute read as kind: a
+ * by-value one's bits, one of 2 or 4 bytes sign-extended, as every
+ * datum built here is (sm2.h, datum_from_int32); else p itself.
  */
-[[gnu::always_inline]] inline void bytes_to_datum(const sm2::attribute_t &attr,
-                                                  std::string_view bytes,
-                                                  sm2::datum_t &val) {
-  if (attr.type && attr.type->byval) {
-    if (bytes.size() == sizeof(int32_t)) {
-      int32_t v;
-      std::memcpy(&v, bytes.data(), sizeof(v));
-      val = sm2::datum_from_int32(v);
-    } else if (bytes.size() == sizeof(int16_t)) {
-      int16_t v;
-      std::memcpy(&v, bytes.data(), sizeof(v));
-      val = sm2::datum_from_int16(v);
-    } else if (bytes.size() == sizeof(val)) {
-      // A fixed size, so the copy is one load, not a call.
-      std::memcpy(&val, bytes.data(), sizeof(val));
-    } else {
-      val = 0;
-      std::memcpy(&val, bytes.data(), bytes.size());
-    }
-  } else {
-    val = reinterpret_cast<sm2::datum_t>(bytes.data());
+[[gnu::always_inline]] inline sm2::datum_t datum_at(sm2::attr_kind_t kind,
+                                                    const char *p) {
+  switch (kind) {
+  case sm2::attr_kind_t::byval1:
+    return static_cast<uint8_t>(*p);
+  case sm2::attr_kind_t::byval2: {
+    int16_t v;
+    std::memcpy(&v, p, sizeof(v));
+    return sm2::datum_from_int16(v);
+  }
+  case sm2::attr_kind_t::byval4: {
+    int32_t v;
+    std::memcpy(&v, p, sizeof(v));
+    return sm2::datum_from_int32(v);
+  }
+  case sm2::attr_kind_t::byval8: {
+    sm2::datum_t v;
+    std::memcpy(&v, p, sizeof(v));
+    return v;
+  }
+  default:
+    return reinterpret_cast<sm2::datum_t>(p);
   }
 }
 
 /*
- * The entry widths the nulls among attributes 0 to k - 1 would
- * have taken: what they save of off[k] (TUPLE.md §6). It visits
- * only the set bits, the bitmap read 64 bits at a time.
+ * Whether a slot at pos in tuple may point to start: past its entry, to
+ * a varlena the codec reads, ending within the tuple. If not, 0 and
+ * SM_ERR_CORRUPT set. Out of line: varlena_at checks the common case.
  */
-size_t null_width(const parsed_t &t, const sm2::tup_desc_t &desc, size_t k) {
-  size_t sum = 0;
-  if (!t.nulls) {
-    return 0;
-  }
-  for (size_t base = 0; base < k; base += 64) {
-    // The bitmap is (natts + 7) / 8 bytes and k < natts, so the
-    // bytes read here are within it.
-    size_t n = std::min<size_t>(8, (k - base + 7) / 8);
-    char word[8] = {};
-    std::memcpy(word, t.nulls + base / 8, n);
-    uint64_t bits = sm2::load_le<uint64_t>(std::string_view(word, 8));
-    if (k - base < 64) {
-      bits &= (uint64_t{1} << (k - base)) - 1;
-    }
-    while (bits != 0) {
-      sum += entry_width(desc, base + std::countr_zero(bits));
-      bits &= bits - 1;
-    }
-  }
-  return sum;
-}
-
-/*
- * The varlena the slot at pos in tuple points to, whole, header
- * included. With check, first that the slot points past its entry
- * to a varlena the codec reads, ending within the tuple; an empty
- * view, with SM_ERR_CORRUPT set, if not. Out of line, so its out
- * parameters cost entry_at's callers nothing for a fixed-width
- * attribute; and given the tuple's view, not its parsed_t, so a
- * reader's parsed_t stays in registers.
- */
-[[gnu::noinline]] std::string_view varlena_at(std::string_view tuple,
-                                              size_t pos, bool check) {
-  const char *data = tuple.data();
-  size_t size = tuple.size();
-  size_t start = slot_at(tuple, pos), len = 0;
-  if (check && (start < pos || start >= size)) {
+[[gnu::noinline]] bool varlena_ok(std::string_view tuple, size_t pos,
+                                  size_t start) {
+  size_t len;
+  if (start < pos || start >= tuple.size()) {
     corrupt("a slot that does not point to its varlena");
-    return {};
+    return false;
   }
-  const char *why = varlena_extent({data + start, size - start}, len);
-  if (check && why) {
+  if (const char *why = varlena_extent(tuple.substr(start), len)) {
     corrupt(why);
-    return {};
+    return false;
   }
-  return {data + start, len};
+  return true;
 }
 
 /*
- * An attribute of a parsed tuple, known non-null and within natts,
- * of width w (tup_desc_t), whose entry is at pos, into d: a
- * fixed-width datum, or the varlena its slot points to. With
- * check, first what reading it needs: that the entry lies within
- * the tuple, and for a variable attribute what varlena_at checks.
- * In one pass, so a varlena's header is read once.
+ * The varlena the slot at pos in tuple points to, a slot within the
+ * tuple; with check, nullptr, with SM_ERR_CORRUPT set, if the slot or
+ * the varlena is not as varlena_ok says.
  */
-int entry_at(const parsed_t &t, int32_t w, size_t pos, bool check,
-             std::string_view &d) {
-  // A truncated or damaged tuple could place the entry past it.
-  if (check && pos + (w > 0 ? w : slot_width) > t.tuple.size()) {
-    return corrupt("cut short in its fixed part");
+[[gnu::always_inline]] inline const char *varlena_at(std::string_view tuple,
+                                                     size_t pos, bool check) {
+  const size_t start = slot_at(tuple, pos);
+  const char *p = tuple.data() + start;
+  if (check) {
+    // A 1-byte header, not a TOAST pointer's, has the length in it.
+    const uint8_t first =
+        start >= pos && start < tuple.size() ? static_cast<uint8_t>(*p) : 0;
+    if (!((first & 1) && first > 1 && start + (first >> 1) <= tuple.size()) &&
+        !varlena_ok(tuple, pos, start)) {
+      return nullptr;
+    }
   }
-  if (w > 0) {
-    d = std::string_view(t.tuple.data() + pos, w);
-    return 0;
-  }
-  // A varlena is at least its header, so empty is a failure.
-  d = varlena_at(t.tuple, pos, check);
-  return check && d.empty() ? -1 : 0;
+  return p;
 }
 
 /*
- * Attributes from to n - 1 of a parsed tuple, attribute from's
- * entry at pos, into datums and isnull at those places, as
- * tup_decode gives each, and pos left past the last entry read. A
- * null's datum is 0. With check, each entry read is checked as
- * tup_decode checks it; without, the caller has checked the whole
- * tuple. Inlined, so its callers' t and pos are not on the stack.
+ * Attribute i of a row that has no entry for it, as the row was
+ * written before it was added: its missing value, or null.
  */
-[[gnu::always_inline]] inline int
-read_each(const parsed_t &t, const sm2::tup_desc_t &desc, size_t from, size_t n,
-          size_t &pos, bool check, sm2::datum_t *datums, bool *isnull) {
-  // Locals, not desc's vectors or pos, so a store to datums is not
-  // taken to change them.
-  const sm2::attribute_t *schema = desc.schema.data();
-  const int32_t *width = desc.width.data();
-  size_t at = pos;
-  for (size_t i = from; i < n; i++) {
-    const sm2::attribute_t &a = schema[i];
-    datums[i] = 0;
-    isnull[i] = true;
-    // Past the row's attributes: the value it was added with.
-    if (i >= t.natts) {
-      if (!a.dropped && a.missing) {
-        isnull[i] = false;
-        bytes_to_datum(a, *a.missing, datums[i]);
-      }
-      continue;
-    }
-    if (t.nulls && bit(t.nulls, i)) {
-      continue;
-    }
-    std::string_view d;
-    if (entry_at(t, width[i], at, check, d) != 0) {
-      return -1;
-    }
-    at += width[i] > 0 ? width[i] : slot_width;
-    // A dropped attribute's old bytes are skipped.
-    if (!a.dropped) {
-      isnull[i] = false;
-      bytes_to_datum(a, d, datums[i]);
-    }
+void read_missing(const sm2::tup_desc_t &desc, size_t i, sm2::datum_t &datum,
+                  bool &isnull) {
+  const sm2::attribute_t &a = desc.schema[i];
+  isnull = a.dropped || !a.missing;
+  datum = isnull ? 0 : datum_at(desc.kind[i], a.missing->data());
+}
+
+/*
+ * The datum of an attribute of t that is not null, read as kind, whose
+ * entry is at pos, into datum. With check, its varlena is checked.
+ */
+[[gnu::always_inline]] inline int read_entry(const parsed_t &t,
+                                             sm2::attr_kind_t kind, size_t pos,
+                                             bool check, sm2::datum_t &datum) {
+  const char *p = t.tuple.data() + pos;
+  // The commonest kinds first.
+  if (sm2::attr_kind_t::byval4 == kind) {
+    datum = datum_at(sm2::attr_kind_t::byval4, p);
+  } else if (sm2::attr_kind_t::byval8 == kind) {
+    datum = datum_at(sm2::attr_kind_t::byval8, p);
+  } else if (sm2::attr_kind_t::varlena == kind) {
+    p = varlena_at(t.tuple, pos, check);
+    datum = reinterpret_cast<sm2::datum_t>(p);
+    return nullptr == p ? -1 : 0;
+  } else {
+    datum = datum_at(kind, p);
   }
-  pos = at;
   return 0;
 }
 
 /*
- * The first n attributes of a tuple, in one pass, into datums and
- * isnull, as read_each gives them. When n is every attribute, the
- * whole tuple is checked (parse), since the pass reads all of it
- * anyway; otherwise only what the pass reads, as tup_decode
- * checks.
+ * The datums of a run of n attributes of one by-value kind, into
+ * datums. The first's entry is at p, and the others follow it, width
+ * bytes apart: a loop the compiler makes vector instructions of. A
+ * null's entry is zeros, so its datum is read as any other, as 0.
  */
-int deform_each(const sm2::tup_desc_t &desc, std::string_view tuple, size_t n,
-                sm2::datum_t *datums, bool *isnull) {
-  if (check_desc(desc) != 0) {
-    return -1;
+template <sm2::attr_kind_t kind, size_t width>
+void read_run(const char *p, size_t n, sm2::datum_t *__restrict datums) {
+  for (size_t i = 0; i < n; i++) {
+    datums[i] = datum_at(kind, p + i * width);
   }
-  bool whole = n == desc.schema.size();
-  parsed_t t;
-  if ((whole ? parse(desc, tuple, t) : parse_head(desc, tuple, t)) != 0) {
-    return -1;
-  }
-  size_t pos = t.fixed;
-  return read_each(t, desc, 0, n, pos, !whole, datums, isnull);
 }
 
 /*
- * One attribute of a tuple, by ordinal, as a view: its bytes, or
- * std::nullopt for null, for tup_decode. It reads only what the
- * attribute needs (TUPLE.md §6, §8): the header and bitmap, then
- * the attribute's entry, found at off[ordinal] less the widths of
- * the nulls before it, and for a variable attribute its varlena.
- * Everything it reads is bounds-checked, but the rest of the tuple
- * is not validated; tup_deform and tup_check do that.
+ * Attributes from to m - 1 of t, all within its natts, into datums
+ * and isnull at those places: read_attrs's loop, for a tuple with a
+ * null bitmap, or without one. A run (tup_desc_t) goes through a loop
+ * of its own, and any other attribute is read alone.
  */
-int decode_view(const sm2::tup_desc_t &desc, std::string_view tuple,
-                size_t ordinal, std::optional<std::string_view> &datum) {
-  const auto &schema = desc.schema;
-  parsed_t t;
-  if (ordinal >= schema.size()) {
-    return invalid("attribute " + std::to_string(ordinal) +
-                   " is past the schema's " + std::to_string(schema.size()));
-  }
-  // Step 1: a usable schema, then the header and null bitmap only
-  // -- flags, natts, and that the bitmap fits -- not the fixed
-  // part or the var data.
-  if (check_desc(desc) != 0 || parse_head(desc, tuple, t) != 0) {
-    return -1;
-  }
-  datum = std::nullopt;
-  const sm2::attribute_t &a = schema[ordinal];
-  // A dropped attribute reads as null, whatever the row holds.
-  if (a.dropped) {
-    return 0;
-  }
-  // Step 2: the row was written before the attribute was added,
-  // so it has no entry; it reads as the missing value, or null.
-  if (ordinal >= t.natts) {
-    if (a.missing) {
-      datum = std::string_view(*a.missing);
+template <bool has_bitmap>
+[[gnu::always_inline]] inline int
+read_entries(const parsed_t &t, const sm2::tup_desc_t &desc, size_t from,
+             size_t m, bool check, sm2::datum_t *datums, bool *isnull) {
+  using kind_t = sm2::attr_kind_t;
+  // Locals, not desc's vectors, so a store to datums is not taken to
+  // change them.
+  const kind_t *kind = desc.kind.data();
+  const size_t *off = desc.off.data();
+  const uint32_t *run_end = desc.run_end.data();
+  for (size_t i = from; i < m;) {
+    const size_t pos = t.fixed + off[i];
+    if (0 != run_end[i]) {
+      const char *p = t.tuple.data() + pos;
+      const size_t end = std::min<size_t>(m, run_end[i]);
+      (kind_t::byval4 == kind[i]
+           ? read_run<kind_t::byval4, 4>
+           : read_run<kind_t::byval8, 8>)(p, end - i, datums + i);
+      for (; i < end; i++) {
+        isnull[i] = has_bitmap && bit(t.nulls, i);
+      }
+      continue;
     }
-    return 0;
+    if ((has_bitmap && bit(t.nulls, i)) || kind_t::dropped == kind[i]) {
+      datums[i] = 0;
+      isnull[i] = true;
+    } else {
+      isnull[i] = false;
+      if (read_entry(t, kind[i], pos, check, datums[i]) != 0) {
+        return -1;
+      }
+    }
+    i++;
   }
-  // Step 3: its bit in the null bitmap is set.
-  if (t.nulls && bit(t.nulls, ordinal)) {
-    return 0;
+  return 0;
+}
+
+/*
+ * Attributes from to n - 1 of a parsed tuple into datums and isnull
+ * at those places, as tup_decode gives each; a null's datum is 0.
+ * 1. Check once that the entries lie within the tuple.
+ * 2. Read each entry, at its off[], by its kind. With check, each
+ *    varlena is checked; without, the caller has checked the whole
+ *    tuple.
+ * 3. Past the row's own attributes, read the missing values.
+ */
+[[gnu::always_inline]] inline int
+read_attrs(const parsed_t &t, const sm2::tup_desc_t &desc, size_t from,
+           size_t n, bool check, sm2::datum_t *datums, bool *isnull) {
+  const size_t m = std::min(n, t.natts);
+  if (from < m) {
+    if (t.fixed + desc.off[m] > t.tuple.size()) {
+      return cut_short();
+    }
+    if ((t.nulls ? read_entries<true>(t, desc, from, m, check, datums, isnull)
+                 : read_entries<false>(t, desc, from, m, check, datums,
+                                       isnull)) != 0) {
+      return -1;
+    }
   }
-  // Step 4: its entry is where it would be in a row with no
-  // nulls, off[ordinal] from the fixed part's start, less the
-  // entry widths the nulls before it do not take.
-  size_t pos = t.fixed + desc.off[ordinal] - null_width(t, desc, ordinal);
-  // Step 5: the fixed-width datum itself, or the varlena whole,
-  // header included, as a view into tuple. The entry -- a datum,
-  // or a 2-byte slot -- must lie within the tuple; and, variable
-  // width, the slot must point past its own entry to a varlena the
-  // codec reads, ending within the tuple.
-  std::string_view d;
-  if (entry_at(t, desc.width[ordinal], pos, true, d) != 0) {
-    return -1;
+  for (size_t i = std::max(from, m); i < n; i++) {
+    read_missing(desc, i, datums[i], isnull[i]);
   }
-  datum = d;
   return 0;
 }
 
@@ -527,9 +454,28 @@ int decode_view(const sm2::tup_desc_t &desc, std::string_view tuple,
 
 namespace sm2 {
 
-/* Lay schema out: each attribute's width, and off[]; see sm2.h. */
+/* How an attribute of width w is read; see sm2.h. */
+static attr_kind_t kind_of(const attribute_t &a, int32_t w) {
+  if (a.dropped) {
+    return attr_kind_t::dropped;
+  }
+  if (w < 0) {
+    return attr_kind_t::varlena;
+  }
+  if (!a.type || !a.type->byval) {
+    return attr_kind_t::byref;
+  }
+  // A by-value type is 1, 2, 4 or 8 bytes wide.
+  return 1 == w   ? attr_kind_t::byval1
+         : 2 == w ? attr_kind_t::byval2
+         : 4 == w ? attr_kind_t::byval4
+                  : attr_kind_t::byval8;
+}
+
+/* Lay schema out: each attribute's width, kind and off[]; see sm2.h. */
 tup_desc_t::tup_desc_t(std::span<const attribute_t> s) : schema(s) {
   width.reserve(s.size());
+  kind.reserve(s.size());
   off.reserve(s.size() + 1);
   off.push_back(0);
   for (size_t i = 0; i < s.size(); i++) {
@@ -538,8 +484,21 @@ tup_desc_t::tup_desc_t(std::span<const attribute_t> s) : schema(s) {
       bad = i;
     }
     width.push_back(w);
+    kind.push_back(kind_of(s[i], w));
     varwidth = varwidth || w < 0;
     off.push_back(off.back() + (w > 0 ? static_cast<size_t>(w) : slot_width));
+  }
+  // Each run of at least min_run attributes, marked from its first to
+  // the last with min_run - 1 more after it.
+  run_end.resize(s.size());
+  for (size_t i = 0, end; i < s.size(); i = end) {
+    for (end = i + 1; end < s.size() && kind[end] == kind[i]; end++) {
+    }
+    if (attr_kind_t::byval4 == kind[i] || attr_kind_t::byval8 == kind[i]) {
+      for (size_t k = i; k + min_run <= end; k++) {
+        run_end[k] = static_cast<uint32_t>(end);
+      }
+    }
   }
 }
 
@@ -655,12 +614,13 @@ struct attr_bytes_t {
 /*
  * Check datums and isnull against desc, as tup_encode does, and
  * size the tuple they make: each attribute's bytes in attr_bytes,
- * whether any is null in nulls, where the var data starts in
- * var_start and the tuple's whole length in len.
+ * the bytes of the nulls' entries in null_len, 0 if none is null,
+ * where the var data starts in var_start and the tuple's whole
+ * length in len.
  */
 static int measure(const tup_desc_t &desc, std::span<const datum_t> datums,
                    std::span<const bool> isnull, attr_bytes_t &room,
-                   std::span<std::string_view> &attr_bytes, bool &nulls,
+                   std::span<std::string_view> &attr_bytes, size_t &null_len,
                    size_t &var_start, size_t &len) {
   if (check_desc(desc) != 0) {
     return -1;
@@ -670,13 +630,16 @@ static int measure(const tup_desc_t &desc, std::span<const datum_t> datums,
   if (datums.size() != schema.size() || isnull.size() != schema.size()) {
     return invalid("a datum and null flag for every attribute, no more");
   }
-  // Check each datum, and size the fixed part and the var data.
-  nulls = false;
-  size_t fixed = 0, nvar = 0, var = 0;
+  if (datums.size() > max_natts) {
+    return invalid("more than " + std::to_string(max_natts) + " attributes");
+  }
+  // Check each datum, and size the var data.
+  null_len = 0;
+  size_t var = 0;
   attr_bytes = room.room(datums.size());
   for (size_t i = 0; i < datums.size(); i++) {
     if (isnull[i]) {
-      nulls = true;
+      null_len += entry_width(desc, i);
       continue;
     }
     if (schema[i].dropped) {
@@ -689,28 +652,24 @@ static int measure(const tup_desc_t &desc, std::span<const datum_t> datums,
       return invalid("attribute " + std::to_string(i) + ": " +
                      std::string(sm1::errmsg()));
     }
-    if (w[i] > 0) {
-      fixed += w[i];
-      continue;
+    if (w[i] < 0) {
+      var += stored_len(attr_bytes[i]);
     }
-    nvar++;
-    var += stored_len(attr_bytes[i]);
   }
-  size_t head =
-      1 + varint_len(datums.size()) + (nulls ? (datums.size() + 7) / 8 : 0);
-  var_start = head + fixed + slot_width * nvar;
+  size_t head = header_len + (null_len > 0 ? (datums.size() + 7) / 8 : 0);
+  var_start = head + desc.off[datums.size()];
   len = var_start + var;
   return 0;
 }
 
 /* The length of the tuple tup_encode would make; see sm2.h. */
 int tup_size(const tup_desc_t &desc, std::span<const datum_t> datums,
-             std::span<const bool> isnull, size_t &len) {
+             std::span<const bool> isnull, size_t &len, size_t &null_len) {
   attr_bytes_t room;
   std::span<std::string_view> attr_bytes;
-  bool nulls;
   size_t var_start;
-  return measure(desc, datums, isnull, room, attr_bytes, nulls, var_start, len);
+  return measure(desc, datums, isnull, room, attr_bytes, null_len, var_start,
+                 len);
 }
 
 /* Encode datums and isnull under schema into tuple; see sm2.h. */
@@ -718,10 +677,9 @@ int tup_encode(const tup_desc_t &desc, std::span<const datum_t> datums,
                std::span<const bool> isnull, std::string &tuple) {
   attr_bytes_t room;
   std::span<std::string_view> attr_bytes;
-  bool nulls;
-  size_t var_start, len;
-  if (measure(desc, datums, isnull, room, attr_bytes, nulls, var_start, len) !=
-      0) {
+  size_t null_len, var_start, len;
+  if (measure(desc, datums, isnull, room, attr_bytes, null_len, var_start,
+              len) != 0) {
     return -1;
   }
   const auto &w = desc.width;
@@ -747,9 +705,12 @@ int tup_encode(const tup_desc_t &desc, std::span<const datum_t> datums,
   out.clear();
   out.reserve(len);
   // The header, then the null bitmap, a set bit for a null.
-  out += static_cast<char>(nulls ? has_nulls : 0);
-  put_varint(datums.size(), out);
-  if (nulls) {
+  std::string word;
+  store_le(
+      static_cast<uint16_t>(datums.size() | (null_len > 0 ? has_nulls : 0)),
+      word);
+  out += word;
+  if (null_len > 0) {
     size_t at = out.size();
     out.append((datums.size() + 7) / 8, '\0');
     for (size_t i = 0; i < datums.size(); i++) {
@@ -758,11 +719,12 @@ int tup_encode(const tup_desc_t &desc, std::span<const datum_t> datums,
       }
     }
   }
-  // The fixed part: each datum, or each varlena's slot.
+  // The fixed part: each datum, or each varlena's slot, and a null's
+  // entry in zeros, so that equal rows have equal bytes.
   size_t next = var_start;
-  std::string word;
   for (size_t i = 0; i < datums.size(); i++) {
     if (isnull[i]) {
+      out.append(entry_width(desc, i), '\0');
       continue;
     }
     if (w[i] > 0) {
@@ -807,7 +769,14 @@ int tup_check(const tup_desc_t &desc, std::string_view tuple) {
     return invalid("an attribute count other than the schema's");
   }
   for (size_t i = 0; i < schema.size(); i++) {
-    if (schema[i].dropped && !(t.nulls && bit(t.nulls, i))) {
+    if (t.nulls && bit(t.nulls, i)) {
+      const std::string_view entry =
+          tuple.substr(t.fixed + desc.off[i], entry_width(desc, i));
+      if (std::string_view::npos != entry.find_first_not_of('\0')) {
+        return invalid("attribute " + std::to_string(i) +
+                       " is null, so its entry must be zeros");
+      }
+    } else if (schema[i].dropped) {
       return invalid("attribute " + std::to_string(i) +
                      " is dropped, so it must be null");
     }
@@ -822,7 +791,16 @@ int tup_deform(const tup_desc_t &desc, std::string_view tuple,
   if (datums.size() > schema.size() || isnull.size() != datums.size()) {
     return invalid("deform: output spans must match, at most schema size");
   }
-  return deform_each(desc, tuple, datums.size(), datums.data(), isnull.data());
+  // Every attribute reads the whole tuple anyway, so check all of it;
+  // fewer, only what is read, as tup_decode does.
+  const bool whole = datums.size() == schema.size();
+  parsed_t t;
+  if (check_desc(desc) != 0 ||
+      (whole ? parse(desc, tuple, t) : parse_head(desc, tuple, t)) != 0) {
+    return -1;
+  }
+  return read_attrs(t, desc, 0, datums.size(), !whole, datums.data(),
+                    isnull.data());
 }
 
 /* Parse tuple's header into r, at attribute 0; see sm2.h. */
@@ -834,7 +812,7 @@ int tup_read_begin(const tup_desc_t &desc, std::string_view tuple,
   if (check_desc(desc) != 0 || parse_head(desc, tuple, t) != 0) {
     return -1;
   }
-  r = tup_reader_t{&desc, tuple, t.nulls, t.natts, 0, t.fixed};
+  r = tup_reader_t{&desc, tuple, t.nulls, t.natts, t.fixed, 0};
   return 0;
 }
 
@@ -849,30 +827,56 @@ int tup_read(tup_reader_t &r, size_t n, std::span<datum_t> datums,
   t.tuple = r.tuple;
   t.natts = r.natts;
   t.nulls = r.nulls;
-  size_t pos = r.pos;
+  t.fixed = r.fixed;
   int rc =
-      read_each(t, *r.desc, r.next, n, pos, true, datums.data(), isnull.data());
+      read_attrs(t, *r.desc, r.next, n, true, datums.data(), isnull.data());
   // Only a read that succeeded moves on; a failed one may be
   // retried, and fails the same way.
   if (rc == 0 && n > r.next) {
     r.next = n;
-    r.pos = pos;
   }
   return rc;
 }
 
-/* One attribute of a tuple, by ordinal, into val and isnull; see sm2.h. */
+/*
+ * One attribute of a tuple, by ordinal, into val and isnull; see
+ * sm2.h. The rest of the tuple is not validated; tup_deform and
+ * tup_check do that.
+ */
 int tup_decode(const tup_desc_t &desc, std::string_view tuple, size_t ordinal,
                datum_t &val, bool &isnull) {
-  std::optional<std::string_view> d;
-  if (decode_view(desc, tuple, ordinal, d) != 0) {
+  parsed_t t;
+  if (ordinal >= desc.schema.size()) {
+    return invalid("attribute " + std::to_string(ordinal) +
+                   " is past the schema's " +
+                   std::to_string(desc.schema.size()));
+  }
+  // 1. The header and null bitmap, not the fixed part or the var data.
+  if (check_desc(desc) != 0 || parse_head(desc, tuple, t) != 0) {
     return -1;
   }
-  val = 0;
-  isnull = !d;
-  if (d) {
-    bytes_to_datum(desc.schema[ordinal], *d, val);
+  // 2. The row was written before the attribute was added.
+  if (ordinal >= t.natts) {
+    read_missing(desc, ordinal, val, isnull);
+    return 0;
   }
+  // 3. A null, or a dropped attribute, whatever the row holds.
+  val = 0;
+  isnull = true;
+  const attr_kind_t kind = desc.kind[ordinal];
+  if (attr_kind_t::dropped == kind || (t.nulls && bit(t.nulls, ordinal))) {
+    return 0;
+  }
+  // 4. Its entry, a datum or a slot, within the tuple; and a slot's
+  //    varlena.
+  const size_t pos = t.fixed + desc.off[ordinal];
+  if (pos + entry_width(desc, ordinal) > tuple.size()) {
+    return cut_short();
+  }
+  if (read_entry(t, kind, pos, true, val) != 0) {
+    return -1;
+  }
+  isnull = false;
   return 0;
 }
 

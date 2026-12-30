@@ -147,6 +147,7 @@ the machine.
 | `sortload.sh` | a `COPY` of 5,000,000 rows into a table with three indexes; the sort spills (`KIND=lsm` or `btree`) |
 | `idxopen.sh` | what 0, 1, 4 or 16 secondary indexes cost a statement that uses none of them |
 | `rocksdb-insert.cc` | what an insert and commit cost in RocksDB alone |
+| `tupdecode.sh` | the decode of a row in memory, no scan: 100,000 tuples of 100 columns, by sm2's codec and by PostgreSQL's own deform code; in ns a row, so it needs an idle machine |
 | `colcursor.sh` | scans of a column store table, with a qual the row cursor pushes into its filter and the same qual it cannot push |
 
 `colcursor.sh` compares a scan of digres with itself, as it

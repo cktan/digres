@@ -63,6 +63,10 @@ fits.
 - A tuple longer than `toast_threshold`, 2000 bytes, moves its
   longest variable-width datums, longest first, until it is not
   longer than the threshold. 2000 is PostgreSQL's figure.
+- The entries of null columns do not count. They hold no data,
+  and moving a datum out does not shorten them. If they counted,
+  a table of 250 `int8` columns would move each `text` of 64
+  bytes or more, also in a row where almost every column is null.
 - No datum shorter than `toast_min`, 64 bytes, moves. So a row of
   many short datums can stay longer than the threshold.
   `sm2::max_tup_len`, 65535, then refuses it with
@@ -267,7 +271,8 @@ steps:
 1. Copy each pointer among the datums: `toast_read` its value,
    and treat the value as a datum of the row. A pointer of
    another store is `SM_ERR_INVALID`.
-2. Take the tuple's length with `tup_size`.
+2. Take the tuple's length with `tup_size`, less the entries of
+   its nulls.
 3. Sort the variable-width datums, longest first. Skip a null, a
    dropped column and a fixed-width one.
 4. While the tuple is longer than `toast_threshold`, and the

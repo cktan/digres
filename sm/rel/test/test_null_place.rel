@@ -1,0 +1,94 @@
+# test_null_place.rel -- a null keeps its entry in a tuple
+# (../../sm2/TUPLE.md §4), so a column next to one reads the same
+# whatever is null before it, through the C API.
+#
+# 1. Rows with no null, with each column null alone and with every
+#    column null read back, by _id and by a scan.
+# 2. An update to null, and back, changes that column alone; so does
+#    a rollback to a savepoint set before it.
+# 3. An index's INCLUDE columns read back, null or not.
+# 4. A snapshot reads the row as it was before an update to null.
+# 5. After a reopen, every row reads as it was left.
+
+(def test-dir (string (or (os/getenv "REL_TMP") "/tmp") "/sm_rel_test_null_place"))
+(rm-rf test-dir)
+(env-init test-dir)
+(env-attach test-dir)
+(db-create "npdb")
+(db-open "npdb")
+
+# A row of every width: by-value, by-reference and variable.
+(def full [true 2 30 4000000000 1.5 "text" "by" 80 90])
+(defn with-null "full, with column i null" [i]
+  (tuple/slice (put (array ;full) i nil)))
+(def every-null [nil nil nil nil nil nil nil nil nil])
+
+# 1. Each set of nulls.
+(begin :rc)
+    (table-create t
+      (columns (a :bool) (b :int2) (c :int4) (d :int8) (e :float8)
+               (f :text) (g :bytea) (h :int4) (i :int8)))
+    (index-create t_h (table t) (key (h :asc)) :include (d f i))
+    (def rows [full ;(map with-null (range 9)) every-null])
+    (def ids (map |(insert t $) rows))
+(commit)
+(begin :rc)
+    (each k (range (length rows))
+      (assert-eq (read t (ids k)) (rows k)))
+    (assert-eq (map |($ 1) (scan t)) (array ;rows))
+(commit)
+
+# 2. To null and back, and a rollback.
+(def r (ids 0))
+(begin :rc)
+    (each k (range 9)
+      (update t r (with-null k))
+      (assert-eq (read t r) (with-null k))
+      (update t r full)
+      (assert-eq (read t r) full))
+    (def sp (savepoint))
+        (update t r every-null)
+        (assert-eq (read t r) every-null)
+    (rollback sp)
+    (assert-eq (read t r) full)
+(commit)
+
+# 3. INCLUDE columns: d, f and i of the rows with h = 80.
+(begin :rc)
+    (def by-id (table ;(mapcat |[($ 0) ($ 2)] (idx-scan t_h :ge [80] :le [80]))))
+    (each k (range (length rows))
+      (def row (rows k))
+      (assert-eq (by-id (ids k))
+                 (if (= 80 (row 7)) [(row 3) (row 5) (row 8)])))
+(commit)
+
+# 4. An old snapshot.
+(session-open s2 "npdb")
+(session-use s2)
+(begin :rr)
+    (assert-eq (read t r) full)
+(session-use default)
+(begin :rc)
+    (update t r (with-null 3))
+(commit)
+(session-use s2)
+    (assert-eq (read t r) full)
+(commit)
+(session-close s2)
+(session-use default)
+
+# 5. A reopen.
+(db-close)
+(env-detach)
+(env-attach test-dir)
+(db-open "npdb")
+(begin :rc)
+    (assert-eq (read t r) (with-null 3))
+    (each k (range 1 (length rows))
+      (assert-eq (read t (ids k)) (rows k)))
+(commit)
+
+(db-close)
+(env-detach)
+(rm-rf test-dir)
+(print "test_null_place.rel passed")

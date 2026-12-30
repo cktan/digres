@@ -1,6 +1,7 @@
 # TUPLE_PLAN: a null keeps its place, and a scan reads by a map
 
-Status: accepted 2026-12-30. Nothing is built.
+Status: accepted 2026-12-30. Stage A is built, with a 2-byte
+header (§3.6). Stage B is not.
 [`sm2/TUPLE.md`](sm2/TUPLE.md) is the design of record.
 
 1. **Stage A, the format and the loop.** A null column keeps its
@@ -99,7 +100,9 @@ To decode the first `n` columns of a row:
    `fixed + off[m]` is within the tuple.
 3. For each column below `m`: if its null bit is set, it is null.
    Else read it at `fixed + off[k]`, by its kind. A varlena is
-   still checked, each one, as its slot can point anywhere.
+   still checked, each one, as its slot can point anywhere. A run
+   of 8 or more columns next to each other, all 4 bytes wide or
+   all 8, has a loop of its own, with no test of the kind.
 4. For each column from `m` to `n - 1`: its missing value, or
    null.
 
@@ -111,7 +114,7 @@ test of the bit.
 | # | Question | Recommended | Why |
 | --- | --- | --- | --- |
 | A1 | Do a null's empty bytes count toward the TOAST threshold of 2,000 bytes? | No | 250 `int8` columns are 2,000 bytes. If they counted, each `text` of 64 bytes or more in such a table would move to TOAST, and a bulk load of it would leave file mode, also when nearly every column is null |
-| A2 | Who checks that a null's entry is zeros? | `tup_check()` alone | It accepts only what the codec writes. A read tests the null bit, and never looks at the entry |
+| A2 | Who checks that a null's entry is zeros? | `tup_check()` alone | It accepts only what the codec writes. A read goes by the null bit alone |
 | A3 | What happens to data written before? | `format_version` goes from 4 to 5 | A database of the old format is refused when it opens, and not read wrongly. There is no conversion |
 
 ### 3.4 What it costs
@@ -136,12 +139,40 @@ In `sm2/src/tuple/tuple.cc`, if no other file is named:
 | `null_width()` | deleted |
 | `decode_view()` | the place is `fixed + off[k]` |
 | `read_each()` | the loop of §3.2 |
-| `tup_desc_t` (`sm2.h`) | gets `kind` for each column |
+| `tup_desc_t` (`sm2.h`) | gets `kind` and `run_end` for each column |
 | `parse()` | the fixed part's length is `off[natts]`; no loop to sum it |
 | `measure()`, `tup_encode()` | a null writes zeros |
 | `tup_reader_t` | loses `pos` |
 | `make_ready()`, `rel_load()` (`rel.cc`) | the TOAST test takes the length without the nulls' entries (A1) |
 | `format_version` (`sm3/src/catalog/catalog.h`) | 5 |
+
+### 3.6 The header
+
+The header is one 2-byte word: the attribute count in 13 bits,
+two reserved bits, and whether there is a null bitmap. It was a flag
+byte and a count of variable length, which took 2 bytes up to 127
+columns and 3 past them. So no row is longer, and one load reads
+the header. A tuple has at most 8,191 attributes; digres takes at
+most 1,600 columns in a table.
+
+### 3.7 What it gives
+
+Measured with `tupdecode.sh` on 2026-12-30: ns a row to decode
+the first 100 columns, and the first column. The `mixed` table has
+`int4`, `int8`, `text`, `bool` and `int8` in turn, so it has no
+run of one kind.
+
+| Table | 100 columns: before | Stage A | PostgreSQL | First column: before | Stage A | PostgreSQL |
+| --- | --: | --: | --: | --: | --: | --: |
+| `int` | 174 | 22 | 109 | 22 | 21 to 27 | 28 |
+| `null` | 155 | 72 | 139 | 12 | 25 | 14 |
+| `text` | 198 | 76 | 190 | 20 | 20 | 34 |
+| `mixed` | 298 | 177 | 266 | 26 | 26 | 34 |
+
+- The first three meet the target, half of PostgreSQL's time. The
+  `mixed` table does not: it takes 66%.
+- The first column of the `null` table takes twice its old time,
+  as its row is 415 bytes, not 219.
 
 ## 4. Stage B: direct access
 
@@ -267,7 +298,7 @@ Each stage is a branch, and ends with every part's suite.
 
 ## 8. When it is done
 
-By `tupdecode.sh`, on the three tables of §2:
+By `tupdecode.sh`, on the three tables of §2 (§3.7 has a fourth):
 
 - **Stage A:** 100 columns take at most half of PostgreSQL's
   time. Today they take 96% to 155% of it.

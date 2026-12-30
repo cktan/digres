@@ -229,7 +229,8 @@ struct ready_t {
  * 1. Keep a pointer among them, for an update; or fetch its value to
  *    be stored again, for an insert.
  * 2. Move the longest datums out of line, longest first, while the
- *    tuple is longer than toast_threshold. Each gets an id from the
+ *    tuple, less its nulls' entries, is longer than toast_threshold.
+ *    Each gets an id from the
  *    rel's sequence; none shorter than toast_min is moved.
  * 3. Encode the tuple.
  */
@@ -278,10 +279,13 @@ int make_ready(sm2::rel_t *rel, std::span<const sm2::datum_t> datums,
     d[i] = sm2::datum_from_ptr(out.own.back().data());
     var.emplace_back(i, out.own.back());
   }
-  size_t len;
-  if (sm2::tup_size(*rel->desc, d, isnull, len) != 0) {
+  size_t len, null_len;
+  if (sm2::tup_size(*rel->desc, d, isnull, len, null_len) != 0) {
     return -1;
   }
+  // The nulls' entries hold no data, and moving a datum out does not
+  // shorten them, so they do not count.
+  len -= null_len;
   // Longest first, until the tuple is short enough.
   std::sort(var.begin(), var.end(), [](const auto &a, const auto &b) {
     return a.second.size() > b.second.size();
@@ -1109,8 +1113,8 @@ int rel_delete(rel_t *rel, std::string_view key, sm1::rawpin_t *pin,
 int rel_load(rel_t *rel, sm1::loader_t *loader, size_t stream,
              std::span<const datum_t> datums, std::span<const bool> isnull,
              uint64_t &id, std::string *key) {
-  size_t len;
-  if (tup_size(*rel->desc, datums, isnull, len) != 0) {
+  size_t len, null_len;
+  if (tup_size(*rel->desc, datums, isnull, len, null_len) != 0) {
     return -1;
   }
   // A row longer than a tuple may be goes the other way, where it
@@ -1130,8 +1134,8 @@ int rel_load(rel_t *rel, sm1::loader_t *loader, size_t stream,
                     datums[i], v) != 0) {
       return -1;
     }
-    if (varlena_is_toast(v) ||
-        (len > toast_threshold && varlena_payload(v).size() >= toast_min)) {
+    if (varlena_is_toast(v) || (len - null_len > toast_threshold &&
+                                varlena_payload(v).size() >= toast_min)) {
       return 1;
     }
   }

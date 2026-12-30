@@ -48,7 +48,7 @@ enum class kind_t : int16_t {
 };
 
 /* The catalog's format version, which META holds. */
-constexpr int32_t format_version = 4;
+constexpr int32_t format_version = 5;
 
 /* ---- keys (../CATALOG.md §3.3) ---- */
 

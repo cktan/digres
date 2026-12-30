@@ -454,11 +454,13 @@ under "What is recorded".
 
 ### 3.6 What the values mean
 
-- **The format version is 4** (`format_version`). `META`'s
-  version changes only if a key's layout or the framing does. It
-  was 2 when a table's columns and indexes left its blob for keys
-  of their own, 3 when an index's state left the index part, and
-  is 4 since the built-in namespaces took PostgreSQL's oids.
+- **The format version is 5** (`format_version`). `META`'s
+  version changes only if a key's layout, the framing or the
+  tuple's layout does. It was 2 when a table's columns and
+  indexes left its blob for keys of their own, 3 when an index's
+  state left the index part, 4 when the built-in namespaces took
+  PostgreSQL's oids, and is 5 since a null keeps its place in a
+  tuple.
 - **A part evolves as a tuple does.** A field appended to a
   part's schema reads as its missing value in a value written
   before it ([`sm2/TUPLE.md`](sm2/TUPLE.md)), so a value needs no

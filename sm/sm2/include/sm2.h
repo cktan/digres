@@ -515,8 +515,9 @@ int annex_fetch(sm1::session_t* session, const annex_ptr_t& p,
  * When a row is moved out of line, and how (../TOAST.md §2). A
  * tuple longer than toast_threshold has its longest datums moved
  * out, longest first, until it is not, but none shorter than
- * toast_min. A datum out of line is cut into chunks of
- * toast_chunk bytes, each one sm1 key.
+ * toast_min. The entries of its nulls do not count, as they hold
+ * no data. A datum out of line is cut into chunks of toast_chunk
+ * bytes, each one sm1 key.
  */
 constexpr size_t toast_threshold = 2000;
 constexpr size_t toast_min       = 64;
@@ -528,11 +529,28 @@ constexpr size_t toast_chunk     = 8192;
  */
 constexpr size_t max_tup_len = 65535;
 
+/* The most attributes a tuple has: its header's 13 bits (TUPLE.md §2). */
+constexpr size_t max_natts = 8191;
+
+/* How a tuple's reader takes an attribute from its entry. */
+enum class attr_kind_t : uint8_t {
+    byval1, /* a by-value datum of 1, 2, 4 or 8 bytes */
+    byval2,
+    byval4,
+    byval8,
+    byref,   /* a fixed-width datum, by its address */
+    varlena, /* a slot, and the varlena it points to */
+    dropped, /* not read: null */
+};
+
 /*
  * A schema laid out for the codec (TUPLE.md §6), as PostgreSQL's
- * TupleDesc caches attlen and attcacheoff: each attribute's width
- * and off[k], where attribute k's entry starts in a row with no
- * nulls, counted from the start of the fixed part. Build one per
+ * TupleDesc caches attlen and attcacheoff: each attribute's width,
+ * its kind, and off[k], where attribute k's entry starts in every
+ * row, counted from the start of the fixed part. A run is several
+ * attributes next to each other of one by-value kind, of 4 or 8
+ * bytes: run_end[k] is where the run k is in ends, 0 if k is in
+ * none, or too near its end to gain by it. Build one per
  * schema and reuse it; it borrows the schema, which must outlive
  * it. It converts implicitly from a schema, so a codec call handed
  * a bare schema builds one for that call. An attribute with no
@@ -542,6 +560,8 @@ constexpr size_t max_tup_len = 65535;
 struct tup_desc_t {
     std::span<const attribute_t> schema;
     std::vector<int32_t> width; /* datum_width; -1 if variable */
+    std::vector<attr_kind_t> kind;
+    std::vector<uint32_t> run_end;
     std::vector<size_t>  off;   /* schema.size() + 1 offsets */
     size_t bad = SIZE_MAX;      /* first refused attribute, if any */
     bool varwidth = false;      /* an attribute of variable width */
@@ -570,19 +590,20 @@ int tup_encode(const tup_desc_t& desc, std::span<const datum_t> datums,
 /*
  * The length of the tuple tup_encode would make of datums and
  * isnull, in len, whatever it is: a length past max_tup_len is
- * given, not refused. It fails as tup_encode does otherwise.
+ * given, not refused. null_len is how much of it the entries of
+ * nulls take. It fails as tup_encode does otherwise.
  */
 int tup_size(const tup_desc_t& desc, std::span<const datum_t> datums,
-             std::span<const bool> isnull, size_t& len);
+             std::span<const bool> isnull, size_t& len, size_t& null_len);
 
 /*
  * One attribute of a tuple, by its position in schema, into val
  * and isnull: byval sets val to the scalar value; byref sets val
  * to a pointer into tuple (or schema's missing value), sharing the
  * tuple's memory lifetime. A null or dropped attribute sets isnull
- * to true. Its entry is found as off[ordinal] less the widths of
- * the nulls before it (TUPLE.md §6), and only what it touches is
- * checked: the header, the bitmap, its entry and its varlena.
+ * to true. Its entry is at off[ordinal] (TUPLE.md §6), and only
+ * what it touches is checked: the header, the bitmap, its entry and
+ * its varlena.
  * Fails with SM_ERR_CORRUPT if those are malformed -- a flaw
  * elsewhere in the tuple is tup_deform's and tup_check's to find
  * -- or SM_ERR_INVALID if ordinal is past the schema.
@@ -603,16 +624,16 @@ int tup_deform(const tup_desc_t& desc, std::string_view tuple,
 /*
  * A tuple being read attribute by attribute (../ROWSTORE.md §6.8): its
  * header and null bitmap, parsed once by tup_read_begin, and
- * where the next attribute's entry is. It views the tuple and
- * desc, so it lasts as long as both.
+ * which attribute is next. It views the tuple and desc, so it
+ * lasts as long as both.
  */
 struct tup_reader_t {
     const tup_desc_t* desc  = nullptr;
     std::string_view  tuple;
     const char*       nulls = nullptr; /* the null bitmap, or none */
     size_t            natts = 0;       /* attributes the tuple has */
+    size_t            fixed = 0;       /* where its fixed part starts */
     size_t            next  = 0;       /* the next attribute to read */
-    size_t            pos   = 0;       /* where its entry starts */
 };
 
 /*
@@ -636,7 +657,8 @@ int tup_read(tup_reader_t& r, size_t n, std::span<datum_t> datums,
 /*
  * Check that tuple is one tup_encode could have written under
  * schema: well formed (TUPLE.md §8), with an attribute for every
- * one in schema and none dropped that is not null. Fails with
+ * one in schema, none dropped that is not null, and zeros in the
+ * entry of each null. Fails with
  * SM_ERR_INVALID, since the tuple is the caller's to fix.
  */
 int tup_check(const tup_desc_t& desc, std::string_view tuple);

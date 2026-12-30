@@ -100,11 +100,12 @@ std::string hex(std::string_view s) {
 TEST_CASE("a tuple's bytes are the layout TUPLE.md §11 fixes") {
   // Pin the format with two golden tuples, so a change to it is a
   // change to this test.
-  // 1. (int4 7, text "hi", int8 null, bool true): flags 0x01 for a
-  //    null, natts 4, bitmap 0x04 for attribute 2, then the fixed
-  //    part in schema order -- the int4, the text's slot, 10, where
-  //    its varlena starts in the tuple, and the bool, the null int8
-  //    taking nothing -- then "hi" as a varlena with PostgreSQL's
+  // 1. (int4 7, text "hi", int8 null, bool true): the header, 4
+  //    attributes and the bit 0x8000 for a null, little-endian; the
+  //    bitmap, 0x04 for attribute 2; then the fixed
+  //    part in schema order -- the int4, the text's slot, 18, where
+  //    its varlena starts in the tuple, 8 bytes of zeros for the null
+  //    int8, and the bool -- then "hi" as a varlena with PostgreSQL's
   //    1-byte header, (3 << 1) | 1.
   // 2. (int4 7, text ""): no nulls, so no bitmap; the text's slot
   //    is 8, and an empty text is its header alone, 0x03.
@@ -113,15 +114,16 @@ TEST_CASE("a tuple's bytes are the layout TUPLE.md §11 fixes") {
       attr(sm2::type_bool)};
   std::string t = encode(
       schema, {le(int32_t{7}), vl("hi"), std::nullopt, std::string(1, '\1')});
-  CHECK(hex(t) == "010404"
+  CHECK(hex(t) == "048004"
                   "07000000"
-                  "0a00"
+                  "1200"
+                  "0000000000000000"
                   "01"
                   "076869");
   std::vector<sm2::attribute_t> two = {attr(sm2::type_int4),
                                        attr(sm2::type_text)};
   t = encode(two, {le(int32_t{7}), vl("")});
-  CHECK(hex(t) == "0002"
+  CHECK(hex(t) == "0200"
                   "07000000"
                   "0800"
                   "03");
@@ -165,7 +167,7 @@ TEST_CASE("every tuple round trips, and any one column decodes alone") {
           CHECK(*d == *row[i]);
         }
       }
-      CHECK(((tuple[0] & 0x01) != 0) == any_null);
+      CHECK(((tuple[1] & 0x80) != 0) == any_null);
     }
   }
 }
@@ -229,14 +231,14 @@ TEST_CASE("a tuple is at most 65535 bytes, so its slots are 2 bytes") {
   // 2. One byte more fails with SM_ERR_ROWTOOLONG and leaves the
   //    tuple as it was.
   // 3. A reader refuses, as corrupt, a tuple past 65535 bytes and
-  //    one with the retired wide-slots flag, 0x04.
+  //    one with a reserved bit of its header set.
   std::vector<sm2::attribute_t> schema = {attr(sm2::type_bytea),
                                           attr(sm2::type_int4)};
   std::vector<std::optional<std::string>> row = {vl(std::string(65523, 'x')),
                                                  le(int32_t{-1})};
   std::string t = encode(schema, row);
   CHECK(t.size() == sm2::max_tup_len);
-  CHECK(t[0] == 0);
+  CHECK(hex(t.substr(0, 2)) == "0200");
   CHECK(deform(schema, t) == row);
 
   std::string big = vl(std::string(65524, 'x')), four = le(int32_t{-1});
@@ -250,7 +252,7 @@ TEST_CASE("a tuple is at most 65535 bytes, so its slots are 2 bytes") {
   CHECK(bytes_of(schema, t + "x", views) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_CORRUPT);
   std::string flagged = t;
-  flagged[0] = 0x04;
+  flagged[1] = 0x20;
   CHECK(bytes_of(schema, flagged, views) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_CORRUPT);
 }
@@ -311,7 +313,7 @@ TEST_CASE("a malformed tuple is refused as corrupt") {
   //    byte added, is SM_ERR_CORRUPT to deform: the parts must fit
   //    exactly. Decoding the last attribute, whose varlena ends
   //    the tuple, refuses every prefix too.
-  // 2. A reserved flag, or more attributes than the schema has, is
+  // 2. A reserved bit, or more attributes than the schema has, is
   //    refused by both, whichever attribute is decoded.
   // 3. A slot that does not point to its varlena -- a byte on, or
   //    back into the fixed part, at a byte that reads as a varlena
@@ -344,23 +346,23 @@ TEST_CASE("a malformed tuple is refused as corrupt") {
   }
   refused(good + "!", std::nullopt);
   std::string bad = good;
-  bad[0] = static_cast<char>(bad[0] | 0x80);
+  bad[1] = static_cast<char>(bad[1] | 0x40);
   for (size_t k = 0; k < schema.size(); k++) {
     refused(bad, k);
   }
   bad = good;
-  bad[0] = static_cast<char>(bad[0] | 0x02);
+  bad[1] = static_cast<char>(bad[1] | 0x20);
   refused(bad, 0);
   bad = good;
-  bad[1] = 5; // natts past the schema's 4
+  bad[0] = 5; // natts past the schema's 4
   refused(bad, 0);
   // The fixed part follows the 3-byte header and bitmap: the int4,
-  // then the text's slot, 11, where "abc" starts, just past the
-  // fixed part's 8 bytes. Point it a byte further on.
+  // then the text's slot, 19, where "abc" starts, just past the
+  // fixed part's 16 bytes. Point it a byte further on.
   bad = good;
   size_t slot = 3 + 4;
-  REQUIRE(bad[slot] == 11);
-  bad[slot] = 12;
+  REQUIRE(bad[slot] == 19);
+  bad[slot] = 20;
   refused(bad, 1);
   // Back to byte 3, the int4 7: 0x07 is a 1-byte header of 3.
   bad = good;
@@ -370,7 +372,7 @@ TEST_CASE("a malformed tuple is refused as corrupt") {
   // The first varlena, "abc" with header 0x09: make it a TOAST
   // pointer, a compressed 4-byte header, and a 1-byte header one
   // byte too long.
-  size_t first = 11;
+  size_t first = 19;
   REQUIRE(good[first] == '\x09');
   for (char h : {sm2::varlena_toast, '\x02'}) {
     bad = good;
@@ -422,15 +424,15 @@ TEST_CASE("deforming the first n attributes reads only them") {
   }
 
   // The tuple of the malformed case above: "de" is its last
-  // varlena, at byte 15, and the text's slot is at byte 7.
+  // varlena, at byte 23, and the text's slot is at byte 7.
   std::vector<sm2::attribute_t> schema = {
       attr(sm2::type_int4), attr(sm2::type_text), attr(sm2::type_int8),
       attr(sm2::type_bytea)};
   std::string good =
       encode(schema, {le(int32_t{7}), vl("abc"), std::nullopt, vl("de")});
-  REQUIRE(good[15] == '\x07');
+  REQUIRE(good[23] == '\x07');
   std::string bad = good;
-  bad[15] = sm2::varlena_toast;
+  bad[23] = sm2::varlena_toast;
   for (const std::string &t : {bad, good + "!"}) {
     CAPTURE(hex(t));
     CHECK(bytes_of(schema, t, out) == -1);
@@ -440,8 +442,8 @@ TEST_CASE("deforming the first n attributes reads only them") {
                      le(int32_t{7}), vl("abc"), std::nullopt});
   }
   bad = good;
-  REQUIRE(bad[7] == 11);
-  bad[7] = 12;
+  REQUIRE(bad[7] == 19);
+  bad[7] = 20;
   CHECK(bytes_of(schema, bad, out, 2) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_CORRUPT);
 
@@ -516,8 +518,8 @@ TEST_CASE("a tuple read in steps gives what one deform does") {
       attr(sm2::type_bytea)};
   std::string bad =
       encode(schema, {le(int32_t{7}), vl("abc"), std::nullopt, vl("de")});
-  REQUIRE(bad[7] == 11);
-  bad[7] = 12;
+  REQUIRE(bad[7] == 19);
+  bad[7] = 20;
   sm2::tup_desc_t desc(schema);
   sm2::datum_t d[4];
   bool nulls[4];
@@ -627,7 +629,7 @@ TEST_CASE(
   bool isnull[4] = {false, false, true, false};
   std::string t;
   REQUIRE(sm2::tup_encode(schema, datums, isnull, t) == 0);
-  CHECK(hex(t) == "010404070000000a0001076869");
+  CHECK(hex(t) == "048004070000001200000000000000000001076869");
 
   // 2. Deform back to datum_t and isnull.
   sm2::datum_t out_d[4];
@@ -684,6 +686,8 @@ TEST_CASE("tup_check accepts what the codec writes, and nothing else") {
   // 2. Malformed bytes fail.
   // 3. A tuple with fewer attributes than the schema fails.
   // 4. A non-null value under a dropped attribute fails.
+  // 5. A null passes, and fails with a byte of its entry not zero;
+  //    a read does not look at the entry, and gives the null.
   std::vector<sm2::attribute_t> schema = {attr(sm2::type_int4),
                                           attr(sm2::type_text)};
   std::string vl_hi = vl("hi");
@@ -708,6 +712,165 @@ TEST_CASE("tup_check accepts what the codec writes, and nothing else") {
   dropped[0].dropped = true;
   CHECK(sm2::tup_check(dropped, t) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+
+  // The int4's entry follows the header and the bitmap.
+  bool first_null[2] = {true, false};
+  REQUIRE(sm2::tup_encode(schema, datums, first_null, t) == 0);
+  CHECK(sm2::tup_check(schema, t) == 0);
+  for (size_t at = 3; at < 7; at++) {
+    CAPTURE(at);
+    std::string bad = t;
+    REQUIRE(bad[at] == '\0');
+    bad[at] = 1;
+    CHECK(sm2::tup_check(schema, bad) == -1);
+    CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+    sm2::datum_t d;
+    bool null;
+    REQUIRE(sm2::tup_decode(schema, bad, 0, d, null) == 0);
+    CHECK(null);
+  }
+}
+
+TEST_CASE("a null keeps its place, so an attribute's offset is constant") {
+  // Verify TUPLE.md §4: whichever attributes are null, each one that
+  // is not has its entry at off[] past the fixed part's start.
+  // 1. For a schema of each kind of attribute, and each set of nulls
+  //    but the empty one, encode the row.
+  // 2. The entry of each attribute not null has the bytes it has in
+  //    the row with no nulls, a text's slot excepted, which moves
+  //    with the bitmap and the varlenas; a null's is zeros.
+  // 3. Two rows of 1,100 names, all null and all but one null, are
+  //    past the length limit: a null counts toward it.
+  std::vector<sm2::attribute_t> schema = {
+      attr(sm2::type_bool), attr(sm2::type_int2), attr(sm2::type_text),
+      attr(sm2::type_int4), attr(sm2::type_uuid), attr(sm2::type_int8)};
+  std::vector<std::optional<std::string>> row = {
+      std::string(1, '\1'), le(int16_t{-2}),      vl("abc"),
+      le(int32_t{-4}),      std::string(16, 'u'), le(int64_t{-8})};
+  const sm2::tup_desc_t desc(schema);
+  const std::string whole = encode(schema, row);
+  for (unsigned set = 1; set < 1u << schema.size(); set++) {
+    CAPTURE(set);
+    auto some = row;
+    for (size_t i = 0; i < schema.size(); i++) {
+      if (set >> i & 1) {
+        some[i] = std::nullopt;
+      }
+    }
+    const std::string t = encode(schema, some);
+    CHECK(deform(schema, t) == some);
+    for (size_t i = 0; i < schema.size(); i++) {
+      CAPTURE(i);
+      const size_t len = desc.off[i + 1] - desc.off[i];
+      // The bitmap takes one byte, after the header.
+      const std::string entry = t.substr(3 + desc.off[i], len);
+      if (!some[i]) {
+        CHECK(entry == std::string(len, '\0'));
+      } else if (desc.width[i] > 0) {
+        CHECK(entry == whole.substr(2 + desc.off[i], len));
+      }
+    }
+  }
+
+  std::vector<sm2::attribute_t> names(1100, attr(sm2::type_name));
+  std::vector<sm2::datum_t> d(names.size());
+  std::unique_ptr<bool[]> null(new bool[names.size()]);
+  std::fill_n(null.get(), names.size(), true);
+  std::string t;
+  CHECK(sm2::tup_encode(names, d, {null.get(), names.size()}, t) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_ROWTOOLONG);
+  const std::string name(64, 'n');
+  d[7] = sm2::datum_from_ptr(name.data());
+  null[7] = false;
+  CHECK(sm2::tup_encode(names, d, {null.get(), names.size()}, t) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_ROWTOOLONG);
+}
+
+TEST_CASE("a tuple has at most 8191 attributes") {
+  // Verify the count's limit, the header's 13 bits, which must not
+  // reach its other bits.
+  // 1. A row of 8191 bools, one of them null, round trips.
+  // 2. One attribute more is SM_ERR_INVALID.
+  for (size_t n : {sm2::max_natts, sm2::max_natts + 1}) {
+    CAPTURE(n);
+    std::vector<sm2::attribute_t> schema(n, attr(sm2::type_bool));
+    const sm2::tup_desc_t desc(schema);
+    std::vector<sm2::datum_t> d(n, sm2::datum_from_bool(true)), out(n);
+    std::unique_ptr<bool[]> null(new bool[n]()), out_null(new bool[n]);
+    null[300] = true;
+    std::string t;
+    if (n > sm2::max_natts) {
+      CHECK(sm2::tup_encode(desc, d, {null.get(), n}, t) == -1);
+      CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+      continue;
+    }
+    REQUIRE(sm2::tup_encode(desc, d, {null.get(), n}, t) == 0);
+    REQUIRE(sm2::tup_deform(desc, t, out, {out_null.get(), n}) == 0);
+    d[300] = 0;
+    CHECK(out == d);
+    CHECK(std::equal(null.get(), null.get() + n, out_null.get()));
+  }
+}
+
+TEST_CASE("a row reads the same after columns are added and dropped") {
+  // Verify each way to read a row under a later schema.
+  // 1. Over random schemas and rows, from test_seed(): encode a row
+  //    of the schema's first attributes, nulls among them.
+  // 2. Read it under the whole schema, with some attributes dropped
+  //    and each added one's missing value or none.
+  // 3. A deform, a read in two steps and a decode of each attribute
+  //    alone give the row's values, null for one dropped, and the
+  //    missing values.
+  INFO("seed ", test_seed());
+  std::mt19937_64 rng(test_seed());
+  const std::vector<typed_t> &types = all_types();
+  for (int round = 0; round < 300; round++) {
+    CAPTURE(round);
+    std::vector<sm2::attribute_t> old, now;
+    std::vector<std::optional<std::string>> row, want;
+    const size_t n = 1 + rng() % 90, had = rng() % (n + 1);
+    for (size_t i = 0; i < n; i++) {
+      const typed_t &t = types[rng() % types.size()];
+      sm2::attribute_t a{t.type, t.typmod, false, std::nullopt};
+      std::optional<std::string> v;
+      if (rng() % 4 != 0) {
+        v = codec_form(a, gen_datum({a.type, a.typmod}, rng));
+      }
+      if (i < had) {
+        old.push_back(a);
+        row.push_back(v);
+      } else {
+        a.missing = v;
+      }
+      a.dropped = rng() % 5 == 0;
+      now.push_back(a);
+      want.push_back(a.dropped ? std::nullopt : v);
+    }
+    const std::string tuple = encode(old, row);
+    const sm2::tup_desc_t desc(now);
+    std::vector<std::optional<std::string>> out;
+    REQUIRE_MESSAGE(bytes_of(now, tuple, out) == 0, sm1::errmsg());
+    CHECK(out == want);
+
+    std::vector<sm2::datum_t> d(n);
+    std::unique_ptr<bool[]> null(new bool[n]);
+    sm2::tup_reader_t reader;
+    REQUIRE(sm2::tup_read_begin(desc, tuple, reader) == 0);
+    REQUIRE(sm2::tup_read(reader, rng() % (n + 1), d, {null.get(), n}) == 0);
+    REQUIRE(sm2::tup_read(reader, n, d, {null.get(), n}) == 0);
+    for (size_t i = 0; i < n; i++) {
+      CAPTURE(i);
+      std::optional<std::string> alone;
+      REQUIRE(decode_bytes(desc, tuple, i, alone) == 0);
+      CHECK(alone == want[i]);
+      REQUIRE(null[i] == !want[i]);
+      if (want[i]) {
+        std::string_view b;
+        REQUIRE(sm2::datum_bytes(now[i].type, now[i].typmod, d[i], b) == 0);
+        CHECK(b == *want[i]);
+      }
+    }
+  }
 }
 
 TEST_CASE("a wide row decodes each attribute alone, across bitmap words") {
