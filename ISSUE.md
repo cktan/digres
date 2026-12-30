@@ -6318,34 +6318,79 @@ PostgreSQL's checks take it that a name just found has its row of
 **Test.** `dg/test/name_lookup.sh`, in the race of dg issue 122.
 sm's tests cannot express it, as the checks are dg's.
 
-### dg issue 126: `ALTER TABLE` and `CREATE INDEX` deadlock with a `DROP` of the one table
+### dg issue 126: DDL of one table from two sessions is a deadlock
 
-**Open (P3), in progress since 2026-12-30, reproduced at
-`2056aa51`.** Two statements that each name one table should wait
-for each other. Here one can fail with
-`deadlock detected`, and `ALTER TABLE` also with `could not open
-relation with OID N` (`XX000`), or `could not add a column: table
-N does not exist`.
+**Fixed 2026-12-30 (was P3, but it is P2: it needs no `DROP`).
+Reproduced at `2056aa51`.** Two sessions that each made an index
+on one table, or altered it, could fail with `deadlock detected`.
+A restore with several jobs does that. PostgreSQL 18.6 gives
+none.
 
-**Seen.** One session ran `CREATE TABLE kt` and `DROP TABLE kt`,
-and three the statement, as a superuser, for 4 s. PostgreSQL 18.6
-gives none of these in 4 s.
+**Seen.** Three sessions, with 60 statements each:
 
-| Statement | deadlock | no relation with OID | table N |
-| --- | --: | --: | --: |
-| `CREATE INDEX` | 333 | 0 | 0 |
-| `ALTER TABLE ... ADD COLUMN` | 216 | 174 | 153 |
+| Statement | failed before | after |
+| --- | --: | --: |
+| `CREATE INDEX` on one table | 157 of 180 | 0 |
+| `ALTER TABLE ... ADD COLUMN` of one table | 49 of 180 | 0 |
+| `ADD FOREIGN KEY` to one table, from three (40 each) | 1 of 120 | 0 |
 
-**Cause, by reading alone.** `AlterTableLookupRelation()` finds
-the table with no lock, by design: sm's DDL takes the lock later.
-So a table that is dropped meanwhile is an error by oid. The
-deadlocks look like a weaker lock that two sessions hold, and
-that both raise to an exclusive one. That is not verified.
+Beside a `DROP` of the table, `ALTER TABLE` also failed with
+`could not open relation with OID N` (`XX000`).
 
-**What closes it.** Take the lock that the statement ends with
-when the name is looked up, as PostgreSQL does. The comment in
-`AlterTableLookupRelation()` says why it is not so today: a `NOT
-NULL` column with no default asks for the lock without waiting.
+**Cause.** sm's DDL ends with the table's lock X. The session
+read the table before that under IS: `CREATE INDEX` looked it up
+so, and `ALTER TABLE` built its descriptor so. Two sessions that
+hold IS and ask for X wait for each other.
+
+**Fix.** The lookup takes the lock.
+
+- `ALTER TABLE` takes X, after the check of the owner.
+- `CREATE INDEX` takes SIX, which one session holds at a time. A
+  column store table makes no index, so its `CREATE INDEX` does
+  not wait for a reader.
+- `ADD FOREIGN KEY` takes X on the table it refers to, as sm did
+  later. The rows were checked under both locks before too.
+
+**What changed for a user.** `ADD COLUMN ... NOT NULL` with no
+default waits for a table in use, as in PostgreSQL. It was
+refused at once, with `could not obtain lock on relation`.
+
+**What stays.** `VALIDATE CONSTRAINT` of a foreign key checks the
+rows under IS, so that others can write, and then takes X. So two
+at once on one table can still be a deadlock. By reading alone.
+
+**Test.** `dg/test/ddl_deadlock.sh`, which fails on the code
+before the fix for each of the three. sm's tests cannot express
+it, as the weaker lock was dg's.
+
+### dg issue 127: `RENAME` and `DROP` lock a table before they check its owner
+
+**Open (P2), reproduced at `84a961cb`.** A role that does not own
+a table can wait for its lock X with `ALTER TABLE ... RENAME` or
+`DROP TABLE`. While it waits behind a long reader, every new
+reader of the table waits behind it. So a role with no privilege
+can hold up a table that it cannot read.
+
+**Seen.** One session read `o` in a transaction. Another, a role
+with no privilege, with a `statement_timeout` of 1 s:
+
+| Statement | digres | PostgreSQL 18.6 |
+| --- | --- | --- |
+| `ALTER TABLE o RENAME TO o2` | timed out | must be owner |
+| `ALTER TABLE o RENAME COLUMN a TO b` | timed out | must be owner |
+| `DROP TABLE o` | timed out | must be owner |
+
+`TRUNCATE`, `CREATE INDEX` and `ALTER TABLE ... ADD COLUMN` are
+refused at once in both. That new readers wait is by reading
+alone.
+
+**Cause.** `rename_target()` and the drops in `smstore.c` call
+`RangeVarGetRelid()` with `AccessExclusiveLock` and no callback,
+and `check_owner()` after it.
+
+**What closes it.** Give the lookups a callback that checks the
+owner before the lock, as `AlterTableLookupRelation()` does. A
+`DROP` also allows the owner of the schema.
 
 ## 4. RocksDB: known issues
 

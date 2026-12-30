@@ -1182,7 +1182,12 @@ static void ProcessUtilitySlow(ParseState *pstate, PlannedStmt *pstmt,
        * eventually be needed here, so the lockmode calculation
        * needs to match what DefineIndex() does.
        */
-      lockmode = stmt->concurrent ? ShareUpdateExclusiveLock : ShareLock;
+      /*
+       * In sm the index is made under the table's lock X, CONCURRENTLY or
+       * not.  This lock is one session's at a time, so two that make an
+       * index on one table do not both hold it and ask for X (dg issue 126).
+       */
+      lockmode = ShareRowExclusiveLock;
       relid = RangeVarGetRelidExtended(stmt->relation, lockmode, 0,
                                        RangeVarCallbackOwnsRelation, NULL);
 

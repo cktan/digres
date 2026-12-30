@@ -5201,11 +5201,10 @@ static void drop_temp_views(void) {
  */
 static void alter_table_rel(Oid relid, const char *name) {
   /*
-   * No sm lock is held yet, and none is taken here: the DDL takes X itself,
-   * and a NOT NULL column with no default asks for it without waiting (step
-   * 110).  What is read -- the relkind, this session's use of the table --
-   * no DDL changes, so the descriptor is had without relation_open(), which
-   * asserts a lock held.
+   * VALIDATE CONSTRAINT holds no sm lock yet (AlterTableLookupRelation()),
+   * and none is taken here.  What is read -- the relkind, this session's use
+   * of the table -- no DDL changes, so the descriptor is had without
+   * relation_open(), which asserts a lock held.
    */
   Relation rel = RelationIdGetRelation(relid);
 
@@ -5483,11 +5482,6 @@ static bool add_column(Oid relid, const char *relname, ColumnDef *col,
                     errmsg("column \"%s\" of relation \"%s\" contains null "
                            "values",
                            col->colname, relname)));
-  if (sm_errnum() == SM_ERR_BLOCKED)
-    ereport(ERROR, (errcode(ERRCODE_LOCK_NOT_AVAILABLE),
-                    errmsg("could not obtain lock on relation \"%s\"", relname),
-                    errdetail("A NOT NULL column with no default is added "
-                              "only to an empty table no one else is using.")));
   sm_error("add a column");
   return false; /* not reached */
 }
@@ -6558,13 +6552,17 @@ static void add_fkey(Oid relid, const char *relname, Constraint *con) {
     ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
                     errmsg("a NOT ENFORCED foreign key is not supported yet")));
 
-  Oid pkoid = RangeVarGetRelid(con->pktable, NoLock, false);
+  /*
+   * Locked X, as sm locks it: so two tables given a key to one other do not
+   * both read it, and then ask for X (dg issue 126).
+   */
+  Oid pkoid = RangeVarGetRelid(con->pktable, AccessExclusiveLock, false);
 
   if (pkoid < FirstNormalObjectId)
     ereport(ERROR, (errcode(ERRCODE_WRONG_OBJECT_TYPE),
                     errmsg("referenced relation \"%s\" is not a table",
                            con->pktable->relname)));
-  /* The descriptors' columns alone: sm takes the tables' locks, X both. */
+  /* The descriptors' columns alone. */
   Relation rel = RelationIdGetRelation(relid);
   Relation pkrel = RelationIdGetRelation(pkoid);
 
@@ -7969,12 +7967,14 @@ static sm_lockmode_t table_lock_mode(LOCKMODE lockmode) {
 
 /*
  * sm's lock for PostgreSQL's lockmode on a relation (smstore_lock_relation()):
- * X for DDL, IX to write, IS for the rest.
+ * X for DDL, SIX for a CREATE INDEX, which is to ask for X, IX to write, IS
+ * for the rest.
  */
 static sm_lockmode_t relation_lock_mode(LOCKMODE lockmode) {
-  return lockmode >= ExclusiveLock      ? SM_LOCKMODE_EX
-         : lockmode == RowExclusiveLock ? SM_LOCKMODE_IX
-                                        : SM_LOCKMODE_IS;
+  return lockmode >= ExclusiveLock           ? SM_LOCKMODE_EX
+         : lockmode == ShareRowExclusiveLock ? SM_LOCKMODE_SIX
+         : lockmode == RowExclusiveLock      ? SM_LOCKMODE_IX
+                                             : SM_LOCKMODE_IS;
 }
 
 /*
