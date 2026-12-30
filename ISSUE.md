@@ -2560,7 +2560,8 @@ consumers in the comment for `fx_calc_t`.
 
 ### 1.70 A clean reopen can lose the final sequence value
 
-**Open. Reproduced 2026-12-30** with the debug sm1 library.
+**Open, in progress since 2026-12-30. Reproduced 2026-12-30** with
+the debug sm1 library.
 [sm1.h](sm/sm1/include/sm1.h) promises that a clean close
 keeps the sequence position. Let M be `UINT64_MAX`.
 
