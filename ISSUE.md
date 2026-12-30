@@ -2613,29 +2613,34 @@ new rows of the same transaction for a moment.
 
 ### 1.73 A role change can survive a transaction that fails
 
-**Open (P3), in progress since 2026-12-30, found by reading `c0a36ef9`, not reproduced.**
-`pg_global_commit()` commits the role changes before the
-database commits. Its comment says that the database's
-transaction has nothing else, as role DDL runs outside a
-transaction block. A `DO` block or a function can run role DDL
-and other statements in one transaction.
-
-**Effect.** If `smstore_commit()` then fails, the role changes
-stay, and `pg_global_abort()` cannot take them back.
-
-**What closes it.** Refuse role DDL where the transaction has
-other work, or state the difference in `dg/UNSUPPORTED.md`.
+**Closed (2026-12-30): not a bug.** The finding was wrong. Role
+DDL calls `PreventInTransactionBlock()`, which refuses a
+transaction block and a batch of statements. `digres` has no
+PL/pgSQL and no SQL functions, so no `DO` block or function can
+run role DDL beside other work. `pg_global_commit()`'s comment
+is right.
 
 ### 1.74 A transaction with many DDL changes is quadratic in aa
 
-**Open (P3), in progress since 2026-12-30, found by reading `c0a36ef9`, not measured.**
+**Open (P3), measured 2026-12-30: recommend won't fix.**
 `aa_find_object()` and `base_epoch_of()` in `aa/src/aa.cc` search
-the session's whole list of changes. A transaction that changes
-`n` objects does work in proportion to `n` squared.
+the session's whole list of changes. The cost of
+`aa_set_object()` for all the changes of one transaction, on an
+optimized build:
+
+| Changes | Total |
+| --- | --- |
+| 1,000 | 0.3 ms |
+| 4,000 | 5.3 ms |
+| 16,000 | 97 ms |
+
+A transaction that creates 800 tables spends 0.00% of its
+samples in `aa_find_object()`. The tables themselves cost far
+more (issue 1.81).
 
 **What closes it.** Keep a map from each key to its last change,
-and drop from it at a subtransaction's abort. Measure first,
-with thousands of tables in one transaction.
+and drop from it at a subtransaction's abort. Do this only if a
+measurement shows the cost.
 
 ### 1.75 Float regression aggregates lose a perfect fit at large and small scales
 
@@ -2755,6 +2760,28 @@ own, and say it in the errors of dg. Add the cases to
 `ty/test/test_timezone.cc` and to `dg/test/tz_limit.sh`.
 
 [tz-name]: dg/src/backend/utils/adt/datetime.c#L531
+
+### 1.81 `CREATE TABLE` gets slower with each table there is
+
+**Open (P2), measured 2026-12-30** on the optimized build.
+
+| Case | Time |
+| --- | --- |
+| 250 tables, one transaction | 8 s |
+| 500 tables, one transaction | 51 s |
+| 1,000 tables, one transaction | 249 s |
+| first 250 tables, autocommit | 8 s |
+| next 250 tables, autocommit | 20 s |
+
+A profile of 800 creates in one transaction shows RocksDB's
+option serialization (`UnescapeOptionString()`,
+`SerializeOptions()`), with `malloc` and `memcpy`. RocksDB
+writes its OPTIONS file, for every column family, when one is
+added. The cause of the faster growth inside one transaction was
+not found.
+
+**What closes it.** Profile with call graphs, and find how often
+the OPTIONS file is written for one `CREATE TABLE`.
 
 ## 2. Costs to profile
 
@@ -7652,6 +7679,23 @@ owner can name a dropped role.
 **What closes it.** The path that drops a table's own sequence
 calls `pg_global_forget()`, with a test that counts the
 entries.
+
+### dg issue 141: `GRANT ... ON ALL TABLES IN SCHEMA` fails
+
+**Open (P2). Reproduced 2026-12-30.**
+
+```sql
+create table g (a int);
+create role r;
+grant select on all tables in schema public to r;
+-- ERROR:  relation 1259 cannot be written: digres has no
+--         catalog tables
+```
+
+`GRANT ... ON g` succeeds.
+
+**What closes it.** Find the write of `pg_class` on this path,
+and test each form of `ALL ... IN SCHEMA`.
 
 ## 4. RocksDB: known issues
 
