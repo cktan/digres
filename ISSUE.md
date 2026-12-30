@@ -3685,9 +3685,9 @@ was timed with other settings, and the query with the best ones.
 
 ### 2.24 An insert allocates a `std::vector<bool>` for each row
 
-**Open (P3), found by a review of `sm/` at `40acb604`, not
-measured.** [`insert_row()`][insert-row] makes a
-`std::vector<bool>`, with a flag for each index, for every row it
+**Open (P3), in progress since 2026-12-30, found by a review of
+`sm/` at `40acb604`, not measured.** [`insert_row()`][insert-row]
+makes a `std::vector<bool>`, with a flag for each index, for every row it
 inserts. It is a `malloc()` and a `free()` a row, and
 `CLAUDE.md` does not allow the type.
 
