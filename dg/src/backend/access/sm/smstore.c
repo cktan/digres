@@ -1357,18 +1357,36 @@ static void add_index(List **out, const sm_table_def_t &def,
 }
 
 /*
- * Add to *out the sequence oid, named name in nspoid, with its START,
- * INCREMENT and owner as sm keeps them.
+ * Read the sequence oid's definition into *seq, as session s's transaction
+ * sees it now.  Returns false if there is none: not locked, another session
+ * may have dropped it since this one found its oid.
+ */
+static bool read_sequence_def(sm_session_t *s, uint64_t oid,
+                              sm_sequence_def_t *seq) {
+  switch (sm_cat_sequence_def(s, oid, seq)) {
+  case 0:
+    return true;
+  case 1:
+    return false;
+  default:
+    sm_error("read a sequence");
+  }
+  return false; /* not reached */
+}
+
+/*
+ * Add to *out the sequence oid, named name in nspoid, if it is still there,
+ * with its START, INCREMENT and owner as sm keeps them.
  */
 static void add_sequence(sm_session_t *s, uint64_t oid, const char *name,
                          Oid nspoid, List **out) {
-  smstore_relation_t *r =
-      add_relation(out, oid, name, nspoid, RELKIND_SEQUENCE, 3, false, false);
+  smstore_relation_t *r;
   sm_sequence_def_t seq;
   sm_table_def_t owner;
 
-  if (sm_cat_sequence_def(s, oid, &seq) != 0)
-    sm_error("read a sequence");
+  if (!read_sequence_def(s, oid, &seq))
+    return;
+  r = add_relation(out, oid, name, nspoid, RELKIND_SEQUENCE, 3, false, false);
   r->seqstart = (int64)seq.start;
   r->seqincrement = (int64)seq.increment;
   if (seq.owner == 0)
@@ -7625,13 +7643,14 @@ static std::vector<std::pair<Oid, std::string>> every_table() {
 }
 
 /*
- * The table whose column owns the sequence oid, or InvalidOid if none does.
+ * The table whose column owns the sequence oid, or InvalidOid if none does,
+ * or the sequence is gone.
  */
 static Oid sequence_owner_table(Oid oid) {
   sm_sequence_def_t seq;
 
-  if (sm_cat_sequence_def(xact_session(), oid, &seq) != 0)
-    sm_error("read a sequence");
+  if (!read_sequence_def(xact_session(), oid, &seq))
+    return InvalidOid;
   return (Oid)seq.owner;
 }
 

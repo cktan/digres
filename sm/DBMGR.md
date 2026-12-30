@@ -644,7 +644,12 @@ newest catalog version is a tombstone, and stays one.
    ingest into a dropped store.
 4. For a temporary store, add it to `dropped` and stop. It goes
    at commit.
-5. Delete the catalog row, and add the storeid to `dropped`.
+5. Delete the catalog row, and add the storeid to `dropped`. At
+   READ COMMITTED the row may be newer than the snapshot: a
+   `TRUNCATE` that waited for another drops the store that one
+   made. The delete then reads the row's newest version, under
+   its lock, and is done again. If that version is a delete, the
+   error `SM_ERR_UPDATED` stands.
 
 `sm1::lsstore` is a scan of the catalog over `["R", "S")`, so
 under SERIALIZABLE it registers the whole range as read. A

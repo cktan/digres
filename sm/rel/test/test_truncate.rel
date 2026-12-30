@@ -7,6 +7,9 @@
 # 3. A committed truncate leaves an empty table that takes new rows.
 # 4. A truncate waits for a reader of the table, and goes ahead once
 #    the reader commits.
+# 5. A truncate waits for another session's, and goes ahead once that
+#    commits, though the store it drops is newer than its snapshot. So
+#    does a drop of the table (dg issue 116 in ISSUE.md).
 
 (def test-dir (string (or (os/getenv "REL_TMP") "/tmp") "/sm_rel_test_truncate"))
 (rm-rf test-dir)
@@ -81,6 +84,41 @@
 (session-use s1)
     (truncate jobs)
     (assert-count 0 (scan jobs))
+(commit)
+
+# 5. s2 truncates; s1's truncate, and then its drop, wait for it.
+(session-use s2)
+(begin :rc)
+    (truncate jobs)
+    (insert jobs [1 "s2"])
+
+    (session-use s1)
+(begin :rc)
+    (assert-err :err-blocked (truncate jobs))
+
+    (session-use s2)
+(commit)
+
+(session-use s1)
+    (truncate jobs)
+    (assert-count 0 (scan jobs))
+    (insert jobs [2 "s1"])
+(commit)
+
+(session-use s2)
+(begin :rc)
+    (assert-count 1 (idx-scan jobs_id))
+    (truncate jobs)
+
+    (session-use s1)
+(begin :rc)
+    (assert-err :err-blocked (table-drop jobs))
+
+    (session-use s2)
+(commit)
+
+(session-use s1)
+    (table-drop jobs)
 (commit)
 (qa-nowait false)
 

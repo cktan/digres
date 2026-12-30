@@ -5877,9 +5877,9 @@ name, so its layers cannot express it.
 
 ### dg issue 116: a TRUNCATE that waits for another fails
 
-**Open (P2), in progress since 2026-12-30, found that day,
-reproduced on `0fa4d1cc`.** A `TRUNCATE` that waits for another session's `TRUNCATE` of the
-table fails when that one commits. PostgreSQL runs it.
+**Fixed 2026-12-30 (was P2).** A `TRUNCATE` or a `DROP TABLE`
+that waited for another session's `TRUNCATE` of the table failed
+when that one committed. PostgreSQL runs it.
 
 ```sql
 -- A:
@@ -5893,33 +5893,49 @@ COMMIT;
 -- sm1_read_latest it first
 ```
 
-- B can run the statement again. No data is wrong.
-- B's `TRUNCATE` works after a wait for an `INSERT`, a `CREATE
-  INDEX` or an `ALTER TABLE ... ADD COLUMN`, and so does an
-  `ALTER TABLE` after a wait for a `TRUNCATE`.
-- With 4 sessions that truncate one table for 5 s, 3 of them
-  stopped on this error.
+**Cause.** A `TRUNCATE` gives the table a new store. So B drops a
+store that is newer than its snapshot. At READ COMMITTED, sm1
+lets a transaction delete such a row only after a read of its
+newest version. `sm1::rmstore()` deleted the store's catalog row
+without that read.
 
-**Cause.** Not yet known. A `TRUNCATE` alone gives the table a
-new store and drops the old one, in `sm3::truncate_table()`. So
-the first place to look is whether B still reads the old store's
-id after its wait.
+**Fix.** When the delete fails so, `rmstore()` reads the newest
+version under the row's lock, and deletes it again. If another
+transaction dropped the store, the error stands: the scenario
+`b32` (two drops of one store) is unchanged. A drop that did not
+wait does no new work.
+
+- An `ALTER TABLE` that writes every row again also drops the old
+  store. It works after the wait too.
+- **What remains**: at REPEATABLE READ and SERIALIZABLE, B still
+  fails, with a conflict, as first-committer-wins has it.
+  PostgreSQL runs the `TRUNCATE` there.
+
+**Tests.** `sm/sm1/test/test_access.cc`,
+`sm/rel/test/test_truncate.rel` and `dg/test/truncate_wait.sh`.
+The scenarios in `sm/sm1/mvcc` name one store, made before they
+start, so they cannot express it.
 
 ### dg issue 117: a DROP SEQUENCE fails another session's statement
 
-**Open (P3), in progress since 2026-12-30, seen once** in 8 sessions that
-each made and dropped a sequence. A `CREATE INDEX` on another
-table failed with `could not read a sequence: no error`.
+**Fixed 2026-12-30 (was P3).** A `CREATE TABLE` with a primary
+key failed with `could not read a sequence: no error`, when
+another session dropped a sequence at that moment.
 
-**Cause**, from reading. `add_sequence()` in `smstore.c` reads
-the definition of each sequence that a list of the relations
-gave. `sm_cat_sequence_def()` returns 1 for a sequence dropped
-since the list was read. `add_sequence()` takes 1 for an error,
-but sm set none. `sequence_owner_table()` has the same test.
+**Cause.** The statement lists the relations with no lock. For
+each sequence it finds the oid, and then reads the definition.
+`sm_cat_sequence_def()` returns 1 for a sequence dropped between
+the two. `add_sequence()` took that for an error, but sm set
+none. `sequence_owner_table()` had the same test.
 
-**What closes it.** Leave out a sequence that is gone, and fail
-only on -1. Test it in `dg/test/server.sh`: one session makes and
-drops sequences while another reads `pg_class`.
+**Fix.** `read_sequence_def()` returns false for a sequence that
+is gone, and both callers go on without it. Only -1 is an error.
+
+**Tests.** None that stays. A debugger held a `CREATE TABLE`
+between the two reads while another session dropped the sequence:
+it failed before the fix, and works after it. A stress of 8
+sessions for 10 seconds did not meet the race once, so it would
+prove nothing.
 
 ## 4. RocksDB: known issues
 

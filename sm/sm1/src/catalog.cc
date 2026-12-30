@@ -112,6 +112,40 @@ int mkstore(sm1::session_t *s, uint64_t *out, bool temporary, bool chained) {
   return 0;
 }
 
+/*
+ * Delete storeid's catalog row, for its drop. At READ COMMITTED the store
+ * may be newer than the snapshot, made by a transaction this one waited for
+ * (a TRUNCATE behind a TRUNCATE), and the write then asks for a read of the
+ * newest version first (../ROWSTORE.md §4.6):
+ * 1. Delete the row. Go on only if that fails with SM_ERR_UPDATED, which
+ *    leaves the row's X held, so its newest version stays as it is.
+ * 2. Read the newest version. If it is a delete, another transaction
+ *    dropped the store: the error stands.
+ * 3. Mark the lock as one that read it, and delete the row again.
+ */
+int delete_catalog_row(sm1::session_t *s, uint64_t storeid) {
+  const std::string key = catalog_key(storeid);
+  // 1.
+  int rc = access_write(s, 0, WRITE_DELETE, key, rocksdb::Slice(), nullptr);
+  if (rc == 0 || sm1::errnum() != sm1::SM_ERR_UPDATED) {
+    return rc;
+  }
+  const std::string why(sm1::errmsg());
+  // 2.
+  view_t newest = xct_view(s);
+  newest.snapshot_ts = s->db->visible_ts.load();
+  int r = catalog_lookup(s, newest, storeid);
+  if (r < 0) {
+    return -1;
+  }
+  if (r == 1) {
+    return set_error(sm1::SM_ERR_UPDATED, "{}", why);
+  }
+  // 3.
+  lock_set_latest(s, 0, key);
+  return access_write(s, 0, WRITE_DELETE, key, rocksdb::Slice(), nullptr);
+}
+
 /* sm1::rmstore, minus the out-of-memory guard. */
 int rmstore(sm1::session_t *s, uint64_t storeid, bool locked) {
   // Require an active, non-prepared transaction.
@@ -148,8 +182,7 @@ int rmstore(sm1::session_t *s, uint64_t storeid, bool locked) {
   }
   // Delete the catalog row; the column family stays until no
   // snapshot can still read the store (../GC.md §1).
-  if (access_write(s, 0, WRITE_DELETE, catalog_key(storeid), rocksdb::Slice(),
-                   nullptr) != 0) {
+  if (delete_catalog_row(s, storeid) != 0) {
     return -1;
   }
   // Remember the storeid, so GC drops its CF after commit; under the

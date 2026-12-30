@@ -7192,6 +7192,8 @@ source test/guc_local.sh
 source test/copy_alarm.sh
 # An interrupt that ends nothing leaves a waiting write whole.
 source test/interrupt_write.sh
+# A statement that waited for a TRUNCATE replaces or drops its new store.
+source test/truncate_wait.sh
 # Check a check constraint against rows committed after the snapshot.
 source test/check_rr_validate.sh
 # ALTER COLUMN at REPEATABLE READ, and of an identity column.

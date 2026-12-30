@@ -14813,3 +14813,17 @@ measures of the moves into ty, steps 458 to 464.
   the table waits for that table's lock first, as PostgreSQL's.
 - **Test**: `test/truncate_kinds.sql`. Its messages are
   PostgreSQL 18.6's.
+
+## 526. A statement that waited for a `TRUNCATE`, and a dropped sequence
+
+- **Was**: a `TRUNCATE` or a `DROP TABLE` that waited for another
+  session's `TRUNCATE` failed with "key was changed" (dg issue
+  116 in ISSUE.md). It drops a store newer than its snapshot, and
+  `sm1::rmstore()` did not read the newest catalog row first.
+- **Now**: at READ COMMITTED, `sm1::rmstore()` reads it and
+  deletes it again.
+- **Was**: a listing of the relations failed if another session
+  dropped a sequence between two of its reads (dg issue 117).
+- **Now**: `read_sequence_def()` returns false for a sequence
+  that is gone, and the listing leaves it out.
+- **Test**: `test/truncate_wait.sh`, in group 4 of `server.sh`.
