@@ -6186,8 +6186,9 @@ tests of sm1 and sm2.
 
 ### dg issue 122: `smstore_relation_now()` misreports a dropped table as a view
 
-**Open (P3), found by reading at `42afa886`.** A lockless lookup
-of an uncached table by oid can report the table as a view
+**Open (P3), in progress since 2026-12-30, found by reading at
+`42afa886`.** A lockless lookup of an uncached table by oid can
+report the table as a view
 (`RELKIND_VIEW`) if another session drops it mid-lookup, or if
 sm returns an error.
 
