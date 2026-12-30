@@ -611,14 +611,15 @@ void note_leaf(const tree_t &tree, uint64_t pageid) {
  * clear the leaf's all-visible bit, writing the leaf only if either
  * changes: 0, or -1.
  */
-int mark_in_doubt(tree_t &tree, detail::latched_t &l, std::string_view key) {
+int mark_in_doubt(tree_t &tree, detail::latched_t &l, std::string_view key,
+                  uint8_t flags = 0) {
   const page_view_t &v = l.pin.view;
   size_t i = v.lower_bound(key);
   if (i < v.count() && v.key(i) != key) {
     i = v.count();
   }
   std::vector<out_t> outs(1);
-  if (!page_mark_in_doubt(v, i, outs[0].bytes)) {
+  if (!page_mark_in_doubt(v, i, outs[0].bytes, flags)) {
     return 0;
   }
   outs[0].pageid = l.pageid;
@@ -708,7 +709,7 @@ int tree_insert(tree_t &tree, std::string_view key, std::string_view value) {
 }
 
 /* Mark key's entry in doubt; see tree.h. */
-int tree_mark_in_doubt(tree_t &tree, std::string_view key) {
+int tree_mark_in_doubt(tree_t &tree, std::string_view key, uint8_t flags) {
   detail::latched_t l;
   // Latched even to read the bit: a vacuum judging the leaf holds the
   // latch from its first row read to its write, so this writer, whose
@@ -717,7 +718,7 @@ int tree_mark_in_doubt(tree_t &tree, std::string_view key) {
   if (0 != detail::latch_leaf(tree, key, l)) {
     return -1;
   }
-  int rc = mark_in_doubt(tree, l, key);
+  int rc = mark_in_doubt(tree, l, key, flags);
   // Noted with no latch held: the note may wait on the queue's mutex.
   l.pin.release();
   if (0 == rc) {

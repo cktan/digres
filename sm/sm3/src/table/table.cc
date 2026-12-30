@@ -264,6 +264,14 @@ int native(const sm2::type_t *type, int32_t typmod, const sm2::datum_t &d,
 }
 
 /*
+ * Whether values of type that compare equal may differ in what an index's
+ * entry holds: a float's 0 and -0 share a key, and the entry says which.
+ */
+bool by_bytes(const sm2::type_t *type) {
+  return &sm2::type_float4 == type || &sm2::type_float8 == type;
+}
+
+/*
  * Whether the columns atts of a row are the same before and after:
  * 1 if each compares equal by its type's cmp, or with by_cmp off
  * holds the same bytes, 0 if not, -1 on error. A column out of
@@ -298,7 +306,8 @@ int cols_same(const sm3::table_def_t &def, const std::vector<int32_t> &atts,
         native(a.type, a.typmod, after.d[att], c) != 0) {
       return -1;
     }
-    if (by_cmp ? a.type->cmp(b, c, a.typmod) != 0 : b != c) {
+    if (by_cmp && !by_bytes(a.type) ? a.type->cmp(b, c, a.typmod) != 0
+                                    : b != c) {
       return 0;
     }
   }
@@ -494,7 +503,7 @@ int keys_equal(const sm3::index_def_t &x, const entry_t &a, const entry_t &b) {
         native(c.type, c.typmod, b.key[j], q) != 0) {
       return -1;
     }
-    if (c.type->cmp(p, q, c.typmod) != 0) {
+    if (by_bytes(c.type) ? p != q : c.type->cmp(p, q, c.typmod) != 0) {
       return 0;
     }
   }

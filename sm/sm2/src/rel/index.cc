@@ -25,6 +25,7 @@
 #include "sm2.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -135,6 +136,31 @@ size_t budget(const sm2::index_t *ix, size_t suffix) {
   }
   return sm2::tree::entry_max(ix->pages.limit) - sm2::tree::entry_size(0, 8) -
          sm2::relid_len - suffix;
+}
+
+/* Whether the key of a column of type folds -0 into 0 (float_key()). */
+bool folds_zero(const sm2::type_t *type) {
+  return &sm2::type_float4 == type || &sm2::type_float8 == type;
+}
+
+/*
+ * Whether a key column of ix holds a float zero, -0 only if negative:
+ * such a key does not tell which zero its datum is.
+ */
+bool float_zero(const sm2::index_t *ix, std::span<const sm2::datum_t> key,
+                std::span<const bool> isnull, bool negative) {
+  for (size_t i = 0; i < ix->key.size(); i++) {
+    const sm2::type_t *type = ix->key[i].type;
+    if (isnull[i] || !folds_zero(type)) {
+      continue;
+    }
+    double v = &sm2::type_float4 == type ? sm2::datum_to_float(key[i])
+                                         : sm2::datum_to_double(key[i]);
+    if (0 == v && (!negative || std::signbit(v))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /*
@@ -492,10 +518,13 @@ static int entry_of(index_t *index, std::span<const datum_t> key,
       entry_key(index, key, key_isnull, row, k, cut, &cols_len) != 0) {
     return -1;
   }
+  // The cut flag says that a scan must read the row: for a cut key, and
+  // for a -0, which its key gives back as 0 (../../LSMINDEX.md §2.4).
+  bool reread = cut || float_zero(index, key, key_isnull, true);
   if (index->tree) {
     // A tree's entry holds no INCLUDE column: they are read from the
     // row, which a scan reads anyway (../BTREEINDEX.md §4).
-    value = tree_value(cut, cols_len);
+    value = tree_value(reread, cols_len);
     return 0;
   }
   if (include.size() + 2 != index->layout->value.size() ||
@@ -505,7 +534,7 @@ static int entry_of(index_t *index, std::span<const datum_t> key,
         "index: a datum and null flag for every INCLUDE column, no more");
   }
   // The value: cut, the INCLUDE columns, then the row's key.
-  std::vector<datum_t> datums = {datum_from_bool(cut)};
+  std::vector<datum_t> datums = {datum_from_bool(reread)};
   datums.insert(datums.end(), include.begin(), include.end());
   std::string row_varlena = make_varlena(row);
   datums.push_back(datum_from_ptr(row_varlena.data()));
@@ -529,6 +558,19 @@ int idx_entry(index_t *index, std::span<const datum_t> key,
   out.storeid = index->storeid;
   return entry_of(index, key, key_isnull, row, include, include_isnull, out.key,
                   out.value);
+}
+
+/*
+ * A tree insert of an entry there already, rc 1, leaves its value: add the
+ * cut flag of the new one, as an UPDATE from 0 to -0 needs. It is never
+ * cleared, as an older version of the row may be -0 still.
+ */
+static int keep_cut(index_t *index, int rc, std::string_view key,
+                    std::string_view value) {
+  if (1 != rc || 0 == (value[0] & tree::entry_cut)) {
+    return 0;
+  }
+  return tree::tree_mark_in_doubt(index->pages, key, tree::entry_cut);
 }
 
 /* Add the entry for the row with key row; see sm2.h. */
@@ -558,7 +600,8 @@ int idx_insert(index_t *index, std::span<const datum_t> key,
     }
     // An entry already there, the same key and row, is no change; a
     // serializable reader of its range learns of the write either way.
-    if (tree::tree_insert(index->pages, k, value) < 0) {
+    int rc = tree::tree_insert(index->pages, k, value);
+    if (rc < 0 || 0 != keep_cut(index, rc, k, value)) {
       return -1;
     }
     return sm1::ssi_write_key(index->session, index->storeid, k);
@@ -610,6 +653,9 @@ int idx_insert_unique(
   }
   if (rc < 0 || rc == 2) {
     return rc;
+  }
+  if (0 != keep_cut(index, rc, k, value)) {
+    return -1;
   }
   return sm1::ssi_write_key(index->session, index->storeid, k);
 }
@@ -1216,8 +1262,24 @@ static datum_t key_datum(const type_t *type, std::string &bytes) {
 /* The key columns of the cursor's last entry, if the key gives them. */
 int idx_scan_key(index_scan_t *scan, std::span<datum_t> values,
                  std::span<bool> isnull) {
-  return idx_entry_cols(scan->index, scan->key, scan->cut, scan->datums, values,
-                        isnull);
+  const index_t *ix = scan->index;
+  int rc =
+      idx_entry_cols(ix, scan->key, scan->cut, scan->datums, values, isnull);
+  // A tree's cursor read the flag of every entry. An LSM Index's reads it
+  // only of a long key (idx_scannxt()), so read it here for a float zero,
+  // which may be a -0. A primary key's entry is its row: read that.
+  if (0 != rc || scan->cursor || !float_zero(ix, values, isnull, false)) {
+    return rc;
+  }
+  if (nullptr != ix->rel) {
+    return 1;
+  }
+  datum_t flag = datum_from_bool(false);
+  bool flag_null;
+  if (0 != tup_decode(ix->layout->desc, scan->entry, 0, flag, flag_null)) {
+    return -1;
+  }
+  return datum_to_bool(flag) ? 1 : 0;
 }
 
 /* Whether a tree's cursor's last entry's leaf is all visible; see sm2.h. */

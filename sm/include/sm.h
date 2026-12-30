@@ -988,7 +988,8 @@ int sm_idx_scan_seek(sm_idx_scan_t* scan, const sm_bound_t* lo);
  * The key columns of the entry sm_idx_scannxt last returned, into
  * values and isnull, n of each, one per key column, as a bound
  * gives them: 0; 1 if the key does not give them back -- it was
- * cut, or a text column is under a non-deterministic collation --
+ * cut, a text column is under a non-deterministic collation, or a
+ * float is -0 --
  * so the row must; or -1. An entry an LSM index's cursor returns
  * is one the transaction sees, as its row is; a tree's row decides
  * (SM_API.md, sm_idx_scannxt). A by-reference value is valid until

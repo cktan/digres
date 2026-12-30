@@ -775,3 +775,74 @@ TEST_CASE("an index scan seeks forward, and index calls refuse misuse") {
   REQUIRE(sm1::commit(s) == 0);
   sm2::idx_close(ix);
 }
+
+TEST_CASE("an entry with a float -0 does not give its columns back") {
+  // Verify idx_scan_key says to read the row for a -0, which its key
+  // gives back as 0, and only for a -0 (../../../ISSUE.md, 1.56).
+  // 1. An LSM index and a tree take rows of 0, -0 and 1: only the -0
+  //    entry gives 1.
+  // 2. The row of 0 is inserted again with -0, as an UPDATE does: its
+  //    entry gives 1, in the tree too, which holds it already.
+  // 3. It is inserted again with 0: the LSM entry is rewritten and
+  //    gives 0; the tree keeps the flag, as an older row may be -0.
+  db_t db;
+  sm1::session_t *s = db.open();
+  std::vector<sm2::key_column_t> cols = {
+      {&sm2::type_float8, -1, nullptr, false, false}};
+  for (bool tree : {false, true}) {
+    CAPTURE(tree);
+    uint16_t relid = tree ? 2 : 1;
+    sm2::index_t *ix = nullptr;
+    REQUIRE_MESSAGE(sm2::idx_open(s, db.store(), relid, cols, false, {}, false,
+                                  ix, tree) == 0,
+                    sm1::errmsg());
+    REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+    if (tree) {
+      REQUIRE_MESSAGE(sm2::idx_create(ix) == 0, sm1::errmsg());
+    }
+    auto put = [&](double v, uint64_t id) {
+      values_t d = datums_of(cols, {le(v)});
+      REQUIRE_MESSAGE(
+          sm2::idx_insert(ix, d.d(), d.null(), sm2::id_key(id), {}, {}) == 0,
+          sm1::errmsg());
+    };
+    // An UPDATE of the row's value: the old entry goes, the new one comes.
+    auto update = [&](double was, double v, uint64_t id) {
+      values_t d = datums_of(cols, {le(was)});
+      REQUIRE_MESSAGE(sm2::idx_delete(ix, d.d(), d.null(), sm2::id_key(id)) ==
+                          0,
+                      sm1::errmsg());
+      put(v, id);
+    };
+    // What idx_scan_key gives for each entry, in the index's order.
+    auto asks = [&]() {
+      sm2::index_scan_t *scan = nullptr;
+      REQUIRE(sm2::idx_scan(ix, nullptr, nullptr, scan) == 0);
+      uint64_t id;
+      bool cut;
+      std::string_view value;
+      std::vector<int> out;
+      while (sm2::idx_scannxt(scan, id, cut, value) == 0) {
+        sm2::datum_t got[1];
+        bool null[1];
+        out.push_back(sm2::idx_scan_key(scan, got, null));
+      }
+      sm2::idx_scanend(scan);
+      return out;
+    };
+
+    // 1. Only the -0.
+    put(0.0, 1);
+    put(-0.0, 2);
+    put(1.0, 3);
+    CHECK(asks() == std::vector<int>{0, 1, 0});
+    // 2. The row of 0 turns to -0.
+    update(0.0, -0.0, 1);
+    CHECK(asks() == std::vector<int>{1, 1, 0});
+    // 3. And back.
+    update(-0.0, 0.0, 1);
+    CHECK(asks() == std::vector<int>{tree ? 1 : 0, 1, 0});
+    REQUIRE(sm1::commit(s) == 0);
+    sm2::idx_close(ix);
+  }
+}
