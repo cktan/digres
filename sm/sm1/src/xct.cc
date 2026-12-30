@@ -277,6 +277,7 @@ void reset(sm1::session_t *s) {
   s->stmt_marked = false;
   s->stmt_seq = 0;
   s->view_latest = false;
+  s->view_taken = false;
   s->view_ts = 0;
   s->over_moved_in = false;
   // Its store handles of an older store map go (../DBMGR.md).
@@ -1586,7 +1587,7 @@ view_t xct_view(sm1::session_t *s) {
   // under sm1::view_snapshot, the state when it was turned on.
   if (s->view_latest) {
     v.snapshot_ts = s->db->visible_ts.load();
-  } else if (0 != s->view_ts) {
+  } else if (s->view_taken) {
     v.snapshot_ts = s->view_ts;
   }
   // Its own writes, up to the last still in effect, and within
@@ -1898,14 +1899,13 @@ int sm1::view_snapshot(sm1::session_t *session, bool on, bool *previous) {
     return -1;
   }
   if (nullptr != previous) {
-    *previous = 0 != session->view_ts;
+    *previous = session->view_taken;
   }
   // On already: the snapshot taken first stays.
-  if (!on) {
-    session->view_ts = 0;
-  } else if (0 == session->view_ts) {
+  if (on && !session->view_taken) {
     session->view_ts = session->db->visible_ts.load();
   }
+  session->view_taken = on;
   return 0;
 }
 

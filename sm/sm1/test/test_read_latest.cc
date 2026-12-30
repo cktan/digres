@@ -437,6 +437,45 @@ TEST_CASE("view_snapshot: every read while on is at one snapshot") {
   }
 }
 
+TEST_CASE("view_snapshot: a database with no commit yet has a snapshot") {
+  // Verify that sm1::view_snapshot is on at timestamp 0, the visible_ts of a
+  // new database before its first commit (issue 1.52).
+  // 1. Open a new database, whose visible_ts is 0. Begin at READ COMMITTED,
+  //    and turn the snapshot on.
+  // 2. Another session makes a store, and commits.
+  // 3. The store is not seen. On again says that it was on, and keeps the
+  //    snapshot.
+  // 4. Off: the store is seen.
+  home_t home;
+  REQUIRE(sm1::mkdb(home.env(), "db", nullptr) == 0);
+  // 1.
+  sm1::session_t *s = opendb(home.env(), "db", nullptr);
+  REQUIRE(s);
+  REQUIRE(sm1::visible_ts(s) == 0);
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  bool previous = true;
+  REQUIRE(sm1::view_snapshot(s, true, &previous) == 0);
+  CHECK_FALSE(previous);
+  // 2.
+  sm1::session_t *u = opendb(home.env(), "db", nullptr);
+  REQUIRE(u);
+  REQUIRE(sm1::begin(u, sm1::xctlevel_t::read_committed) == 0);
+  mkstore(u);
+  REQUIRE(sm1::commit(u) == 0);
+  REQUIRE(sm1::visible_ts(u) > 0);
+  // 3.
+  CHECK(lsstore(s).empty());
+  REQUIRE(sm1::view_snapshot(s, true, &previous) == 0);
+  CHECK(previous);
+  CHECK(lsstore(s).empty());
+  // 4.
+  REQUIRE(sm1::view_snapshot(s, false) == 0);
+  CHECK(lsstore(s).size() == 1);
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(sm1::closedb(u) == 0);
+  REQUIRE(sm1::closedb(s) == 0);
+}
+
 TEST_CASE("view_latest: reads see the newest committed state while on") {
   // Verify sm1::view_latest at repeatable read and serializable: a read
   // and a cursor see a version committed after the snapshot, and the

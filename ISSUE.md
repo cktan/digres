@@ -2087,35 +2087,27 @@ before: `RENAME` and `CREATE INDEX` were compared too.
 
 ### 1.52 `sm1::view_snapshot()` treats `visible_ts == 0` as off
 
-**Open (P3), in progress since 2026-12-30, found by reading
-`40acb604`.** `session_t::view_ts`
-([`session.h`][sess-view-ts]) uses `0` to mean that
-`sm1::view_snapshot()` is off. A freshly created database opens
-with `db->visible_ts == 0` ([`db.cc`][db-vis-ts]) until its first
-commit.
+**Fixed 2026-12-30 (was P3), found by reading `40acb604`, and
+reproduced by a test of sm1.** `session_t::view_ts` was 0 to mean
+that `sm1::view_snapshot()` is off. A new database has a
+`visible_ts` of 0 until its first commit.
 
 **Effect.** On a database before its first commit:
 
-1. A `READ COMMITTED` session calls `sm1::view_snapshot(s, true)`
-   ([`xct.cc`][view-snap]). `s->view_ts` stays `0`, so
-   `sm1::view_snapshot()` remains off.
-2. Another session commits a store or row, advancing
-   `visible_ts`.
-3. `xct_view(s)` ([`xct.cc`][xct-view-2]) sees `0 == s->view_ts`
-   and reads the new commit instead of the snapshot at step 1. A
-   nested `sm1::view_snapshot(s, true, &prev)` returns `prev ==
-   false` and overwrites `s->view_ts` with the later timestamp.
+1. A `READ COMMITTED` session called `sm1::view_snapshot(s,
+   true)`. `s->view_ts` stayed 0, so the snapshot was off.
+2. Another session committed a store.
+3. The first session saw the store. A nested
+   `sm1::view_snapshot(s, true, &prev)` gave `prev == false`, and
+   took a later snapshot.
 
-**What closes it.** Track whether `sm1::view_snapshot()` is on
-with a separate `bool` (as `stmt_taken` and `stmt_snapshot_ts` do
-in `session_t`). Add a unit test in
-`sm/sm1/test/test_read_latest.cc` on a fresh database before any
-commit.
+**Fix.** A flag of its own, `view_taken`, says whether the
+snapshot is on, as `stmt_taken` does for a statement's.
 
-[sess-view-ts]: sm/sm1/src/session.h#L210
-[db-vis-ts]: sm/sm1/src/db.cc#L632
-[view-snap]: sm/sm1/src/xct.cc#L1896
-[xct-view-2]: sm/sm1/src/xct.cc#L1589
+**Test.** `sm/sm1/test/test_read_latest.cc`, "view_snapshot: a
+database with no commit yet has a snapshot". `rel` and dg never
+reach the fault: `sm_mkdb()` commits a catalog in each new
+database. The mvcc scripts have no `view_snapshot`.
 
 ### 1.53 Committed rows are lost: an OLD id is used again after a restart
 

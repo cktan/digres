@@ -206,7 +206,9 @@ struct sm1::session_t {
   uint32_t stmt_seq = 0;
   /* sm1::view_latest: reads see the newest committed state. */
   bool view_latest = false;
-  /* sm1::view_snapshot: reads see what had committed by it; 0 is off. */
+  /* sm1::view_snapshot: reads see what had committed by view_ts, which is 0
+     in a database with no commit yet. */
+  bool view_taken = false;
   uint64_t view_ts = 0;
   /* A write since the last sm1::wrote_over_moved_in, or since the
      transaction began, went over a moved-in version that its
