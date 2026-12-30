@@ -568,7 +568,7 @@ the cache's design.
 | `version` | database format version, `SM1_DB_VERSION`, now 6 |
 | `next_ts` | durable high-water mark of the timestamp allocator |
 | `next_objid` | durable high-water mark of the object-id allocator |
-| `"seq." \| be64(seqid)` | one lease for each sequence in use (§7.7) |
+| `"seq." \| be64(seqid)` | one lease for each sequence in use (§7.7); a byte 1 may follow its 8 bytes |
 
 XCTMGR.md gives the leases. A storeid and a seqid come from the
 object-id allocator. Ids 1 to 999 are reserved for objects a
@@ -846,7 +846,8 @@ created again under an old name starts at its own `start`.
   under it is handed out. A crash skips the rest of the block.
 - A clean close writes each sequence's next value as its lease,
   in one synced batch (`keep_seq_positions()`), so a clean reopen
-  skips nothing.
+  skips nothing. A lease of `UINT64_MAX` is a used-up sequence's,
+  unless a byte 1 follows it: then that value is still to come.
 - The last value is the largest one at or below `UINT64_MAX`. A
   further call fails with `SM_ERR_INVALID`, rather than wrapping
   onto values already handed out.

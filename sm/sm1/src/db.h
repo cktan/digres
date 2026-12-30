@@ -62,7 +62,8 @@
  */
 #define SM1_FIRST_OBJID 1000
 
-/* CF:meta key prefix of a sequence's lease: "seq." | be64(seqid). */
+/* CF:meta key prefix of a sequence's lease: "seq." | be64(seqid). Its value
+   is a be64, or a be64 and a byte: see seq_last_left() in db.cc. */
 #define SM1_META_SEQ_PREFIX "seq."
 
 namespace sm1_internal {

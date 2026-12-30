@@ -224,6 +224,12 @@ TEST_CASE("a sequence refuses a malformed or unreadable lease") {
     REQUIRE(original->Put(rocksdb::WriteOptions(), s->db->cf_meta, key, stored)
                 .ok());
   }
+  SUBCASE("malformed lease of 9 bytes") {
+    // Only UINT64_MAX and a byte 1 is one of that size.
+    stored = lease + '\1';
+    REQUIRE(original->Put(rocksdb::WriteOptions(), s->db->cf_meta, key, stored)
+                .ok());
+  }
   SUBCASE("failed lease read") {
     // Fail only lease reads; catalog lookups still work.
     s->db->test_before_meta_read = [](rocksdb::Slice key) {
@@ -630,6 +636,85 @@ TEST_CASE("a sequence whose last value is below the largest stays exhausted") {
   f.reopen();
   CHECK(-1 == sm1::nextseq(f.s(), "end", v));
   CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
+}
+
+TEST_CASE("a clean close keeps a sequence's place at its last values") {
+  // Verify that a reopen loses no value next to UINT64_MAX, and that
+  // sm1::lastseq is exact there (issue 1.70).
+  // 1. For each start and increment, whose values are few, make a sequence
+  //    and reopen: sm1::lastseq says that none was handed out.
+  // 2. Draw each value after a reopen: none is missing, and none comes twice.
+  //    sm1::lastseq gives it, before and after the next reopen, and after one
+  //    more with no draw between.
+  // 3. The next draw fails, and sm1::lastseq still gives the last value.
+  const uint64_t max = UINT64_MAX;
+  struct {
+    uint64_t start, increment;
+    std::vector<uint64_t> values;
+  } const cases[] = {
+      {max, 1, {max}},
+      {max - 1, 1, {max - 1, max}},
+      {max - 14, 7, {max - 14, max - 7, max}},
+      {max - 10, 7, {max - 10, max - 3}},
+      {5, max - 6, {5, max - 1}},
+  };
+  for (const auto &c : cases) {
+    CAPTURE(c.start);
+    seq_fixture_t f;
+    auto last = [&]() {
+      uint64_t v = 0;
+      int rc = sm1::lastseq(f.s(), SEQ, v);
+      REQUIRE_MESSAGE(rc >= 0, sm1::errmsg());
+      return rc == 1 ? std::string("none") : std::to_string(v);
+    };
+    // 1.
+    commit_mkseq(f.s(), SEQ, c.start, c.increment);
+    f.reopen();
+    CHECK("none" == last());
+    // 2.
+    uint64_t v = 0;
+    for (uint64_t want : c.values) {
+      CAPTURE(want);
+      v = 0;
+      CHECK(0 == sm1::nextseq(f.s(), SEQ, v));
+      CHECK(want == v);
+      for (int i = 0; i < 3; i++) {
+        CAPTURE(i);
+        CHECK(std::to_string(want) == last());
+        f.reopen();
+      }
+    }
+    // 3.
+    CHECK(-1 == sm1::nextseq(f.s(), SEQ, v));
+    CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
+    CHECK(std::to_string(c.values.back()) == last());
+  }
+}
+
+TEST_CASE("a last value drawn after a clean close is not repeated") {
+  // Verify that the place a clean close keeps ends at the next draw: a crash
+  // after it does not give the last value again (issue 1.70).
+  // 1. Draw the value before the last, and close.
+  // 2. A child draws the last value, and dies with no close.
+  // 3. Attach again: the next call fails, and sm1::lastseq gives the last.
+  seq_fixture_t f;
+  commit_mkseq(f.s(), "end", UINT64_MAX - 1, 1);
+  CHECK(UINT64_MAX - 1 == next(f.s(), "end"));
+  REQUIRE(sm1::closedb(f.s()) == 0);
+  f.home().detach();
+  std::string out, err;
+  REQUIRE(0 == run_child("--seq-end-child", f.home().path(), out, err));
+  uint64_t v = 0;
+  REQUIRE(sizeof(v) == out.size());
+  memcpy(&v, out.data(), sizeof(v));
+  CHECK(UINT64_MAX == v);
+  f.home().attach();
+  sm1::session_t *s = f.open();
+  CHECK(-1 == sm1::nextseq(s, "end", v));
+  CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
+  REQUIRE(0 == sm1::lastseq(s, "end", v));
+  CHECK(UINT64_MAX == v);
+  REQUIRE(sm1::closedb(s) == 0);
 }
 
 TEST_CASE("an exhausted sequence stays exhausted after a crash") {

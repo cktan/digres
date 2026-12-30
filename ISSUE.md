@@ -2560,27 +2560,43 @@ consumers in the comment for `fx_calc_t`.
 
 ### 1.70 A clean reopen can lose the final sequence value
 
-**Open, in progress since 2026-12-30. Reproduced 2026-12-30** with
-the debug sm1 library.
-[sm1.h](sm/sm1/include/sm1.h) promises that a clean close
-keeps the sequence position. Let M be `UINT64_MAX`.
+**Fixed 2026-12-30. Reproduced 2026-12-30** with the debug sm1
+library, and in `rel`. `sm/sm1/include/sm1.h` promises that a
+clean close keeps the sequence position. With M for `UINT64_MAX`,
+it did not at the end of the range:
 
-1. Create a persistent sequence starting at M − 1 by 1.
-2. Draw M − 1. Close the database cleanly and reopen it.
-3. Call `nextseq()`. It reports exhaustion instead of M.
-4. Repeat with a fresh sequence and draw both values before
-   closing. After reopening, `lastseq()` gives M − 1, not M.
+1. A sequence from M − 1 by 1 gave M − 1, and was closed cleanly.
+   After the reopen, `nextseq()` reported exhaustion, not M.
+2. With both values drawn before the close, `lastseq()` gave
+   M − 1 after the reopen, not M.
+3. With an increment above 1, the last value can be below M.
+   After a reopen `lastseq()` gave the value before it, and after
+   a failed draw it gave M, which was never drawn.
 
-In [db.cc](sm/sm1/src/db.cc), the same lease limit M means
-both that M is next and that the sequence is exhausted.
-`keep_seq_positions()` skips both states. On reopen,
-`db_next_seq()` treats M as exhausted. Before a draw,
-`db_last_seq()` subtracts the increment from the limit.
+SQL loses no value by it. `nextval()` draws from these sequences,
+but refuses a value above bigint's maximum, about half of M.
+sm3's own ids start at 1. No value was given twice.
 
-**What closes it.** Distinguish the two states on disk.
-Test both clean reopen cases and a last value below M
-with an increment above one. Verify that crash recovery
-never issues a value twice.
+**Cause.** The lease M meant both that M is next and that the
+sequence is exhausted. A reopen took it as exhausted, and
+`lastseq()` as not.
+
+**Fix.** In `sm/sm1/src/db.cc`, a clean close with M still to
+hand out writes the lease M with a byte 1 after it. The draw of M
+writes it without the byte first, so a crash repeats nothing. For
+an exhausted sequence the last value is computed from its start
+and increment.
+
+**Older databases.** A lease M with no byte still means
+exhausted, as it may be. So a sequence that lost M before does
+not get it back. An older build refuses the new lease as
+malformed.
+
+**Tests.** `sm/sm1/test/test_seq.cc`, "a clean close keeps a
+sequence's place at its last values" and "a last value drawn
+after a clean close is not repeated", and
+`sm/rel/test/test_seq.rel`.
+The mvcc scripts cannot reopen a database.
 
 ### 1.71 `DROP ROLE` can leave objects of the role it drops
 

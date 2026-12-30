@@ -138,6 +138,26 @@
     (assert-eq (map (fn [r] (r 0)) (scan made)) [1])
 (commit)
 
+# 10. A clean close keeps the last value of a sequence at the end of its
+#    range (issue 1.70).
+#    1. Make one from -2, which is UINT64_MAX - 1, and draw that value.
+#    2. Close cleanly and open again: the last value is still there.
+#    3. Close and open again: it is not given twice.
+(defn reopen []
+  (db-close)
+  (env-detach)
+  (env-attach test-dir)
+  (db-open "seqdb"))
+(begin :rc)
+    (seq-create at-end -2 1)
+(commit)
+(nextseq at-end)
+(reopen)
+(nextseq at-end)
+(assert-err :err-invalid (nextseq at-end))
+(reopen)
+(assert-err :err-invalid (nextseq at-end))
+
 (db-close)
 (env-detach :force true)
 (rm-rf test-dir)

@@ -435,12 +435,11 @@ static bool parse_store_cf_name(const std::string &name, uint64_t *storeid,
 }
 
 /*
- * Read an 8-byte CF:meta value: 0 found, 1 missing, -1 on error.
+ * Read a CF:meta value's bytes: 0 found, 1 missing, -1 on error.
  * The key is a slice, because a sequence's lease key carries an
  * 8-byte id whose bytes include NUL.
  */
-static int read_meta(db_t *db, rocksdb::Slice key, uint64_t *out) {
-  std::string val;
+static int read_meta_bytes(db_t *db, rocksdb::Slice key, std::string *val) {
   // Let a test fail the read.
   if (db->test_before_meta_read) {
     rocksdb::Status hs = db->test_before_meta_read(key);
@@ -450,20 +449,31 @@ static int read_meta(db_t *db, rocksdb::Slice key, uint64_t *out) {
   }
   // Read the key from CF:meta.
   rocksdb::Status s =
-      db->rdb->Get(rocksdb::ReadOptions(), db->cf_meta, key, &val);
+      db->rdb->Get(rocksdb::ReadOptions(), db->cf_meta, key, val);
   if (s.IsNotFound()) {
     return 1;
   }
   if (!s.ok()) {
     return set_status_error(s, (db->name + ": read CF:meta").c_str());
   }
+  return 0;
+}
+
+/* Decode an 8-byte CF:meta value: 0, or -1 if it is not 8 bytes. */
+static int decode_meta(db_t *db, const std::string &val, uint64_t *out) {
   if (val.size() != 8) {
     return set_error(sm1::SM_ERR_CORRUPT, "{}: CF:meta value is not 8 bytes",
                      db->name.c_str());
   }
-  // Decode the value.
   *out = sm0::get_be64(val.data());
   return 0;
+}
+
+/* Read an 8-byte CF:meta value: 0 found, 1 missing, -1 on error. */
+static int read_meta(db_t *db, rocksdb::Slice key, uint64_t *out) {
+  std::string val;
+  int rc = read_meta_bytes(db, key, &val);
+  return 0 == rc ? decode_meta(db, val, out) : rc;
 }
 
 /* Read a required CF:meta value, reporting its absence as corruption. */
@@ -771,6 +781,54 @@ static std::string seq_meta_key(uint64_t seqid) {
   return key;
 }
 
+/*
+ * The lease of a sequence that a clean close left with UINT64_MAX still to
+ * hand out: UINT64_MAX and a byte 1. The 8 bytes alone say that the last
+ * block began, and that its last value may be gone.
+ */
+static std::string seq_last_left() {
+  std::string val;
+  sm0::put_be64(val, UINT64_MAX);
+  val.push_back('\1');
+  return val;
+}
+
+/*
+ * The state of sequence seqid as its lease gives it, into *st: 0, 1 if it
+ * has no lease, so none of its values went out, or -1 on an error.
+ * 1. With no lease, it is at its start.
+ * 2. Else it resumes at the lease. After a crash the rest of the block is
+ *    skipped.
+ * 3. A lease of UINT64_MAX is the last block's, written before the last
+ *    value went out: that value may be gone, so hand out no more. The last
+ *    value is the largest one that whole steps from start reach.
+ */
+static int recover_seq(db_t *db, uint64_t seqid, uint64_t start,
+                       uint64_t increment, db_t::seq_state_t *st) {
+  std::string val;
+  int rc = read_meta_bytes(db, seq_meta_key(seqid), &val);
+  if (rc < 0) {
+    return -1;
+  }
+  st->increment = increment;
+  // 1. With no lease, it is at its start.
+  st->next = start;
+  if (0 == rc) {
+    // 2. Else it resumes at the lease.
+    if (seq_last_left() == val) {
+      st->next = UINT64_MAX;
+    } else if (decode_meta(db, val, &st->next) != 0) {
+      return -1;
+    } else if (UINT64_MAX == st->next) {
+      // 3. The last block's: hand out no more.
+      st->exhausted = true;
+      st->next -= (UINT64_MAX - start) % increment;
+    }
+  }
+  st->limit = st->next;
+  return rc;
+}
+
 /* Hand out seqid's next value, persisting a new lease first if needed. */
 int db_next_seq(db_t *db, uint64_t seqid, uint64_t start, uint64_t increment,
                 uint64_t *out) {
@@ -780,21 +838,9 @@ int db_next_seq(db_t *db, uint64_t seqid, uint64_t start, uint64_t increment,
   // First use in this process: recover the sequence's state.
   if (it == db->seqs.end()) {
     db_t::seq_state_t st;
-    st.increment = increment;
-    uint64_t limit;
-    // A persisted lease means values were handed out before, so
-    // resume above it; the rest of that block is skipped, as a
-    // crash skips one.
-    int rc = read_meta(db, seq_meta_key(seqid), &limit);
-    if (rc < 0) {
+    if (recover_seq(db, seqid, start, increment, &st) < 0) {
       return -1;
     }
-    bool leased = 0 == rc;
-    st.next = leased ? limit : start;
-    st.limit = st.next;
-    // The largest lease is the last block's, written before its last
-    // value went out: that value may be gone, so hand out no more.
-    st.exhausted = leased && UINT64_MAX == limit;
     it = db->seqs.emplace(seqid, st).first;
   }
   db_t::seq_state_t &st = it->second;
@@ -849,29 +895,24 @@ int db_last_seq(db_t *db, uint64_t seqid, uint64_t start, uint64_t increment,
   // Hold seq_mu, which guards the sequences and their leases.
   std::lock_guard<std::mutex> guard(db->seq_mu);
   auto it = db->seqs.find(seqid);
-  // In use in this process: the state knows exactly.
+  db_t::seq_state_t st;
   if (it != db->seqs.end()) {
-    const db_t::seq_state_t &st = it->second;
-    // An exhausted sequence's next is the last value it gave.
-    if (st.exhausted) {
-      *out = st.next;
-      return 0;
-    }
-    // Still at start: its first lease failed to persist.
-    if (st.next == start) {
-      return 1;
-    }
-    *out = st.next - st.increment;
+    // In use in this process: the state knows exactly.
+    st = it->second;
+  } else if (recover_seq(db, seqid, start, increment, &st) < 0) {
+    return -1;
+  }
+  // An exhausted sequence's next is the last value it gave.
+  if (st.exhausted) {
+    *out = st.next;
     return 0;
   }
-  uint64_t limit;
-  // No lease persisted: no value was ever handed out.
-  int rc = read_meta(db, seq_meta_key(seqid), &limit);
-  if (0 != rc) {
-    return rc;
+  // Still at start: it has no lease, or its first failed to persist.
+  if (st.next == start) {
+    return 1;
   }
-  // Values below the lease may have been handed out.
-  *out = limit - increment;
+  // Values below next may have been handed out.
+  *out = st.next - increment;
   return 0;
 }
 
@@ -1030,18 +1071,26 @@ int db_drop_store_cf(db_t *db, uint64_t storeid,
  * Persist each sequence's next value as its lease, so the next open
  * resumes there: one synced batch, however many sequences there are.
  * A sequence that handed out its block's last value, or none, is left
- * as it is. A failure is logged, and the next open skips the rest of
+ * as it is, but one with UINT64_MAX still to hand out is marked so
+ * (seq_last_left()), as its lease is the one of a used-up sequence.
+ * A failure is logged, and the next open skips the rest of
  * each block, as after a crash.
  */
 static void keep_seq_positions(sm1_internal::db_t *db) {
   rocksdb::WriteBatch batch;
   size_t n = 0;
   for (const auto &[seqid, st] : db->seqs) {
-    if (st.exhausted || st.next >= st.limit) {
+    std::string val;
+    if (st.exhausted) {
       continue;
     }
-    std::string val;
-    sm0::put_be64(val, st.next);
+    if (UINT64_MAX == st.next) {
+      val = sm1_internal::seq_last_left();
+    } else if (st.next < st.limit) {
+      sm0::put_be64(val, st.next);
+    } else {
+      continue;
+    }
     batch.Put(db->cf_meta, sm1_internal::seq_meta_key(seqid), val);
     n++;
   }

@@ -128,7 +128,10 @@ A Sequence's position has two homes.
 - **`CF:meta`** holds its lease, under `"seq." | be64(seqid)`: a
   be64, the first value **not** covered by the lease. A Sequence
   with no lease row has handed out nothing, and starts at its
-  `start`.
+  `start`. A lease of `UINT64_MAX` says that the last block
+  began, so the last value may be gone. A clean close with that
+  value still to hand out adds a byte 1 to the lease
+  (`seq_last_left()`).
 - **`db_t::seqs`** holds a `seq_state_t` for each Sequence in use
   in this process: its increment, the next value, the limit, and
   whether it is exhausted. The first draw builds it, and it stays
@@ -168,10 +171,12 @@ read, and takes a SIREAD entry on the `"S"` row. It never waits.
 out)`, under `seq_mu`:
 
 1. On first use in this process, set `next` and `limit` to the
-   lease if there is one, else to `start`. Resuming at the lease
-   skips the rest of that block. Only a confirmed missing
-   lease starts anew. A malformed lease or a read error fails
-   the call without changing the lease or memory state.
+   lease if there is one, else to `start` (`recover_seq`).
+   Resuming at the lease skips the rest of that block. A lease of
+   `UINT64_MAX` with no byte after it makes the state exhausted.
+   Only a confirmed missing lease starts anew. A malformed lease
+   or a read error fails the call without changing the lease or
+   memory state.
 2. Refuse an exhausted Sequence with `SM_ERR_INVALID`.
 3. If `next` has reached `limit`, extend by a whole block,
    stopping at the largest value. If no whole step fits, the new
@@ -216,9 +221,11 @@ returns 1 if the Sequence never handed one out. It needs no
 transaction, and reads the definition as `sm1::nextseq` does.
 
 - In use in this process, it is exact.
-- Not in use, it is the lease less the increment. After a clean
-  close that is exact. After a crash, until the next draw, it is
-  an upper bound, since the crash skips the rest of the block.
+- Not in use, it is the lease less the increment, or the last
+  value of all if the lease says that the Sequence is exhausted.
+  After a clean close that is exact. After a crash, until the
+  next draw, it is an upper bound, since the crash skips the rest
+  of the block.
 
 sm3 reads it for N, the last `_id` of a table, in its size
 estimate.
@@ -229,7 +236,10 @@ estimate.
   destructor) writes each Sequence's `next` as its lease, in one
   synced batch, however many there are. A Sequence exhausted, or
   at the end of its block, or with none handed out, is left as it
-  is. A failure is logged, and the next open skips the rest of
+  is. One with `UINT64_MAX` still to hand out has the lease of an
+  exhausted one, so its lease gets the byte 1 of §2.2. The next
+  draw writes the lease without it, before it hands the value
+  out. A failure is logged, and the next open skips the rest of
   each block, as after a crash. A database stays open for
   `idle_close_ms` after its last session closes, so sessions that
   come and go do not close and reopen it.
@@ -500,7 +510,7 @@ the host.
 | Abort of a `mkseq` | the row goes; a lease its draws wrote is garbage |
 | Rollback past an `rmseq` | the row is back, and `dropped_seqs` is cut back, so the lease stays |
 | Crash | the Sequence resumes at its lease, above every value handed out; the rest of the block is skipped |
-| Clean close | the next open resumes at the exact next value |
+| Clean close | the next open resumes at the exact next value, `UINT64_MAX` too |
 | Two-phase commit | a draw inside is spent whatever the outcome; a prepared session cannot draw; a prepared drop leaves its lease behind |
 | Two sessions drawing | `seq_mu` orders them; no value is given twice |
 | Two sessions making one sm1 name | the second waits, then fails with `SM_ERR_EXISTS` or sm1's `SM_ERR_CONFLICT` |
@@ -515,7 +525,7 @@ the host.
 | Sequence dropped while a table's drop looks for its own | the drop reads by oid, finds no record, and passes over it |
 | Sequence dropped with a ref held | the ref's draws go on, with new state; a holder must keep the Sequence from being dropped |
 | Last value handed out | the next draw fails with `SM_ERR_INVALID`, and every one after |
-| Exhausted, then a reopen | the lease on disk is `UINT64_MAX`, the last block's, so the state is built exhausted: the draw fails, and the last value is not handed out twice |
+| Exhausted, then a reopen | the lease on disk is `UINT64_MAX` with no byte after it, the last block's, so the state is built exhausted: the draw fails, and the last value is not handed out twice |
 | A Namespace's drop | a Sequence in it is `SM_ERR_INUSE` |
 | Temporary table | its counters are in the session, and go with it |
 
@@ -544,7 +554,8 @@ the host.
 - `sm1/test/test_seq.cc`: a Sequence's start and increment, a
   draw by a ref, `mkseq` and `rmseq` following commit, abort and
   rollback while the values do not, a lease deleted at a drop,
-  the last value, one name in two databases, survival of a reopen
+  the last value, and its place across a clean close and a crash,
+  one name in two databases, survival of a reopen
   across many leases, concurrent sessions, a kill, and `lastseq`.
 - `sm1/test/test_temp.cc`: a temporary Sequence counts in the
   session and writes nothing, and its making and dropping follow
