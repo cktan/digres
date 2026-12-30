@@ -230,7 +230,7 @@ measure() {
   j=$((c < 4 ? c : 4))
   # A built-in script runs with pgbench's startup vacuum, as the stock
   # command does. The others have no tables for it to vacuum.
-  local script=(-n -f "$here/$w.sql")
+  local script=(-n -f "$here/one-table/$w.sql")
   [ "$group" != pgbench ] || script=(-b "$w")
   sync
   start "$sys" "$dir"

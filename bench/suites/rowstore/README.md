@@ -31,6 +31,9 @@ t (id int8 primary key, k1 int8, k2 int8, k3 int8,
 - `k1` is a permutation of the row numbers, so one value finds
   one row. `k2` is one too. `k3` has 1000 values.
 
+These workloads are in [`one-table/`](one-table/), one `.sql` file
+each, and `one-table/run.sh` runs them alone.
+
 The suite runs two index groups. digres builds LSM indexes,
 and PostgreSQL builds B-tree indexes.
 
