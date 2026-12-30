@@ -642,8 +642,9 @@ does.
 
 ### 1.14 Column store filter, stats, and sealer validation gaps
 
-**Open (P3), found by inspection of `12acd6db`.** Four small
-validation and concurrency gaps remain in `sm3`:
+**Open (P3), in progress since 2026-12-30, found by inspection of
+`12acd6db`.** Four small validation and concurrency gaps remain in
+`sm3`:
 
 1. [The code-width assertion][filter-code-assert] checks
    `TY_CHUNK_READ_MAX <= 32768`, off by one: `cr.hi` can equal
@@ -1471,8 +1472,8 @@ has no sealer.
 
 ### 1.35 sm0's `make asan` stops at the first sort test
 
-**Open (P3), found by running it at `2976420f`.** `make -C sm/sm0
-asan` aborts with `alloc-dealloc-mismatch (operator new vs free)`
+**Open (P3), in progress since 2026-12-30, found by running it at
+`2976420f`.** `make -C sm/sm0 asan` aborts with `alloc-dealloc-mismatch (operator new vs free)`
 in `test_sort.cc`, so no later test runs under the sanitizer.
 
 **Cause.** The fault is the test's. [`test_spill.cc`][spill-new]
