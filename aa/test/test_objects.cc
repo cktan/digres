@@ -14,6 +14,7 @@
 
 #include <chrono>
 #include <future>
+#include <thread>
 
 /*
  * sm_begin() as the tests link it: the Makefile wraps its C++ symbol
@@ -960,4 +961,103 @@ TEST_CASE("objects: a revoke shows before the database commits") {
   aa_session_free(s2);
   h.restart();
   CHECK(selects(h, NULL, 16501));
+}
+
+/*
+ * Whether a session of env's can wait out the commits in flight: false
+ * if the commit order is held after 5 s. The thread then stays blocked,
+ * as the test has failed.
+ */
+static bool settles(aa_env_t *env) {
+  auto done = std::make_shared<std::promise<void>>();
+  std::future<void> settled = done->get_future();
+
+  std::thread([env, done] {
+    aa_session_t *s = aa_session_new(env);
+    aa_object_settled(s);
+    aa_session_free(s);
+    done->set_value();
+  }).detach();
+  return std::future_status::ready == settled.wait_for(std::chrono::seconds(5));
+}
+
+// Verify that a commit that drops a role does not keep the commit order
+// of the objects' entries (../ISSUE.md, issue 1.82).
+// 1. Drop a role with aa_commit() alone: another session does not wait.
+// 2. Fail a drop's commit, and free the session with no aa_abort():
+//    another session does not wait.
+// 3. Free a session between aa_commit() and aa_post_commit() of a change
+//    of an entry: another session does not wait.
+TEST_CASE("objects: a role's drop keeps no commit order") {
+  home_t h;
+  aa_session_t *s1 = aa_session_new(h.aa());
+
+  // 1.
+  aa_oid_t a = new_role(s1, "a");
+  aa_delete_role(s1, a);
+  REQUIRE(0 == aa_commit(s1));
+  REQUIRE(settles(h.aa()));
+  aa_session_free(s1);
+
+  // 2.
+  s1 = aa_session_new(h.aa());
+  aa_session_t *s2 = aa_session_new(h.aa());
+  aa_oid_t b = new_role(s1, "b");
+  aa_delete_role(s1, b);
+  aa_delete_role(s2, b);
+  REQUIRE(0 == aa_commit(s2));
+  CHECK(-1 == aa_commit(s1));
+  aa_session_free(s1);
+  REQUIRE(settles(h.aa()));
+  aa_session_free(s2);
+
+  // 3.
+  s1 = aa_session_new(h.aa());
+  aa_set_object(s1, 1, table(20000, AA_BOOTSTRAP_SUPERUSER));
+  REQUIRE(0 == aa_commit(s1));
+  aa_session_free(s1);
+  REQUIRE(settles(h.aa()));
+}
+
+// Verify that a role's drop does not fail a concurrent change of other
+// roles, whose copy still holds the dropped role's membership
+// (../ISSUE.md, issue 1.83).
+// 1. Make the role u a member of the role g.
+// 2. A session adds another role, and does not commit.
+// 3. A second session drops u and its membership, and commits.
+// 4. The first session commits, and both changes hold.
+TEST_CASE("objects: a drop fails no unrelated role change") {
+  home_t h;
+  aa_session_t *s1 = aa_session_new(h.aa());
+  aa_session_t *s2 = aa_session_new(h.aa());
+
+  // 1.
+  aa_oid_t g = new_role(s1, "g");
+  aa_oid_t u = new_role(s1, "u");
+  aa_member_t m;
+  REQUIRE(0 == aa_new_oid(s1, &m.oid));
+  m.roleid = g;
+  m.member = u;
+  m.grantor = AA_BOOTSTRAP_SUPERUSER;
+  aa_put_member(s1, m);
+  commit(s1);
+
+  // 2.
+  aa_role_t x;
+  REQUIRE(0 == aa_new_oid(s1, &x.oid));
+  x.rolname = "x";
+  aa_put_role(s1, x);
+
+  // 3.
+  aa_delete_member(s2, m.oid);
+  aa_delete_role(s2, u);
+  commit(s2);
+
+  // 4.
+  CHECK(0 == aa_commit(s1));
+  CHECK(0 == aa_post_commit(s1));
+  CHECK(nullptr != find_role(*aa_roles(h.aa()), "x"));
+  CHECK(nullptr == find_role(*aa_roles(h.aa()), "u"));
+  aa_session_free(s1);
+  aa_session_free(s2);
 }

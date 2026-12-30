@@ -254,6 +254,8 @@ checks: one drops a role, and the other makes the role an owner,
 a grantee or a member. `aa_commit()` lets only the first commit.
 
 1. A `DROP ROLE` takes the same mutex as a change of an entry.
+   `aa_commit()` releases it before it returns, as the drop is
+   then done.
 2. A commit that names a role dropped since the server started
    fails with `AA_ERR_CONFLICT`. Role oids are never reused.
 3. A commit that drops a role fails with `AA_ERR_CONFLICT` if a
