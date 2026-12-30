@@ -6002,9 +6002,10 @@ oid gave the same as PostgreSQL 18.6.
 
 ### dg issue 121: a write reports no row, but is done, over a new TOAST value
 
-**Open (P1), found 2026-12-30, reproduced on `c13d9f0d`.** At
-READ COMMITTED, statement B waits for A's write of a row. A
-writes a long value, which goes to TOAST, and commits. Then B:
+**Open (P1), in progress since 2026-12-30, found 2026-12-30,
+reproduced on `c13d9f0d`.** At READ COMMITTED, statement B waits
+for A's write of a row. A writes a long value, which goes to
+TOAST, and commits. Then B:
 
 - **reports `DELETE 0`, or `UPDATE 0`, and `RETURNING` gives no
   row, but the row is deleted, or updated**;
