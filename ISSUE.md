@@ -2413,8 +2413,8 @@ the value, which PostgreSQL 18.6 gives too.
 
 ### 1.63 A `numeric` in base 16, 8 or 2 refuses `_` after its prefix
 
-**Open (P3), found by a review of `ty/` at `40acb604`, and
-reproduced in SQL.** `'0x_FF'::numeric` and
+**Open (P3), in progress since 2026-12-30, found by a review of
+`ty/` at `40acb604`, and reproduced in SQL.** `'0x_FF'::numeric` and
 `0x_FFFFFFFFFFFFFFFFFFFF` are syntax errors. PostgreSQL reads
 both, and digres reads `0x_FF` as an integer.
 
@@ -7137,8 +7137,8 @@ and fx have no cursors of SQL, so their tests cannot express it.
 
 ### dg issue 132: a cast of a JSON null to `numeric(p, s)` is an error
 
-**Open (P3), found 2026-12-30 while issue 1.64 was fixed, and
-reproduced in SQL.** With a p of at most 17, or none, this fails
+**Open (P3), in progress since 2026-12-30, found that day while
+issue 1.64 was fixed, and reproduced in SQL.** With a p of at most 17, or none, this fails
 with `function 0xb6a2198ba1f4 returned NULL`:
 
 ```sql
