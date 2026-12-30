@@ -1143,8 +1143,8 @@ A table without a primary key is sampled so:
    table's size. So `k` is capped at that over `B`. Nothing walks
    a larger table. A table emptied by deletes gives fewer rows
    than wanted, and the estimators take any sample size. A table
-   no larger than the budget is read whole, by the runs taking
-   every slot, even when fewer runs would give the rows wanted.
+   no larger than the budget is read whole, as one run with no
+   draw, even when fewer runs would give the rows wanted.
    The reservoir then draws from every row, so a column that
    follows the `_id`s is not estimated from a few runs.
    PostgreSQL reads a table under its sample whole too. The row
@@ -1346,11 +1346,12 @@ sm3's own.
   commit. At REPEATABLE READ and above the second then fails on
   the first's newer version, which is retryable. The host's
   analyze runs at READ COMMITTED.
-- **An interrupt stops it.** Each loop over rows polls
-  `sm_should_stop()`, and the analyze fails with
+- **An interrupt stops it.** Each loop over rows, slots or draws
+  polls `sm_should_stop()`, and the analyze fails with
   `SM_ERR_INTERRUPTED`. It writes nothing before its end, so the
   caller can call it again. `analyze_sort()` merges sorted
-  pieces, as `std::sort` cannot be stopped.
+  pieces, as `std::sort` cannot be stopped. Its buffer holds the
+  shorter run of a merge, so half the items at most.
 - **`tbl_tryanalyze` does not wait.** It returns 1, having
   sampled and recorded nothing, if another transaction's analyze
   holds that lock. SQL's `ANALYZE (SKIP_LOCKED)` asks so.
@@ -1433,7 +1434,7 @@ Paths are relative to each level.
 | Test | What it proves |
 | --- | --- |
 | `sm1/test/test_stats.cc` | `disk` and `mem` follow a load before and after a flush; probes rise with level-0 files and fall after compaction |
-| `sm3/test/test_sample.cc` | Floyd's draws; the row count against a full count, dense and sparse; a small table read whole by its runs; an emptied table read no further than the budget; a table with a primary key sampled by slots |
+| `sm3/test/test_sample.cc` | Floyd's draws; the row count against a full count, dense and sparse; a small table read whole, with no draw of its slots; an emptied table read no further than the budget; a table with a primary key sampled by slots |
 | `sm3/test/test_estimate.cc` | each statistic against known truth on uniform, skewed, clustered and mostly-null data; text under a non-deterministic collation groups as it compares; `tbl_analyze` end to end, with an evaluator |
 | `sm3/test/test_analyze_stop.cc` | an analyze stops for an interrupt at any of its polls, on both storages, and records nothing; its sort orders as `std::sort` |
 | `sm3/test/test_stats.cc` | statistics survive a restart; an aborted analyze leaves the old; a planner holding one is unaffected by the next publish; an entry is loaded on first use and not at startup; §9.7's DDL table |

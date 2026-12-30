@@ -135,35 +135,43 @@ int read_runs(sm3::table_t *table, uint64_t n, const std::vector<run_t> &runs,
  * sorted. When they are most of what is left, what is left is
  * listed and drawn from; otherwise a draw that hits a slot taken is
  * drawn again, which takes under two draws a slot on average.
+ * Returns 0, or -1 if an interrupt stops it.
  */
-std::vector<uint64_t> more_slots(uint64_t slots,
-                                 const std::unordered_set<uint64_t> &chosen,
-                                 uint64_t k, std::mt19937_64 &rng) {
-  std::vector<uint64_t> out;
+int more_slots(uint64_t slots, const std::unordered_set<uint64_t> &chosen,
+               uint64_t k, std::mt19937_64 &rng, std::vector<uint64_t> &out) {
+  out.clear();
   if ((chosen.size() + k) * 2 > slots) {
     // Few slots: the budget bounds them, so listing them is cheap.
     std::vector<uint64_t> left;
     for (uint64_t s = 0; s < slots; s++) {
+      if (0 != sm3::analyze_check_stop()) {
+        return -1;
+      }
       if (!chosen.count(s)) {
         left.push_back(s);
       }
     }
-    for (uint64_t i : sm3::floyd(left.size(), k, rng)) {
-      out.push_back(left[i]);
+    if (0 != sm3::floyd_or_stop(left.size(), k, rng, out)) {
+      return -1;
     }
-    return out;
+    for (uint64_t &i : out) {
+      i = left[i];
+    }
+    return 0;
   }
   std::unordered_set<uint64_t> drawn;
   std::uniform_int_distribution<uint64_t> d(0, slots - 1);
   while (drawn.size() < k) {
+    if (0 != sm3::analyze_check_stop()) {
+      return -1;
+    }
     uint64_t s = d(rng);
     if (!chosen.count(s)) {
       drawn.insert(s);
     }
   }
   out.assign(drawn.begin(), drawn.end());
-  std::sort(out.begin(), out.end());
-  return out;
+  return sm3::analyze_sort(out, std::less<uint64_t>());
 }
 
 /*
@@ -215,6 +223,11 @@ int read_slots(sm3::table_t *table, uint64_t s,
   for (uint64_t x : slots) {
     if (done) {
       break;
+    }
+    // Looked for at each slot too: one that the row in hand is past reads
+    // no row.
+    if (0 != sm3::analyze_check_stop()) {
+      return -1;
     }
     const std::string &start = keys[j++];
     const std::string *end = x + 1 < s ? &keys[j++] : nullptr;
@@ -309,9 +322,12 @@ int sample_by_key(sm3::table_t *table, uint64_t want, std::mt19937_64 &rng,
     while (out.rows_read < target_rows && chosen.size() < max_slots) {
       uint64_t more = static_cast<uint64_t>(std::ceil(
           1.2 * static_cast<double>(target_rows - out.rows_read) / per_slot()));
-      next = more_slots(
-          s, chosen, std::clamp<uint64_t>(more, 1, max_slots - chosen.size()),
-          rng);
+      if (0 !=
+          more_slots(s, chosen,
+                     std::clamp<uint64_t>(more, 1, max_slots - chosen.size()),
+                     rng, next)) {
+        return -1;
+      }
       chosen.insert(next.begin(), next.end());
       if (0 != read_slots(table, s, next, out.bytes_covered, keep)) {
         return -1;
@@ -348,21 +364,49 @@ int sample_by_key(sm3::table_t *table, uint64_t want, std::mt19937_64 &rng,
 
 namespace sm3 {
 
-/* Floyd's algorithm; see analyze.h. */
-std::vector<uint64_t> floyd(uint64_t n, uint64_t k, std::mt19937_64 &rng) {
+namespace {
+
+/*
+ * The draws of floyd(), into out, in no order. check is called before each
+ * draw: the draws end there with -1 if it does not return 0.
+ */
+template <typename F>
+int floyd_draws(uint64_t n, uint64_t k, std::mt19937_64 &rng, F check,
+                std::vector<uint64_t> &out) {
   k = std::min(k, n);
   std::unordered_set<uint64_t> s;
   s.reserve(k * 2);
   // Each j adds one number of 0..j: t if new, else j itself, which
   // no earlier step could have drawn.
   for (uint64_t j = n - k; j < n; j++) {
+    if (0 != check()) {
+      return -1;
+    }
     std::uniform_int_distribution<uint64_t> d(0, j);
     uint64_t t = d(rng);
     s.insert(s.count(t) ? j : t);
   }
-  std::vector<uint64_t> v(s.begin(), s.end());
+  out.assign(s.begin(), s.end());
+  return 0;
+}
+
+} // namespace
+
+/* Floyd's algorithm; see analyze.h. */
+std::vector<uint64_t> floyd(uint64_t n, uint64_t k, std::mt19937_64 &rng) {
+  std::vector<uint64_t> v;
+  floyd_draws(n, k, rng, [] { return 0; }, v);
   std::sort(v.begin(), v.end());
   return v;
+}
+
+/* Floyd's algorithm, which an interrupt stops; see analyze.h. */
+int floyd_or_stop(uint64_t n, uint64_t k, std::mt19937_64 &rng,
+                  std::vector<uint64_t> &out) {
+  if (0 != floyd_draws(n, k, rng, analyze_check_stop, out)) {
+    return -1;
+  }
+  return analyze_sort(out, std::less<uint64_t>());
 }
 
 namespace {
@@ -620,12 +664,6 @@ int sample_table(table_t *table, int32_t target, std::mt19937_64 &rng,
   uint64_t k = static_cast<uint64_t>(
       std::ceil(1.2 * static_cast<double>(want) / (b * f0)));
   k = std::clamp<uint64_t>(k, 1, max_slots);
-  // A table the budget covers is read whole: every row is then in
-  // the reservoir's draw, not only those of k runs, so a column
-  // that follows the _ids is not estimated from a few clusters.
-  if (max_slots == slots) {
-    k = slots;
-  }
 
   // 4. The runs, k slots by Floyd, and more while the rows fall
   // short and the budget lasts. A reservoir (Algorithm R) keeps a
@@ -633,10 +671,25 @@ int sample_table(table_t *table, int32_t target, std::mt19937_64 &rng,
   reservoir_t res{out, want, rng};
   auto keep = [&](uint64_t id, std::string_view t) { res.offer(id, {}, t); };
   std::unordered_set<uint64_t> chosen;
-  std::vector<uint64_t> next = floyd(slots, k, rng);
+  std::vector<uint64_t> next;
+  // A table the budget covers is read whole, as one run: every row is
+  // then in the reservoir's draw, not only those of k runs, so a column
+  // that follows the _ids is not estimated from a few clusters.
+  if (max_slots == slots) {
+    if (0 != read_runs(table, n, {{1, n}}, keep)) {
+      return -1;
+    }
+    out.runs = slots;
+    out.ids_covered = n;
+  } else if (0 != floyd_or_stop(slots, k, rng, next)) {
+    return -1;
+  }
   while (!next.empty()) {
     std::vector<run_t> runs;
     for (uint64_t s : next) {
+      if (0 != analyze_check_stop()) {
+        return -1;
+      }
       chosen.insert(s);
       uint64_t first = s * b + 1;
       uint64_t last = std::min(n, first + b - 1);
@@ -658,7 +711,10 @@ int sample_table(table_t *table, int32_t target, std::mt19937_64 &rng,
                                  : 1.0 / (out.ids_covered + 1);
     uint64_t more = static_cast<uint64_t>(
         std::ceil(1.2 * static_cast<double>(want - out.rows_read) / (b * f)));
-    next = more_slots(slots, chosen, std::clamp<uint64_t>(more, 1, left), rng);
+    if (0 != more_slots(slots, chosen, std::clamp<uint64_t>(more, 1, left), rng,
+                        next)) {
+      return -1;
+    }
   }
 
   // 5. The row count: exact if every _id was covered, else the

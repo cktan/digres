@@ -1628,44 +1628,26 @@ reported the null pointers. Only sm0 can express it: `fx` and
 
 ### 1.39 Full-table keyless `ANALYZE` runs `floyd()` and skips interrupt polls
 
-**Open (P3), in progress since 2026-12-30, found by reading at `c5c2f913`.** Three gaps remain
-in `sm/sm3/src/analyze/` after issue 1.36:
+**Fixed 2026-12-30 (was P3), found by reading at `c5c2f913`.**
+There were three gaps in `sm/sm3/src/analyze/` after issue 1.36:
 
-1. **Full-table keyless sampling.** When `max_slots == slots`
-   (any keyless table up to `budget_factor * want` rows, or 30M
-   rows at target 10000), [`sample_table()`][an-full] sets
-   `k = slots` and still calls [`floyd()`][an-floyd]. `floyd()`
-   builds a `slots`-entry `std::unordered_set`, sorts a vector
-   of every slot, and then `sample_table()` inserts every slot
-   into a second `std::unordered_set` (`chosen`) and a
-   `std::vector<run_t>`. Neither `floyd()`, `more_slots()`, nor
-   that loop calls `analyze_check_stop()`. On 3M rows `floyd()`
-   alone delays a cancel by about 0.5 s; on 30M rows it uses
-   gigabytes and blocks cancellation for seconds before reading
-   a row. [`sample_by_key()`][an-keyed-full] already scans the
-   table directly when `max_slots == s`.
-2. **Empty key gaps in keyed sampling.** In
-   [`read_slots()`][an-read-slots], slots skipped because the
-   cursor is already past `*end` call `tbl_range_size()` without
-   calling `next()` or `analyze_check_stop()`.
-3. **Oversized merge buffer.** [`analyze_sort()`][an-sort-buf]
-   copies the left run of `width` items (`2^k`) into `left`.
-   When `n` is just above a power of two, `left` holds up to
-   `n - 1` items, not half of `v` as the comment states.
+1. **A keyless table read whole drew every slot of it first.** At
+   target 10,000 that is up to 30M slots, in gigabytes of hash
+   sets. `sample_table()` now reads such a table as one run, with
+   no draw.
+2. **An interrupt waited for a draw, or for slots with no row.**
+   `floyd_or_stop()` and `more_slots()` now look for an interrupt
+   at each draw, and `read_slots()` at each slot. `floyd()` stays
+   as it was, for small draws: a row group's write uses it, and
+   is not to fail for an interrupt.
+3. **The merge buffer of `analyze_sort()` held up to `n - 1`
+   items.** It now takes the shorter run, and half the items at
+   most.
 
-**What closes it.**
-
-1. Add a direct full-scan path to `sample_table()` when
-   `max_slots == slots`, and poll `analyze_check_stop()` inside
-   `floyd()`, `more_slots()`, and `read_slots()`.
-2. Copy the shorter run in `analyze_sort()` so its scratch
-   buffer stays at most `n / 2` items.
-
-[an-full]: sm/sm3/src/analyze/sample.cc#L626
-[an-floyd]: sm/sm3/src/analyze/sample.cc#L352
-[an-keyed-full]: sm/sm3/src/analyze/sample.cc#L281
-[an-read-slots]: sm/sm3/src/analyze/sample.cc#L180
-[an-sort-buf]: sm/sm3/src/analyze/analyze.h#L55
+Tests: `test_analyze_stop.cc` and `test_sample.cc` in
+`sm/sm3/test`; each fails on the old code. An mvcc scenario has
+no analyze. `rel` and dg cannot see the draws, or time a cancel in
+one without a table of millions of rows.
 
 ### 1.40 `chain_insert()` skips `max_datalen`, missing-CF error, and entry-latch checks
 

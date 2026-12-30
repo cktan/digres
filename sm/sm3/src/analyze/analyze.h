@@ -49,8 +49,9 @@ constexpr size_t sort_piece = 1 << 16;
  * with SM_ERR_INTERRUPTED and v's items lost. A sample of the default
  * target is one piece; a larger one needs memory for half its items.
  * 1. Sort each piece of sort_piece items.
- * 2. Merge the sorted runs two by two, until one is left. The left run
- *    of a pair moves out to a buffer, and the two merge into its place.
+ * 2. Merge the sorted runs two by two, until one is left. The shorter run
+ *    of a pair moves out to a buffer, and the two merge into its place:
+ *    from the front if it is the left one, from the back if the right.
  */
 template <typename T, typename F> int analyze_sort(std::vector<T> &v, F less) {
   const size_t n = v.size();
@@ -62,18 +63,36 @@ template <typename T, typename F> int analyze_sort(std::vector<T> &v, F less) {
     std::sort(v.begin() + lo, v.begin() + std::min(n, lo + sort_piece), less);
   }
   // 2. The merges.
-  std::vector<T> left;
+  std::vector<T> buf;
+  if (n > sort_piece) {
+    // The shorter run's most, at once: a buffer that grew would hold the
+    // items of the old one and the new.
+    buf.reserve(n / 2);
+  }
   for (size_t width = sort_piece; width < n; width *= 2) {
     for (size_t lo = 0; lo + width < n; lo += 2 * width) {
-      const size_t hi = std::min(n, lo + 2 * width);
-      size_t i = 0, j = lo + width, k = lo;
-      left.assign(std::make_move_iterator(v.begin() + lo),
-                  std::make_move_iterator(v.begin() + j));
-      while (i < left.size()) {
+      const size_t mid = lo + width, hi = std::min(n, lo + 2 * width);
+      if (hi - mid < width) {
+        buf.assign(std::make_move_iterator(v.begin() + mid),
+                   std::make_move_iterator(v.begin() + hi));
+        size_t i = mid, j = buf.size(), k = hi;
+        while (j > 0) {
+          if (analyze_check_stop() != 0) {
+            return -1;
+          }
+          v[--k] = std::move(i > lo && less(buf[j - 1], v[i - 1]) ? v[--i]
+                                                                  : buf[--j]);
+        }
+        continue;
+      }
+      buf.assign(std::make_move_iterator(v.begin() + lo),
+                 std::make_move_iterator(v.begin() + mid));
+      size_t i = 0, j = mid, k = lo;
+      while (i < buf.size()) {
         if (analyze_check_stop() != 0) {
           return -1;
         }
-        v[k++] = std::move(j < hi && less(v[j], left[i]) ? v[j++] : left[i++]);
+        v[k++] = std::move(j < hi && less(v[j], buf[i]) ? v[j++] : buf[i++]);
       }
     }
   }
@@ -146,9 +165,17 @@ int sample_table(table_t *table, int32_t target, std::mt19937_64 &rng,
 
 /*
  * k distinct numbers drawn uniformly from 0..n-1, sorted: Floyd's
- * algorithm, which draws k numbers and looks at no others.
+ * algorithm, which draws k numbers and looks at no others. For a small
+ * k: it does not look for an interrupt.
  */
 std::vector<uint64_t> floyd(uint64_t n, uint64_t k, std::mt19937_64 &rng);
+
+/*
+ * floyd() into out, for the many slots of a sample, but stopping for an
+ * interrupt. Returns 0, or -1 with SM_ERR_INTERRUPTED.
+ */
+int floyd_or_stop(uint64_t n, uint64_t k, std::mt19937_64 &rng,
+                  std::vector<uint64_t> &out);
 
 /*
  * The statistics of one column or expression, from its values over a

@@ -58,6 +58,23 @@ private:
   uint32_t m_mask;
 };
 
+/* An item of a sort, which counts the items there are, and the most. */
+struct counted_t {
+  /* Make an item of n. */
+  explicit counted_t(uint64_t n) : key(n) { add(); }
+  counted_t(counted_t &&o) noexcept : key(o.key) { add(); }
+  counted_t &operator=(counted_t &&o) noexcept = default;
+  ~counted_t() { live--; }
+
+  uint64_t key;
+  static inline size_t live = 0;
+  static inline size_t most = 0;
+
+private:
+  /* Count one more. */
+  static void add() { most = std::max(most, ++live); }
+};
+
 /* The rows of each table below, and those of a row group. */
 constexpr int32_t nrows = 1000;
 constexpr int32_t rows_per_rg = 100;
@@ -265,4 +282,93 @@ TEST_CASE("an analyze's sort orders as std::sort, and stops in a merge") {
   stop_at_t stop(1000);
   CHECK(sm3::analyze_sort(v, std::less<std::string>()) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_INTERRUPTED);
+}
+
+TEST_CASE("an analyze's sort needs memory for half its items at most") {
+  // Verify a merge moves the shorter of its two runs out (ISSUE.md 1.39).
+  // 1. Sort one item more than four pieces, whose last merge is of four
+  //    pieces and one item; and four pieces and a half.
+  // 2. Both come out in order, and at no time were there more items than
+  //    those sorted and half as many again.
+  const size_t piece = sm3::sort_piece;
+  for (size_t n : {4 * piece + 1, 4 * piece + piece / 2}) {
+    CAPTURE(n);
+    std::mt19937_64 rng(5);
+    std::vector<counted_t> v;
+    v.reserve(n);
+    for (size_t i = 0; i < n; i++) {
+      v.emplace_back(rng() % 100000);
+    }
+    counted_t::most = counted_t::live;
+    auto less = [](const counted_t &x, const counted_t &y) {
+      return x.key < y.key;
+    };
+    REQUIRE(sm3::analyze_sort(v, less) == 0);
+    CHECK(std::is_sorted(v.begin(), v.end(), less));
+    CHECK(counted_t::most <= n + n / 2);
+  }
+}
+
+TEST_CASE("the draw of a sample's slots stops for an interrupt") {
+  // Verify floyd_or_stop draws as floyd, and can be stopped (ISSUE.md
+  // 1.39).
+  // 1. From one seed, both draw the same 1,000 numbers of 5,000.
+  // 2. With an interrupt pending that stops nothing, it looks for one at
+  //    each draw at least.
+  // 3. Stopped at a draw, it fails with SM_ERR_INTERRUPTED.
+  std::mt19937_64 a(9), b(9);
+  std::vector<uint64_t> v;
+  REQUIRE(sm3::floyd_or_stop(5000, 1000, a, v) == 0);
+  CHECK((v == sm3::floyd(5000, 1000, b)));
+  {
+    stop_at_t stop(UINT64_MAX);
+    REQUIRE(sm3::floyd_or_stop(5000, 1000, a, v) == 0);
+    CHECK(asked >= 1000);
+  }
+  stop_at_t stop(500);
+  CHECK(sm3::floyd_or_stop(5000, 1000, a, v) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_INTERRUPTED);
+}
+
+TEST_CASE("a sample looks for an interrupt at each slot, with rows or not") {
+  // Verify a sample by the primary key looks for an interrupt at a slot
+  // that the row in hand is past (ISSUE.md 1.39).
+  // 1. Make a table with a primary key of 40 rows of 60,000 bytes: a row
+  //    spans several slots of 8 KB, so most slots have no row.
+  // 2. Sample it with an interrupt pending that stops nothing. There are
+  //    five slots a row at least, all in the pilot or read whole; the
+  //    sample looks more often than its two reads have rows, by the slots
+  //    of the pilot.
+  constexpr uint64_t rows = 40, pilot = 30;
+  stop_db_t db;
+  const uint64_t oid = db.make("wide", true, false);
+  sm3::table_t *t = db.begin(oid, sm1::SM_LOCKMODE_IX);
+  std::mt19937_64 bytes(1);
+  for (uint64_t i = 0; i < rows; i++) {
+    std::string text(60000, 0);
+    for (char &c : text) {
+      c = static_cast<char>('a' + bytes() % 26);
+    }
+    std::string b = sm2::make_varlena(text);
+    sm2::datum_t d[2] = {sm2::datum_from_int32(static_cast<int32_t>(i)),
+                         sm2::datum_from_ptr(b.data())};
+    bool null[2] = {false, false};
+    uint64_t id = 0;
+    REQUIRE_MESSAGE(sm3::tbl_insert(t, d, null, id) == 0, sm1::errmsg());
+  }
+  sm3::tbl_close(t);
+  REQUIRE(sm3::commit(db.ss) == 0);
+  t = db.begin(oid, sm1::SM_LOCKMODE_IS);
+  std::mt19937_64 rng(7);
+  sm3::sample_t s;
+  {
+    stop_at_t stop(UINT64_MAX);
+    REQUIRE_MESSAGE(sm3::sample_table(t, 1, rng, s) == 0, sm1::errmsg());
+  }
+  sm3::tbl_close(t);
+  REQUIRE(sm3::commit(db.ss) == 0);
+  REQUIRE(s.whole);
+  REQUIRE(s.rows_read == rows);
+  REQUIRE(s.runs > 5 * rows);
+  CHECK(asked >= rows + pilot);
 }

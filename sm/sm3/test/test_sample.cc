@@ -181,6 +181,31 @@ TEST_CASE("Floyd draws k distinct numbers uniformly, and no others") {
   }
 }
 
+TEST_CASE("a table read whole draws no slot of it") {
+  // Verify a table the budget covers is read as one run, with no draw of
+  // its slots, which took memory for each (ISSUE.md 1.39).
+  // 1. Make a table of 250 rows, fewer than a sample of target 1 keeps.
+  // 2. Sample it: whole, every row kept, every _id covered.
+  // 3. The generator is as the pilot's draw left it.
+  sample_db_t db;
+  db.fill(250);
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, db.oid, sm1::SM_LOCKMODE_IS, t) == 0);
+  std::mt19937_64 rng(42), pilot(42);
+  sm3::sample_t s;
+  REQUIRE_MESSAGE(sm3::sample_table(t, 1, rng, s) == 0, sm1::errmsg());
+  sm3::tbl_close(t);
+  db.commit();
+  CHECK(s.whole);
+  CHECK(s.rows.size() == 250);
+  CHECK(s.rows_read == 250);
+  CHECK(s.ids_covered == s.rowno_limit);
+  CHECK(s.live_rows == 250);
+  sm3::floyd(s.rowno_limit, 250, pilot);
+  CHECK((rng == pilot));
+}
+
 TEST_CASE("a dense table is counted exactly, from runs within the budget") {
   // Verify the runs on a table with every rowno live.
   // 1. Fill 60,000 rows and sample for target 10, 3,000 rows.
