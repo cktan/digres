@@ -2622,7 +2622,7 @@ is right.
 
 ### 1.74 A transaction with many DDL changes is quadratic in aa
 
-**Open (P3), measured 2026-12-30: recommend won't fix.**
+**Closed (2026-12-30): won't fix.**
 `aa_find_object()` and `base_epoch_of()` in `aa/src/aa.cc` search
 the session's whole list of changes. The cost of
 `aa_set_object()` for all the changes of one transaction, on an
@@ -2638,9 +2638,8 @@ A transaction that creates 800 tables spends 0.00% of its
 samples in `aa_find_object()`. The tables themselves cost far
 more (issue 1.81).
 
-**What closes it.** Keep a map from each key to its last change,
-and drop from it at a subtransaction's abort. Do this only if a
-measurement shows the cost.
+**If it ever matters.** Keep a map from each key to its last change,
+and drop from it at a subtransaction's abort.
 
 ### 1.75 Float regression aggregates lose a perfect fit at large and small scales
 
