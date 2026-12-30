@@ -2599,8 +2599,10 @@ with the primary key alone is unchanged, and still open.
 **The primary key alone** ([profile](bench/results/20261229-insert64-pk.md)):
 17,604 tps against 18,847 on 2026-12-29. The commit is not
 slower than PostgreSQL's. The row's RocksDB write before it takes
-0.46 ms. Why it takes so long is not known: split it into waits
-and work next.
+0.46 ms. It is nearly all waiting for other threads of RocksDB's
+write group ([split](bench/results/20261230-rowwrite.md)). The
+RocksDB option to try next is
+`allow_concurrent_memtable_write=false`.
 
 ### 2.23 A range of 100 rows by a secondary index is slow
 
