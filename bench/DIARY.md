@@ -4,6 +4,23 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2026-12-30: profile of tpcb-like at 64 clients
+
+- **Code:** `main` at `4f2b5142`.
+- **Figures:** [`results/20261230-tpcb64.md`](results/20261230-tpcb64.md).
+
+### What we learned
+
+- Each statement that writes takes digres 0.4 to 0.7 ms more
+  than PostgreSQL. The commit is faster on digres.
+- A RocksDB `Write` takes 0.68 ms, and a transaction makes
+  about 4 of them.
+- The hot branch row is not the cause.
+
+### Next
+
+- Try `allow_concurrent_memtable_write=false` with `tpcb-like`.
+
 ## 2026-12-30: row store writes with the zeroed logs
 
 - **Code:** `main` at `5849b275`.

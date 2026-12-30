@@ -4184,6 +4184,7 @@ Oid AlterTableLookupRelation(AlterTableStmt *stmt, LOCKMODE lockmode) {
   ListCell *l;
   Oid relid;
   bool view;
+  bool late = true; /* whether sm's DDL locks the table itself, later */
 
   /* A sequence's and an index's ALTER take OWNER TO alone. */
   if (stmt->objtype != OBJECT_TABLE && stmt->objtype != OBJECT_VIEW &&
@@ -4192,14 +4193,25 @@ Oid AlterTableLookupRelation(AlterTableStmt *stmt, LOCKMODE lockmode) {
         linitial_node(AlterTableCmd, stmt->cmds)->subtype == AT_ChangeOwner))
     refuse_alter(GetCommandTagName(AlterObjectTypeCommandTag(stmt->objtype)));
   /*
-   * The owner's check is smstore_alter_table()'s.  No lock: sm's DDL takes
-   * the table's own, and a NOT NULL column with no default asks for it
-   * without waiting (smstore_alter_table()).
+   * sm's DDL ends with the table's lock X, whatever lockmode is: so it is
+   * taken here, before this session has read the table under a weaker one.
+   * Two sessions that hold a weaker one and ask for X are a deadlock (dg
+   * issue 126).  Two forms take no lock here:
+   * - OWNER TO alone changes nothing in sm.
+   * - VALIDATE CONSTRAINT lets others write while it checks the rows.
    */
   (void)lockmode;
-  relid = RangeVarGetRelidExtended(stmt->relation, NoLock,
-                                   stmt->missing_ok ? RVR_MISSING_OK : 0, NULL,
-                                   NULL);
+  foreach (l, stmt->cmds) {
+    AlterTableType subtype = lfirst_node(AlterTableCmd, l)->subtype;
+
+    if (AT_ValidateConstraint != subtype &&
+        !(AT_ChangeOwner == subtype && 1 == list_length(stmt->cmds)))
+      late = false;
+  }
+  relid = RangeVarGetRelidExtended(
+      stmt->relation, late ? NoLock : AccessExclusiveLock,
+      stmt->missing_ok ? RVR_MISSING_OK : 0,
+      late ? NULL : RangeVarCallbackOwnsRelation, NULL);
   if (!OidIsValid(relid))
     return relid;
   view = get_rel_relkind(relid) == RELKIND_VIEW;

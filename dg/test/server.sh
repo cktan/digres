@@ -3604,7 +3604,8 @@ cmp -s "$work/sqlbodies.out" "$work/sqlbodies.expected" ||
 # 5. A session that read al1 before an ADD COLUMN reads the new column
 #    after it commits; one rolled back leaves al2 as it was.
 # 6. While that session reads the empty ale2 in a transaction, a NOT NULL
-#    column with no DEFAULT is refused at once, ale2 being in use.
+#    column with no DEFAULT waits, as in PostgreSQL, until a timeout ends it.
+#    Once the session commits, the column is taken.
 # 7. ALTER COLUMN SET STATISTICS, SET SCHEMA and ALTER INDEX are refused,
 #    each naming what it is.
 local_psql -c 'create table al1 (a int4, b text)' \
@@ -3755,14 +3756,17 @@ for _ in $(seq 50); do
   grep -qx 0 "$work/alter2.out" && break
   sleep 0.1
 done
-local_psql -c 'alter table ale2 add column y int4 not null' 2>&1 |
-  grep -q 'could not obtain lock on relation "ale2"' ||
-  fail "NOT NULL column refused on a table in use"
+local_psql -c 'set statement_timeout = 500' \
+  -c 'alter table ale2 add column y int4 not null' 2>&1 |
+  grep -q 'canceling statement due to statement timeout' ||
+  fail "NOT NULL column waits for a table in use"
 echo "commit; select * from al2 where a = 1;" >&4
 exec 4>&-
 wait $alter
 [ "$(tr '\n' ' ' < "$work/alter2.out")" = "3 BEGIN 0 COMMIT 1|7|hi|4 " ] ||
   fail "ALTER TABLE seen by another session"
+[ "$(local_psql -c 'alter table ale2 add column y int4 not null' 2>&1)" = \
+  'ALTER TABLE' ] || fail "NOT NULL column on a table no longer in use"
 local_psql -c 'alter table al2 alter column a set statistics 10' \
   -c 'alter table al2 set schema s7' \
   -c 'alter index al1a rename to al1b' > "$work/alter3.out" 2>&1
@@ -7204,6 +7208,8 @@ source test/columnar_wide_lock.sh
 source test/toast_latest.sh
 # The name of a relation by its oid waits for no lock.
 source test/name_lookup.sh
+# DDL of one table from several sessions waits its turn.
+source test/ddl_deadlock.sh
 # Check a check constraint against rows committed after the snapshot.
 source test/check_rr_validate.sh
 # ALTER COLUMN at REPEATABLE READ, and of an identity column.
