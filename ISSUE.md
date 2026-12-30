@@ -1993,7 +1993,8 @@ snapshot has, and another transaction dropped, is still
 
 ### 1.49 `sm1::read_unseen()` always returns 1 under `sm1::view_latest`, breaking concurrent TOAST fetches in `VALIDATE CONSTRAINT`
 
-**Open (P2), found by reading `d16bcbca` (at `bf6faf00`).**
+**Open (P2), in progress since 2026-12-30, found by reading
+`d16bcbca` (at `bf6faf00`).**
 `sm1::read_unseen()` ([`access.cc`][read-unseen]) compares a
 version's `commit_ts` against `xct_view(s).snapshot_ts`. When
 `sm1::view_latest(s, true)` is active, `xct_view(s)`
