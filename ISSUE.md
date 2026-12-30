@@ -5851,8 +5851,8 @@ a row group, and an update that takes the row's values as datums.
 
 ### dg issue 115: TRUNCATE of a cached view or index aborts the server
 
-**Open (P2), found by reading at `c5c2f913` and reproduced on
-the debug build.** Running `TRUNCATE` on a view or an index
+**Open (P2), in progress since 2026-12-30, found by reading at
+`c5c2f913` and reproduced on the debug build.** Running `TRUNCATE` on a view or an index
 that is already in the session's relcache crashes the server
 with `SIGABRT`. PostgreSQL 18.6 reports `42809`, `"..." is not a
 table`.
