@@ -2074,6 +2074,37 @@ before: `RENAME` and `CREATE INDEX` were compared too.
 `sm/rel/test/test_drop_newer.rel` and step 5 of
 `dg/test/drop_race.sh`.
 
+### 1.52 `sm1::view_snapshot()` treats `visible_ts == 0` as off
+
+**Open (P3), found by reading `40acb604`.** `session_t::view_ts`
+([`session.h`][sess-view-ts]) uses `0` to mean that
+`sm1::view_snapshot()` is off. A freshly created database opens
+with `db->visible_ts == 0` ([`db.cc`][db-vis-ts]) until its first
+commit.
+
+**Effect.** On a database before its first commit:
+
+1. A `READ COMMITTED` session calls `sm1::view_snapshot(s, true)`
+   ([`xct.cc`][view-snap]). `s->view_ts` stays `0`, so
+   `sm1::view_snapshot()` remains off.
+2. Another session commits a store or row, advancing
+   `visible_ts`.
+3. `xct_view(s)` ([`xct.cc`][xct-view-2]) sees `0 == s->view_ts`
+   and reads the new commit instead of the snapshot at step 1. A
+   nested `sm1::view_snapshot(s, true, &prev)` returns `prev ==
+   false` and overwrites `s->view_ts` with the later timestamp.
+
+**What closes it.** Track whether `sm1::view_snapshot()` is on
+with a separate `bool` (as `stmt_taken` and `stmt_snapshot_ts` do
+in `session_t`). Add a unit test in
+`sm/sm1/test/test_read_latest.cc` on a fresh database before any
+commit.
+
+[sess-view-ts]: sm/sm1/src/session.h#L210
+[db-vis-ts]: sm/sm1/src/db.cc#L632
+[view-snap]: sm/sm1/src/xct.cc#L1896
+[xct-view-2]: sm/sm1/src/xct.cc#L1589
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
