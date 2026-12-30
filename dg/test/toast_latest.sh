@@ -109,11 +109,14 @@ EOF
   tl_blocked_by tl_h1 || fail "toast, key share: B has not read the row"
   local_psql -q -c "update tl set b = $tl_long" ||
     fail "toast, key share: A's update"
+  # Told to end: B's psql holds the other end of its pipe open too.
+  held_send tl_h1 '\q'
   held_end tl_h1
   tl_blocked_by tl_h2 || fail "toast, key share: B has not locked the row"
   local_psql -q -c "set statement_timeout = '10s'" \
     -c "update tl set b = 'new' || $tl_long" ||
     fail "toast, key share: the second update"
+  held_send tl_h2 '\q'
   held_end tl_h2
   bg_end tl_b || fail "toast, key share: B: $(tail -1 "$work/tl_b.out")"
   got=$(tail -1 "$work/tl_b.out")

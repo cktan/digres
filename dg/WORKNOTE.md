@@ -14940,3 +14940,13 @@ measures of the moves into ty, steps 458 to 464.
 - **Rule**: a new call into sm that may wait goes through
   `waiting()`.
 - **Test**: `test/copy_cancel.sh`.
+
+## 535. FOR KEY SHARE reads a long value replaced since
+
+- **Was**: the slot that `smstore_lock_row()` fills can hold a
+  pointer to a long value that another session erases before the
+  executor reads it, as KEY SHARE lets the update go on (dg issue
+  123 in ISSUE.md).
+- **Now**: sm reads such a value as it was committed.
+  `smstore_lock_row()` did not change, and fetches no value.
+- **Test**: `test/toast_latest.sh`, in group 4 of `server.sh`.

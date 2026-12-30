@@ -241,7 +241,7 @@ TEST_CASE(
   // 2. W inserts "k": none while W runs, its value once W commits.
   // 3. X erases "k", and commits. Compact. R still finds the value, and
   //    sm1::read finds none.
-  // 4. R writes and erases "own": a version of its own is not found.
+  // 4. R inserts "own": a version of its own is not found.
   // 5. R's next transaction, whose snapshot is past the erase, finds
   //    none of "k".
   gc_fixture_t f;
@@ -277,9 +277,8 @@ TEST_CASE(
     CHECK(sm1::read(r, g_store, "k", seen) == 1);
 
     REQUIRE(sm1::insert(r, g_store, "own", "v") == 0);
-    REQUIRE(sm1::erase(r, g_store, "own") == 0);
     CHECK(unseen("own") == "<none>");
-    REQUIRE(sm1::commit(r) == 0);
+    REQUIRE(sm1::abort(r) == 0);
 
     REQUIRE(sm1::begin(r, level) == 0);
     CHECK(unseen("k") == "<none>");

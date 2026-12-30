@@ -756,7 +756,14 @@ TEST_CASE("a datum newer than the snapshot is read though erased since") {
   // 5. A's next transaction does not: SM_ERR_NOTFOUND.
   db_t db;
   sm1::session_t *a = db.open(), *b = db.open();
-  sm2::rel_t *ra = open_rel(db, a), *rb = open_rel(db, b);
+  // A chained store, as only its updates pass over a KEY SHARE lock.
+  uint64_t store = 0;
+  REQUIRE(sm1::begin(b, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::mkstore(b, store, false, true) == 0);
+  REQUIRE(sm1::commit(b) == 0);
+  sm2::rel_t *ra = nullptr, *rb = nullptr;
+  REQUIRE(sm2::rel_open(a, store, 0, schema(), {}, "rowno", "toast", ra) == 0);
+  REQUIRE(sm2::rel_open(b, store, 0, schema(), {}, "rowno", "toast", rb) == 0);
   const std::string first = text_of(20000), second = text_of(20000, 'q');
   REQUIRE(sm1::begin(b, sm1::xctlevel_t::read_committed) == 0);
   uint64_t rowno = insert(rb, {1, "v1", std::nullopt});
