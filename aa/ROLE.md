@@ -90,7 +90,7 @@ set out from:
   (`SELECT`, `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`,
   `REFERENCES`, `TRIGGER`, `MAINTAIN`), and sequences
   (`USAGE`, `SELECT`, `UPDATE`); `PUBLIC`; `WITH GRANT
-  OPTION`.
+  OPTION`; `ON ALL TABLES` and `ALL SEQUENCES IN SCHEMA`.
 - The catalogs psql and drivers read: `pg_authid`,
   `pg_roles`, `pg_user`, `pg_auth_members`, and the `acl`
   columns of `pg_class`, `pg_namespace`, `pg_database`;

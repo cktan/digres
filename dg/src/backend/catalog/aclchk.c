@@ -785,7 +785,7 @@ static List *objectsInSchemaToOids(ObjectType objtype, List *nspnames) {
       ScanKeyData key[2];
       int keycount;
       Relation rel;
-      TableScanDesc scan;
+      SysScanDesc scan;
       HeapTuple tuple;
 
       keycount = 0;
@@ -804,15 +804,15 @@ static List *objectsInSchemaToOids(ObjectType objtype, List *nspnames) {
                     CharGetDatum(PROKIND_PROCEDURE));
 
       rel = table_open(ProcedureRelationId, AccessShareLock);
-      scan = table_beginscan_catalog(rel, keycount, key);
+      scan = systable_beginscan(rel, InvalidOid, false, NULL, keycount, key);
 
-      while ((tuple = catalog_scan_next(scan)) != NULL) {
+      while (HeapTupleIsValid(tuple = systable_getnext(scan))) {
         Oid oid = ((Form_pg_proc)GETSTRUCT(tuple))->oid;
 
         objects = lappend_oid(objects, oid);
       }
 
-      table_endscan(scan);
+      systable_endscan(scan);
       table_close(rel, AccessShareLock);
     } break;
     default:
@@ -833,7 +833,7 @@ static List *getRelationsInNamespace(Oid namespaceId, char relkind) {
   List *relations = NIL;
   ScanKeyData key[2];
   Relation rel;
-  TableScanDesc scan;
+  SysScanDesc scan;
   HeapTuple tuple;
 
   ScanKeyInit(&key[0], Anum_pg_class_relnamespace, BTEqualStrategyNumber,
@@ -842,15 +842,15 @@ static List *getRelationsInNamespace(Oid namespaceId, char relkind) {
               CharGetDatum(relkind));
 
   rel = table_open(RelationRelationId, AccessShareLock);
-  scan = table_beginscan_catalog(rel, 2, key);
+  scan = systable_beginscan(rel, InvalidOid, false, NULL, 2, key);
 
-  while ((tuple = catalog_scan_next(scan)) != NULL) {
+  while (HeapTupleIsValid(tuple = systable_getnext(scan))) {
     Oid oid = ((Form_pg_class)GETSTRUCT(tuple))->oid;
 
     relations = lappend_oid(relations, oid);
   }
 
-  table_endscan(scan);
+  systable_endscan(scan);
   table_close(rel, AccessShareLock);
 
   return relations;
@@ -1887,6 +1887,10 @@ ExecGrant_common(InternalGrant *istmt, Oid classid, AclMode default_privs,
   int cacheid;
   Relation relation;
   ListCell *cell;
+
+  /* ALL ... IN SCHEMA of a schema with none: nothing to do. */
+  if (NIL == istmt->objects)
+    return;
 
   /*
    * A schema's and a database's privileges are pg_global's (aa/ROLE.md

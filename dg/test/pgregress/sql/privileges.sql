@@ -2028,16 +2028,12 @@ CREATE TABLE testns.t2 (f1 int);
 
 SELECT has_table_privilege('regress_priv_user1', 'testns.t1', 'SELECT'); -- false
 
---dg-skip: relation pg_class cannot be written: digres has no catalog tables
---dg GRANT ALL ON ALL TABLES IN SCHEMA testns TO regress_priv_user1;
+GRANT ALL ON ALL TABLES IN SCHEMA testns TO regress_priv_user1;
 
---dg-cascade
---dg SELECT has_table_privilege('regress_priv_user1', 'testns.t1', 'SELECT'); -- true
---dg-cascade
---dg SELECT has_table_privilege('regress_priv_user1', 'testns.t2', 'SELECT'); -- true
+SELECT has_table_privilege('regress_priv_user1', 'testns.t1', 'SELECT'); -- true
+SELECT has_table_privilege('regress_priv_user1', 'testns.t2', 'SELECT'); -- true
 
---dg-skip: relation pg_class cannot be written: digres has no catalog tables
---dg REVOKE ALL ON ALL TABLES IN SCHEMA testns FROM regress_priv_user1;
+REVOKE ALL ON ALL TABLES IN SCHEMA testns FROM regress_priv_user1;
 
 SELECT has_table_privilege('regress_priv_user1', 'testns.t1', 'SELECT'); -- false
 SELECT has_table_privilege('regress_priv_user1', 'testns.t2', 'SELECT'); -- false
@@ -2056,8 +2052,7 @@ SELECT has_table_privilege('regress_priv_user1', 'testns.t2', 'SELECT'); -- fals
 --dg-cascade
 --dg SELECT has_function_privilege('regress_priv_user1', 'testns.priv_testproc(int)', 'EXECUTE'); -- true by default
 
---dg-skip: relation pg_proc cannot be written: digres has no catalog tables
---dg REVOKE ALL ON ALL FUNCTIONS IN SCHEMA testns FROM PUBLIC;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA testns FROM PUBLIC;
 
 --dg-cascade
 --dg SELECT has_function_privilege('regress_priv_user1', 'testns.priv_testfunc(int)', 'EXECUTE'); -- false
@@ -2066,14 +2061,12 @@ SELECT has_table_privilege('regress_priv_user1', 'testns.t2', 'SELECT'); -- fals
 --dg-cascade
 --dg SELECT has_function_privilege('regress_priv_user1', 'testns.priv_testproc(int)', 'EXECUTE'); -- still true, not a function
 
---dg-skip: relation pg_proc cannot be written: digres has no catalog tables
---dg REVOKE ALL ON ALL PROCEDURES IN SCHEMA testns FROM PUBLIC;
+REVOKE ALL ON ALL PROCEDURES IN SCHEMA testns FROM PUBLIC;
 
 --dg-cascade
 --dg SELECT has_function_privilege('regress_priv_user1', 'testns.priv_testproc(int)', 'EXECUTE'); -- now false
 
---dg-skip: relation pg_proc cannot be written: digres has no catalog tables
---dg GRANT ALL ON ALL ROUTINES IN SCHEMA testns TO PUBLIC;
+GRANT ALL ON ALL ROUTINES IN SCHEMA testns TO PUBLIC;
 
 --dg-cascade
 --dg SELECT has_function_privilege('regress_priv_user1', 'testns.priv_testfunc(int)', 'EXECUTE'); -- true
@@ -2180,8 +2173,7 @@ DROP GROUP regress_priv_group2;
 DROP OWNED BY regress_priv_user1;
 
 DROP USER regress_priv_user1;
---dg-cascade
---dg DROP USER regress_priv_user2;
+DROP USER regress_priv_user2;
 DROP USER regress_priv_user3;
 DROP USER regress_priv_user4;
 DROP USER regress_priv_user5;

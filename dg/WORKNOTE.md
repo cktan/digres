@@ -15199,3 +15199,26 @@ measures of the moves into ty, steps 458 to 464.
   function checks for NULL, and `pg_tz_limit_detail()` gives the
   errors of a zone the detail that the limit is why.
 - **Test**: `test/tz_limit.sh`.
+
+## 558. GRANT ... ON ALL ... IN SCHEMA
+
+- **Was**: `GRANT` and `REVOKE ... ON ALL TABLES IN SCHEMA`, and
+  its forms for sequences, functions, procedures and routines,
+  failed with `relation 1259 cannot be written` or 1255 (dg issue
+  141 in ISSUE.md). They read `pg_class` and `pg_proc` by
+  `catalog_scan_next()`, which refuses.
+- **Now**: they read them by `systable_beginscan()`, which makes
+  a catalog relation's rows. 201 tables take 12 ms on the debug
+  build.
+- **Functions**: a schema that has none, as every one but
+  `pg_catalog`, has nothing to do, as in PostgreSQL. Privileges
+  on functions are still not supported.
+- **No lock** is taken on the objects, as in PostgreSQL. If
+  another transaction drops one and commits first, the grant
+  fails with `could not serialize access`, and leaves no entry.
+- **Left**: `find_typed_table_dependencies()`,
+  `AlterTableMoveAll()`, `DropSetting()` and
+  `ThereIsAtLeastOneRole()` call `catalog_scan_next()` too. They
+  are for features that digres does not have.
+- **Test**: `test/grant_all.sh`, and pgregress's `privileges`,
+  trimmed again.

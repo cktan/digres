@@ -7727,8 +7727,7 @@ entries.
 
 ### dg issue 141: `GRANT ... ON ALL TABLES IN SCHEMA` fails
 
-**Open (P2), in progress since 2026-12-30. Reproduced
-2026-12-30.**
+**Fixed 2026-12-30 (was P2). Reproduced 2026-12-30.**
 
 ```sql
 create table g (a int);
@@ -7738,10 +7737,22 @@ grant select on all tables in schema public to r;
 --         catalog tables
 ```
 
-`GRANT ... ON g` succeeds.
+`GRANT ... ON g` succeeded. `REVOKE`, and the forms for
+sequences, functions, procedures and routines, failed too.
 
-**What closes it.** Find the write of `pg_class` on this path,
-and test each form of `ALL ... IN SCHEMA`.
+**Cause.** Nothing wrote `pg_class`. `getRelationsInNamespace()`
+and `objectsInSchemaToOids()` read it, and `pg_proc`, by
+`catalog_scan_next()`, which refuses every scan.
+
+**Fix.** They read by `systable_beginscan()`, as other code of
+digres does (`dg/WORKNOTE.md` step 558). A schema with no
+functions has nothing to do. Privileges on functions, and `ALTER
+DEFAULT PRIVILEGES`, are still not supported, so a table made
+after the `GRANT` needs its own.
+
+**Tests.** `dg/test/grant_all.sh`, and PostgreSQL's own
+statements in `dg/test/pgregress/sql/privileges.sql`. The other
+layers have no SQL.
 
 ## 4. RocksDB: known issues
 

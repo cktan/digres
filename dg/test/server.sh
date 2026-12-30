@@ -7223,6 +7223,8 @@ source test/param_privs.sh
 source test/drop_race.sh
 # A DROP ROLE and a name of the role do not both commit.
 source test/drop_role_race.sh
+# GRANT ... ON ALL TABLES IN SCHEMA reaches each of them.
+source test/grant_all.sh
 # Check a check constraint against rows committed after the snapshot.
 source test/check_rr_validate.sh
 # Check a foreign key's rows while other sessions write both tables.
