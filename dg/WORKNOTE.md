@@ -15035,3 +15035,14 @@ measures of the moves into ty, steps 458 to 464.
   with `RelationGetClassForm()`. `lock_index()` locks the table X
   first, and then finds the index again.
 - **Test**: `test/drop_race.sh`, in group 4 of `server.sh`.
+
+## 543. A cursor over an fx aggregate has no current row
+
+- **Was**: `WHERE CURRENT OF` took the row of an fx aggregate for
+  a row of the table it scans. A debug build aborted, and an
+  optimized one changed no row and gave no error (dg issue 131 in
+  ISSUE.md).
+- **Now**: `search_plan_tree()` passes over a custom scan with a
+  `custom_scan_tlist`, as its tuple is no row of the table. The
+  error is the row store's.
+- **Test**: `test/cursor_aggregate.sql`.

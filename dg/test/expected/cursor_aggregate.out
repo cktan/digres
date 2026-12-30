@@ -1,0 +1,161 @@
+-- Verify that a cursor over an aggregate has no current row of its table,
+-- so WHERE CURRENT OF of it fails, on a column store table, where one fx
+-- node scans the table and aggregates it, as on a row store table (dg
+-- issue 131).
+-- 1. Make a column store table, and see that fx runs its aggregates.
+-- 2. DELETE and UPDATE through a cursor over an aggregate, before and
+--    after a FETCH: each says that the cursor is not updatable.
+-- 3. The same with GROUP BY.
+-- 4. The same with an aggregate on a row store table: the same error.
+-- 5. A cursor over a scan of the column store table still names its row,
+--    for a DELETE and an UPDATE.
+-- 6. In a UNION ALL of a scan and an aggregate, the row of the scan is
+--    named, and the row of the aggregate is no row of the table.
+\set ON_ERROR_STOP off
+create temp table ca (id int, v int) with (storage = columnar);
+insert into ca select g, g % 5 from generate_series(1, 3000) g;
+vacuum analyze ca;
+psql:test/cursor_aggregate.sql:17: WARNING:  skipping "ca" --- statistics are not kept for a temporary table yet
+\echo 1. the plans
+1. the plans
+explain (costs off) select sum(v) from ca where v > 2;
+                QUERY PLAN                 
+-------------------------------------------
+ Custom Scan (FX colstore aggregate) on ca
+(1 row)
+
+explain (costs off) select v, count(*) from ca where v > 2 group by v;
+                QUERY PLAN                 
+-------------------------------------------
+ Custom Scan (FX colstore aggregate) on ca
+(1 row)
+
+\echo 2. an aggregate
+2. an aggregate
+begin;
+declare c cursor for select sum(v) from ca where v > 2;
+savepoint s;
+delete from ca where current of c;
+psql:test/cursor_aggregate.sql:25: ERROR:  cursor "c" is not a simply updatable scan of table "ca"
+rollback to s;
+update ca set v = 9 where current of c;
+psql:test/cursor_aggregate.sql:27: ERROR:  cursor "c" is not a simply updatable scan of table "ca"
+rollback to s;
+fetch 1 from c;
+ sum  
+------
+ 4200
+(1 row)
+
+savepoint s;
+delete from ca where current of c;
+psql:test/cursor_aggregate.sql:31: ERROR:  cursor "c" is not a simply updatable scan of table "ca"
+rollback to s;
+update ca set v = 9 where current of c;
+psql:test/cursor_aggregate.sql:33: ERROR:  cursor "c" is not a simply updatable scan of table "ca"
+rollback;
+\echo 3. with GROUP BY
+3. with GROUP BY
+begin;
+declare c cursor for select v, count(*) from ca where v > 3 group by v;
+savepoint s;
+delete from ca where current of c;
+psql:test/cursor_aggregate.sql:39: ERROR:  cursor "c" is not a simply updatable scan of table "ca"
+rollback to s;
+fetch 1 from c;
+ v | count 
+---+-------
+ 4 |   600
+(1 row)
+
+savepoint s;
+delete from ca where current of c;
+psql:test/cursor_aggregate.sql:43: ERROR:  cursor "c" is not a simply updatable scan of table "ca"
+rollback to s;
+update ca set v = 9 where current of c;
+psql:test/cursor_aggregate.sql:45: ERROR:  cursor "c" is not a simply updatable scan of table "ca"
+rollback;
+\echo 4. a row store table
+4. a row store table
+create temp table ra as select * from ca;
+begin;
+declare c cursor for select sum(v) from ra where v > 2;
+fetch 1 from c;
+ sum  
+------
+ 4200
+(1 row)
+
+delete from ra where current of c;
+psql:test/cursor_aggregate.sql:52: ERROR:  cursor "c" is not a simply updatable scan of table "ra"
+rollback;
+\echo 5. a scan
+5. a scan
+begin;
+declare c cursor for select id, v from ca where id in (70, 71);
+fetch 1 from c;
+ id | v 
+----+---
+ 70 | 0
+(1 row)
+
+delete from ca where current of c returning id;
+ id 
+----
+ 70
+(1 row)
+
+fetch 1 from c;
+ id | v 
+----+---
+ 71 | 1
+(1 row)
+
+update ca set v = 9 where current of c returning id, v;
+ id | v 
+----+---
+ 71 | 9
+(1 row)
+
+select count(*) from ca;
+ count 
+-------
+  2999
+(1 row)
+
+rollback;
+\echo 6. a scan and an aggregate
+6. a scan and an aggregate
+begin;
+declare c cursor for select id from ca where id = 70
+  union all select sum(v) from ca where v > 2;
+fetch 1 from c;
+ id 
+----
+ 70
+(1 row)
+
+delete from ca where current of c returning id;
+ id 
+----
+ 70
+(1 row)
+
+fetch 1 from c;
+  id  
+------
+ 4200
+(1 row)
+
+delete from ca where current of c returning id;
+ id 
+----
+(0 rows)
+
+rollback;
+select count(*), sum(v) from ca;
+ count | sum  
+-------+------
+  3000 | 6000
+(1 row)
+

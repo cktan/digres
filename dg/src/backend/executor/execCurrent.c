@@ -310,6 +310,13 @@ static ScanState *search_plan_tree(PlanState *node, Oid table_oid,
   case T_CustomScanState: {
     ScanState *sstate = (ScanState *)node;
 
+    /*
+     * digres: with a tlist of its own, a custom scan's tuple is no row of
+     * the table: an fx aggregate's is a group's.
+     */
+    if (IsA(node, CustomScanState) &&
+        NIL != ((CustomScan *)node->plan)->custom_scan_tlist)
+      break;
     if (sstate->ss_currentRelation &&
         RelationGetRelid(sstate->ss_currentRelation) == table_oid)
       result = sstate;
