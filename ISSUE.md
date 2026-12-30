@@ -6582,7 +6582,8 @@ SEQUENCE` cannot pass `InvalidOid` either. Add a concurrent
 
 ### dg issue 130: `CREATE SEQUENCE`, `CREATE TABLE AS`, and `SELECT INTO` skip schema `CREATE` privilege checks
 
-**Open (P1), found by reading `b47f3b9d`.** A role with no
+**Open (P1), in progress since 2026-12-30, found by reading
+`b47f3b9d`.** A role with no
 `CREATE` privilege on a schema can create sequences and tables in
 that schema, including in `public` (where `PUBLIC` has only
 `USAGE`) or in another role's schema where the caller has neither
