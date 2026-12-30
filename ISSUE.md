@@ -1424,8 +1424,9 @@ express it: sm1 has no unique index.
 
 ### 1.34 A lock on one column store table stops every seal
 
-**Open (P2), found by reading `sm/sm3/src/colstore/sealer.cc` at
-`2976420f`, and reproduced on digres.** While a transaction holds
+**Open (P2), in progress 2026-12-30, found by reading
+`sm/sm3/src/colstore/sealer.cc` at `2976420f`, and reproduced on
+digres.** While a transaction holds
 `ACCESS EXCLUSIVE` on a column store table that has a job, no
 other column store table of the database is sealed, folded,
 compacted or cleaned up. Their rows stay in the delta store, and
