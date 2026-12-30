@@ -16,7 +16,10 @@
 #    REPEATABLE READ session older than the row group's elimination
 #    deletes and updates its rows, whose values elimination put back
 #    out of line: no conflict.
-# 7. With TOAST off, the default, a row past 64 KB is refused.
+# 7. At READ COMMITTED, a session deletes and updates rows whose long
+#    values another committed after it began, in a row store table
+#    with an index on them and in a column store table (dg issue 121).
+# 8. With TOAST off, the default, a row past 64 KB is refused.
 
 (def test-dir (string (or (os/getenv "REL_TMP") "/tmp") "/sm_rel_test_toast"))
 (rm-rf test-dir)
@@ -153,11 +156,51 @@
     (assert-eq (scan-count cs) 10000)
     (assert-eq (read cs 7) [6 "short"])
 (commit)
+
+# 7. A write over a long value newer than the transaction.
+# 7.1 Commit two short rows. s2 begins, and reads them.
+# 7.2 s1 gives both a long value, and commits.
+# 7.3 s2's delete and update are refused; it reads each row's newest
+#     version, and writes again.
+# 7.4 One row is left, and the index has it alone.
+(each store [:row :column]
+  (session-use s1)
+  (begin :rc)
+      (if (= store :row)
+        (do
+          (table-create late (columns (a :int4) (b :text)))
+          (index-create late_b (table late) (key (b :asc))))
+        (table-create late (columns (a :int4) (b :text)) :column-store))
+      (def l1 (insert late [1 "one"]))
+      (def l2 (insert late [2 "two"]))
+  (commit)
+  (session-use s2)
+  (begin :rc)
+      (assert-eq (read late l1) [1 "one"])
+      (session-use s1)
+  (begin :rc)
+      (update late l1 [1 title1])
+      (update late l2 [2 title2])
+  (commit)
+  (session-use s2)
+      (assert-err :err-updated (delete late l1))
+      (read-latest late l1)
+      (assert-eq (delete late l1) [1 :toast])
+      (assert-err :err-updated (update late l2 [2 "short"]))
+      (read-latest late l2)
+      (assert-eq (update late l2 [2 "short"]) [2 :toast])
+  (commit)
+  (begin :rc)
+      (assert-eq (map (fn [r] (r 1)) (scan late)) [[2 "short"]])
+      (when (= store :row)
+        (assert-count 1 (idx-scan late_b)))
+      (table-drop late)
+  (commit))
 (session-close s2)
 (session-close s1)
 (env-detach)
 
-# 7. TOAST off: a new table's long row is refused.
+# 8. TOAST off: a new table's long row is refused.
 (env-attach test-dir)
 (session-open s1 "tdb")
 (session-use s1)

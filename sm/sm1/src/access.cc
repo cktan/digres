@@ -1079,8 +1079,8 @@ int access_write(sm1::session_t *s, uint64_t storeid, write_op_t op,
                          op == WRITE_INSERT_SEALED ||
                          op == WRITE_INSERT_MOVED_IN ||
                          op == WRITE_INSERT_TOMBSTONE;
-  const bool erasing =
-      op == WRITE_DELETE || op == WRITE_MOVE || op == WRITE_SEAL;
+  const bool erasing = op == WRITE_DELETE || op == WRITE_MOVE ||
+                       op == WRITE_SEAL || op == WRITE_DELETE_OWNED;
   for (;;) {
     int waited = 0;
     // Another transaction's explicit lock that a write conflicts
@@ -1146,9 +1146,11 @@ int access_write(sm1::session_t *s, uint64_t storeid, write_op_t op,
   // Something committed after we began (../ROWSTORE.md §4.4).
   if (commit_ts > s->snapshot_ts) {
     // Read committed: an insert goes ahead against the newest
-    // version; an update or delete must have read it first.
+    // version; an update or delete must have read it first, but for
+    // a key of a row whose own write was judged so (sm1::erase_owned).
     if (s->level == sm1::xctlevel_t::read_committed) {
-      if (!inserting && !lock_has_latest(s, storeid, key)) {
+      if (!inserting && op != WRITE_DELETE_OWNED &&
+          !lock_has_latest(s, storeid, key)) {
         // Keep the key locked until the re-read and the repeated
         // write, so its newest version cannot change in between
         // (../ROWSTORE.md §4.6, ../LOCKMGR.md §1.9). No other holder conflicts:
@@ -1455,6 +1457,13 @@ int sm1::erase(sm1::session_t *session, uint64_t storeid, std::string_view key,
   // Hand it back: the old row, or empty on failure.
   old = std::string_view(o, olen);
   return rc;
+}
+
+/* Delete a key of a row the session wrote; see sm1.h. */
+int sm1::erase_owned(sm1::session_t *session, uint64_t storeid,
+                     std::string_view key) {
+  return write_row(session, WRITE_DELETE_OWNED, storeid, key.data(), key.size(),
+                   nullptr, 0);
 }
 
 /* Delete a row that moved, pinning it into pin; see sm1.h. */

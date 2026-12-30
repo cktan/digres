@@ -14918,3 +14918,13 @@ measures of the moves into ty, steps 458 to 464.
   row column by column (`slot_is_row()`).
 - **Test**: `test/columnar_wide.sql`, and
   `test/columnar_wide_lock.sh` in group 4 of `server.sh`.
+
+## 533. A write over a long value committed after the snapshot
+
+- **Was**: at READ COMMITTED, a write of a row whose long value
+  another session had just committed was done, but reported as no
+  row, and `ON CONFLICT DO UPDATE` stopped the server (dg issue
+  121 in ISSUE.md).
+- **Now**: sm reads and erases such a value. `smstore.c` did not
+  change: `SM_ERR_UPDATED` from a write is again of its row alone.
+- **Test**: `test/toast_latest.sh`, in group 4 of `server.sh`.

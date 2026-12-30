@@ -615,7 +615,7 @@ A latch is held only within the call, and a write adds no lock
 entry. See LOCKMGR.md for the latch, the wait, and the one
 exception, `SM_ERR_UPDATED`'s lock (§4.6).
 
-### 4.3 `insert_new` and `erase_moved`
+### 4.3 `insert_new`, `erase_moved` and `erase_owned`
 
 - **`sm1::insert_new`** is `sm1::insert` of a key no version of
   was ever written, which its caller knows, as sm2 knows a key
@@ -625,6 +625,13 @@ exception, `SM_ERR_UPDATED`'s lock (§4.6).
   the same.
 - **`sm1::erase_moved`** is `sm1::erase` of a row whose key
   changed. Its tombstone has bit2 set. §2.5 says who sees what.
+- **`sm1::erase_owned`** is `sm1::erase` of a key that belongs to
+  a row the transaction has just written, as a chunk of a value
+  out of line does ([`TOAST.md`](TOAST.md) §3.3). Every writer of
+  the key writes the row first, so the row's write was judged for
+  both. At READ COMMITTED the erase of a key newer than the
+  snapshot goes ahead, with no `SM_ERR_UPDATED` (§4.6) and no
+  lock.
 
 ### 4.4 First-committer-wins
 

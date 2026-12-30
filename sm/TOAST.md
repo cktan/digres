@@ -182,6 +182,13 @@ to be fetched in the statement that read it.** At READ COMMITTED
 a later statement can find the row changed and the datum gone,
 which is `SM_ERR_NOTFOUND`.
 
+**A row read at its newest version has chunks that are newer than
+the snapshot.** At READ COMMITTED a statement waits for another
+transaction's write of a row, and then reads the row that the
+write left. So a fetch that finds no chunk at the snapshot reads
+again at the newest state (`sm1::view_latest`). The bytes are the
+right ones: a datum never changes, and an id is never used twice.
+
 The old tuple that an update or a delete hands back names datums
 that the write erased. The statement that made the write still
 sees them, and no later statement does.
@@ -306,7 +313,9 @@ attribute (`rel->toasts`). Otherwise `make_ready` only encodes.
    attribute, or the update fails with `SM_ERR_INVALID`.
 5. Put each old pointer that is not kept on `rel->held`.
 6. Without `hold`, erase the held datums now (`toast_erase`, one
-   `sm1::erase` a chunk).
+   `sm1::erase_owned` a chunk). A chunk can be newer than the
+   snapshot, as the row can, and the row's write was judged for
+   both ([`ROWSTORE.md`](ROWSTORE.md) §4.3).
 7. Write the moved datums.
 
 If a step fails, `update_row` forgets what this write put on
@@ -334,7 +343,7 @@ erases nothing. The caller rolls back, and the old row is live.
 
 | Call | Level | What it does |
 | --- | --- | --- |
-| `toast_read` | sm2, internal | one `sm1::scan` from chunk 0 to chunk `UINT32_MAX`, at the session's snapshot |
+| `toast_read` | sm2, internal | one `sm1::scan` from chunk 0 to chunk `UINT32_MAX`, at the session's snapshot; if it finds none, one more at the newest state |
 | `toast_read_settled` | sm2, internal | one `sm1::read_settled_versioned` a chunk, by `len`; no transaction |
 | `toast_fetch(rel, ...)` | sm2 | `toast_read`; refuses a pointer of another store |
 | `toast_fetch_settled(rel, ...)` | sm2 | `toast_read_settled`; refuses a pointer of another store |
@@ -444,7 +453,7 @@ it, with `rel_insert` ([`BULKLOAD.md`](BULKLOAD.md)).
 | abort, savepoint rollback | chunk inserts and erases are sm1 writes in the transaction; they roll back with the row |
 | undo cap | a chunk is a write as any other, and counts as one |
 | crash, 2PC across restart | the row and its chunks are in one sm1 transaction, and survive or go together |
-| two writers | the second meets the row first; a refusal leaves no chunk |
+| two writers | the second meets the row first; a refusal leaves no chunk. At READ COMMITTED it then reads and erases the first's chunks, newer than its snapshot (§2.9, §3.3) |
 | old RR snapshot | reads the old row and the old chunks; the erase is a newer version |
 | RC re-read | a later statement can get `SM_ERR_NOTFOUND` for a pointer read earlier |
 | SSI | the row's read and write carry the rw-edge; TOAST adds no rule |
@@ -492,7 +501,8 @@ it, with `rel_insert` ([`BULKLOAD.md`](BULKLOAD.md)).
   move, and `toast_min`; a row past 64 KB, with and without
   TOAST; an update's keep and erase; a delete; `hold` and
   `rel_release`; two rows never sharing a datum; rollback; a
-  snapshot's read and a later `SM_ERR_NOTFOUND`; an update that
+  snapshot's read and a later `SM_ERR_NOTFOUND`; a datum newer
+  than the snapshot, read and erased; an update that
   sm1 refuses; a key made of a pointer, refused and fetched.
 - `sm3/test/test_toast.cc`: TOAST on and off by host; an index of
   a column out of line; the btree reaper's settled fetch; a build
@@ -500,5 +510,7 @@ it, with `rel_insert` ([`BULKLOAD.md`](BULKLOAD.md)).
   sequence.
 - `rel/test/test_toast.rel`: TOAST through the C API, across
   sessions, an abort and a new attach.
+- `dg/test/toast_latest.sh`: digres's statements over a value
+  that another session has just committed.
 - `rel/test/test_vchain.rel`: TOAST under an older snapshot, in a
   chained store.

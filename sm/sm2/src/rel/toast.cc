@@ -87,17 +87,18 @@ int toast_write(sm1::session_t *session, const toast_ptr_t &p,
 /* Erase a datum's chunks; see toast.h. */
 int toast_erase(sm1::session_t *session, const toast_ptr_t &p) {
   for (uint32_t seq = 0; seq < chunk_count(p.len); seq++) {
-    // One chunk, erased in the caller's transaction.
-    if (sm1::erase(session, p.storeid, chunk_key(p.id, seq)) != 0) {
+    // One chunk, erased in the caller's transaction. It may be newer
+    // than the snapshot, as the row was, whose write is done.
+    if (sm1::erase_owned(session, p.storeid, chunk_key(p.id, seq)) != 0) {
       return -1;
     }
   }
   return 0;
 }
 
-/* Read a datum from its chunks; see toast.h. */
-int toast_read(sm1::session_t *session, const toast_ptr_t &p,
-               std::string &out) {
+/* The chunks of p the transaction's view sees, into data: 0 or -1. */
+static int read_chunks(sm1::session_t *session, const toast_ptr_t &p,
+                       std::string &data) {
   std::string lo = chunk_key(p.id, 0), hi = chunk_key(p.id, UINT32_MAX);
   // One scan over the datum's chunks, in order.
   sm1::scan_t *scan;
@@ -107,15 +108,39 @@ int toast_read(sm1::session_t *session, const toast_ptr_t &p,
   }
   // Release sm1's cursor and its snapshot, however the read ends.
   defer { sm1::scanend(scan); };
-  std::string data;
   data.reserve(p.len);
   std::string_view key, chunk;
   int rc;
   while ((rc = sm1::scannxt(scan, key, chunk)) == 0) {
     data += chunk;
   }
-  if (rc < 0) {
+  return rc < 0 ? -1 : 0;
+}
+
+/*
+ * Read a datum from its chunks; see toast.h.
+ * 1. Read the chunks as the transaction sees the store.
+ * 2. None there: the pointer may be of a row read at its newest
+ *    version, whose writer committed after the snapshot. Read them at
+ *    the newest state. A datum never changes, so what is there is it.
+ */
+int toast_read(sm1::session_t *session, const toast_ptr_t &p,
+               std::string &out) {
+  std::string data;
+  // 1.
+  if (read_chunks(session, p, data) != 0) {
     return -1;
+  }
+  // 2.
+  if (data.empty()) {
+    bool was = false;
+    if (sm1::view_latest(session, true, &was) != 0) {
+      return -1;
+    }
+    defer { sm1::view_latest(session, was); };
+    if (read_chunks(session, p, data) != 0) {
+      return -1;
+    }
   }
   if (data.empty()) {
     return sm1::seterr(sm1::SM_ERR_NOTFOUND, "toast: datum " +

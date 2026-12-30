@@ -1819,6 +1819,16 @@ and under SERIALIZABLE the write still finds the readers it
 invalidates. A debug build reads the key, and asserts it has
 no version. Errors as `sm1::insert`'s.
 
+### int sm1::erase_owned(sm1::session_t* session, uint64_t storeid, std::string_view key)
+
+`sm1::erase` of a key that belongs to a row this transaction has
+just updated or erased, as a chunk of a value the row held out of
+line does ([`../ROWSTORE.md`](../ROWSTORE.md) §4.3). The row's
+write was judged against the snapshot for both. So at READ
+COMMITTED the erase goes ahead against the newest version, where
+`sm1::erase` fails with `SM_ERR_UPDATED`. It is `sm1::erase` in
+all else, and at the other levels.
+
 ### int sm1::erase_moved(sm1::session_t* session, uint64_t storeid, std::string_view key, sm1::rawpin_t* pin, std::string_view& old)
 
 `sm1::erase` of a row that moved to another key
