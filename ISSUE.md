@@ -6183,36 +6183,28 @@ tests of sm1 and sm2.
 
 ### dg issue 122: `smstore_relation_now()` misreports a dropped table as a view
 
-**Open (P3), in progress since 2026-12-30, found by reading at
-`42afa886`.** A lockless lookup of an uncached table by oid can
-report the table as a view
-(`RELKIND_VIEW`) if another session drops it mid-lookup, or if
-sm returns an error.
+**Fixed 2026-12-30 (was P3). Found by reading at `42afa886`,
+reproduced on `6309bb4a`.** A lookup by oid of a table that the
+session has no descriptor of could give a view's kind, if another
+session dropped the table meanwhile. A `TRUNCATE` by a role with
+no privilege then failed with `"kt" is not a table`: 13 times in
+20 s, with one session that made and dropped the table, and three
+that tried to empty it.
 
-**Cause.** [`smstore_relation_now()`][rel-now] reads the
-relation's name via `smstore_relation_name()`, then makes a
-second lockless call to `sm_cat_table_version_oid()` to decide
-between `RELKIND_RELATION` and `RELKIND_VIEW`.
+**Cause.** [`smstore_relation_now()`][rel-now] read the name, and
+then asked sm a second time to choose between a table and a view.
+A `DROP` could commit between the two. An error of the second
+call also read as a view.
 
-1. If another transaction commits `DROP TABLE` between the two
-   calls, `sm_cat_table_version_oid()` returns `1`, and the
-   `else` branch sets `*kind = RELKIND_VIEW` and returns `true`.
-2. If `sm_cat_table_version_oid()` returns an error (`< 0`), the
-   `else` branch swallows it and also reports `RELKIND_VIEW`.
-3. [`RelationGetClassForm()`][rel-form] also calls
-   `smstore_find_index_table()` twice (once itself, once inside
-   `smstore_relation_now()`), even though
-   `smstore_relation_name()` already learns the relation's kind
-   and index table during its single lookup.
+**Fix.** The lookup that finds the name says the kind, and the
+index's table, which `RelationGetClassForm()` looked up twice. An
+error of sm is raised.
 
-**What closes it.** Have `smstore_relation_name()` (or a shared
-helper) return the relation's kind and table oid directly from
-the lookup that produced the name, and propagate any error via
-`sm_error()`. Add a unit or concurrency test for a dropped table
-lookup if practical.
+**Test.** `dg/test/name_lookup.sh` runs that race for 5 s. The
+code before the fix failed such a run three times of three. sm's
+tests cannot express it, as sm answers each call correctly.
 
-[rel-now]: dg/src/backend/access/sm/smstore.c#L3265-L3279
-[rel-form]: dg/src/backend/utils/cache/relcache.c#L1953-L1974
+[rel-now]: dg/src/backend/access/sm/smstore.c
 
 ### dg issue 123: `SELECT ... FOR KEY SHARE` fails over a replaced TOAST value
 
@@ -6286,6 +6278,28 @@ which each lookup of an xid takes, and wakes the writers after it
 `sm/sm1/test/test_groupsync.cc`, "a commit that has a status is
 visible". The case needs two threads in a race, so the scripts of
 mvcc and rel cannot express it.
+
+### dg issue 125: `TRUNCATE` that loses a race to `DROP` gives an internal error
+
+**Open (P3), reproduced at `6309bb4a`.** A statement that finds a
+table by its name, and then reads its form by oid, fails with
+`cache lookup failed for relation N` if another session drops the
+table between the two. That is an internal error (`XX000`), where
+the user expects `relation "kt" does not exist`.
+
+**Seen.** One session made and dropped a table, and three ran
+`TRUNCATE` on it, for 20 s: 1,626 of 650,445 replies.
+PostgreSQL 18.6 gave none in 12 s of the same.
+
+**Cause.** By reading: the callback of `TRUNCATE` in
+`tablecmds.c` calls `RelationGetClassForm()`, and raises an
+`elog()` marked "should not happen" if there is no such relation.
+sm's catalog is read as last committed at each call, so it does
+happen. `RangeVarCallbackOwnsRelation()` has the same lines.
+
+**What closes it.** Return from the callback if the relation is
+gone, as `RangeVarCallbackForLockTable()` does, so that the lock
+that follows reports it.
 
 ## 4. RocksDB: known issues
 

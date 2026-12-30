@@ -15,6 +15,10 @@
 #    pg_index, and its size.
 # 6. A ends, which undoes it. After a rename that commits, the oids print as
 #    the new names; after a drop, as numbers.
+# 7. For 5 s, one session makes and drops a table, over and over, while three
+#    others TRUNCATE it as a role with no privilege: each is told that it may
+#    not, or that there is no such table, and never that the table "is not a
+#    table", as a lookup that took it for a view would say (dg issue 122).
 # Sourced by server.sh, using its server and held sessions.
 
 # The names that the oids of the table, the index and the view print as, in
@@ -70,3 +74,22 @@ local_psql -v ON_ERROR_STOP=1 -c 'drop table nl_t2 cascade' \
   -c 'drop role nl_r' >> "$work/nl.log" 2>&1 || fail "name lookup: the drop"
 got=$(names_now)
 [ "$got" = "$nl_t|$nl_i|$nl_v" ] || fail "name lookup: dropped: $got"
+local_psql -c 'create role nl_r' >> "$work/nl.log" 2>&1
+yes 'create table nl_k (a int); drop table nl_k;' |
+  timeout 5 psql -X -A -t -h "$work" -p "$port" -d postgres \
+    > "$work/nl_make.out" 2>&1 &
+nl_pids=($!)
+for n in 1 2 3; do
+  { echo 'set role nl_r;' && yes 'truncate nl_k;'; } |
+    timeout 5 psql -X -A -t -h "$work" -p "$port" -d postgres \
+      > "$work/nl_look$n.out" 2>&1 &
+  nl_pids+=($!)
+done
+wait "${nl_pids[@]}"
+cat "$work"/nl_look[123].out > "$work/nl_look.out"
+grep -q 'permission denied for table nl_k' "$work/nl_look.out" ||
+  fail "name lookup: no TRUNCATE met the table"
+got=$(grep -c 'is not a table' "$work/nl_look.out")
+[ "$got" = 0 ] || fail "name lookup: a dropped table taken for a view: $got"
+local_psql -c 'drop table if exists nl_k' -c 'drop role nl_r' \
+  >> "$work/nl.log" 2>&1

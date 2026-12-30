@@ -266,7 +266,7 @@ extern List *smstore_referencing_tables(Oid relid);
 extern ObjectAddress smstore_rename_constraint(RenameStmt *stmt);
 extern void smstore_drop_indexes(DropStmt *stmt);
 extern bool smstore_relation_now(Oid relid, char **name, Oid *nspoid,
-                                 char *kind);
+                                 char *kind, Oid *table);
 extern void smstore_lock_table(Oid relid, const char *relname,
                                LOCKMODE lockmode, bool nowait);
 extern void smstore_lock_relation(Oid relid, LOCKMODE lockmode);

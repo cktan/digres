@@ -14940,3 +14940,15 @@ measures of the moves into ty, steps 458 to 464.
 - **Rule**: a new call into sm that may wait goes through
   `waiting()`.
 - **Test**: `test/copy_cancel.sh`.
+
+## 535. One lookup gives a relation's name and kind
+
+- **Was**: `smstore_relation_now()` asked sm twice, and a table
+  that was dropped between read as a view (dg issue 122 in
+  ISSUE.md).
+- **Now**: the lookup that finds the name says the kind and an
+  index's table.
+- **Rule**: a lookup with no lock reads the catalog as last
+  committed, at each call. Take what belongs together from one
+  call.
+- **Test**: `test/name_lookup.sh`.

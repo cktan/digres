@@ -3211,29 +3211,20 @@ static bool view_name(sm_session_t *s, Oid relid, uint64 version, char **name,
 }
 
 /*
- * Whether sm still has relid, a table, one of its indexes or a view, whose
- * cached entry was built at version, as this transaction sees it, with no
- * lock: for a caller that reads the entry without one
- * (RelationGetClassForm()), which RelationCheckSmVersion() never checks.  If
- * the entry is not current, the relation's name and schema now, palloc'd,
- * into *name and *nspoid; else *name is NULL.  false if relid is gone.
+ * smstore_relation_name of relid, which is table or an index of it: false if
+ * sm has no such table, or the table no such index.
  */
-bool smstore_relation_name(Oid relid, uint64 version, char **name,
-                           Oid *nspoid) {
-  sm_session_t *s = xact_session();
-  Oid table = smstore_index_table(relid);
+static bool table_name(sm_session_t *s, Oid relid, Oid table, uint64 version,
+                       char **name, Oid *nspoid) {
   uint64_t now;
   sm_table_def_t def;
 
-  if (!OidIsValid(table))
-    table = relid;
-  *name = NULL;
   /* The version alone, which copies nothing, decides the common case. */
   switch (sm_cat_table_version_oid(s, table, &now)) {
   case 0:
     break;
   case 1:
-    return view_name(s, relid, version, name, nspoid);
+    return false;
   default:
     sm_error("read a table's version");
   }
@@ -3262,25 +3253,51 @@ bool smstore_relation_name(Oid relid, uint64 version, char **name,
 }
 
 /*
+ * Whether sm still has relid, a table, one of its indexes or a view, whose
+ * cached entry was built at version, as this transaction sees it, with no
+ * lock: for a caller that reads the entry without one
+ * (RelationGetClassForm()), which RelationCheckSmVersion() never checks.  If
+ * the entry is not current, the relation's name and schema now, palloc'd,
+ * into *name and *nspoid; else *name is NULL.  false if relid is gone.
+ */
+bool smstore_relation_name(Oid relid, uint64 version, char **name,
+                           Oid *nspoid) {
+  sm_session_t *s = xact_session();
+  Oid table = smstore_index_table(relid);
+
+  *name = NULL;
+  if (table_name(s, relid, OidIsValid(table) ? table : relid, version, name,
+                 nspoid))
+    return true;
+  /* An index's oid is no view's. */
+  return !OidIsValid(table) && view_name(s, relid, version, name, nspoid);
+}
+
+/*
  * The name, palloc'd, the schema and the relkind of relid, a table, an index
- * or a view, as this transaction sees it now; false if it is gone.  It takes
+ * or a view, as this transaction sees it now, and an index's table, else
+ * InvalidOid, into *table; false if it is gone.  It takes
  * no lock, so it waits for no DDL: for a lookup by oid, where the session has
  * no descriptor of it (RelationGetClassForm()).
  */
-bool smstore_relation_now(Oid relid, char **name, Oid *nspoid, char *kind) {
-  Oid table = smstore_find_index_table(relid);
-  uint64_t version;
+bool smstore_relation_now(Oid relid, char **name, Oid *nspoid, char *kind,
+                          Oid *table) {
+  sm_session_t *s = xact_session();
 
-  /* No entry is of this version: so the name is always given. */
-  if (!smstore_relation_name(relid, SM_VERSION_OWN, name, nspoid))
-    return false;
-  if (OidIsValid(table))
+  *table = smstore_find_index_table(relid);
+  /*
+   * The lookup that finds the name says the kind: a DROP can commit between
+   * two.  No entry is of this version, so the name is always given.
+   */
+  if (OidIsValid(*table)) {
     *kind = RELKIND_INDEX;
-  else if (0 == sm_cat_table_version_oid(xact_session(), relid, &version))
-    *kind = RELKIND_RELATION;
-  else
-    *kind = RELKIND_VIEW;
-  return true;
+    return table_name(s, relid, *table, SM_VERSION_OWN, name, nspoid);
+  }
+  *kind = RELKIND_RELATION;
+  if (table_name(s, relid, relid, SM_VERSION_OWN, name, nspoid))
+    return true;
+  *kind = RELKIND_VIEW;
+  return view_name(s, relid, SM_VERSION_OWN, name, nspoid);
 }
 
 /*
