@@ -31,13 +31,24 @@ constexpr uint64_t wal_prealloc_bytes = 64ULL << 20;
  */
 constexpr uint64_t wal_max_bytes = 1ULL << 30;
 
+/*
+ * A reserved log synced this many times, with this many bytes or fewer for
+ * each, has the next log zeroed ahead (../DBMGR.md §8.4).
+ */
+constexpr uint64_t wal_often_syncs = 256;
+constexpr uint64_t wal_small_sync_bytes = 64 << 10;
+
+/* The pause after each 1 MB of zeros written while commits run. */
+constexpr unsigned wal_zero_pause_us = 10000;
+
 /* The next log, made ahead, beside the log that called for it. */
 constexpr const char *wal_spare_name = "sm_walspare";
 
 /* How a new log is given its size. */
 enum class wal_fill_t {
   zeros,  /* written with zeros and synced: WSL */
-  reserve /* allocated with fallocate(), its blocks unwritten */
+  reserve /* allocated with fallocate(), its blocks unwritten, but for
+             a log made while commits synced the last one often */
 };
 
 /*
@@ -46,8 +57,10 @@ enum class wal_fill_t {
  * them. Every other file and call passes through.
  * - zeros: a thread makes the next log ahead, one for the Env, and a
  *   log takes it; a log with none is zeroed in place.
- * - reserve: the log is allocated in place, with no thread. Where the
- *   file system refuses, the log grows as RocksDB writes it.
+ * - reserve: the log is allocated in place. Where the file system
+ *   refuses, the log grows as RocksDB writes it. Once commits sync it
+ *   often, a thread makes the next log ahead, as above; a log made before
+ *   that one is ready does not wait for it.
  */
 std::unique_ptr<rocksdb::Env> walfs_env(uint64_t prealloc_bytes,
                                         wal_fill_t fill = wal_fill_t::zeros);

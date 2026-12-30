@@ -1007,9 +1007,10 @@ kept, and one that throws is unsupported.
 
 RocksDB appends to its log, so every sync also commits the file's
 new size to the file system's journal. So sm gives each new log
-its size before RocksDB writes it: with zeros on WSL, and with
-`fallocate()` elsewhere (below, "Reserved logs"). On WSL2 with
-ext4:
+its size before RocksDB writes it. On WSL it writes zeros.
+Elsewhere it uses `fallocate()` (below, "Reserved logs"), and
+writes zeros only while commits sync the log often (below,
+"Zeros for commits"). On WSL2 with ext4:
 
 | 100 bytes, then `fdatasync` | a sync |
 | --- | --- |
@@ -1060,10 +1061,10 @@ log over zeros.
 - **The temporary instance and the root db are not wrapped.** The
   temporary instance writes no log.
 
-**Who decides.** Only WSL zero-fills (`wal_on_wsl()`, from
-`/proc/sys/kernel/osrelease`). Elsewhere a tree's load paid 64 MB
-a log in writes. Off WSL a home keeps 0, with nothing timed, and
-its logs are reserved.
+**Who decides.** Only WSL zero-fills every log (`wal_on_wsl()`,
+from `/proc/sys/kernel/osrelease`). Elsewhere a tree's load paid
+64 MB a log in writes. Off WSL a home keeps 0, with nothing
+timed, and each log decides for the next one.
 
 On WSL, sm decides once for the home, at its first attach, which
 is `digres --init`. There is no option and no setting, because
@@ -1080,12 +1081,12 @@ business:
 A probe that fails zero-fills nothing and keeps nothing, so the
 next attach probes again. A home moved to another file system
 keeps its first answer. A home moved off WSL keeps it too, but
-every attach asks `wal_on_wsl()` again: off WSL no log is
-zero-filled, and the zeroing thread does not run.
+every attach asks `wal_on_wsl()` again, and off WSL it is not
+used.
 
 **Reserved logs.** Off WSL, the wrapper calls
-`fallocate(fd, 0, 0, 64 MB)` on each new log. It writes no data,
-so there is no spare and no thread.
+`fallocate(fd, 0, 0, 64 MB)` on each new log that has no spare to
+take. It writes no data.
 
 - The file has its size, but its blocks are unwritten. The first
   write into a block still commits the journal, to mark it
@@ -1105,6 +1106,38 @@ so there is no spare and no thread.
 Measured on ext4 (GCP, NVMe), a one-row commit at 1 client, in
 RocksDB alone: 1,250 us growing, 405 us reserved
 ([`ISSUE.md`](../ISSUE.md) §2.16).
+
+**Zeros for commits.** Off WSL, a log counts its syncs
+(`counted_log_t`):
+
+1. At every 256 syncs (`wal_often_syncs`), look at the bytes
+   written since the last look.
+2. If they are 64 KB a sync or less (`wal_small_sync_bytes`),
+   start the thread that zeroes the spare, and stop counting.
+3. The next log takes the spare if it is ready. If it is not, the
+   log is reserved, and does not wait.
+
+- **A load keeps its reserved logs.** It syncs seldom, so it
+  writes no zeros.
+- **The thread is gentle.** It syncs each 1 MB, and then pauses
+  for 10 ms. With one sync for all 64 MB, the longest commit at
+  64 clients took 237 ms. Now it takes 14 ms.
+- **The first log after an open is reserved.** Its commits are as
+  slow as before, until RocksDB starts the next log: about 20 s
+  at 64 clients, and minutes at 1.
+- **The disk holds one spare more,** 64 MB for a home, until
+  detach.
+
+Measured on ext4 (GCP, NVMe), after the first log
+([results](../bench/results/20261230-log-zeros.md)), in tps:
+
+| | clients | reserved | zeros for commits |
+| --- | --: | --: | --: |
+| one-row insert | 16 | 5,608 | 7,506 |
+| one-row insert | 64 | 14,166 | 24,177 |
+| tpcb-like | 1 | 609 | 797 |
+| tpcb-like | 16 | 2,314 | 4,437 |
+| tpcb-like | 64 | 4,202 | 6,681 |
 
 ---
 
@@ -1627,8 +1660,9 @@ GC.md gives the trade-off of reclaiming space by compaction.
   ([measured](../bench/results/20261226-sync.md)).
 - **Zero-filling the MANIFEST too.** It is synced on every store
   made or dropped, which DDL alone does.
-- **Zero-filling off WSL.** A tree's load paid 64 MB of writes a
-  log. Off WSL a log is reserved instead (§8.4).
+- **Zero-filling every log off WSL.** A tree's load paid 64 MB of
+  writes a log. Off WSL a log is zeroed only while commits sync
+  the last one often (§8.4).
 - **An option or a setting for zero-filling.** The cost is the
   file system's, so sm decides at first attach (§8.4).
 - **A cache of store lookups invalidated at DDL commit.** It

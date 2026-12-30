@@ -418,6 +418,156 @@ TEST_CASE("a reserved log has its size at once, and takes no spare") {
   REQUIRE(f->Close(io, nullptr).ok());
 }
 
+TEST_CASE("a reserved log that commits sync often has the next one zeroed") {
+  // Verify walfs zeroes a log ahead for commits, and for no load
+  // (../DBMGR.md section 8.4).
+  // 1. Leave a spare in the directory, as a crash would: the first log
+  //    removes it.
+  // 2. Sync that log one time too few, with a small record each: no spare.
+  // 3. Sync the second log often, with more than wal_small_sync_bytes
+  //    each: no spare.
+  // 4. Sync the third log often, with a small record each: a spare is
+  //    made, of zeros, its full size.
+  // 5. The fourth log takes it: it is the same file, and a record written
+  //    to it is at offset 0.
+  // 6. Make a spare again, and end the Env: the spare goes.
+  const uint64_t bytes = 1 << 20;
+  tmpdir_t tmp;
+  const std::string dir(tmp.path());
+  const std::string spare = dir + "/" + wal_spare_name;
+  rocksdb::IOOptions io;
+  std::unique_ptr<rocksdb::Env> env = walfs_env(bytes, wal_fill_t::reserve);
+  std::unique_ptr<rocksdb::FSWritableFile> f;
+  auto make_log = [&](const char *name) {
+    REQUIRE(env->GetFileSystem()
+                ->NewWritableFile(dir + "/" + name, rocksdb::FileOptions(), &f,
+                                  nullptr)
+                .ok());
+  };
+  // Sync the log n times, after a record of size bytes each.
+  auto commits = [&](uint64_t n, size_t size) {
+    const std::string record(size, 'r');
+    for (uint64_t i = 0; i < n; i++) {
+      REQUIRE(f->Append(record, io, nullptr).ok());
+      REQUIRE(f->Sync(io, nullptr).ok());
+    }
+  };
+  auto inode = [](const std::string &path) {
+    struct stat st;
+    return 0 == stat(path.c_str(), &st) ? st.st_ino : 0;
+  };
+  // Whether the spare is there, full size, within 10 seconds.
+  auto spare_ready = [&] {
+    std::error_code ec;
+    for (int i = 0; i < 10000; i++) {
+      if (std::filesystem::file_size(spare, ec) == bytes && !ec) {
+        // Its thread is past the sync soon after, and says so.
+        usleep(100000);
+        return true;
+      }
+      usleep(1000);
+    }
+    return false;
+  };
+
+  // 1.
+  std::ofstream(spare) << "left by a crash";
+  make_log("000001.log");
+  CHECK(!std::filesystem::exists(spare));
+
+  // 2.
+  commits(wal_often_syncs - 1, 100);
+  usleep(20000);
+  CHECK(!std::filesystem::exists(spare));
+
+  // 3.
+  make_log("000002.log");
+  commits(wal_often_syncs, wal_small_sync_bytes + 1);
+  usleep(20000);
+  CHECK(!std::filesystem::exists(spare));
+
+  // 4.
+  make_log("000003.log");
+  commits(wal_often_syncs, 100);
+  REQUIRE(spare_ready());
+  {
+    std::ifstream in(spare, std::ios::binary);
+    std::string got((std::istreambuf_iterator<char>(in)),
+                    std::istreambuf_iterator<char>());
+    CHECK(std::string(bytes, '\0') == got);
+  }
+
+  // 5.
+  const ino_t made = inode(spare);
+  make_log("000004.log");
+  CHECK(!std::filesystem::exists(spare));
+  CHECK(made == inode(dir + "/000004.log"));
+  commits(1, 6);
+  {
+    std::ifstream in(dir + "/000004.log", std::ios::binary);
+    char got[7] = {};
+    REQUIRE(in.read(got, sizeof(got)));
+    CHECK(std::string("rrrrrr\0", 7) == std::string(got, sizeof(got)));
+  }
+
+  // 6.
+  commits(wal_often_syncs, 100);
+  REQUIRE(spare_ready());
+  f.reset();
+  env.reset();
+  CHECK(!std::filesystem::exists(spare));
+}
+
+TEST_CASE("a crash with a zeroed log after a reserved one loses no commit") {
+  // Verify recovery reads a log made of the spare, its tail zeros.
+  // 1. Commit often in a RocksDB until a spare is ready, then flush, so
+  //    the next log takes it.
+  // 2. Commit into that log, and copy the directory with the database
+  //    open, as a crash would leave it.
+  // 3. The copy's last log is full size. Open the copy: every key is there.
+  tmpdir_t tmp;
+  const std::string dir = std::string(tmp.path()) + "/db";
+  const std::string copy = std::string(tmp.path()) + "/copy";
+  std::unique_ptr<rocksdb::Env> env = walfs_env(1 << 20, wal_fill_t::reserve);
+  rocksdb::Options opt;
+  opt.create_if_missing = true;
+  opt.env = env.get();
+  std::unique_ptr<rocksdb::DB> db;
+  // Open the database, which takes its file lock.
+  REQUIRE(rocksdb::DB::Open(opt, dir, &db).ok());
+  rocksdb::WriteOptions sync;
+  sync.sync = true;
+  int n = 0;
+  for (; n < static_cast<int>(wal_often_syncs); n++) {
+    REQUIRE(db->Put(sync, "k" + std::to_string(n), "v").ok());
+  }
+  const std::string spare = dir + "/" + wal_spare_name;
+  for (int i = 0; i < 10000 && (!std::filesystem::exists(spare) ||
+                                std::filesystem::file_size(spare) != 1 << 20);
+       i++) {
+    usleep(1000);
+  }
+  usleep(100000);
+  REQUIRE(db->Flush(rocksdb::FlushOptions()).ok());
+  for (; n < static_cast<int>(wal_often_syncs) + 50; n++) {
+    REQUIRE(db->Put(sync, "k" + std::to_string(n), "v").ok());
+  }
+  CHECK(!std::filesystem::exists(spare));
+  std::filesystem::copy(dir, copy, std::filesystem::copy_options::recursive);
+  REQUIRE(db->Close().ok());
+  const auto logs = wal_files(copy);
+  REQUIRE(!logs.empty());
+  CHECK(std::filesystem::file_size(
+            *std::max_element(logs.begin(), logs.end())) == 1 << 20);
+  REQUIRE(rocksdb::DB::Open(opt, copy, &db).ok());
+  std::string v;
+  for (int i = 0; i < n; i++) {
+    CAPTURE(i);
+    CHECK(db->Get(rocksdb::ReadOptions(), "k" + std::to_string(i), &v).ok());
+  }
+  REQUIRE(db->Close().ok());
+}
+
 TEST_CASE("recovery replays several reserved logs, each with a tail") {
   // Verify that the unwritten tail of a reserved log ends that log
   // only, not the replay.

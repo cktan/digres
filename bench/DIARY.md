@@ -4,6 +4,25 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2026-12-30: logs zeroed ahead for commits
+
+- **Code:** `main` at `97e9fdd2`, old, and with the change.
+- **Figures:** [`results/20261230-log-zeros.md`](results/20261230-log-zeros.md).
+
+### What we learned
+
+- The unwritten blocks of a reserved log were the cost of a large
+  commit batch. One-row inserts at 64 clients went from 14,166 to
+  24,177 tps, and tpcb-like from 4,202 to 6,681.
+- A load is unchanged: it syncs seldom, and gets no zeros.
+- 64 MB of zeros in one sync held up commits for 237 ms. In steps
+  of 1 MB it does not.
+
+### Next
+
+- Run `rowstore/` on 10 million rows.
+- The first log after an open is still a slow one.
+
 ## 2026-12-30: profile of the 100-row range read
 
 - **Code:** `main` at `3859e984`.

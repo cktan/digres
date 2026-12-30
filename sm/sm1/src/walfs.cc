@@ -14,13 +14,14 @@
  * waits for those zeros, the next log is made ahead, as a spare a
  * thread zeroes, and a new log takes its place (section 2).
  *
- * The zeros, and so the zeroing thread, are for WSL only: a home's
- * first attach asks for them only on a WSL kernel, and only where the
- * probe finds a sync that grows a file the dearer (wal_prealloc,
- * src/env.cc). Elsewhere the log is reserved with fallocate()
- * (../DBMGR.md section 8.4). Its blocks stay unwritten, so a sync
- * still commits the journal when it first writes into one, but not for
- * the file's size.
+ * Every log is zeroed on WSL only: a home's first attach asks for it
+ * only on a WSL kernel, and only where the probe finds a sync that grows
+ * a file the dearer (wal_prealloc, src/env.cc). Elsewhere a log is
+ * reserved with fallocate() (../DBMGR.md section 8.4). Its blocks stay
+ * unwritten, so a sync still commits the journal when it first writes
+ * into one, but not for the file's size. While such a log is synced
+ * often, by commits, the next one is zeroed ahead after all
+ * (counted_log_t).
  */
 #include "walfs.h"
 
@@ -67,9 +68,11 @@ bool is_wal(const std::string &fname) {
 /*
  * Write bytes of zeros into fname, opened with flags, and sync them:
  * whether all of it was. A log left short grows as RocksDB writes it,
- * which costs a sync more, not a record.
+ * which costs a sync more, not a record. With gently, sync each 1 MB and
+ * pause after it: one sync of it all would hold up every commit meanwhile.
  */
-bool zero_fill(const std::string &fname, uint64_t bytes, int flags) {
+bool zero_fill(const std::string &fname, uint64_t bytes, int flags,
+               bool gently) {
   static const char zeros[1 << 20] = {};
   // A descriptor of our own: RocksDB's writes from offset 0 on its.
   int fd = open(fname.c_str(), O_WRONLY | O_CLOEXEC | flags, 0644);
@@ -84,6 +87,14 @@ bool zero_fill(const std::string &fname, uint64_t bytes, int flags) {
       break;
     }
     off += static_cast<uint64_t>(w);
+    if (gently) {
+      if (0 != fdatasync(fd)) {
+        // A later sync may not report the error again.
+        close(fd);
+        return false;
+      }
+      usleep(wal_zero_pause_us);
+    }
   }
   // Make the size durable once, so no commit's sync must.
   bool ok = off == bytes && 0 == fdatasync(fd);
@@ -108,6 +119,70 @@ void reserve(const std::string &fname, uint64_t bytes) {
   close(fd);
 }
 
+class walfs_t;
+
+/*
+ * A log, off WSL, that asks for a zeroed spare once commits sync it often.
+ * 1. Count its syncs, and the bytes written between them.
+ * 2. At every wal_often_syncs syncs, look at the bytes since the last look.
+ *    If they are wal_small_sync_bytes a sync or less, start the spare, and
+ *    count no more.
+ * A load syncs seldom, or much at a time: the journal is then a small part
+ * of a sync, and zeros would double what the load writes.
+ */
+class counted_log_t : public rocksdb::FSWritableFileOwnerWrapper {
+public:
+  /* Wrap file, the log at path, made by fs, which outlives it. */
+  counted_log_t(std::unique_ptr<rocksdb::FSWritableFile> &&file,
+                const std::string &path, walfs_t *fs)
+      : FSWritableFileOwnerWrapper(std::move(file)), m_path(path), m_fs(fs) {}
+
+  /* Append, counting the bytes. */
+  rocksdb::IOStatus Append(const rocksdb::Slice &data,
+                           const rocksdb::IOOptions &opts,
+                           rocksdb::IODebugContext *dbg) override {
+    m_bytes.fetch_add(data.size(), std::memory_order_relaxed);
+    return target()->Append(data, opts, dbg);
+  }
+
+  /* The same, with a checksum of data. */
+  rocksdb::IOStatus Append(const rocksdb::Slice &data,
+                           const rocksdb::IOOptions &opts,
+                           const rocksdb::DataVerificationInfo &info,
+                           rocksdb::IODebugContext *dbg) override {
+    m_bytes.fetch_add(data.size(), std::memory_order_relaxed);
+    return target()->Append(data, opts, info, dbg);
+  }
+
+  /* Sync, and count it. */
+  rocksdb::IOStatus Sync(const rocksdb::IOOptions &opts,
+                         rocksdb::IODebugContext *dbg) override {
+    rocksdb::IOStatus s = target()->Sync(opts, dbg);
+    count_sync();
+    return s;
+  }
+
+  /* Sync with the file's metadata, and count it. */
+  rocksdb::IOStatus Fsync(const rocksdb::IOOptions &opts,
+                          rocksdb::IODebugContext *dbg) override {
+    rocksdb::IOStatus s = target()->Fsync(opts, dbg);
+    count_sync();
+    return s;
+  }
+
+private:
+  /* Count a sync, and start the spare if there are many small ones. */
+  void count_sync();
+
+  std::string m_path;
+  walfs_t *m_fs;
+  /* Atomic: RocksDB syncs a log while another thread appends to it. */
+  std::atomic<uint64_t> m_bytes{0};
+  std::atomic<uint64_t> m_syncs{0};
+  std::atomic<uint64_t> m_mark{0}; /* m_bytes at the last look */
+  std::atomic<bool> m_asked{false};
+};
+
 /* RocksDB's default file system, its new logs given their size. */
 class walfs_t : public rocksdb::FileSystemWrapper {
 public:
@@ -125,15 +200,15 @@ public:
 
   /* Wait for the spare's thread, and remove what it made. */
   ~walfs_t() override {
-    std::string spare = take_spare();
+    std::string spare = take_spare(true);
     if (!spare.empty()) {
       unlink(spare.c_str());
     }
   }
 
   /*
-   * Make the file. A log is reserved; or else is taken from the spare,
-   * or zero-filled here.
+   * Make the file. A log takes the spare. With none, it is reserved, or
+   * on WSL zero-filled here.
    */
   rocksdb::IOStatus
   NewWritableFile(const std::string &fname, const rocksdb::FileOptions &opts,
@@ -142,21 +217,16 @@ public:
     if (!is_wal(fname)) {
       return target()->NewWritableFile(fname, opts, result, dbg);
     }
-    if (wal_fill_t::reserve == m_fill) {
-      rocksdb::IOStatus s = target()->NewWritableFile(fname, opts, result, dbg);
-      if (s.ok()) {
-        reserve(fname, m_prealloc_bytes);
-      }
-      return s;
-    }
-    std::string spare = take_spare();
+    const bool reserved = wal_fill_t::reserve == m_fill;
+    // Reserving is quicker than to wait for a spare not ready.
+    std::string spare = take_spare(!reserved);
     if (!spare.empty()) {
       // Renamed to fname and opened untruncated: RocksDB writes from
       // offset 0 over the zeros.
       rocksdb::IOStatus s =
           target()->ReuseWritableFile(fname, spare, opts, result, dbg);
       if (s.ok()) {
-        make_spare(fname);
+        made_log(fname, result);
         return s;
       }
       // Its database dropped, say: make the log the long way.
@@ -164,52 +234,83 @@ public:
     }
     rocksdb::IOStatus s = target()->NewWritableFile(fname, opts, result, dbg);
     if (s.ok()) {
-      (void)zero_fill(fname, m_prealloc_bytes, 0);
-      make_spare(fname);
+      if (reserved) {
+        reserve(fname, m_prealloc_bytes);
+      } else {
+        (void)zero_fill(fname, m_prealloc_bytes, 0, false);
+      }
+      made_log(fname, result);
     }
     return s;
   }
 
-private:
-  /* The finished spare's path, waiting for one being made; or empty. */
-  std::string take_spare() {
+  /*
+   * Start a thread that zeroes a spare beside log, unless there is one or
+   * it is being made. With no thread to be had, the next log has none.
+   */
+  void make_spare(const std::string &log) {
+    std::string path = dir_of(log) + "/" + wal_spare_name;
     std::lock_guard<std::mutex> guard(m_mutex);
-    if (!m_zeroing) {
+    if (m_zeroing) {
+      return;
+    }
+    m_spare = path;
+    m_spare_ok = false;
+    m_spare_done.store(false, std::memory_order_relaxed);
+    // On a thread of its own: 64 MB and a sync are what no write
+    // should wait for. pthread_create fails with a code, not a throw,
+    // in this RocksDB callback (sm/CODE.md section 5).
+    m_zeroing = 0 == pthread_create(&m_zeroer, nullptr, zero_main, this);
+  }
+
+private:
+  /* The directory of the file path. */
+  static std::string dir_of(const std::string &path) {
+    size_t slash = path.rfind('/');
+    return slash == std::string::npos ? "." : path.substr(0, slash);
+  }
+
+  /*
+   * What follows the making of log, whose file is *file.
+   * 1. If it is its directory's first log since the open, remove the spare
+   *    a crash left there.
+   * 2. Else, on WSL, start the next spare: a database that never switches
+   *    logs writes no second 64 MB.
+   * 3. Off WSL, let the log's syncs say whether to start one.
+   */
+  void made_log(const std::string &log,
+                std::unique_ptr<rocksdb::FSWritableFile> *file) {
+    const std::string dir = dir_of(log);
+    bool first = false;
+    {
+      std::lock_guard<std::mutex> guard(m_mutex);
+      first = m_dirs.insert(dir).second;
+      // Not one this process makes there for another log.
+      if (first && !(m_zeroing && m_spare == dir + "/" + wal_spare_name)) {
+        unlink((dir + "/" + wal_spare_name).c_str());
+      }
+    }
+    if (wal_fill_t::reserve == m_fill) {
+      *file = std::make_unique<counted_log_t>(std::move(*file), log, this);
+    } else if (!first) {
+      make_spare(log);
+    }
+  }
+
+  /*
+   * The finished spare's path, or empty. With wait, wait for one being
+   * made; without, leave it for a later log.
+   */
+  std::string take_spare(bool wait) {
+    std::lock_guard<std::mutex> guard(m_mutex);
+    if (!m_zeroing ||
+        (!wait && !m_spare_done.load(std::memory_order_acquire))) {
       return {};
     }
     // Waits at most what zeroing the log here would.
     pthread_join(m_zeroer, nullptr);
     m_zeroing = false;
     return m_spare_ok ? m_spare : std::string();
-  }
-
-  /*
-   * Start zeroing a spare beside log, a log just made.
-   * 1. If log is its directory's first log since the open, remove what
-   *    a crash left there, and start no spare: a database that never
-   *    switches logs writes no second 64 MB.
-   * 2. Else start a thread that zeroes the spare. With no thread to be
-   *    had, the next log is zeroed in place.
-   * The thread runs only under this file system: on WSL alone.
-   */
-  void make_spare(const std::string &log) {
-    size_t slash = log.rfind('/');
-    std::string dir = slash == std::string::npos ? "." : log.substr(0, slash);
-    std::string path = dir + "/" + wal_spare_name;
-    std::lock_guard<std::mutex> guard(m_mutex);
-    if (m_dirs.insert(dir).second) {
-      unlink(path.c_str());
-      return;
-    }
-    if (m_zeroing) {
-      return;
-    }
-    m_spare = path;
-    m_spare_ok = false;
-    // On a thread of its own: 64 MB and a sync are what no write
-    // should wait for. pthread_create fails with a code, not a throw,
-    // in this RocksDB callback (sm/CODE.md section 5).
-    m_zeroing = 0 == pthread_create(&m_zeroer, nullptr, zero_main, this);
   }
 
   /* The spare's thread: zero m_spare, set before it started. */
@@ -224,20 +325,43 @@ private:
     ty_set_alloc(
         [](size_t n) -> void * { return t_arena->alloc((n + 7) & ~(size_t)7); },
         [](void *) {});
+    // Off WSL no log waits for the spare, and commits run meanwhile.
     fs->m_spare_ok =
-        zero_fill(fs->m_spare, fs->m_prealloc_bytes, O_CREAT | O_TRUNC);
+        zero_fill(fs->m_spare, fs->m_prealloc_bytes, O_CREAT | O_TRUNC,
+                  wal_fill_t::reserve == fs->m_fill);
+    if (!fs->m_spare_ok) {
+      // The disk is full, say: give back what it took.
+      unlink(fs->m_spare.c_str());
+    }
+    fs->m_spare_done.store(true, std::memory_order_release);
     return nullptr;
   }
 
   uint64_t m_prealloc_bytes;
   wal_fill_t m_fill;
-  std::mutex m_mutex;           /* guards all below, but m_spare_ok */
-  pthread_t m_zeroer;           /* the spare's, joined to take it */
-  bool m_zeroing = false;       /* whether m_zeroer is yet to be joined */
-  std::string m_spare;          /* the spare's path; fixed while zeroing */
-  bool m_spare_ok = false;      /* written by m_zeroer, read after join */
-  std::set<std::string> m_dirs; /* directories that have had a log */
+  std::mutex m_mutex;      /* guards all below, but m_spare_ok, _done */
+  pthread_t m_zeroer;      /* the spare's, joined to take it */
+  bool m_zeroing = false;  /* whether m_zeroer is yet to be joined */
+  std::string m_spare;     /* the spare's path; fixed while zeroing */
+  bool m_spare_ok = false; /* written by m_zeroer, read after join */
+  std::atomic<bool> m_spare_done{false}; /* set as m_zeroer ends */
+  std::set<std::string> m_dirs;          /* directories that have had a log */
 };
+
+/* Count a sync, and start the spare if there are many small ones. */
+void counted_log_t::count_sync() {
+  if (m_asked.load(std::memory_order_relaxed) ||
+      m_syncs.fetch_add(1, std::memory_order_relaxed) + 1 < wal_often_syncs) {
+    return;
+  }
+  m_syncs.store(0, std::memory_order_relaxed);
+  uint64_t bytes = m_bytes.load(std::memory_order_relaxed);
+  uint64_t since = bytes - m_mark.exchange(bytes, std::memory_order_relaxed);
+  if (since <= wal_often_syncs * wal_small_sync_bytes) {
+    m_asked.store(true, std::memory_order_relaxed);
+    m_fs->make_spare(m_path);
+  }
+}
 
 /* Monotonic microseconds. */
 double now_us() {

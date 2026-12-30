@@ -665,7 +665,8 @@ every transaction, and its scenarios see only versions.
   again. If it shows no contention at 16 clients, the pool's case
   is memory alone.
 - **Readers through a write**, §1.11's largest risk, has three
-  steps. Zeroing the next log ahead is built, on WSL alone
+  steps. Zeroing the next log ahead is built, for each log on
+  WSL, and for commits elsewhere
   ([`DBMGR.md`](DBMGR.md#84-zero-filled-logs) §8.4): 794 ms goes
   to about 333 ms. `WriteOptions::no_slowdown` under EX is not
   built: a write that would stall returns `Incomplete`, and the

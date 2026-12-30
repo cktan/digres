@@ -2565,9 +2565,9 @@ Count both builds on the same day, with the same client.
 
 ### 2.16 A commit's sync takes 1.3 ms, because the log file grows
 
-**Open (P1), partly fixed 2026-12-27, in progress since
-2026-12-30.** A digres commit that waits on the disk is far slower than PostgreSQL's. The cause is
-in how RocksDB's log uses the file, not in sm.
+**Fixed 2026-12-30 (was P1)**, partly on 2026-12-27. A digres
+commit that waited on the disk was far slower than PostgreSQL's.
+The cause was in how RocksDB's log uses the file, not in sm.
 
 **Cause.** Each `fdatasync` of a growing file also commits the
 ext4 journal. PostgreSQL overwrites log space that it already
@@ -2615,18 +2615,31 @@ builds, scale 100, median tps of 3 runs:
 | one-row insert | 16 | 5,745 | 13,363 |
 | one-row insert | 64 | 19,790 | 26,619 |
 
-**Still open:** a large commit batch keeps reaching new blocks,
-so tpcb-like gains little at 64 clients.
+**Done 2026-12-30:** a large commit batch kept reaching new
+blocks, so tpcb-like gained little at 64 clients. While commits
+sync a log often, sm now zeroes the next one ahead, on a thread
+([`DBMGR.md`](sm/DBMGR.md#84-zero-filled-logs) §8.4). A load syncs
+seldom, and keeps reserved logs: its time and its writes are the
+same. Release builds, scale 100, tps after the first log
+([results](bench/results/20261230-log-zeros.md)):
 
-**What closes the rest.** Make the log sync overwrite a file
-that was written before.
+| load | clients | before | after |
+|--|--|--|--|
+| tpcb-like | 1 | 609 | 797 |
+| tpcb-like | 16 | 2,314 | 4,437 |
+| tpcb-like | 64 | 4,202 | 6,681 |
 
-- Reuse old logs at full size. It needs logs that survive a
-  restart, and no truncation at close. A prototype in sm kept
-  the gain after a restart only in some runs.
+**Left:** the first log after a database opens is reserved, so
+its commits are as slow as before.
 
-Do not zero-fill the log on this kind of machine. Zero-fill is
-for WSL only.
+**Not taken:** RocksDB's reuse of old logs. It reuses only logs
+that this process retired, so a restart loses the gain.
+
+**Tests.** `sm/sm1/test/test_crash.cc`, "a reserved log that
+commits sync often has the next one zeroed" and "a crash with a
+zeroed log after a reserved one loses no commit". By hand: 3
+`kill -9` under 64 clients lost no acknowledged row. Power loss
+was not tested. The other layers cannot see a log.
 
 **Not covered here.** With syncs off, a digres insert is still
 at about half of PostgreSQL's tps, from CPU cost.
@@ -2890,10 +2903,8 @@ database's log has a limit, which its options can change";
 
 ### 2.22 Inserts at 64 clients are slower than PostgreSQL
 
-**Priority: P2. Open, in progress since 2026-12-30.**
-
-At 1 client digres inserts faster than PostgreSQL 18. At 64
-clients it is slower.
+**Fixed 2026-12-30 (was P2).** At 1 client digres inserted faster
+than PostgreSQL 18. At 64 clients it was slower.
 
 **Measured** on 2026-12-28, release build of `2976420f`, with
 [`bench/rowstore/`](bench/rowstore/README.md).
@@ -2956,10 +2967,13 @@ The price is 64 MB more to write for each log. A load of 2
 million rows with 3 more indexes wrote 1,700 MB, not 1,059, and
 took 27.2 s, not 25.0 s, in one run of each.
 
-**What closes the rest.** Zero-fill the next log only while the
-present one is synced often. A load syncs seldom, and would keep
-reserved logs. This needs a decision, as it writes more to the
-disk.
+**Fixed for the primary key alone, 2026-12-30.** The next log is
+zeroed only while commits sync the present one often (§2.16), so
+a load writes no more than before. In a table that starts empty,
+after the first log, digres does 24,177 tps at 64 clients, 14,166
+before. PostgreSQL 18.6 does 18,294
+([results](bench/results/20261230-log-zeros.md)). The table of 10
+million rows above was not measured again.
 
 ### 2.23 A range of 100 rows by a secondary index is slow
 
