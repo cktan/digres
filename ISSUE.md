@@ -7600,22 +7600,22 @@ layers have no log file.
 
 ### dg issue 136: a change to column writes skips their tests
 
-**Open, in progress since 2026-12-30. Reproduced 2026-12-30** with
-the selector from [test.sh](test.sh). The earlier fix for the sampler covered
-only the analysis directory.
+**Fixed 2026-12-30.** `./test.sh --changed` ran only the row
+tests for a change to [table.cc](sm/sm3/src/table/table.cc),
+which has `col_write()` and `col_read()` too. The rule took a file
+of sm2, sm3 or rel as the row store's, unless a list named it. The
+list lacked `table.cc`, `sm2.h`, `sm3.h`, the catalog, DDL, types,
+tuples and rel's own source.
 
-1. Give `--changed` only `sm/sm3/src/table/table.cc`.
-2. Observe that sm3, rel and dg select only row tests.
-3. Substitute `sm/sm3/src/analyze/sample.cc`. All three
-   now select both stores.
+The rule is now the other way round. A file of these parts
+runs both stores' tests, unless it is the row store's alone: the
+B-tree, the index entries, the index builder, the btree reaper and
+the row tests. A column store table has no index. A file that the
+list lacks now costs time, and does not skip a test.
 
-[table.cc](sm/sm3/src/table/table.cc) implements `col_write()`
-and `col_read()`. The row selection excludes
-[test_colstore.cc](sm/sm3/test/test_colstore.cc), including
-the concurrent update tests that use `col_write_hook`.
-
-**What closes it.** Select both stores for this shared file.
-Check the selection with this path alone.
+**Check.** `--changed` with `table.cc` alone picks both stores in
+sm3, rel and dg. For each file of the repository, the new rule
+picks all that the old one did. No suite tests `test.sh`.
 
 ### dg issue 137: ON UPDATE leaves a stored generated column stale
 

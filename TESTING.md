@@ -84,10 +84,12 @@ change to one runs the tests of that one:
 | fx | fx, and dg's Column Store tests |
 | the Column Store's code or tests in sm2, sm3 or rel | the Column Store's tests of sm2, sm3, rel and dg |
 | dg's `columnar*` tests, `colcursor.sh`, `fx_scan.sh` or `fx_scan.c` | dg's Column Store tests |
-| sm3's `analyze/` | sm3, rel, aa and dg, both stores |
-| the rest of sm2 | the row tests of sm2, sm3, rel and dg, and aa |
-| the rest of sm3 | the row tests of sm3, rel and dg, and aa |
-| the rest of rel | the row tests of rel and dg |
+| the index code of sm2 (`tree/`, `rel/index.cc`), or a row test of sm2 | the row tests of sm2, sm3, rel and dg, and aa |
+| the index code of sm3 (`builder/`, `btree_reaper/`), or a row test of sm3 | the row tests of sm3, rel and dg, and aa |
+| a row test of rel | the row tests of rel and dg |
+| the rest of sm2 | sm2, sm3, rel, aa and dg, both stores |
+| the rest of sm3 | sm3, rel, aa and dg, both stores |
+| the rest of rel | rel and dg, both stores |
 | ty | every part except sq |
 | sm0 | sm's levels, rel, aa, fx and dg |
 | sm1 | sm1, sm2, sm3, rel, aa and dg |

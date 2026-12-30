@@ -78,9 +78,9 @@ want() {
 # origin/main, and from the work tree, into need.
 # 1. List the paths: the commits, the edits and the new files.
 # 2. For each path, say what it needs; a path of the Column Store needs
-#    col of the parts above it, a path of the row store needs row, a
-#    path of a level needs the parts that build on it, and a path not
-#    known needs everything.
+#    col of the parts above it, a path of the row store needs row, any
+#    other path of a level needs both of the parts that build on it, and
+#    a path not known needs everything.
 # 3. Documents need nothing.
 pick_changed() {
   local base f p
@@ -101,11 +101,6 @@ pick_changed() {
         dg/test/fx_scan.sh | dg/src/backend/access/sm/fx_scan.c)
         want dg col
         ;;
-      sm/sm3/src/analyze/*)
-        # The sampler and the estimator serve both stores.
-        for p in sm/sm3 sm/rel dg; do want $p both; done
-        want aa both
-        ;;
       sm/sm0/*)
         for p in sm/sm0 sm/sm1 sm/sm2 sm/sm3 sm/rel aa fx dg; do
           want $p both
@@ -114,15 +109,20 @@ pick_changed() {
       sm/sm1/*)
         for p in sm/sm1 sm/sm2 sm/sm3 sm/rel aa dg; do want $p both; done
         ;;
-      sm/sm2/*)
+      # The row store's alone: a column store table has no index. A path of
+      # sm2, sm3 or rel that is in no list serves both stores.
+      sm/sm2/src/tree/* | sm/sm2/src/rel/index.cc | sm/sm2/test/test_*)
         for p in sm/sm2 sm/sm3 sm/rel dg; do want $p row; done
         want aa both
         ;;
-      sm/sm3/*)
+      sm/sm3/src/btree_reaper/* | sm/sm3/src/builder/* | sm/sm3/test/test_*)
         for p in sm/sm3 sm/rel dg; do want $p row; done
         want aa both
         ;;
-      sm/rel/*) for p in sm/rel dg; do want $p row; done ;;
+      sm/rel/test/*) for p in sm/rel dg; do want $p row; done ;;
+      sm/sm2/*) for p in sm/sm2 sm/sm3 sm/rel aa dg; do want $p both; done ;;
+      sm/sm3/*) for p in sm/sm3 sm/rel aa dg; do want $p both; done ;;
+      sm/rel/*) for p in sm/rel dg; do want $p both; done ;;
       ty/*)
         for p in ty sm/sm0 sm/sm1 sm/sm2 sm/sm3 sm/rel aa fx dg; do
           want $p both
