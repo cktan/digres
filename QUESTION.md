@@ -40,7 +40,8 @@ when `ANALYZE t (a)` is built.
 
 ## 10. A rule's second query, and an RG that others wrote (2026-12-29)
 
-**Branch:** `wip-colentry-2`. It goes on as recommended.
+**Answer (2026-12-29): A, accepted by the user.** `COLSTORE.md`
+§9 states the case.
 
 **Question.** A deletes entry holds the deleted rows of a whole
 row group (RG). At READ COMMITTED, a write puts its own deletes on

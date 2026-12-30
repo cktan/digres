@@ -833,7 +833,12 @@ prepare, and at once if no statement runs.
 - **At READ COMMITTED, a statement's own entry brings `base` with
   it.** A query that runs after a write at the same snapshot, as
   the second query of a rule does, sees the rows that others had
-  deleted when the write took the RG's lock.
+  deleted when the write took the RG's lock. **So it can miss a
+  row**: one of that RG that another transaction updated after
+  the snapshot. The old copy is deleted in the entry, and the new
+  version is too new for the snapshot. This is accepted, as rules
+  on a column store table are rare. The next statement sees the
+  row, and REPEATABLE READ is not affected.
 - **A write by `_id` alone hides the row too.** After it writes
   the row at its newest place, or over a moved-in version that
   its snapshot does not see (`sm1::wrote_over_moved_in`), it
