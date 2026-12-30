@@ -15015,3 +15015,12 @@ measures of the moves into ty, steps 458 to 464.
 - **Changed**: the sequence of a column that `ALTER TABLE` adds
   belongs to the table's owner.
 - **Test**: `test/ddl_privs.sh`, in group 4 of `server.sh`.
+
+## 541. A row that nulls make too long goes to TOAST
+
+- **Was**: sm left a row whole if it was short without its nulls'
+  entries. With them it could pass 64 KB, and the `INSERT` failed
+  (issue 1.47 in ISSUE.md).
+- **Now**: its longest values go out of line. Nothing changed in
+  `dg/`.
+- **Test**: the last step of `test/wide_rows.sql`.

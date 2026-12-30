@@ -140,7 +140,7 @@ In `sm2/src/tuple/tuple.cc`, if no other file is named:
 | `parse()` | the fixed part's length is `off[natts]`; no loop to sum it |
 | `measure()`, `tup_encode()` | a null writes zeros |
 | `tup_reader_t` | loses `pos` |
-| `make_ready()`, `rel_load()` (`rel.cc`) | the TOAST test takes the length without the nulls' entries (A1) |
+| `make_ready()`, `rel_load()` (`rel.cc`) | the TOAST test takes the length without the nulls' entries (A1), unless the whole tuple is longer than `max_tup_len` |
 | `format_version` (`sm3/src/catalog/catalog.h`) | 5 |
 
 ### 3.6 The header

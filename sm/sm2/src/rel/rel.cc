@@ -229,9 +229,9 @@ struct ready_t {
  * 1. Keep a pointer among them, for an update; or fetch its value to
  *    be stored again, for an insert.
  * 2. Move the longest datums out of line, longest first, while the
- *    tuple, less its nulls' entries, is longer than toast_threshold.
- *    Each gets an id from the
- *    rel's sequence; none shorter than toast_min is moved.
+ *    tuple, less its nulls' entries, is longer than toast_threshold,
+ *    or the tuple with them than max_tup_len. Each gets an id from
+ *    the rel's sequence; none shorter than toast_min is moved.
  * 3. Encode the tuple.
  */
 int make_ready(sm2::rel_t *rel, std::span<const sm2::datum_t> datums,
@@ -283,16 +283,16 @@ int make_ready(sm2::rel_t *rel, std::span<const sm2::datum_t> datums,
   if (sm2::tup_size(*rel->desc, d, isnull, len, null_len) != 0) {
     return -1;
   }
-  // The nulls' entries hold no data, and moving a datum out does not
-  // shorten them, so they do not count.
-  len -= null_len;
-  // Longest first, until the tuple is short enough.
+  // Longest first, until the tuple is short enough. The nulls'
+  // entries hold no data, and moving a datum out does not shorten
+  // them, so they count for max_tup_len alone.
   std::sort(var.begin(), var.end(), [](const auto &a, const auto &b) {
     return a.second.size() > b.second.size();
   });
   for (const auto &[i, v] : var) {
     std::string_view data = sm2::varlena_payload(v);
-    if (len <= sm2::toast_threshold || data.size() < sm2::toast_min) {
+    if ((len - null_len <= sm2::toast_threshold && len <= sm2::max_tup_len) ||
+        data.size() < sm2::toast_min) {
       break;
     }
     // The datum's id, from the rel's own sequence.

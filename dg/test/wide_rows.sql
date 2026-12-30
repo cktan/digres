@@ -12,6 +12,9 @@
 -- 6. Add a column and drop two, then count again, for the old rows and
 --    for new ones.
 -- 7. Read a column out of an index alone, null or not.
+-- 8. Make a table of 1,010 names and a text.  With each name null, a text
+--    of 1000 bytes does not fit in the row, and goes out of line (../ISSUE.md,
+--    issue 1.47): by an INSERT, an UPDATE and a COPY.
 create temp table given as
   select r, i, case when (i + r) % 7 = 0 then null
     else case (i - 1) % 6 when 0 then (r * i)::text
@@ -75,3 +78,13 @@ create index wide_c1 on wide (c1) include (c32, c39, c60);
 set enable_seqscan = off;
 explain (costs off) select c1, c32, c39, c60 from wide where c1 between 2 and 5;
 select c1, c32, c39, c60 from wide where c1 between 2 and 5 order by c1, c60;
+select 'create temp table names (' ||
+    string_agg(format('n%s name', i), ', ' order by i) || ', t text)'
+  from generate_series(1, 1010) i \gexec
+insert into names (t) values (repeat('a', 1000)), ('short');
+update names set t = repeat('b', 900) where t = 'short';
+copy names (t) from stdin;
+cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+\.
+select length(t), left(t, 1), t = repeat(left(t, 1), length(t)) as same,
+    n1 is null and n1010 is null as nulls from names order by 1;

@@ -516,8 +516,9 @@ int annex_fetch(sm1::session_t* session, const annex_ptr_t& p,
  * tuple longer than toast_threshold has its longest datums moved
  * out, longest first, until it is not, but none shorter than
  * toast_min. The entries of its nulls do not count, as they hold
- * no data. A datum out of line is cut into chunks of toast_chunk
- * bytes, each one sm1 key.
+ * no data, unless the tuple with them is longer than max_tup_len. A
+ * datum out of line is cut into chunks of toast_chunk bytes, each
+ * one sm1 key.
  */
 constexpr size_t toast_threshold = 2000;
 constexpr size_t toast_min       = 64;

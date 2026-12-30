@@ -67,6 +67,10 @@ fits.
   and moving a datum out does not shorten them. If they counted,
   a table of 250 `int8` columns would move each `text` of 64
   bytes or more, also in a row where almost every column is null.
+- The entries of null columns do count for `sm2::max_tup_len`,
+  65535. While the whole tuple is longer than that, the longest
+  datums move out, also below the threshold. A table of 1,010
+  `name` columns, all null, has only 766 bytes left for the rest.
 - No datum shorter than `toast_min`, 64 bytes, moves. So a row of
   many short datums can stay longer than the threshold.
   `sm2::max_tup_len`, 65535, then refuses it with
@@ -285,7 +289,8 @@ steps:
    its nulls.
 3. Sort the variable-width datums, longest first. Skip a null, a
    dropped column and a fixed-width one.
-4. While the tuple is longer than `toast_threshold`, and the
+4. While that length is more than `toast_threshold`, or the
+   length with the nulls is more than `max_tup_len`, and the
    datum has at least `toast_min` bytes, move the next datum:
    draw its id, make its pointer, and take the difference from
    the length.

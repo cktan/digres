@@ -417,6 +417,98 @@ TEST_CASE("the entries of nulls do not make a datum move out") {
   sm2::rel_close(rel);
 }
 
+TEST_CASE("a datum moves out of a row that nulls make too long") {
+  // Verify that the entries of nulls count against the tuple's length
+  // limit, if not against toast_threshold. The table has 1,010 names,
+  // which take 64,640 bytes null or not, and two texts.
+  // 1. A load leaves a row of null names and texts of 1000 and 100
+  //    bytes to an insert.
+  // 2. Insert that row: it is stored, and only the longer text moves
+  //    out.
+  // 3. Update both texts to 70 bytes: the row fits, so none moves out,
+  //    and the old datum's chunk is erased.
+  // 4. Update the first to 900 bytes: it moves out, and reads back.
+  db_t db;
+  sm1::session_t *s = db.open();
+  const size_t names = 1010;
+  std::vector<sm2::attribute_t> wide(
+      names, {&sm2::type_name, -1, false, std::nullopt});
+  wide.push_back({&sm2::type_text, -1, false, std::nullopt});
+  wide.push_back({&sm2::type_text, -1, false, std::nullopt});
+  sm2::rel_t *rel = nullptr;
+  REQUIRE(sm2::rel_open(s, db.store(), 0, wide, {}, "rowno", "toast", rel) ==
+          0);
+  std::unique_ptr<bool[]> null(new bool[names + 2]());
+  std::fill_n(null.get(), names, true);
+  const std::span<const bool> isnull(null.get(), names + 2);
+  std::string a, b;
+  std::vector<sm2::datum_t> d(names + 2);
+  // The row's datums, for texts of na and nb bytes.
+  auto texts = [&](size_t na, size_t nb) {
+    a = sm2::make_varlena(text_of(na));
+    b = sm2::make_varlena(text_of(nb));
+    d[names] = sm2::datum_from_ptr(a.data());
+    d[names + 1] = sm2::datum_from_ptr(b.data());
+  };
+  // Text t of the row at rowno is n bytes, out of line or in place.
+  auto check = [&](uint64_t rowno, size_t t, size_t n, bool out) {
+    CAPTURE(t);
+    const std::string tuple = read(rel, rowno);
+    CHECK(tuple.size() <= sm2::max_tup_len);
+    sm2::datum_t val;
+    bool is_null;
+    REQUIRE(sm2::tup_decode(wide, tuple, names + t, val, is_null) == 0);
+    std::string_view v;
+    REQUIRE(sm2::datum_bytes(&sm2::type_text, -1, val, v) == 0);
+    CHECK(sm2::varlena_is_toast(v) == out);
+    std::string got(sm2::varlena_payload(v));
+    if (sm2::varlena_is_toast(v)) {
+      REQUIRE(sm2::toast_fetch(rel, v, got) == 0);
+    }
+    CHECK(got == text_of(n));
+  };
+
+  uint64_t rowno = 0;
+
+  // 1. The load.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::repeatable_read) == 0);
+  sm1::loader_t *load = nullptr;
+  size_t rows = 0;
+  REQUIRE_MESSAGE(sm1::load_open(s, db.store(), load) == 0, sm1::errmsg());
+  REQUIRE(sm1::load_stream(load, true, rows) == 0);
+  texts(1000, 100);
+  CHECK(sm2::rel_load(rel, load, rows, d, isnull, rowno) == 1);
+  REQUIRE_MESSAGE(sm1::load_close(load) == 0, sm1::errmsg());
+  REQUIRE(sm1::commit(s) == 0);
+
+  // 2. The insert.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::repeatable_read) == 0);
+  texts(1000, 100);
+  REQUIRE_MESSAGE(sm2::rel_insert(rel, d, isnull, rowno) == 0, sm1::errmsg());
+  check(rowno, 0, 1000, true);
+  check(rowno, 1, 100, false);
+  CHECK(chunks(db, s) == 1);
+
+  // 3, 4. The updates.
+  texts(70, 70);
+  REQUIRE_MESSAGE(sm2::rel_update(rel, sm2::id_key(rowno), rowno, d, isnull) ==
+                      0,
+                  sm1::errmsg());
+  check(rowno, 0, 70, false);
+  check(rowno, 1, 70, false);
+  CHECK(chunks(db, s) == 0);
+  texts(900, 70);
+  REQUIRE_MESSAGE(sm2::rel_update(rel, sm2::id_key(rowno), rowno, d, isnull) ==
+                      0,
+                  sm1::errmsg());
+  check(rowno, 0, 900, true);
+  check(rowno, 1, 70, false);
+  CHECK(chunks(db, s) == 1);
+  REQUIRE(sm1::commit(s) == 0);
+
+  sm2::rel_close(rel);
+}
+
 TEST_CASE("a row past 64 KB is stored with TOAST, and refused without") {
   // Verify TOAST lifts the tuple's length limit.
   // 1. A rel with no toast sequence refuses a 100000-byte datum

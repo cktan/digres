@@ -1916,11 +1916,11 @@ sm's own tests cannot express it, as the flags are digres's.
 
 ### 1.47 `make_ready()` skips TOAST and fails `SM_ERR_ROWTOOLONG` when nulls push a row over 64 KB
 
-**Open (P3), in progress since 2026-12-30, found by reading at
-`048fc69b`, reproduced at `a7992878`.**
-[`make_ready()`][rel-make-ready] subtracts `null_len` from `len`
+**Fixed 2026-12-30 (was P3), found by reading at `048fc69b`,
+reproduced at `a7992878`.**
+[`make_ready()`][rel-make-ready] subtracted `null_len` from `len`
 before deciding whether to move variable-width datums to TOAST,
-and then never checks whether the full tuple still exceeds
+and then never checked whether the full tuple still exceeded
 `sm2::max_tup_len` (65,535 bytes).
 
 **Effect.**
@@ -1939,13 +1939,20 @@ and then never checks whether the full tuple still exceeds
    TOASTing the `text` column would shrink the tuple to 64,793
    bytes (`<= 65,535`).
 
-**What closes it.** Keep `len` as the full tuple length in
-`make_ready()`, and continue TOASTing while
-`len - null_len > sm2::toast_threshold` or
-`len > sm2::max_tup_len`. Add a test in
-`sm/sm2/test/test_toast.cc` with ~64 KB of null fixed-width
-columns plus a TOASTable `text` datum that crosses
-`max_tup_len`.
+**What closed it.** `make_ready()` keeps the whole length, and
+moves datums out while the length without the nulls is past
+`sm2::toast_threshold`, or the whole length is past
+`sm2::max_tup_len`. A bulk load left such a row to `rel_insert()`
+already, so `COPY` is fixed too. A row that fits in 65,535 bytes
+is stored as before ([`sm/TOAST.md`](sm/TOAST.md) §2.1).
+
+**Not changed.** The entries of the nulls still take their place.
+A table of more than about 1,020 `name` columns takes no row,
+null or not, where PostgreSQL stores nulls in no space.
+
+**Tests.** `sm/sm2/test/test_toast.cc` and
+`dg/test/wide_rows.sql`. sm1 knows no TOAST, and a script of
+`rel` would test only what sm2's test does.
 
 [rel-make-ready]: sm/sm2/src/rel/rel.cc#L282
 
