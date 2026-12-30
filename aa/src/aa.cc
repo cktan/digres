@@ -607,7 +607,8 @@ static std::vector<aa_oid_t> drops_of(const aa_session_t *s) {
 
 /*
  * Whether a change of the session's transaction names a role that another
- * session dropped: as an owner, in an ACL, or in a membership. Called
+ * session dropped: as an owner, in an ACL, or in a membership it adds or
+ * changes. Called
  * holding the commit order of what it changes, so no drop commits
  * meanwhile.
  */
@@ -627,10 +628,21 @@ static bool names_dropped_role(aa_session_t *s) {
         if (gone.count(i.grantee) || gone.count(i.grantor))
           return true;
   }
-  if (nullptr != s->working)
-    for (const aa_member_t &m : s->working->members)
-      if (gone.count(m.roleid) || gone.count(m.member) || gone.count(m.grantor))
-        return true;
+  if (nullptr == s->working)
+    return false;
+  /* Only what the transaction adds or changes: a row it only read may
+   * name a role that another has since dropped, with the row. */
+  std::map<aa_oid_t, const aa_member_t *> read;
+  for (const aa_member_t &m : s->base->members)
+    read[m.oid] = &m;
+  for (const aa_member_t &m : s->working->members) {
+    auto was = read.find(m.oid);
+    if (read.end() != was && was->second->roleid == m.roleid &&
+        was->second->member == m.member && was->second->grantor == m.grantor)
+      continue;
+    if (gone.count(m.roleid) || gone.count(m.member) || gone.count(m.grantor))
+      return true;
+  }
   return false;
 }
 

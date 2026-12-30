@@ -2818,28 +2818,12 @@ ever. `digres` always calls one of the two.
 
 ### 1.83 `names_dropped_role()` fails unrelated concurrent role DDL
 
-**Open (P3), in progress since 2026-12-30, found by a review of `0d49ff5c`.**
-`names_dropped_role()` ([`aa/src/aa.cc`](aa/src/aa.cc)) scans
-every membership in `s->working->members`, including unchanged
-rows copied from `s->base`.
+**Closed (2026-12-30).** It checks only the memberships that
+the transaction adds or changes.
 
-1. Role `u` is a member of role `g`.
-2. Session 1 starts an unrelated role change (`CREATE ROLE x`,
-   `ALTER ROLE y`, or `DROP ROLE z`). `working()` copies
-   `s->base`, so `s->working->members` holds the `(g, u)` row.
-3. Session 2 drops `u` (which removes `(g, u)` silently),
-   commits, and adds `u` to `env->dropped_roles`.
-4. Session 1 calls `aa_commit()`. `names_dropped_role()` sees
-   `u` in the untouched `(g, u)` row and fails with
-   `AA_ERR_CONFLICT`, even though session 1 never touched `u`
-   or `(g, u)`.
-
-**What closes it.** In `names_dropped_role()`, check only the
-memberships in `s->working->members` that are new or changed
-compared to `s->base->members`. Add a test in
-`aa/test/test_objects.cc` where session 1 adds an unrelated
-role while session 2 drops a member role, and confirm both
-commit.
+**It was.** A role change failed with a serialization error if
+another session dropped a role that was in a membership the
+first one had only read.
 
 ## 2. Costs to profile
 
