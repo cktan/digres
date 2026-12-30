@@ -2,9 +2,9 @@
 
 ## 11. Split the zonemaps out of the RG key? (2026-12-29)
 
-**Branch:** `wip-colentry-3`, which has option B built. Part B of
-[`sm/COLENTRY_PLAN.md`](sm/COLENTRY_PLAN.md) stops here, as its
-step "record the baseline of a wide table" says.
+**Answer (2026-12-29): B, accepted by the user.** It is on `main`.
+Part B, two entries for each column, is dropped from
+[`sm/COLENTRY_PLAN.md`](sm/COLENTRY_PLAN.md); its §9 says why.
 
 **Question.** Part B gives each column of each row group (RG) two
 entries of its own: a zonemap and its `ANALYZE` statistics. Its

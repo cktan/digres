@@ -1,28 +1,20 @@
-# COLENTRY_PLAN: what RocksDB holds for each RG and each CG
+# COLENTRY_PLAN: one deletes entry for each RG
 
-Status: a plan of 2026-12-29. Step 1, the baseline, is done.
-Part A is built and measured: §1.1 has the numbers. Part B
-stopped at its baseline, which does not support it:
-`QUESTION.md` 11 has the numbers, and the user decides.
-[`COLSTORE.md`](COLSTORE.md) is the design of record.
+Status: a plan of 2026-12-29, built and measured: §1.1 has the
+numbers. [`COLSTORE.md`](COLSTORE.md) is the design of record.
 
-The plan has two parts, and part A comes first:
-
-- **Part A: one deletes entry for each row group (RG).** It
-  replaces the delete marker of each row, and the fold.
-- **Part B: two entries for each column group (CG).** One holds
-  its zonemap, for scans. One holds its statistics, for
-  `ANALYZE`. Today, one entry of each kind covers all the columns
-  of an RG.
+One deletes entry for each row group (RG) replaces the delete
+marker of each row, and the fold.
 
 The user decided these points on 2026-12-29:
 
 1. Deletes are kept for each RG, not for each row.
 2. Two transactions that delete or update in one RG block each
    other. At REPEATABLE READ, the second one fails.
-3. A CG has two entries, not one.
-4. The deadlock with `FOR UPDATE` in §6 is accepted: sm1 finds
+3. The deadlock with `FOR UPDATE` in §5 is accepted: sm1 finds
    it, and one transaction aborts.
+4. A column group (CG) gets no entries of its own for its zonemap
+   and its statistics: §9.
 
 Out of scope: the format of a CG file, the merge of small RGs,
 and the filter keys, which have one entry for each CG already.
@@ -60,11 +52,7 @@ its own:
   run, a filter that dropped 6% of the rows took 13.5 ms, and one
   that dropped none took 12.9 ms.
 
-For part B, the baseline shows that a scan of a wide table spends
-its time on the decode of the RG keys, and not on their read:
-`QUESTION.md` 11.
-
-### 1.1 Part A, measured
+### 1.1 The deletes entry, measured
 
 The same runs, with the deletes entry, on 2026-12-29:
 
@@ -114,7 +102,7 @@ DELETE FROM ev WHERE id IN (3, 5);   -- rno 3 and 5 of RG 7
 | | Keys that T1 writes |
 | --- | --- |
 | today | marker `(7, 0, 3)` and marker `(7, 0, 5)` |
-| part A | deletes entry `(7, 0)` = `{2, bits 3 and 5}` |
+| the plan | deletes entry `(7, 0)` = `{2, bits 3 and 5}` |
 
 T2 then deletes `rno` 9 of RG 7, before T1 commits:
 
@@ -132,18 +120,14 @@ its own entry, and rows 3 and 5 would be gone.
 
 ## 3. The keys
 
-`ver` is the version of the RG. `att` is `be16(attnum + 1)`, as
-in the filter keys, so the `_id` CG is 0. Each key is versioned
-and ends in `~wts ‖ ~seq`.
+`ver` is the version of the RG. Each key is versioned and ends in
+`~wts ‖ ~seq`. The RG key, the statistics and the filters do not
+change.
 
 | Entry | Key | Value | Change |
 | --- | --- | --- | --- |
-| RG key | class `0x05`: `rg_id ‖ ver` | rows, `_id` range, dropped set, `_id` CG's size and CRC, bytes of all files, list of attnums | loses its data for each CG |
 | deletes | relid `0x0003`: `rg_id ‖ ver` | format, dead count, validmap | was the validmap |
-| zonemap | relid `0x0007`: `att ‖ rg_id ‖ ver` | min, max, nulls, file size, CRC | new |
-| CG statistics | relid `0x0006`: `att ‖ rg_id ‖ ver` | sketch, values of the stored rows | was one for each RG |
-| filter | relid `0x0004` | as now | none |
-| marker | relid `0x0002` | | removed in part A |
+| marker | relid `0x0002` | | removed |
 
 - **`ver` stays in the deletes key.** RG compaction gives rows
   new numbers, and an old snapshot still reads the old version.
@@ -152,17 +136,12 @@ and ends in `~wts ‖ ~seq`.
   it to decide on a compaction.
 - **The deletes entry holds no other statistics.** A delete
   rewrites it. A zonemap and a sketch never change.
-- **`att` comes first in part B's keys.** All the zonemaps of one
-  column are then one range of keys.
-- **The RG key keeps the list of attnums.** Without it, a column
-  added since looks the same as an entry that is lost. A listed
-  CG with no entry is `SM_ERR_CORRUPT`.
 - **There is no migration.** No database exists that must be
   kept.
 
 ---
 
-## 4. Part A: the deletes entry
+## 4. The deletes entry
 
 ### 4.1 The transaction's own bits
 
@@ -292,48 +271,7 @@ The flush runs before each of these:
 
 ---
 
-## 5. Part B: the entries of a CG
-
-### 5.1 The zonemap entry
-
-A scan with the bound `day > '2026-12-01'` that reads `amount`:
-
-1. List the RG keys at the snapshot, as now.
-2. Open a cursor on the zonemaps of `day`, one range of keys.
-3. Go through both in the order `(rg_id, ver)`, and drop each RG
-   whose zonemap cannot match.
-4. For each RG that is left, read the zonemap entry of `amount`,
-   for its file's size and CRC.
-
-- **A column with a bound uses a cursor.** One that is only read
-  uses a point read for each RG that is left.
-- **The `_id` CG has no zonemap entry.** Every scan reads that
-  CG, so its size and CRC stay in the RG key.
-- **`col_bytes()` reads the RG keys alone.** They hold the bytes
-  of all files.
-
-### 5.2 The statistics entry
-
-- **The stored rows must stay whole rows.** Each CG stores its
-  values of the same 30 rows, in the same order. The entry with
-  `att` 0 holds the `rno` of each.
-- **`ANALYZE` then works by column:**
-	1. Read the entries with `att` 0. Leave out the dead rows, and
-	   let the reservoir pick `(rg_id, ver, index)`.
-	2. For each column, scan its range of keys once. Merge the
-	   sketches, and take the values of the rows picked.
-- **`ANALYZE t (a)` reads the entries of `a` alone.**
-
-### 5.3 What writes and erases them
-
-- `rg_build_flush()` puts the entries with the RG key, in one
-  transaction. So the seal, a bulk load, RG compaction and
-  `rewrite_table` all write them.
-- `rg_job_t::end` erases them, by the RG key's list of attnums.
-
----
-
-## 6. What it costs
+## 5. What it costs
 
 | Cost | Today | After |
 | --- | --- | --- |
@@ -344,8 +282,6 @@ A scan with the bound `day > '2026-12-01'` that reads `amount`:
 | a prepared transaction | blocks its rows | blocks every delete and update in its RGs |
 | a statement that deletes one row | about 20 bytes | about 1,250 bytes, mostly zeros |
 | N such statements on one RG | N keys | N versions of the entry, until GC |
-| keys of 100 RGs of 100 columns, but the filters | 200 | about 20,000 |
-| `SELECT *`, and `ANALYZE` of every column | one entry an RG | one entry a CG |
 
 - **Many small updates at once become slow.** A writer holds up
   to 10,000 rows until its commit. The user accepted this, as a
@@ -355,7 +291,7 @@ A scan with the bound `day > '2026-12-01'` that reads `amount`:
 
 ---
 
-## 7. The cases
+## 6. The cases
 
 | Case | What happens |
 | --- | --- |
@@ -384,12 +320,10 @@ A scan with the bound `day > '2026-12-01'` that reads `amount`:
 
 ---
 
-## 8. The steps
+## 7. The steps
 
 Each step is one commit on a `wip-` branch, and passes its
 suites. Benchmarks use the release build.
-
-**Part A**
 
 1. **Record the baseline.** Time `sum(a)` at 0%, 0.5%, 1%, 6% and
    19% deleted, right after the delete and one minute later.
@@ -404,41 +338,23 @@ suites. Benchmarks use the release build.
    and one in which the old order would be a deadlock.
 4. **Write the deletes entry in place of the markers.** Do §4.1
    to §4.3, and read the entry alone. → verify: a `.rel` test for
-   each case of §7 that part A touches.
+   each case of §6.
 5. **Remove the fold and the markers.** Do §4.5. → verify: no
    code or document names them; the suites pass.
 6. **Measure again.** → verify: 6% deleted costs at most 10% more
    than 0%, and a scan with no deleted row is not slower. → done
    on 2026-12-29: §1.1.
 
-**Part B**
-
-7. **Record the baseline of a wide table.** Use 100 columns and
-   100 RGs, and a narrow table of 3 columns. Time a scan of 2
-   columns, a bound that drops 99% of the RGs, `SELECT *`,
-   `ANALYZE`, and the load. → verify: the RG key's read is a cost
-   that matters. If it is not, stop, and ask the user. → done on
-   2026-12-29: it is not, `QUESTION.md` 11.
-8. **Split the zonemaps out of the RG key.** Do §5.1. → verify:
-   the suites pass; the wide table gains, and the narrow one is
-   within 5%.
-9. **Split the statistics by CG.** Do §5.2. → verify: `ANALYZE`
-   gives the same statistics as before on the same table.
-10. **Correct the documents.** `COLSTORE.md` §4.3, §4.4, §6, §8,
-    §9, §11 and §12, `GLOSSARY.md`, `COLSTATS_PLAN.md` §3, and
-    §3.4 of `COLSTORE_REVIEW.md`, "Deleted rows are expensive to
-    read". Steps 4 and 5 correct what they change themselves.
-
 ---
 
-## 9. The tests
+## 8. The tests
 
 | Layer | What it tests |
 | --- | --- |
 | mvcc | nothing new: sm1 does not change, and a scenario there cannot name an RG |
-| sm3 unit | the bitmap, its flush and undo list; the encoding of each entry; a lost entry is `SM_ERR_CORRUPT` |
+| sm3 unit | the bitmap, its flush and undo list; the encoding of the entry |
 | `rel` | two sessions in one RG at each level, savepoints, prepare, compaction and elimination under an old snapshot, inner statements |
-| dg | `DELETE` and `UPDATE` with triggers, cursors and `FOR UPDATE`; `ANALYZE` of one column |
+| dg | `DELETE` and `UPDATE` with triggers, cursors and `FOR UPDATE` |
 
 **Some tests of today must change.** `test_colstore.rel`,
 `test_colstore_jobs.rel`, `test_colstore_savepoint.rel` and
@@ -448,7 +364,7 @@ Show the user each such change.
 
 ---
 
-## 10. What was not chosen
+## 9. What was not chosen
 
 - **Keep a marker for each row, with a fold number in its key.**
   A scan skips the markers folded before. Writers of one RG do
@@ -458,8 +374,12 @@ Show the user each such change.
   of one RG do not block. But sm1 has no step before its commit
   for this, and a prepared transaction would need its bits in
   its record. It can follow later, with no change of the entry.
-- **One entry for each CG.** A scan that prunes would read each
-  sketch, up to 641 bytes, to use about 50.
+- **Two entries for each CG: its zonemap, and its statistics.**
+  A scan would read the zonemaps of its own columns alone. But
+  the time goes to the decode of the RG key, not to its read, and
+  a scan now decodes only the zonemaps that it asks for. A table
+  of 100 RGs and 100 columns would have about 20,000 keys, not
+  200. `QUESTION.md` 11 has the numbers.
 - **Everything in the RG key.** Each delete would write every
   zonemap and sketch again. A file set key is also put once, as
   its versions decide when the files are deleted.
