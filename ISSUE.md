@@ -1963,8 +1963,8 @@ columns plus a TOASTable `text` datum that crosses
 
 ### 1.48 `sm1::rmstore()` still fails with `SM_ERR_NOTFOUND` under a pinned `READ COMMITTED` statement snapshot
 
-**Open (P2), found by reading at `e6515b08`.** Commit `e6515b08`
-(dg issue 116) added [`delete_catalog_row()`][rmstore-del] so
+**Open (P2), in progress since 2026-12-30, found by reading at
+`e6515b08`.** Commit `e6515b08` (dg issue 116) added [`delete_catalog_row()`][rmstore-del] so
 `sm1::rmstore()` at `READ COMMITTED` can drop a store created
 after the transaction began. However, [`rmstore()`][rmstore-lk]
 still validates `storeid` first with
