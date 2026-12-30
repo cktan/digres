@@ -5796,8 +5796,8 @@ fails a `VACUUM` of several tables, and of one. `sm` and
 
 ### dg issue 114: a column store row over 64 KB cannot be deleted
 
-**Open (P2), found 2026-12-29, reproduced on `60ec0aea`.** A row
-of a column store table with more than 65,535 bytes in place can
+**Open (P2), in progress since 2026-12-30, found 2026-12-29,
+reproduced on `60ec0aea`.** A row of a column store table with more than 65,535 bytes in place can
 be loaded and read. But `UPDATE`, `DELETE` and
 `SELECT ... FOR UPDATE` of it fail while it is in a row group.
 One such row also fails a `DELETE` of the whole table.
