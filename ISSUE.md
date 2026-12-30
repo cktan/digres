@@ -2025,6 +2025,40 @@ a regression test in `sm/sm1/test/test_gc.cc` and `dg/test/`.
 [check-fkey-rows]: dg/src/backend/access/sm/smstore.c#L6821
 [toast-read]: sm/sm2/src/rel/toast.cc#L128
 
+### 1.50 `CREATE INDEX` that loses a race to `DROP TABLE` gives an internal error
+
+**Open (P3), seen and reproduced 2026-12-30 at `d32de226`.** If
+another session drops the table while `CREATE INDEX` waits for
+its build, the statement can fail with `could not create index
+"dd_k_a_idx": index wait: no build of the index is running`. The
+user expects `relation "dd_k" does not exist`. No other harm was
+seen: the table is gone either way.
+
+**It fails the suite now and then.** `dg/test/ddl_deadlock.sh`,
+"DDL at once: beside a DROP", does not take that error. It failed
+one run of the full suite. The message of `fd217ff5` calls this
+issue 1.49, by mistake.
+
+**Seen.** That step alone, for 2 s a round, with 3 or 4 servers
+at once: 3 of 156 rounds, of about 13,000 replies each.
+
+**Cause.** By reading [`builder_wait()`][bw-wait] alone:
+
+1. The `DROP` commits in sm1. The catalog's map in memory still
+   has the table.
+2. The worker finds that the table is gone, and gives the build
+   up. It takes the index out of `active`.
+3. The waiter finds no build in `active`. It reads the map, which
+   has the index still, as pending. Nothing changed between its
+   two looks, so it reports that no build is running.
+
+**What closes it.** The waiter must tell an index that is gone
+from one with no build, such as by a look at the catalog as last
+committed before it reports the error. dg then gives the error of
+a missing table.
+
+[bw-wait]: sm/sm3/src/builder/builder.cc#L411
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
