@@ -20,6 +20,10 @@
 #    the statement (../ISSUE.md, issue 1.51). For a table with a sequence
 #    of its own, a view that CASCADE finds, an index of each kind on a new
 #    table, and a sequence.
+# 6. Beside 200 sequences, two sessions make and drop a sequence each, over
+#    and over, for 3 s. A third drops a table and rolls back, and a fourth
+#    drops a column of another one: each DROP passes over a sequence that
+#    goes while it looks for its own (../ISSUE.md, issue 1.55).
 # Sourced by server.sh, using its server, and its held and background
 # sessions.
 
@@ -130,6 +134,39 @@ lock table dr_1|drop index dr_i, dr_new|create table dr_2 (a int); insert into d
 lock table dr_1|drop index dr_i, dr_new|create table dr_2 (a int); insert into dr_2 values (1); create index dr_new on dr_2 using lsm (a)
 drop sequence dr_s|drop sequence dr_s, dr_new|create sequence dr_new
 OUT
+
+# 6. Sequences that go while a table looks for its own.
+local_psql -v ON_ERROR_STOP=1 -c 'create table dr_own1 (a serial, b int)' \
+  -c 'create table dr_own2 (a serial, b int)' >> "$work/dr.log" 2>&1 ||
+  fail "drop race: sequences: setup"
+for i in $(seq 200); do echo "create sequence dr_q$i;"; done |
+  local_psql -v ON_ERROR_STOP=1 >> "$work/dr.log" 2>&1 ||
+  fail "drop race: sequences: the 200"
+pids=()
+while IFS='|' read -r name sql; do
+  timeout 3 psql -X -A -t -q -h "$work" -p "$port" -d postgres \
+    < <(yes "$sql") > "$work/dr_$name.race" 2>&1 &
+  pids+=($!)
+done << 'OUT'
+seq1|create sequence dr_z1; drop sequence dr_z1;
+seq2|create sequence dr_z2; drop sequence dr_z2;
+own1|begin; drop table dr_own1; select 'dropped'; rollback;
+own2|begin; alter table dr_own2 drop column a; select 'dropped'; rollback;
+OUT
+wait "${pids[@]}"
+for name in seq1 seq2 own1 own2; do
+  got=$(grep -v '^dropped$' "$work/dr_$name.race" | sort | uniq -c | head -n 3)
+  [ -z "$got" ] || fail "drop race: sequences: $name: $got"
+done
+for name in own1 own2; do
+  grep -q '^dropped$' "$work/dr_$name.race" ||
+    fail "drop race: sequences: $name: no DROP ran"
+done
+{
+  for i in $(seq 200); do echo "drop sequence dr_q$i;"; done
+  echo 'drop table dr_own1, dr_own2; drop sequence if exists dr_z1, dr_z2;'
+} | local_psql >> "$work/dr.log" 2>&1
+
 local_psql -c 'drop table if exists dr_t, dr_table cascade' \
   -c 'drop view if exists dr_view' -c 'drop sequence if exists dr_sequence' \
   -c 'drop role dr_r' >> "$work/dr.log" 2>&1

@@ -306,7 +306,9 @@ the record is in the store, and rolls back there.
 - **`cat_list_sequences(ss, nspoid, names)`** lists a Namespace's
   the same way: the committed names, then the transaction's
   creates and drops in order. So it never names one they do not
-  find.
+  find. `cat_sequences_of()` gives the oids too, for the loops of
+  a drop and of the sweep. Those read each record by its oid, and
+  pass over one that another session has dropped meanwhile.
 - **`cat_get_sequence_def(ss, oid, def)`** reads the record from
   the store, so it needs a transaction open. It gives 0, or 1 if
   none at the snapshot.
@@ -510,6 +512,7 @@ the host.
 | Old REPEATABLE READ snapshot, a Sequence dropped after it | `cat_get_sequence` does not find it, and a `nextval` by a held oid is `SM_ERR_NOTFOUND`, as a draw reads the newest state |
 | Old snapshot at `drop_table`, a Sequence committed in the Namespace after it | `drop_owned_sequences` lists it from memory, finds no record at the snapshot, and passes over it: the table cannot own it |
 | `own_sequence` committed after `drop_table`'s snapshot | the drop waits on the table lock, then its first read, at the snapshot, sees no owner; the Sequence stays for a moment, naming a table that is gone, until the sweep after the commit drops it (§3.5) |
+| Sequence dropped while a table's drop looks for its own | the drop reads by oid, finds no record, and passes over it |
 | Sequence dropped with a ref held | the ref's draws go on, with new state; a holder must keep the Sequence from being dropped |
 | Last value handed out | the next draw fails with `SM_ERR_INVALID`, and every one after |
 | Exhausted, then a reopen | the lease on disk is `UINT64_MAX`, the last block's, so the state is built exhausted: the draw fails, and the last value is not handed out twice |

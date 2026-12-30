@@ -1282,18 +1282,18 @@ int cat_get_sequence_def(session_t *session, uint64_t oid,
   return 0;
 }
 
-/* The sequences in a namespace, as they are found by name; see sm3.h. */
-int cat_list_sequences(session_t *session, uint64_t nspoid,
-                       std::vector<std::string> &names) {
+/* The sequences of a namespace, name to oid; see internal.h. */
+std::map<std::string, uint64_t> cat_sequences_of(session_t *session,
+                                                 uint64_t nspoid) {
   // The committed names, then the transaction's own creates and drops in
   // order, as cat_get_sequence finds one: not the catalog store, whose
   // scan in a statement misses the statement's own drops.
-  std::set<std::string> found;
+  std::map<std::string, uint64_t> found;
   {
     std::shared_lock lock(session->cat->mu);
     for (const auto &[name, oid] : session->cat->sequence_names) {
       if (name.first == nspoid) {
-        found.insert(name.second);
+        found.emplace(name.second, oid);
       }
     }
   }
@@ -1302,12 +1302,21 @@ int cat_list_sequences(session_t *session, uint64_t nspoid,
       continue;
     }
     if (q.nspoid) {
-      found.insert(q.name.second);
+      found[q.name.second] = q.oid;
     } else {
       found.erase(q.name.second);
     }
   }
-  names.assign(found.begin(), found.end());
+  return found;
+}
+
+/* The sequences in a namespace, as they are found by name; see sm3.h. */
+int cat_list_sequences(session_t *session, uint64_t nspoid,
+                       std::vector<std::string> &names) {
+  names.clear();
+  for (const auto &[name, oid] : cat_sequences_of(session, nspoid)) {
+    names.push_back(name);
+  }
   return 0;
 }
 

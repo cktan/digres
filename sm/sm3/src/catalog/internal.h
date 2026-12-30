@@ -475,6 +475,13 @@ int cat_lock_stats(session_t *s, uint64_t oid);
  */
 int cat_trylock_stats(session_t *s, uint64_t oid);
 
+/*
+ * The sequences in the namespace nspoid, name to oid, as cat_get_sequence
+ * finds them: the committed ones with the transaction's own creates and
+ * drops. One may be gone, or have another name, by the time it is read.
+ */
+std::map<std::string, uint64_t> cat_sequences_of(session_t *s, uint64_t nspoid);
+
 /* The name of the sm1 sequence that counts for the sequence oid. */
 std::string sequence_counter(uint64_t oid);
 

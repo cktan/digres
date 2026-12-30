@@ -2209,28 +2209,41 @@ scenarios have no column store.
 
 ### 1.55 `DROP TABLE` can fail with "no error"
 
-**Open (P2), in progress since 2026-12-30, found by a review of
-`sm/` at `40acb604`, and reproduced in SQL.** `DROP TABLE` fails
-with `could not drop a table: no error` when another session drops a sequence of the
-same schema at the same time. With three sessions that made and
-dropped sequences, 1 of 120 drops of a table failed.
+**Fixed 2026-12-30 (was P2), found by a review of `sm/` at
+`40acb604`, and reproduced in SQL.** `DROP TABLE` failed with
+`could not drop a table: no error` when another session dropped a
+sequence of the same schema at the same time. So did `ALTER TABLE
+... DROP COLUMN`. With 200 sequences in the schema, and two
+sessions that made and dropped one each, about a third of the
+drops failed.
 
-**Cause.** [`drop_owned_sequences()`][drop-owned] lists the names
-of the schema's sequences, and then looks up each one. A sequence
-that is gone by then gives 1 from `cat_get_sequence()`, with no
-error set. The function returns -1 for it. Its second read of the
-record, under the lock, also fails for a sequence that is gone.
-`DROP COLUMN` calls the same function.
-[`reap_orphan_sequences()`][reap-orphans] has the first of the
-two faults.
+**Cause.** `drop_owned_sequences()`
+([`ddl.cc`](sm/sm3/src/ddl/ddl.cc)) had two faults:
 
-**What closes it.** Skip a sequence that is gone, at both reads,
-in both functions. The table to drop cannot own it. The cost is
-nothing. Add an sm3 unit test with a hook between the list and
-the lookup, and a loop of the two drops to `dg/test`.
+1. It listed the names of the schema's sequences, and then looked
+   up each one. A sequence that was gone by then gave 1 from
+   `cat_get_sequence()`, with no error set, and the function
+   returned -1. An older error could still be set: then a `DROP
+   COLUMN` said that the column does not exist. One with `IF
+   EXISTS` then skips a column that exists (by reading alone).
+2. It read the record of an owned sequence again under its lock.
+   That failed if another session had taken the sequence from the
+   table and dropped it.
 
-[drop-owned]: sm/sm3/src/ddl/ddl.cc#L460
-[reap-orphans]: sm/sm3/src/ddl/ddl.cc#L504
+`reap_orphan_sequences()`, the sweep after a drop, had the first
+fault. It then logged a warning, and left its work to the next
+drop.
+
+**Fix.** Both functions list the sequences with their oids
+(`cat_sequences_of()`), and look up no name. So a sequence that
+is renamed meanwhile is not missed either. Both pass over a
+sequence that is gone at either read. The cost is less than
+before: one lookup less for each sequence.
+
+**Tests.** Two cases in `sm/sm3/test/test_sequence.cc`, one for
+each fault, and step 6 of `dg/test/drop_race.sh`. All fail on the
+old code. The mvcc scenarios have no catalog, and a `rel` script
+runs one call at a time.
 
 ### 1.56 An index-only scan gives `0` for a stored `-0`
 

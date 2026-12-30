@@ -459,17 +459,13 @@ static int unreference(session_t *session, uint64_t parent, uint64_t fkey) {
  */
 static int drop_owned_sequences(session_t *session, uint64_t oid,
                                 uint64_t nspoid, int32_t attnum) {
-  std::vector<std::string> names;
-  if (nspoid == nsp_temp || cat_list_sequences(session, nspoid, names) != 0) {
-    return nspoid == nsp_temp ? 0 : -1;
+  if (nspoid == nsp_temp) {
+    return 0;
   }
-  for (const std::string &name : names) {
-    uint64_t q;
+  // By oid: another session can drop or rename one meanwhile.
+  for (const auto &[name, q] : cat_sequences_of(session, nspoid)) {
     sequence_rec_t rec;
-    if (cat_get_sequence(session, nspoid, name, q) != 0) {
-      return -1;
-    }
-    // The names are the shared catalog's: one committed since the
+    // The list is the shared catalog's: one committed since the
     // snapshot has no record there, and this table cannot own it.
     if (cat_get_sequence_rec(session, q, false, rec) != 0) {
       if (sm1::SM_ERR_NOTFOUND == sm1::errnum()) {
@@ -480,8 +476,12 @@ static int drop_owned_sequences(session_t *session, uint64_t oid,
     if (rec.owner != oid || (attnum >= 0 && rec.owner_attnum != attnum)) {
       continue;
     }
-    // Locked and read again: the drop is of the newest record.
+    // Locked and read again: the drop is of the newest record. One that
+    // another session took from this table and dropped is gone.
     if (cat_get_sequence_rec(session, q, true, rec) != 0) {
+      if (sm1::SM_ERR_NOTFOUND == sm1::errnum()) {
+        continue;
+      }
       return -1;
     }
     if (rec.owner == oid && (attnum < 0 || rec.owner_attnum == attnum) &&
@@ -502,16 +502,12 @@ static int drop_owned_sequences(session_t *session, uint64_t oid,
  *    still gone.
  */
 int reap_orphan_sequences(session_t *session, uint64_t nspoid) {
-  std::vector<std::string> names;
-  if (nspoid == nsp_temp || cat_list_sequences(session, nspoid, names) != 0) {
-    return nspoid == nsp_temp ? 0 : -1;
+  if (nspoid == nsp_temp) {
+    return 0;
   }
-  for (const std::string &name : names) {
-    uint64_t q;
+  // By oid: another session can drop or rename one meanwhile.
+  for (const auto &[name, q] : cat_sequences_of(session, nspoid)) {
     sequence_rec_t rec;
-    if (cat_get_sequence(session, nspoid, name, q) != 0) {
-      return -1;
-    }
     // One gone since the list has nothing to reap.
     if (cat_get_sequence_rec(session, q, false, rec) != 0) {
       if (sm1::SM_ERR_NOTFOUND == sm1::errnum()) {
