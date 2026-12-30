@@ -6266,6 +6266,21 @@ two-update `FOR KEY SHARE` test in `dg/test/toast_latest.sh`.
 [lock-row-toast]: dg/src/backend/access/sm/smstore.c#L10909-L11052
 [toast-read]: sm/sm2/src/rel/toast.cc#L127-L148
 
+### dg issue 124: a waiting UPDATE can still miss a new TOAST value
+
+**Open (P1), in progress since 2026-12-30, reproduced at
+`70f41656`.** This is the case of dg issue 121, which its fix did
+not close in full. At READ COMMITTED, B's `UPDATE` waits for A,
+which gives the row a value of 64,000 bytes. After A commits, B
+can fail with `could not read a value stored out of line: toast:
+datum N is not there`.
+
+**Seen.** `dg/test/toast_latest.sh` failed once in a full run, for
+`b = b || 'z'` on a table with an index on `left(b, 10)`. In a
+loop of this case with 8 workers for 45 s, 68 of 1,609 runs
+failed. The cause is not known. It is not dg issue 123, which
+needs two updates of the row.
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
