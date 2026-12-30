@@ -6223,6 +6223,49 @@ lookup if practical.
 [rel-now]: dg/src/backend/access/sm/smstore.c#L3265-L3279
 [rel-form]: dg/src/backend/utils/cache/relcache.c#L1953-L1974
 
+### dg issue 123: `SELECT ... FOR KEY SHARE` fails over a replaced TOAST value
+
+**Open (P2), found by reading at `9803fa9c`.** At READ
+COMMITTED, `SELECT ... FOR KEY SHARE` can fail with
+`could not read a value stored out of line: toast: datum N is not
+there` when two non-key updates touch the row during the
+statement.
+
+**Scenario.**
+
+1. Session B starts a `SELECT ... FOR KEY SHARE` statement (for
+   example, reading multiple rows or sorting) whose statement
+   snapshot is pinned at `T0`.
+2. Session A commits a non-key `UPDATE` that writes a TOASTed
+   value (datum `D1`) to row 2 at `T1 > T0`.
+3. Session B locks row 2 in `SM_LOCKMODE_KS`.
+   [`smstore_lock_row()`][lock-row-toast] calls
+   `sm_tbl_read_latest()` and returns a slot holding the raw
+   22-byte TOAST pointer for `D1`.
+4. Before Session B detoasts that column, Session C commits a
+   non-key `UPDATE` of row 2 at `T2 > T1`. Because
+   `SM_LOCKMODE_NKU` does not conflict with `SM_LOCKMODE_KS`, C
+   succeeds and erases `D1`'s chunks via `sm1::erase_owned()`.
+5. Session B detoasts `D1` in [`toast_read()`][toast-read]: the
+   statement snapshot at `T0` is older than `D1` (`T1`), and the
+   `sm1::view_latest()` fallback at `>= T2` sees `D1` erased. It
+   fails with `SM_ERR_NOTFOUND`.
+
+**Cause.** `smstore_lock_row()` hands back an un-detoasted TOAST
+pointer from `sm_tbl_read_latest()`, assuming the row lock keeps
+the datum alive. `SM_LOCKMODE_KS` does not block
+`SM_LOCKMODE_NKU` updates, so `D1` can be erased before the
+caller detoasts it.
+
+**What closes it.** Detoast any `VARATT_IS_EXTERNAL_SM` column
+from the newest version before returning from
+`smstore_lock_row()` under `LockTupleKeyShare` (or read `D1` at
+the row's commit timestamp rather than `view_latest()`). Add a
+two-update `FOR KEY SHARE` test in `dg/test/toast_latest.sh`.
+
+[lock-row-toast]: dg/src/backend/access/sm/smstore.c#L10909-L11052
+[toast-read]: sm/sm2/src/rel/toast.cc#L127-L148
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
