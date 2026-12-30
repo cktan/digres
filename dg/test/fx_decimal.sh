@@ -29,12 +29,20 @@ socket=$(mktemp -d /tmp/fx-decimal.XXXXXX)
 export TMPDIR=$work PGHOST=$socket PGDATABASE=postgres
 export PATH=$root/ext/pg18.6/install/bin:$PATH
 server=
+# End the server, and remove the run's directory if the test passed: a data
+# directory a run fills the disk. A test that failed keeps it.
 cleanup() {
+  local status=$?
   if [[ -n $server ]]; then
     kill -TERM "$server" 2>/dev/null || true
     wait "$server" || true
   fi
   rmdir "$socket"
+  if (( status == 0 )); then
+    rm -rf "$work"
+  else
+    echo "$(basename "$0" .sh): kept $work"
+  fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -246,7 +254,7 @@ off=$(fail "${stmt//@T/rs_big}")
 # Steps 5 to 7 load too few rows to fill a release sm's row group, so
 # the planner has no statistics, and declines fx.
 if (( release_sm )); then
-  echo "fx_decimal: PASSED, steps 5 to 7 skipped on a release sm ($work)"
+  echo "fx_decimal: PASSED, steps 5 to 7 skipped on a release sm"
   exit 0
 fi
 
@@ -312,4 +320,4 @@ q -c "ANALYZE fx_keys"
 [[ $(explain "SELECT k, count(*) FROM fx_keys GROUP BY k") == 0 ]]
 [[ $(q -c "$stmt") == 700100 ]] || { echo "groups: '$(q -c "$stmt")'"; exit 1; }
 
-echo "fx_decimal: PASSED ($work)"
+echo "fx_decimal: PASSED"

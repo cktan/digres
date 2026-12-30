@@ -56,15 +56,12 @@ void LockTableCommand(LockStmt *lockstmt) {
         rv, lockstmt->mode, lockstmt->nowait ? RVR_NOWAIT : 0,
         RangeVarCallbackForLockTable, &lockstmt->mode);
 
-    /* A table in sm is locked by sm (access/smstore.h). */
-    if (reloid >= FirstNormalObjectId) {
-      Relation rel = relation_open(reloid, NoLock);
-
-      smstore_lock_table(rel, lockstmt->mode, lockstmt->nowait);
-      relation_close(rel, NoLock);
-    } else if (get_rel_relkind(reloid) == RELKIND_VIEW)
+    /* A table or a view in sm is locked by sm (access/smstore.h). */
+    if (reloid >= FirstNormalObjectId)
+      smstore_lock_table(reloid, rv->relname, lockstmt->mode, lockstmt->nowait);
+    if (RELKIND_VIEW == get_rel_relkind(reloid))
       LockViewRecurse(reloid, lockstmt->mode, lockstmt->nowait, NIL);
-    else if (recurse)
+    else if (recurse && reloid < FirstNormalObjectId)
       LockTableRecurse(reloid, lockstmt->mode, lockstmt->nowait);
   }
 }
@@ -181,12 +178,18 @@ static bool LockViewRecurse_walker(Node *node,
 
       Oid relid = rte->relid;
       char relkind = rte->relkind;
-      char *relname = get_rel_name(relid);
+      char *relname;
 
       /* Currently, we only allow plain tables or views to be locked. */
       if (relkind != RELKIND_RELATION && relkind != RELKIND_PARTITIONED_TABLE &&
           relkind != RELKIND_VIEW)
         continue;
+      /*
+       * Only now: a subquery has no relid.  From sm with no lock, as
+       * get_rel_name() may wait for one, which nowait must not.
+       */
+      relname = relid >= FirstNormalObjectId ? smstore_relation_name_now(relid)
+                                             : get_rel_name(relid);
 
       /*
        * We might be dealing with a self-referential view.  If so, we
@@ -211,11 +214,14 @@ static bool LockViewRecurse_walker(Node *node,
         ereport(ERROR,
                 (errcode(ERRCODE_LOCK_NOT_AVAILABLE),
                  errmsg("could not obtain lock on relation \"%s\"", relname)));
+      /* That was sm's lock for a query: now the one lockmode asks for. */
+      if (relid >= FirstNormalObjectId)
+        smstore_lock_table(relid, relname, context->lockmode, context->nowait);
 
       if (relkind == RELKIND_VIEW)
         LockViewRecurse(relid, context->lockmode, context->nowait,
                         context->ancestor_views);
-      else if (rte->inh)
+      else if (rte->inh && relid < FirstNormalObjectId)
         LockTableRecurse(relid, context->lockmode, context->nowait);
     }
 

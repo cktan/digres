@@ -7194,6 +7194,8 @@ source test/copy_alarm.sh
 source test/interrupt_write.sh
 # A statement that waited for a TRUNCATE replaces or drops its new store.
 source test/truncate_wait.sh
+# LOCK TABLE of a view locks what the view reads.
+source test/lock_view.sh
 # Check a check constraint against rows committed after the snapshot.
 source test/check_rr_validate.sh
 # ALTER COLUMN at REPEATABLE READ, and of an identity column.

@@ -3248,6 +3248,21 @@ bool smstore_relation_name(Oid relid, uint64 version, char **name,
 }
 
 /*
+ * The name of relid, a table, an index or a view, as this transaction sees it
+ * now, palloc'd, or NULL if it is gone.  It takes no lock, as get_rel_name()
+ * does to build a descriptor: for a caller that must not wait.
+ */
+char *smstore_relation_name_now(Oid relid) {
+  char *name;
+  Oid nspoid;
+
+  /* No entry is of this version: so the name is always given. */
+  if (!smstore_relation_name(relid, SM_VERSION_OWN, &name, &nspoid))
+    return NULL;
+  return name;
+}
+
+/*
  * Raise the error of a write to rel that sm refused, a unique index holding
  * the key already: PostgreSQL's, naming the index sm names, with the key of
  * the row in slot, all of whose columns are read; sm's words if it names no
@@ -8081,24 +8096,28 @@ void smstore_truncate(Relation rel) {
 }
 
 /*
- * LOCK TABLE on rel, a table in sm: sm's table lock in the mode closest to
- * lockmode, held until the transaction ends.  With nowait, a lock another
- * transaction holds in a mode that conflicts fails at once, as PostgreSQL's.
+ * LOCK TABLE on relid, a table or a view in sm, named relname: sm's lock on it
+ * in the mode closest to lockmode, held until the transaction ends.  With
+ * nowait, a lock another transaction holds in a mode that conflicts fails at
+ * once, as PostgreSQL's.  Of a view, this locks the view alone: the caller
+ * locks what it reads.
  */
-void smstore_lock_table(Relation rel, LOCKMODE lockmode, bool nowait) {
+void smstore_lock_table(Oid relid, const char *relname, LOCKMODE lockmode,
+                        bool nowait) {
   sm_lockmode_t mode = table_lock_mode(lockmode);
   bool blocked = false;
-  sm_tbl_t *tbl = nowait ? try_open_table(RelationGetRelid(rel), mode, &blocked)
-                         : open_table(RelationGetRelid(rel), mode);
+  uint64_t version;
+  sm_tbl_t *tbl =
+      nowait ? try_open_table(relid, mode, &blocked) : open_table(relid, mode);
 
   if (blocked)
-    ereport(ERROR, (errcode(ERRCODE_LOCK_NOT_AVAILABLE),
-                    errmsg("could not obtain lock on relation \"%s\"",
-                           RelationGetRelationName(rel))));
-  if (tbl == NULL)
+    ereport(ERROR,
+            (errcode(ERRCODE_LOCK_NOT_AVAILABLE),
+             errmsg("could not obtain lock on relation \"%s\"", relname)));
+  /* The open took a view's lock too, if free: this waits for none then. */
+  if (NULL == tbl && !lock_view(relid, mode, &version))
     ereport(ERROR, (errcode(ERRCODE_UNDEFINED_TABLE),
-                    errmsg("relation \"%s\" does not exist",
-                           RelationGetRelationName(rel))));
+                    errmsg("relation \"%s\" does not exist", relname)));
 }
 
 /*

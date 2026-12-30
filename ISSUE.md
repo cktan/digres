@@ -5939,9 +5939,8 @@ prove nothing.
 
 ### dg issue 118: LOCK TABLE of a view says it does not exist
 
-**Open (P3), in progress since 2026-12-30, found that day at
-`6e472a96`.** PostgreSQL locks the view, and each table and view
-that its query reads, in the same mode.
+**Fixed 2026-12-30 (was P3).** PostgreSQL locks the view, and
+each table and view that its query reads, in the same mode.
 
 ```sql
 CREATE TABLE t (a int);
@@ -5950,9 +5949,43 @@ BEGIN; LOCK TABLE v;
 -- ERROR: relation "v" does not exist
 ```
 
-**Cause.** `LockTableCommand()` gives each user relation to
-`smstore_lock_table()`, which opens a table in sm. A view is none.
-PostgreSQL's `LockViewRecurse()` is never reached.
+**Cause.** `LockTableCommand()` gave each user relation to
+`smstore_lock_table()`, which opened a table in sm. A view is
+none. PostgreSQL's `LockViewRecurse()` was never reached.
+
+**Fix.** `smstore_lock_table()` locks a view too, and
+`LockViewRecurse()` runs for it. The walk reads each name from sm
+with no lock, as `NOWAIT` must not wait (dg issue 119).
+
+- **What remains**: a view that reads a system catalog is
+  refused, as a `LOCK TABLE` of the catalog itself is.
+
+**Tests.** `dg/test/lock_view.sh`, and 11 statements of
+PostgreSQL's `lock.sql`, whose output is the same. sm has no
+`LOCK TABLE`, so its layers cannot express it.
+
+### dg issue 119: the name of a locked table waits for the lock
+
+**Open (P3), found 2026-12-30, reproduced on `aa7a025f`.** A
+session that prints the name of a table by its oid waits while
+another session holds the table exclusively. PostgreSQL prints it
+at once.
+
+```sql
+-- A:
+BEGIN; LOCK TABLE u;
+-- B, a new session, which waits (16385 is u's oid):
+SELECT 16385::regclass;
+```
+
+**Cause.** `RelationGetClassForm()` builds the relation's
+descriptor if the session has none. The build takes sm's lock IS.
+Each lookup by oid that goes through it can wait in the same way:
+`get_rel_name()`, `get_rel_relkind()`, `get_rel_namespace()`.
+
+**What closes it.** Answer a name, a schema and a kind from sm's
+catalog with no lock when the session has no descriptor, as
+`smstore_relation_name_now()` does for a name.
 
 ## 4. RocksDB: known issues
 

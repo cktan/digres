@@ -224,6 +224,9 @@ struct sm_view_def_t {
   by the view: the rewriter's `AcquireRewriteLocks()` locks
   each by its oid as it expands it, IS through
   `smstore_lock_relation()`.
+- **`LOCK TABLE` of a view** locks the view, and each table and
+  view its query reads, in the mode asked for:
+  `LockViewRecurse()`, through `smstore_lock_table()`.
 
 ## 8. What digres builds on it
 

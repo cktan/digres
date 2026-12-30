@@ -14844,3 +14844,23 @@ measures of the moves into ty, steps 458 to 464.
   up to 19% slower where the table is larger than the processor's
   cache ([`TUPLE_PLAN.md`](../sm/TUPLE_PLAN.md) §4.4).
 - **Test**: `test/fetch_columns.sql`.
+
+## 528. `LOCK TABLE` of a view
+
+- **Was**: it failed with `relation "v" does not exist` (dg issue
+  118 in ISSUE.md). `LockTableCommand()` opened each user
+  relation as a table in sm.
+- **Now**: `smstore_lock_table()` locks a view too, and
+  PostgreSQL's `LockViewRecurse()` runs for a view in sm. It
+  locks each table and view that the query reads, in the same
+  mode, by the privileges of the view's owner, or of the caller
+  with `security_invoker`.
+- With `NOWAIT` the walk must not wait. `get_rel_name()` can, as
+  it builds a descriptor under sm's lock. So the walk reads the
+  name from sm with no lock (`smstore_relation_name_now()`).
+- **Test**: `test/lock_view.sh`, in group 4 of `server.sh`, and
+  the 11 statements of pgregress's `lock.sql` that were taken
+  out.
+- `test/fx_scan.sh`, `fx_decimal.sh` and `estimate_drift.sh` now
+  remove their data directory when they pass. Each run left
+  26 to 105 MB behind.

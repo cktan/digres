@@ -37,12 +37,20 @@ work=$(mktemp -d "$root/bench/build/estimate-drift/test.XXXXXX")
 socket=$(mktemp -d /tmp/estimate-drift.XXXXXX)
 export TMPDIR=$work PGHOST=$socket PGDATABASE=postgres
 server=
+# End the server, and remove the run's directory if the test passed: a data
+# directory a run fills the disk. A test that failed keeps it.
 cleanup() {
+  local status=$?
   if [[ -n $server ]]; then
     kill -TERM "$server" 2>/dev/null || true
     wait "$server" || true
   fi
   rmdir "$socket"
+  if (( status == 0 )); then
+    rm -rf "$work"
+  else
+    echo "$(basename "$0" .sh): kept $work"
+  fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -176,7 +184,7 @@ got=$(plan_rows "SELECT * FROM clustered WHERE skew = 12345")
 # sm's 30 row groups of this table sample 900 rows, 9 for a range, and
 # the 32 wide rows fill no row group.
 if (( release_sm )); then
-  echo "estimate_drift: PASSED, the ranges and the wide rows skipped on a release sm ($work)"
+  echo "estimate_drift: PASSED, the ranges and the wide rows skipped on a release sm"
   exit 0
 fi
 for lo in $(seq 5000 14500 280500); do
@@ -197,4 +205,4 @@ q -c "ANALYZE wide"
 got=$(q -c "SELECT count(*) || ' ' || (min(avg_width) >= 1800) FROM pg_stats('wide')")
 [[ $got == "40 true" ]] || { echo "wide: columns and widths $got, want 40 true"; exit 1; }
 
-echo "estimate_drift: PASSED ($work)"
+echo "estimate_drift: PASSED"

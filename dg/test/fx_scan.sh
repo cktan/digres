@@ -27,12 +27,20 @@ socket=$(mktemp -d /tmp/fx-scan.XXXXXX)
 export TMPDIR=$work PGHOST=$socket PGDATABASE=postgres
 export PATH=$root/ext/pg18.6/install/bin:$PATH
 server=
+# End the server, and remove the run's directory if the test passed: a data
+# directory a run fills the disk. A test that failed keeps it.
 cleanup() {
+  local status=$?
   if [[ -n $server ]]; then
     kill -TERM "$server" 2>/dev/null || true
     wait "$server" || true
   fi
   rmdir "$socket"
+  if (( status == 0 )); then
+    rm -rf "$work"
+  else
+    echo "$(basename "$0" .sh): kept $work"
+  fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -656,4 +664,4 @@ if q -c "SELECT sum(a) FROM fx_est HAVING count(*) > 0" > /dev/null; then
   exit 1
 fi
 
-echo "fx_scan: PASSED ($work)"
+echo "fx_scan: PASSED"
