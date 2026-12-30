@@ -2522,6 +2522,63 @@ that PostgreSQL does, which is true only for `int4` and `float8`.
 `ty/test/test_tochar.cc` and `dg/test/select_tonum_ops.sql` pin
 the output.
 
+### 1.68 FX scans and joins check dictionary codes of dead rows
+
+**Open. Reproduced 2026-12-30.** The contract for `fx_batch_t`
+in [fx.h](fx/include/fx.h) says FX skips dead row values.
+It leaves unclear whether a dead row needs a valid code.
+
+1. Supply an `i64` dictionary with one value, 42.
+2. Give it codes `[0, 0]` and mark only the second row dead.
+3. Project the column or join the batch to itself on it.
+   Both calls succeed.
+4. Change only the second code to 1. Both calls now fail
+   with `FX_ERR_INVALID` and "a dictionary code is out of range".
+
+[gather](fx/src/fx_exec.cc) and [pull](fx/src/fx_join.cc)
+check and copy every entry before they exclude dead rows.
+
+**What closes it.** Skip dead rows during dictionary
+decoding in both paths. Test that each returns one row and
+that the same invalid code on a live row still fails.
+If all codes must be valid, document and test that rule.
+
+### 1.69 FX gives conflicting rules for filters on computed columns
+
+**Open. Found by inspection 2026-12-30.** In
+[fx.h](fx/include/fx.h), `fx_calc_t` says a filter can name
+a computed column. The same header limits `fx_plan_t` filters
+to source columns. For a plan with one source column and one
+computed column, [fx_plan_check](fx/src/fx_plan.cc) rejects
+`filter_cols = {1}`. [prepare_batch](fx/src/fx_exec.cc) runs
+the filter before it computes columns.
+
+**What closes it.** Remove the filter from the list of
+consumers in the comment for `fx_calc_t`.
+
+### 1.70 A clean reopen can lose the final sequence value
+
+**Open. Reproduced 2026-12-30** with the debug sm1 library.
+[sm1.h](sm/sm1/include/sm1.h) promises that a clean close
+keeps the sequence position. Let M be `UINT64_MAX`.
+
+1. Create a persistent sequence starting at M − 1 by 1.
+2. Draw M − 1. Close the database cleanly and reopen it.
+3. Call `nextseq()`. It reports exhaustion instead of M.
+4. Repeat with a fresh sequence and draw both values before
+   closing. After reopening, `lastseq()` gives M − 1, not M.
+
+In [db.cc](sm/sm1/src/db.cc), the same lease limit M means
+both that M is next and that the sequence is exhausted.
+`keep_seq_positions()` skips both states. On reopen,
+`db_next_seq()` treats M as exhausted. Before a draw,
+`db_last_seq()` subtracts the increment from the limit.
+
+**What closes it.** Distinguish the two states on disk.
+Test both clean reopen cases and a last value below M
+with an increment above one. Verify that crash recovery
+never issues a value twice.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
