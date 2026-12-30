@@ -2573,6 +2573,52 @@ TEST_CASE("a build that waits on a transaction holds no one else up") {
   CHECK(state_of(f, jobs_owner) == sm3::index_state_t::valid);
 }
 
+TEST_CASE("a wait that races the drop of its index finds no such index") {
+  // Verify the wait sees the table and the index's state together: a drop
+  // between the two is SM_ERR_NOTFOUND, not a build that never comes
+  // (ISSUE.md 1.50).
+  // 1. The builder is started. An index is created, and its build ends.
+  // 2. A thread waits for it over and over, which returns 0, while the
+  //    index is dropped.
+  // 3. The wait that finds it gone says SM_ERR_NOTFOUND.
+  // 4. Many rounds, as the drop has to come between two reads.
+  jobs_t f;
+  f.builder(1, 10);
+  int wrong = 0;
+  std::string why;
+  for (int round = 0; round < 300; round++) {
+    // 1.
+    uint64_t oid = late_on(f, "jobs_owner", 2);
+    REQUIRE_MESSAGE(sm3::builder_wait(f.a, f.jobs, oid) == 0, sm1::errmsg());
+    // 2.
+    std::atomic<int> waits{0};
+    int err = 0;
+    std::string msg;
+    std::thread waiter([&] {
+      while (sm3::builder_wait(f.b, f.jobs, oid) == 0) {
+        waits++;
+      }
+      err = sm1::errnum();
+      msg = sm1::errmsg();
+    });
+    while (waits == 0) {
+      std::this_thread::yield();
+    }
+    start(f.a);
+    int rc = sm3::drop_index(f.a, f.jobs, oid);
+    rc = rc == 0 ? sm3::commit(f.a) : rc;
+    waiter.join();
+    REQUIRE(rc == 0);
+    // 3.
+    if (err != sm1::SM_ERR_NOTFOUND) {
+      wrong++;
+      why = msg;
+    }
+  }
+  INFO(why);
+  CHECK(wrong == 0);
+}
+
 TEST_CASE("more builds than workers all end, a few at a time") {
   // Verify the queue holds what the workers cannot take yet.
   // 1. The builder is started with two workers. 60 rows are committed.

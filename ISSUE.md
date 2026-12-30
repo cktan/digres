@@ -2000,38 +2000,41 @@ a regression test in `sm/sm1/test/test_gc.cc` and `dg/test/`.
 [check-fkey-rows]: dg/src/backend/access/sm/smstore.c#L6821
 [toast-read]: sm/sm2/src/rel/toast.cc#L128
 
-### 1.50 `CREATE INDEX` that loses a race to `DROP TABLE` gives an internal error
+### 1.50 `CREATE INDEX` that loses a race to a `DROP` gives an internal error
 
-**Open (P3), in progress since 2026-12-30, seen and reproduced
-that day at `d32de226`.** If
-another session drops the table while `CREATE INDEX` waits for
-its build, the statement can fail with `could not create index
-"dd_k_a_idx": index wait: no build of the index is running`. The
-user expects `relation "dd_k" does not exist`. No other harm was
-seen: the table is gone either way.
+**Fixed 2026-12-30 (was P3). Seen and reproduced that day at
+`d32de226`.** `CREATE INDEX` could fail with `could not create
+index "dd_k_a_idx": index wait: no build of the index is
+running`, if another session dropped the index or its table at
+that moment. `dg/test/ddl_deadlock.sh` failed for it now and
+then. The message of `fd217ff5` calls this issue 1.49, by
+mistake.
 
-**It fails the suite now and then.** `dg/test/ddl_deadlock.sh`,
-"DDL at once: beside a DROP", does not take that error. It failed
-one run of the full suite. The message of `fd217ff5` calls this
-issue 1.49, by mistake.
+**Cause.** This issue first gave another cause, which was wrong:
+no one can read the catalog's map between a commit in sm1 and its
+publish. The build had ended well. Then
+[`builder_wait()`][bw-wait] did this:
 
-**Seen.** That step alone, for 2 s a round, with 3 or 4 servers
-at once: 3 of 156 rounds, of about 13,000 replies each.
+1. It found no build of the index in `active`.
+2. It read the table's definition, which had the index still.
+3. The `DROP` published. The index lost its state.
+4. It read the index's state. No state reads as pending, so it
+   reported a pending index that no one builds.
 
-**Cause.** By reading [`builder_wait()`][bw-wait] alone:
+**Fix.** It reads the state first, and then the definition. A
+drop between the two shows in the definition, and the wait gives
+`SM_ERR_NOTFOUND`. `CREATE INDEX` then succeeds: the index was
+made, and dropped after.
 
-1. The `DROP` commits in sm1. The catalog's map in memory still
-   has the table.
-2. The worker finds that the table is gone, and gives the build
-   up. It takes the index out of `active`.
-3. The waiter finds no build in `active`. It reads the map, which
-   has the index still, as pending. Nothing changed between its
-   two looks, so it reports that no build is running.
+**Seen.** On the old code, 9 of 300 rounds of the new unit test
+fail. On two servers for 50 s, where sessions make and drop one
+index, 15 of 26,294 `CREATE INDEX` failed so. After the fix, 0 of
+3,000 rounds and 0 of 26,351 did.
 
-**What closes it.** The waiter must tell an index that is gone
-from one with no build, such as by a look at the catalog as last
-committed before it reports the error. dg then gives the error of
-a missing table.
+**Test.** `sm/sm3/test/test_table.cc`, "a wait that races the
+drop of its index finds no such index". In dg,
+`ddl_deadlock.sh` runs the race already. An mvcc scenario has no
+index build, and `rel` calls the same function.
 
 [bw-wait]: sm/sm3/src/builder/builder.cc#L411
 

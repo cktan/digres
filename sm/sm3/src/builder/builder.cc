@@ -424,6 +424,10 @@ int builder_wait(session_t *session, uint64_t table, uint64_t oid) {
       gen = b.gen;
       active = b.active.count({cat, oid}) != 0;
     }
+    // The state before the definition: an index that is gone has no state,
+    // which reads as pending. If a drop comes between the two, the
+    // definition says so.
+    index_status_t st = cat_get_index_state(cat, oid);
     std::shared_ptr<const table_def_t> d = cat_get_table(cat, table);
     const index_def_t *x = nullptr;
     if (d) {
@@ -438,7 +442,6 @@ int builder_wait(session_t *session, uint64_t table, uint64_t oid) {
                          "index wait: no index " + std::to_string(oid) +
                              " on table " + std::to_string(table));
     }
-    index_status_t st = cat_get_index_state(cat, oid);
     if (st.state == index_state_t::valid) {
       return 0;
     }

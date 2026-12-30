@@ -441,7 +441,11 @@ the commit of `CREATE INDEX` (`smstore_wait_indexes()`).
   `SM_ERR_INVALID`: a build a detach cut short, or one given up.
   An index is queued before it is published, so one seen pending
   and not active has none coming.
-- **A missing table or index** fails with `SM_ERR_NOTFOUND`.
+- **A missing table or index** fails with `SM_ERR_NOTFOUND`. The
+  wait reads the index's state first, and then the table's
+  definition. A dropped index has no state, which reads as
+  pending, so a drop between the two reads must show in the
+  second.
 
 The wait reads a generation count first. Any change after that
 wakes it, so it cannot miss the end of a build.
