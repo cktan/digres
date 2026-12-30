@@ -490,13 +490,13 @@ TEST_CASE(
   sm2::tree::cursor_t c;
   sm2::tree::cursor_open(tree, c, nullptr, true, nullptr, true);
   std::string_view k, v;
-  std::vector<bool> leaf_cut;
+  std::vector<uint8_t> leaf_cut;
   while (0 == sm2::tree::cursor_next(c, k, v)) {
     REQUIRE(3u == v.size());
     CHECK(sm2::tree::entry_in_doubt(v));
     leaf_cut.push_back(0 != (v[0] & sm2::tree::entry_cut));
   }
-  CHECK(leaf_cut == std::vector<bool>{true, false});
+  CHECK(leaf_cut == std::vector<uint8_t>{1, 0});
 
   sm2::index_scan_t *scan = nullptr;
   REQUIRE(sm2::idx_scan(ix, nullptr, nullptr, scan) == 0);

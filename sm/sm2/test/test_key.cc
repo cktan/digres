@@ -613,7 +613,7 @@ TEST_CASE(
         {&sm2::type_int4, -1, nullptr, rng() % 2 == 0, rng() % 2 == 0}};
     std::vector<std::string> texts, ints;
     std::vector<std::string> whole, cut_keys;
-    std::vector<bool> cuts;
+    std::vector<uint8_t> cuts;
     for (int r = 0; r < 60; r++) {
       std::string t(rng() % 30, 'a');
       for (char &c : t) {

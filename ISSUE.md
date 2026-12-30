@@ -3685,17 +3685,35 @@ was timed with other settings, and the query with the best ones.
 
 ### 2.24 An insert allocates a `std::vector<bool>` for each row
 
-**Open (P3), in progress since 2026-12-30, found by a review of
-`sm/` at `40acb604`, not measured.** [`insert_row()`][insert-row]
-makes a `std::vector<bool>`, with a flag for each index, for every row it
-inserts. It is a `malloc()` and a `free()` a row, and
-`CLAUDE.md` does not allow the type.
+**Fixed 2026-12-30 (was P3), found by a review of `sm/` at
+`40acb604`.** `insert_row()`
+([`table.cc`](sm/sm3/src/table/table.cc)) made a
+`std::vector<bool>` for every row it inserted, with a flag for
+each index. The flag says whether the entry goes in the row's own
+write. `CLAUDE.md` does not allow the type.
 
-**What closes it.** Keep a `std::vector<uint8_t>` in the table's
-handle, and use it again for each row. `test_key.cc`,
-`test_cg.cc` and `test_index.cc` of sm2 use the type too.
+**Fix.** `entry_with_row()` works out the flag from the index
+each time, so there is no vector. The callback that makes the
+entries now holds two references, not three, and a
+`std::function` holds two with no allocation of its own.
 
-[insert-row]: sm/sm3/src/table/table.cc#L821
+`tbl_insert()` in one session, 1,000 rows of three `int4` a
+transaction, release build. The time is the mean of the best of
+three runs:
+
+| Secondary indexes | Allocations before | After | Time before | After |
+| --- | --- | --- | --- | --- |
+| 0 | 8 | 7 | 2.93 µs | 2.92 µs |
+| 1 | 20 | 18 | 7.46 µs | 7.31 µs |
+| 2 | 30 | 28 | 8.61 µs | 8.45 µs |
+| 4 | 48 | 46 | 10.35 µs | 9.90 µs |
+
+`test_key.cc`, `test_cg.cc` and `test_index.cc` of sm2 do not use
+the type now either. `fx/src/fx_text.cc` still does, three times,
+and `ty` does (issue 1.66).
+
+**Tests.** The rows and entries do not change. The tests of sm3
+and dg insert with each kind of index.
 
 ## 3. digres: known issues
 

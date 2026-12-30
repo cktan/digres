@@ -347,6 +347,16 @@ bool maintained(const sm3::table_t *t, size_t i) {
 }
 
 /*
+ * Whether a new row's entry in index i of t can go in the row's own
+ * write: a non-unique LSM entry's key ends with its row's, so no one
+ * else writes it (../INSERT_BATCH_PLAN.md).
+ */
+bool entry_with_row(const sm3::table_t *t, size_t i) {
+  const sm3::index_def_t &x = t->def->indexes[i];
+  return maintained(t, i) && !x.tree && !x.unique;
+}
+
+/*
  * A write of a row that failed: -1, and for a key the primary key
  * holds already, the index in sm1::errdup(), as add_entry says it.
  */
@@ -816,22 +826,19 @@ int insert_row(table_t *table, std::span<const sm2::datum_t> values,
   // A pointer the caller gave is fetched for the indexes that need
   // its value; the row stores a copy of its own.
   image_t row(vals_t{values, isnull});
-  // A non-unique LSM entry's key ends with its row's, so no one else
-  // writes it: it goes in the row's own write (../INSERT_BATCH_PLAN.md).
-  std::vector<bool> with_row(table->indexes.size(), false);
+  // Whether an entry goes in the row's own write.
   bool any = false;
   if (reserved == 0 && !table->def->column_store &&
       sm2::rel_chained(table->rel)) {
-    for (size_t i = 0; i < table->indexes.size(); i++) {
-      const sm3::index_def_t &x = table->def->indexes[i];
-      with_row[i] = maintained(table, i) && !x.tree && !x.unique;
-      any = any || with_row[i];
+    for (size_t i = 0; i < table->indexes.size() && !any; i++) {
+      any = entry_with_row(table, i);
     }
   }
+  // Two references, which a std::function holds with no allocation.
   const sm2::row_entries_fn entries = [&](std::string_view row_key,
                                           std::vector<sm1::put_t> &puts) {
     for (size_t i = 0; i < table->indexes.size(); i++) {
-      if (!with_row[i]) {
+      if (!entry_with_row(table, i)) {
         continue;
       }
       entry_t e;
@@ -862,7 +869,7 @@ int insert_row(table_t *table, std::span<const sm2::datum_t> values,
     return row_failed(table);
   }
   for (size_t i = 0; i < table->indexes.size(); i++) {
-    if (!maintained(table, i) || with_row[i]) {
+    if (!maintained(table, i) || (any && entry_with_row(table, i))) {
       continue;
     }
     entry_t e;

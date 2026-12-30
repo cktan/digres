@@ -50,7 +50,7 @@ std::string key(const sm2::type_t &t, std::string_view s) {
 
 /* Values from datums, with nulls where null[i] is set. */
 std::vector<sm2::cg_value_t> values(const std::vector<std::string> &d,
-                                    const std::vector<bool> &null = {}) {
+                                    const std::vector<uint8_t> &null = {}) {
   std::vector<sm2::cg_value_t> v;
   for (size_t i = 0; i < d.size(); i++) {
     v.push_back({d[i], i < null.size() && null[i]});
@@ -507,7 +507,7 @@ TEST_CASE("a CG of each type reads back as arrays") {
         }
         // 3. The nulls.
         for (int nulls = 0; nulls < 4; nulls++) {
-          std::vector<bool> null;
+          std::vector<uint8_t> null;
           for (uint32_t i = 0; i < n; i++) {
             null.push_back(1 == nulls   ? i % 7 == 0
                            : 2 == nulls ? i != n / 2
