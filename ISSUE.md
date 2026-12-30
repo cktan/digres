@@ -2107,9 +2107,9 @@ commit.
 
 ### 1.53 Committed rows are lost: an OLD id is used again after a restart
 
-**Open (P0), found by a review of `sm/` at `40acb604`, and
-reproduced in SQL.** An `UPDATE` that rolls back can delete rows
-that other transactions committed. It needs a `VACUUM` and a
+**Open (P0), in progress since 2026-12-30, found by a review of
+`sm/` at `40acb604`, and reproduced in SQL.** An `UPDATE` that
+rolls back can delete rows that other transactions committed. It needs a `VACUUM` and a
 restart before it, and no crash.
 
 **To reproduce.**
