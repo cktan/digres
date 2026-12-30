@@ -17449,8 +17449,8 @@ static void RangeVarCallbackForTruncate(const RangeVar *relation, Oid relId,
                            relation->relname)));
 
   /* Its row of pg_class, from its descriptor: a user's relation has none. */
-  if (!RelationGetClassForm(relId, &form)) /* should not happen */
-    elog(ERROR, "cache lookup failed for relation %u", relId);
+  if (!RelationGetClassForm(relId, &form))
+    return; /* dropped since its name was found: it is looked up again */
 
   truncate_check_rel(relId, &form);
   truncate_check_perms(relId, &form);
@@ -17469,8 +17469,8 @@ void RangeVarCallbackOwnsRelation(const RangeVar *relation, Oid relId,
     return;
 
   /* From the descriptor: a user's relation has no pg_class row. */
-  if (!RelationGetClassForm(relId, &form)) /* should not happen */
-    elog(ERROR, "cache lookup failed for relation %u", relId);
+  if (!RelationGetClassForm(relId, &form))
+    return; /* dropped since its name was found: it is looked up again */
 
   if (!object_ownercheck(RelationRelationId, relId, GetUserId()))
     aclcheck_error(ACLCHECK_NOT_OWNER,

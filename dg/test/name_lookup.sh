@@ -18,7 +18,9 @@
 # 7. For 5 s, one session makes and drops a table, over and over, while three
 #    others TRUNCATE it as a role with no privilege: each is told that it may
 #    not, or that there is no such table, and never that the table "is not a
-#    table", as a lookup that took it for a view would say (dg issue 122).
+#    table", as a lookup that took it for a view would say (dg issue 122). A
+#    fourth asks for an index on it. None gets an internal error, as a check
+#    that finds the table gone gave (dg issue 125).
 # Sourced by server.sh, using its server and held sessions.
 
 # The names that the oids of the table, the index and the view print as, in
@@ -85,11 +87,19 @@ for n in 1 2 3; do
       > "$work/nl_look$n.out" 2>&1 &
   nl_pids+=($!)
 done
+{ echo 'set role nl_r;' && yes 'create index on nl_k (a);'; } |
+  timeout 5 psql -X -A -t -h "$work" -p "$port" -d postgres \
+    > "$work/nl_look4.out" 2>&1 &
+nl_pids+=($!)
 wait "${nl_pids[@]}"
-cat "$work"/nl_look[123].out > "$work/nl_look.out"
+cat "$work"/nl_look[1234].out > "$work/nl_look.out"
 grep -q 'permission denied for table nl_k' "$work/nl_look.out" ||
   fail "name lookup: no TRUNCATE met the table"
 got=$(grep -c 'is not a table' "$work/nl_look.out")
 [ "$got" = 0 ] || fail "name lookup: a dropped table taken for a view: $got"
+grep -q 'must be owner of table nl_k' "$work/nl_look4.out" ||
+  fail "name lookup: no CREATE INDEX met the table"
+got=$(grep 'cache lookup failed' "$work/nl_look.out" | sort | uniq -c | head -3)
+[ -z "$got" ] || fail "name lookup: an internal error: $got"
 local_psql -c 'drop table if exists nl_k' -c 'drop role nl_r' \
   >> "$work/nl.log" 2>&1

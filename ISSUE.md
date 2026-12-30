@@ -6280,25 +6280,71 @@ mvcc and rel cannot express it.
 
 ### dg issue 125: `TRUNCATE` that loses a race to `DROP` gives an internal error
 
-**Open (P3), in progress since 2026-12-30, reproduced at
-`6309bb4a`.** A statement that finds a table by its name, and then reads its form by oid, fails with
-`cache lookup failed for relation N` if another session drops the
-table between the two. That is an internal error (`XX000`), where
-the user expects `relation "kt" does not exist`.
+**Fixed 2026-12-30 (was P3). Reproduced at `6309bb4a`.** A
+statement that finds a table by its name, and then checks it by
+oid before it locks it, failed with `cache lookup failed for
+relation N` if another session dropped the table between the two.
+That is an internal error (`XX000`).
 
-**Seen.** One session made and dropped a table, and three ran
-`TRUNCATE` on it, for 20 s: 1,626 of 650,445 replies.
-PostgreSQL 18.6 gave none in 12 s of the same.
+**Seen.** One session made and dropped a table, and three sent
+the statement, for 5 s, as a role with no privilege. PostgreSQL
+18.6 gives no such error in 4 s of any of them.
 
-**Cause.** By reading: the callback of `TRUNCATE` in
-`tablecmds.c` calls `RelationGetClassForm()`, and raises an
-`elog()` marked "should not happen" if there is no such relation.
-sm's catalog is read as last committed at each call, so it does
-happen. `RangeVarCallbackOwnsRelation()` has the same lines.
+| Statement | internal errors before | after |
+| --- | --: | --: |
+| `TRUNCATE` | 477 | 0 |
+| `CREATE INDEX` | 464 | 0 |
+| `LOCK TABLE` | 5 | 0 |
+| `ALTER TABLE` | 2 | 0 |
 
-**What closes it.** Return from the callback if the relation is
-gone, as `RangeVarCallbackForLockTable()` does, so that the lock
-that follows reports it.
+`ALTER TABLE ... RENAME`, `DROP TABLE` and `SELECT` gave none
+before either.
+
+**Cause.** sm's catalog is read as last committed at each call.
+PostgreSQL's checks take it that a name just found has its row of
+`pg_class`.
+
+**Fix.**
+
+- The checks of `TRUNCATE` and `CREATE INDEX` return if the table
+  is gone. The name is looked up again after the lock, and the
+  error is `relation "kt" does not exist`.
+- The check of `LOCK TABLE` reads the kind and the persistence in
+  one lookup, not two.
+- `object_ownercheck()` of a relation that is gone says `relation
+  with OID N does not exist` (`42P01`), as PostgreSQL's check of
+  a privilege does. A few statements a race still get this one.
+
+**Test.** `dg/test/name_lookup.sh`, in the race of dg issue 122.
+sm's tests cannot express it, as the checks are dg's.
+
+### dg issue 126: `ALTER TABLE` and `CREATE INDEX` deadlock with a `DROP` of the one table
+
+**Open (P3), reproduced at `2056aa51`.** Two statements that each
+name one table should wait for each other. Here one can fail with
+`deadlock detected`, and `ALTER TABLE` also with `could not open
+relation with OID N` (`XX000`), or `could not add a column: table
+N does not exist`.
+
+**Seen.** One session ran `CREATE TABLE kt` and `DROP TABLE kt`,
+and three the statement, as a superuser, for 4 s. PostgreSQL 18.6
+gives none of these in 4 s.
+
+| Statement | deadlock | no relation with OID | table N |
+| --- | --: | --: | --: |
+| `CREATE INDEX` | 333 | 0 | 0 |
+| `ALTER TABLE ... ADD COLUMN` | 216 | 174 | 153 |
+
+**Cause, by reading alone.** `AlterTableLookupRelation()` finds
+the table with no lock, by design: sm's DDL takes the lock later.
+So a table that is dropped meanwhile is an error by oid. The
+deadlocks look like a weaker lock that two sessions hold, and
+that both raise to an exclusive one. That is not verified.
+
+**What closes it.** Take the lock that the statement ends with
+when the name is looked up, as PostgreSQL does. The comment in
+`AlterTableLookupRelation()` says why it is not so today: a `NOT
+NULL` column with no default asks for the lock without waiting.
 
 ## 4. RocksDB: known issues
 

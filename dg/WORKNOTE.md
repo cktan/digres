@@ -14952,3 +14952,16 @@ measures of the moves into ty, steps 458 to 464.
   committed, at each call. Take what belongs together from one
   call.
 - **Test**: `test/name_lookup.sh`.
+
+## 536. A check before the lock allows for a dropped table
+
+- **Was**: `TRUNCATE`, `CREATE INDEX`, `LOCK TABLE` and `ALTER
+  TABLE` gave an internal error if another session dropped the
+  table after its name was found (dg issue 125 in ISSUE.md).
+- **Now**: the callbacks of `RangeVarGetRelidExtended()` return
+  if `RelationGetClassForm()` finds nothing, and the name is
+  looked up again. `object_ownercheck()` raises `42P01` for a
+  relation that is gone.
+- **Rule**: a callback of `RangeVarGetRelidExtended()` holds no
+  lock, so any lookup by oid in it may find nothing.
+- **Test**: `test/name_lookup.sh`.
