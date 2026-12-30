@@ -1268,7 +1268,8 @@ files. No test in dg, which aborts by design.
 
 ### 1.31 A crash test of the spare logs can fail while it copies
 
-**Open (P3), seen 2026-12-28** at `64493dd9`, debug build, once,
+**Open (P3), in progress since 2026-12-30, seen 2026-12-28** at
+`64493dd9`, debug build, once,
 with all ten suites running at once. 30 runs of the test alone
 passed.
 
@@ -2076,7 +2077,8 @@ before: `RENAME` and `CREATE INDEX` were compared too.
 
 ### 1.52 `sm1::view_snapshot()` treats `visible_ts == 0` as off
 
-**Open (P3), found by reading `40acb604`.** `session_t::view_ts`
+**Open (P3), in progress since 2026-12-30, found by reading
+`40acb604`.** `session_t::view_ts`
 ([`session.h`][sess-view-ts]) uses `0` to mean that
 `sm1::view_snapshot()` is off. A freshly created database opens
 with `db->visible_ts == 0` ([`db.cc`][db-vis-ts]) until its first
