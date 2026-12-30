@@ -121,8 +121,9 @@ static int read_chunks(sm1::session_t *session, const toast_ptr_t &p,
  * Read a datum from its chunks; see toast.h.
  * 1. Read the chunks as the transaction sees the store.
  * 2. None there: the pointer may be of a row read at its newest
- *    version, whose writer committed after the snapshot. Read them at
- *    the newest state. A datum never changes, so what is there is it.
+ *    version, whose writer committed after the snapshot. Read each
+ *    chunk as that writer left it, though a later one may have erased
+ *    it since. A datum never changes, so what is there is it.
  */
 int toast_read(sm1::session_t *session, const toast_ptr_t &p,
                std::string &out) {
@@ -133,13 +134,17 @@ int toast_read(sm1::session_t *session, const toast_ptr_t &p,
   }
   // 2.
   if (data.empty()) {
-    bool was = false;
-    if (sm1::view_latest(session, true, &was) != 0) {
-      return -1;
-    }
-    defer { sm1::view_latest(session, was); };
-    if (read_chunks(session, p, data) != 0) {
-      return -1;
+    std::string chunk;
+    for (uint32_t seq = 0; seq < chunk_count(p.len); seq++) {
+      int rc =
+          sm1::read_unseen(session, p.storeid, chunk_key(p.id, seq), chunk);
+      if (rc < 0) {
+        return -1;
+      }
+      if (rc != 0) {
+        break;
+      }
+      data += chunk;
     }
   }
   if (data.empty()) {

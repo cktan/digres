@@ -2029,6 +2029,22 @@ int read_newest(session_t* session, uint64_t storeid, std::string_view key,
                 rawpin_t* pin, std::string_view& data, uint64_t& writer);
 
 /*
+ * The newest live version of key in storeid that another transaction
+ * committed after the snapshot, whatever erased it since: 0 with its row
+ * copied into data, or 1 if there is none. For a key that is written
+ * once and then only erased, as a chunk of a value out of line, that a
+ * row read at its newest version names: the row's next writer may have
+ * erased it already. The version is there: GC keeps what committed
+ * after a snapshot that is held (../GC.md §4.1). A versioned key only.
+ * Locks nothing.
+ *
+ * Errors: SM_ERR_INVALID, SM_ERR_NOTFOUND (store), SM_ERR_NOTRANS,
+ * SM_ERR_PREPARED, SM_ERR_CORRUPT, SM_ERR_IO.
+ */
+int read_unseen(session_t* session, uint64_t storeid, std::string_view key,
+                std::string& data);
+
+/*
  * Wait until the transaction writer, which sm1::read_newest named,
  * ends, or rolls back to a savepoint, as a write waits for a row's
  * uncommitted version: cut short as every wait is, and in the

@@ -33,9 +33,10 @@ int toast_erase(sm1::session_t *session, const toast_ptr_t &p);
 
 /*
  * Read the datum p names into out, as the transaction sees the store,
- * or else at the newest state, for a row read at its newest version:
- * SM_ERR_NOTFOUND if none of it is there, SM_ERR_CORRUPT if its chunks
- * do not make its length.
+ * or else as a transaction committed since the snapshot wrote it, erased
+ * since or not, for a row read at its newest version: SM_ERR_NOTFOUND if
+ * none of it is there, SM_ERR_CORRUPT if its chunks do not make its
+ * length.
  */
 int toast_read(sm1::session_t *session, const toast_ptr_t &p, std::string &out);
 

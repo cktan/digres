@@ -2430,6 +2430,16 @@ committed or this transaction's own; 1 if it is gone; 2 if
 another transaction still running wrote it, `writer` set to
 it. Locks nothing.
 
+### int sm1::read_unseen(sm1::session_t* session, uint64_t storeid, std::string_view key, std::string& data)
+
+The newest live version of a versioned `key` that another
+transaction committed after the snapshot, whatever erased it
+since: 0 with its row copied into `data`, or 1 if there is none.
+It is for a key that is written once and then only erased, as a
+chunk of a value out of line
+([`../ROWSTORE.md`](../ROWSTORE.md#55-reads-past-the-snapshot)
+§5.5). Locks nothing.
+
 ### int sm1::wait_writer(sm1::session_t* session, uint64_t writer)
 
 Wait until `writer`, which `sm1::read_newest` named, ends, or

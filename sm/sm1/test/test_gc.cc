@@ -229,6 +229,65 @@ TEST_CASE("a read committed write past a newer commit survives compaction") {
   sm1::closedb(w);
 }
 
+TEST_CASE(
+    "read_unseen: a version committed after the snapshot, though erased") {
+  // Verify that sm1::read_unseen reads a key that another transaction
+  // wrote after the reader's snapshot and a later one erased, and that
+  // GC keeps the version while the reader runs: a chunk of a value out
+  // of line is read so (../TOAST.md §2.9).
+  // For a reader R at each level:
+  // 1. Commit "old". R begins and reads it. For it and for a key never
+  //    written, read_unseen finds none.
+  // 2. W inserts "k": none while W runs, its value once W commits.
+  // 3. X erases "k", and commits. Compact. R still finds the value, and
+  //    sm1::read finds none.
+  // 4. R inserts "own": a version of its own is not found.
+  // 5. R's next transaction, whose snapshot is past the erase, finds
+  //    none of "k".
+  gc_fixture_t f;
+  sm1::session_t *w = f.open(), *r = f.open();
+  auto unseen = [&](const char *key) {
+    std::string v;
+    int rc = sm1::read_unseen(r, g_store, key, v);
+    REQUIRE_MESSAGE(rc >= 0, sm1::errmsg());
+    return rc == 0 ? v : std::string("<none>");
+  };
+  commit_put(w, "old", "v0");
+  for (sm1::xctlevel_t level :
+       {sm1::xctlevel_t::read_committed, sm1::xctlevel_t::repeatable_read}) {
+    CAPTURE(static_cast<int>(level));
+    REQUIRE(sm1::begin(r, level) == 0);
+    REQUIRE(sm1::stmt_begin(r) == 0);
+    CHECK(get(r, g_store, "old") == "v0");
+    CHECK(unseen("old") == "<none>");
+    CHECK(unseen("never") == "<none>");
+
+    REQUIRE(sm1::begin(w, sm1::xctlevel_t::read_committed) == 0);
+    REQUIRE(sm1::insert(w, g_store, "k", "v1") == 0);
+    CHECK(unseen("k") == "<none>");
+    REQUIRE(sm1::commit(w) == 0);
+    CHECK(unseen("k") == "v1");
+
+    REQUIRE(sm1::begin(w, sm1::xctlevel_t::read_committed) == 0);
+    REQUIRE(sm1::erase(w, g_store, "k") == 0);
+    REQUIRE(sm1::commit(w) == 0);
+    f.compact(g_store);
+    CHECK(unseen("k") == "v1");
+    std::string_view seen;
+    CHECK(sm1::read(r, g_store, "k", seen) == 1);
+
+    REQUIRE(sm1::insert(r, g_store, "own", "v") == 0);
+    CHECK(unseen("own") == "<none>");
+    REQUIRE(sm1::abort(r) == 0);
+
+    REQUIRE(sm1::begin(r, level) == 0);
+    CHECK(unseen("k") == "<none>");
+    REQUIRE(sm1::commit(r) == 0);
+  }
+  sm1::closedb(r);
+  sm1::closedb(w);
+}
+
 TEST_CASE("a long-running reader keeps the versions it can see") {
   // Verify the watermark protects a live snapshot, then lets go.
   // 1. Commit "k" = v0; reader R begins and reads v0.

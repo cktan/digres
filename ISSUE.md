@@ -6175,8 +6175,8 @@ newer than B's snapshot.
 
 **What closed it.** `sm1::erase_owned` erases a key of a row that
 the transaction has just written, with no second judgement. A
-fetch that finds nothing at the snapshot reads at the newest
-state ([`sm/TOAST.md`](sm/TOAST.md) §2.9). Tests:
+fetch that finds nothing at the snapshot reads what was committed
+since ([`sm/TOAST.md`](sm/TOAST.md) §2.9). Tests:
 `dg/test/toast_latest.sh`, `sm/rel/test/test_toast.rel`, and unit
 tests of sm1 and sm2.
 
@@ -6207,47 +6207,28 @@ tests cannot express it, as sm answers each call correctly.
 
 ### dg issue 123: `SELECT ... FOR KEY SHARE` fails over a replaced TOAST value
 
-**Open (P2), in progress since 2026-12-30, found by reading at
-`9803fa9c`.** At READ COMMITTED, `SELECT ... FOR KEY SHARE` can
-fail with
+**Fixed 2026-12-30 (was P2). Found by reading at `9803fa9c`,
+reproduced there in a row store and a column store table.** At
+READ COMMITTED, `SELECT ... FOR KEY SHARE` could fail with
 `could not read a value stored out of line: toast: datum N is not
-there` when two non-key updates touch the row during the
-statement.
+there`, if two updates replaced the value during the statement.
 
-**Scenario.**
+1. B's statement takes its snapshot.
+2. A gives the row a long value, `D1`, and commits.
+3. B locks the row in KEY SHARE, and takes its newest version,
+   which has a pointer to `D1`.
+4. C replaces `D1`, and commits. KEY SHARE does not stop an
+   update that keeps the row's key.
+5. B reads `D1`. It was not there at the snapshot, and it was
+   erased in the newest state.
 
-1. Session B starts a `SELECT ... FOR KEY SHARE` statement (for
-   example, reading multiple rows or sorting) whose statement
-   snapshot is pinned at `T0`.
-2. Session A commits a non-key `UPDATE` that writes a TOASTed
-   value (datum `D1`) to row 2 at `T1 > T0`.
-3. Session B locks row 2 in `SM_LOCKMODE_KS`.
-   [`smstore_lock_row()`][lock-row-toast] calls
-   `sm_tbl_read_latest()` and returns a slot holding the raw
-   22-byte TOAST pointer for `D1`.
-4. Before Session B detoasts that column, Session C commits a
-   non-key `UPDATE` of row 2 at `T2 > T1`. Because
-   `SM_LOCKMODE_NKU` does not conflict with `SM_LOCKMODE_KS`, C
-   succeeds and erases `D1`'s chunks via `sm1::erase_owned()`.
-5. Session B detoasts `D1` in [`toast_read()`][toast-read]: the
-   statement snapshot at `T0` is older than `D1` (`T1`), and the
-   `sm1::view_latest()` fallback at `>= T2` sees `D1` erased. It
-   fails with `SM_ERR_NOTFOUND`.
-
-**Cause.** `smstore_lock_row()` hands back an un-detoasted TOAST
-pointer from `sm_tbl_read_latest()`, assuming the row lock keeps
-the datum alive. `SM_LOCKMODE_KS` does not block
-`SM_LOCKMODE_NKU` updates, so `D1` can be erased before the
-caller detoasts it.
-
-**What closes it.** Detoast any `VARATT_IS_EXTERNAL_SM` column
-from the newest version before returning from
-`smstore_lock_row()` under `LockTupleKeyShare` (or read `D1` at
-the row's commit timestamp rather than `view_latest()`). Add a
-two-update `FOR KEY SHARE` test in `dg/test/toast_latest.sh`.
-
-[lock-row-toast]: dg/src/backend/access/sm/smstore.c#L10909-L11052
-[toast-read]: sm/sm2/src/rel/toast.cc#L127-L148
+**What closed it.** A fetch that finds no chunk at the snapshot
+reads the version that was committed after it, erased since or
+not (`sm1::read_unseen`, [`sm/TOAST.md`](sm/TOAST.md) §2.9). GC
+keeps that version while B's snapshot is held. Tests:
+`dg/test/toast_latest.sh`, and unit tests of sm1 and sm2. A
+script of rel cannot express it, as its read fetches the values
+at once.
 
 ### dg issue 124: a waiting UPDATE can still miss a new TOAST value
 
