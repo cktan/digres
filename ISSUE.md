@@ -5977,7 +5977,8 @@ lock before, so its layers have nothing to test.
 
 ### dg issue 120: a new session knows no index by its oid
 
-**Open (P3), found 2026-12-30, reproduced on `6dcb4330`.** An
+**Open (P3), in progress since 2026-12-30, reproduced on
+`6dcb4330`.** An
 index's oid prints as a number, and `pg_get_indexdef()` of it is
 null, in a session that has not used the index's table.
 PostgreSQL gives the name and the definition.
