@@ -1092,6 +1092,11 @@ no rw-edge.
   that did would stop the jobs of every other table. A job whose
   table is locked goes to a set of waiting jobs, which are queued
   again after a second. So does a job for which no session opens.
+- **A queue that is never empty holds neither set back.** The
+  sealer keeps the time of the next try, by the monotonic clock.
+  At that time it queues the waiting jobs and makes one pass over
+  the cleanups, before the next job. The next time is a second
+  after the pass, so a long pass does not hold the queue back.
 - **The insert path counts, for each table, in memory,** the rows
   of its delta store and their bytes (§7), an update's new
   version of a row of an RG among them. At 10k rows or 128 MB
@@ -1935,7 +1940,8 @@ CG refuses a pointer that is not an annex pointer with its key.
     sample: a seal or an update after the scan opens hides no row
     from it.
 30. The sealer: a locked table stops only its own job; a job
-    whose session does not open is kept.
+    whose session does not open is kept; a queue that is never
+    empty stops neither a waiting job nor a cleanup.
 
 A test can give its catalog smaller RGs (§3), so that a seal or
 an RG compaction comes after a few hundred rows.

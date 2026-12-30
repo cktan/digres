@@ -6473,6 +6473,76 @@ TEST_CASE("a row group job sees the deletes of the running statement") {
   CHECK(row_groups(db, c) == 0);
 }
 
+// Verify a queue that is never empty holds back neither the job of a table
+// that was locked nor a cleanup (ISSUE.md 1.44).
+// 1. With row groups of 100 rows, insert 100 rows into a, and load 100
+//    into c, one row group. Attach a sealer. Each seal of the sealer
+//    queues table b again first, so its queue is never empty.
+// 2. S2 locks a. Queue a's seal, and wait until the sealer tried it.
+// 3. Delete 20 rows of c, which queues its compaction.
+// 4. S2 ends: a is sealed, and the deletes entry of c's old version goes,
+//    while b is still queued.
+TEST_CASE("a busy sealer still tries a locked table and the cleanups") {
+  col_db_t db(100);
+  db.begin();
+  uint64_t a = make(db, "a", true);
+  uint64_t b = make(db, "b", true);
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. The rows, the sealer, and b, queued again and again.
+  insert_rows(db, a, 0, 100);
+  load_rows(db, c, 100);
+  const rgv_t old = rgv(where(db, c, 50).first);
+  sm1::env_t *env = db.env();
+  REQUIRE(sm3::sealer_attach(db.cat, [env]() -> sm1::session_t * {
+            sm1::session_t *s = nullptr;
+            return sm1::opendb(env, "db", s) == 0 ? s : nullptr;
+          }) == 0);
+  std::atomic<bool> busy = true;
+  std::atomic<int> seals = 0;
+  sm3::sealer_test_before_seal(db.cat, [&, cat = db.cat] {
+    seals++;
+    if (busy) {
+      sm3::sealer_enqueue(cat, b);
+    }
+    return 0;
+  });
+  // Poll done for 20 seconds; whether it came true.
+  auto within = [](const std::function<bool()> &done) {
+    for (int i = 0; i < 2000; i++) {
+      if (done()) {
+        return true;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return false;
+  };
+  sm3::sealer_enqueue(db.cat, b);
+  // 2. The lock, and a's seal: the queue holds a and b at most, so the
+  //    third seal from here comes after a's.
+  sm1::session_t *s2 = db.open();
+  sm3::session_t *ss2 = nullptr;
+  REQUIRE(sm3::session_open(db.cat, s2, ss2) == 0);
+  REQUIRE(sm3::begin(ss2, sm1::xctlevel_t::read_committed) == 0);
+  sm3::table_t *t2 = nullptr;
+  REQUIRE(sm3::tbl_open(ss2, a, sm1::SM_LOCKMODE_EX, t2) == 0);
+  sm3::sealer_enqueue(db.cat, a);
+  const int from = seals;
+  CHECK(within([&] { return seals >= from + 4; }));
+  // 3. The deletes.
+  delete_rows(db, c, 0, 20);
+  // 4. The lock goes.
+  sm3::tbl_close(t2);
+  REQUIRE(sm3::commit(ss2) == 0);
+  CHECK(within([&] { return row_groups(db, a) == 1; }));
+  CHECK(within([&] { return deletes_of(db, c, old) == 0; }));
+  CHECK(rgv(where(db, c, 50).first) == old + 1);
+  busy = false;
+  sm3::sealer_wait_idle(db.cat);
+  sm3::sealer_detach(db.cat);
+  sm3::session_close(ss2);
+}
+
 namespace {
 
 /* Clean up old version rv of c in a transaction of its own; done. */

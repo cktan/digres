@@ -1826,28 +1826,24 @@ time.
 
 ### 1.44 Sealer starves `z->waiting` and `z->cleanups` while `z->queue` stays busy
 
-**Open (P2), in progress since 2026-12-30, found by reading at
-`f5c738a7`.** In
-[`work()`][seal-work], deferred jobs in `z->waiting` (locked
-tables, failed session opens, and restart orphan scans) are
-re-enqueued and `cleanup_pass()` runs only inside
-`if (z->queue.empty())`.
+**Fixed 2026-12-30 (was P2), found by reading at `f5c738a7`.**
 
-**Effect.** While other column store tables keep `z->queue`
-non-empty with seals or compactions, `cv.wait_for()` wakes
-immediately on `!z->queue.empty()` and `if (z->queue.empty())`
-never runs. Previously locked tables never seal or compact after
-their locks clear, restart orphan scans stall, and retired RG
-deletes entries accumulate without cleanup.
+**Cause.** The sealer queued the waiting jobs again, and ran the
+cleanups, only when its queue was empty.
 
-**What closes it.** Track the next due time (1 second) on a
-monotonic clock, and drain `z->waiting` and run `cleanup_pass()`
-whenever that deadline expires even if `z->queue` is non-empty.
-Add a test in `sm/sm3/test/test_colstore.cc` where a busy second
-table keeps queueing jobs while a locked table unlocks and a
-cleanup becomes eligible.
+**Effect**, reproduced. While other tables kept the queue busy, a
+table that was locked once was not sealed or compacted after its
+lock went. An old version's deletes entry was not cleaned up.
 
-[seal-work]: sm/sm3/src/colstore/sealer.cc#L514
+**Fix.** The sealer keeps the time of the next try, by the
+monotonic clock, and looks at it before each job
+([`COLSTORE.md`](sm/COLSTORE.md#104-when-the-seal-runs) §10.4).
+The next time is a second after the pass over the cleanups, so a
+long pass does not hold the queue back.
+
+**Test.** `a busy sealer still tries a locked table and the
+cleanups`, in `sm/sm3/test/test_colstore.cc`. rel and dg cannot
+keep the queue busy at will.
 
 ## 2. Costs to profile
 

@@ -493,7 +493,15 @@ bool do_job(sealer_t *z, const job_t &job) {
   return again;
 }
 
-/* The worker: take a job from the queue, and do it. */
+/*
+ * The worker. Until it is stopped:
+ * 1. Wait for a job, or, with a job that waits or a cleanup, for the time
+ *    to try those again.
+ * 2. At that time, queue the jobs that wait, and make one pass over the
+ *    cleanups. The next time is a second after. So a queue that is never
+ *    empty does not hold them back, nor they the queue (ISSUE.md 1.44).
+ * 3. Else take a job from the queue, and do it.
+ */
 void work(sealer_t *z) {
   // ty on this thread allocates from an arena of the thread, which the
   // loop resets after each job, so that it does not grow without end.
@@ -507,37 +515,43 @@ void work(sealer_t *z) {
   // The cleanups a restart lost, found again first.
   restart_pass(z);
   arena.reset();
+  // A second from now, by the monotonic clock.
+  using steady_t = std::chrono::steady_clock;
+  auto in_a_second = [] { return steady_t::now() + std::chrono::seconds(1); };
+  auto ready = [z] { return z->stop || !z->queue.empty(); };
   std::unique_lock<std::mutex> g(z->mu);
+  steady_t::time_point due = in_a_second();
   for (;;) {
-    // With cleanups or waiting jobs to try, it wakes each second, as the
-    // reapers do.
+    // 1. Wait.
     if (z->cleanups.empty() && z->waiting.empty()) {
-      z->cv.wait(g, [&] { return z->stop || !z->queue.empty(); });
+      z->cv.wait(g, ready);
+      due = in_a_second();
     } else {
-      z->cv.wait_for(g, std::chrono::seconds(1),
-                     [&] { return z->stop || !z->queue.empty(); });
+      z->cv.wait_until(g, due, ready);
     }
     if (z->stop) {
       return;
     }
-    if (z->queue.empty()) {
+    // 2. The jobs that wait, and the cleanups.
+    if (steady_t::now() >= due) {
       for (const auto &[oid, rg_id, ver, kind] : z->waiting) {
         enqueue_locked(z, oid, rg_id, ver, kind);
       }
       z->waiting.clear();
-      if (z->cleanups.empty()) {
-        continue;
+      if (!z->cleanups.empty()) {
+        std::set<tbl_ver_t> todo = z->cleanups;
+        z->busy = true;
+        g.unlock();
+        cleanup_pass(z, todo);
+        arena.reset();
+        g.lock();
+        z->busy = false;
+        z->cv.notify_all();
       }
-      std::set<tbl_ver_t> todo = z->cleanups;
-      z->busy = true;
-      g.unlock();
-      cleanup_pass(z, todo);
-      arena.reset();
-      g.lock();
-      z->busy = false;
-      z->cv.notify_all();
+      due = in_a_second();
       continue;
     }
+    // 3. A job.
     job_t job = z->queue.front();
     z->queue.pop_front();
     z->queued.erase(job);
