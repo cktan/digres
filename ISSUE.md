@@ -3073,7 +3073,7 @@ million rows above was not measured again.
 
 ### 2.23 A range of 100 rows by a secondary index is slow
 
-**Priority: P2. Open.**
+**Priority: P2. Open, in progress since 2026-12-30.**
 
 digres reads 100 rows by a range of a secondary index at 0.44 to
 0.66 times PostgreSQL's rate.
