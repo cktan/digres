@@ -15,6 +15,7 @@
 #    that work_mem sets the limit.
 # 9. Verify min and max of a real give back a signaling NaN's bits.
 # 10. Verify aggregates over a join of two column store tables.
+# 11. Verify the planner's rows and cost for an aggregate on fx.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 digres=${DIGRES:-$root/dg/build/digres}
@@ -584,5 +585,51 @@ hot="SELECT count(*) FROM fx_hot_probe p JOIN fx_hot b ON p.k = b.k"
 grep -q 'FX build table: fx_hot$' <<< "$(q -c "EXPLAIN (COSTS OFF) $hot")"
 [[ $(q -c "$hot") == 86500 ]]
 [[ $(leftover) -eq 0 ]]
+
+# 11. The planner's rows and cost of an aggregate on fx (ISSUE 2.18): a plan
+#     over it is made from them.
+# 1. Make a column store table with a column of 7 values, one of 6,000 and
+#    one of a value a row, and analyze it.
+# 2. The rows of a GROUP BY are near the count of the values (within a factor
+#    of 2, as ANALYZE reads a random sample where they are many), for one key,
+#    two keys, and a join; and are 1 with no key.
+# 3. The cost is over 0, and grows with the columns read, and is below that
+#    of PostgreSQL's executor, which a HAVING calls for.
+# 4. A sort over the groups is planned for as many rows.
+# 5. With too little memory for the groups, the cost counts the spill.
+q <<'SQL'
+CREATE TABLE fx_est (id int, few int, many int, a int, b bigint, c bigint)
+  WITH (storage = columnar);
+INSERT INTO fx_est
+SELECT i, i % 7, i % 6000, i % 100, i, i FROM generate_series(1, 24000) AS src(i);
+ANALYZE fx_est;
+SQL
+estimate() { # rows | cost, statement, node: of the plan's first such node
+  q -c "EXPLAIN $2" | grep -m1 -F "$3" | case $1 in
+    rows) sed 's/.* rows=\([0-9]*\) .*/\1/' ;;
+    cost) sed 's/.*\.\.\([0-9]*\)\..*/\1/' ;;
+  esac
+}
+near() { # low, high, statement: fx's rows are from low to high
+  local n
+  n=$(estimate rows "$3" 'Custom Scan (FX')
+  ((n >= $1 && n <= $2)) || { echo "$n rows, not $1 to $2: $3"; exit 1; }
+}
+near 1 1 "SELECT sum(a) FROM fx_est"
+near 7 7 "SELECT few, sum(a) FROM fx_est GROUP BY few"
+near 3000 12000 "SELECT many, sum(a) FROM fx_est GROUP BY many"
+near 23000 25000 "SELECT id, sum(a) FROM fx_est GROUP BY id"
+near 350 1400 "SELECT few, a, count(*) FROM fx_est GROUP BY few, a"
+near 3000 12000 "SELECT x.many, count(*) FROM fx_est x JOIN fx_est y ON x.id = y.id GROUP BY x.many"
+one=$(estimate cost "SELECT sum(a) FROM fx_est" 'Custom Scan (FX')
+five=$(estimate cost "SELECT sum(a), max(id), max(many), max(b), max(c) FROM fx_est" 'Custom Scan (FX')
+rows=$(estimate cost "SELECT sum(a) FROM fx_est HAVING count(*) > 0" 'Aggregate')
+((0 < one && one < five && five < rows)) || { echo "costs: $one, $five, $rows"; exit 1; }
+by_id="SELECT id, sum(a) FROM fx_est GROUP BY id"
+n=$(estimate rows "$by_id ORDER BY 2" 'Sort')
+((n >= 23000)) || { echo "a sort of $n rows"; exit 1; }
+fits=$(estimate cost "$by_id" 'Custom Scan (FX')
+spills=$(PGOPTIONS='-c work_mem=64kB' estimate cost "$by_id" 'Custom Scan (FX')
+((fits < spills)) || { echo "costs: $fits in memory, $spills with a spill"; exit 1; }
 
 echo "fx_scan: PASSED ($work)"

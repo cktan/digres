@@ -14732,3 +14732,20 @@ measures of the moves into ty, steps 458 to 464.
   too, is otherwise as it was.
 - **Test**: `../sm/sm3/test/test_colstore.cc`, "the flags of a row
   group's deleted rows".
+
+## 521. An aggregate on fx has rows and a cost
+
+- **Was**: the path of fx had cost 0, and 200 rows with a
+  `GROUP BY`, so a `Sort` above it was planned for 200 rows
+  (ISSUE.md 2.18 at the top).
+- **Now**: `create_ordinary_grouping_paths()` gives
+  `dg_add_fx_path()` its aggregate costs and its count of the
+  groups. `add_fx_path()` makes the cost of the columns read, a
+  tenth of the CPU cost, the join and the spill
+  (`../fx/FX_DESIGN.md` §9).
+- **Changed**: a statement can leave fx for a cheaper plan. It
+  does so with a small `work_mem`, about as many groups as rows,
+  and an `ORDER BY`, where a sort of the rows is faster.
+- **Left**: the row groups that a bound skips are not seen by the
+  cost.
+- **Test**: `test/fx_scan.sh`, part 11.

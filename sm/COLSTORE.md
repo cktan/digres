@@ -636,9 +636,10 @@ of the version that it rewrites (§11.2).
   keys now and a limit on the delta store's rows
   ([`../dg/STATISTICS.md`](../dg/STATISTICS.md#22-a-tables-size-live-bytes-scaled-rows)
   §2.2). Neither needs a CG file read.
-- **The cost of a scan does not see the projection.** A scan of
-  2 of 30 columns costs as a scan of all of them. A cost model
-  that sees it waits for the columnar executor.
+- **The cost of a sequential scan does not see the projection.**
+  A scan of 2 of 30 columns costs as a scan of all of them. The
+  cost of an aggregate on fx does see it
+  ([`../fx/FX_DESIGN.md`](../fx/FX_DESIGN.md#rows-and-cost) §9).
 
 ---
 

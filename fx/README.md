@@ -36,8 +36,9 @@ make format      clang-format include/, src/ and test/
 ## Try it in SQL
 
 dg runs fx for some aggregates of column store tables. digres
-links fx in every build, and there is no setting: a statement
-of a shape that fx takes always runs on fx.
+links fx in every build, and there is no setting. A statement of
+a shape that fx takes runs on fx, unless the planner finds
+another plan cheaper ([`FX_DESIGN.md`](FX_DESIGN.md) §9).
 
 ```
 DEBUG=1 make -C dg -j4             # dg/build/digres

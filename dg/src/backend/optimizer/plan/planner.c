@@ -3641,7 +3641,7 @@ static void create_ordinary_grouping_paths(
     grouped_rel->fdwroutine->GetForeignUpperPaths(
         root, UPPERREL_GROUP_AGG, input_rel, grouped_rel, extra);
 
-  dg_add_fx_path(root, input_rel, grouped_rel);
+  dg_add_fx_path(root, input_rel, grouped_rel, agg_costs, dNumGroups);
 
   /* Let extensions possibly add some more paths */
   if (tcb->hooks->create_upper_paths_hook)

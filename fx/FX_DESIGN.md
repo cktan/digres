@@ -306,9 +306,11 @@ and keeps the MIT notice ([`../CLAUDE.md`](../CLAUDE.md)).
 
 `dg/src/backend/access/sm/fx_scan.c` is the first caller. digres
 links `libfx.a` in every build, and the scan is part of it.
-There is no setting: a statement that involves only column
-store tables, and that has one of the shapes below, always
-runs on fx. Any other statement stays on PostgreSQL's executor.
+There is no setting. The planner gives fx a path for a statement
+that involves only column store tables and has one of the shapes
+below. It takes that path unless another is cheaper (see "Rows
+and cost" below). Any other statement stays on PostgreSQL's
+executor.
 
 1. **Plan time.** The planner hook looks at an aggregate over
    one column store table. The hook accepts these parts.
@@ -363,6 +365,34 @@ runs on fx. Any other statement stays on PostgreSQL's executor.
 5. **Close.** The scan closes fx, and so releases the sm scan,
    before the first row goes up. So the execution is open only
    inside one call, and an error cannot leave it open.
+
+### Rows and cost
+
+The path's rows are the planner's own count of the groups, or 1
+with no key. The path's cost is the sum of these parts:
+
+- **The scan**: the pages of the columns that fx reads, not
+  compressed, and at most the pages of the table.
+- **CPU**: a tenth of what PostgreSQL's executor is charged for
+  the same rows. fx took 0.09 of its time for one sum of
+  1,000,000 rows, and 0.23 for six aggregates of six columns.
+- **A join**: a tenth of the charge for the build rows, the
+  probes and the join's rows.
+- **The spill**: one write and one read, for each level, of the
+  rows that have no place in memory.
+- **The groups**: `cpu_tuple_cost` each, in full.
+
+The cost does not see the row groups that a bound skips, and
+neither does the cost of a sequential scan.
+
+PostgreSQL's plans read the same tables, which have no index. So
+fx's path is the cheapest, with one exception: the groups
+spill, there are about as many as rows, and an `ORDER BY` asks
+for their order. One sort of the rows then does both jobs. With
+`work_mem` at 64 kB, 300,000 groups took 238 ms so, and 417 ms
+on fx with a sort above it.
+
+### A join
 
 A second shape is the same aggregate over an inner join of
 two column store tables, on equal integer columns:

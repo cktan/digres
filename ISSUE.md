@@ -2448,11 +2448,11 @@ can still scan a small hot table. Its cost was not measured.
 
 ### 2.18 An fx aggregate is planned at cost 0 and 200 rows
 
-**Open (P2), in progress since 2026-12-30. Found by the column
-store's design review at `2976420f`, and confirmed on digres.**
-The planner gives each fx aggregate a cost of 0, and 200 rows if
-it has a `GROUP BY`. A `GROUP BY` of 60,000 distinct values, just
-analyzed, shows:
+**Fixed 2026-12-30 (was P2).** Found by the column store's design
+review at `2976420f`, and confirmed on digres. The planner gave
+each fx aggregate a cost of 0, and 200 rows if it had a
+`GROUP BY`. A `GROUP BY` of 60,000 distinct values, just
+analyzed, showed:
 
 ```
 Limit  (cost=2.58..2.59 rows=3 width=12)
@@ -2461,18 +2461,35 @@ Limit  (cost=2.58..2.59 rows=3 width=12)
             (cost=0.00..0.00 rows=200 width=12)
 ```
 
-- A `Sort`, a join or a `Limit` above it is planned for 200 rows.
-- The fx path wins in each case, even where another is faster.
+- A `Sort` or a `Limit` above it was planned for 200 rows. No
+  join is above it: fx takes only a whole statement.
+- With an `ORDER BY`, a table of 1 to 100 rows left fx, as a sort
+  of 200 rows looked dearer than PostgreSQL's plan.
+- fx's path won where a sort of the rows is faster.
 
-**Cause.** [`add_fx_path()`][fx-path] sets the numbers itself. Its
-comment says that the zero cost is on purpose, so that a probe
-could compare the two paths.
+**Cause.** `add_fx_path()` set the numbers itself, so that a
+probe could compare the two paths.
 
-**What closes it.** Take the rows from
-`estimate_num_groups()`, as PostgreSQL's aggregate paths do, and a
-cost from the row groups read and the columns decoded.
+**The fix.** The rows are the planner's own count of the groups.
+The cost is made of the columns read, the CPU, the join and the
+spill ([`fx/FX_DESIGN.md`](fx/FX_DESIGN.md#rows-and-cost) §9).
 
-[fx-path]: dg/src/backend/access/sm/fx_scan.c#L1731
+**Measured**, on a release build:
+
+- 1,000,000 rows with 10, 10,000, 100,000 and 1,000,000 groups
+  are planned at 10, 10,340, 96,633 and 1,000,000 rows.
+- Of 1,008 plans (14 statements, 6 sizes, with and without
+  `ANALYZE`, 6 settings), 55 went to fx and 3 left it.
+- The 3 have `work_mem` at 64 kB, about as many groups as rows,
+  and an `ORDER BY`. At 300,000 rows, PostgreSQL's plan took
+  238 ms and 179 ms, and fx's 417 ms and 215 ms. At 10,000 rows
+  the two were within 6%.
+
+**Left.** The cost does not see the row groups that a bound
+skips. The cost of a sequential scan does not see them either.
+
+**Tests.** `dg/test/fx_scan.sh`, part 11. The planner is dg's, so
+sm, rel and mvcc cannot express it.
 
 ### 2.19 A column store scan reads `_id` when nothing uses it
 

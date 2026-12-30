@@ -6,7 +6,7 @@
  * fx_scan.c -- run an aggregate of columns of a column store table on fx
  * (../../../../../fx/FX_DESIGN.md), the columnar executor.
  *
- * The planner offers this path, and prefers it, when the query is
+ * The planner offers this path when the query is
  *
  *   SELECT count(*), count(c), sum(c), min(c), max(c), ...
  *   FROM t [WHERE w <op> const]
@@ -37,6 +37,10 @@
  * scan, with the table's filter as an fx execution if it has one; fx joins the
  * two, and aggregates the join's rows. The bigger table by the planner's
  * estimate is the probe side. The scan is a custom scan of no one table.
+ *
+ * add_fx_path gives a path its cost and its rows. PostgreSQL's plans of the
+ * aggregate read the same tables, which have no index, so fx's path wins but
+ * where it must spill and a sort of the rows gives their order too.
  */
 #include "postgres.h"
 
@@ -1718,18 +1722,116 @@ static bool plain_table(PlannerInfo *root, RelOptInfo *rel) {
   return !(rte->inh || rte->securityQuals || rte->tablesample);
 }
 
-/* The CustomPath of an aggregate, with the private list the executor reads,
- * as an upper path of grouped. */
-static void add_fx_path(RelOptInfo *grouped, bool keyed, List *priv,
+/*
+ * fx's CPU cost, as a share of what PostgreSQL's executor is charged for the
+ * same rows. On 1,000,000 rows fx took 0.09 of the time for one sum, and 0.23
+ * for six aggregates of six columns. The lower one is taken, as the cost of
+ * reading each column comes on top.
+ */
+constexpr double FX_CPU_SHARE = 0.1;
+
+/* The bytes of a value of a column that the scan reads. */
+static double width_of(Oid relid, const scan_col_t &col) {
+  if (col.text)
+    return get_attavgwidth(relid, col.attnum);
+  switch (col.type) {
+  case TY_EVAL_BOOL:
+    return 1;
+  case TY_EVAL_I16:
+    return 2;
+  case TY_EVAL_I32:
+  case TY_EVAL_F32:
+    return 4;
+  default:
+    return 8;
+  }
+}
+
+/* The bytes of a row of the columns of p: those the scan reads, or, if out,
+ * those its rows have after the filter. */
+static double row_width(PlannerInfo *root, const plan_text_t &p, bool out) {
+  const Oid relid = planner_rt_fetch(p.relid, root)->relid;
+  double width = 0;
+  for (const scan_col_t &c : p.cols) {
+    if (c.out || !out)
+      width += width_of(relid, c);
+  }
+  return width;
+}
+
+/*
+ * The cost of an sm scan of the columns of p, and of the table's quals: the
+ * pages of those columns alone, not compressed, and at most the table's. The
+ * row groups that the quals' bounds skip are counted, as cost_seqscan()
+ * counts them.
+ */
+static Cost scan_cost(PlannerInfo *root, const RelOptInfo *rel,
+                      const plan_text_t &p) {
+  const double pages = Min(static_cast<double>(rel->pages),
+                           rel->tuples * row_width(root, p, false) / BLCKSZ);
+  const QualCost &quals = rel->baserestrictcost;
+  return tcb->guc.seq_page_cost * pages + quals.startup +
+         FX_CPU_SHARE * (tcb->guc.cpu_tuple_cost + quals.per_tuple) *
+             rel->tuples;
+}
+
+/*
+ * The cost of fx's spill, of rows of width bytes, when what it keeps needs
+ * need bytes and may take memory: the rows with no place in memory are
+ * written and read once for each level of 16 files.
+ */
+static Cost spill_cost(double need, double memory, double rows, double width) {
+  if (need <= memory)
+    return 0;
+  const double levels = ceil(log(need / memory) / log(16.0));
+  const double pages = rows * (1 - memory / need) * width / BLCKSZ;
+  return 2 * levels * pages * tcb->guc.seq_page_cost;
+}
+
+/* The bytes of a row that fx keeps in a hash table, past its values: its
+ * hash, and two 8-byte entries of the table, which is half full. */
+constexpr double HASH_ROW_OVERHEAD = 24;
+
+/* The bytes of the cell of an aggregate, in a group. */
+constexpr double AGG_CELL_BYTES = 24;
+
+/* What an aggregate reads, for its cost. */
+struct fx_input_t {
+  Cost cost;     /* of making the rows */
+  double rows;   /* the rows */
+  double width;  /* the bytes of a row */
+  double memory; /* the bytes that the groups may take */
+};
+
+/*
+ * The CustomPath of an aggregate, with the private list the executor reads,
+ * as an upper path of grouped. fx reads its input to the end, and makes the
+ * rows of all the groups, before it gives the first.
+ */
+static void add_fx_path(PlannerInfo *root, RelOptInfo *grouped,
+                        const fx_input_t &input,
+                        const AggClauseCosts *agg_costs, double num_groups,
+                        int aggs, List *priv,
                         const CustomPathMethods *methods) {
+  const int keys = list_length(root->parse->groupClause);
+  const Cost per_row =
+      agg_costs->transCost.per_tuple + tcb->guc.cpu_operator_cost * keys;
+  const double group_bytes =
+      8.0 * keys + AGG_CELL_BYTES * aggs + HASH_ROW_OVERHEAD;
   auto *path = makeNode(CustomPath);
   path->path.pathtype = T_CustomScan;
   path->path.parent = grouped;
   path->path.pathtarget = grouped->reltarget;
-  path->path.rows = keyed ? 200 : 1;
-  // Prefer the requested path so the probe can compare implementations.
-  path->path.startup_cost = 0;
-  path->path.total_cost = 0;
+  path->path.rows = num_groups;
+  path->path.startup_cost = input.cost + agg_costs->transCost.startup +
+                            agg_costs->finalCost.startup +
+                            FX_CPU_SHARE * per_row * input.rows +
+                            agg_costs->finalCost.per_tuple * num_groups;
+  if (keys > 0)
+    path->path.startup_cost += spill_cost(
+        num_groups * group_bytes, input.memory, input.rows, input.width);
+  path->path.total_cost =
+      path->path.startup_cost + tcb->guc.cpu_tuple_cost * num_groups;
   path->custom_private = priv;
   path->methods = methods;
   add_path(grouped, &path->path);
@@ -1861,9 +1963,12 @@ static List *out_types_of(const join_side_t &side) {
  * 3. Write each table's filter, if it has one.
  * 4. Write the aggregates over the join's columns: the probe table's, then
  *    the build table's.
+ * 5. Add up the cost: the two scans, the hash table of the build rows, a probe
+ *    for each probe row, the rows of the join, and the spill of both tables.
  */
 static void add_join_path(PlannerInfo *root, RelOptInfo *input,
-                          RelOptInfo *grouped) {
+                          RelOptInfo *grouped, const AggClauseCosts *agg_costs,
+                          double num_groups) {
   Query *query = root->parse;
   // 1.
   if (!plain_query(root, grouped) || NIL != root->join_info_list ||
@@ -2023,7 +2128,23 @@ static void add_join_path(PlannerInfo *root, RelOptInfo *input,
   priv = lappend(priv, makeInteger(probe_first)); /* JP_PROBE_FIRST */
   priv = lappend(priv, makeInteger(lower));       /* JP_LOWER_RELID */
   priv = lappend(priv, makeInteger(upper));       /* JP_UPPER_RELID */
-  add_fx_path(grouped, keyed, priv, &join_path_methods);
+
+  // 5.
+  const double probe_rows = sides[0].rel->rows, build_rows = sides[1].rel->rows;
+  const double probe_width = row_width(root, sides[0].p, true);
+  const double build_width = row_width(root, sides[1].p, true);
+  const double memory = scan_memory() / 2;
+  const double build_bytes = build_rows * (build_width + HASH_ROW_OVERHEAD);
+  Cost cost = scan_cost(root, sides[0].rel, sides[0].p) +
+              scan_cost(root, sides[1].rel, sides[1].p);
+  cost += FX_CPU_SHARE * (tcb->guc.cpu_operator_cost * keys.size() *
+                              (probe_rows + build_rows) +
+                          tcb->guc.cpu_tuple_cost * (build_rows + input->rows));
+  cost += spill_cost(build_bytes, memory, build_rows, build_width) +
+          spill_cost(build_bytes, memory, probe_rows, probe_width);
+  add_fx_path(root, grouped,
+              {cost, input->rows, probe_width + build_width, memory}, agg_costs,
+              num_groups, aggs, priv, &join_path_methods);
 }
 
 /*
@@ -2045,9 +2166,10 @@ static bool few_values(PlannerInfo *root, const Var *var) {
 
 /* Offer the fx path for an aggregate of columns of a column store table,
  * grouped by one of them or not; or of two tables joined. */
-void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
+void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped,
+                    const AggClauseCosts *agg_costs, double num_groups) {
   if (RELOPT_JOINREL == input->reloptkind) {
-    add_join_path(root, input, grouped);
+    add_join_path(root, input, grouped, agg_costs, num_groups);
     return;
   }
   Query *query = root->parse;
@@ -2176,5 +2298,8 @@ void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped) {
   priv = lappend(priv, counts);    /* a mean's count, for each target column */
   priv = lappend(priv, text_cols); /* a text key, for each plan column */
   priv = lappend(priv, text_out);  /* a text key, for each fx column */
-  add_fx_path(grouped, keyed, priv, &path_methods);
+  add_fx_path(root, grouped,
+              {scan_cost(root, input, p), input->rows, row_width(root, p, true),
+               static_cast<double>(scan_memory())},
+              agg_costs, num_groups, aggs, priv, &path_methods);
 }
