@@ -2688,6 +2688,7 @@ TEST_CASE("tree: a reread keeps unread entries unread") {
   CHECK(-1 == sm3::tbl_scan_entries_only(scan));
   CHECK(sm1::SM_ERR_SCANCLOSED == sm1::errnum());
   sm3::tbl_scanend(scan);
+  sm3::tbl_close(t);
 }
 
 TEST_CASE("tree: transaction end closes every prefetched row scan") {

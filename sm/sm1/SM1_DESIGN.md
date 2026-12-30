@@ -122,6 +122,7 @@ the new transcripts as expected, without the user's approval
 
 ```
 DEBUG=1 make -j4 test    unit tests, scenarios, examples
+make asan                unit tests, scenarios, under the address and UB sanitizers
 ```
 
 `make test` runs:

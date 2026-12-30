@@ -98,9 +98,11 @@ tsan:
 	$(MAKE) BUILD=$(BUILD)/tsan OPTFLAGS="-O1 -g -fsanitize=thread" \
 	    RUN="setarch $$(uname -m) -R" test
 
+# The UB sanitizer only prints what it finds, unless told to stop.
 asan:
 	$(MAKE) BUILD=$(BUILD)/asan \
-	    OPTFLAGS="-O1 -g -fsanitize=address,undefined" test
+	    OPTFLAGS="-O1 -g -fsanitize=address,undefined" \
+	    RUN="env UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1" test
 
 format:
 	clang-format -i $(FORMAT_FILES)

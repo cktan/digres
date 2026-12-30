@@ -2271,29 +2271,37 @@ and `0`, as PostgreSQL says they are equal.
 
 ### 1.57 No target runs sm1, sm2 and sm3 under the address sanitizer
 
-**Open (P3), in progress since 2026-12-30, found by a review of
-`sm/` at `40acb604`.** `make test` of sm0 runs its tests under the address and UB sanitizers
-too. sm1, sm2 and sm3 have no such target, only `tsan`. The
-review ran all three by hand. The code of `sm/` had no report,
-but two tests are at fault:
+**Fixed 2026-12-30 (was P3), found by a review of `sm/` at
+`40acb604`.** `make test` of sm0 ran its tests under the address
+and UB sanitizers too. sm1, sm2 and sm3 had no such target, only
+`tsan`. The code of `sm/` had no report, but its tests had
+faults:
 
-- [`test_tuple.cc`][tuple-test], "a tuple is at most 65535
-  bytes": it encodes from strings that are freed already, a
-  read of freed memory. `datums_of()` keeps pointers into a
-  temporary.
-- [`test_tree.cc`][tree-test], "a reread keeps unread entries
-  unread": it does not close its second table handle.
+- `test_tuple.cc` of sm2 encoded from strings that were freed
+  already, in two cases. One read the freed memory.
+- `test_tree.cc` of sm3 did not close a table handle.
+- The fixtures of `test_colstore.cc`, `test_ddl.cc`,
+  `test_fkey.cc` and `test_check.cc` of sm3 left their catalogs
+  open. That hid any leak in the code.
+- sm0's own target printed undefined behavior, and passed.
 
-Many tests of sm3 also leave their catalog open, which hides a
-leak in the code.
+**Fix.**
 
-**What closes it.** Correct the two tests, and close the
-catalogs. Add an `asan` target to sm1, sm2 and sm3, as sm0 has.
-It takes a few minutes a level, so it fits a nightly run better
-than `make test`.
+1. The tests close what they open.
+2. sm1, sm2 and sm3 have a `make asan`, and `make asan` in `sm/`
+   runs that of each level. sm1's runs the isolation scenarios
+   too.
+3. [`asan.sh`](sm/asan.sh) runs a test binary in 24 parts, 4 at a
+   time. sm3's tests take 71 s, not 5 minutes.
+4. Undefined behavior fails the run, in sm0 too.
 
-[tuple-test]: sm/sm2/test/test_tuple.cc#L246
-[tree-test]: sm/sm3/test/test_tree.cc#L2661
+All of `sm/` takes 3 minutes, after a first build of 5. `make
+test` does not run it. It fits a nightly run.
+
+**Tests.** `make asan` passes, with no leak. `asan.sh` was run on
+programs with one fault each: a leak, undefined behavior, a read
+of freed memory, a failed check, and an early exit. It fails for
+each.
 
 ### 1.58 A failed start of a database's threads leaves it open
 

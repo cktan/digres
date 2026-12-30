@@ -123,6 +123,7 @@ makes it with that level's own Makefile.
 ```
 DEBUG=1 make -j4 test    the unit tests
 make tsan                the btree reaper's tests, under the thread sanitizer
+make asan                the unit tests, under the address and UB sanitizers
 ```
 
 sm3 has no scenario driver of its own. Instead, sm1's

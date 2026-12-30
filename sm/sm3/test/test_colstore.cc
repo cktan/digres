@@ -81,13 +81,18 @@ public:
     load();
   }
 
-  /* Close the session. */
-  ~col_db_t() { sm3::session_close(ss); }
+  /* Stop the sealer, if a check that failed left it; then close. */
+  ~col_db_t() {
+    sm3::sealer_detach(cat);
+    sm3::session_close(ss);
+    sm3::cat_close(cat);
+  }
 
   /* Restart, then load the catalog and open a session again. */
   sm3::catalog_t *reload() {
     sm3::session_close(ss);
     ss = nullptr;
+    sm3::cat_close(cat);
     cat = nullptr;
     restart();
     s = open();

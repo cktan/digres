@@ -87,6 +87,12 @@ two differ, [`CLAUDE.md`](../CLAUDE.md) wins.
   sanitizer; run it for a change to `sm_sys.h`'s threads, waits
   or timers. sm0's `make test` runs `make asan`, the address and
   UB sanitizers, each time.
+- **`make asan` in `sm/`** runs the unit tests of every level,
+  and sm1's scenarios, under the address and UB sanitizers. Run
+  it for a change to how memory is owned or read. `make test`
+  leaves it out for sm1, sm2 and sm3: it takes 3 minutes, and 5
+  more and 1.8 GB for its first build. A test must close what it
+  opens, as a leak fails it.
 - **Save test output to a file** and read the file, rather
   than running the suite again to grep it differently.
 - **Run `make format` in `sm/` before committing.** It leaves

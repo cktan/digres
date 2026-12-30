@@ -147,6 +147,7 @@ Run on their own, outside `make test`:
 | `make -C dg -j4 pgregress` | the ported regression files alone |
 | `make -C dg -j4 isolation` | PostgreSQL 18's isolation specs, against `dg/test/isolation_specs.txt`; for any change to locks or waits; ten minutes |
 | `make -C dg -j4 regress` | PostgreSQL 18's whole regression suite, unported: only measures what is missing |
+| `DEBUG=1 make -C sm -j4 asan` | the unit tests and scenarios of sm under the address and UB sanitizers; for any change to how sm owns or reads memory; three minutes, and five more to build it first |
 | `make -j4 tsan` | the TSan build and its tests; for any change to threads, latches, locks or shared state |
 
 A test opens with a one-line synopsis and numbered steps.

@@ -20,6 +20,7 @@
 #   make              build every level, then build/libsm.a
 #   make rel          build the rel test driver
 #   make test         test every level, then the rel test suite
+#   make asan         test every level under the address and UB sanitizers
 #   make clean        remove each level's build directory, and build/
 #   make format       clang-format each level, rel, and src/
 #
@@ -52,7 +53,7 @@ LIB       := $(BUILD)/libsm.a
 LEVEL_LIBS := sm0/$(BUILD)/libsm0.a sm1/$(BUILD)/libsm1.a \
               sm2/$(BUILD)/libsm2.a sm3/$(BUILD)/libsm3.a
 
-.PHONY: all test clean format rel $(LEVELS)
+.PHONY: all test asan clean format rel $(LEVELS)
 
 all: $(LIB)
 
@@ -116,6 +117,13 @@ test: rel
 	  $(MAKE) -C $$d $@ || exit 1; \
 	done
 	$(MAKE) -C rel test SM_LIB_FRESH=1
+
+# Each level's tests again, under the sanitizers. Not part of make test, as
+# the build and the runs take minutes.
+asan:
+	@for d in $(LEVELS); do \
+	  $(MAKE) -C $$d $@ || exit 1; \
+	done
 
 clean:
 	@for d in $(LEVELS); do \

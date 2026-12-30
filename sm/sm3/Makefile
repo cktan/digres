@@ -6,6 +6,7 @@
 #
 #   make -j4          libsm3.a and the test binary
 #   make test         build, then run the tests
+#   make asan         the tests under the address and UB sanitizers
 #   make format       clang-format src/ and test/ in place
 #   make clean        remove build/
 #
@@ -72,7 +73,7 @@ TEST_BIN := $(BUILD)/test_sm3
 
 FORMAT_FILES := $(wildcard src/*/*.cc src/*/*.h test/*.cc test/*.h)
 
-.PHONY: all test tsan format clean FORCE
+.PHONY: all test tsan asan format clean FORCE
 
 all: $(LIB) $(TEST_BIN)
 
@@ -128,6 +129,13 @@ tsan:
 	$(MAKE) BUILD=$(BUILD)/tsan OPTFLAGS="-O1 -g -fsanitize=thread" \
 	    ROCKSDB_LIB="$(ROCKSDB_TSAN)" RUN="setarch $$(uname -m) -R" \
 	    TEST_ARGS='-tc="btree reaper*,tree: scans agree with the rows while*,tree: the btree reaper*,tree: the reapers*"' test
+
+# The tests, built apart under the address and UB sanitizers, on RocksDB's
+# release build, and run in parts side by side (../asan.sh).
+asan:
+	$(MAKE) BUILD=$(BUILD)/asan \
+	    OPTFLAGS="-O1 -g -fsanitize=address,undefined" $(BUILD)/asan/test_sm3
+	../asan.sh $(BUILD)/asan/test_sm3
 
 format:
 	clang-format -i $(FORMAT_FILES)

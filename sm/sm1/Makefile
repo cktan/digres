@@ -8,6 +8,7 @@
 #   make test         build, then run every test, script, and example
 #   make accept       take the scenario transcripts as expected
 #   make tsan         the tests of threads together, under the thread sanitizer
+#   make asan         the tests and scenarios under the address and UB sanitizers
 #   make format       clang-format src/, test/, example/ and bench/ in place
 #   make clean        remove build/
 #
@@ -93,7 +94,7 @@ FORMAT_FILES := $(wildcard src/*.cc src/*.h test/*.cc test/*.h mvcc/*.cc \
                           mvcc/*.h mvcc/driver/*.cc mvcc/driver/*.h \
                           example/*.cc bench/*.cc include/sm1_*.h)
 
-.PHONY: all test tsan scenarios accept format clean FORCE
+.PHONY: all test tsan asan scenarios accept format clean FORCE
 
 # Keep the example objects: make deletes chained intermediates.
 .SECONDARY: $(EX_OBJS)
@@ -214,3 +215,16 @@ tsan:
 	$(MAKE) BUILD=$(BUILD)/tsan OPTFLAGS="-O1 -g -fsanitize=thread" \
 	    ROCKSDB_LIB="$(ROCKSDB_TSAN)" $(BUILD)/tsan/test_sm1
 	setarch $$(uname -m) -R $(BUILD)/tsan/test_sm1 -E -tc="$(TSAN_TESTS)"
+
+# The tests and the scenarios, built apart under the address and UB
+# sanitizers, on RocksDB's release build. The tests run in parts side by
+# side (../asan.sh). The transcripts go apart from those of make test.
+ASAN := $(BUILD)/asan
+asan:
+	$(MAKE) BUILD=$(ASAN) OPTFLAGS="-O1 -g -fsanitize=address,undefined" \
+	    $(ASAN)/test_sm1 $(ASAN)/mvcc_tests $(ASAN)/mvcc_driver
+	../asan.sh $(ASAN)/test_sm1
+	../asan.sh $(ASAN)/mvcc_tests
+	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 mvcc/scenarios.sh \
+	    $(ASAN)/mvcc_driver $(ASAN)/mvcc-out $(SCRIPT_GOOD) $(MVCC_JOBS) \
+	    $(SCRIPTS)

@@ -38,7 +38,7 @@ std::string codec_form(const sm2::attribute_t &a, const std::string &datum) {
   return sm2::datum_width(a.type, a.typmod) < 0 ? vl(datum) : datum;
 }
 
-/* row, in codec form, as the Datums tup_encode takes. */
+/* row, in codec form, as the Datums tup_encode takes: they point into it. */
 values_t datums_of(const std::vector<sm2::attribute_t> &schema,
                    const std::vector<std::optional<std::string>> &row) {
   return values_of(types_of(schema), row, false);
@@ -242,8 +242,8 @@ TEST_CASE("a tuple is at most 65535 bytes, so its slots are 2 bytes") {
   CHECK(hex(t.substr(0, 2)) == "0200");
   CHECK(deform(schema, t) == row);
 
-  std::string big = vl(std::string(65524, 'x')), four = le(int32_t{-1});
-  values_t over = datums_of(schema, {big, four});
+  row[0] = vl(std::string(65524, 'x'));
+  values_t over = datums_of(schema, row);
   std::string kept = "keep";
   CHECK(sm2::tup_encode(schema, over.d(), over.null(), kept) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_ROWTOOLONG);
@@ -300,8 +300,9 @@ TEST_CASE("a dropped column keeps its place and reads as null") {
       encode(dropped, {le(int32_t{1}), std::nullopt, le(int32_t{2})});
   CHECK(deform(dropped, fresh) == want);
   std::string ignored;
-  values_t with_value =
-      datums_of(dropped, {le(int32_t{1}), vl("x"), le(int32_t{2})});
+  const std::vector<std::optional<std::string>> three = {
+      le(int32_t{1}), vl("x"), le(int32_t{2})};
+  values_t with_value = datums_of(dropped, three);
   CHECK(sm2::tup_encode(dropped, with_value.d(), with_value.null(), ignored) ==
         -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);

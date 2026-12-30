@@ -113,6 +113,7 @@ with sm1's own Makefile. `make format` skips `include/sm2.h`,
 ```
 DEBUG=1 make -j4 test    the unit tests
 make tsan                the B+tree's tests, under the thread sanitizer
+make asan                the unit tests, under the address and UB sanitizers
 ```
 
 Most of sm2 is tested by its properties, not by interleaving

@@ -32,12 +32,16 @@ public:
   }
 
   /* Close the session and the catalog. */
-  ~check_db_t() { sm3::session_close(ss); }
+  ~check_db_t() {
+    sm3::session_close(ss);
+    sm3::cat_close(cat);
+  }
 
   /* Restart, then load the catalog and open a session again. */
   sm3::catalog_t *reload() {
     sm3::session_close(ss);
     ss = nullptr;
+    sm3::cat_close(cat);
     cat = nullptr;
     restart();
     s = open();
