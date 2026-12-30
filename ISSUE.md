@@ -1268,19 +1268,29 @@ files. No test in dg, which aborts by design.
 
 ### 1.31 A crash test of the spare logs can fail while it copies
 
-**Open (P3), in progress since 2026-12-30, seen 2026-12-28** at
-`64493dd9`, debug build, once,
-with all ten suites running at once. 30 runs of the test alone
-passed.
+**Fixed 2026-12-30 (was P3), seen 2026-12-28** at `64493dd9`,
+debug build, once, with all ten suites running at once.
 
 `sm/sm1/test/test_crash.cc`, "logs made from spares replay after
 a crash", copies a RocksDB directory while the instance is open.
 The copy threw `filesystem error: cannot copy: No such file or
-directory`.
+directory`. Four copies of the test at once reproduced it: 350 of
+4,251 runs failed.
 
-**Cause, not verified.** A file left the directory during the
-copy, such as a spare that a thread renamed. The test, not the
-recovery it checks, would then be at fault.
+**Cause.** The test, not the recovery it checks. The file that
+left was `000012.log` in each of 185 failures: a flushed log,
+which recovery does not need. RocksDB deletes it in the
+background, after `Flush()` has returned. It was not the spare,
+as this issue first guessed.
+
+**Fix.** The test turns off RocksDB's file deletions as soon as
+the database is open. To turn them off just before the copy is
+too late for a deletion that has begun. "a crash with a zeroed
+log after a reserved one loses no commit" copies after a flush
+too, and has the same change.
+
+**Seen.** 0 of 6,162 runs of the first test then failed, and 0 of
+362 of the second.
 
 ### 1.32 SERIALIZABLE commits an anomaly after a third commit is freed
 

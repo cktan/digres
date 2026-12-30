@@ -536,6 +536,9 @@ TEST_CASE("a crash with a zeroed log after a reserved one loses no commit") {
   std::unique_ptr<rocksdb::DB> db;
   // Open the database, which takes its file lock.
   REQUIRE(rocksdb::DB::Open(opt, dir, &db).ok());
+  // Keep the flushed logs: RocksDB deletes one in the background, at times
+  // while the directory is copied, and the copy then fails.
+  REQUIRE(db->DisableFileDeletions().ok());
   rocksdb::WriteOptions sync;
   sync.sync = true;
   int n = 0;
@@ -856,6 +859,9 @@ TEST_CASE("logs made from spares replay after a crash") {
   opts.env = env.get();
   std::unique_ptr<rocksdb::DB> db;
   REQUIRE(rocksdb::DB::Open(opts, dir, &db).ok());
+  // Keep the flushed logs: RocksDB deletes one in the background, at times
+  // while the directory is copied, and the copy then fails.
+  REQUIRE(db->DisableFileDeletions().ok());
   rocksdb::WriteOptions wo;
   wo.sync = true;
   for (int log = 0; log < 5; log++) {
