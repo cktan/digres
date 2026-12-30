@@ -2448,10 +2448,11 @@ can still scan a small hot table. Its cost was not measured.
 
 ### 2.18 An fx aggregate is planned at cost 0 and 200 rows
 
-**Open (P2), found by the column store's design review at
-`2976420f`, and confirmed on digres.** The planner gives each fx
-aggregate a cost of 0, and 200 rows if it has a `GROUP BY`.
-A `GROUP BY` of 60,000 distinct values, just analyzed, shows:
+**Open (P2), in progress since 2026-12-30. Found by the column
+store's design review at `2976420f`, and confirmed on digres.**
+The planner gives each fx aggregate a cost of 0, and 200 rows if
+it has a `GROUP BY`. A `GROUP BY` of 60,000 distinct values, just
+analyzed, shows:
 
 ```
 Limit  (cost=2.58..2.59 rows=3 width=12)
