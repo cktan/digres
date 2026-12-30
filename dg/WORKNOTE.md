@@ -15133,3 +15133,13 @@ measures of the moves into ty, steps 458 to 464.
   (`TY_TZ_SPECS_MAX`), and `pg_tzset()` gives NULL for a new one
   past that.
 - **Test**: `test/tz_limit.sh`, last in group 4 of `server.sh`.
+
+## 551. A JSON null is NULL as a decimal64
+
+- **Was**: `'null'::jsonb::numeric(17,2)` failed with `function
+  0x... returned NULL` (dg issue 132 in ISSUE.md).
+  `DirectFunctionCall1()` refuses a NULL result.
+- **Now**: `jsonb_decimal64()` and `jsonb_decimal64_typmod()` pass
+  their own `fcinfo` to `jsonb_numeric()`, and return NULL if it
+  sets `isnull`.
+- **Test**: `test/select_jsonb_numbers.sql`.

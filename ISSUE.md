@@ -7137,24 +7137,24 @@ and fx have no cursors of SQL, so their tests cannot express it.
 
 ### dg issue 132: a cast of a JSON null to `numeric(p, s)` is an error
 
-**Open (P3), in progress since 2026-12-30, found that day while
-issue 1.64 was fixed, and reproduced in SQL.** With a p of at most 17, or none, this fails
-with `function 0xb6a2198ba1f4 returned NULL`:
+**Fixed 2026-12-30 (was P3), found that day while issue 1.64 was
+fixed, and reproduced in SQL.** With a p of at most 17, or none,
+this failed with `function 0xb6a2198ba1f4 returned NULL`:
 
 ```sql
 SELECT 'null'::jsonb::numeric(17,2);
 ```
 
-PostgreSQL gives NULL. `numeric(36,2)` and `int4` are right.
+PostgreSQL gives NULL. `numeric(36,2)` and `int4` were right.
 
-**Cause.** [`jsonb_decimal64()`][jsonb-d64], and
-`jsonb_decimal64_typmod()` after it, call `jsonb_numeric()` by
-`DirectFunctionCall1()`, which refuses a NULL result.
+**Cause.** `jsonb_decimal64()` and `jsonb_decimal64_typmod()`
+called `jsonb_numeric()` by `DirectFunctionCall1()`, which refuses
+a NULL result.
 
-**What closes it.** Return NULL if `jsonb_numeric()` does. Add
-the case to `dg/test/select_jsonb_numbers.sql`.
+**Fix.** They pass it their own `fcinfo`, and return NULL if it
+does (`dg/WORKNOTE.md` step 551).
 
-[jsonb-d64]: dg/src/backend/utils/adt/decimal.c#L2590
+**Test.** `dg/test/select_jsonb_numbers.sql`.
 
 ## 4. RocksDB: known issues
 

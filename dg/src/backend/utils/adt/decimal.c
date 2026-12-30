@@ -2586,17 +2586,26 @@ Datum decimal64_smaller(PG_FUNCTION_ARGS) {
   return d64_cmp(a, b) <= 0 ? a : b;
 }
 
-/* jsonb to decimal64: its number, as to numeric, fitted to 17 digits. */
+/*
+ * jsonb to decimal64: its number, as to numeric, fitted to 17 digits.  A
+ * JSON null is NULL: jsonb_numeric(), which takes this call's own fcinfo,
+ * sets isnull in it.
+ */
 Datum jsonb_decimal64(PG_FUNCTION_ARGS) {
-  Datum num = DirectFunctionCall1(jsonb_numeric, PG_GETARG_DATUM(0));
+  Datum num = jsonb_numeric(fcinfo);
 
+  if (fcinfo->isnull)
+    return (Datum)0;
   return d64_from_dec(dec_ty(DatumGetNumeric(num)));
 }
 
-/* jsonb to decimal64, rounded to a typmod. */
+/* jsonb to decimal64, as jsonb_decimal64(), rounded to a typmod. */
 Datum jsonb_decimal64_typmod(PG_FUNCTION_ARGS) {
-  return d64_cast(DirectFunctionCall1(jsonb_numeric, PG_GETARG_DATUM(0)),
-                  PG_GETARG_INT32(1));
+  Datum num = jsonb_numeric(fcinfo);
+
+  if (fcinfo->isnull)
+    return (Datum)0;
+  return d64_cast(num, PG_GETARG_INT32(1));
 }
 
 /* decimal64 to money, as numeric's. */
