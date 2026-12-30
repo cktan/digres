@@ -14984,7 +14984,6 @@ measures of the moves into ty, steps 458 to 464.
   it builds a descriptor of the table.
 - **Test**: `test/ddl_deadlock.sh`, in group 4 of `server.sh`.
 
-<<<<<<< HEAD
 ## 538. FOR KEY SHARE reads a long value replaced since
 
 - **Was**: the slot that `smstore_lock_row()` fills can hold a
@@ -14994,8 +14993,8 @@ measures of the moves into ty, steps 458 to 464.
 - **Now**: sm reads such a value as it was committed.
   `smstore_lock_row()` did not change, and fetches no value.
 - **Test**: `test/toast_latest.sh`, in group 4 of `server.sh`.
-=======
-## 538. RENAME and DROP check the owner before they lock
+
+## 539. RENAME and DROP check the owner before they lock
 
 - **Was**: `rename_target()`, `drop_table()` and
   `smstore_drop_views()` took the lock X and then checked the
@@ -15005,4 +15004,3 @@ measures of the moves into ty, steps 458 to 464.
   `RangeVarGetRelidExtended()`: `RangeVarCallbackOwnsRelation()`
   and `check_drop()`.
 - **Test**: `test/owner_first.sh`, in group 4 of `server.sh`.
->>>>>>> cf0822c0 (dg: RENAME and DROP check the owner before they lock (dg issue 127))
