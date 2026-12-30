@@ -1031,6 +1031,10 @@ no rw-edge.
   second (§11.4). It has its own thread, not one of the reapers'
   pool: a seal writes and fsyncs an RG's files, which would delay
   the passes of the btree and row reapers.
+- **No job waits for a table's lock** (`tbl_tryopen()`), as one
+  that did would stop the jobs of every other table. A job whose
+  table is locked goes to a set of waiting jobs, which are queued
+  again after a second. So does a job for which no session opens.
 - **The insert path counts, for each table, in memory,** the rows
   of its delta store and their bytes (§7), an update's new
   version of a row of an RG among them: each transaction counts
@@ -1234,7 +1238,8 @@ can add a shadow marker. The cleanup (`col_cleanup`):
   restart too, so the cleanup waits for its shadow marker.
 - **A restart loses the hints.** The sealer's first pass finds
   each old version with markers or a validmap left, and no RG
-  key (`col_orphans()`), and gives each a hint.
+  key (`col_orphans()`), and gives each a hint. It tries a table
+  that is locked again each second (§10.4).
 
 ### 11.5 When the jobs run
 

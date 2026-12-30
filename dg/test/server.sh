@@ -3142,6 +3142,54 @@ n=$(local_psql -c "select count(id), sum(v),
 local_psql -v ON_ERROR_STOP=1 -c 'analyze tseal' > "$work/seal_analyze.out" 2>&1 ||
   fail "analyze after a delete older than the seal"
 
+# Verify that a column store table locked ACCESS EXCLUSIVE does not stop the
+# seal of another (ISSUE.md 1.34).
+# 1. Make tlockx and tlocky, and seal a row group of tlockx.
+# 2. A held REPEATABLE READ transaction takes a snapshot, by a read of tseal.
+# 3. Delete a third of tlockx: its row group is compacted, and the old
+#    version's cleanup, tried each second, waits for the snapshot.
+# 4. A second held transaction locks tlockx ACCESS EXCLUSIVE.
+# 5. Put a row group's rows into tlocky: it is sealed while the lock is held.
+# 6. End both transactions: both tables have their rows.
+lock_rows=$((seal_base + 200))
+colstore_dirs > "$work/seal_dirs.before"
+local_psql -v ON_ERROR_STOP=1 \
+  -c 'create table tlockx (id int4) with (storage = columnar)' \
+  -c 'create table tlocky (id int4) with (storage = columnar)' \
+  -c "insert into tlockx select i from generate_series(1, $lock_rows) i
+    on conflict do nothing" > "$work/lock_make.out" 2>&1 || fail "make tlockx"
+# Wait thirty seconds for a table's first row group.
+new_colstore_dir() {
+  for _ in $(seq 300); do
+    colstore_dirs | comm -13 "$work/seal_dirs.before" - | grep -q . && return 0
+    sleep 0.1
+  done
+  return 1
+}
+new_colstore_dir || fail "no seal of tlockx"
+held_start lockold
+held_send lockold "begin isolation level repeatable read;
+  select 'old ' || (count(*) > 0) from tseal;"
+held_wait lockold 'old true' || fail "a snapshot older than tlockx's delete"
+local_psql -c 'delete from tlockx where id % 3 = 0' >> "$work/lock_make.out" 2>&1
+held_start lockx
+held_send lockx "begin; lock table tlockx in access exclusive mode;
+  select 'locked';"
+held_wait lockx locked || fail "lock tlockx"
+sleep 1.5
+colstore_dirs > "$work/seal_dirs.before"
+local_psql -c "insert into tlocky select i from generate_series(1, $lock_rows) i
+  on conflict do nothing" >> "$work/lock_make.out" 2>&1
+new_colstore_dir || fail "a locked column store table stops another's seal"
+held_send lockx 'commit;'
+held_end lockx
+held_send lockold 'commit;'
+held_end lockold
+n=$(local_psql -c "select (select count(*) from tlockx),
+  (select count(*) from tlocky)" 2>&1)
+[ "$n" = "$((lock_rows - lock_rows / 3))|$lock_rows" ] ||
+  fail "rows after a seal beside a locked table: $n"
+
 # Verify that a row rolled back to a savepoint does not count toward the seal,
 # and that ON CONFLICT's rows do, so the row that fills a row group queues its
 # seal with no scan of the table (dg issues 45 and 48).

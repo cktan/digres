@@ -694,10 +694,12 @@ void sealer_test_before_seal(const catalog_t *cat, std::function<int()> fn);
  * total bytes the delta store holds: the sealer counts them again.
  * at_scan, if set, runs with the table locked, in a statement whose
  * snapshot the scan of the delta store reads at, before the scan takes
- * it (sm1::stmt_snapshot): a failure ends the seal.
+ * it (sm1::stmt_snapshot): a failure ends the seal. With locked, the call
+ * does not wait for the table's lock: locked is true, and nothing done, if
+ * another transaction holds it.
  */
 int tbl_seal(session_t *session, uint64_t oid, bool &sealed, col_delta_t &found,
-             const std::function<int()> &at_scan);
+             const std::function<int()> &at_scan, bool *locked = nullptr);
 
 /*
  * Count delete markers committed on version ver of row group rg_id

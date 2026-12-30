@@ -1424,13 +1424,13 @@ express it: sm1 has no unique index.
 
 ### 1.34 A lock on one column store table stops every seal
 
-**Open (P2), in progress 2026-12-30, found by reading
+**Fixed 2026-12-30 (was P2).** Found by reading
 `sm/sm3/src/colstore/sealer.cc` at `2976420f`, and reproduced on
-digres.** While a transaction holds
-`ACCESS EXCLUSIVE` on a column store table that has a job, no
-other column store table of the database is sealed, folded,
-compacted or cleaned up. Their rows stay in the delta store, and
-scans of them slow down, until that transaction ends.
+digres. While a transaction held `ACCESS EXCLUSIVE` on a column
+store table that had a job, no other column store table of the
+database was sealed, folded, compacted or cleaned up. Their rows
+stayed in the delta store, and scans of them slowed down, until
+that transaction ended.
 
 **Reproduce**, on the debug build, where a row group is 1,000
 rows:
@@ -1445,27 +1445,29 @@ rows:
 5. Put 1,100 rows in `y`. In 10 s it was not sealed. It was
    sealed 0.05 s after A committed. With no lock it took 0.05 s.
 
-**Cause.** A catalog has one sealer thread. Each job opens its
-table with a `tbl_open()` that waits, with no limit:
-[seal][seal-open], [compaction][compact-open], [fold][fold-open]
-and [cleanup][cleanup-open]. A cleanup is tried again each
-second, so one that is pending is enough.
+**Cause.** A catalog has one sealer thread. Each job opened its
+table with a `tbl_open()` that waits, with no limit: the seal,
+the compaction, the fold and the cleanup. A cleanup is tried
+again each second, so one that was pending was enough. The
+sealer's first pass after a restart waited in the same way.
 
-**What closes it.** Open the table with `tbl_try_open`'s lock,
-which does not wait. If the lock is held, put the job back at the
-end of the queue, and try it again with the cleanups, each
-second.
+**The fix.** Each job opens its table with `tbl_tryopen()`, which
+does not wait. If the table is locked, the job goes to a set of
+waiting jobs, and the sealer goes on with the others. The waiting
+jobs are queued again after a second. So a job of a table that
+was locked can start up to a second after the lock is gone.
 
-**Beside it, by reading only.** The [job loop][seal-job] takes a
-job off the queue before it opens a session. If the session fails
-to open, the job is lost with no log line. The table is then
-sealed only after another row group's rows, or a scan.
+**Beside it.** The sealer took a job off the queue before it
+opened a session. If the session failed to open, the job was lost
+with no log line. The job now waits with the others, and the
+failure is logged once.
 
-[seal-open]: sm/sm3/src/table/table.cc#L2450
-[compact-open]: sm/sm3/src/colstore/sealer.cc#L297
-[fold-open]: sm/sm3/src/colstore/sealer.cc#L336
-[cleanup-open]: sm/sm3/src/colstore/sealer.cc#L365
-[seal-job]: sm/sm3/src/colstore/sealer.cc#L494
+**Tests.** `sm/sm3/test/test_colstore.cc`, "a locked table stops
+only its own job of the sealer", for each kind of job, and "the
+sealer keeps a job whose session does not open";
+`sm/rel/test/test_colstore_jobs.rel`, part 14; and
+`dg/test/server.sh`. An `mvcc` scenario cannot express it: sm1
+has no sealer.
 
 ### 1.35 sm0's `make asan` stops at the first sort test
 

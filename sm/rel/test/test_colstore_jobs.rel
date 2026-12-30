@@ -32,6 +32,10 @@
 # 13. A statement older than the seal of a row deletes it by its
 #     _id (dg issue 42): the next statement counts one row less, and
 #     so does a new transaction.
+# 14. A table locked by an uncommitted TRUNCATE, with a cleanup that
+#     waits for a snapshot, does not stop the seal of another table
+#     (ISSUE.md 1.34). Once both transactions end, the cleanup is
+#     done.
 
 (def test-dir (string (or (os/getenv "REL_TMP") "/tmp")
                       "/sm_rel_test_colstore_jobs"))
@@ -372,6 +376,49 @@
 (begin :rr)
     (assert-eq (scan-count ct) 999 "the delete went to the row group")
     (assert-nil (rg-of ct (get tids 5)))
+(commit)
+
+# 14. A locked table stops no other table's seal.
+(begin :rc)
+    (table-create lx (columns (a :int4) (b :text)) :column-store)
+    (table-create ly (columns (a :int4) (b :text)) :column-store)
+    (def lids (load lx (map (fn [i] [i "x"]) (range 1000))))
+(commit)
+(def lp (places-of "lx"))
+(session-open s2 "cjdb")
+(session-open s3 "cjdb")
+(session-use s2)
+(begin :rr)
+    (assert-eq (scan-count cj) (scan-count cj) "s2's snapshot, not of lx")
+(session-use default)
+(del-rows "lx" lids lp 0 300)
+(seal-wait)
+(assert-eq (get (get (rgs-of "lx") 0) :rows) 700 "lx is compacted")
+(session-use s3)
+(begin :rc)
+    (truncate lx)
+# The cleanups are tried each second.
+(os/sleep 1.5)
+(session-use default)
+(begin :rc)
+    (for i 0 1000 (insert ly [i "y"]))
+(commit)
+(var tries 0)
+(while (and (empty? (rgs-of "ly")) (< tries 200))
+  (os/sleep 0.05)
+  (++ tries))
+(assert-eq (length (rgs-of "ly")) 1 "ly is sealed while lx is locked")
+(session-use s3)
+(abort)
+(session-use s2)
+(commit)
+(session-use default)
+(seal-wait)
+(session-close s2)
+(session-close s3)
+(begin :rr)
+    (assert-eq (scan-count lx) 700 "lx's rows")
+    (assert-eq (scan-count ly) 1000 "ly's rows")
 (commit)
 
 (db-close)

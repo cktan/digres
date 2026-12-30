@@ -14,7 +14,9 @@
  * group's delete markers into its validmap, compacts a row group that delete
  * markers committed on it have made a fifth dead into its next version,
  * eliminates one at its last version or under half live, and cleans up the
- * versions no snapshot sees (../../COLSTORE.md §11.1 to §10.4).
+ * versions no snapshot sees (../../COLSTORE.md §11.1 to §10.4). No job
+ * waits for a table's lock: it is tried again each second, and the other
+ * tables' jobs go on (ISSUE.md 1.34).
  */
 
 #include "colstore.h"
@@ -40,11 +42,16 @@ namespace sm3 {
 namespace {
 
 /* The kinds of a sealer's job. */
-enum job_kind_t : int { job_seal = 0, job_compact = 1, job_fold = 2 };
+enum job_kind_t : int {
+  job_seal = 0,
+  job_compact = 1,
+  job_fold = 2,
+  job_orphans = 3 /* find old versions a restart left */
+};
 
 /*
- * A job: (table, 0, 0, seal), or (table, rg_id, ver, compaction or
- * fold).
+ * A job: (table, 0, 0, seal or orphans), or (table, rg_id, ver,
+ * compaction or fold).
  */
 using job_t = std::tuple<uint64_t, uint64_t, uint32_t, int>;
 
@@ -60,6 +67,9 @@ struct sealer_t {
   /* Jobs, in order. */
   std::deque<job_t> queue;
   std::set<job_t> queued; /* the jobs in queue */
+  /* Jobs whose table was locked, or that had no session: queued again
+     after a second. */
+  std::set<job_t> waiting;
   /* Delete markers committed on a version, by (table, rg_id, ver):
      since its last compaction's job, and since its last fold's. */
   std::map<tbl_ver_t, uint64_t> marks;
@@ -76,7 +86,8 @@ struct sealer_t {
   std::unordered_map<uint64_t, uint32_t> fruitless;
   std::function<int()> test_before_seal; /* empty outside tests */
   bool stop = false;
-  bool busy = false; /* a table is being sealed */
+  bool busy = false;       /* a table is being sealed */
+  bool no_session = false; /* the last job's did not open; the worker's */
   std::thread thread;
 };
 
@@ -164,8 +175,10 @@ void count_found(sealer_t *z, uint64_t oid, const col_delta_t &found,
  * A seal that fails for good gives back the cut of the last scan that
  * ended, or of the last job: no attempt since gave its rows to the count
  * (dg issue 97). The cut of a failed first attempt is not that cut.
+ * Returns true if the table is locked, to try the job again: at_scan did
+ * not run then, so the count and the cut are as the last seal left them.
  */
-void seal_table(sealer_t *z, session_t *ss, uint64_t oid) {
+bool seal_table(sealer_t *z, session_t *ss, uint64_t oid) {
   int retries = 1;
   bool any_sealed = false;
   uint64_t was_cut = 0; /* the cut to give back */
@@ -174,7 +187,7 @@ void seal_table(sealer_t *z, session_t *ss, uint64_t oid) {
     was_cut = z->cut[oid];
   }
   for (;;) {
-    bool sealed = false;
+    bool sealed = false, locked = false;
     col_delta_t found;
     uint64_t scan_cut = 0;
     std::function<int()> before;
@@ -195,10 +208,13 @@ void seal_table(sealer_t *z, session_t *ss, uint64_t oid) {
       return 0;
     };
     if ((!before || before() == 0) &&
-        tbl_seal(ss, oid, sealed, found, at_scan) == 0) {
+        tbl_seal(ss, oid, sealed, found, at_scan, &locked) == 0) {
+      if (locked) {
+        return true;
+      }
       if (!sealed) {
         count_found(z, oid, found, any_sealed);
-        return;
+        return false;
       }
       any_sealed = true;
       was_cut = scan_cut;
@@ -213,7 +229,7 @@ void seal_table(sealer_t *z, session_t *ss, uint64_t oid) {
     if (!again) {
       std::lock_guard<std::mutex> h(z->mu);
       z->cut[oid] = was_cut;
-      return;
+      return false;
     }
   }
 }
@@ -284,17 +300,22 @@ int rg_plan(table_t *t, uint64_t rg_id, uint32_t ver, int &plan) {
  * a READ COMMITTED transaction of its own. A writer in flight makes it
  * give up: the next delete markers committed on the row group queue
  * it again. The version done leaves its markers and validmap to the
- * snapshots that see it; they go after, by a cleanup.
+ * snapshots that see it; they go after, by a cleanup. Returns true if the
+ * table is locked, to try the job again.
  */
-void compact_rg(sealer_t *z, session_t *ss, uint64_t oid, uint64_t rg_id,
+bool compact_rg(sealer_t *z, session_t *ss, uint64_t oid, uint64_t rg_id,
                 uint32_t ver) {
   if (begin(ss, sm1::xctlevel_t::read_committed) != 0) {
-    return;
+    return false;
   }
   table_t *t = nullptr;
   bool done = false;
   int plan = plan_none;
-  int rc = tbl_open(ss, oid, sm1::SM_LOCKMODE_IX, t);
+  int rc = tbl_tryopen(ss, oid, sm1::SM_LOCKMODE_IX, t);
+  if (rc == 1) {
+    abort(ss);
+    return true;
+  }
   if (rc == 0) {
     rc = rg_plan(t, rg_id, ver, plan);
     if (rc == 0 && plan == plan_compact) {
@@ -309,7 +330,7 @@ void compact_rg(sealer_t *z, session_t *ss, uint64_t oid, uint64_t rg_id,
       std::lock_guard<std::mutex> g(z->mu);
       z->cleanups.insert({oid, rg_id, ver});
     }
-    return;
+    return false;
   }
   // A row group gone since, by a job before, ends the job.
   if (sm1::errnum() != sm1::SM_ERR_NOTFOUND) {
@@ -319,27 +340,32 @@ void compact_rg(sealer_t *z, session_t *ss, uint64_t oid, uint64_t rg_id,
                  rg_id, ver, oid, sm1::errmsg());
   }
   abort(ss);
+  return false;
 }
 
 /*
  * Fold version ver of row group rg_id of table oid (§11.1), in a
  * READ COMMITTED transaction of its own. A writer in flight makes it
  * give up: the next delete markers committed on it, or a scan, queue
- * it again.
+ * it again. Returns true if the table is locked, to try the job again.
  */
-void fold_rg(session_t *ss, uint64_t oid, uint64_t rg_id, uint32_t ver) {
+bool fold_rg(session_t *ss, uint64_t oid, uint64_t rg_id, uint32_t ver) {
   if (begin(ss, sm1::xctlevel_t::read_committed) != 0) {
-    return;
+    return false;
   }
   table_t *t = nullptr;
   bool done = false;
-  int rc = tbl_open(ss, oid, sm1::SM_LOCKMODE_IX, t);
+  int rc = tbl_tryopen(ss, oid, sm1::SM_LOCKMODE_IX, t);
+  if (rc == 1) {
+    abort(ss);
+    return true;
+  }
   if (rc == 0) {
     rc = tbl_fold(t, rg_id, ver, done);
     tbl_close(t);
   }
   if (rc == 0 && commit(ss) == 0) {
-    return;
+    return false;
   }
   // A table gone since ends the job.
   if (sm1::errnum() != sm1::SM_ERR_NOTFOUND) {
@@ -349,12 +375,13 @@ void fold_rg(session_t *ss, uint64_t oid, uint64_t rg_id, uint32_t ver) {
                  rg_id, ver, oid, sm1::errmsg());
   }
   abort(ss);
+  return false;
 }
 
 /*
  * Clean up old version ver of row group rg_id of table oid (§11.4), in
  * a READ COMMITTED transaction of its own: true when it is done, or
- * the table is gone; false to try it again.
+ * the table is gone; false to try it again, as when the table is locked.
  */
 bool cleanup_rg(session_t *ss, uint64_t oid, uint64_t rg_id, uint32_t ver) {
   if (begin(ss, sm1::xctlevel_t::read_committed) != 0) {
@@ -362,7 +389,11 @@ bool cleanup_rg(session_t *ss, uint64_t oid, uint64_t rg_id, uint32_t ver) {
   }
   table_t *t = nullptr;
   bool done = false;
-  int rc = tbl_open(ss, oid, sm1::SM_LOCKMODE_IX, t);
+  int rc = tbl_tryopen(ss, oid, sm1::SM_LOCKMODE_IX, t);
+  if (rc == 1) {
+    abort(ss);
+    return false;
+  }
   if (rc == 0) {
     rc = tbl_cleanup(t, rg_id, ver, done);
     tbl_close(t);
@@ -398,12 +429,44 @@ void cleanup_pass(sealer_t *z, const std::set<tbl_ver_t> &todo) {
 }
 
 /*
+ * Give each old version of table oid, with markers or a validmap left, a
+ * cleanup hint (../../COLSTORE.md §11.4), in a READ COMMITTED transaction
+ * of its own. Returns true if the table is locked, to try it again.
+ */
+bool find_orphans(sealer_t *z, session_t *ss, uint64_t oid) {
+  if (begin(ss, sm1::xctlevel_t::read_committed) != 0) {
+    return true;
+  }
+  table_t *t = nullptr;
+  std::set<rg_ver_t> vers;
+  int rc = tbl_tryopen(ss, oid, sm1::SM_LOCKMODE_IS, t);
+  if (rc == 1) {
+    abort(ss);
+    return true;
+  }
+  if (rc == 0) {
+    rc = col_orphans(t, vers);
+    tbl_close(t);
+  }
+  if (rc != 0 || commit(ss) != 0) {
+    // A table dropped since is passed over.
+    abort(ss);
+    return false;
+  }
+  std::lock_guard<std::mutex> g(z->mu);
+  for (const auto &[rg_id, ver] : vers) {
+    z->cleanups.insert({oid, rg_id, ver});
+  }
+  return false;
+}
+
+/*
  * The first pass, at the sealer's start (../../COLSTORE.md §11.4): a
  * restart lost the cleanups' hints, so each column store table's old
  * versions with markers or a validmap left are found again.
  * 1. List the column store tables of the catalog.
- * 2. For each, in a READ COMMITTED transaction, find its old versions.
- * 3. Give each a cleanup hint.
+ * 2. Find the old versions of each, in one session.
+ * 3. A table that is locked, or all with no session, waits as a job.
  */
 void restart_pass(sealer_t *z) {
   // 1. The column store tables.
@@ -420,38 +483,55 @@ void restart_pass(sealer_t *z) {
     return;
   }
   // 2. Their old versions, in a session of the sealer's own.
-  std::set<tbl_ver_t> found;
+  std::set<job_t> later;
   sm1::session_t *s = z->open();
   session_t *ss = nullptr;
-  if (s && session_open(z->cat, s, ss) == 0) {
-    for (uint64_t oid : oids) {
-      if (begin(ss, sm1::xctlevel_t::read_committed) != 0) {
-        break;
-      }
-      table_t *t = nullptr;
-      std::set<rg_ver_t> vers;
-      int rc = tbl_open(ss, oid, sm1::SM_LOCKMODE_IS, t);
-      if (rc == 0) {
-        rc = col_orphans(t, vers);
-        tbl_close(t);
-      }
-      if (rc == 0 && commit(ss) == 0) {
-        for (const auto &[rg_id, ver] : vers) {
-          found.insert({oid, rg_id, ver});
-        }
-        continue;
-      }
-      // A table dropped since is passed over.
-      abort(ss);
+  bool opened = s && session_open(z->cat, s, ss) == 0;
+  for (uint64_t oid : oids) {
+    if (!opened || find_orphans(z, ss, oid)) {
+      later.insert({oid, 0, 0, job_orphans});
     }
+  }
+  if (opened) {
     session_close(ss);
   }
   if (s) {
     sm1::closedb(s);
   }
-  // 3. The hints.
+  // 3. The rest, later.
   std::lock_guard<std::mutex> g(z->mu);
-  z->cleanups.insert(found.begin(), found.end());
+  z->waiting.insert(later.begin(), later.end());
+}
+
+/*
+ * Do job in a session of its own on the database; not under z->mu.
+ * Returns true to try it again: its table is locked, or no session opened.
+ */
+bool do_job(sealer_t *z, const job_t &job) {
+  auto [oid, rg_id, ver, kind] = job;
+  bool again = true;
+  sm1::session_t *s = z->open();
+  session_t *ss = nullptr;
+  const bool opened = s && session_open(z->cat, s, ss) == 0;
+  // Said once, not each second.
+  if (!opened && !z->no_session) {
+    sm0::log_msg(sm1::loglevel_t::warn,
+                 "column store: no session for a job of table {}, which is "
+                 "tried again: {}",
+                 oid, sm1::errmsg());
+  }
+  z->no_session = !opened;
+  if (opened) {
+    again = job_seal == kind      ? seal_table(z, ss, oid)
+            : job_compact == kind ? compact_rg(z, ss, oid, rg_id, ver)
+            : job_fold == kind    ? fold_rg(ss, oid, rg_id, ver)
+                                  : find_orphans(z, ss, oid);
+    session_close(ss);
+  }
+  if (s) {
+    sm1::closedb(s);
+  }
+  return again;
 }
 
 /* The worker: take a job from the queue, and do it. */
@@ -470,8 +550,9 @@ void work(sealer_t *z) {
   arena.reset();
   std::unique_lock<std::mutex> g(z->mu);
   for (;;) {
-    // With cleanups to try, it wakes each second, as the reapers do.
-    if (z->cleanups.empty()) {
+    // With cleanups or waiting jobs to try, it wakes each second, as the
+    // reapers do.
+    if (z->cleanups.empty() && z->waiting.empty()) {
       z->cv.wait(g, [&] { return z->stop || !z->queue.empty(); });
     } else {
       z->cv.wait_for(g, std::chrono::seconds(1),
@@ -481,6 +562,13 @@ void work(sealer_t *z) {
       return;
     }
     if (z->queue.empty()) {
+      for (const auto &[oid, rg_id, ver, kind] : z->waiting) {
+        enqueue_locked(z, oid, rg_id, ver, kind);
+      }
+      z->waiting.clear();
+      if (z->cleanups.empty()) {
+        continue;
+      }
       std::set<tbl_ver_t> todo = z->cleanups;
       z->busy = true;
       g.unlock();
@@ -492,30 +580,17 @@ void work(sealer_t *z) {
       continue;
     }
     job_t job = z->queue.front();
-    auto [oid, rg_id, ver, kind] = job;
     z->queue.pop_front();
     z->queued.erase(job);
     z->busy = true;
     g.unlock();
-    // A session of its own on the database, for this job.
-    sm1::session_t *s = z->open();
-    session_t *ss = nullptr;
-    if (s && session_open(z->cat, s, ss) == 0) {
-      if (job_seal == kind) {
-        seal_table(z, ss, oid);
-      } else if (job_compact == kind) {
-        compact_rg(z, ss, oid, rg_id, ver);
-      } else {
-        fold_rg(ss, oid, rg_id, ver);
-      }
-      session_close(ss);
-    }
-    if (s) {
-      sm1::closedb(s);
-    }
+    bool again = do_job(z, job);
     // The job is done: nothing of ty's from it is live.
     arena.reset();
     g.lock();
+    if (again) {
+      z->waiting.insert(job);
+    }
     z->busy = false;
     z->cv.notify_all();
   }
@@ -664,7 +739,8 @@ void sealer_wait_idle(const catalog_t *cat) {
     return;
   }
   std::unique_lock<std::mutex> h(z->mu);
-  z->cv.wait(h, [&] { return z->queue.empty() && !z->busy; });
+  z->cv.wait(
+      h, [&] { return z->queue.empty() && z->waiting.empty() && !z->busy; });
 }
 
 } // namespace sm3

@@ -4657,8 +4657,8 @@ TEST_CASE("rows a seal job saw are not counted again when their commit "
   sm3::sealer_detach(db.cat);
 }
 
-// Verify rows committed under a table lock a seal job waits for are counted
-// once (dg issue 91).
+// Verify rows committed under a table lock that keeps a seal job off are
+// counted once (dg issue 91).
 // 1. Attach a sealer, with row groups of 100 rows, whose worker waits at a
 //    gate before its first job, and whose job waits at a second gate before
 //    its first attempt.
@@ -4666,11 +4666,12 @@ TEST_CASE("rows a seal job saw are not counted again when their commit "
 // 3. Open the first gate, and wait until the job is at the second.
 // 4. Take the exclusive table lock, and insert two rows in that
 //    transaction.
-// 5. Open the second gate, and wait until the job waits for the table lock.
-//    Commit: the job's scan sees 98 live rows, and finds too few.
+// 5. Open the second gate, and wait until the job tries a second time: the
+//    first try found the table locked. Commit: the job's scan sees 98 live
+//    rows, and finds too few.
 // 6. Commit two rows: 100 are live, and the table is sealed.
-TEST_CASE("rows committed under a table lock a seal waits for are counted "
-          "once") {
+TEST_CASE("rows committed under a table lock that keeps a seal off are "
+          "counted once") {
   col_db_t db(100);
   db.begin();
   uint64_t c = make(db, "c", true);
@@ -4680,14 +4681,14 @@ TEST_CASE("rows committed under a table lock a seal waits for are counted "
   std::promise<void> open_gate, open_job, at_job;
   std::shared_future<void> gate = open_gate.get_future().share();
   std::shared_future<void> job = open_job.get_future().share();
-  std::atomic<bool> first = true;
+  std::atomic<int> tries = 0;
   REQUIRE(sm3::sealer_attach(db.cat, [env, gate]() -> sm1::session_t * {
             gate.wait();
             sm1::session_t *s = nullptr;
             return sm1::opendb(env, "db", s) == 0 ? s : nullptr;
           }) == 0);
   sm3::sealer_test_before_seal(db.cat, [&] {
-    if (first.exchange(false)) {
+    if (tries++ == 0) {
       at_job.set_value();
       job.wait();
     }
@@ -4710,18 +4711,12 @@ TEST_CASE("rows committed under a table lock a seal waits for are counted "
     REQUIRE(sm3::tbl_insert(t, r.d, r.null, id) == 0);
   }
   sm3::tbl_close(t);
-  // 5. The job's wait, then the commit.
+  // 5. The job's tries, then the commit.
   open_job.set_value();
-  auto waits = [&] {
-    std::vector<sm1::lock_status_t> locks;
-    REQUIRE(sm1::lock_status(env, locks) == 0);
-    return std::any_of(locks.begin(), locks.end(),
-                       [](const auto &l) { return !l.granted; });
-  };
-  for (int i = 0; i < 10000 && !waits(); i++) {
+  for (int i = 0; i < 10000 && tries < 2; i++) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
-  REQUIRE(waits());
+  CHECK(tries >= 2);
   db.commit();
   sm3::sealer_wait_idle(db.cat);
   CHECK(row_groups(db, c) == 0);
@@ -9577,4 +9572,147 @@ TEST_CASE("a batch scan of one column twice gives it twice") {
   sm3::tbl_scanend(scan);
   sm3::tbl_close(t);
   db.commit();
+}
+
+namespace {
+
+/* Whether done() is true within 10 s. */
+bool soon(const std::function<bool()> &done) {
+  for (int i = 0; i < 200; i++) {
+    if (done()) {
+      return true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  return done();
+}
+
+} // namespace
+
+// Verify that a job of a locked table waits by itself: the sealer does
+// the other tables' jobs meanwhile, and that one once the lock is gone
+// (ISSUE.md 1.34). For a seal, a compaction, a fold, a cleanup, and the
+// first pass after a restart, each of table x:
+// 1. Make x ready for the job, and y with a row group's rows to seal.
+//    For the cleanup, a snapshot older than x's compaction keeps it
+//    waiting. For the first pass, x is compacted by hand.
+// 2. Attach a sealer. For the first pass, lock x EX before; for the
+//    others, let the first pass end, and then lock x and queue its job.
+// 3. Queue y: it is sealed while x is locked, and x's job is not done.
+// 4. Let the lock and the snapshot go: x's job is done.
+TEST_CASE("a locked table stops only its own job of the sealer") {
+  enum kind_t { seal_x, compact_x, fold_x, cleanup_x, first_pass_x };
+  constexpr int r = 100;
+  for (kind_t kind : {seal_x, compact_x, fold_x, cleanup_x, first_pass_x}) {
+    CAPTURE(int(kind));
+    // 1. The tables, and the job's work.
+    col_db_t db(r);
+    db.begin();
+    uint64_t x = make(db, "x", true);
+    uint64_t y = make(db, "y", true);
+    uint64_t none = make(db, "none", true);
+    db.commit();
+    insert_rows(db, y, 0, r);
+    sm3::session_t *lock = nullptr, *old = nullptr;
+    REQUIRE(sm3::session_open(db.cat, db.open(), lock) == 0);
+    REQUIRE(sm3::session_open(db.cat, db.open(), old) == 0);
+    rgv_t v0;
+    if (kind == seal_x) {
+      insert_rows(db, x, 0, r);
+    } else {
+      load_rows(db, x, r);
+      v0 = rgv(where(db, x, r / 2).first);
+      delete_rows(db, x, 0, kind == fold_x ? 5 : r / 5);
+    }
+    if (kind == first_pass_x) {
+      REQUIRE(compact(old, x, v0));
+    }
+    auto lock_x = [&] {
+      REQUIRE(sm3::begin(lock, sm1::xctlevel_t::read_committed) == 0);
+      sm3::table_t *t = nullptr;
+      REQUIRE(sm3::tbl_open(lock, x, sm1::SM_LOCKMODE_EX, t) == 0);
+      sm3::tbl_close(t);
+    };
+    // Whether x's job is done; x must not be locked.
+    auto x_done = [&] {
+      return kind == seal_x      ? row_groups(db, x) == 1
+             : kind == compact_x ? !(rgv(where(db, x, r / 2).first) == v0)
+                                 : markers_of(db, x, v0) == 0;
+    };
+    // 2. The sealer, x's lock, and x's job.
+    if (kind == first_pass_x) {
+      lock_x();
+      attach_sealer(db);
+    } else {
+      attach_sealer(db);
+      sm3::sealer_enqueue(db.cat, none);
+      sm3::sealer_wait_idle(db.cat);
+      if (kind == cleanup_x) {
+        REQUIRE(sm3::begin(old, sm1::xctlevel_t::repeatable_read) == 0);
+        // Not y: a scan of its rows would queue its seal.
+        where_in(old, none, 0);
+        sm3::sealer_enqueue_rg(db.cat, x, v0.rg_id, v0.ver);
+        sm3::sealer_wait_idle(db.cat);
+        REQUIRE(markers_of(db, x, v0) != 0);
+      }
+      lock_x();
+      if (kind == seal_x) {
+        sm3::sealer_enqueue(db.cat, x);
+      } else if (kind == compact_x) {
+        sm3::sealer_enqueue_rg(db.cat, x, v0.rg_id, v0.ver);
+      } else if (kind == fold_x) {
+        sm3::sealer_enqueue_fold(db.cat, x, v0.rg_id, v0.ver);
+      } else {
+        // The cleanups are tried each second.
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+      }
+    }
+    REQUIRE(row_groups(db, y) == 0);
+    // 3. y's seal goes ahead.
+    sm3::sealer_enqueue(db.cat, y);
+    CHECK(soon([&] { return row_groups(db, y) == 1; }));
+    // 4. x's, once it may.
+    if (kind == cleanup_x) {
+      REQUIRE(sm3::commit(old) == 0);
+    }
+    REQUIRE(sm3::commit(lock) == 0);
+    CHECK(soon(x_done));
+    sm3::sealer_detach(db.cat);
+    sm3::session_close(old);
+    sm3::session_close(lock);
+  }
+}
+
+// Verify that a job is kept when no session can be opened for it.
+// 1. Attach a sealer whose sessions fail to open while a flag is set.
+// 2. Set the flag, and queue a table with a row group's rows: after
+//    three tries it is not sealed.
+// 3. Clear the flag: it is sealed, with no more rows put.
+TEST_CASE("the sealer keeps a job whose session does not open") {
+  constexpr int r = 100;
+  col_db_t db(r);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  insert_rows(db, c, 0, r);
+  // 1. The sealer.
+  std::atomic<bool> refuse{true};
+  std::atomic<int> refused{0};
+  sm1::env_t *env = db.env();
+  REQUIRE(sm3::sealer_attach(db.cat, [&, env]() -> sm1::session_t * {
+            if (refuse) {
+              refused++;
+              return nullptr;
+            }
+            sm1::session_t *s = nullptr;
+            return sm1::opendb(env, "db", s) == 0 ? s : nullptr;
+          }) == 0);
+  // 2. Refused, more than once.
+  sm3::sealer_enqueue(db.cat, c);
+  CHECK(soon([&] { return refused >= 3; }));
+  CHECK(row_groups(db, c) == 0);
+  // 3. Sealed.
+  refuse = false;
+  CHECK(soon([&] { return row_groups(db, c) == 1; }));
+  sm3::sealer_detach(db.cat);
 }

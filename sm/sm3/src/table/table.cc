@@ -2475,10 +2475,11 @@ int tbl_seal(session_t *session, uint64_t oid, bool &sealed) {
 
 /*
  * As above; with too few rows, found is what the delta store holds, and
- * at_scan runs before the scan takes its snapshot (colstore.h).
+ * at_scan runs before the scan takes its snapshot; with locked, it does
+ * not wait for the table's lock (colstore.h).
  */
 int tbl_seal(session_t *session, uint64_t oid, bool &sealed, col_delta_t &found,
-             const std::function<int()> &at_scan) {
+             const std::function<int()> &at_scan, bool *locked) {
   sealed = false;
   found = col_delta_t();
   // 1. A transaction of its own.
@@ -2487,7 +2488,14 @@ int tbl_seal(session_t *session, uint64_t oid, bool &sealed, col_delta_t &found,
   }
   // 2. The rows.
   table_t *t = nullptr;
-  int rc = tbl_open(session, oid, sm1::SM_LOCKMODE_IX, t);
+  int rc = locked ? tbl_tryopen(session, oid, sm1::SM_LOCKMODE_IX, t)
+                  : tbl_open(session, oid, sm1::SM_LOCKMODE_IX, t);
+  if (locked) {
+    *locked = rc == 1;
+  }
+  if (rc == 1) {
+    return sm3::abort(session);
+  }
   if (rc == 0) {
     rc = seal_rows(t, sealed, found, at_scan);
     tbl_close(t);
