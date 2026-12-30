@@ -14827,3 +14827,20 @@ measures of the moves into ty, steps 458 to 464.
 - **Now**: `read_sequence_def()` returns false for a sequence
   that is gone, and the listing leaves it out.
 - **Test**: `test/truncate_wait.sh`, in group 4 of `server.sh`.
+
+## 527. An expression reads few columns of a wide row directly
+
+- **Was**: the fetch step of an expression decoded each column up
+  to the last that it needs, as PostgreSQL's does.
+- **Now**: for a row of sm's, an expression that needs at most
+  one in 8 of those columns reads each alone, at its offset:
+  `EEOP_OUTER_FETCHCOLS` and `EEOP_SCAN_FETCHCOLS`, which call
+  `smstore_fetch_cols()`. PostgreSQL's steps do not change.
+- **`tts_nvalid` stays as it was**, so a reader of any other
+  column still decodes it. The assertions on it in
+  `execExprInterp.c` take a slot of sm's as fetched
+  (`ATT_FETCHED`).
+- **Left**: one column in the middle of a row of mixed types is
+  up to 19% slower where the table is larger than the processor's
+  cache ([`TUPLE_PLAN.md`](../sm/TUPLE_PLAN.md) §4.4).
+- **Test**: `test/fetch_columns.sql`.

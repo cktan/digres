@@ -59,6 +59,7 @@
 #include "postgres.h"
 
 #include "access/heaptoast.h"
+#include "access/smstore.h"
 #include "catalog/pg_type.h"
 #include "commands/sequence.h"
 #include "executor/execExpr.h"
@@ -150,6 +151,13 @@ static void ExecInitInterpreter(void);
 static void CheckVarSlotCompatibility(TupleTableSlot *slot, int attnum,
                                       Oid vartype);
 static void CheckOpSlotCompatibility(ExprEvalStep *op, TupleTableSlot *slot);
+
+/*
+ * Whether column attnum, from 0, was fetched, for an assertion.  A FETCHCOLS
+ * step leaves tts_nvalid as it was, so a row of sm's is taken at its word.
+ */
+#define ATT_FETCHED(slot, attnum) \
+  ((attnum) < (slot)->tts_nvalid || (slot)->tts_ops == &TTSOpsSmRow)
 static TupleDesc get_cached_rowtype(Oid type_id, int32 typmod,
                                     ExprEvalRowtypeCache *rowcache,
                                     bool *changed);
@@ -445,6 +453,8 @@ static Datum ExecInterpExpr(ExprState *state, ExprContext *econtext,
       &&CASE_EEOP_SCAN_FETCHSOME,
       &&CASE_EEOP_OLD_FETCHSOME,
       &&CASE_EEOP_NEW_FETCHSOME,
+      &&CASE_EEOP_OUTER_FETCHCOLS,
+      &&CASE_EEOP_SCAN_FETCHCOLS,
       &&CASE_EEOP_INNER_VAR,
       &&CASE_EEOP_OUTER_VAR,
       &&CASE_EEOP_SCAN_VAR,
@@ -615,6 +625,24 @@ static Datum ExecInterpExpr(ExprState *state, ExprContext *econtext,
       EEO_NEXT();
     }
 
+    EEO_CASE(EEOP_OUTER_FETCHCOLS) {
+      CheckOpSlotCompatibility(op, outerslot);
+
+      if (outerslot->tts_nvalid < op->d.fetch.last_var)
+        smstore_fetch_cols(outerslot, op->d.fetch.last_var, op->d.fetch.cols);
+
+      EEO_NEXT();
+    }
+
+    EEO_CASE(EEOP_SCAN_FETCHCOLS) {
+      CheckOpSlotCompatibility(op, scanslot);
+
+      if (scanslot->tts_nvalid < op->d.fetch.last_var)
+        smstore_fetch_cols(scanslot, op->d.fetch.last_var, op->d.fetch.cols);
+
+      EEO_NEXT();
+    }
+
     EEO_CASE(EEOP_OLD_FETCHSOME) {
       CheckOpSlotCompatibility(op, oldslot);
 
@@ -652,7 +680,7 @@ static Datum ExecInterpExpr(ExprState *state, ExprContext *econtext,
 
       /* See EEOP_INNER_VAR comments */
 
-      Assert(attnum >= 0 && attnum < outerslot->tts_nvalid);
+      Assert(attnum >= 0 && ATT_FETCHED(outerslot, attnum));
       *op->resvalue = outerslot->tts_values[attnum];
       *op->resnull = outerslot->tts_isnull[attnum];
 
@@ -664,7 +692,7 @@ static Datum ExecInterpExpr(ExprState *state, ExprContext *econtext,
 
       /* See EEOP_INNER_VAR comments */
 
-      Assert(attnum >= 0 && attnum < scanslot->tts_nvalid);
+      Assert(attnum >= 0 && ATT_FETCHED(scanslot, attnum));
       *op->resvalue = scanslot->tts_values[attnum];
       *op->resnull = scanslot->tts_isnull[attnum];
 
@@ -752,7 +780,7 @@ static Datum ExecInterpExpr(ExprState *state, ExprContext *econtext,
        * We do not need CheckVarSlotCompatibility here; that was taken
        * care of at compilation time.  But see EEOP_INNER_VAR comments.
        */
-      Assert(attnum >= 0 && attnum < outerslot->tts_nvalid);
+      Assert(attnum >= 0 && ATT_FETCHED(outerslot, attnum));
       Assert(resultnum >= 0 &&
              resultnum < resultslot->tts_tupleDescriptor->natts);
       resultslot->tts_values[resultnum] = outerslot->tts_values[attnum];
@@ -769,7 +797,7 @@ static Datum ExecInterpExpr(ExprState *state, ExprContext *econtext,
        * We do not need CheckVarSlotCompatibility here; that was taken
        * care of at compilation time.  But see EEOP_INNER_VAR comments.
        */
-      Assert(attnum >= 0 && attnum < scanslot->tts_nvalid);
+      Assert(attnum >= 0 && ATT_FETCHED(scanslot, attnum));
       Assert(resultnum >= 0 &&
              resultnum < resultslot->tts_tupleDescriptor->natts);
       resultslot->tts_values[resultnum] = scanslot->tts_values[attnum];

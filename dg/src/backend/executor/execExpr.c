@@ -33,6 +33,7 @@
 #include "postgres.h"
 
 #include "access/nbtree.h"
+#include "access/smstore.h"
 #include "catalog/objectaccess.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_type.h"
@@ -63,6 +64,9 @@ typedef struct ExprSetupInfo {
   AttrNumber last_scan;
   AttrNumber last_old;
   AttrNumber last_new;
+  /* The columns of the outer and scan slots, NULL if not known (FETCHCOLS): */
+  Bitmapset *outer_cols;
+  Bitmapset *scan_cols;
   /* MULTIEXPR SubPlan nodes appearing in the expression: */
   List *multiexpr_subplans;
 } ExprSetupInfo;
@@ -78,6 +82,7 @@ static void ExecCreateExprSetupSteps(ExprState *state, Node *node);
 static void ExecPushExprSetupSteps(ExprState *state, ExprSetupInfo *info);
 static bool expr_setup_walker(Node *node, ExprSetupInfo *info);
 static bool ExecComputeSlotInfo(ExprState *state, ExprEvalStep *op);
+static bool fetch_cols(ExprEvalStep *op, const Bitmapset *attnums);
 static void ExecInitWholeRowVar(ExprEvalStep *scratch, Var *variable,
                                 ExprState *state);
 static void ExecInitSubscriptingRef(ExprEvalStep *scratch,
@@ -519,7 +524,7 @@ ProjectionInfo *ExecBuildUpdateProjection(List *targetList, bool evalTargetList,
   int nAssignableCols;
   bool sawJunk;
   Bitmapset *assignedCols;
-  ExprSetupInfo deform = {0, 0, 0, 0, 0, NIL};
+  ExprSetupInfo deform = {0, 0, 0, 0, 0, NULL, NULL, NIL};
   ExprEvalStep scratch = {0};
   int outerattnum;
   ListCell *lc, *lc2;
@@ -596,6 +601,8 @@ ProjectionInfo *ExecBuildUpdateProjection(List *targetList, bool evalTargetList,
     expr_setup_walker((Node *)targetList, &deform);
   else
     deform.last_outer = nAssignableCols;
+  /* It reads columns that no Var names. */
+  deform.outer_cols = deform.scan_cols = NULL;
 
   ExecPushExprSetupSteps(state, &deform);
 
@@ -2595,13 +2602,36 @@ static void ExecInitSubPlanExpr(SubPlan *subplan, ExprState *state, Datum *resv,
  * main execution of the expression.
  */
 static void ExecCreateExprSetupSteps(ExprState *state, Node *node) {
-  ExprSetupInfo info = {0, 0, 0, 0, 0, NIL};
+  ExprSetupInfo info = {0, 0, 0, 0, 0, NULL, NULL, NIL};
 
   /* Prescan to find out what we need. */
   expr_setup_walker(node, &info);
 
   /* And generate those steps. */
   ExecPushExprSetupSteps(state, &info);
+}
+
+/*
+ * Whether op, a fetch step, is to fetch the columns attnums alone, not each
+ * up to the last of them: of a row of sm's, whose columns are each at a
+ * known offset (../sm/sm2/TUPLE.md section 6), if they are one in 8 or
+ * fewer.  Then op gets their list.
+ */
+static bool fetch_cols(ExprEvalStep *op, const Bitmapset *attnums) {
+  int n = bms_num_members(attnums);
+  int x = -1;
+
+  if (0 == n || n * 8 > op->d.fetch.last_var || !op->d.fetch.fixed ||
+      op->d.fetch.kind != &TTSOpsSmRow)
+    return false;
+  smstore_cols_t *cols = (smstore_cols_t *)palloc(
+      offsetof(smstore_cols_t, col) + n * sizeof(uint32));
+
+  cols->n = 0;
+  while ((x = bms_next_member(attnums, x)) >= 0)
+    cols->col[cols->n++] = x - 1;
+  op->d.fetch.cols = cols;
+  return true;
 }
 
 /*
@@ -2634,8 +2664,11 @@ static void ExecPushExprSetupSteps(ExprState *state, ExprSetupInfo *info) {
     scratch.d.fetch.fixed = false;
     scratch.d.fetch.kind = NULL;
     scratch.d.fetch.known_desc = NULL;
-    if (ExecComputeSlotInfo(state, &scratch))
+    if (ExecComputeSlotInfo(state, &scratch)) {
+      if (fetch_cols(&scratch, info->outer_cols))
+        scratch.opcode = EEOP_OUTER_FETCHCOLS;
       ExprEvalPushStep(state, &scratch);
+    }
   }
   if (info->last_scan > 0) {
     scratch.opcode = EEOP_SCAN_FETCHSOME;
@@ -2643,8 +2676,11 @@ static void ExecPushExprSetupSteps(ExprState *state, ExprSetupInfo *info) {
     scratch.d.fetch.fixed = false;
     scratch.d.fetch.kind = NULL;
     scratch.d.fetch.known_desc = NULL;
-    if (ExecComputeSlotInfo(state, &scratch))
+    if (ExecComputeSlotInfo(state, &scratch)) {
+      if (fetch_cols(&scratch, info->scan_cols))
+        scratch.opcode = EEOP_SCAN_FETCHCOLS;
       ExprEvalPushStep(state, &scratch);
+    }
   }
   if (info->last_old > 0) {
     scratch.opcode = EEOP_OLD_FETCHSOME;
@@ -2699,6 +2735,8 @@ static bool expr_setup_walker(Node *node, ExprSetupInfo *info) {
 
     case OUTER_VAR:
       info->last_outer = Max(info->last_outer, attnum);
+      if (attnum > 0)
+        info->outer_cols = bms_add_member(info->outer_cols, attnum);
       break;
 
       /* INDEX_VAR is handled by default case */
@@ -2707,6 +2745,8 @@ static bool expr_setup_walker(Node *node, ExprSetupInfo *info) {
       switch (variable->varreturningtype) {
       case VAR_RETURNING_DEFAULT:
         info->last_scan = Max(info->last_scan, attnum);
+        if (attnum > 0)
+          info->scan_cols = bms_add_member(info->scan_cols, attnum);
         break;
       case VAR_RETURNING_OLD:
         info->last_old = Max(info->last_old, attnum);
@@ -3296,7 +3336,7 @@ ExprState *ExecBuildAggTrans(AggState *aggstate, AggStatePerPhase phase,
   PlanState *parent = &aggstate->ss.ps;
   ExprEvalStep scratch = {0};
   bool isCombine = DO_AGGSPLIT_COMBINE(aggstate->aggsplit);
-  ExprSetupInfo deform = {0, 0, 0, 0, 0, NIL};
+  ExprSetupInfo deform = {0, 0, 0, 0, 0, NULL, NULL, NIL};
 
   state->expr = (Expr *)aggstate;
   state->parent = parent;

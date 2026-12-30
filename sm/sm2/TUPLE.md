@@ -224,6 +224,9 @@ entry and varlena of each attribute it reads.
     ([`../ROWSTORE.md`](../ROWSTORE.md#68-deforming) §6.8): the header and bitmap parsed once,
     then each call decodes the attributes from where the last
     stopped up to `n`, checking only what it reads.
+  - `tup_read_cols(r, cols, datums, isnull)` decodes the
+    attributes of a list alone, each at its `off[]`, and leaves
+    `r` where it is.
   - `tup_size(desc, datums, isnull, len, null_len)` gives the
     length `tup_encode` would make, a length past `max_tup_len`
     given, not refused, and how much of it the entries of nulls

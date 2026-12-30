@@ -1,18 +1,15 @@
-# TUPLE_PLAN: a null keeps its place, and a scan reads by a map
+# TUPLE_PLAN: a null keeps its place, and a column is read directly
 
-Status: accepted 2026-12-30. Stage A is built, with a 2-byte
-header (§3.6). Stage B is not.
+Status: accepted 2026-12-30. Both stages are built, stage A with
+a 2-byte header (§3.6).
 [`sm2/TUPLE.md`](sm2/TUPLE.md) is the design of record.
 
 1. **Stage A, the format and the loop.** A null column keeps its
    width in the fixed part. So a column's offset is a constant of
    the schema, in every row. One simple loop then decodes the
    first `n` columns by a map made once for each schema.
-2. **Stage B, direct access.** A scan of the row store decodes
-   only the columns that its query needs, each straight from its
-   offset.
-
-Both stages are to be built, stage A first. Each can merge alone.
+2. **Stage B, direct access.** An expression that needs few
+   columns of a row reads each straight from its offset.
 
 ---
 
@@ -23,7 +20,7 @@ The row `(7, 'hi', NULL, true)` of `int4, text, int8, bool`:
 | | Bytes |
 | --- | --- |
 | Now, 13 bytes | `01 04 04` `07 00 00 00` `0a 00` `01` `07 68 69` |
-| Stage A, 21 bytes | `01 04 04` `07 00 00 00` `12 00` `00 00 00 00 00 00 00 00` `01` `07 68 69` |
+| Stage A, 21 bytes | `04 80` `04` `07 00 00 00` `12 00` `00 00 00 00 00 00 00 00` `01` `07 68 69` |
 
 The map of the schema, `tup_desc_t::off[]`, is `0, 4, 6, 14`. To
 read the `bool`:
@@ -176,60 +173,80 @@ run of one kind.
 
 ## 4. Stage B: direct access
 
-### 4.1 How a scan reads
+### 4.1 How a column is read
 
-1. When the scan begins, make its list of wanted columns, in
-   order, from the plan.
-2. Mark each other column null in the slot, once.
-3. For each row, parse the header once, as now.
-4. When the executor asks for the first `n` columns, read only
-   the wanted ones below `n`, each at `fixed + off[k]`, by its
-   kind (§3.2). Then set `tts_nvalid` to `n`.
+The executor compiles each expression to steps. The first step
+decodes the columns that the expression needs. PostgreSQL's step
+(`EEOP_SCAN_FETCHSOME`) knows only the last of them, `n`, and
+decodes the first `n`. For a row of sm's that needs few columns,
+another step takes its place (`EEOP_SCAN_FETCHCOLS`):
 
-The executor does not change. It still asks for "the first `n`",
-and it never looks at a column that its plan does not name. A
-column store scan follows this contract today.
+1. When the expression is compiled, make the list of the columns
+   that it names.
+2. For each row, if the slot has decoded the first `n` already,
+   do nothing.
+3. Else read each listed column at `fixed + off[k]`, by its kind
+   (§3.2), into its place in the slot.
+4. Leave `tts_nvalid`, the count of decoded columns, as it is.
 
-### 4.2 Which columns are wanted
+Because of the last step, a column that is not listed is never
+taken for decoded. Code that wants more of the row decodes it as
+in stage A. The plan, the slot and the scan do not change.
 
-- the columns of the target list and of the quals
-- the primary key's columns, always: `WHERE CURRENT OF` reads
-  the key from the scan's slot (`execCurrent.c`), also when the
-  query does not select it
-- for an index scan, also the index's key columns and the quals
-  that it checks again (`keys_met()`)
+### 4.2 When it is used
 
-Every column is read, with no list, when:
+- the slot holds a row of sm's, known when the expression is
+  compiled
+- the expression needs at most one in 8 of the columns up to the
+  last that it needs
 
-- the query names the whole row
-- the statement writes the table or locks its rows
-  (`may_read_some()`, which the column store uses today)
+The loop of §3.2 reads a run of 8 columns for about the cost of
+one, so with more columns than that the loop is as fast.
 
-### 4.3 The planner hides the wanted columns
+### 4.3 The code
 
-For `select sum(c100) from t`, the plan's scan names all 100
-columns. PostgreSQL does so to save a projection
-(`use_physical_tlist()`, `createplan.c`). A list from that plan
-skips nothing.
-
-| Option | For | Against |
-| --- | --- | --- |
-| **B1, recommended:** no physical target list when the scan can skip at least 8 columns before the last one it needs | extends a test that dg added for the column store; `sum(c1)` keeps its plan | such a scan pays a projection a row |
-| B2: a new field in the `Scan` node with the wanted columns | no projection | a new field in a node that PostgreSQL's code shares |
-
-The 8 is a first value. The step "read wanted columns in a table
-scan" measures it.
-
-### 4.4 The code
-
-| Where | The change |
+| Where | What |
 | --- | --- |
-| `tuple.cc` | `tup_read_cols()`: the listed attributes of a parsed tuple, each at its offset |
-| `pin.cc`, `sm.h` | `sm_pin_deform_cols()`: the same for a pinned row; a row group's row copies the listed datums |
-| `smstore.c` | the slot `TTSOpsSmRow` points to the scan's list; `sm_row_getsomeattrs()` reads by it |
-| `smstore_beginscan_seq()` | makes the list for a row store table |
-| `smstore_index_beginscan()` | makes the list for an index scan |
-| `createplan.c` | B1's test |
+| `tuple.cc` | `tup_read_cols()`: the listed attributes of a parsed tuple |
+| `pin.cc`, `sm.h` | `pin_deform_cols()`, `sm_pin_deform_cols()`: the same for a pinned row; a row group's row copies the listed datums |
+| `smstore.c` | `smstore_fetch_cols()`: the same for a slot |
+| `execExpr.c` | `expr_setup_walker()` collects the columns; `fetch_cols()` decides |
+| `execExprInterp.c` | `EEOP_OUTER_FETCHCOLS`, `EEOP_SCAN_FETCHCOLS` |
+
+### 4.4 What it gives
+
+Measured on 2026-12-30 on whole queries, against stage A: user
+instructions and cycles a row, 100 columns a row. `mixed` is the
+table of §3.7. 200,000 of its rows take 150 MB, more than the
+processor's cache; 1,000 fit in it.
+
+| Query | Table | Instructions | Cycles |
+| --- | --- | --: | --: |
+| `sum(c51)` | `int`, 200,000 rows | -7% | -4% |
+| `sum(c96)` | `int`, 200,000 rows | -10% | -11% |
+| 5 columns, spread out | `int`, 200,000 rows | -6% | -11% |
+| `sum(c21)` | `mixed`, 200,000 rows | -19% | **+12%** |
+| `sum(c51)` | `mixed`, 200,000 rows | -36% | **+19%** |
+| `sum(c96)` | `mixed`, 200,000 rows | -51% | -8% |
+| 5 columns, spread out | `mixed`, 200,000 rows | -48% | -33% |
+| 11 columns, spread out | `mixed`, 200,000 rows | -44% | -44% |
+| `sum(c51)` | `mixed`, 1,000 rows | -35% | -34% |
+| `sum(c96)` | `mixed`, 1,000 rows | -50% | -51% |
+
+**One column in the middle of a `mixed` row is slower when the
+table is larger than the cache.** The work is less, but the
+processor counts 2.5 cache misses a row, not 0.7. In a profile
+the wait is in RocksDB's step to the next row, `DBIter::Next()`,
+which reads that row's header. The loop of stage A reads the row
+in order, and the processor then fetches ahead. `sum(c1)` waits
+in the same way in both stages.
+
+### 4.5 Rejected: a list for each scan
+
+The scan took its columns from the plan, once, and the slot read
+only those. The planner had to stop naming every column, so each
+row paid a projection. A column missed in the list read as null,
+with no error. It was slower than §4.1 in almost every query.
 
 ## 5. The cases
 
@@ -244,7 +261,7 @@ scan" measures it.
 | delete, abort, savepoint, 2PC, crash, GC, SSI | sm1 stores the tuple as bytes and never reads into it: no change |
 | bulk load, temporary tables | the same `tup_encode()` |
 | column store | a delta row is a tuple, and changes with it; a row group's files do not change |
-| a trigger, `RETURNING`, a recheck after a lock | the statement writes or locks the table, so there is no list |
+| a trigger, `RETURNING`, a recheck after a lock | an expression that reads more columns decodes them, as `tts_nvalid` does not count the listed ones |
 
 ## 6. The steps
 
@@ -276,15 +293,10 @@ Each stage is a branch, and ends with every part's suite.
 8. **Read listed columns in sm**: `tup_read_cols()` and
    `sm_pin_deform_cols()`. Verify: on random rows, they give what
    `tup_deform()` gives, and `tupdecode.sh` meets §8.
-9. **Read wanted columns in a table scan**, with B1. Verify: the
-   plan of `sum(c100)` names one column. Set the 8 of B1 from
-   runs of whole queries, as a projection's cost is not in
-   `tupdecode.sh`.
-10. **Read wanted columns in an index scan.** Verify: a query by
-    a secondary index decodes only its columns.
-11. **Bring the documents up to the code**: `ROWSTORE.md` §10.4,
-    `SM_API.md`, `dg/WORKNOTE.md`. Then remove this plan's done
-    parts.
+9. **Read them in the executor's fetch step** (§4.1). Verify:
+   `fetch_columns.sql`, and whole queries against stage A.
+10. **Bring the documents up to the code**: `ROWSTORE.md` §10.4,
+    `SM_API.md`, `dg/WORKNOTE.md`.
 
 ## 7. Tests by layer
 
@@ -293,8 +305,8 @@ Each stage is a branch, and ends with every part's suite.
 | mvcc | nothing: sm1 does not read a tuple |
 | sm2 | the golden bytes; random rows with nulls, one column alone and all of them; `tup_check()` refuses a null entry that is not zeros; the 65,535 limit |
 | `rel` | nulls with `ADD COLUMN`, `DROP COLUMN`, an update to null and back, a savepoint rollback, an `INCLUDE` column |
-| dg | a new `wide_rows.sql`: each column alone, a filter on one column and the output of another, a whole row, `UPDATE`, `FOR UPDATE`, `RETURNING`, a trigger |
-| dg | `WHERE CURRENT OF` a cursor that does not select the key. It must fail when the key is left out of the list |
+| dg | `wide_rows.sql`: each column alone, a filter on one column and the output of another, `UPDATE`, a savepoint rollback, an index-only scan |
+| dg | `fetch_columns.sql`: the row read whole after a filter, joins, cursors, `FOR UPDATE`, `RETURNING`, and `WHERE CURRENT OF` a cursor that does not select the key |
 
 ## 8. When it is done
 

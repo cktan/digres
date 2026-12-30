@@ -655,6 +655,15 @@ int tup_read(tup_reader_t& r, size_t n, std::span<datum_t> datums,
              std::span<bool> isnull);
 
 /*
+ * The attributes cols names, each below the schema's size, in
+ * ascending order, into datums and isnull at those places, as
+ * tup_read gives them. The others' places are left as they are, and
+ * r.next is not moved. No attribute between them is looked at.
+ */
+int tup_read_cols(const tup_reader_t& r, std::span<const uint32_t> cols,
+                  std::span<datum_t> datums, std::span<bool> isnull);
+
+/*
  * Check that tuple is one tup_encode could have written under
  * schema: well formed (TUPLE.md §8), with an attribute for every
  * one in schema, none dropped that is not null, and zeros in the

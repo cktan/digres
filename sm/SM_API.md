@@ -236,7 +236,8 @@ entries.
 Some calls give the catch-all no session, because they write
 nothing. Their transaction stays active after either code. These
 calls are the cursor calls (`sm_rel_*`, `sm_idx_*`),
-`sm_pin_deform`, `sm_pin_decode`, `sm_pin_tuple`,
+`sm_pin_deform`, `sm_pin_deform_cols`, `sm_pin_decode`,
+`sm_pin_tuple`,
 `sm_tbl_deform`, `sm_tbl_decode`, `sm_tbl_idx_deform`,
 `sm_session_tag`, `sm_set_deadlock_ms`, `sm_set_lock_wait_hook`,
 `sm_cat_index_wait`, and every call on an environment. A call
@@ -287,7 +288,7 @@ it in place and copy only what it keeps:
 | a point read: `sm_tbl_read`, `sm_tbl_read_latest` without a ref | the next call on the same session |
 | a read into a pin ref, or the old row of a write | the pin's release: the next read into the same ref, `sm_unpin`, `sm_release_all_pins`, `sm_prepare`, or the end of the transaction |
 | a cursor into a pin ref: `sm_row_scannxt` with a ref | as the cursor's row: the ref goes stale with it |
-| `sm_tbl_deform`, `sm_tbl_decode`, `sm_tbl_idx_deform`, `sm_pin_deform`, `sm_pin_decode` | the life of the row given to them |
+| `sm_tbl_deform`, `sm_tbl_decode`, `sm_tbl_idx_deform`, `sm_pin_deform`, `sm_pin_deform_cols`, `sm_pin_decode` | the life of the row given to them |
 | `sm_row_scan_cols`, `sm_idx_scan_key` | the next call on the cursor |
 
 Other calls on the session, on its tables and on its other
@@ -3061,6 +3062,23 @@ long as the ref.
 
 Errors: `SM_ERR_INVALID` (a stale ref, or `n` past the column
 count).
+
+### `sm_pin_deform_cols`
+
+```cpp
+int sm_pin_deform_cols(sm_pin_ref_t ref, const uint32_t* cols, size_t ncols,
+                       sm_datum_t* values, bool* isnull, size_t natts);
+```
+
+Reads the `ncols` attributes that `cols` names, in ascending
+order, of the row `ref` pins, into `values` and `isnull` at those
+places. Each array is indexed by attribute and is `natts` long.
+The other places stay as they are. Each attribute is read
+straight from its offset, and none between them is looked at. The
+call does not move the point where `sm_pin_deform` resumes.
+
+Errors: `SM_ERR_INVALID` (a stale ref, or a column that is
+`natts` or more, or past the column count).
 
 ### `sm_pin_decode`
 

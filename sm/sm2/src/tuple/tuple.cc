@@ -331,6 +331,16 @@ int parse(const sm2::tup_desc_t &desc, std::string_view tuple, parsed_t &t) {
   return p;
 }
 
+/* The tuple r reads, as tup_read_begin parsed it. */
+parsed_t parsed_of(const sm2::tup_reader_t &r) {
+  parsed_t t;
+  t.tuple = r.tuple;
+  t.natts = r.natts;
+  t.nulls = r.nulls;
+  t.fixed = r.fixed;
+  return t;
+}
+
 /*
  * Attribute i of a row that has no entry for it, as the row was
  * written before it was added: its missing value, or null.
@@ -379,6 +389,23 @@ void read_run(const char *p, size_t n, sm2::datum_t *__restrict datums) {
 }
 
 /*
+ * Attribute i of t, within its natts, of kind, its entry at pos, into
+ * datums and isnull at that place.
+ */
+template <bool has_bitmap>
+[[gnu::always_inline]] inline int
+read_attr(const parsed_t &t, size_t i, sm2::attr_kind_t kind, size_t pos,
+          bool check, sm2::datum_t *datums, bool *isnull) {
+  if ((has_bitmap && bit(t.nulls, i)) || sm2::attr_kind_t::dropped == kind) {
+    datums[i] = 0;
+    isnull[i] = true;
+    return 0;
+  }
+  isnull[i] = false;
+  return read_entry(t, kind, pos, check, datums[i]);
+}
+
+/*
  * Attributes from to m - 1 of t, all within its natts, into datums
  * and isnull at those places: read_attrs's loop, for a tuple with a
  * null bitmap, or without one. A run (tup_desc_t) goes through a loop
@@ -407,14 +434,8 @@ read_entries(const parsed_t &t, const sm2::tup_desc_t &desc, size_t from,
       }
       continue;
     }
-    if ((has_bitmap && bit(t.nulls, i)) || kind_t::dropped == kind[i]) {
-      datums[i] = 0;
-      isnull[i] = true;
-    } else {
-      isnull[i] = false;
-      if (read_entry(t, kind[i], pos, check, datums[i]) != 0) {
-        return -1;
-      }
+    if (read_attr<has_bitmap>(t, i, kind[i], pos, check, datums, isnull) != 0) {
+      return -1;
     }
     i++;
   }
@@ -816,6 +837,42 @@ int tup_read_begin(const tup_desc_t &desc, std::string_view tuple,
   return 0;
 }
 
+/* The attributes cols names into datums and isnull; see sm2.h. */
+int tup_read_cols(const tup_reader_t &r, std::span<const uint32_t> cols,
+                  std::span<datum_t> datums, std::span<bool> isnull) {
+  if (cols.empty()) {
+    return 0;
+  }
+  const size_t last = cols.back();
+  if (!r.desc || last >= r.desc->schema.size() || datums.size() <= last ||
+      isnull.size() <= last) {
+    return invalid("read: past the schema, or outputs too short");
+  }
+  const tup_desc_t &desc = *r.desc;
+  const parsed_t t = parsed_of(r);
+  // One bounds check: the entry of the last attribute that the row has
+  // ends before any the row does not have.
+  if (t.fixed + desc.off[std::min(last + 1, t.natts)] > t.tuple.size()) {
+    return cut_short();
+  }
+  const attr_kind_t *kind = desc.kind.data();
+  const size_t *off = desc.off.data();
+  for (uint32_t i : cols) {
+    if (i >= t.natts) {
+      read_missing(desc, i, datums[i], isnull[i]);
+      continue;
+    }
+    const size_t pos = t.fixed + off[i];
+    if ((t.nulls ? read_attr<true>(t, i, kind[i], pos, true, datums.data(),
+                                   isnull.data())
+                 : read_attr<false>(t, i, kind[i], pos, true, datums.data(),
+                                    isnull.data())) != 0) {
+      return -1;
+    }
+  }
+  return 0;
+}
+
 /* Attributes r.next to n - 1 into datums and isnull; see sm2.h. */
 int tup_read(tup_reader_t &r, size_t n, std::span<datum_t> datums,
              std::span<bool> isnull) {
@@ -823,13 +880,8 @@ int tup_read(tup_reader_t &r, size_t n, std::span<datum_t> datums,
       isnull.size() < n) {
     return invalid("read: past the schema, or outputs too short");
   }
-  parsed_t t;
-  t.tuple = r.tuple;
-  t.natts = r.natts;
-  t.nulls = r.nulls;
-  t.fixed = r.fixed;
-  int rc =
-      read_attrs(t, *r.desc, r.next, n, true, datums.data(), isnull.data());
+  int rc = read_attrs(parsed_of(r), *r.desc, r.next, n, true, datums.data(),
+                      isnull.data());
   // Only a read that succeeded moves on; a failed one may be
   // retried, and fails the same way.
   if (rc == 0 && n > r.next) {

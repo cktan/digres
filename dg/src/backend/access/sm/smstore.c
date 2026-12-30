@@ -3691,6 +3691,21 @@ static void sm_row_getsomeattrs(TupleTableSlot *slot, int natts) {
   slot->tts_nvalid = natts;
 }
 
+/*
+ * The columns cols of the row in slot, one of TTSOpsSmRow, all below natts,
+ * into their places, each read straight from its offset.  tts_nvalid stays:
+ * the columns between are not read, and a later deform reads them.
+ */
+void smstore_fetch_cols(TupleTableSlot *slot, int natts,
+                        const smstore_cols_t *cols) {
+  if (slot_ref(slot).pin == NULL)
+    slot_getsomeattrs(slot, natts);
+  else if (sm_pin_deform_cols(slot_ref(slot), cols->col, cols->n,
+                              (sm_datum_t *)slot->tts_values, slot->tts_isnull,
+                              slot->tts_tupleDescriptor->natts) != 0)
+    sm_error("read a row");
+}
+
 /* A system column: the executor serves the ones sm has (tuptable.h). */
 static Datum sm_row_getsysattr(TupleTableSlot *slot, int attnum,
                                bool *isnull) {

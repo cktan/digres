@@ -77,6 +77,10 @@ typedef enum ExprEvalOp {
   EEOP_OLD_FETCHSOME,
   EEOP_NEW_FETCHSOME,
 
+  /* fetch the columns named, no other, of a row of sm's (smstore.h) */
+  EEOP_OUTER_FETCHCOLS,
+  EEOP_SCAN_FETCHCOLS,
+
   /* compute non-system Var value */
   EEOP_INNER_VAR,
   EEOP_OUTER_VAR,
@@ -322,6 +326,8 @@ typedef struct ExprEvalStep {
       TupleDesc known_desc;
       /* type of slot, can only be relied upon if fixed is set */
       const TupleTableSlotOps *kind;
+      /* for FETCHCOLS, the columns to fetch, last_var the last of them */
+      const struct smstore_cols_t *cols;
     } fetch;
 
     /* for EEOP_INNER/OUTER/SCAN/OLD/NEW_[SYS]VAR */

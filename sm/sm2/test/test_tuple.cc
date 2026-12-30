@@ -17,6 +17,7 @@
 #include "sm1.h"
 #include "sm2.h"
 
+#include <algorithm>
 #include <optional>
 #include <random>
 #include <string>
@@ -463,7 +464,9 @@ TEST_CASE("a tuple read in steps gives what one deform does") {
   // each step checks only the attributes it reads.
   // 1. Over random schemas and rows, from test_seed(), read in
   //    random steps; the datums equal tup_deform's.
-  // 2. A step to where the reader already is reads nothing.
+  // 2. A step to where the reader already is reads nothing. Then
+  //    tup_read_cols of a random list gives those attributes, and
+  //    writes no other place.
   // 3. The text's slot pointing a byte on: the step to attribute 1
   //    reads, the step over the text fails as corrupt, and the
   //    reader stays where it was.
@@ -509,6 +512,28 @@ TEST_CASE("a tuple read in steps gives what one deform does") {
     // 2. Nothing left to read.
     REQUIRE(sm2::tup_read(r, n, stepped, {stepped_null.get(), n}) == 0);
     CHECK(r.next == n);
+    std::vector<uint32_t> cols;
+    for (size_t i = 0; i < n; i++) {
+      if (rng() % 3 == 0) {
+        cols.push_back(static_cast<uint32_t>(i));
+      }
+    }
+    const sm2::datum_t untouched = 0x5A5A;
+    std::vector<sm2::datum_t> listed(n, untouched);
+    std::unique_ptr<bool[]> listed_null(new bool[n]());
+    REQUIRE(sm2::tup_read_cols(r, cols, listed, {listed_null.get(), n}) == 0);
+    for (size_t i = 0; i < n; i++) {
+      CAPTURE(i);
+      if (!std::binary_search(cols.begin(), cols.end(), i)) {
+        CHECK(listed[i] == untouched);
+        CHECK_FALSE(listed_null[i]);
+        continue;
+      }
+      CHECK(listed_null[i] == whole_null[i]);
+      if (!whole_null[i]) {
+        CHECK(listed[i] == whole[i]);
+      }
+    }
   }
 
   // 3. The tuple of the prefix test above: the text's slot is at

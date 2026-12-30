@@ -2023,6 +2023,17 @@ int sm_tbl_deform(sm_tbl_t* tbl, const void* tuple, size_t len,
 int sm_pin_deform(sm_pin_ref_t ref, size_t from, size_t n,
                   sm_datum_t* values, bool* isnull);
 
+/*
+ * The ncols attributes that cols names, in ascending order, of the
+ * row ref pins, into values and isnull at those places, each indexed
+ * by attribute and natts long, as sm3::pin_deform_cols: the others'
+ * places are left as they are, and no attribute between is looked
+ * at. For a reader that knows the columns it needs.
+ * SM_ERR_INVALID if ref is stale, or a column is natts or more.
+ */
+int sm_pin_deform_cols(sm_pin_ref_t ref, const uint32_t* cols, size_t ncols,
+                       sm_datum_t* values, bool* isnull, size_t natts);
+
 /* One attribute of the row ref pins, by ordinal; as sm_tbl_decode. */
 int sm_pin_decode(sm_pin_ref_t ref, size_t ordinal, sm_datum_t* val,
                   bool* isnull);

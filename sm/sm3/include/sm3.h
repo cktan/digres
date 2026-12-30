@@ -1493,6 +1493,16 @@ int pin_deform(pin_ref_t ref, size_t from, size_t n,
                std::span<sm2::datum_t> datums, std::span<bool> isnull);
 
 /*
+ * The attributes of the row ref pins that cols names, in ascending
+ * order, into datums and isnull at those places; the others' places
+ * are left as they are, and no attribute between is looked at
+ * (sm2::tup_read_cols). It does not move where pin_deform resumes.
+ * SM_ERR_INVALID if ref is stale, or a column is past the schema.
+ */
+int pin_deform_cols(pin_ref_t ref, std::span<const uint32_t> cols,
+                    std::span<sm2::datum_t> datums, std::span<bool> isnull);
+
+/*
  * One attribute of the row ref pins, by ordinal, as sm2::tup_decode
  * gives it; SM_ERR_INVALID if ref is stale.
  */

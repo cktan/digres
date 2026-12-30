@@ -317,6 +317,15 @@ typedef struct smstore_scan_t smstore_scan_t;
 /* The slot type of a table in sm: a row deformed as it is read. */
 extern PGDLLIMPORT const TupleTableSlotOps TTSOpsSmRow;
 
+/* Columns of a row: n numbers from 0, ascending. */
+typedef struct smstore_cols_t {
+  int n;
+  uint32 col[FLEXIBLE_ARRAY_MEMBER];
+} smstore_cols_t;
+
+extern void smstore_fetch_cols(TupleTableSlot *slot, int natts,
+                               const smstore_cols_t *cols);
+
 extern smstore_scan_t *smstore_beginscan(Relation rel, bool by_rowno);
 extern smstore_scan_t *smstore_beginscan_seq(Relation rel, struct Plan *plan,
                                              Index scanrelid,

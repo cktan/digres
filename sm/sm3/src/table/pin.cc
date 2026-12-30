@@ -276,6 +276,34 @@ int pin_deform(pin_ref_t ref, size_t from, size_t n,
   return sm2::tup_read(r, n, datums, isnull);
 }
 
+/* The attributes cols names of the row ref pins; see sm3.h. */
+int pin_deform_cols(pin_ref_t ref, std::span<const uint32_t> cols,
+                    std::span<sm2::datum_t> datums, std::span<bool> isnull) {
+  if (!live(ref)) {
+    return stale();
+  }
+  pin_t *p = ref.pin;
+  // A row group's row: its datums, copied.
+  if (p->datums) {
+    if (!cols.empty() &&
+        (cols.back() >= p->def->columns.size() ||
+         datums.size() <= cols.back() || isnull.size() <= cols.back())) {
+      return sm1::seterr(sm1::SM_ERR_INVALID,
+                         "pin: deform past the schema, or outputs too short");
+    }
+    for (uint32_t i : cols) {
+      datums[i] = p->datums[i];
+      isnull[i] = p->nulls[i];
+    }
+    return 0;
+  }
+  sm2::tup_reader_t &r = p->reader;
+  if (!r.desc && sm2::tup_read_begin(p->def->desc, p->row, r) != 0) {
+    return -1;
+  }
+  return sm2::tup_read_cols(r, cols, datums, isnull);
+}
+
 /* One attribute of the row ref pins; see sm3.h. */
 int pin_decode(pin_ref_t ref, size_t ordinal, sm2::datum_t &val, bool &isnull) {
   if (!live(ref)) {

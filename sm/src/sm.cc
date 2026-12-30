@@ -873,6 +873,15 @@ int sm_pin_deform(sm_pin_ref_t ref, size_t from, size_t n, sm_datum_t *values,
   });
 }
 
+/* The attributes cols names of the row a ref pins; see sm.h. */
+int sm_pin_deform_cols(sm_pin_ref_t ref, const uint32_t *cols, size_t ncols,
+                       sm_datum_t *values, bool *isnull, size_t natts) {
+  return guard(nullptr, [&] {
+    return sm3::pin_deform_cols(pin_ref_of(ref), {cols, ncols}, {values, natts},
+                                {isnull, natts});
+  });
+}
+
 /* One attribute of the row a ref pins. */
 int sm_pin_decode(sm_pin_ref_t ref, size_t ordinal, sm_datum_t *val,
                   bool *isnull) {

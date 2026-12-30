@@ -119,11 +119,13 @@ void bench(const char *table) {
     });
     // 3. Column n alone.
     run(table, n, "alone", arena.size(), rows, [&](std::string_view row) {
-      bool null;
-      if (sm2::tup_decode(desc, row, n - 1, datums[0], null) != 0) {
+      sm2::tup_reader_t reader;
+      const uint32_t col = static_cast<uint32_t>(n - 1);
+      if (sm2::tup_read_begin(desc, row, reader) != 0 ||
+          sm2::tup_read_cols(reader, {&col, 1}, datums, isnull) != 0) {
         abort();
       }
-      return sm2::datum_to_int32(datums[0]);
+      return sm2::datum_to_int32(datums[n - 1]);
     });
   }
 }

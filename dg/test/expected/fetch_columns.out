@@ -1,0 +1,224 @@
+-- Verify that an expression that reads few columns of a wide row, each
+-- fetched alone (smstore_fetch_cols()), gets their values, and that what
+-- reads the rest of the row after it does too.  Temporary tables, as the 8
+-- sessions run.sh starts share one database.  In each row column cN holds
+-- N * 1000 + the row's id, so a wrong place shows.
+-- 1. A table of 40 columns whose types alternate, its key in the middle.
+-- 2. A filter on one column and the output of another; expressions, a
+--    subquery that reads an outer column, tableoid, and the whole row.
+-- 3. Rows that a sort, a hash join, a materialize and a cursor keep.
+-- 4. An index scan: a key read again on the row, a qual of another column,
+--    an expression index, and a nested loop's runtime key.
+-- 5. UPDATE and DELETE ... WHERE CURRENT OF a cursor that does not select
+--    the key, by a table scan and by an index scan.
+-- 6. UPDATE with RETURNING, UPDATE ... FROM, and FOR UPDATE.
+-- 7. A column added after the rows were written, and one dropped.
+-- 8. A filter on one column, then the whole row into another table.
+select 'create temp table w (' || string_agg(format('c%s %s', i,
+      (array['int4', 'int8', 'text', 'int2'])[(i - 1) % 4 + 1]), ', '
+      order by i) || ', primary key (c20))' from generate_series(1, 40) i \gexec
+create temp table w (c1 int4, c2 int8, c3 text, c4 int2, c5 int4, c6 int8, c7 text, c8 int2, c9 int4, c10 int8, c11 text, c12 int2, c13 int4, c14 int8, c15 text, c16 int2, c17 int4, c18 int8, c19 text, c20 int2, c21 int4, c22 int8, c23 text, c24 int2, c25 int4, c26 int8, c27 text, c28 int2, c29 int4, c30 int8, c31 text, c32 int2, c33 int4, c34 int8, c35 text, c36 int2, c37 int4, c38 int8, c39 text, c40 int2, primary key (c20))
+select format('insert into w select %s from generate_series(1, 20) g',
+    string_agg(format((array['%s000 + g', '%s000 + g', '(%s000 + g)::text',
+      '(%s000 %% 30000 + g)::int2'])[(i - 1) % 4 + 1], i), ', ' order by i))
+  from generate_series(1, 40) i \gexec
+insert into w select 1000 + g, 2000 + g, (3000 + g)::text, (4000 % 30000 + g)::int2, 5000 + g, 6000 + g, (7000 + g)::text, (8000 % 30000 + g)::int2, 9000 + g, 10000 + g, (11000 + g)::text, (12000 % 30000 + g)::int2, 13000 + g, 14000 + g, (15000 + g)::text, (16000 % 30000 + g)::int2, 17000 + g, 18000 + g, (19000 + g)::text, (20000 % 30000 + g)::int2, 21000 + g, 22000 + g, (23000 + g)::text, (24000 % 30000 + g)::int2, 25000 + g, 26000 + g, (27000 + g)::text, (28000 % 30000 + g)::int2, 29000 + g, 30000 + g, (31000 + g)::text, (32000 % 30000 + g)::int2, 33000 + g, 34000 + g, (35000 + g)::text, (36000 % 30000 + g)::int2, 37000 + g, 38000 + g, (39000 + g)::text, (40000 % 30000 + g)::int2 from generate_series(1, 20) g
+select count(*), sum(c37), min(c39), max(c40) from w;
+ count |  sum   |  min  |  max  
+-------+--------+-------+-------
+    20 | 740210 | 39001 | 10020
+(1 row)
+
+select c37, c3 from w where c38 = 38005;
+  c37  |  c3  
+-------+------
+ 37005 | 3005
+(1 row)
+
+select c39 from w where c1 < 1003 and c25 + c37 > 0 order by c39;
+  c39  
+-------
+ 39001
+ 39002
+(2 rows)
+
+select c33, (select max(v.c34) from w v where v.c37 = w.c37) from w where c29 = 29007;
+  c33  |  max  
+-------+-------
+ 33007 | 34007
+(1 row)
+
+select tableoid::regclass, c37 from w where c33 = 33002;
+ tableoid |  c37  
+----------+-------
+ w        | 37002
+(1 row)
+
+select row(w.*) from w where c39 = '39004';
+                                                                                                                  row                                                                                                                   
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ (1004,2004,3004,4004,5004,6004,7004,8004,9004,10004,11004,12004,13004,14004,15004,16004,17004,18004,19004,20004,21004,22004,23004,24004,25004,26004,27004,28004,29004,30004,31004,2004,33004,34004,35004,6004,37004,38004,39004,10004)
+(1 row)
+
+select c35, c37 from w order by c37 desc limit 3;
+  c35  |  c37  
+-------+-------
+ 35020 | 37020
+ 35019 | 37019
+ 35018 | 37018
+(3 rows)
+
+select a.c33, b.c39 from w a join w b on a.c37 = b.c37 where b.c38 < 38004 order by 1;
+  c33  |  c39  
+-------+-------
+ 33001 | 39001
+ 33002 | 39002
+ 33003 | 39003
+(3 rows)
+
+begin;
+declare k scroll cursor for select c39 from w order by c38;
+fetch 2 from k;
+  c39  
+-------
+ 39001
+ 39002
+(2 rows)
+
+fetch last from k;
+  c39  
+-------
+ 39020
+(1 row)
+
+fetch first from k;
+  c39  
+-------
+ 39001
+(1 row)
+
+commit;
+create index w_c29 on w (c29);
+create index w_sum on w ((c25 + c37));
+set enable_seqscan = off;
+select c39 from w where c29 = 29007 and c34 > 0;
+  c39  
+-------
+ 39007
+(1 row)
+
+select c39 from w where c29 between 29003 and 29009 and c37 % 2 = 0 order by c29;
+  c39  
+-------
+ 39004
+ 39006
+ 39008
+(3 rows)
+
+select c39 from w where c25 + c37 = 62010;
+  c39  
+-------
+ 39005
+(1 row)
+
+set enable_hashjoin = off;
+set enable_mergejoin = off;
+select a.c33, b.c39 from (values (33002), (33009)) a(c33), w b
+  where b.c29 = a.c33 - 4000 order by 1;
+  c33  |  c39  
+-------+-------
+ 33002 | 39002
+ 33009 | 39009
+(2 rows)
+
+begin;
+declare i cursor for select c39 from w where c29 = 29011;
+fetch 1 from i;
+  c39  
+-------
+ 39011
+(1 row)
+
+update w set c39 = 'by index' where current of i;
+commit;
+reset enable_seqscan;
+begin;
+declare s cursor for select c37 from w where c38 = 38012;
+fetch 1 from s;
+  c37  
+-------
+ 37012
+(1 row)
+
+update w set c39 = 'by table' where current of s;
+fetch 1 from s;
+ c37 
+-----
+(0 rows)
+
+commit;
+begin;
+declare d cursor for select c37 from w where c38 = 38013;
+fetch 1 from d;
+  c37  
+-------
+ 37013
+(1 row)
+
+delete from w where current of d;
+commit;
+select c1, c38, c39 from w where c29 between 29010 and 29014 order by c1;
+  c1  |  c38  |   c39    
+------+-------+----------
+ 1010 | 38010 | 39010
+ 1011 | 38011 | by index
+ 1012 | 38012 | by table
+ 1014 | 38014 | 39014
+(4 rows)
+
+update w set c37 = c37 + 500 where c38 = 38001 returning c1, c20, c36, c37, c40;
+  c1  |  c20  | c36  |  c37  |  c40  
+------+-------+------+-------+-------
+ 1001 | 20001 | 6001 | 37501 | 10001
+(1 row)
+
+update w set c39 = v.c35 from w v where v.c37 = w.c37 and w.c1 = 1002
+  returning w.c39, v.c40, w.c3;
+  c39  |  c40  |  c3  
+-------+-------+------
+ 35002 | 10002 | 3002
+(1 row)
+
+select c37, c40 from w where c38 = 38003 for update;
+  c37  |  c40  
+-------+-------
+ 37003 | 10003
+(1 row)
+
+alter table w add column c41 int8 default 41000;
+alter table w drop column c30;
+select c41, c39, c31 from w where c37 = 37005;
+  c41  |  c39  |  c31  
+-------+-------+-------
+ 41000 | 39005 | 31005
+(1 row)
+
+select count(*), sum(c37), sum(c41), count(c39) from w;
+ count |  sum   |  sum   | count 
+-------+--------+--------+-------
+    19 | 703697 | 779000 |    19
+(1 row)
+
+create temp table w2 as select * from w where c38 = 38007;
+select count(*) from w join w2 on row(w.*) is not distinct from row(w2.*);
+ count 
+-------
+     1
+(1 row)
+
+select c1, c2, c3, c19, c20, c21, c39, c40, c41 from w2;
+  c1  |  c2  |  c3  |  c19  |  c20  |  c21  |  c39  |  c40  |  c41  
+------+------+------+-------+-------+-------+-------+-------+-------
+ 1007 | 2007 | 3007 | 19007 | 20007 | 21007 | 39007 | 10007 | 41000
+(1 row)
+

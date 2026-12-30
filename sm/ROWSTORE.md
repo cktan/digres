@@ -1291,6 +1291,8 @@ keeps each pin itself.
 ```cpp
 int pin_deform(pin_ref_t ref, size_t from, size_t n,
                std::span<datum_t> datums, std::span<bool> isnull);
+int pin_deform_cols(pin_ref_t ref, std::span<const uint32_t> cols,
+                    std::span<datum_t> datums, std::span<bool> isnull);
 int pin_decode(pin_ref_t ref, size_t ordinal, datum_t& val, bool& isnull);
 int pin_tuple(pin_ref_t ref, std::string_view& tuple);
 ```
@@ -1303,6 +1305,9 @@ int pin_tuple(pin_ref_t ref, std::string_view& tuple);
 - **`from` is the client's**, so the pin keeps no values, only
   the reader. digres passes its slot's `tts_nvalid`, and its
   `tts_values` keep what earlier deforms filled.
+- **`pin_deform_cols`** gives the attributes of a list alone,
+  each straight from its offset. It does not move the place where
+  `pin_deform` resumes.
 - **`pin_decode`** reads one attribute by ordinal, as
   `tup_decode` does. A client that reads columns out of order, as
   MySQL's `read_set` does, decodes each. A column read twice out
@@ -1937,6 +1942,7 @@ Why it is laid out so:
   opaque to digres, zero for none. It has no create and no free.
 - **`sm_unpin`, `sm_release_all_pins`** call sm3.
 - **`sm_pin_deform(ref, from, n, values, isnull)`,
+  `sm_pin_deform_cols(ref, cols, ncols, values, isnull, natts)`,
   `sm_pin_decode(ref, ordinal, val, isnull)`,
   `sm_pin_tuple(ref, tuple, len)`** read a pinned row.
 - **`sm_row_scannxt`** has a form that hands back the row's ref,
@@ -2010,6 +2016,12 @@ Why it is laid out so:
   `table_slot_callbacks()`.
 - **`getsomeattrs(slot, n)`** calls `sm_pin_deform(ref,
   tts_nvalid, n, …)`.
+- **An expression that needs few columns** reads them alone
+  (`EEOP_OUTER_FETCHCOLS`, `EEOP_SCAN_FETCHCOLS`), by
+  `smstore_fetch_cols()` and `sm_pin_deform_cols()`. Few is at
+  most one in 8 of those up to the last (`fetch_cols()` in
+  `execExpr.c`). `tts_nvalid` stays as it is, so a reader of
+  another column still deforms it.
 - **Stored with no ref**, as an INSERT's values, COPY's, a
   projection's, a row's copy or an index-only scan's are, it is a
   virtual slot.

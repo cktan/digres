@@ -380,7 +380,9 @@ TEST_CASE("pin_deform resumes where it stopped, and reads only that far") {
   // 1. Deform attribute 0, then 1 to 2: the values are row 1's.
   // 2. Deform from 0 again into other arrays: the pin starts over.
   // 3. pin_decode reads one attribute; pin_tuple the bytes.
-  // 4. Past the schema, or through a stale ref, is SM_ERR_INVALID.
+  // 4. pin_deform_cols writes the attributes it is given alone, as
+  //    the row's first deform too.
+  // 5. Past the schema, or through a stale ref, is SM_ERR_INVALID.
   pins_t f;
   REQUIRE(sm3::begin(f.s, sm1::xctlevel_t::read_committed) == 0);
   sm3::table_t *t = f.open_t();
@@ -389,6 +391,15 @@ TEST_CASE("pin_deform resumes where it stopped, and reads only that far") {
   REQUIRE(sm3::tbl_read(t, f.rows[2], r, v) == 0);
   sm2::datum_t d[3];
   bool n[3];
+  // Step 4, before the row's first deform, and after them below.
+  const uint32_t ends[2] = {0, 2};
+  sm2::datum_t c[3] = {0, 77, 0};
+  bool cn[3] = {true, true, true};
+  REQUIRE(sm3::pin_deform_cols(r, ends, c, cn) == 0);
+  CHECK(sm2::datum_to_int32(c[0]) == 3);
+  CHECK(c[1] == 77);
+  CHECK(sm2::datum_to_int32(c[2]) == 30);
+  CHECK((!cn[0] && cn[1] && !cn[2]));
   REQUIRE(sm3::pin_deform(r, 0, 1, d, n) == 0);
   CHECK(sm2::datum_to_int32(d[0]) == 3);
   REQUIRE(sm3::pin_deform(r, 1, 3, d, n) == 0);
@@ -412,10 +423,19 @@ TEST_CASE("pin_deform resumes where it stopped, and reads only that far") {
   REQUIRE(sm3::pin_tuple(r, bytes) == 0);
   CHECK(bytes == v);
 
+  c[2] = 0;
+  REQUIRE(sm3::pin_deform_cols(r, std::span(ends).subspan(1), c, cn) == 0);
+  CHECK(sm2::datum_to_int32(c[2]) == 30);
+
   CHECK(sm3::pin_deform(r, 0, 4, d, n) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+  const uint32_t past[1] = {3};
+  CHECK(sm3::pin_deform_cols(r, past, c, cn) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
   sm3::pin_ref_t copy = r;
   sm3::unpin(r);
+  CHECK(sm3::pin_deform_cols(copy, ends, c, cn) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
   CHECK(sm3::pin_deform(copy, 0, 1, d, n) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
   CHECK(sm3::pin_decode(copy, 0, one, isnull) == -1);
