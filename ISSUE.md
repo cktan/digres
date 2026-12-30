@@ -2633,9 +2633,9 @@ at about half of PostgreSQL's tps, from CPU cost.
 
 ### 2.17 After `VACUUM`, a small hot table gets a sequential scan
 
-**Open (P2), partly fixed 2026-12-28, in progress since
-2026-12-30.** digres scanned `pgbench_branches` sequentially after `VACUUM`, and tpcb-like
-loses 20% to 30% of its throughput.
+**Fixed 2026-12-30 (was P2)**, the writes on 2026-12-28. digres
+scanned `pgbench_branches` sequentially after `VACUUM`, and
+tpcb-like lost 20% to 30% of its throughput.
 
 **Reproduce.** Load `pgbench` at scale 100. Run `explain` of
 the `UPDATE` of one branch, before and after
@@ -2704,8 +2704,25 @@ unique index of its table no longer scans it
 | 16 | 4,072 | 5,043 |
 | 64 | 5,114 | 7,423 |
 
-**Still open:** a `SELECT` by key, `SELECT ... FOR UPDATE` too,
-can still scan a small hot table. Its cost was not measured.
+**Done 2026-12-30:** the same for every statement, a `SELECT` and
+`SELECT ... FOR UPDATE` too
+([`dg/WORKNOTE.md`](dg/WORKNOTE.md) step 522). Release builds, a
+table of 100 rows, 4 clients that read one row by its key, and 8
+that update. The readers' plans were made just after `VACUUM`:
+
+| read tps, after the updates start | before | after |
+|--|--|--|
+| `SELECT`, prepared | 16,700 | 152,000 |
+| `SELECT`, simple protocol | 15,300 | 97,500 |
+| `SELECT ... FOR UPDATE`, prepared | 10,300 | 24,000 |
+| `SELECT ... FOR UPDATE`, simple protocol | 9,600 | 21,300 |
+
+The index is also faster in a table with no dead version: 21 µs
+against 24 µs with 1 row, and 21 µs against 38 µs with 100.
+
+**Left:** a range, or a join to the table by its key, can still
+scan it. The key is then not pinned by the statement alone. The
+cost was not measured.
 
 ### 2.18 An fx aggregate is planned at cost 0 and 200 rows
 

@@ -14749,3 +14749,19 @@ measures of the moves into ty, steps 458 to 464.
 - **Left**: the row groups that a bound skips are not seen by the
   cost.
 - **Test**: `test/fx_scan.sh`, part 11.
+
+## 522. No lookup by a unique key scans
+
+- **Was**: only an `UPDATE` or `DELETE` that pinned a unique key
+  kept off the sequential scan (step 512). A `SELECT` by key of a
+  small table just compacted scanned it, and kept that plan while
+  dead versions grew (ISSUE.md 2.17 at the top).
+- **Now**: `sm_lookup_by_key()` (`costsize.c`) looks only at the
+  table and its restrictions, not at the statement. The index is
+  faster even in a table of one row.
+- **Changed**: 15 plans of pgregress's `join`, on a table of 3
+  rows, differ from PostgreSQL's now. They are marked
+  `--dg-differs: the plan`, by hand: `pgregress.py trim join` also
+  takes out statements that pass.
+- **Left**: a range, and a join by key, can still scan.
+- **Test**: `test/select_key_lookup.sql`.

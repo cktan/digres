@@ -235,20 +235,15 @@ long clamp_cardinality_to_long(Cardinality x) {
 }
 
 /*
- * True if baserel is the table an UPDATE or DELETE writes, a table in sm,
- * and its restrictions pin every column of a unique index.  A sequential
- * scan of it is then the last choice (ISSUE.md 2.17 at the top):
+ * True if baserel is a table in sm, and its restrictions pin every column of
+ * a unique index.  A sequential scan of it is then the last choice (ISSUE.md
+ * 2.17 at the top):
  * 1. The estimate of a table just compacted is one page, which makes a
  *    sequential scan look cheap.
  * 2. Updates soon leave dead versions, which the scan must step over.
  * 3. A prepared statement can keep the plan.
  */
-static bool sm_write_by_key(PlannerInfo *root, RelOptInfo *baserel) {
-  CmdType cmd = root->parse->commandType;
-
-  if ((CMD_UPDATE != cmd && CMD_DELETE != cmd) ||
-      (int)baserel->relid != root->parse->resultRelation)
-    return false;
+static bool sm_lookup_by_key(PlannerInfo *root, RelOptInfo *baserel) {
   /* sm holds every user table; the catalogs are not in it. */
   return planner_rt_fetch(baserel->relid, root)->relid >= FirstNormalObjectId &&
          relation_has_unique_index_for(root, baserel, NIL, NIL, NIL);
@@ -299,7 +294,7 @@ void cost_seqscan(Path *path, PlannerInfo *root, RelOptInfo *baserel,
   cpu_run_cost += path->pathtarget->cost.per_tuple * path->rows;
 
   path->disabled_nodes =
-      (tcb->guc.enable_seqscan && !sm_write_by_key(root, baserel)) ? 0 : 1;
+      (tcb->guc.enable_seqscan && !sm_lookup_by_key(root, baserel)) ? 0 : 1;
   path->startup_cost = startup_cost;
   path->total_cost = startup_cost + cpu_run_cost + disk_run_cost;
 }

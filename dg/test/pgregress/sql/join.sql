@@ -3196,10 +3196,11 @@ from  sj t1
 	  join sj t3 on t2.a = t3.a and t2.b + 1 = t3.b + 1;
 
 -- subselect that references the removed relation
-explain (costs off)
-select t1.a, (select a from sj where a = t2.a and a = t1.a)
-from sj t1, sj t2
-where t1.a = t2.a;
+--dg-differs: the plan
+--dg explain (costs off)
+--dg select t1.a, (select a from sj where a = t2.a and a = t1.a)
+--dg from sj t1, sj t2
+--dg where t1.a = t2.a;
 
 -- self-join under outer join
 explain (costs off)
@@ -3277,23 +3278,26 @@ from ((sj b1 join sj a1 on true) join sj c1 on c1.b = a1.a)
 INSERT INTO sj VALUES (3, 1, 3);
 
 -- Don't remove SJ
-EXPLAIN (COSTS OFF)
-SELECT * FROM sj j1, sj j2 WHERE j1.b = j2.b AND j1.a = 2 AND j2.a = 3;
+--dg-differs: the plan
+--dg EXPLAIN (COSTS OFF)
+--dg SELECT * FROM sj j1, sj j2 WHERE j1.b = j2.b AND j1.a = 2 AND j2.a = 3;
 -- Return one row
 SELECT * FROM sj j1, sj j2 WHERE j1.b = j2.b AND j1.a = 2 AND j2.a = 3;
 
 -- Remove SJ, define uniqueness by a constant
-EXPLAIN (COSTS OFF)
-SELECT * FROM sj j1, sj j2 WHERE j1.b = j2.b AND j1.a = 2 AND j2.a = 2;
+--dg-differs: the plan
+--dg EXPLAIN (COSTS OFF)
+--dg SELECT * FROM sj j1, sj j2 WHERE j1.b = j2.b AND j1.a = 2 AND j2.a = 2;
 -- Return one row
 SELECT * FROM sj j1, sj j2 WHERE j1.b = j2.b AND j1.a = 2 AND j2.a = 2;
 
 -- Remove SJ, define uniqueness by a constant expression
-EXPLAIN (COSTS OFF)
-SELECT * FROM sj j1, sj j2
-WHERE j1.b = j2.b
-  AND j1.a = (EXTRACT(DOW FROM current_timestamp(0))/15 + 3)::int
-  AND (EXTRACT(DOW FROM current_timestamp(0))/15 + 3)::int = j2.a;
+--dg-differs: the plan
+--dg EXPLAIN (COSTS OFF)
+--dg SELECT * FROM sj j1, sj j2
+--dg WHERE j1.b = j2.b
+--dg   AND j1.a = (EXTRACT(DOW FROM current_timestamp(0))/15 + 3)::int
+--dg   AND (EXTRACT(DOW FROM current_timestamp(0))/15 + 3)::int = j2.a;
 -- Return one row
 SELECT * FROM sj j1, sj j2
 WHERE j1.b = j2.b
@@ -3301,23 +3305,26 @@ WHERE j1.b = j2.b
   AND (EXTRACT(DOW FROM current_timestamp(0))/15 + 3)::int = j2.a;
 
 -- Remove SJ
-EXPLAIN (COSTS OFF)
-SELECT * FROM sj j1, sj j2 WHERE j1.b = j2.b AND j1.a = 1 AND j2.a = 1;
+--dg-differs: the plan
+--dg EXPLAIN (COSTS OFF)
+--dg SELECT * FROM sj j1, sj j2 WHERE j1.b = j2.b AND j1.a = 1 AND j2.a = 1;
 -- Return no rows
 SELECT * FROM sj j1, sj j2 WHERE j1.b = j2.b AND j1.a = 1 AND j2.a = 1;
 
 -- Shuffle a clause. Remove SJ
-EXPLAIN (COSTS OFF)
-SELECT * FROM sj j1, sj j2 WHERE j1.b = j2.b AND 1 = j1.a AND j2.a = 1;
+--dg-differs: the plan
+--dg EXPLAIN (COSTS OFF)
+--dg SELECT * FROM sj j1, sj j2 WHERE j1.b = j2.b AND 1 = j1.a AND j2.a = 1;
 -- Return no rows
 SELECT * FROM sj j1, sj j2 WHERE j1.b = j2.b AND 1 = j1.a AND j2.a = 1;
 
 -- SJE Corner case: a 'a.x=a.x' clause, have replaced with 'a.x IS NOT NULL'
 -- after SJ elimination it shouldn't be a mergejoinable clause.
-EXPLAIN (COSTS OFF)
-SELECT t4.*
-FROM (SELECT t1.*, t2.a AS a1 FROM sj t1, sj t2 WHERE t1.b = t2.b) AS t3
-JOIN sj t4 ON (t4.a = t3.a) WHERE t3.a1 = 42;
+--dg-differs: the plan
+--dg EXPLAIN (COSTS OFF)
+--dg SELECT t4.*
+--dg FROM (SELECT t1.*, t2.a AS a1 FROM sj t1, sj t2 WHERE t1.b = t2.b) AS t3
+--dg JOIN sj t4 ON (t4.a = t3.a) WHERE t3.a1 = 42;
 SELECT t4.*
 FROM (SELECT t1.*, t2.a AS a1 FROM sj t1, sj t2 WHERE t1.b = t2.b) AS t3
 JOIN sj t4 ON (t4.a = t3.a) WHERE t3.a1 = 42;
@@ -3326,20 +3333,23 @@ JOIN sj t4 ON (t4.a = t3.a) WHERE t3.a1 = 42;
 CREATE UNIQUE INDEX sj_fn_idx ON sj((a * a));
 
 -- Remove SJ
-EXPLAIN (COSTS OFF)
-SELECT * FROM sj j1, sj j2
-	WHERE j1.b = j2.b AND j1.a*j1.a = 1 AND j2.a*j2.a = 1;
+--dg-differs: the plan
+--dg EXPLAIN (COSTS OFF)
+--dg SELECT * FROM sj j1, sj j2
+--dg 	WHERE j1.b = j2.b AND j1.a*j1.a = 1 AND j2.a*j2.a = 1;
 -- Don't remove SJ
-EXPLAIN (COSTS OFF)
-SELECT * FROM sj j1, sj j2
-	WHERE j1.b = j2.b AND j1.a*j1.a = 1 AND j2.a*j2.a = 2;
+--dg-differs: the plan
+--dg EXPLAIN (COSTS OFF)
+--dg SELECT * FROM sj j1, sj j2
+--dg 	WHERE j1.b = j2.b AND j1.a*j1.a = 1 AND j2.a*j2.a = 2;
 
 -- Restriction contains expressions in both sides, Remove SJ.
-EXPLAIN (COSTS OFF)
-SELECT * FROM sj j1, sj j2
-WHERE j1.b = j2.b
-  AND (j1.a*j1.a) = (EXTRACT(DOW FROM current_timestamp(0))/15 + 3)::int
-  AND (EXTRACT(DOW FROM current_timestamp(0))/15 + 3)::int = (j2.a*j2.a);
+--dg-differs: the plan
+--dg EXPLAIN (COSTS OFF)
+--dg SELECT * FROM sj j1, sj j2
+--dg WHERE j1.b = j2.b
+--dg   AND (j1.a*j1.a) = (EXTRACT(DOW FROM current_timestamp(0))/15 + 3)::int
+--dg   AND (EXTRACT(DOW FROM current_timestamp(0))/15 + 3)::int = (j2.a*j2.a);
 -- Empty set of rows should be returned
 SELECT * FROM sj j1, sj j2
 WHERE j1.b = j2.b
@@ -3362,24 +3372,28 @@ WHERE j1.b = j2.b
 CREATE UNIQUE INDEX sj_temp_idx1 ON sj(a,b,c);
 
 -- Remove SJ
-EXPLAIN (COSTS OFF)
-SELECT * FROM sj j1, sj j2
-	WHERE j1.b = j2.b AND j1.a = 2 AND j1.c = 3 AND j2.a = 2 AND 3 = j2.c;
+--dg-differs: the plan
+--dg EXPLAIN (COSTS OFF)
+--dg SELECT * FROM sj j1, sj j2
+--dg 	WHERE j1.b = j2.b AND j1.a = 2 AND j1.c = 3 AND j2.a = 2 AND 3 = j2.c;
 
 -- Don't remove SJ
-EXPLAIN (COSTS OFF)
-	SELECT * FROM sj j1, sj j2
-	WHERE j1.b = j2.b AND 2 = j1.a AND j1.c = 3 AND j2.a = 1 AND 3 = j2.c;
+--dg-differs: the plan
+--dg EXPLAIN (COSTS OFF)
+--dg 	SELECT * FROM sj j1, sj j2
+--dg 	WHERE j1.b = j2.b AND 2 = j1.a AND j1.c = 3 AND j2.a = 1 AND 3 = j2.c;
 
 CREATE UNIQUE INDEX sj_temp_idx ON sj(a,b);
 
 -- Don't remove SJ
-EXPLAIN (COSTS OFF)
-SELECT * FROM sj j1, sj j2 WHERE j1.b = j2.b AND j1.a = 2;
+--dg-differs: the plan
+--dg EXPLAIN (COSTS OFF)
+--dg SELECT * FROM sj j1, sj j2 WHERE j1.b = j2.b AND j1.a = 2;
 
 -- Don't remove SJ
-EXPLAIN (COSTS OFF)
-SELECT * FROM sj j1, sj j2 WHERE j1.b = j2.b AND 2 = j2.a;
+--dg-differs: the plan
+--dg EXPLAIN (COSTS OFF)
+--dg SELECT * FROM sj j1, sj j2 WHERE j1.b = j2.b AND 2 = j2.a;
 
 -- Don't remove SJ
 EXPLAIN (COSTS OFF)
@@ -3606,8 +3620,9 @@ vacuum analyze sl;
 --dg   and t1.a IS NOT NULL and t2.a IS NOT NULL;
 
 -- Join qual isn't mergejoinable, but inner is unique.
-EXPLAIN (COSTS OFF)
-SELECT n2.a FROM sj n1, sj n2 WHERE n1.a <> n2.a AND n2.a = 1;
+--dg-differs: the plan
+--dg EXPLAIN (COSTS OFF)
+--dg SELECT n2.a FROM sj n1, sj n2 WHERE n1.a <> n2.a AND n2.a = 1;
 
 --dg-differs: the plan
 --dg EXPLAIN (COSTS OFF)
