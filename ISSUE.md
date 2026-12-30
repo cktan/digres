@@ -6219,8 +6219,9 @@ lookup if practical.
 
 ### dg issue 123: `SELECT ... FOR KEY SHARE` fails over a replaced TOAST value
 
-**Open (P2), found by reading at `9803fa9c`.** At READ
-COMMITTED, `SELECT ... FOR KEY SHARE` can fail with
+**Open (P2), in progress since 2026-12-30, found by reading at
+`9803fa9c`.** At READ COMMITTED, `SELECT ... FOR KEY SHARE` can
+fail with
 `could not read a value stored out of line: toast: datum N is not
 there` when two non-key updates touch the row during the
 statement.
