@@ -2546,8 +2546,8 @@ SQL cannot express it: sm gives a dead row a good code.
 
 ### 1.69 FX gives conflicting rules for filters on computed columns
 
-**Open. Found by inspection 2026-12-30.** In
-[fx.h](fx/include/fx.h), `fx_calc_t` says a filter can name
+**Open, in progress since 2026-12-30. Found by inspection
+2026-12-30.** In [fx.h](fx/include/fx.h), `fx_calc_t` says a filter can name
 a computed column. The same header limits `fx_plan_t` filters
 to source columns. For a plan with one source column and one
 computed column, [fx_plan_check](fx/src/fx_plan.cc) rejects
