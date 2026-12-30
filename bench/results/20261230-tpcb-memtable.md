@@ -43,9 +43,37 @@ and holds the branch row's lock over two of them. A likely
 reason is that the shorter writes shorten that lock. It was not
 measured.
 
+## The other write workloads and a parallel load
+
+Release builds of `5333c1c6`, old and new in turn, the same
+change. Medians.
+
+| workload | clients | old tps | new tps | change | CPU a transaction |
+|---|--:|--:|--:|--:|--:|
+| `simple-update` | 16 | 9,808 | 10,632 | +8% | -4% |
+| `simple-update` | 64 | 15,133 | 17,369 | +15% | -9% |
+| `update`, 3 indexes | 16 | 14,991 | 14,929 | +0% | -5% |
+| `update`, 3 indexes | 64 | 20,706 | 21,437 | +4% | -3% |
+| `insert`, 3 indexes | 16 | 14,893 | 15,094 | +1% | -7% |
+| `insert`, 3 indexes | 64 | 21,657 | 22,089 | +2% | -4% |
+
+The load fills an empty table with 3 indexes with 4 million
+rows, one statement a session. Rows a second, 3 rounds:
+
+| sessions | old | new | change | server CPU |
+|--:|--:|--:|--:|--:|
+| 16 | 82,135 | 89,089 | +8% | -17% |
+| 64 | 84,757 | 96,562 | +14% | -20% |
+
+- The workloads ran `update` and `insert` on `t` of
+  `rowstore/`, 10 million rows, for 45 s after 15 s of warm-up.
+- A mistake in a rerun script emptied the results file. The
+  values were copied from the printed output. `update` and
+  `insert` have 2 or 3 rounds of each build for that reason, and
+  `simple-update` at 16 clients has 3 and 2.
+- No case was slower by more than 0.4%.
+
 ## Not measured
 
-- `simple-update`, `update` and inserts with indexes.
-- A load by many sessions at once. With the option off, one
-  thread writes the memtable for a whole write group, so a
-  large parallel load can be slower.
+- A machine with more processors. More writers could then gain
+  from writing the memtable at the same time.

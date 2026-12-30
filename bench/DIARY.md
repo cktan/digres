@@ -40,7 +40,9 @@ figures are in the results file that the entry links.
 ### Next
 
 - Run it on the other write workloads and a parallel load, then
-  decide.
+  decide. Done the same day: none was slower. `simple-update`
+  rose 8% to 15%, and a parallel load 8% to 14%. See the same
+  results file.
 
 ## 2026-12-30: profile of tpcb-like at 64 clients
 
