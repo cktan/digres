@@ -2002,7 +2002,8 @@ a regression test in `sm/sm1/test/test_gc.cc` and `dg/test/`.
 
 ### 1.50 `CREATE INDEX` that loses a race to `DROP TABLE` gives an internal error
 
-**Open (P3), seen and reproduced 2026-12-30 at `d32de226`.** If
+**Open (P3), in progress since 2026-12-30, seen and reproduced
+that day at `d32de226`.** If
 another session drops the table while `CREATE INDEX` waits for
 its build, the statement can fail with `could not create index
 "dd_k_a_idx": index wait: no build of the index is running`. The
