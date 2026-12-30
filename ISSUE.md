@@ -2304,6 +2304,173 @@ with a hook that throws.
 [start-builder]: sm/src/sm.cc#L521
 [sm-opendb]: sm/src/sm.cc#L808
 
+### 1.59 `to_char()` of a `bigint` with a long `EEEE` format crashes the server
+
+**Open (P1), in progress since 2026-12-30, found by a review of
+`ty/` at `40acb604`, and reproduced in SQL.** Any role that can
+run a `SELECT` can stop the server, and with it every session:
+
+```sql
+SELECT to_char(1::bigint, '9.' || repeat('9', 500) || 'EEEE');
+```
+
+An optimized and a debug server both abort with `stack smashing
+detected`. PostgreSQL gives the text. `int4`, `float4`, `float8`
+and `numeric` are right.
+
+**Cause.** [`int64_sci()`][int64-sci] writes one `0` for each
+place of the format into `char txt[96]`. Nothing limits the
+places. Its caller's `sci[128]` cuts a text that is shorter than
+that.
+
+**What closes it.** Size the text by the places of the format.
+Add formats of 60 to 500 places to `ty/test/test_tochar.cc` and
+to `dg/test/select_tonum_ops.sql`.
+
+[int64-sci]: ty/src/tonum.cc#L883
+
+### 1.60 Each POSIX time zone text stays in memory until the server ends
+
+**Open (P2), found by a review of `ty/` at `40acb604`, and
+reproduced in SQL.** A role that is not a superuser named 60,000
+zones, and the server grew from 66 MB to 867 MB. The memory
+stayed after the session ended:
+
+```sql
+SELECT count(timestamp '2024-01-01' AT TIME ZONE
+             ('<A' || g || '>' || (g % 12)))
+  FROM generate_series(1, 60000) g;
+```
+
+**Cause.** [`tzset_find()`][tzset-find] keeps each zone it finds
+in `g_cache`, a table of the process, at 23 KB a zone. The names
+of the time zone data are few, but a POSIX text such as `<A1>5`
+can be anything. PostgreSQL's table is the same, but a backend
+has its own, which ends with it.
+
+**What closes it.** One of two, for the user to choose:
+
+- A limit on the POSIX zones of the process, and an error past
+  it. One session can then use up the limit for the others.
+- A table of POSIX zones for each session, freed with it. A
+  pointer to a zone must then not outlive its session.
+
+[tzset-find]: ty/src/timezone.cc#L2019
+
+### 1.61 `width_bucket()` of `numeric` can return a wrong bucket
+
+**Open (P2), found by a review of `ty/` at `40acb604`, and
+reproduced in SQL.** This gives 1, with no error, and PostgreSQL
+gives 4:
+
+```sql
+SELECT width_bucket(999999999999999999.000000000000000000
+                      ::numeric(36,18),
+                    0::numeric(36,0),
+                    330000000000000000000::numeric(36,0), 1000);
+```
+
+**Cause.** [`ty_dec128_width_bucket()`][width-bucket] puts the
+operand and the bounds to one scale. The divisor can then be just
+below 2^128, and `rem *= 2` and `rem += x` wrap.
+
+**What closes it.** Compare before the double and the add (`rem
+>= y - rem`, `rem >= y - x`). Add the case to
+`ty/test/test_decscale.cc` and to `dg/test`.
+
+[width-bucket]: ty/src/decimal.cc#L834
+
+### 1.62 A power of `numeric` fails when its exponent has many places
+
+**Open (P2), found by a review of `ty/` at `40acb604`, and
+reproduced in SQL.** Both fail with `value overflows numeric
+format`. PostgreSQL gives 1000000000000 and 1:
+
+```sql
+SELECT 1000000 ^ 2.000000000000000000000000000000;
+SELECT 7 ^ 0.000000000000000000000000000000000000;
+```
+
+**Cause.** The result takes the scale of the exponent.
+[`ty_dec128_pow_int()`][pow-int] and
+[`power_int()`][power-int], for an exponent of 0, then refuse a
+result of more than 36 digits. `ty_decimal.h` promises fewer
+places in that case.
+
+**What closes it.** Lower the scale until the result has 36
+digits. Add both cases to `ty/test/test_decscale.cc` and to
+`dg/test`.
+
+[pow-int]: ty/src/math.cc#L356
+[power-int]: ty/src/decscale.cc#L214
+
+### 1.63 A `numeric` in base 16, 8 or 2 refuses `_` after its prefix
+
+**Open (P3), found by a review of `ty/` at `40acb604`, and
+reproduced in SQL.** `'0x_FF'::numeric` and
+`0x_FFFFFFFFFFFFFFFFFFFF` are syntax errors. PostgreSQL reads
+both, and digres reads `0x_FF` as an integer.
+
+**Cause.** [`parse_nondecimal()`][nondecimal] takes a `_` only
+after a digit.
+
+**What closes it.** Take a `_` before the first digit too, if a
+digit follows it. Add the cases to `ty/test/test_decin.cc` and to
+`dg/test/select_decin_ops.sql`.
+
+[nondecimal]: ty/src/decin.cc#L183
+
+### 1.64 A `numeric` cut to 17 digits or fewer is rounded twice
+
+**Open (P2), found by a review of `ty/` at `40acb604`, and
+reproduced in SQL.** The last digit can be 1 too high. This gives
+`2.1255536701376998`, and the right value ends in `7`:
+
+```sql
+SELECT 2.1255536701376997450::numeric(36,19)::numeric(17,16);
+```
+
+**Cause.** [`ty_dec64_from_dec128()`][dec64-from] rounds to 17
+places, and then rounds that to 17 digits. The first can make a
+half that the second rounds up.
+
+**What closes it.** Find how many places go in all, and round
+once. Add the case to `ty/test` and to `dg/test`.
+
+[dec64-from]: ty/src/decimal.cc#L736
+
+### 1.65 A column chunk or a filter made by hand can read past its end
+
+**Open (P3), found by a review of `ty/` at `40acb604`, by a fuzz
+test under the address sanitizer.** Two sizes in a chunk's bytes
+are used too early. A checksum stops ordinary damage to a chunk,
+so this needs bytes made for the purpose.
+
+- [`filter_may_hold()`][filter-hold]: `(nbits + 7) / 8` wraps for
+  a bloom filter of 2^32 - 7 bits or more. The check of the size
+  passes, and the read is out of bounds.
+- [`ty_chunk_open()`][chunk-open]: it allocates as many bytes as
+  the tail says the body has, up to 4 GB, before it checks that.
+
+**What closes it.** Compute the size of the filter in 64 bits.
+Compare the size in the tail with the content size in the zstd
+frame before the allocation. Add both to `ty/test/test_chunk.cc`.
+
+[filter-hold]: ty/src/chunk.cc#L419
+[chunk-open]: ty/src/chunk.cc#L1043
+
+### 1.66 `ty` uses `std::vector<bool>`
+
+**Open (P3), found by a review of `ty/` at `40acb604`.**
+`CLAUDE.md` forbids it. It is in [`ty_chunk_build()`][chunk-bool]
+and [`tyvec_err_merge()`][merge-bool], and in
+`ty/test/test_chunk.cc` and `test_vec.cc`.
+
+**What closes it.** Use `std::vector<uint8_t>`, a byte a flag.
+
+[chunk-bool]: ty/src/chunk.cc#L712
+[merge-bool]: ty/src/vec.cc#L1256
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
