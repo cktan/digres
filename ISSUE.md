@@ -5657,8 +5657,8 @@ handles.
 
 ### dg issue 109: date_part of an infinite date is an internal error
 
-**Open (P3), found by an expression fuzzer against PostgreSQL
-18.6 at `2976420f`.**
+**Open (P3), in progress since 2026-12-30, found by an expression
+fuzzer against PostgreSQL 18.6 at `2976420f`.**
 
 ```sql
 SELECT date_part('hour', date 'infinity');
@@ -5686,7 +5686,8 @@ does not list the case.
 
 ### dg issue 110: a tiny float cast to numeric is an overflow
 
-**Open (P3), found by the same fuzzer at `2976420f`.** A float
+**Open (P3), in progress since 2026-12-30, found by the same
+fuzzer at `2976420f`.** A float
 whose digits begin past the 36th decimal place cannot be cast or
 assigned to `numeric`:
 
