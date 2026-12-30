@@ -2198,7 +2198,8 @@ int tbl_scan_filtered(table_t* table, std::vector<uint8_t> cols,
  * tbl_scan_columns, with the bounds written as predicates, as
  * tbl_scan_filtered takes them: a predicate of a column prunes the
  * row groups whose zonemaps and filters hold no row that meets it,
- * and filters no row. A "not equal" predicate prunes nothing. On
+ * and filters no row. A "not equal" predicate prunes nothing.
+ * SM_ERR_INVALID for a filter list for a column the table has not. On
  * any other table, tbl_scan_columns. Returns 0 or -1.
  */
 int tbl_scan_pruned(table_t* table, std::vector<uint8_t> cols,
@@ -2303,8 +2304,8 @@ void btree_reaper_detach(catalog_t* cat);
  * the inserts into its delta store reach a row group's rows, and
  * when a scan reads that many of its delta store's rows.
  * sealer_detach stops and joins the worker; sealer_wait_idle waits
- * until it has nothing to do, for tests. Attached once: a second
- * attach is a no-op.
+ * until it has nothing to do, or is detached, for tests. Attached
+ * once: a second attach is a no-op.
  */
 int sealer_attach(catalog_t* cat, std::function<sm1::session_t*()> open);
 void sealer_detach(catalog_t* cat);

@@ -1953,11 +1953,11 @@ bool RelationGetClassForm(Oid relid, FormData_pg_class *form) {
   RelationIdCacheLookup(relid, rel);
   if (relid >= FirstNormalObjectId &&
       (!RelationIsValid(rel) || !rel->rd_isvalid)) {
-    Oid table = smstore_find_index_table(relid);
+    Oid table;
     char *name;
     char kind;
 
-    if (!smstore_relation_now(relid, &name, &nspoid, &kind))
+    if (!smstore_relation_now(relid, &name, &nspoid, &kind, &table))
       return false;
     memset(form, 0, CLASS_TUPLE_SIZE);
     form->oid = relid;

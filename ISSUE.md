@@ -642,34 +642,34 @@ does.
 
 ### 1.14 Column store filter, stats, and sealer validation gaps
 
-**Open (P3), in progress since 2026-12-30, found by inspection of
-`12acd6db`.** Four small validation and concurrency gaps remain in
-`sm3`:
+**Fixed 2026-12-30 (was P3), found by inspection of `12acd6db`.**
+There were four gaps in `sm3`:
 
-1. [The code-width assertion][filter-code-assert] checks
-   `TY_CHUNK_READ_MAX <= 32768`, off by one: `cr.hi` can equal
-   `dict_n == TY_CHUNK_READ_MAX` and is cast to `int16_t` (max
-   32,767).
-2. [`tbl_scan_pruned()`][scan-pruned-bounds] does not check
-   `filters.size() <= def.columns.size()` or dropped columns,
-   unlike `open_by_filters()`.
-3. [`draw_rows()`][stats-draw-rows] picks
-   `ceil(n * rg_stats_rows / rg_rows)` rows per RG. Wide-row
-   RGs capped by bytes (small `n`) are oversampled relative to
-   full-row RGs in `ANALYZE`.
-4. [`sealer_wait_idle()`][sealer-wait-uaf] releases `g_mu`
-   before locking `z->mu`, racing with `sealer_detach()`
-   deleting `z`.
+1. **The assertion on the width of a dictionary code was off by
+   one.** It allowed 32,768 rows in a CG, and the end of a run of
+   codes is cast to `int16_t`. It did no harm: a CG has at most
+   10,000 rows. The limit is now `INT16_MAX`.
+2. **`tbl_scan_pruned()` did not check its filters.** A list
+   longer than the table's columns crashed the process. No SQL
+   reached it, as `sm.h`'s wrapper makes the list from the table's
+   columns. It now refuses such a list, and a predicate on a
+   dropped column, with `SM_ERR_INVALID`, as `tbl_filter_open()`
+   does (`check_filters()`).
+3. **`draw_rows()` rounded a small RG's share up.** 100 RGs of 11
+   rows, where a full one has 100, stored 400 rows for `ANALYZE`,
+   and their share is 330. The share is now rounded up as often
+   as its fraction says. An RG stores at least one row still, so
+   one of fewer than 334 rows, of a full 10,000, counts for more
+   than its rows. That needs rows of 400 KB or more.
+4. **`sealer_wait_idle()` could use a sealer that
+   `sealer_detach()` had deleted**, or wait for ever. It now
+   shares the sealer, and ends when the sealer is detached.
 
-**What closes it.** Tighten the `static_assert` to `32767`,
-validate `filters` in `tbl_scan_pruned()`, account for mixed RG
-sizes in sampling, and keep `sealer_t` alive across
-`sealer_wait_idle()`.
-
-[filter-code-assert]: sm/sm3/src/colstore/filter.cc#L85
-[scan-pruned-bounds]: sm/sm3/src/colstore/filter.cc#L1161
-[stats-draw-rows]: sm/sm3/src/colstore/colstore.cc#L488
-[sealer-wait-uaf]: sm/sm3/src/colstore/sealer.cc#L628
+Tests: `sm/sm3/test/test_colstore.cc`. The first gap has no test
+but its assertion. The scripts of `rel` and digres cannot reach
+the others: the wrapper checks their columns, they see no stored
+row, and a `rel` script has one thread, so it cannot detach while
+it waits.
 
 ### 1.15 FX join API skips null, failed-state, exception, and plan checks
 
@@ -1472,23 +1472,22 @@ has no sealer.
 
 ### 1.35 sm0's `make asan` stops at the first sort test
 
-**Open (P3), in progress since 2026-12-30, found by running it at
-`2976420f`.** `make -C sm/sm0 asan` aborts with `alloc-dealloc-mismatch (operator new vs free)`
-in `test_sort.cc`, so no later test runs under the sanitizer.
+**Fixed 2026-12-30 (was P3), found by running it at `2976420f`.**
+`make -C sm/sm0 asan` aborted with `alloc-dealloc-mismatch
+(operator new vs free)` in `test_sort.cc`, so no later test ran
+under the sanitizer.
 
-**Cause.** The fault is the test's. [`test_spill.cc`][spill-new]
-replaces `operator new` and `operator delete` for the whole test
-program, with `malloc()` and `free()`. It does not replace the
+**Cause.** The fault was the test's. `test_spill.cc` replaces
+`operator new` and `operator delete` for the whole test program,
+with `malloc()` and `free()`. It did not replace the
 `std::nothrow_t` form. `std::stable_sort` allocates with that form
 and frees with the replaced one.
 
-With `ASAN_OPTIONS=alloc_dealloc_mismatch=0` all 116 test cases
-pass, with no other report.
-
-**What closes it.** Replace the `nothrow` form too, and run the
-target in a regular suite, so that it does not break unseen.
-
-[spill-new]: sm/sm0/test/test_spill.cc#L41
+**What closed it.** `test_spill.cc` replaces the `nothrow` form
+too: it calls the other, as the C++ library's does. All 118 test
+cases pass under the sanitizers. sm0's `make test` now runs
+`make asan`, so it cannot break unseen: about 7 s more a run, and
+30 s once for its build.
 
 ### 1.36 A cancel or a timeout does not stop ANALYZE
 
@@ -3074,7 +3073,7 @@ million rows above was not measured again.
 
 ### 2.23 A range of 100 rows by a secondary index is slow
 
-**Priority: P2. Open.**
+**Priority: P2. Open, in progress since 2026-12-30.**
 
 digres reads 100 rows by a range of a secondary index at 0.44 to
 0.66 times PostgreSQL's rate.
@@ -6183,36 +6182,28 @@ tests of sm1 and sm2.
 
 ### dg issue 122: `smstore_relation_now()` misreports a dropped table as a view
 
-**Open (P3), in progress since 2026-12-30, found by reading at
-`42afa886`.** A lockless lookup of an uncached table by oid can
-report the table as a view
-(`RELKIND_VIEW`) if another session drops it mid-lookup, or if
-sm returns an error.
+**Fixed 2026-12-30 (was P3). Found by reading at `42afa886`,
+reproduced on `6309bb4a`.** A lookup by oid of a table that the
+session has no descriptor of could give a view's kind, if another
+session dropped the table meanwhile. A `TRUNCATE` by a role with
+no privilege then failed with `"kt" is not a table`: 13 times in
+20 s, with one session that made and dropped the table, and three
+that tried to empty it.
 
-**Cause.** [`smstore_relation_now()`][rel-now] reads the
-relation's name via `smstore_relation_name()`, then makes a
-second lockless call to `sm_cat_table_version_oid()` to decide
-between `RELKIND_RELATION` and `RELKIND_VIEW`.
+**Cause.** [`smstore_relation_now()`][rel-now] read the name, and
+then asked sm a second time to choose between a table and a view.
+A `DROP` could commit between the two. An error of the second
+call also read as a view.
 
-1. If another transaction commits `DROP TABLE` between the two
-   calls, `sm_cat_table_version_oid()` returns `1`, and the
-   `else` branch sets `*kind = RELKIND_VIEW` and returns `true`.
-2. If `sm_cat_table_version_oid()` returns an error (`< 0`), the
-   `else` branch swallows it and also reports `RELKIND_VIEW`.
-3. [`RelationGetClassForm()`][rel-form] also calls
-   `smstore_find_index_table()` twice (once itself, once inside
-   `smstore_relation_now()`), even though
-   `smstore_relation_name()` already learns the relation's kind
-   and index table during its single lookup.
+**Fix.** The lookup that finds the name says the kind, and the
+index's table, which `RelationGetClassForm()` looked up twice. An
+error of sm is raised.
 
-**What closes it.** Have `smstore_relation_name()` (or a shared
-helper) return the relation's kind and table oid directly from
-the lookup that produced the name, and propagate any error via
-`sm_error()`. Add a unit or concurrency test for a dropped table
-lookup if practical.
+**Test.** `dg/test/name_lookup.sh` runs that race for 5 s. The
+code before the fix failed such a run three times of three. sm's
+tests cannot express it, as sm answers each call correctly.
 
-[rel-now]: dg/src/backend/access/sm/smstore.c#L3265-L3279
-[rel-form]: dg/src/backend/utils/cache/relcache.c#L1953-L1974
+[rel-now]: dg/src/backend/access/sm/smstore.c
 
 ### dg issue 123: `SELECT ... FOR KEY SHARE` fails over a replaced TOAST value
 
@@ -6232,9 +6223,9 @@ there`, if two updates replaced the value during the statement.
    erased in the newest state.
 
 **What closed it.** A fetch that finds no chunk at the snapshot
-reads the version that was committed after it, erased since or not
-(`sm1::read_unseen`, [`sm/TOAST.md`](sm/TOAST.md) §2.9). GC keeps
-that version while B's snapshot is held. Tests:
+reads the version that was committed after it, erased since or
+not (`sm1::read_unseen`, [`sm/TOAST.md`](sm/TOAST.md) §2.9). GC
+keeps that version while B's snapshot is held. Tests:
 `dg/test/toast_latest.sh`, and unit tests of sm1 and sm2. A
 script of rel cannot express it, as its read fetches the values
 at once.
@@ -6267,6 +6258,75 @@ which each lookup of an xid takes, and wakes the writers after it
 `sm/sm1/test/test_groupsync.cc`, "a commit that has a status is
 visible". The case needs two threads in a race, so the scripts of
 mvcc and rel cannot express it.
+
+### dg issue 125: `TRUNCATE` that loses a race to `DROP` gives an internal error
+
+**Fixed 2026-12-30 (was P3). Reproduced at `6309bb4a`.** A
+statement that finds a table by its name, and then checks it by
+oid before it locks it, failed with `cache lookup failed for
+relation N` if another session dropped the table between the two.
+That is an internal error (`XX000`).
+
+**Seen.** One session made and dropped a table, and three sent
+the statement, for 5 s, as a role with no privilege. PostgreSQL
+18.6 gives no such error in 4 s of any of them.
+
+| Statement | internal errors before | after |
+| --- | --: | --: |
+| `TRUNCATE` | 477 | 0 |
+| `CREATE INDEX` | 464 | 0 |
+| `LOCK TABLE` | 5 | 0 |
+| `ALTER TABLE` | 2 | 0 |
+
+`ALTER TABLE ... RENAME`, `DROP TABLE` and `SELECT` gave none
+before either.
+
+**Cause.** sm's catalog is read as last committed at each call.
+PostgreSQL's checks take it that a name just found has its row of
+`pg_class`.
+
+**Fix.**
+
+- The checks of `TRUNCATE` and `CREATE INDEX` return if the table
+  is gone. The name is looked up again after the lock, and the
+  error is `relation "kt" does not exist`.
+- The check of `LOCK TABLE` reads the kind and the persistence in
+  one lookup, not two.
+- `object_ownercheck()` of a relation that is gone says `relation
+  with OID N does not exist` (`42P01`), as PostgreSQL's check of
+  a privilege does. A few statements a race still get this one.
+
+**Test.** `dg/test/name_lookup.sh`, in the race of dg issue 122.
+sm's tests cannot express it, as the checks are dg's.
+
+### dg issue 126: `ALTER TABLE` and `CREATE INDEX` deadlock with a `DROP` of the one table
+
+**Open (P3), in progress since 2026-12-30, reproduced at
+`2056aa51`.** Two statements that each name one table should wait
+for each other. Here one can fail with
+`deadlock detected`, and `ALTER TABLE` also with `could not open
+relation with OID N` (`XX000`), or `could not add a column: table
+N does not exist`.
+
+**Seen.** One session ran `CREATE TABLE kt` and `DROP TABLE kt`,
+and three the statement, as a superuser, for 4 s. PostgreSQL 18.6
+gives none of these in 4 s.
+
+| Statement | deadlock | no relation with OID | table N |
+| --- | --: | --: | --: |
+| `CREATE INDEX` | 333 | 0 | 0 |
+| `ALTER TABLE ... ADD COLUMN` | 216 | 174 | 153 |
+
+**Cause, by reading alone.** `AlterTableLookupRelation()` finds
+the table with no lock, by design: sm's DDL takes the lock later.
+So a table that is dropped meanwhile is an error by oid. The
+deadlocks look like a weaker lock that two sessions hold, and
+that both raise to an exclusive one. That is not verified.
+
+**What closes it.** Take the lock that the statement ends with
+when the name is looked up, as PostgreSQL does. The comment in
+`AlterTableLookupRelation()` says why it is not so today: a `NOT
+NULL` column with no default asks for the lock without waiting.
 
 ## 4. RocksDB: known issues
 

@@ -576,10 +576,12 @@ No scan reads it. It holds, with a format version:
   counts once. An annexed value has the hash of its whole key, so
   equal long values count once.
 - **A full RG stores 30 rows** (`rg_stats_rows`), drawn at random
-  when it is written. An RG of fewer rows stores its share,
-  rounded up. A stored row is its values as the CGs hold them,
-  not a tuple, so it has no limit for the row's bytes. A long
-  value is its annex pointer.
+  when it is written. An RG of fewer rows stores its share, and
+  at least one row. A share that is not whole is rounded up as
+  often as its fraction says, so small RGs do not count for more
+  than their rows. A stored row is its values as the CGs hold
+  them, not a tuple, so it has no limit for the row's bytes. A
+  long value is its annex pointer.
 - **The seal, a bulk load and RG compaction put it**, with the RG
   key. RG compaction and elimination erase it.
 

@@ -3513,6 +3513,10 @@ bool object_ownercheck(Oid classid, Oid objectid, Oid roleid) {
     HeapTuple tuple;
 
     tuple = SearchSysCache1(cacheid, ObjectIdGetDatum(objectid));
+    /* Dropped by another session, if the caller holds no lock on it yet. */
+    if (!HeapTupleIsValid(tuple) && RelationRelationId == classid)
+      ereport(ERROR, (errcode(ERRCODE_UNDEFINED_TABLE),
+                      errmsg("relation with OID %u does not exist", objectid)));
     if (!HeapTupleIsValid(tuple))
       elog(ERROR, "cache lookup failed for %s %u",
            get_object_class_descr(classid), objectid);

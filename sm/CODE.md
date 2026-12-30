@@ -83,9 +83,10 @@ two differ, [`CLAUDE.md`](../CLAUDE.md) wins.
   source, and dg's (`DEBUG=1 make -C ../dg -j4 test`) when the
   change reaches what dg calls: `include/sm.h`, `sm_sys.h`, or
   the build. A commit of documents alone needs none.
-- **`make tsan` and `make asan` in sm0** run its tests under
-  the sanitizers; run them for a change to `sm_sys.h`'s
-  threads, waits or timers.
+- **`make tsan` in sm0** runs its tests under the thread
+  sanitizer; run it for a change to `sm_sys.h`'s threads, waits
+  or timers. sm0's `make test` runs `make asan`, the address and
+  UB sanitizers, each time.
 - **Save test output to a file** and read the file, rather
   than running the suite again to grep it differently.
 - **Run `make format` in `sm/` before committing.** It leaves

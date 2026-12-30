@@ -14941,7 +14941,32 @@ measures of the moves into ty, steps 458 to 464.
   `waiting()`.
 - **Test**: `test/copy_cancel.sh`.
 
-## 535. FOR KEY SHARE reads a long value replaced since
+## 535. One lookup gives a relation's name and kind
+
+- **Was**: `smstore_relation_now()` asked sm twice, and a table
+  that was dropped between read as a view (dg issue 122 in
+  ISSUE.md).
+- **Now**: the lookup that finds the name says the kind and an
+  index's table.
+- **Rule**: a lookup with no lock reads the catalog as last
+  committed, at each call. Take what belongs together from one
+  call.
+- **Test**: `test/name_lookup.sh`.
+
+## 536. A check before the lock allows for a dropped table
+
+- **Was**: `TRUNCATE`, `CREATE INDEX`, `LOCK TABLE` and `ALTER
+  TABLE` gave an internal error if another session dropped the
+  table after its name was found (dg issue 125 in ISSUE.md).
+- **Now**: the callbacks of `RangeVarGetRelidExtended()` return
+  if `RelationGetClassForm()` finds nothing, and the name is
+  looked up again. `object_ownercheck()` raises `42P01` for a
+  relation that is gone.
+- **Rule**: a callback of `RangeVarGetRelidExtended()` holds no
+  lock, so any lookup by oid in it may find nothing.
+- **Test**: `test/name_lookup.sh`.
+
+## 537. FOR KEY SHARE reads a long value replaced since
 
 - **Was**: the slot that `smstore_lock_row()` fills can hold a
   pointer to a long value that another session erases before the

@@ -18,6 +18,8 @@
 #include "ty_float.h"
 #include "ty_vec.h"
 
+#include <stdint.h>
+
 #include <algorithm>
 #include <cstring>
 
@@ -80,9 +82,10 @@ namespace {
 
 /*
  * A dictionary's codes are uint16_t, and the program reads them as i16:
- * a code is below the rows of a CG.
+ * a code is below the rows of a CG, and the end of a run of codes, which
+ * the program also takes, is at most the rows.
  */
-static_assert(TY_CHUNK_READ_MAX <= 32768, "a code is read as an i16");
+static_assert(TY_CHUNK_READ_MAX <= INT16_MAX, "a code is read as an i16");
 
 /* The test of a run of codes: lo <= code < hi. */
 constexpr std::string_view code_program =
@@ -1000,6 +1003,19 @@ std::string join_balanced(const char *op, std::vector<std::string> terms) {
   return std::move(terms[0]);
 }
 
+/* Refuse predicates on a column that def has not, or has dropped. */
+int check_filters(const table_def_t &def, const col_filters_t &filters) {
+  if (filters.size() > def.columns.size()) {
+    return invalid("a filter for a column the table has not");
+  }
+  for (size_t att = 0; att < filters.size(); att++) {
+    if (!filters[att].empty() && def.columns[att].dropped) {
+      return invalid("no such column");
+    }
+  }
+  return 0;
+}
+
 /*
  * Open a filter by predicates on columns, tbl_filter_open's; with_delta
  * as open_filter's.
@@ -1012,8 +1028,8 @@ int open_by_filters(table_t *table, const col_filters_t &filters,
   if (!def.column_store) {
     return invalid("the table is not a column store table");
   }
-  if (filters.size() > def.columns.size()) {
-    return invalid("a filter for a column the table has not");
+  if (check_filters(def, filters) != 0) {
+    return -1;
   }
   std::vector<int32_t> attnums;
   std::vector<ty_eval_type_t> stypes;
@@ -1028,9 +1044,6 @@ int open_by_filters(table_t *table, const col_filters_t &filters,
       continue;
     }
     const column_def_t &cd = def.columns[att];
-    if (cd.dropped) {
-      return invalid("no such column");
-    }
     ty_eval_type_t t = TY_EVAL_I32;
     const bool numeric = eval_type_of(cd.type, t);
     const std::string tn = eval_name(t), col = "c" + std::to_string(att);
@@ -1168,6 +1181,9 @@ int tbl_scan_pruned(table_t *table, std::vector<uint8_t> cols,
                     const col_filters_t &filters, uint64_t first, uint64_t last,
                     scan_t *&out) {
   const table_def_t &def = tbl_def(table);
+  if (def.column_store && check_filters(def, filters) != 0) {
+    return -1;
+  }
   std::vector<col_bound_t> bounds;
   for (size_t att = 0; def.column_store && att < filters.size(); att++) {
     for (const col_pred_t &p : filters[att]) {

@@ -73,16 +73,17 @@ void LockTableCommand(LockStmt *lockstmt) {
 static void RangeVarCallbackForLockTable(const RangeVar *rv, Oid relid,
                                          Oid oldrelid, void *arg) {
   LOCKMODE lockmode = *(LOCKMODE *)arg;
+  FormData_pg_class form;
   char relkind;
-  char relpersistence;
   AclResult aclresult;
 
   if (!OidIsValid(relid))
     return; /* doesn't exist, so no permissions check */
-  relkind = get_rel_relkind(relid);
-  if (!relkind)
+  /* One lookup for all: a DROP can commit between two. */
+  if (!RelationGetClassForm(relid, &form))
     return; /* woops, concurrently dropped; no permissions
              * check */
+  relkind = form.relkind;
 
   /* Currently, we only allow plain tables or views to be locked */
   if (relkind != RELKIND_RELATION && relkind != RELKIND_PARTITIONED_TABLE &&
@@ -95,8 +96,7 @@ static void RangeVarCallbackForLockTable(const RangeVar *rv, Oid relid,
    * Make note if a temporary relation has been accessed in this
    * transaction.
    */
-  relpersistence = get_rel_persistence(relid);
-  if (relpersistence == RELPERSISTENCE_TEMP)
+  if (RELPERSISTENCE_TEMP == form.relpersistence)
     MyXactFlags |= XACT_FLAGS_ACCESSEDTEMPNAMESPACE;
 
   /* Check permissions. */
