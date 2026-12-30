@@ -1606,6 +1606,72 @@ int sm1::read_settled_versioned(sm1::session_t *s, uint64_t storeid,
   return nullptr == st ? -1 : versioned_settled(s, *st, key, pin, data);
 }
 
+/*
+ * Read a key's version committed after the snapshot; see sm1.h.
+ * 1. Hold a read epoch while the versions' writers are resolved, as
+ *    latest_version() does.
+ * 2. Walk the key's versions, newest first. Pass over each tombstone,
+ *    each version of the session's own, and each not committed.
+ * 3. The first left is the newest live one. At or below the snapshot,
+ *    it is none that sm1::read misses: there is none.
+ */
+int sm1::read_unseen(sm1::session_t *s, uint64_t storeid, std::string_view key,
+                     std::string &data) {
+  data.clear();
+  if (xct_check_active(s) != 0) {
+    return -1;
+  }
+  const view_t view = xct_view(s);
+  if (enter(s, view, storeid, key.data(), key.size()) != 0) {
+    return -1;
+  }
+  const store_t &st = store_of(s, storeid);
+  if (!st.cf) {
+    return -1;
+  }
+  // 1.
+  uint64_t epoch = db_read_enter(s->db);
+  defer { db_read_leave(s->db, epoch); };
+  rocksdb::ReadOptions ro;
+  ro.prefix_same_as_start = true;
+  std::unique_ptr<rocksdb::Iterator> it(st.rdb->NewIterator(ro, st.cf));
+  const rocksdb::Slice k(key.data(), key.size());
+  // 2.
+  for (it->Seek(version_bound(k, '\x00')); it->Valid(); it->Next()) {
+    version_t v;
+    version_decode_key(it->key(), &v);
+    if (v.userkey != k) {
+      break;
+    }
+    if (!version_decode_value(it->value(), &v)) {
+      return set_error(sm1::SM_ERR_CORRUPT, "malformed version value");
+    }
+    if ((v.flags & version_tombstone) || (s->xid != 0 && v.xid == s->xid)) {
+      continue;
+    }
+    uint64_t ts = v.commit_ts;
+    if (!(v.flags & version_stamped)) {
+      xct_state_t state = xct_status(s->db, v.xid, &ts);
+      if (state == XCT_ERROR) {
+        return -1;
+      }
+      if (state != XCT_COMMITTED) {
+        continue;
+      }
+    }
+    // 3.
+    if (ts <= view.snapshot_ts) {
+      return 1;
+    }
+    data.assign(v.payload.data(), v.payload.size());
+    return 0;
+  }
+  if (!it->status().ok()) {
+    return set_status_error(it->status(), "read versions");
+  }
+  return 1;
+}
+
 /* Let a session make settled reads and page calls alone; see sm1.h. */
 void sm1::set_no_transaction(sm1::session_t *s) { s->no_transaction = true; }
 

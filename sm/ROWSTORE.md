@@ -909,12 +909,18 @@ against 1.1 µs in key order.
 | --- | --- | --- |
 | `read_latest`, `chain_read_latest` | the newest committed version, under a lock (§4.6), passing another's version in flight | 0 row, 1 none, `SM_ERR_MOVED` |
 | `read_newest` | the newest version, committed or own | 0 row, 1 gone, 2 another still running wrote it, `writer` set |
+| `read_unseen` | the newest live version that another committed after the snapshot, erased since or not | 0 row, 1 none |
 | `read_settled`, `read_settled_versioned` | the newest version, if every snapshot sees the same | 0 row, 1 gone, 2 not settled |
 
 - **`read_newest`** is how a unique tree checks a key against the
   rows its equal entries name (BTREEINDEX.md). It locks nothing.
   `sm1::wait_writer` waits for the writer it named, as a write
   waits for an uncommitted version, and the caller reads again.
+- **`read_unseen`** reads a TOAST chunk that a row's newest
+  version names ([`TOAST.md`](TOAST.md) §2.9). The version is
+  there while the reader runs: its snapshot holds the watermark,
+  and GC keeps what committed above the watermark
+  ([`GC.md`](GC.md) §4.1). It locks nothing.
 - **`read_settled`** is the btree reaper's. A row is not settled
   if another's or the session's own write is in flight, or if it
   committed past the watermark. It locks nothing and waits for no

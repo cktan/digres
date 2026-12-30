@@ -1076,7 +1076,8 @@ void rel_idle(rel_t* rel);
  * store, so a pointer is to be fetched in the statement that read
  * it: a later one may find the row changed and the datum erased.
  * A datum newer than the snapshot, of a row read at its newest
- * version (rel_read_latest), is read too. Fails with SM_ERR_INVALID if ptr is not a pointer of this rel's
+ * version (rel_read_latest), is read too, erased since or not.
+ * Fails with SM_ERR_INVALID if ptr is not a pointer of this rel's
  * store, SM_ERR_NOTFOUND if the datum is not there, and
  * SM_ERR_CORRUPT if only part of it is.
  */

@@ -186,8 +186,11 @@ which is `SM_ERR_NOTFOUND`.
 the snapshot.** At READ COMMITTED a statement waits for another
 transaction's write of a row, and then reads the row that the
 write left. So a fetch that finds no chunk at the snapshot reads
-again at the newest state (`sm1::view_latest`). The bytes are the
-right ones: a datum never changes, and an id is never used twice.
+each chunk as the transaction that committed it since left it
+(`sm1::read_unseen`), erased since or not. It can be erased: the
+lock KEY SHARE lets another transaction replace the value before
+the statement fetches it. The bytes are the right ones: a datum
+never changes, and an id is never used twice.
 
 The old tuple that an update or a delete hands back names datums
 that the write erased. The statement that made the write still
@@ -343,7 +346,7 @@ erases nothing. The caller rolls back, and the old row is live.
 
 | Call | Level | What it does |
 | --- | --- | --- |
-| `toast_read` | sm2, internal | one `sm1::scan` from chunk 0 to chunk `UINT32_MAX`, at the session's snapshot; if it finds none, one more at the newest state |
+| `toast_read` | sm2, internal | one `sm1::scan` from chunk 0 to chunk `UINT32_MAX`, at the session's snapshot; if it finds none, one `sm1::read_unseen` a chunk, by `len` |
 | `toast_read_settled` | sm2, internal | one `sm1::read_settled_versioned` a chunk, by `len`; no transaction |
 | `toast_fetch(rel, ...)` | sm2 | `toast_read`; refuses a pointer of another store |
 | `toast_fetch_settled(rel, ...)` | sm2 | `toast_read_settled`; refuses a pointer of another store |
@@ -502,8 +505,9 @@ it, with `rel_insert` ([`BULKLOAD.md`](BULKLOAD.md)).
   TOAST; an update's keep and erase; a delete; `hold` and
   `rel_release`; two rows never sharing a datum; rollback; a
   snapshot's read and a later `SM_ERR_NOTFOUND`; a datum newer
-  than the snapshot, read and erased; an update that
-  sm1 refuses; a key made of a pointer, refused and fetched.
+  than the snapshot, read and erased, and read once erased; an
+  update that sm1 refuses; a key made of a pointer, refused and
+  fetched.
 - `sm3/test/test_toast.cc`: TOAST on and off by host; an index of
   a column out of line; the btree reaper's settled fetch; a build
   after the rows; `ANALYZE`; a failed update; a drop of the
