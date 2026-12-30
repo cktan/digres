@@ -6075,6 +6075,10 @@ local_psql -c 'create table tpub (a int)' -c "comment on table tpub is 'x'" \
 # 9. At REPEATABLE READ and at SERIALIZABLE, two rows of one statement with
 #    one id: DO NOTHING inserts the first and passes over the second, and DO
 #    UPDATE fails with PostgreSQL's error (WORKNOTE.md step 306).
+# 10. DO NOTHING with no column named, of a row whose name is free, waits for
+#    a session that has inserted its id. That one commits: the insert does
+#    nothing and its transaction goes on. It holds nothing of the name: a
+#    third session inserts it, and does not wait (ISSUE.md 1.33).
 local_psql -c 'create table tu1 (id int4 primary key, name text unique, n int4)' \
   -c "insert into tu1 values (1, 'one', 1), (2, 'two', 1)" \
   > "$work/upsert.out" 2>&1
@@ -6179,6 +6183,14 @@ for level in 'repeatable read' 'serializable'; do
     grep -q 'ON CONFLICT DO UPDATE command cannot affect row a second time' ||
     fail "on conflict do update within a statement at $level"
 done
+[ "$(upsert_against "insert into tu1 values (50, 'fifty', 1)" commit \
+  -c 'begin' \
+  -c "insert into tu1 values (50, 'free', 5) on conflict do nothing" \
+  -c "\\! psql -XAtq -h $work -p $port -d postgres -c \"set lock_timeout = '5s'; insert into tu1 values (51, 'free', 1)\" 2>&1" \
+  -c 'select id, name from tu1 where id >= 50 order by id' \
+  -c 'commit')" = \
+  "waited BEGIN INSERT 0 0 50|fifty 51|free COMMIT " ] ||
+  fail "on conflict do nothing after an insert of the row's id"
 local_psql -c 'drop table tu1' > /dev/null 2>&1
 
 # Verify that every statement that writes a table in sm runs above READ

@@ -719,6 +719,15 @@ transaction is aborted (§7).
 (def r1 (insert users [1 "Alice" "alice@example.com" true]))
 ```
 
+### `(insert-arbiter table [val1 val2 ...])`
+Inserts a row as `insert` does, unless a row has its key in a
+unique index of the table: `INSERT ... ON CONFLICT DO NOTHING`.
+Returns `nil` if a row has the key, and inserts nothing.
+
+```janet
+(assert-nil (insert-arbiter users [1 "Al" "al@example.com" true]))
+```
+
 ### `(read table id)`
 Reads the row tuple with `_id` `id` under the transaction's
 snapshot.

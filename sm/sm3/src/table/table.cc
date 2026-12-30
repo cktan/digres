@@ -1053,8 +1053,7 @@ look:
   // A tree's entry goes in after its row, never before:
   // another's check would find it
   // naming no row, and call it dead. So a tree arbiter's is added
-  // last, under a savepoint the row's write is taken back to if the
-  // key turns out another's.
+  // last.
   std::vector<size_t> trees;
   for (auto it = arb.begin(); it != arb.end();) {
     if (def.indexes[*it].tree) {
@@ -1064,8 +1063,13 @@ look:
       ++it;
     }
   }
+  // The savepoint that what is written is taken back to, if a later key
+  // turns out another's. An erase would not do: the running statement may
+  // not change a row twice, and the key would stay held to the end of the
+  // transaction. A lone entry, or row, that fails has written nothing.
   int mark = 0;
-  if (!trees.empty() && (mark = sm3::savepoint(table->session)) < 0) {
+  if ((!trees.empty() || arb.size() + (primary != SIZE_MAX) > 1) &&
+      (mark = sm3::savepoint(table->session)) < 0) {
     return -1;
   }
   for (size_t n = 0; n <= arb.size(); n++) {
@@ -1081,13 +1085,9 @@ look:
     }
     // The key is a row's that the snapshot did not show: take
     // back the entries put in so far, and say which row has it.
-    for (size_t m = 0; m < n; m++) {
-      if (remove_entry(table, arb[m], entry[arb[m]], key) != 0) {
-        return -1;
-      }
-    }
     uint64_t found = 0;
-    if (0 != mark && 0 != sm3::forget(table->session, mark)) {
+    if (0 != mark && (0 != sm3::rollback(table->session, mark) ||
+                      0 != sm3::forget(table->session, mark))) {
       return -1;
     }
     rc = find_now(table, i, entry[i], found, tuple);

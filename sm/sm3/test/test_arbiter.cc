@@ -320,6 +320,52 @@ TEST_CASE("a conflict leaves nothing locked, and a key lost in a race is "
   REQUIRE(sm3::commit(f.b) == 0);
 }
 
+TEST_CASE("an insert with arbiters takes its entries back within a "
+          "statement") {
+  // Verify that a statement, which may not change a row twice, can take
+  // back the entries it put in before it met a conflict, and holds
+  // nothing of them after (ISSUE.md 1.33).
+  // With LSM indexes, and then with trees:
+  // 1. Session b begins a statement, which reads: its snapshot is set.
+  // 2. Session a inserts id 50, name "x", and commits.
+  // 3. b inserts id 51, name "x", every unique index an arbiter. It
+  //    puts id 51 in, meets "x", and takes id 51 back: 1, with a's row.
+  // 4. b's transaction goes on, and holds no key: a, which waits for
+  //    nothing, inserts id 51 and commits.
+  // 5. b's next statement sees a's two rows, and inserts a third.
+  for (bool tree : {false, true}) {
+    CAPTURE(tree);
+    kv_t f(tree);
+    REQUIRE(sm1::set_qa_nowait(sm3::session_sm1(f.a), true) == 0);
+    start(f.b);
+    REQUIRE(sm3::stmt_begin(f.b) == 0);
+    sm3::table_t *tb = f.write(f.b);
+    CHECK(count(tb) == 0);
+
+    uint64_t held = 0, found = 0, rowno = 0;
+    start(f.a);
+    sm3::table_t *ta = f.write(f.a);
+    REQUIRE(upsert(ta, 50, "x", held) == 0);
+    sm3::tbl_close(ta);
+    REQUIRE(sm3::commit(f.a) == 0);
+
+    CHECK_MESSAGE(upsert(tb, 51, "x", found) == 1, std::string(sm1::errmsg()));
+    CHECK(found == held);
+
+    start(f.a);
+    ta = f.write(f.a);
+    CHECK_MESSAGE(upsert(ta, 51, "y", rowno) == 0, std::string(sm1::errmsg()));
+    sm3::tbl_close(ta);
+    REQUIRE(sm3::commit(f.a) == 0);
+
+    REQUIRE(sm3::stmt_begin(f.b) == 0);
+    CHECK(count(tb) == 2);
+    CHECK_MESSAGE(upsert(tb, 52, "z", rowno) == 0, std::string(sm1::errmsg()));
+    sm3::tbl_close(tb);
+    REQUIRE(sm3::commit(f.b) == 0);
+  }
+}
+
 TEST_CASE("above READ COMMITTED a key taken since the snapshot fails the "
           "insert") {
   // Verify the isolation an arbiter's lock keeps.

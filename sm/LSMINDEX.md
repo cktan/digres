@@ -386,13 +386,15 @@ failed index is skipped.
    snapshot may show a row deleted since, and a caller that came
    back for it would be shown it for ever. A row gone since is no
    conflict.
-3. Draw a keyless row's `_id`.
+3. Draw a keyless row's `_id`. If step 4 writes more than one
+   key, set a savepoint.
 4. Add the row's entry to each arbiter, then write the row, which
    is the primary key's entry. sm1's insert waits for an
    unfinished writer of the key, and says at once if a row is
    there.
-5. If one of these meets a duplicate, remove the entries added so
-   far. Find the row with `find_now`, and return 1 with it.
+5. If one of these meets a duplicate, roll back to the
+   savepoint, which takes back the entries added so far. Find the
+   row with `find_now`, and return 1 with it.
 6. If `find_now` finds the row gone, start again at step 1.
 7. Add the row's entry to every index that is no arbiter. A
    duplicate there is `SM_ERR_DUPKEY`, as in `tbl_insert`.
@@ -415,8 +417,13 @@ entry of the row inserted, as in any insert.
   call with `SM_ERR_CONFLICT`.
 - The row found is not locked. A caller that then finds it gone
   calls again.
-- A tree arbiter's entry goes in after the row, under a savepoint
-  (BTREEINDEX.md).
+- An erase cannot take the entries back. A statement may not
+  change a key twice, and the erased key would stay held to the
+  end of the transaction.
+- The savepoint costs about 0.25 µs a row, and only with two or
+  more arbiters.
+- A tree arbiter's entry goes in after the row, under the same
+  savepoint (BTREEINDEX.md).
 
 ## 5. Scans
 

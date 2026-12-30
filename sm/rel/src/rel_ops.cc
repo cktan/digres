@@ -2220,8 +2220,11 @@ static Janet inserted_form(const table_def_t *p_tdef, const row_values_t &row,
   return key_form(pk, vals.data());
 }
 
-/* (insert table [val1 val2 ...]) */
-static Janet cfun_insert(int32_t argc, Janet *argv) {
+/*
+ * Insert the row argv names into its table. With arbiter, every unique
+ * index is an arbiter, and nil is given back if a row has a key of it.
+ */
+static Janet insert_values(int32_t argc, Janet *argv, bool arbiter) {
   janet_fixarity(argc, 2);
   session_ctx_t *s = require_session();
   std::string tbl_name = identifier_of(argv[0]);
@@ -2258,13 +2261,28 @@ static Janet cfun_insert(int32_t argc, Janet *argv) {
 
   // The heap row and its entry in every index, in one call.
   uint64_t rowno = 0;
-  if (sm_tbl_insert(tbl, row.values.data(), row.isnull.get(), row.values.size(),
-                    &rowno) != 0) {
+  int rc = arbiter
+               ? sm_tbl_insert_arbiter(tbl, row.values.data(), row.isnull.get(),
+                                       row.values.size(), nullptr, 0, &rowno)
+               : sm_tbl_insert(tbl, row.values.data(), row.isnull.get(),
+                               row.values.size(), &rowno);
+  if (rc < 0) {
     abort_failed_write(s);
-    panic_sm_error("insert sm_tbl_insert");
+    panic_sm_error(arbiter ? "insert sm_tbl_insert_arbiter"
+                           : "insert sm_tbl_insert");
   }
 
-  return inserted_form(p_tdef, row, rowno);
+  return rc == 1 ? janet_wrap_nil() : inserted_form(p_tdef, row, rowno);
+}
+
+/* (insert table [val1 val2 ...]) */
+static Janet cfun_insert(int32_t argc, Janet *argv) {
+  return insert_values(argc, argv, false);
+}
+
+/* (insert-arbiter table [val1 val2 ...]) */
+static Janet cfun_insert_arbiter(int32_t argc, Janet *argv) {
+  return insert_values(argc, argv, true);
 }
 
 /* (read table id), or (read table key) in a table with a primary key */
@@ -4105,6 +4123,7 @@ static const JanetReg s_rel_cfuns[] = {
     {"_checks", cfun_checks, "internal"},
 
     {"_insert", cfun_insert, "internal"},
+    {"_insert-arbiter", cfun_insert_arbiter, "internal"},
     {"_read", cfun_read, "internal"},
     {"_read-latest", cfun_read_latest, "internal"},
     {"_read-keys", cfun_read_keys, "internal"},
@@ -4262,6 +4281,9 @@ static const char *s_prelude = R"janet(
 
 (defmacro insert [tbl row]
   ~(_insert (string ',tbl) ,row))
+
+(defmacro insert-arbiter [tbl row]
+  ~(_insert-arbiter (string ',tbl) ,row))
 
 (defmacro read [tbl rowno]
   ~(_read (string ',tbl) ,rowno))

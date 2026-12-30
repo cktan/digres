@@ -1352,10 +1352,10 @@ declared `READ ONLY` and not, and `dg/test/freed_pivot_ssi.sh`.
 
 ### 1.33 ON CONFLICT DO NOTHING fails on a concurrent insert
 
-**Open (P2), in progress 2026-12-29, found by a two-session
-comparison with PostgreSQL 18.6 at `2976420f`.** `INSERT ... ON
-CONFLICT DO NOTHING`, with
-no conflict target, fails with `XX000`:
+**Fixed 2026-12-30 (was P2).** Found by a two-session
+comparison with PostgreSQL 18.6 at `2976420f`. `INSERT ... ON
+CONFLICT DO NOTHING`, with no conflict target, failed with
+`XX000`:
 
 ```
 could not insert a row: the row was already changed by this statement
@@ -1383,13 +1383,12 @@ INSERT INTO t VALUES (10, 3, 50) ON CONFLICT DO NOTHING;
 COMMIT;
 ```
 
-**Cause**, in [`tbl_insert_arbiter()`][arb-insert]:
+**Cause**, in `tbl_insert_arbiter()`:
 
 1. It puts the entry of each arbiter that is an `lsm` index in
    first, here `u = 50`, and the row last.
 2. The row's insert waits, and then finds a duplicate key.
-3. It [takes back the entries][arb-take-back] with
-   `remove_entry()`, an erase.
+3. It took back the entries with `remove_entry()`, an erase.
 4. sm1 refuses the erase with `SM_ERR_SELFMODIFIED`
    ([`access.cc`][arb-self]): the statement wrote that key
    itself.
@@ -1397,18 +1396,30 @@ COMMIT;
 A tree arbiter is not affected, as its row is taken back by a
 rollback to a savepoint.
 
-**What closes it.** Take the entries back by the savepoint that
-the tree arbiters use. A savepoint for each row would slow the
-usual insert, so measure it first. The other way is an erase that
-may undo the statement's own insert, for this caller only, which
-costs nothing when no conflict occurs.
+**The fix.** The entries go in under a savepoint, as a tree
+arbiter's row did, and a conflict rolls back to it. So the
+`UNIQUE` key is free at once, as `sm3.h` says. An erase that may
+undo the statement's own insert was the other way. It costs
+nothing, but it holds the key to the end of the transaction, and
+another session's insert of it waits.
 
-**Tests to add.** `sm/rel/test` with two sessions, and
-`dg/test/server.sh`. An `mvcc` scenario cannot express it: sm1
-has no unique index.
+**Cost.** About 0.25 µs a row, only for an insert with two or
+more arbiters. Server CPU for 200,000 rows by one `INSERT ...
+SELECT ... ON CONFLICT DO NOTHING`, release builds, median of 8
+runs, which vary by about 2%:
 
-[arb-insert]: sm/sm3/src/table/table.cc#L918
-[arb-take-back]: sm/sm3/src/table/table.cc#L1045
+| Table | before, ns a row | after |
+| --- | --: | --: |
+| primary key | 4,669 | 4,633 |
+| and 1 `UNIQUE` | 10,776 | 11,039 |
+| and 3 `UNIQUE` | 22,411 | 22,521 |
+
+**Tests.** `sm/sm3/test/test_arbiter.cc`, "an insert with
+arbiters takes its entries back within a statement";
+`sm/rel/test/test_arbiter.rel`; and `dg/test/server.sh`, the
+check of `INSERT ... ON CONFLICT`. An `mvcc` scenario cannot
+express it: sm1 has no unique index.
+
 [arb-self]: sm/sm1/src/access.cc#L1134
 
 ### 1.34 A lock on one column store table stops every seal

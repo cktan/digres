@@ -1620,7 +1620,7 @@ int tbl_insert(table_t* table, std::span<const sm2::datum_t> values,
  *    nothing locked and nothing written. At READ COMMITTED, where
  *    the snapshot may show a row deleted since, first confirm the
  *    row against its newest version.
- * 2. If an arbiter is a tree, set a savepoint.
+ * 2. If steps 3 and 4 write more than one key, set a savepoint.
  * 3. Put the row's entry into each arbiter that is not a tree, then
  *    write the row, the primary key's entry. sm1's insert waits for
  *    another transaction that has put the key in and not yet ended,
@@ -1628,7 +1628,7 @@ int tbl_insert(table_t* table, std::span<const sm2::datum_t> values,
  * 4. Put the row's entry into each tree arbiter, after the row:
  *    another's check would call an entry that names no row dead.
  * 5. If step 3 or 4 meets a row that has the key, take back what
- *    was written: the entries of step 3, or all, to the savepoint.
+ *    was written, by a rollback to the savepoint.
  *    Read that row under a lock given back at once, and return 1
  *    with it. If it is gone already, start again at step 1.
  * So in neither case is anything of the key left held: the lock on

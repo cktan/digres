@@ -1,0 +1,70 @@
+# test_arbiter.rel -- an insert with arbiters (INSERT ... ON CONFLICT DO
+# NOTHING) that meets a key another session committed while its
+# statement ran.
+#
+# The statement's snapshot stands in for the wait: a scripted wait
+# (qa-nowait) fails the call part way, where a real one goes on.
+
+(def test-dir (string (or (os/getenv "REL_TMP") "/tmp") "/sm_rel_test_arbiter"))
+(rm-rf test-dir)
+(env-init test-dir)
+(env-attach test-dir)
+
+(db-create "arbdb")
+(session-open s1 "arbdb")
+(session-open s2 "arbdb")
+(session-use s2)
+(qa-nowait true)
+
+# 1. A conflict on the primary key, met after the entry of a unique
+#    index went in, inserts nothing and fails nothing (ISSUE.md 1.33).
+#    For a unique LSM index, and then a unique tree:
+#    1. s1 begins a statement and reads the empty table.
+#    2. s2 inserts id 10 with u 100, and commits.
+#    3. s1 inserts id 10 with u 50: a conflict, nil.
+#    4. s1 holds nothing of u 50: s2, which waits for nothing, inserts
+#       id 11 with it, and commits.
+#    5. In one more statement, s1 inserts id 12, and commits.
+#    6. The table and its index hold the three rows, and u 50 is id 11's.
+(each tree [false true]
+  (session-use s1)
+  (begin :rc)
+  (table-create t
+    (columns
+      (id :int4 :not-null)
+      (a :int4)
+      (u :int4))
+    (primary-key id))
+  (if tree
+    (index-create t_u (table t) (key (u :asc)) :unique true :tree true)
+    (index-create t_u (table t) (key (u :asc)) :unique true))
+  (commit)
+
+  (begin :rc)
+  (stmt-begin)
+  (assert-nil (read t 10))
+  (session-use s2)
+  (begin :rc)
+  (assert-eq (insert-arbiter t [10 1 100]) [10])
+  (commit)
+
+  (session-use s1)
+  (assert-nil (insert-arbiter t [10 3 50]))
+  (session-use s2)
+  (begin :rc)
+  (assert-eq (insert-arbiter t [11 4 50]) [11])
+  (commit)
+
+  (session-use s1)
+  (stmt-begin)
+  (assert-eq (insert-arbiter t [12 5 200]) [12])
+  (commit)
+
+  (begin :rc)
+  (assert-eq (read t 10) [10 1 100])
+  (assert-eq (read t 11) [11 4 50])
+  (assert-eq (read t 12) [12 5 200])
+  (assert-count 3 (idx-scan t_u))
+  (assert-count 1 (idx-scan t_u :ge [50] :le [50]))
+  (table-drop t)
+  (commit))
