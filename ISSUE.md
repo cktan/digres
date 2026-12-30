@@ -5657,8 +5657,8 @@ handles.
 
 ### dg issue 109: date_part of an infinite date is an internal error
 
-**Open (P3), found by an expression fuzzer against PostgreSQL
-18.6 at `2976420f`.**
+**Fixed 2026-12-30 (was P3). Found by an expression fuzzer
+against PostgreSQL 18.6 at `2976420f`.**
 
 ```sql
 SELECT date_part('hour', date 'infinity');
@@ -5666,51 +5666,48 @@ SELECT date_part('hour', date 'infinity');
 ```
 
 **Cause.** `date_part(text, date)` was an SQL function in
-PostgreSQL. digres's [`date_part_date()`][dp-date] calls
+PostgreSQL. digres's `date_part_date()` called
 `timestamp_part()` by `DirectFunctionCall2()`, which refuses a
 NULL result. A field that rises and falls, such as the hour, day
 or month, is NULL for an infinite timestamp.
 
-**What closes it.** Call `timestamp_part()` with the function's
-own call information, and pass its NULL on. The other functions
-of `sql_bodies.c` that can meet a NULL result need the same
-check.
+**Fix.** `date_part_date()` calls `timestamp_part()` with a call
+information of its own, and passes its NULL on. By reading, no
+other function of `sql_bodies.c` drops a NULL result.
 
 **Beside it.** `extract(year from date 'infinity')` is `Infinity`
-in PostgreSQL. digres gives `22P02`, "invalid input syntax for
-type numeric", as its `numeric` has no infinity. The error names
-an input that the user did not write, and `dg/UNSUPPORTED.md`
-does not list the case.
+in PostgreSQL. digres's `numeric` has no infinity, so it stays an
+error. The error was "invalid input syntax for type numeric",
+which named an input that the user did not write. It is "cannot
+convert infinity to numeric" now, for a date, a timestamp and an
+interval. `dg/UNSUPPORTED.md` lists the case.
 
-[dp-date]: dg/src/backend/utils/adt/sql_bodies.c#L164
+**Test.** `dg/test/select_part_ops.sql`.
 
 ### dg issue 110: a tiny float cast to numeric is an overflow
 
-**Open (P3), found by the same fuzzer at `2976420f`.** A float
-whose digits begin past the 36th decimal place cannot be cast or
-assigned to `numeric`:
+**Fixed 2026-12-30 (was P3). Found by the same fuzzer at
+`2976420f`.** A float with a digit past the 36th decimal place
+could not be cast or assigned to `numeric`:
 
 ```sql
 SELECT '1e-40'::float8::numeric(17,3);
 -- PostgreSQL: 0.000. digres: 22003, value overflows numeric format
 ```
 
-`1e-37` still gives `0.000`. An `INSERT` of such a float into a
-`numeric` column fails too, so one tiny measurement stops a load.
+An `INSERT` of such a float into a `numeric` column failed too,
+so one tiny measurement stopped a load. A float with 15 digits
+failed from about 1e-22 down.
 
-**Cause.** [`float_numeric()`][fn-dg] converts the float with no
-typmod, and the column's scale is applied after it.
-`ty_dec128_from_float()` has no room for the digits, and reports
-the same error as for a value that is too large.
+**Cause.** `ty_dec128_from_float()` read the float's text as it
+reads a user's text, which may not have more than 36 places.
 
-`dg/DECIMAL.md` §2.5 makes an underflow of `exp` or a power an
-error, on purpose. It does not name casts.
+**Fix.** It rounds the places past 36 away, so a tiny float is
+zero. Text and literals are still refused. The decision is in
+`dg/DECIMAL.md` §2.4.
 
-**What closes it.** A decision first: round to zero, as
-PostgreSQL does with a typmod, or keep an error that says
-underflow.
-
-[fn-dg]: dg/src/backend/utils/adt/decimal.c#L1273
+**Tests.** `test_decin.cc` in ty, whose recorded vectors had 12
+such floats as errors, and `dg/test/select_decin_ops.sql`.
 
 ### dg issue 111: SET of a restricted parameter gives a wrong error
 

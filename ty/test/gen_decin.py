@@ -4,7 +4,8 @@
 #
 # gen_decin.py -- write test/decin_known.txt: what digres's numeric text in
 # and out give, with the scale functions and the float casts. The answers
-# are taken from a digres built before decimal's text moved into ty:
+# are taken from a digres built before decimal's text moved into ty, and
+# made again when a float's places past 36 became rounded (dg issue 110):
 #
 #   test/gen_decin.py PSQL_ARGS... > test/decin_known.txt
 #

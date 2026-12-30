@@ -479,16 +479,26 @@ float ty_dec128_to_fp32(const ty_dec128_t *a) {
 
 /*
  * x as a decimal128, by its first digits significant digits, as PostgreSQL
- * takes a float: its "%.*g" text, read as a numeric.
+ * takes a float: its "%.*g" text, read as a numeric. Places past 36 are
+ * rounded away, where parse refuses them: a float is rounded already.
  */
 int ty_dec128_from_float(double x, int digits, ty_dec128_t *out, int *why) {
   char buf[64];
+  const char *cp = buf;
+  bool neg = signbit(x) && 0 != x;
+  ty_dec_digits_t d;
 
   if (isnan(x) || isinf(x)) {
     *why = TY_DEC_IN_NAN;
     return ty_err_invalid(isnan(x) ? "cannot convert NaN to numeric"
                                    : "cannot convert infinity to numeric");
   }
-  snprintf(buf, sizeof buf, "%.*g", digits, x);
-  return ty_dec128_parse(buf, -1, 0, out, why);
+  snprintf(buf, sizeof buf, "%.*g", digits, fabs(x));
+  if (0 != parse_decimal(cp, &d, &cp, why)) {
+    return -1;
+  }
+  if (0 != ty_dec_digits_pack(&d, neg, out)) {
+    return not_decimal(why, TY_DEC_IN_DIGITS);
+  }
+  return 0;
 }

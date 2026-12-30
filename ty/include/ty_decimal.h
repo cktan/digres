@@ -479,8 +479,9 @@ static inline int ty_dec64_mul(const ty_dec64_t *a, const ty_dec64_t *b,
  *     with no zeros at the end of its places.
  *   - to_float64 and to_float32 are the nearest float to a's text;
  *     from_float is x by its first digits significant digits, as
- *     PostgreSQL takes a float, "%.*g" read by parse: 15 for a float64, 6
- *     for a float32. NaN and the infinities are TY_DEC_IN_NAN.
+ *     PostgreSQL takes a float, by its "%.*g" text: 15 for a float64, 6
+ *     for a float32. Places past 36 are rounded away, so a tiny x is 0.
+ *     NaN and the infinities are TY_DEC_IN_NAN.
  */
 #define TY_DEC_TEXT_SIZE 48
 

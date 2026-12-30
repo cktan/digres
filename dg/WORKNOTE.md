@@ -14891,7 +14891,20 @@ measures of the moves into ty, steps 458 to 464.
   that is no table and no view.
 - **Test**: `test/name_lookup.sh`.
 
-## 531. A column store row is written and locked by its pin
+## 531. A tiny float casts to numeric, and date_part of infinity
+
+- **A float's places past 36 are rounded away** in a cast to
+  numeric. They were an overflow error (dg issue 110 in
+  ISSUE.md). Text is still refused
+  ([`DECIMAL.md`](DECIMAL.md#24-literals-and-casts) §2.4).
+- **`date_part()` of an infinite date** passes on the NULL of
+  `timestamp_part()`. It was an internal error (dg issue 109).
+- **`extract()` of an infinite value** says "cannot convert
+  infinity to numeric", not "invalid input syntax".
+- **Tests**: `test/select_decin_ops.sql`,
+  `test/select_part_ops.sql`.
+
+## 532. A column store row is written and locked by its pin
 
 - **Was**: `UPDATE`, `DELETE` and `FOR UPDATE` of a row in a row
   group took its tuple, and failed past 65,535 bytes (dg issue

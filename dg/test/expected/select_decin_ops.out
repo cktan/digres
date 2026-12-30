@@ -109,4 +109,27 @@ psql:test/select_decin_ops.sql:28: ERROR:  cannot convert infinity to numeric
 SELECT 1e40::float8::numeric(36,0);
 psql:test/select_decin_ops.sql:29: ERROR:  value overflows numeric format
 DETAIL:  A numeric value has at most 36 digits.
+-- A float's places past 36 are rounded away, so a tiny one is zero; text's
+-- are refused (dg issue 110).
+SELECT '1e-40'::float8::numeric(17,3) AS a, '-1e-40'::float4::numeric(17,3) AS b, '5e-324'::float8::numeric(30,6) AS c, '1.234567e-33'::float8::numeric AS d;
+   a   |   b   |    c     |          d          
+-------+-------+----------+---------------------
+ 0.000 | 0.000 | 0.000000 | 0.00000000000000000
+(1 row)
+
+CREATE TEMP TABLE dec_tiny (i int primary key, n numeric(17,3), w numeric(36,36));
+INSERT INTO dec_tiny VALUES (1, '1e-40'::float8, '1e-40'::float8), (2, '1.5e-36'::float8, '1.5e-36'::float8);
+SELECT * FROM dec_tiny ORDER BY i;
+ i |   n   |                   w                    
+---+-------+----------------------------------------
+ 1 | 0.000 | 0.000000000000000000000000000000000000
+ 2 | 0.000 | 0.000000000000000000000000000000000002
+(2 rows)
+
+SELECT '1.5e-36'::numeric;
+psql:test/select_decin_ops.sql:36: ERROR:  value overflows numeric format
+LINE 1: SELECT '1.5e-36'::numeric;
+               ^
+DETAIL:  A numeric value has at most 36 digits.
+DROP TABLE dec_tiny;
 DROP TABLE dec_in;
