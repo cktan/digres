@@ -15089,3 +15089,17 @@ measures of the moves into ty, steps 458 to 464.
   `smstore_create_table()` look the schema up with
   `RangeVarGetAndCheckCreationNamespace()`.
 - **Test**: `test/ddl_privs.sh`, in group 4 of `server.sh`.
+
+## 548. A bound on an interval takes in each equal interval
+
+- **Was**: a column store scan gave sm the constant of an
+  `interval` qual as its bound. sm orders `1 mon`, `30 days` and
+  `720 hours` as three keys, so `i = '30 days'` lost the other
+  two (issue 1.54 in ISSUE.md).
+- **Now**: `interval_bound()` gives an exclusive bound a
+  microsecond past the constant. It takes in each interval of the
+  constant's length, and the qual tests each row. Row groups are
+  still skipped.
+- **Left**: `IN` of more than one interval gives no bound. It is
+  right, and reads each row group.
+- **Test**: `test/columnar_filter.sql`.

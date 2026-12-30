@@ -674,7 +674,10 @@ int sm_row_scanopen(sm_tbl_t* tbl, sm_row_scan_t** out);
 /*
  * A bound on one column of a scan of a column store table
  * (../COLSTORE.md section 12): the rows' values of column attnum,
- * from 0, meet it. Each value is a datum of the column's type. A
+ * from 0, meet it. Each value is a datum of the column's type, and
+ * a bound compares keys: two datums that a SQL type calls equal but
+ * that have two keys, as the intervals '1 mon' and '30 days', are two
+ * values here (../sm2/TYPE.md section 3.10). A
  * bound prunes row groups, and the scan does not hand out a row that
  * fails it, if it can tell: in a row group, from the column's
  * dictionary or its number, and a delta row by its value. It is a

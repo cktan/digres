@@ -1339,7 +1339,11 @@ All access is by scan. A scan takes three things from digres:
   column's integer at or below it for a lower bound or an
   equality, at or above it for an upper bound, within the
   column's precision (`numeric_bound()`), so a bound takes in
-  every row the qual would. sm encodes the values to key bytes
+  every row the qual would. An inclusive end on an `interval` is
+  an exclusive one a microsecond past it (`interval_bound()`),
+  as intervals that PostgreSQL calls equal have different keys
+  ([`TYPE.md`](sm2/TYPE.md#310-interval) §3.10); `= ANY` on an
+  `interval` gives no bound. sm encodes the values to key bytes
   (`sm_row_scanopen_columns`). A qual of another form, such as
   an `OR`, an expression, a `Param` or `LIKE`, gives no bound.
 - **A scan prunes, and it filters rows as far as it can tell

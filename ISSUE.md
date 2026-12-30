@@ -2176,9 +2176,9 @@ steps above. The mvcc scenarios cannot restart a database.
 
 ### 1.54 A column store table loses rows in a filter on an interval
 
-**Open (P1), in progress since 2026-12-30, found by a review of
-`sm/` at `40acb604`, and reproduced in SQL.** A comparison of an
-`interval` column with a constant returns too few rows from a
+**Fixed 2026-12-30 (was P1), found by a review of `sm/` at
+`40acb604`, and reproduced in SQL.** A comparison of an
+`interval` column with a constant returned too few rows from a
 column store table.
 
 ```sql
@@ -2188,33 +2188,31 @@ select count(*) from ci where i = '30 days';
 ```
 
 PostgreSQL, and a row table of digres, give 3. The column store
-table gives 1. `=`, `IN`, `<=`, `>=` and `BETWEEN` are wrong,
-for rows in the delta store and for rows in row groups. `<>`,
-`<` and `>` gave the right rows in the test.
+table gave 1. `=`, `IN`, `<=`, `>=` and `BETWEEN` were wrong,
+for rows in the delta store and for rows in row groups.
 
 **Cause.** sm's key of an interval orders `1 mon` and `30 days`
 as two values ([`TYPE.md`](sm/sm2/TYPE.md) §3.10), and PostgreSQL
-says they are equal. digres refuses an interval as an index key
-for this reason. But [`qual_bounds()`][qual-bounds] still gives
-sm a bound on an interval column, and sm's
-[`pred_bound()`][pred-bound] makes it a range of keys. sm then
-drops rows that the qual would keep, and the qual cannot bring
-them back.
+says they are equal. [`qual_bounds()`][qual-bounds] gave sm the
+constant as a bound, and sm dropped the rows with another key.
+The qual could not bring them back.
 
-**Other types are right.** The same test compared 17 other types
-with PostgreSQL, in the delta store, in row groups, in a row
-table, and by an index: every operator gave the same rows.
+**Fix.** The key begins with the length of the interval. So an
+end that takes in the constant's length is now an exclusive bound
+one microsecond past it ([`interval_bound()`][interval-bound]).
+It takes in each interval of that length, and the qual rejects
+the rest. A comparison still skips row groups, as in DuckDB,
+whose minimum and maximum compare intervals by length too. `IN`
+of more than one value gives no bound, and skips none.
 
-**What closes it.** Return 0 from
-[`bound_strategy()`][bound-strategy] for `INTERVALOID`. `IS NULL`
-and `IS NOT NULL` still prune. The cost is that a comparison on
-an interval column prunes no row group. State in `sm.h` that a
-bound compares keys. Add the test above to
-`dg/test/columnar_filter.sql`.
+**Tests.** `dg/test/columnar_filter.sql`, against a row table:
+each operator, in the delta store, in a dictionary and in a plain
+row group, and the plans, which show the row groups skipped.
+`sm/rel/test/test_colstore.rel`: a bound compares keys. The mvcc
+scenarios have no column store.
 
-[qual-bounds]: dg/src/backend/access/sm/smstore.c#L4171
-[bound-strategy]: dg/src/backend/access/sm/smstore.c#L4113
-[pred-bound]: sm/sm3/src/colstore/filter.cc#L931
+[qual-bounds]: dg/src/backend/access/sm/smstore.c#L4220
+[interval-bound]: dg/src/backend/access/sm/smstore.c#L4153
 
 ### 1.55 `DROP TABLE` can fail with "no error"
 

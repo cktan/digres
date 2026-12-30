@@ -216,3 +216,59 @@ select format('select ''300 quals'' as qual, (select count(*) from cc_r where %1
               string_agg(format('x >= %s', i), ' and ' order by i)) as q
   from generate_series(0, 299) i \gset
 :q;
+
+-- Verify a filter on an interval keeps each row PostgreSQL calls equal
+-- to the constant, though sm's key orders '1 mon' and '30 days' apart,
+-- and still skips a row group that holds no such row.
+-- 1. Make a column store table of three row groups: many intervals,
+--    each length written as days, as hours, as months and days, and
+--    with a sign; five intervals of two lengths, a dictionary; and
+--    three intervals of one length of 10 years.
+-- 2. Add delta rows: those five, both infinities, the ends of the time,
+--    a null, and one microsecond on each side of a month.
+-- 3. Copy it into a row store table.
+-- 4. For each operator, on each side, and each constant, count the rows
+--    that only one of the two tables gives. Each count must be 0.
+-- 5. Read how many rows the qual of a plan removes, for a filter on a
+--    month and one on 10 years. It must be under 1,500, the rows the
+--    scan skips: the third load, and one of the first two at least.
+create temp table ci_t (id int, i interval) with (storage = columnar);
+insert into ci_t
+  select g, case g % 4
+              when 0 then interval '1 day' * (g / 4)
+              when 1 then interval '1 hour' * (g / 4 * 24)
+              when 2 then interval '1 mon' * (g / 4 / 30) + interval '1 day' * (g / 4 % 30)
+              else interval '1 mon' * (g / 4 / 30 + 1) + interval '1 day' * (g / 4 % 30 - 30) end
+    from generate_series(0, 1499) g;
+insert into ci_t
+  select g, (array['1 mon', '30 days', '720 hours', '2 mons', '60 days'])[g % 5 + 1]::interval
+    from generate_series(2000, 3499) g;
+insert into ci_t
+  select g, (array['10 years', '3600 days', '86400 hours'])[g % 3 + 1]::interval
+    from generate_series(4000, 5499) g;
+insert into ci_t values (6000, null), (6001, 'infinity'), (6002, '-infinity'),
+  (6003, '2562047788:00:54.775807'), (6004, '-2562047788:00:54.775807'),
+  (6005, '30 days 0.000001 sec'), (6006, '1 mon -0.000001 sec'),
+  (6007, '1 mon'), (6008, '30 days'), (6009, '720 hours'), (6010, '2 mons'),
+  (6011, '60 days');
+create temp table ci_r as select * from ci_t;
+select format('select %L as qual, (select count(*) from ci_t where %1$s) as rows, (select count(*) from (select id from ci_t where %1$s except select id from ci_r where %1$s) x) as extra, (select count(*) from (select id from ci_r where %1$s except select id from ci_t where %1$s) x) as missing', q)
+  from (select 1 as k, c, o, format('i %s %L::interval', o, c) as q
+          from unnest(array['30 days', '1 mon', '720 hours', '10 years', '0', 'infinity', '-infinity',
+                            '2562047788:00:54.775807', '-2562047788:00:54.775807']) c,
+               unnest(array['=', '<>', '<', '<=', '>', '>=']) o
+        union all
+        select 2, '', o, format('%L::interval %s i', '1 mon', o)
+          from unnest(array['=', '<', '<=', '>', '>=']) o
+        union all
+        select 3, '', q, q
+          from unnest(array['i between ''30 days'' and ''2 mons''',
+                            'i in (''30 days'', ''48 hours'', null)',
+                            'i is null', 'i is not null']) q) x
+ order by k, c collate "C", o collate "C" \gexec
+explain (analyze, costs off, timing off, summary off, buffers off) select * from ci_t where i = '1 mon'
+  \g |awk '/Rows Removed/ {n = $NF} END {print (n < 1500 ? "skips" : "reads all")}'
+explain (analyze, costs off, timing off, summary off, buffers off) select * from ci_t where i <= '1 mon'
+  \g |awk '/Rows Removed/ {n = $NF} END {print (n < 1500 ? "skips" : "reads all")}'
+explain (analyze, costs off, timing off, summary off, buffers off) select * from ci_t where i >= '10 years'
+  \g |awk '/Rows Removed/ {n = $NF} END {print (n < 1500 ? "skips" : "reads all")}'

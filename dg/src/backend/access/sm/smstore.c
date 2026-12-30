@@ -4132,17 +4132,60 @@ static int bound_strategy(Form_pg_attribute att, Oid opno, Oid collid) {
   return strategy;
 }
 
+/* A palloc'd copy of v, its time moved by d microseconds. */
+static sm_datum_t interval_beside(const Interval *v, int d) {
+  Interval *out = (Interval *)palloc(sizeof(Interval));
+
+  *out = *v;
+  out->time += d;
+  return (sm_datum_t)IntervalPGetDatum(out);
+}
+
+/*
+ * The bound of an interval column att, from 1, against v, by the btree
+ * strategy s.  sm bounds a key, which orders intervals of one length, as
+ * '1 mon' and '30 days', by their months and days
+ * (../sm/sm2/TYPE.md section 3.10), where PostgreSQL calls them equal.  So
+ * an end that takes in v's length is an exclusive one a microsecond past
+ * it: it takes in each interval of that length, and the qual rejects what
+ * it takes in beyond.  An end past the range of the time is left open.
+ */
+static sm_col_bound_t interval_bound(AttrNumber att, int s, const Interval *v) {
+  const bool below =
+      BTLessEqualStrategyNumber == s || BTEqualStrategyNumber == s;
+  const bool above =
+      BTGreaterEqualStrategyNumber == s || BTEqualStrategyNumber == s;
+  sm_col_bound_t b = {};
+
+  b.attnum = att - 1;
+  b.not_null = true;
+  if (BTLessStrategyNumber == s || (below && v->time < PG_INT64_MAX)) {
+    b.has_hi = true;
+    b.hi_incl = false;
+    b.hi = interval_beside(v, below ? 1 : 0);
+  }
+  if (BTGreaterStrategyNumber == s || (above && v->time > PG_INT64_MIN)) {
+    b.has_lo = true;
+    b.lo_incl = false;
+    b.lo = interval_beside(v, above ? -1 : 0);
+  }
+  return b;
+}
+
 /*
  * The bound of column att, from 1, against v, a datum of its type, by the
  * btree strategy s. A decimal column's bound is always inclusive:
  * numeric_bound() moves a constant outside the column's range to its end,
- * and an exclusive bound there would drop the rows at that end.  The datum
- * of an equality is palloc'd.
+ * and an exclusive bound there would drop the rows at that end.  An
+ * interval column's is interval_bound()'s.  The datum of an equality is
+ * palloc'd.
  */
 static sm_col_bound_t strategy_bound(Form_pg_attribute form, AttrNumber att,
                                      int s, sm_datum_t v) {
   sm_col_bound_t b = {};
 
+  if (INTERVALOID == form->atttypid)
+    return interval_bound(att, s, DatumGetIntervalP(v));
   b.attnum = att - 1;
   b.not_null = true;
   if (BTEqualStrategyNumber == s) {
@@ -4169,8 +4212,10 @@ static sm_col_bound_t strategy_bound(Form_pg_attribute form, AttrNumber att,
  * its quals (../sm/COLSTORE.md section 12): each qual of one live column of
  * rel, varno's, against a constant, by the btree operator of the column's
  * type and collation -- <, <=, =, >= or > -- or = ANY of an array, IS NULL
- * or IS NOT NULL.  A qual of another shape gives none.  A bound prunes; the
- * qual still tests each row.  The datums are palloc'd, or the plan's.
+ * or IS NOT NULL.  A qual of another shape gives none, nor does = ANY on an
+ * interval, whose equal values have many keys (interval_bound()).  A bound
+ * prunes; the qual still tests each row.  The datums are palloc'd, or the
+ * plan's.
  */
 static std::vector<sm_col_bound_t> qual_bounds(Relation rel, List *qual,
                                                Index varno) {
@@ -4238,8 +4283,9 @@ static std::vector<sm_col_bound_t> qual_bounds(Relation rel, List *qual,
         continue;
       Form_pg_attribute form = TupleDescAttr(desc, att - 1);
 
-      if (BTEqualStrategyNumber !=
-          bound_strategy(form, op->opno, op->inputcollid))
+      if (INTERVALOID == form->atttypid ||
+          BTEqualStrategyNumber !=
+              bound_strategy(form, op->opno, op->inputcollid))
         continue;
       ArrayType *a = DatumGetArrayTypeP(((Const *)arr)->constvalue);
       int16 elmlen;

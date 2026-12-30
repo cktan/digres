@@ -46,6 +46,9 @@
 # 14. A FOR SHARE holder of a row does not stop RG compaction, which
 #     keeps the lock on the row's _id: a FOR UPDATE of the row is
 #     still blocked after it.
+# 15. Three intervals of one length, '1 mon', '30 days' and
+#     '720 hours', in the delta store: a bound of = reads one, as it
+#     compares keys, and a range a microsecond wider reads the three.
 
 (def test-dir (string (or (os/getenv "REL_TMP") "/tmp") "/sm_rel_test_colstore"))
 (rm-rf test-dir)
@@ -395,6 +398,25 @@
 (commit)
 (session-use default)
 (session-close s4)
+
+# 15. A bound compares keys. '1 mon', '30 days' and '720 hours' are
+# equal in SQL, and are three keys of one length.
+(begin :rc)
+    (table-create ti
+      (columns (i :interval))
+      :column-store)
+    (insert ti ["P1M"])
+    (insert ti ["P30D"])
+    (insert ti ["PT720H"])
+    (insert ti ["P2M"])
+(commit)
+(begin :rr)
+    (assert-eq (length (scan-columns ti [] [[:i := "P30D"]])) 1
+               "= reads the one key")
+    (assert-eq (length (scan-columns ti [] [[:i :> "PT719H59M59.999999S"]
+                                            [:i :< "PT720H0.000001S"]])) 3
+               "a microsecond on each side takes in the length's keys")
+(commit)
 
 (db-close)
 (env-detach :force true)
