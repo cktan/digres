@@ -2728,8 +2728,8 @@ Test zero and an absent nonzero ID with no timers armed.
 
 ### 1.78 FX still uses packed flags for computed values
 
-**Open (P3). Found by inspection 2026-12-30.** The repository
-rules require a byte per computed flag. The earlier review
+**Open (P3), in progress since 2026-12-30. Found by inspection
+2026-12-30.** The repository rules require a byte per computed flag. The earlier review
 of insert costs noted this in passing. The fix for ty did
 not cover FX.
 
@@ -2738,7 +2738,7 @@ not cover FX.
 and in `test_dec.cc`, `test_fx.cc` and `test_join.cc`
 under `fx/test/`. Check the FX and digres suites.
 
-### 1.80 Past the limit on time zones, a zone's abbreviation crashes the server
+### 1.79 Past the limit on time zones, a zone's abbreviation crashes the server
 
 **Open (P1), in progress since 2026-12-30, brought in by the fix
 of issue 1.60 (`643d9dc2`), and reproduced in SQL.** Any role can
@@ -2772,14 +2772,6 @@ own, and say it in the errors of dg. Add the cases to
 `ty/test/test_timezone.cc` and to `dg/test/tz_limit.sh`.
 
 [tz-name]: dg/src/backend/utils/adt/datetime.c#L531
-
-### 1.80 `fx` uses `std::vector<bool>`
-
-**Open (P3), found after issue 1.66, at `62c47148`.** `CLAUDE.md`
-forbids it. It is in `fx/src/fx_text.cc`, and in `test_dec.cc`,
-`test_fx.cc` and `test_join.cc` of `fx/test`.
-
-**What closes it.** Use `std::vector<uint8_t>`, a byte a flag.
 
 ## 2. Costs to profile
 
