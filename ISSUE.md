@@ -2546,16 +2546,12 @@ SQL cannot express it: sm gives a dead row a good code.
 
 ### 1.69 FX gives conflicting rules for filters on computed columns
 
-**Open, in progress since 2026-12-30. Found by inspection
-2026-12-30.** In [fx.h](fx/include/fx.h), `fx_calc_t` says a filter can name
-a computed column. The same header limits `fx_plan_t` filters
-to source columns. For a plan with one source column and one
-computed column, [fx_plan_check](fx/src/fx_plan.cc) rejects
-`filter_cols = {1}`. [prepare_batch](fx/src/fx_exec.cc) runs
-the filter before it computes columns.
+**Closed (2026-12-30).** The comment for `fx_calc_t` now says
+that the filter cannot name a computed column.
 
-**What closes it.** Remove the filter from the list of
-consumers in the comment for `fx_calc_t`.
+**It was.** The comment named the filter as a user of a computed
+column. The code, the design document and the test `fx calc: a
+column a program computes` already said the opposite.
 
 ### 1.70 A clean reopen can lose the final sequence value
 
