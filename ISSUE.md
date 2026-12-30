@@ -5977,26 +5977,36 @@ lock before, so its layers have nothing to test.
 
 ### dg issue 120: a new session knows no index by its oid
 
-**Open (P3), in progress since 2026-12-30, reproduced on
-`6dcb4330`.** An
-index's oid prints as a number, and `pg_get_indexdef()` of it is
-null, in a session that has not used the index's table.
-PostgreSQL gives the name and the definition.
+**Fixed 2026-12-30 (was P3).** An index's oid printed as a
+number, and `pg_get_indexdef()` of it was null, in a session that
+had not used the index's table. PostgreSQL gives the name and the
+definition.
 
 ```sql
 CREATE TABLE t (a int); CREATE INDEX i ON t (a);
 -- A new session; 16385 is i's oid:
 SELECT 16385::regclass, pg_get_indexdef(16385);
--- 16385 | (null); after SELECT * FROM t: i | CREATE INDEX ...
+-- It gave 16385 and null.
 ```
 
-**Cause.** sm keeps an index in its table's record. digres finds
-the table of an index in a map of the thread's own
-(`smstore_index_table()`), which has only the tables that the
-thread has met.
+**Cause.** sm keeps an index in its table's record. digres found
+the table of an index only in a map of the thread's own, which
+has the tables that the thread has met.
 
-**What closes it.** A lookup of an index's table by the index's
-oid in sm's catalog, for an oid that the map does not have.
+**Fix.** sm3's catalog keeps the table of each index by the
+index's oid, and `sm_cat_index_table()` reads it with no lock.
+`smstore_find_index_table()` asks it for an oid that the thread's
+map does not have.
+
+- The lock of a table or a view, which is on every query's path,
+  asks nothing new. Only an oid that is neither one asks.
+- The map in sm takes about 40 bytes for each index.
+- A query of `pg_class` on one index no longer lists every
+  relation to find it.
+
+**Tests.** `test_overlay.cc`, `test_temp.cc` and `test_ddl.cc` in
+sm3, and `dg/test/name_lookup.sh`. 14 lookups of an index by its
+oid gave the same as PostgreSQL 18.6.
 
 ## 4. RocksDB: known issues
 

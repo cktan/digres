@@ -1295,6 +1295,9 @@ int sm_cat_table_version_oid(sm_session_t* session, uint64_t oid,
 int sm_cat_index_oid(sm_session_t* session, uint64_t nspoid,
                      const char* name, uint64_t* table, uint64_t* index);
 
+/* The table of the index index, with no lock: 0, or 1 if none has it. */
+int sm_cat_index_table(sm_session_t* session, uint64_t index, uint64_t* table);
+
 /*
  * Create the sequence name in nspoid, SQL's CREATE SEQUENCE, in the
  * session's transaction, handing out start, start + increment, ...;

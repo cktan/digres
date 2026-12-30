@@ -284,6 +284,7 @@ extern ObjectAddress smstore_replace_view(Oid oid, const char *name,
 extern Datum smstore_view_reloptions(const char *options);
 extern void smstore_drop_views(DropStmt *stmt);
 extern Oid smstore_index_table(Oid indexoid);
+extern Oid smstore_find_index_table(Oid indexoid);
 extern const char *smstore_index_am(Oid table, Oid indexoid);
 extern bool smstore_relation_name(Oid relid, uint64 version, char **name,
                                   Oid *nspoid);

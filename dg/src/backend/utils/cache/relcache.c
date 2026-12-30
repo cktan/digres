@@ -969,7 +969,7 @@ static Relation RelationBuildDesc(Oid targetRelId, bool insertIt) {
 
   /* A relation a user made is sm's: no pg_class row describes it. */
   if (targetRelId >= FirstNormalObjectId) {
-    Oid table = smstore_index_table(targetRelId);
+    Oid table = smstore_find_index_table(targetRelId);
 
     if (OidIsValid(table))
       return RelationBuildSmIndexDesc(targetRelId, table, insertIt);
@@ -1953,7 +1953,7 @@ bool RelationGetClassForm(Oid relid, FormData_pg_class *form) {
   RelationIdCacheLookup(relid, rel);
   if (relid >= FirstNormalObjectId &&
       (!RelationIsValid(rel) || !rel->rd_isvalid)) {
-    Oid table = smstore_index_table(relid);
+    Oid table = smstore_find_index_table(relid);
     char *name;
     char kind;
 

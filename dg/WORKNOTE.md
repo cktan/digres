@@ -14877,3 +14877,16 @@ measures of the moves into ty, steps 458 to 464.
 - **Test**: `test/name_lookup.sh`, in group 4 of `server.sh`.
 - `test/leaks.sh` removes its data directory when it passes, as
   the three scripts of step 528 do.
+
+## 530. An index is known by its oid alone
+
+- **Was**: a session knew an index only after it met the index's
+  table. `16385::regclass` printed a number, and
+  `pg_get_indexdef()` gave null (dg issue 120 in ISSUE.md).
+- **Now**: `smstore_find_index_table()` asks sm's catalog
+  (`sm_cat_index_table()`) for an oid that the thread's map does
+  not have, and remembers the answer.
+- A descriptor's build, a lookup of a name and
+  `pg_get_indexdef()` call it. A lock calls it last, for an oid
+  that is no table and no view.
+- **Test**: `test/name_lookup.sh`.

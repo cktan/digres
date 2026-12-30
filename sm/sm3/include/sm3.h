@@ -558,6 +558,9 @@ bool cat_get_namespace_name(const session_t* s, uint64_t oid,
 bool cat_get_index(const session_t* s, uint64_t nspoid,
                    std::string_view name, uint64_t& table, uint64_t& index);
 
+/* The table of the index index, as cat_get_index finds it: true if any. */
+bool cat_get_index_table(const session_t* s, uint64_t index, uint64_t& table);
+
 /*
  * Take the table-oid lock of the table oid in mode, held to the end
  * of s's transaction, then set out to its definition as s sees

@@ -312,11 +312,15 @@ TEST_CASE("an index on a temporary table is built at once, in the session") {
   CHECK(sm3::cat_get_index(db.a, sm3::nsp_temp, "t_i", table, index));
   CHECK(table == t);
   CHECK(index == ix);
+  table = 0;
+  CHECK(sm3::cat_get_index_table(db.a, ix, table));
+  CHECK(table == t);
   REQUIRE_MESSAGE(sm3::drop_index(db.a, t, ix) == 0, sm1::errmsg());
   finish(db.a);
 
   start(db.a);
   CHECK_FALSE(sm3::cat_get_index(db.a, sm3::nsp_temp, "t_i", table, index));
+  CHECK_FALSE(sm3::cat_get_index_table(db.a, ix, table));
   CHECK(count(db.a, t) == 4);
   finish(db.a);
 }

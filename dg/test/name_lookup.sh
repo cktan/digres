@@ -10,15 +10,17 @@
 #    index and the view print as their names before the rename.
 # 4. The role's LOCK TABLE ... NOWAIT is refused for its privilege, not for
 #    the lock; and the owner's for the lock.
-# 5. A ends, which undoes it. After a rename that commits, the oids print as
+# 5. A new session knows the index by its oid alone, as one that has used the
+#    table does (dg issue 120): its definition, its row of pg_class and of
+#    pg_index, and its size.
+# 6. A ends, which undoes it. After a rename that commits, the oids print as
 #    the new names; after a drop, as numbers.
 # Sourced by server.sh, using its server and held sessions.
 
 # The names that the oids of the table, the index and the view print as, in
-# a new session, which finds the index by its name first: it knows no index
-# by its oid alone before that (dg issue 120).
+# a new session.
 names_now() {
-  local_psql -c "set statement_timeout = '5s'" -c "select to_regclass('nl_i')" \
+  local_psql -c "set statement_timeout = '5s'" \
     -c "select $nl_t::regclass, $nl_i::regclass, $nl_v::regclass" 2>&1 |
     tail -n 1
 }
@@ -43,6 +45,21 @@ got=$(local_psql -c 'begin; lock table nl_t nowait' 2>&1)
 grep -q 'could not obtain lock on relation "nl_t"' <<< "$got" ||
   fail "name lookup: NOWAIT: $got"
 held_end nl_a
+# Each in a session of its own, which has met no table.
+index_now() {
+  local_psql -c "$1" 2>&1 | tail -n 1
+}
+got=$(index_now "select pg_get_indexdef($nl_i)")
+[ "$got" = 'CREATE INDEX nl_i ON public.nl_t USING btree (b)' ] ||
+  [ "$got" = 'CREATE INDEX nl_i ON public.nl_t USING lsm (b)' ] ||
+  fail "name lookup: the index's definition: $got"
+got=$(index_now "select relname, relkind from pg_class where oid = $nl_i")
+[ "$got" = 'nl_i|i' ] || fail "name lookup: the index in pg_class: $got"
+got=$(index_now "select indrelid = $nl_t from pg_index
+  where indexrelid = $nl_i")
+[ "$got" = t ] || fail "name lookup: the index in pg_index: $got"
+got=$(index_now "select pg_relation_size($nl_i) >= 0")
+[ "$got" = t ] || fail "name lookup: the index's size: $got"
 got=$(names_now)
 [ "$got" = 'nl_t|nl_i|nl_v' ] || fail "name lookup: after a rollback: $got"
 local_psql -v ON_ERROR_STOP=1 -c 'alter table nl_t rename to nl_t2' \

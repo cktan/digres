@@ -123,6 +123,8 @@ struct sm3::catalog_t {
   std::unordered_map<std::pair<uint64_t, std::string>,
                      std::pair<uint64_t, uint64_t>, tblname_hash_t>
       index_names;
+  /* Each index's table, by the index's oid, for a lookup by oid. */
+  std::unordered_map<uint64_t, uint64_t> index_tables;
   std::unordered_map<uint64_t, std::string> nspaces;
   std::unordered_map<uint64_t, sm2::collation_t *> collations; /* owned */
   /*

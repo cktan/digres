@@ -244,11 +244,13 @@ TEST_CASE("a transaction that made DDL cannot be prepared") {
   CHECK(sm3::cat_get_table(db.cat, sm3::nsp_public, "x") == nullptr);
 }
 
-TEST_CASE("an index is found by name as the session sees it") {
-  // Verify cat_get_index finds an index through the overlay, then shared.
+TEST_CASE("an index is found by name and oid as the session sees it") {
+  // Verify cat_get_index and cat_get_index_table find an index through the
+  // overlay, then shared.
   // 1. A creates table x and index x_i: A finds it, B does not.
   // 2. A commits: B finds it, with its table.
   // 3. A drops x, uncommitted: A no longer finds x_i; B still does.
+  // 4. A drops x_i alone, uncommitted: the same.
   two_t db;
   begin(db.a);
   uint64_t t = create(db.a, "x"), ix = 0, table = 0, index = 0;
@@ -259,6 +261,10 @@ TEST_CASE("an index is found by name as the session sees it") {
   CHECK(index == ix);
   begin(db.b);
   CHECK_FALSE(sm3::cat_get_index(db.b, sm3::nsp_public, "x_i", table, index));
+  table = 0;
+  CHECK(sm3::cat_get_index_table(db.a, ix, table));
+  CHECK(table == t);
+  CHECK_FALSE(sm3::cat_get_index_table(db.b, ix, table));
   REQUIRE(sm3::commit(db.b) == 0);
   REQUIRE(sm3::commit(db.a) == 0);
 
@@ -267,13 +273,28 @@ TEST_CASE("an index is found by name as the session sees it") {
   CHECK(sm3::cat_get_index(db.b, sm3::nsp_public, "x_i", table, index));
   CHECK(table == t);
   CHECK(index == ix);
+  table = 0;
+  CHECK(sm3::cat_get_index_table(db.b, ix, table));
+  CHECK(table == t);
+  // A table's oid is no index's.
+  CHECK_FALSE(sm3::cat_get_index_table(db.b, t, table));
   REQUIRE(sm3::commit(db.b) == 0);
 
   begin(db.a);
   REQUIRE(sm3::drop_table(db.a, t) == 0);
   CHECK_FALSE(sm3::cat_get_index(db.a, sm3::nsp_public, "x_i", table, index));
+  CHECK_FALSE(sm3::cat_get_index_table(db.a, ix, table));
   begin(db.b);
   CHECK(sm3::cat_get_index(db.b, sm3::nsp_public, "x_i", table, index));
+  CHECK(sm3::cat_get_index_table(db.b, ix, table));
+  REQUIRE(sm3::commit(db.b) == 0);
+  REQUIRE(sm3::abort(db.a) == 0);
+
+  begin(db.a);
+  REQUIRE(sm3::drop_index(db.a, t, ix) == 0);
+  CHECK_FALSE(sm3::cat_get_index_table(db.a, ix, table));
+  begin(db.b);
+  CHECK(sm3::cat_get_index_table(db.b, ix, table));
   REQUIRE(sm3::commit(db.b) == 0);
   REQUIRE(sm3::abort(db.a) == 0);
 }
