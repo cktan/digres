@@ -4,6 +4,25 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2026-12-30: row store writes with the zeroed logs
+
+- **Code:** `main` at `5849b275`.
+- **Run:** `bench/rowstore/run.sh`, the write workloads, 126
+  runs, no failed transaction.
+- **Figures:**
+  [`results/20261230-rowstore-writes.md`](results/20261230-rowstore-writes.md).
+
+### What we learned
+
+- digres rose 32% to 62% at 16 clients and 14% to 44% at 64
+  since the run on `60ec0aea`. PostgreSQL did not move.
+- It trails in two cases at 64 clients: `tpcb-like` (0.83) and
+  `update` on the primary key alone (0.99).
+
+### Next
+
+- Profile `tpcb-like` at 64 clients.
+
 ## 2026-12-30: logs zeroed ahead for commits
 
 - **Code:** `main` at `97e9fdd2`, old, and with the change.
