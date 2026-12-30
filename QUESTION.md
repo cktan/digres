@@ -41,7 +41,10 @@ when `ANALYZE t (a)` is built.
 ## 10. A rule's second query, and an RG that others wrote (2026-12-29)
 
 **Answer (2026-12-29): A, accepted by the user.** `COLSTORE.md`
-§9 states the case.
+§9 states the case. **Correction:** digres cannot reach it. It
+refuses `CREATE RULE`, and `CommandCounterIncrement()` takes a
+new snapshot at READ COMMITTED. Only another client of sm can, by
+a delete, `sm_stmt_advance` and a read in one statement.
 
 **Question.** A deletes entry holds the deleted rows of a whole
 row group (RG). At READ COMMITTED, a write puts its own deletes on

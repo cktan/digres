@@ -368,7 +368,7 @@ A scan with the bound `day > '2026-12-01'` that reads `amount`:
 | prepare, then a restart | the entry and X on the RG are in the prepared record; the sealer gives up on the RG |
 | an old REPEATABLE READ snapshot reads | it reads the entry's version at its snapshot |
 | READ COMMITTED finds its row changed | the bit is in the newest entry; it reads the row again, as now |
-| a second query at READ COMMITTED, at the snapshot of the first (a rule's) | it sees the rows that others had deleted when the first took the RG, and can miss a row updated since: accepted, `COLSTORE.md` §9 |
+| a read at READ COMMITTED after a write and `sm_stmt_advance`, at the same snapshot; digres makes none | it sees the rows that others had deleted when the first took the RG, and can miss a row updated since: accepted, `COLSTORE.md` §9 |
 | a cursor open across a delete of its own transaction | its view is fixed, so it does not see the bit |
 | a trigger or a function deletes in the same RG | an inner statement: a flush before it and after it |
 | RG compaction between the snapshot and the write | the bit goes in both versions (§4.2 step 7) |
