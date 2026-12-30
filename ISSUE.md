@@ -4012,7 +4012,8 @@ and dg insert with each kind of index.
 
 ### 2.25 Compaction lists every row group twice for one target
 
-**Open. Found by inspection at `815e29cc`.** A sealer job
+**Open, in progress since 2026-12-30. Found by inspection at
+`815e29cc`.** A sealer job
 already knows the table, row group and version. It still
 lists all visible file sets twice on a successful rewrite.
 
