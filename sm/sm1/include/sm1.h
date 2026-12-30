@@ -1282,6 +1282,19 @@ int probes(session_t* session, uint64_t storeid, uint64_t& out);
 int compact(session_t* session, uint64_t storeid);
 
 /*
+ * Flush every memtable of the session's database to its sorted
+ * files, so RocksDB deletes the logs that held their writes, and
+ * the next open replays only what is written after it. SQL's
+ * CHECKPOINT. No commit needs it to be durable. It waits for the
+ * flushes, up to a second or so for each store with a full
+ * memtable, and cannot be cut short. Needs no transaction, as
+ * sm1::approxsize().
+ *
+ * Errors: SM_ERR_INVALID, SM_ERR_PREPARED, SM_ERR_IO.
+ */
+int checkpoint(session_t* session);
+
+/*
  * Write one row. All three calls require an active,
  * non-prepared transaction. When another transaction committed
  * a change to the same key after this transaction's snapshot,

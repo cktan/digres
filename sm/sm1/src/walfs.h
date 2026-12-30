@@ -24,6 +24,13 @@ namespace sm1_internal {
 /* The size a new log is given before RocksDB writes it. */
 constexpr uint64_t wal_prealloc_bytes = 64ULL << 20;
 
+/*
+ * The bytes of log a database keeps before RocksDB flushes the column
+ * families that hold the oldest, as PostgreSQL's max_wal_size (../DBMGR.md
+ * §10.3). RocksDB's own limit grows with the number of stores.
+ */
+constexpr uint64_t wal_max_bytes = 1ULL << 30;
+
 /* The next log, made ahead, beside the log that called for it. */
 constexpr const char *wal_spare_name = "sm_walspare";
 

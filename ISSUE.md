@@ -2820,11 +2820,9 @@ words, and skip a chunk with no dead row.
 
 ### 2.21 RocksDB keeps gigabytes of WAL after a bulk load
 
-**Priority: P2. Open, in progress since 2026-12-30.**
-
-After a bulk load, digres keeps the load's RocksDB log files.
-They stay until a restart, and `CHECKPOINT` does not remove
-them.
+**Fixed 2026-12-30 (was P2).** After a bulk load, digres kept the
+load's RocksDB log files. They stayed until a restart, and
+`CHECKPOINT` did not remove them.
 
 **Measured** on 2026-12-28, release build of `2976420f`:
 
@@ -2862,12 +2860,33 @@ load is the `idx3` base of
   in the database's `OPTIONS` file and RocksDB's documented
   default.
 
-**What closes it.** One of these, or both. Each adds flushes, so
-measure the cost on a write load first.
+**The fix.**
 
-- Set `max_total_wal_size`. RocksDB then flushes the families
-  that hold the oldest log.
-- Make `CHECKPOINT` flush all column families.
+- `db_options()` sets `max_total_wal_size` to 1 GB, PostgreSQL's
+  `max_wal_size` ([`DBMGR.md`](sm/DBMGR.md#103-database-options)
+  §10.3).
+- `CHECKPOINT` flushes every column family of the session's
+  database (`sm_checkpoint()`,
+  [`dg/WORKNOTE.md`](dg/WORKNOTE.md) step 523).
+
+Release builds, 4 million rows with 3 more indexes, in 8
+statements:
+
+| | before | after |
+| --- | --: | --: |
+| load | 56.6 s, 57.1 s | 57.1 s, 54.4 s |
+| logs kept after it | 889 MB | 206 MB |
+| the same, after `CHECKPOINT` | 889 MB | 70 MB |
+| restart after a kill | 11.7 s | 2.6 s |
+
+One-row inserts at 64 clients are the same: 14,378 and 14,572 tps
+before, 14,398 and 14,700 after.
+
+**Tests.** `sm/sm1/test/test_stats.cc`, "sm1_checkpoint frees the
+logs that an idle store holds"; `sm/sm1/test/test_db.cc`, "a
+database's log has a limit, which its options can change";
+`sm/rel/test/test_checkpoint.rel`; the `CHECKPOINT` check of
+`dg/test/server.sh`. mvcc cannot express it.
 
 ### 2.22 Inserts at 64 clients are slower than PostgreSQL
 
@@ -2918,7 +2937,29 @@ write group ([split](bench/results/20261230-rowwrite.md)).
 `allow_concurrent_memtable_write=false` cut the write to less
 than half, but throughput rose by only 1%
 ([measured](bench/results/20261230-memtable-write.md)), so it was
-not adopted. No next step is known.
+not adopted.
+
+**The log's unwritten blocks are the cost, found 2026-12-30.** Off
+WSL a new log is reserved, not written (§2.16), so a large commit
+batch keeps reaching new blocks, and its sync commits the ext4
+journal. With the log zero-filled ahead, as on WSL, the same build
+gave, for the primary key alone, on an empty table, in 2 runs of
+each:
+
+| Clients | reserved | zero-filled |
+| --: | --: | --: |
+| 1 | 917, 1,019 | 996, 1,012 |
+| 16 | 5,542, 5,904 | 7,394, 7,577 |
+| 64 | 14,378, 14,572 | 23,740, 23,104 |
+
+The price is 64 MB more to write for each log. A load of 2
+million rows with 3 more indexes wrote 1,700 MB, not 1,059, and
+took 27.2 s, not 25.0 s, in one run of each.
+
+**What closes the rest.** Zero-fill the next log only while the
+present one is synced often. A load syncs seldom, and would keep
+reserved logs. This needs a decision, as it writes more to the
+disk.
 
 ### 2.23 A range of 100 rows by a secondary index is slow
 

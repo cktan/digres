@@ -780,7 +780,8 @@ void standard_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
                          "execute this command.",
                          "pg_checkpoint")));
 
-    /* Nothing to do: durability is sm's, as VACUUM's work is. */
+    /* Durability is sm's: this only frees its log files. */
+    smstore_checkpoint();
     break;
 
     /*

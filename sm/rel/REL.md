@@ -811,6 +811,15 @@ tree's entries whose rows are settled without them go too
 (compact jobs)
 ```
 
+### `(checkpoint)`
+Flushes every memtable of the session's database
+(`sm_checkpoint`), as `CHECKPOINT`, so its old log files are
+deleted. It needs no transaction.
+
+```janet
+(checkpoint)
+```
+
 ### `(reaper-pass)`
 Runs one pass of the reapers of the session's database, on this
 thread (`sm_reaper_run`,

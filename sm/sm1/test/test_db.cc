@@ -10,11 +10,16 @@
 #include "doctest.h"
 #include "util.h"
 
+#include "db.h"
+#include "session.h"
 #include "sm1.h"
+#include "walfs.h"
 
+#include <chrono>
 #include <filesystem>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -128,6 +133,51 @@ TEST_CASE("sm1_mkdb rejects a malformed rocksdb_options string") {
 
   opt.rocksdb_options = "max_open_files=100";
   CHECK(sm1::mkdb(home.env(), "db", &opt) == 0);
+}
+
+TEST_CASE("a database's log has a limit, which its options can change") {
+  // Verify db_options() limits the log, and the option string goes over it.
+  // 1. Open a database with no option string: the limit is wal_max_bytes.
+  // 2. Open another with a limit of its own: it has that one.
+  // 3. In that one, write a row to a store then idle, and 4 MB to another,
+  //    in 16 commits: RocksDB flushes the idle store, with no checkpoint.
+  home_t home;
+  REQUIRE(sm1::mkdb(home.env(), "db", nullptr) == 0);
+  sm1::session_t *s = opendb(home.env(), "db", nullptr);
+  REQUIRE(s);
+  CHECK(sm1_internal::wal_max_bytes ==
+        s->db->rdb->GetDBOptions().max_total_wal_size);
+  REQUIRE(sm1::closedb(s) == 0);
+
+  sm1::options_t opt;
+  opt.rocksdb_options = "max_total_wal_size=1000000;wal_compression="
+                        "kNoCompression";
+  REQUIRE(sm1::mkdb(home.env(), "db2", &opt) == 0);
+  s = opendb(home.env(), "db2", &opt);
+  REQUIRE(s);
+  CHECK(1000000u == s->db->rdb->GetDBOptions().max_total_wal_size);
+
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  uint64_t idle = mkstore(s), busy = mkstore(s);
+  put(s, idle, "k", "idle");
+  REQUIRE(sm1::commit(s) == 0);
+  for (int i = 0; i < 16; i++) {
+    REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+    put(s, busy, "b" + std::to_string(i), std::string(256 << 10, 'x'));
+    REQUIRE(sm1::commit(s) == 0);
+  }
+  uint64_t entries = 1;
+  // The flush is a background thread's: 10 seconds at most.
+  for (int i = 0; i < 1000 && entries > 0; i++) {
+    REQUIRE(s->db->rdb->GetIntProperty(
+        s->db->stores.at(idle).cf,
+        rocksdb::DB::Properties::kNumEntriesActiveMemTable, &entries));
+    if (entries > 0) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  }
+  CHECK(0u == entries);
+  REQUIRE(sm1::closedb(s) == 0);
 }
 
 TEST_CASE("sm1_rmdb removes the name and the directory, never reusing a dbid") {

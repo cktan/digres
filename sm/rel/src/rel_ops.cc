@@ -2546,6 +2546,19 @@ static Janet cfun_compact(int32_t argc, Janet *argv) {
 }
 
 /*
+ * (checkpoint): flush the database's memtables, so its old log files go
+ * (sm_checkpoint), as CHECKPOINT.
+ */
+static Janet cfun_checkpoint(int32_t argc, Janet *) {
+  janet_fixarity(argc, 0);
+  session_ctx_t *s = require_session();
+  if (sm_checkpoint(s->session) != 0) {
+    panic_sm_error("checkpoint sm_checkpoint");
+  }
+  return janet_wrap_nil();
+}
+
+/*
  * (reaper-pass): one pass of the btree reaper of the session's
  * database (sm_reaper_run), on this thread. A script gets no btree reaper
  * thread.
@@ -4123,6 +4136,7 @@ static const JanetReg s_rel_cfuns[] = {
     {"_lock-row", cfun_lock_row, "internal"},
     {"_truncate", cfun_truncate, "internal"},
     {"_compact", cfun_compact, "internal"},
+    {"checkpoint", cfun_checkpoint, "flush the database's memtables"},
     {"reaper-pass", cfun_reaper_pass, "one pass of the btree reaper"},
     {"_load", cfun_load, "internal"},
     {"_table-size", cfun_table_size, "internal"},

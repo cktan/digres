@@ -7794,6 +7794,15 @@ void smstore_vacuum(List *rels, bool skip_locked) {
 }
 
 /*
+ * CHECKPOINT: every memtable of the session's database flushed
+ * (sm_checkpoint()), so the log files that held their writes go.
+ */
+void smstore_checkpoint(void) {
+  if (0 != sm_checkpoint(session()))
+    sm_error("checkpoint");
+}
+
+/*
  * ANALYZE: each table rels names, or with none every table in sm, analyzed
  * by sm in this transaction, so the statistics commit and roll back with
  * it (STATISTICS.md section 2.1).  Each takes default_statistics_target; a

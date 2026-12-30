@@ -915,6 +915,18 @@ Gives the session the host's number for it, by which
 number until this call, is none. The host keeps the numbers
 distinct among its open sessions: the stack does not check.
 
+### `sm_checkpoint`
+
+```cpp
+int sm_checkpoint(sm_session_t* session);
+```
+
+Flushes every memtable of the session's database to sorted files.
+RocksDB then deletes the logs that held their writes, and the
+next open has less to replay. It is SQL's `CHECKPOINT`. No commit
+needs it to be durable, and it needs no transaction. The call
+waits for the flushes, and cannot be cut short.
+
 ### `sm_set_deadlock_ms`
 
 ```cpp

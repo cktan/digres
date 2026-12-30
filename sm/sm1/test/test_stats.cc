@@ -433,6 +433,80 @@ TEST_CASE("sm1_compact merges a store into one sorted run") {
   CHECK(sm1::errnum() == sm1::SM_ERR_NOTFOUND);
 }
 
+TEST_CASE("sm1_checkpoint frees the logs that an idle store holds") {
+  // Verify sm1::checkpoint flushes every store, so no log but the one in
+  // use is kept, and loses nothing.
+  // 1. Write one row to a store that is then idle, make a temporary store
+  //    with a row, and drop a third store.
+  // 2. Load the main store and flush it alone, four times: the idle
+  //    store's row holds every log.
+  // 3. Checkpoint, twice: one log is left each time.
+  // 4. Write a row after it, reopen the database, and read the idle row
+  //    and the new one.
+  // 5. A session with no database is refused.
+  home_t home;
+  REQUIRE(sm1::mkdb(home.env(), "db", nullptr) == 0);
+  sm1::session_t *s = opendb(home.env(), "db", nullptr);
+  REQUIRE(s);
+  rocksdb::DB *rdb = s->db->rdb;
+  auto logs = [&] {
+    rocksdb::VectorWalPtr files;
+    REQUIRE(rdb->GetSortedWalFiles(files).ok());
+    return files.size();
+  };
+  auto begin = [&] {
+    REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  };
+
+  // 1. An idle store, a temporary one, and a dropped one.
+  begin();
+  uint64_t idle = mkstore(s), busy = mkstore(s), gone = mkstore(s), temp = 0;
+  REQUIRE(sm1::mkstore(s, temp, true) == 0);
+  put(s, idle, "k", "idle");
+  put(s, temp, "k", "temp");
+  put(s, gone, "k", "gone");
+  REQUIRE(sm1::commit(s) == 0);
+  begin();
+  REQUIRE(sm1::rmstore(s, gone) == 0);
+  REQUIRE(sm1::commit(s) == 0);
+
+  // 2. Four logs' worth of the busy store.
+  for (int i = 0; i < 4; i++) {
+    begin();
+    put(s, busy, "b" + std::to_string(i), std::string(1000, 'x'));
+    REQUIRE(sm1::commit(s) == 0);
+    REQUIRE(
+        rdb->Flush(rocksdb::FlushOptions(), s->db->stores.at(busy).cf).ok());
+  }
+  CHECK(logs() >= 4);
+
+  // 3. The logs go.
+  REQUIRE_MESSAGE(sm1::checkpoint(s) == 0, sm1::errmsg());
+  CHECK(1u == logs());
+  REQUIRE(sm1::checkpoint(s) == 0);
+  CHECK(1u == logs());
+
+  // 4. Nothing is lost.
+  begin();
+  CHECK("temp" == get(s, temp, "k"));
+  put(s, idle, "k2", "after");
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(sm1::closedb(s) == 0);
+  home.reattach();
+  s = opendb(home.env(), "db", nullptr);
+  REQUIRE(s);
+  begin();
+  CHECK("idle" == get(s, idle, "k"));
+  CHECK("after" == get(s, idle, "k2"));
+  CHECK(1000u == get(s, busy, "b3").size());
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(sm1::closedb(s) == 0);
+
+  // 5. No session.
+  CHECK(-1 == sm1::checkpoint(nullptr));
+  CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
+}
+
 TEST_CASE("sm1_approxsize counts a 2-byte prefix's memtable bytes exactly") {
   // Verify the memtable bytes of a range of whole 2-byte prefixes, a
   // heap's or an index's in sm2, are what was written there, not a

@@ -92,8 +92,9 @@ regression files are taken out for it (`test/pgregress`,
   rows: its size is 0 (step 298).
 - **VACUUM, CLUSTER, REINDEX, CHECKPOINT** — differs. VACUUM
   compacts each table's store (step 284); CLUSTER and REINDEX
-  warn and do nothing (step 64); CHECKPOINT does nothing
-  (step 14).
+  warn and do nothing (step 64); CHECKPOINT flushes the
+  session's database only, and every database's log is limited
+  without it (step 523).
 
 ## 2. Indexes and plans
 

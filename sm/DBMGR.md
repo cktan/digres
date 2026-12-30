@@ -1256,8 +1256,8 @@ Recovery at attach uses the defaults.
 
 `db_open()` refuses a value out of range with `SM_ERR_INVALID`.
 
-`db_options()` sets one `DBOptions` default before it parses
-`rocksdb_options`: `wal_compression` is `kZSTD`. A B-tree
+`db_options()` sets two `DBOptions` defaults before it parses
+`rocksdb_options`. `wal_compression` is `kZSTD`. A B-tree
 Index's insert logs its page whole, up to 4 KB
 ([`BTREEINDEX.md`](BTREEINDEX.md#101-a-page-written-whole)
 §10.1). Its sorted keys compress well, so the WAL writes fewer
@@ -1265,9 +1265,26 @@ bytes. The compression costs CPU on each write. The string
 `wal_compression=kNoCompression` turns it off. The root db and
 the temporary instance do not use `db_options()`.
 
-`max_total_wal_size` bounds how long a rarely-written CF can hold
-old WAL files alive. sm1 does not set it. A host sets it in
-`rocksdb_options`.
+It sets another: `max_total_wal_size` is 1 GB (`wal_max_bytes`),
+PostgreSQL's `max_wal_size`. A log lives while any CF has a write
+in it that is not flushed, so a rarely-written CF can keep every
+log since. Past the limit, RocksDB flushes the CFs that hold the
+oldest log. RocksDB's own limit is 4 times the memtables of all
+CFs: 2.5 GB with 5 CFs, and more with each store. A host can set
+another in `rocksdb_options`.
+
+`sm1::checkpoint()` flushes every CF of the database at once, and
+leaves only the log in use. It is SQL's `CHECKPOINT`.
+
+Measured on a release build, 4 million rows with 3 more indexes,
+in 8 statements:
+
+| | no limit | 1 GB |
+| --- | --: | --: |
+| load | 56.6 s, 57.1 s | 57.1 s, 54.4 s |
+| logs kept after it | 889 MB | 206 MB |
+| the same, after `CHECKPOINT` | 70 MB | 70 MB |
+| restart after a kill | 11.7 s | 2.6 s |
 
 ### 10.4 Logging
 
@@ -1604,8 +1621,10 @@ GC.md gives the trade-off of reclaiming space by compaction.
   older record waits one more sync
   ([`XCTMGR.md`](XCTMGR.md#85-records-in-commit_ts-order) §8.5).
 - **`recycle_log_file_num`.** It reuses old log files at full
-  size, and RocksDB turns it off under `kPointInTimeRecovery`,
-  the mode sm1 runs.
+  size. RocksDB 8.9.1 turned it off under `kPointInTimeRecovery`,
+  the mode sm1 runs. 11.13.2 does not, but it reuses only logs
+  that this process retired, so a restart loses the gain
+  ([measured](../bench/results/20261226-sync.md)).
 - **Zero-filling the MANIFEST too.** It is synced on every store
   made or dropped, which DDL alone does.
 - **Zero-filling off WSL.** A tree's load paid 64 MB of writes a

@@ -1610,6 +1610,18 @@ returns. It is SQL's VACUUM.
 Errors: `SM_ERR_NOTFOUND` (no such store), `SM_ERR_INVALID`,
 `SM_ERR_PREPARED`, `SM_ERR_IO`.
 
+### int sm1::checkpoint(sm1::session_t* session)
+
+Flush every memtable of the session's database, one column family
+after the other, so RocksDB deletes the logs that held their
+writes ([`../DBMGR.md`](../DBMGR.md#103-database-options) §10.3).
+It holds no lock while it flushes: a store dropped meanwhile is
+passed over, and a temporary store has no log. No commit needs it
+to be durable. Needs no transaction, as `sm1::approxsize`. It is
+SQL's CHECKPOINT.
+
+Errors: `SM_ERR_INVALID`, `SM_ERR_PREPARED`, `SM_ERR_IO`.
+
 ---
 
 ## Sequence API

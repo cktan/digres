@@ -1,0 +1,63 @@
+# test_checkpoint.rel -- (checkpoint) flushes a database's memtables, and
+# loses nothing.
+#
+# 1. A table with rows has bytes in a memtable.
+# 2. After a checkpoint, with no transaction, it has none, and its rows
+#    are in files, as an analyze then records. A second checkpoint
+#    finds nothing to do.
+# 3. A checkpoint inside a transaction leaves its row uncommitted: an
+#    abort takes it back.
+# 4. The rows are there after the database is attached again.
+
+(def test-dir (string (or (os/getenv "REL_TMP") "/tmp") "/sm_rel_test_checkpoint"))
+(rm-rf test-dir)
+(env-init test-dir)
+(env-attach test-dir)
+(db-create "ckptdb")
+(db-open "ckptdb")
+
+# 1.
+(begin :rc)
+    (table-create t (columns (id :int4 :not-null) (v :text)) (primary-key id))
+    (each i (range 100) (insert t [i (string "row " i)]))
+(commit)
+(begin :rc)
+    (analyze t 10)
+(commit)
+(begin :rc)
+    (assert-eq (> ((stats t) :heap-mem) 0) true)
+(commit)
+
+# 2.
+(checkpoint)
+(checkpoint)
+(begin :rc)
+    (analyze t 10)
+(commit)
+(begin :rc)
+    (assert-eq ((stats t) :heap-mem) 0)
+    (assert-eq (> ((stats t) :heap-disk) 0) true)
+    (assert-count 100 (scan t))
+(commit)
+
+# 3.
+(begin :rc)
+    (insert t [100 "aborted"])
+    (checkpoint)
+    (assert-count 101 (scan t))
+(abort)
+(begin :rc)
+    (assert-count 100 (scan t))
+(commit)
+
+# 4.
+(db-close)
+(env-detach)
+(env-attach test-dir)
+(db-open "ckptdb")
+(begin :rc)
+    (assert-count 100 (scan t))
+(commit)
+(db-close)
+(env-detach)
+(rm-rf test-dir)

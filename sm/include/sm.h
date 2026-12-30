@@ -381,6 +381,15 @@ int sm_set_qa_nowait(sm_session_t* session, bool on);
 int sm_session_tag(sm_session_t* session, uint64_t tag);
 
 /*
+ * Flush every memtable of the session's database to sorted files,
+ * so the log files that held their writes are deleted, and the
+ * next open has less to replay. SQL's CHECKPOINT. No commit needs
+ * it to be durable. Needs no transaction. It waits for the
+ * flushes, and cannot be cut short.
+ */
+int sm_checkpoint(sm_session_t* session);
+
+/*
  * Set how long the session waits for a lock or a writer before it
  * looks for a cycle of waits: ms > 0, or 0 for its database's
  * deadlock_ms (sm_options_t), the default. PostgreSQL's

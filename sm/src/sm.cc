@@ -828,6 +828,11 @@ int sm_abort(sm_session_t *session) {
   });
 }
 
+/* Flush every memtable of the session's database. */
+int sm_checkpoint(sm_session_t *session) {
+  return guard(session, [&] { return sm1::checkpoint(session->sm1); });
+}
+
 /* Start the clock of the transaction the host begins next. */
 int sm_xact_clock_start(sm_session_t *session) {
   return guard(session, [&] { return sm1::xact_clock_start(session->sm1); });

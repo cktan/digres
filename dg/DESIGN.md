@@ -264,9 +264,10 @@ Do not reopen these without the owner.
 - **No asynchronous I/O.** Disk I/O is to go through sm. The
   other I/O is the client socket, which waits on the latch. A
   buffer read is synchronous.
-- **No checkpoints.** sm keeps what is durable, and RocksDB
-  limits its own recovery time. `CHECKPOINT` succeeds and does
-  nothing, as `CLUSTER` and `REINDEX` do.
+- **No checkpointer.** sm keeps what is durable, and limits its
+  log to 1 GB. `CHECKPOINT` flushes the session's database
+  (`sm_checkpoint()`), so its old log files are deleted.
+  `CLUSTER` and `REINDEX` succeed and do nothing.
 - **sm's lock manager is the only one.**
   - sm locks a table as it is opened, and a record as it is read
     or written.

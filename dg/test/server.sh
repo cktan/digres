@@ -882,15 +882,37 @@ held_wait seqsnap "done" || fail "sequence, snapshot: the end"
 held_end seqsnap
 grep -q ERROR "$work/seqsnap.out" && fail "sequence, snapshot: an error"
 
-# Verify that CHECKPOINT succeeds and does nothing, since sm keeps what is
-# durable.
-# 1. Run CHECKPOINT, then a statement after it.
-# 2. Confirm psql exited with success and reported no error.
-# 3. Confirm the statement after it answered.
-local_psql -c 'checkpoint' -c 'select 9 + 9' > "$work/checkpoint.out" 2>&1 ||
-  fail "checkpoint succeeds"
+# Verify that CHECKPOINT flushes the database, so its old logs are deleted,
+# and loses no row.
+# 1. Load more than one log's worth of rows, 64 MB, into a table that has a
+#    row: a load of an empty table writes no log.
+# 2. Confirm a database has more than one log.
+# 3. Run CHECKPOINT, then count the rows, in one session.
+# 4. Confirm psql exited with success and reported no error, and the count.
+# 5. Confirm that one log is left, within 10 seconds.
+# The most logs that one database has.
+ckpt_logs() {
+  local dir
+  for dir in "$work"/data/base/[0-9]*; do
+    ls "$dir" | grep -c '^[0-9]*\.log$'
+  done | sort -n | tail -1
+}
+local_psql -c 'create table ckpt (id int primary key, f text)' \
+  -c "insert into ckpt values (0, '')" \
+  -c "insert into ckpt select g, repeat(md5(g::text), 20)
+      from generate_series(1, 150000) g" > "$work/checkpoint.out" 2>&1 ||
+  fail "checkpoint: the load"
+[ "$(ckpt_logs)" -gt 1 ] || fail "checkpoint: one log before it"
+local_psql -c 'checkpoint' -c 'select count(*) from ckpt' \
+  >> "$work/checkpoint.out" 2>&1 || fail "checkpoint succeeds"
 grep -q "ERROR" "$work/checkpoint.out" && fail "checkpoint reported an error"
-grep -qx 18 "$work/checkpoint.out" || fail "statement after checkpoint"
+grep -qx 150001 "$work/checkpoint.out" || fail "statement after checkpoint"
+for _ in $(seq 100); do
+  [ "$(ckpt_logs)" -le 1 ] && break
+  sleep 0.1
+done
+[ "$(ckpt_logs)" -le 1 ] || fail "checkpoint: $(ckpt_logs) logs after it"
+local_psql -c 'drop table ckpt' >> "$work/checkpoint.out" 2>&1
 
 # Verify that PREPARE TRANSACTION is refused, since a prepared transaction's
 # state was kept in WAL and there is none.

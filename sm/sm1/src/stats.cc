@@ -6,7 +6,8 @@
 /*
  * stats.cc -- what a store's LSM looks like now: sm1::approxsize
  * and sm1::probes (../STATISTICS.md §9.2, §9.3 at the stack's
- * root); and sm1::compact, which merges it into one level.
+ * root); sm1::compact, which merges it into one level; and
+ * sm1::checkpoint, which flushes every store of the database.
  *
  * Each works on RocksDB's column family of a store, and none
  * reads a version, so none needs a transaction, takes a lock, or
@@ -19,7 +20,9 @@
 #include "version.h"
 
 #include <charconv>
+#include <shared_mutex>
 #include <string>
+#include <vector>
 
 #include <rocksdb/options.h>
 #include <rocksdb/table_properties.h>
@@ -239,6 +242,46 @@ int compact(sm1::session_t *s, uint64_t storeid) {
   return 0;
 }
 
+/*
+ * sm1::checkpoint, minus the out-of-memory guard: flush every memtable of
+ * the session's database, so RocksDB can delete the logs that hold their
+ * writes.
+ * 1. Copy the stores under store_mu.  Each copy keeps its handle good if
+ *    the store is dropped meanwhile.
+ * 2. Flush each column family with no lock held, one after the other.
+ *    RocksDB skips an empty memtable, and a dropped family holds no log.
+ */
+int checkpoint(sm1::session_t *s) {
+  // Require a usable session.
+  if (check_session(s, "sm1_checkpoint") != 0) {
+    return -1;
+  }
+  db_t *db = s->db;
+  std::vector<store_t> stores;
+  {
+    // Hold store_mu shared while reading the map.
+    std::shared_lock<std::shared_mutex> guard(db->store_mu);
+    for (const auto &kv : db->stores) {
+      // A temporary store has no log.
+      if (!kv.second.owner) {
+        stores.push_back(kv.second);
+      }
+    }
+  }
+  std::vector<rocksdb::ColumnFamilyHandle *> cfs = {db->cf_default, db->cf_txn,
+                                                    db->cf_meta};
+  for (const store_t &store : stores) {
+    cfs.push_back(store.cf);
+  }
+  for (rocksdb::ColumnFamilyHandle *cf : cfs) {
+    rocksdb::Status st = db->rdb->Flush(rocksdb::FlushOptions(), cf);
+    if (!st.ok() && !st.IsColumnFamilyDropped()) {
+      return set_status_error(st, "checkpoint");
+    }
+  }
+  return 0;
+}
+
 } // namespace
 
 /* Estimate the bytes of a key range, in files and in memtables. */
@@ -257,3 +300,6 @@ int sm1::probes(sm1::session_t *session, uint64_t storeid, uint64_t &out) {
 int sm1::compact(sm1::session_t *session, uint64_t storeid) {
   return ::compact(session, storeid);
 }
+
+/* Flush every memtable of the session's database. */
+int sm1::checkpoint(sm1::session_t *session) { return ::checkpoint(session); }

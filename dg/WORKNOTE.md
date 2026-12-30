@@ -14765,3 +14765,15 @@ measures of the moves into ty, steps 458 to 464.
   takes out statements that pass.
 - **Left**: a range, and a join by key, can still scan.
 - **Test**: `test/select_key_lookup.sql`.
+
+## 523. `CHECKPOINT` flushes the database
+
+- **Was**: `CHECKPOINT` did nothing. A log file lives while any
+  store has a write in it that is not flushed, so a bulk load left
+  gigabytes of logs until a restart (ISSUE.md 2.21 at the top).
+- **Now**: `smstore_checkpoint()` calls `sm_checkpoint()`, which
+  flushes every store of the session's database. sm also limits
+  each database's log to 1 GB, with no statement.
+- **Left**: it flushes the session's database only, where
+  PostgreSQL's is for the whole server. It cannot be cancelled.
+- **Test**: `test/server.sh`, group 1.

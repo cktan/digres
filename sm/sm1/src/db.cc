@@ -18,6 +18,7 @@
 #include "sm0_codec.h"
 #include "sm0_defer.h"
 #include "version.h"
+#include "walfs.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -383,6 +384,9 @@ int db_options(const sm1::options_t *opt, rocksdb::DBOptions *out) {
   // Compress the WAL: a tree's page put logs its page whole
   // (../DBMGR.md §10.3). The option string may turn it off.
   out->wal_compression = rocksdb::kZSTD;
+  // Let no idle column family keep more log than this alive: RocksDB
+  // then flushes the ones that hold the oldest.
+  out->max_total_wal_size = wal_max_bytes;
   // No option string: keep the defaults.
   if (!opt || !opt->rocksdb_options) {
     return 0;

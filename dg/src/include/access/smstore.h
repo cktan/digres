@@ -229,6 +229,7 @@ extern Oid smstore_create_namespace(const char *name);
 extern void smstore_drop_namespaces(DropStmt *stmt);
 extern void smstore_analyze(List *rels, bool verbose, bool skip_locked);
 extern void smstore_vacuum(List *rels, bool skip_locked);
+extern void smstore_checkpoint(void);
 extern bool smstore_estimate_size(Oid oid, double *pages, double *tuples);
 extern int64 smstore_relation_bytes(Relation rel);
 extern bool smstore_estimate_index_size(Oid table, Oid index,
