@@ -5937,6 +5937,23 @@ it failed before the fix, and works after it. A stress of 8
 sessions for 10 seconds did not meet the race once, so it would
 prove nothing.
 
+### dg issue 118: LOCK TABLE of a view says it does not exist
+
+**Open (P3), in progress since 2026-12-30, found that day at
+`6e472a96`.** PostgreSQL locks the view, and each table and view
+that its query reads, in the same mode.
+
+```sql
+CREATE TABLE t (a int);
+CREATE VIEW v AS SELECT a FROM t;
+BEGIN; LOCK TABLE v;
+-- ERROR: relation "v" does not exist
+```
+
+**Cause.** `LockTableCommand()` gives each user relation to
+`smstore_lock_table()`, which opens a table in sm. A view is none.
+PostgreSQL's `LockViewRecurse()` is never reached.
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
