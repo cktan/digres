@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>digres Guides</title>
+<title>digres</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Sofia+Sans+Condensed:wght@700;800&family=Instrument+Sans:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -29,10 +29,19 @@ section{border-top:1px solid var(--rule)}
 .card p{margin:0;font-size:15px;color:var(--mute)}
 .meta{margin-top:auto;padding-top:6px;font-size:13px;color:var(--mute)}
 .meta code{font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--code);padding:1px 4px;border-radius:3px;color:var(--ink)}
+.deck{padding:0 0 20px;overflow:hidden;border-left-width:1px}.deck>*{margin-inline:24px}.deck svg{display:block;width:100%;margin:0 0 8px}.deck p{margin-inline:24px}.deck .meta{margin-top:auto}
+.intro{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px 56px;align-items:center}
+.stack{display:grid;grid-template-columns:1fr 1fr;gap:8px;text-align:center;font-weight:600;font-size:15px}
+.stack div{padding:11px 8px;border-radius:5px;background:var(--soft);border:1px solid var(--rule)}.stack .all{grid-column:1/-1}.stack .cap{background:none;border:0;padding:8px 0 0;text-align:left}.stack .new{background:var(--red);border-color:var(--red);color:#111}
+.new4{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:24px 32px}.new4 div{border-top:3px solid var(--ink);padding-top:12px}.new4 h3{font-size:24px;margin-bottom:6px}.new4 p{font-size:15px;margin:0}
+.wip{border-left:4px solid var(--red);padding:2px 0 2px 14px;margin:18px 0 0}
+pre{background:var(--code);padding:16px 18px;border-radius:6px;overflow-x:auto;font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;margin:0}
+p code{font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--code);padding:1px 4px;border-radius:3px;overflow-wrap:anywhere}
+a:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
 .foot{color:var(--mute);font-size:14px}
 .foot a{color:var(--ink);text-decoration:none;border-bottom:1px solid var(--rule)}
 .foot a:hover{border-bottom-color:var(--red)}
-@media(max-width:860px){.head{grid-template-columns:1fr}}
+@media(max-width:860px){.head,.intro{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -46,6 +55,76 @@ section{border-top:1px solid var(--rule)}
     <div class="repo"><a href="https://github.com/cktan/digres">GitHub repository &rarr;</a></div>
   </div>
 </div></div>
+
+<section class="band" style="border-top:0;padding-top:0"><div class="wrap intro">
+  <div>
+    <p>digres (DG) is a fork of PostgreSQL 18. It keeps PostgreSQL's wire protocol, planner and executor, so <code>psql</code>, <code>pgbench</code> and PostgreSQL drivers connect to it unchanged.</p>
+    <p>Underneath is a new storage engine, <code>sm</code>. It does its own transactions, locks and row versions, and keeps its data in RocksDB.</p>
+    <p>Each table is a row store, for transactions, or a column store, for analytics. You choose when you create it.</p>
+    <p class="wip"><b>A work in progress, not ready for production.</b> It has no PL/pgSQL, triggers, partitioning, replication or base backup yet.</p>
+  </div>
+  <div class="stack" role="img" aria-label="The protocol, parser, planner and executor come from PostgreSQL. The process model, storage engine, column store, transactions, catalog and login are new.">
+    <div class="cap all">From PostgreSQL 18</div>
+    <div class="all">Wire protocol</div><div class="all">SQL parser and analyzer</div><div class="all">Planner and executor</div>
+    <div class="cap all">New in digres</div>
+    <div class="new">Threads, one process</div><div class="new">Row store on RocksDB</div><div class="new">Transactions and locks</div><div class="new">Column store</div><div class="new">Catalog</div><div class="new">Roles and login</div>
+  </div>
+</div></section>
+
+<section class="band" id="slides"><div class="wrap">
+  <h2>Three slide decks</h2>
+  <ul class="guides">
+    <li>
+      <a class="card deck" href="slides/dg-vs-pg.html">
+        <svg viewBox="0 0 316 190" aria-hidden="true"><rect width="316" height="190" fill="#e63d12"/><rect x="48" y="22" width="220" height="15" rx="2" fill="#fff"/><rect x="48" y="42" width="220" height="15" rx="2" fill="#fff"/><rect x="48" y="62" width="220" height="15" rx="2" fill="#fff"/><rect x="48" y="90" width="106" height="15" rx="2" fill="#2f5f91"/><rect x="162" y="90" width="106" height="15" rx="2" fill="#111"/><rect x="48" y="110" width="106" height="15" rx="2" fill="#2f5f91"/><rect x="162" y="110" width="106" height="15" rx="2" fill="#111"/><rect x="48" y="130" width="106" height="15" rx="2" fill="#2f5f91"/><rect x="162" y="130" width="106" height="15" rx="2" fill="#111"/><rect x="48" y="150" width="106" height="15" rx="2" fill="#2f5f91"/><rect x="162" y="150" width="106" height="15" rx="2" fill="#111"/></svg>
+        <h3>digres and PostgreSQL</h3>
+        <p>What stays, what is replaced, what your application would lose, and which one is faster at what.</p>
+        <div class="meta">12 slides</div>
+      </a>
+    </li>
+    <li>
+      <a class="card deck" href="slides/rowstore.html">
+        <svg viewBox="0 0 316 190" aria-hidden="true"><rect width="316" height="190" fill="#e63d12"/><rect x="48" y="22" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="85" y="22" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="122" y="22" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="159" y="22" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="196" y="22" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="233" y="22" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="48" y="42" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="85" y="42" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="122" y="42" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="159" y="42" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="196" y="42" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="233" y="42" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="48" y="62" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="85" y="62" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="122" y="62" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="159" y="62" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="196" y="62" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="233" y="62" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="48" y="82" width="36" height="14" rx="2" fill="#fff"/><rect x="85" y="82" width="36" height="14" rx="2" fill="#fff"/><rect x="122" y="82" width="36" height="14" rx="2" fill="#fff"/><rect x="159" y="82" width="36" height="14" rx="2" fill="#fff"/><rect x="196" y="82" width="36" height="14" rx="2" fill="#fff"/><rect x="233" y="82" width="36" height="14" rx="2" fill="#fff"/><rect x="48" y="102" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="85" y="102" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="122" y="102" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="159" y="102" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="196" y="102" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="233" y="102" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="48" y="122" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="85" y="122" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="122" y="122" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="159" y="122" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="196" y="122" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="233" y="122" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="48" y="142" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="85" y="142" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="122" y="142" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="159" y="142" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="196" y="142" width="36" height="14" rx="2" fill="#b92f0c"/><rect x="233" y="142" width="36" height="14" rx="2" fill="#b92f0c"/></svg>
+        <h3>The Row Store</h3>
+        <p>A row lives at its primary key, with its old versions behind it: writes, reads, aborts, garbage and indexes.</p>
+        <div class="meta">13 slides</div>
+      </a>
+    </li>
+    <li>
+      <a class="card deck" href="slides/colstore.html">
+        <svg viewBox="0 0 316 190" aria-hidden="true"><rect width="316" height="190" fill="#e63d12"/><rect x="48" y="22" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="48" y="36" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="48" y="50" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="48" y="72" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="48" y="86" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="48" y="100" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="48" y="122" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="48" y="136" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="48" y="150" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="86" y="22" width="30" height="11" rx="2" fill="#fff"/><rect x="86" y="36" width="30" height="11" rx="2" fill="#fff"/><rect x="86" y="50" width="30" height="11" rx="2" fill="#fff"/><rect x="86" y="72" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="86" y="86" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="86" y="100" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="86" y="122" width="30" height="11" rx="2" fill="#fff"/><rect x="86" y="136" width="30" height="11" rx="2" fill="#fff"/><rect x="86" y="150" width="30" height="11" rx="2" fill="#fff"/><rect x="124" y="22" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="124" y="36" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="124" y="50" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="124" y="72" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="124" y="86" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="124" y="100" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="124" y="122" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="124" y="136" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="124" y="150" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="162" y="22" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="162" y="36" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="162" y="50" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="162" y="72" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="162" y="86" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="162" y="100" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="162" y="122" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="162" y="136" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="162" y="150" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="200" y="22" width="30" height="11" rx="2" fill="#fff"/><rect x="200" y="36" width="30" height="11" rx="2" fill="#fff"/><rect x="200" y="50" width="30" height="11" rx="2" fill="#fff"/><rect x="200" y="72" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="200" y="86" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="200" y="100" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="200" y="122" width="30" height="11" rx="2" fill="#fff"/><rect x="200" y="136" width="30" height="11" rx="2" fill="#fff"/><rect x="200" y="150" width="30" height="11" rx="2" fill="#fff"/><rect x="238" y="22" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="238" y="36" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="238" y="50" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="238" y="72" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="238" y="86" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="238" y="100" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="238" y="122" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="238" y="136" width="30" height="11" rx="2" fill="#b92f0c"/><rect x="238" y="150" width="30" height="11" rx="2" fill="#b92f0c"/></svg>
+        <h3>The Column Store</h3>
+        <p>The life of a row from insert to compressed column files, and how a scan skips what it does not need.</p>
+        <div class="meta">13 slides</div>
+      </a>
+    </li>
+  </ul>
+  <p class="foot" style="margin-top:16px">Arrow keys move between slides, and F is full screen.</p>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>What is different</h2>
+  <div class="new4">
+    <div><h3>The table is its index</h3><p>A row store table is kept in primary key order. The primary key index takes no extra space.</p></div>
+    <div><h3>No vacuum to schedule</h3><p>RocksDB's compaction drops the row versions that no snapshot can see.</p></div>
+    <div><h3>Columns for analytics</h3><p>One compressed file for each column of 10,000 rows. A scan skips the groups that cannot match.</p></div>
+    <div><h3>A database is a directory</h3><p>One RocksDB instance holds the rows, the catalog and the log.</p></div>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap intro" style="align-items:start">
+  <div>
+    <h2>Try it</h2>
+    <p>Build it, make a data directory, start the server, and connect with <code>psql</code>. The steps are for Ubuntu 24.04.</p>
+    <p class="repo"><a href="https://github.com/cktan/digres/blob/main/QUICKSTART.md">Quick Start &rarr;</a></p>
+  </div>
+  <pre>DEBUG=1 make -j4
+dg/build/digres --init ~/digres-data
+dg/build/digres -D ~/digres-data -p 5432 -k /tmp
+
+# in another terminal
+ext/pg18.6/install/bin/psql -h /tmp -p 5432 -d postgres</pre>
+</div></section>
 
 <section class="band"><div class="wrap">
   <h2>Guides</h2>
