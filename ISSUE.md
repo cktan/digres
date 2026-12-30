@@ -4254,7 +4254,7 @@ the second round fail with exit status 2 and no TPS line. The
 driver prints 50, omits the error, and exits with status zero.
 When every round fails, it exits zero with an empty table.
 
-**Cause.** [The workload pipeline][oltp-workload] keeps only
+**Cause.** The workload pipeline keeps only
 lines with TPS. Its status comes from `sed`. The surrounding
 `echo` writes a record even without TPS. The report drops that
 record and computes a median from what remains.
@@ -4269,8 +4269,6 @@ first failed run stops the server and ends the driver with status
 with no TPS, a failure with one, a success with none, and every
 round failed. No suite runs it, as none runs the benchmark.
 
-[oltp-workload]: bench/suites/oltp/run.sh#L153
-
 ### dg issue 70: overlapping OLTP runs remove each other's data
 
 **Closed 2026-12-21 (was P3), reproduced on `c079d48e` with stub
@@ -4283,7 +4281,7 @@ file in that directory. Start another run with a different
 `PORT`. The second run replaces the data directory. The
 marker disappears while the first driver is still running.
 
-**Cause.** [Startup][oltp-workdir] removes `build/run` before
+**Cause.** Startup removes `build/run` before
 creating a new workspace. Every invocation uses this path.
 
 **The fix.** The driver takes a lock on `build/lock` before it
@@ -4293,8 +4291,6 @@ the lock too: one that a killed driver left keeps its data.
 
 **Tests.** `bench/suites/oltp/test/run_fails.sh`: a second run at
 another port, while the first waits in its load.
-
-[oltp-workdir]: bench/suites/oltp/run.sh#L96
 
 ### dg issue 71: terminating the OLTP benchmark leaves its server running
 
@@ -4307,7 +4303,7 @@ server and socket directory behind.
 server process is still alive and the socket directory
 still exists.
 
-**Cause.** [The driver][oltp-server] starts a background
+**Cause.** The driver starts a background
 server. It calls `stop()` on the normal path and selected
 errors. It has no signal or exit cleanup for the server
 or its socket directory.
@@ -4320,8 +4316,6 @@ foreground command ends.
 
 **Tests.** `bench/suites/oltp/test/run_fails.sh`: `SIGTERM` in the load,
 and in a measured round. A real run of digres ended in 0.3 s.
-
-[oltp-server]: bench/suites/oltp/run.sh#L103
 
 ### dg issue 72: ANALYZE drops the floor for columns with only special values
 
@@ -4974,7 +4968,7 @@ loads the data, starts no measured workload, and prints a
 table with no TPS values. `ROUNDS=typo` has the same result,
 with an error from `seq` on stderr.
 
-**Cause.** [The round loop][oltp-round-loop] uses the output
+**Cause.** The round loop uses the output
 of `seq` without checking its status. When that output is
 empty, the reporting code accepts an empty results file.
 
@@ -4987,8 +4981,6 @@ or ends the driver (dg issue 69).
 **Tests.** `bench/suites/oltp/test/run_fails.sh`: each wrong setting has
 a status that is not 0, starts no server, and keeps the data of
 the run before.
-
-[oltp-round-loop]: bench/suites/oltp/run.sh#L175
 
 ### dg issue 96: a range of a clustered column is estimated badly
 
