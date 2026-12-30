@@ -4,6 +4,26 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2026-12-30: CREATE TABLE as tables accumulate
+
+- **Code:** `main` at `827568de`, `sm/rel` alone.
+- **Figures:**
+  [`results/20261230-create-table.md`](results/20261230-create-table.md).
+
+### What we learned
+
+- A batch of 10 creates takes 66 ms in an empty database and
+  995 ms at 500 tables. The growth is linear in the number of
+  tables. All 500 take 26.6 s.
+- The commit stays near 1.6 ms. The cost is in the creates.
+- `sm` alone costs as much as `digres` did (28 s for 500 in
+  autocommit), so this is issue 1.81's cost in `sm`.
+
+### Next
+
+- Time the creates with RocksDB's `OPTIONS` file not verified,
+  and not written.
+
 ## 2026-12-30: RocksDB's MultiGet on scattered rows
 
 - **Code:** `main` at `75ddd768`, one setting changed at a time.

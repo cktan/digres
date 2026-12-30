@@ -2778,25 +2778,37 @@ own, and say it in the errors of dg. Add the cases to
 
 ### 1.81 `CREATE TABLE` gets slower with each table there is
 
-**Open (P2), measured 2026-12-30** on the optimized build.
+**Closed (2026-12-30): won't fix.** There is little that `sm`
+can do: the cost is in RocksDB, which `sm` gives one column
+family for each table.
+
+**Measured** on the optimized build.
 
 | Case | Time |
 | --- | --- |
-| 250 tables, one transaction | 8 s |
-| 500 tables, one transaction | 51 s |
-| 1,000 tables, one transaction | 249 s |
-| first 250 tables, autocommit | 8 s |
-| next 250 tables, autocommit | 20 s |
+| 250 tables in `digres`, one transaction | 8 s |
+| 500 tables in `digres`, one transaction | 51 s |
+| 1,000 tables in `digres`, one transaction | 249 s |
+| first 250 tables in `digres`, autocommit | 8 s |
+| next 250 tables in `digres`, autocommit | 20 s |
+| 500 tables in `sm/rel`, 10 a transaction | 26.6 s |
 
-A profile of 800 creates in one transaction shows RocksDB's
-option serialization (`UnescapeOptionString()`,
-`SerializeOptions()`), with `malloc` and `memcpy`. RocksDB
-writes its OPTIONS file, for every column family, when one is
-added. The cause of the faster growth inside one transaction was
-not found.
+In `sm/rel`, a batch of 10 takes 66 ms in an empty database and
+995 ms at 500 tables
+([`bench/results/20261230-create-table.md`](bench/results/20261230-create-table.md)).
 
-**What closes it.** Profile with call graphs, and find how often
-the OPTIONS file is written for one `CREATE TABLE`.
+**The cause.** After it adds a column family, RocksDB writes its
+`OPTIONS` file anew with the settings of every column family,
+syncs it, and reads it back to check it. The file is about 6 KB
+a table: 3.0 MB at 500 tables. A profile shows the
+serialization and the parsing of this file.
+
+**Not measured.** No run turned the check or the write off, so
+the share of this file in the cost is not known. Why one
+transaction costs more than autocommit was not found.
+
+**If it ever matters.** Patch RocksDB in `ext/` to skip the
+check or the write, or let tables share column families.
 
 ### 1.82 `aa_commit()` leaks `objects_commit_mutex` on role-only `DROP ROLE`
 
