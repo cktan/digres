@@ -2560,7 +2560,7 @@ them.
 The 2 million rows were `(id int8 primary key, k1 int8,
 filler text)`, inserted in 4 statements of 500,000. The larger
 load is the `idx3` base of
-[`bench/suites/rowstore/`](bench/suites/rowstore/README.md).
+[`bench/rowstore/`](bench/rowstore/README.md).
 
 **Effects.**
 
@@ -2599,7 +2599,7 @@ At 1 client digres inserts faster than PostgreSQL 18. At 64
 clients it is slower.
 
 **Measured** on 2026-12-28, release build of `2976420f`, with
-[`bench/suites/rowstore/`](bench/suites/rowstore/README.md).
+[`bench/rowstore/`](bench/rowstore/README.md).
 One row a transaction, in a table of 10 million rows. Median tps
 of 3 runs of 60 s
 ([results](bench/results/20261228-rowstore.md)).

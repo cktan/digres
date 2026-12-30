@@ -4,7 +4,7 @@
 
 # run.sh -- pgbench's built-in select-only on digres and PostgreSQL 18.
 #
-#   make -C dg release -j4 && bench/suites/rowstore/select-only/run.sh
+#   make -C dg release -j4 && bench/rowstore/select-only/run.sh
 #
 # It runs ../run.sh for this script alone, with the results under
 # build/run of this directory. ../run.sh lists the settings.

@@ -1,4 +1,4 @@
-# bench/suites/rowstore: the row store benchmark
+# bench/rowstore: the row store benchmark
 
 This suite measures single-row OLTP statements on digres's row
 store and on PostgreSQL 18. Both systems sync each commit to
@@ -8,7 +8,7 @@ disk.
 
 ```
 make -C dg release -j4
-bench/suites/rowstore/run.sh
+bench/rowstore/run.sh
 ```
 
 A run of the `pk` and `idx3` groups takes about 4 to 5 hours and
@@ -17,7 +17,7 @@ header of `run.sh` lists the settings. A short test run:
 
 ```
 ROWS=200000 CLIENTS="1 16" ROUNDS=1 SECS=3 WARM=1 \
-  SHARED_BUFFERS=512MB bench/suites/rowstore/run.sh
+  SHARED_BUFFERS=512MB bench/rowstore/run.sh
 ```
 
 ## 2. The table

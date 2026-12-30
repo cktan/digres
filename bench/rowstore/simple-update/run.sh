@@ -4,7 +4,7 @@
 
 # run.sh -- pgbench's built-in simple-update on digres and PostgreSQL 18.
 #
-#   make -C dg release -j4 && bench/suites/rowstore/simple-update/run.sh
+#   make -C dg release -j4 && bench/rowstore/simple-update/run.sh
 #
 # It runs ../run.sh for this script alone, with the results under
 # build/run of this directory. ../run.sh lists the settings.

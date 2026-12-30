@@ -145,5 +145,5 @@ a unique index, or to an update or delete.
 6. **Isolation scenarios.** They pass with no change.
 7. **Count.** 1 RocksDB write before the commit, by probe.
 8. **Speed.** The `idx3` insert of
-   [`bench/suites/rowstore/`](../bench/suites/rowstore/README.md),
+   [`bench/rowstore/`](../bench/rowstore/README.md),
    at 1, 16 and 64 clients.

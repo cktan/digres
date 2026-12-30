@@ -5,7 +5,7 @@
 # run.sh -- the row store benchmark: single-row OLTP statements on
 # digres and PostgreSQL 18, with durable commits. See README.md.
 #
-#   make -C dg release -j4 && bench/suites/rowstore/run.sh
+#   make -C dg release -j4 && bench/rowstore/run.sh
 #
 # A group is a set of tables and indexes: pk and idx3 hold the table t,
 # and pgbench holds the tables of "pgbench -i", for its built-in
@@ -22,7 +22,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 here=$PWD
-root=$(cd ../../.. && pwd)
+root=$(cd ../.. && pwd)
 
 rows=${ROWS:-10000000}
 clients=${CLIENTS:-1 16 64}

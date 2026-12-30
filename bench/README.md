@@ -10,7 +10,7 @@ environment variables are.
 | `gate/` | the performance gate, its cases and its history |
 | `micro/` | scripts that measure the cost of one code path |
 | `leak/` | long runs and the search for memory leaks |
-| `suites/` | the larger suites |
+| `rowstore/` | the row store benchmark, the main one |
 | `results/` | the reports of past runs |
 | `DIARY.md` | one entry for each benchmark run |
 
@@ -18,7 +18,7 @@ environment variables are.
 
 - Use the optimized build, `dg/build/digres-release`
   (`make -C dg release -j4`): a debug build's number measures
-  the build. The scripts of `suites/` and `gate/perf.sh` refuse a
+  the build. The scripts of `rowstore/` and `gate/perf.sh` refuse a
   digres whose `--build` is not a release's.
 - Use PostgreSQL 18.6 in `../ext/pg18.6/install`, optimized,
   and its `pgbench` and `psql`: `make` builds them
@@ -125,13 +125,13 @@ The gate has limits of its own:
 
 ## 3. The row store benchmark
 
-[`suites/rowstore/`](suites/rowstore/README.md) is the main
+[`rowstore/`](rowstore/README.md) is the main
 benchmark: it compares digres with PostgreSQL 18 on single-row
 statements. It starts its own servers.
 
 ```
 make -C dg release -j4
-bench/suites/rowstore/run.sh
+bench/rowstore/run.sh
 ```
 
 ## 4. Cost of one code path
@@ -195,13 +195,7 @@ These files are in `leak/`.
 [`LEAK.md`](leak/LEAK.md) tells how to find a leak: reduce the
 workload to `rel`, then run it under valgrind.
 
-## 6. Suites in directories of their own
-
-- [`suites/rowstore/`](suites/rowstore/README.md): the row
-  store benchmark, single-row inserts, updates and index reads,
-  and `pgbench`'s built-in scripts, on digres and PostgreSQL 18.
-
-## 7. Benchmarks in other directories
+## 6. Benchmarks in other directories
 
 - `sm/sm1/bench/locktab_bench.cc`: the lock table of sm1 alone,
   with threads, and no session or wait. `make -C sm/sm1 -j4`

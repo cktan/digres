@@ -144,7 +144,7 @@ clients, and is not tested.
 - The first machine's shell exports `DEBUG=1`, which makes a
   plain `make` build `-O1`. If the new one does too, use
   `env -u DEBUG` for a benchmark build.
-- [`bench/suites/rowstore/run.sh`](bench/suites/rowstore/run.sh)
+- [`bench/rowstore/run.sh`](bench/rowstore/run.sh)
   is the row store benchmark. It starts its own servers.
 - On the first machine (aarch64, WSL2, 12 CPUs) `perf stat` had
   no package for the kernel. `valgrind` was installed.
