@@ -7557,8 +7557,8 @@ Check the selection with this path alone.
 
 ### dg issue 137: ON UPDATE leaves a stored generated column stale
 
-**Open (P1). Reproduced 2026-12-30.** A later statement
-reads the wrong value. A unique index on the generated
+**Open (P1), in progress since 2026-12-30. Reproduced
+2026-12-30.** A later statement reads the wrong value. A unique index on the generated
 column then accepts rows whose expressions are equal.
 
 ```sql
