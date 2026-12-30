@@ -2582,7 +2582,7 @@ never issues a value twice.
 
 ### 1.71 `DROP ROLE` can leave objects of the role it drops
 
-**Open (P2), found by a review of `aa/` at `c0a36ef9`, and
+**Open (P2), in progress since 2026-12-30, found by a review of `aa/` at `c0a36ef9`, and
 reproduced in SQL.** `DROP ROLE` checks the committed owners and
 ACLs, and those of its own transaction. No lock holds the role
 against a grant or a new object of a transaction in progress:
@@ -2609,7 +2609,7 @@ is gone, and a `DROP ROLE` that an entry names.
 
 ### 1.72 A `REVOKE` takes effect after its transaction's data shows
 
-**Open (P2), found by a review of `aa/` at `c0a36ef9`, and
+**Open (P2), in progress since 2026-12-30, found by a review of `aa/` at `c0a36ef9`, and
 reproduced with a unit test of `aa`.** `aa_commit()` writes to
 `pg_global` each entry that is to grant less, but it does not
 publish it. The sessions keep the old entry until
@@ -2630,7 +2630,7 @@ objects' snapshot for a commit that grants less. Test it in
 
 ### 1.73 A role change can survive a transaction that fails
 
-**Open (P3), found by reading `c0a36ef9`, not reproduced.**
+**Open (P3), in progress since 2026-12-30, found by reading `c0a36ef9`, not reproduced.**
 `pg_global_commit()` commits the role changes before the
 database commits. Its comment says that the database's
 transaction has nothing else, as role DDL runs outside a
@@ -2645,7 +2645,7 @@ other work, or state the difference in `dg/UNSUPPORTED.md`.
 
 ### 1.74 A transaction with many DDL changes is quadratic in aa
 
-**Open (P3), found by reading `c0a36ef9`, not measured.**
+**Open (P3), in progress since 2026-12-30, found by reading `c0a36ef9`, not measured.**
 `aa_find_object()` and `base_epoch_of()` in `aa/src/aa.cc` search
 the session's whole list of changes. A transaction that changes
 `n` objects does work in proportion to `n` squared.
