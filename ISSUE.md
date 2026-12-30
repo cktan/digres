@@ -7166,6 +7166,31 @@ does (`dg/WORKNOTE.md` step 551).
 
 **Test.** `dg/test/select_jsonb_numbers.sql`.
 
+### dg issue 133: an index-only scan of an expression index fails when it reads the row
+
+**Open (P2), in progress since 2026-12-30, found while fixing
+issue 1.56, and reproduced on `2f4208e2`.** An index-only scan
+reads the row when the key does not give the columns back, as for
+a key too long for an entry. `entry_from_row()` in `smstore.c`
+reads each index column as a table column. An expression has no
+table column, so the statement fails:
+
+```sql
+CREATE TABLE e (id int, t text);
+CREATE INDEX e_x ON e ((t || ''), t);
+INSERT INTO e VALUES (1, repeat('a', 3000));
+VACUUM e;
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+SELECT length(t) FROM e WHERE t || '' < 'b';
+-- ERROR: could not read a row: tuple: attribute ... is past
+-- the schema's 2
+```
+
+**What closes it.** `entry_from_row()` computes the expression
+columns from the row. 1.56 makes a float `-0` read the row too,
+so this goes in first, or with it.
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
