@@ -6532,7 +6532,8 @@ as sm knows no role.
 
 ### dg issue 129: `DROP` that loses a race to `DROP` gives an internal error
 
-**Open (P2), found by reading `b5bf3cf6` (at `bf6faf00`).**
+**Open (P2), in progress since 2026-12-30, found by reading
+`b5bf3cf6` (at `bf6faf00`), reproduced at `4821303a`.**
 `b5bf3cf6` (`dg issue 127`) moved `check_owner(relid, ..., true)`
 into `check_drop()` ([`smstore.c`][check-drop]), which
 `RangeVarGetRelidExtended()` calls with no lock on `relid`. The
