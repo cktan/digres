@@ -95,10 +95,20 @@ aa_session_t *aa_session_new(aa_env_t *env) {
   return s;
 }
 
+/* Let go of the objects' commit order, if the session holds it. */
+static void release_objects_order(aa_session_t *s) {
+  if (s->objects_committing) {
+    s->objects_committing = false;
+    s->env->objects_commit_mutex.unlock();
+  }
+}
+
 /* Free a session's state, and close its sm session on pg_global. */
 void aa_session_free(aa_session_t *s) {
   if (NULL == s)
     return;
+  // A commit left unfinished would hold every later one.
+  release_objects_order(s);
   sm_closedb(s->session);
   delete s;
 }
@@ -532,14 +542,6 @@ static void publish_written(aa_env_t *env,
                             const std::vector<aa_restore_t> &written,
                             bool undo);
 
-/* Let go of the objects' commit order, if the session holds it. */
-static void release_objects_order(aa_session_t *s) {
-  if (s->objects_committing) {
-    s->objects_committing = false;
-    s->env->objects_commit_mutex.unlock();
-  }
-}
-
 /* Releases the session's hold on the objects' commit order at its scope's
  * end: aa_post_commit()'s or aa_abort()'s, however it returns. */
 struct objects_order_release_t {
@@ -682,8 +684,7 @@ static bool drops_named_role(aa_session_t *s,
 }
 
 /*
- * At the commit of the session's transaction, before the database's:
- * write its changes to pg_global.
+ * aa_commit()'s work: write the session's changes to pg_global.
  * 1. If objects' entries changed, or a role is dropped, take the objects'
  *    commit order, held to the end of aa_post_commit() or aa_abort().
  * 2. If another commit changed an entry since the transaction read it,
@@ -701,7 +702,7 @@ static bool drops_named_role(aa_session_t *s,
  *    sees the database's commit and still holds what it took away.
  * 8. If the roles changed, replace the roles' snapshot with those read.
  */
-int aa_commit(aa_session_t *s) {
+static int commit_changes(aa_session_t *s) {
   bool roles = nullptr != s->working;
   sm_session_t *session;
 
@@ -798,6 +799,20 @@ int aa_commit(aa_session_t *s) {
   if (fresh)
     s->epoch = epoch;
   return 0;
+}
+
+/*
+ * At the commit of the session's transaction, before the database's:
+ * commit_changes(), and keep the objects' commit order only if entries
+ * are left for aa_post_commit() or aa_abort(). A failed commit wrote
+ * nothing, and a drop of a role alone is done.
+ */
+int aa_commit(aa_session_t *s) {
+  int rc = commit_changes(s);
+
+  if (0 != rc || (s->changes.empty() && s->dropped_dbs.empty()))
+    release_objects_order(s);
+  return rc;
 }
 
 /*

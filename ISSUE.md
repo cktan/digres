@@ -2807,33 +2807,14 @@ check or the write, or let tables share column families.
 
 ### 1.82 `aa_commit()` leaks `objects_commit_mutex` on role-only `DROP ROLE`
 
-**Open (P2), in progress since 2026-12-30, found by a review of `0d49ff5c`.** `aa_commit()`
-([`aa/src/aa.cc`](aa/src/aa.cc)) takes `objects_commit_mutex`
-when a transaction drops a role, even with no object changes,
-and leaves it locked when it returns. `aa_session_free()` does
-not release the mutex.
+**Closed (2026-12-30).** `aa_commit()` keeps the mutex only if
+entries are left for `aa_post_commit()` or `aa_abort()`. A
+failed commit releases it, and so does `aa_session_free()`.
 
-1. A session deletes a role with `aa_delete_role()`, calls
-   `aa_commit()`, and frees the session with
-   `aa_session_free()`, with no `aa_post_commit()` (as
-   [`aa/test/test_roles.cc`](aa/test/test_roles.cc),
-   `roles: delete`, already does).
-2. `env->objects_commit_mutex` stays locked.
-3. Another session calls `aa_object_settled()` or commits an
-   object change or role drop, and waits forever. Destroying
-   `aa_env_t` at `aa_close()` destroys a locked `std::mutex`.
-
-Failed `aa_commit()` calls have the same leak if the caller
-frees the session without calling `aa_abort()`, even though a
-failed `aa_commit()` writes nothing.
-
-**What closes it.** Release `objects_commit_mutex` before
-`aa_commit()` returns on any error, and on success when
-`s->changes` and `s->dropped_dbs` are empty (after updating
-`dropped_roles`). Also release it in `aa_session_free()`. Add a
-test in `aa/test/test_objects.cc` that calls
-`aa_object_settled()` from a second session after a role-only
-`aa_delete_role()` + `aa_commit()` + `aa_session_free()`.
+**It was.** A `DROP ROLE` alone, or a failed commit, kept the
+mutex until `aa_post_commit()` or `aa_abort()`. A session freed
+without them left every later change of an entry waiting for
+ever. `digres` always calls one of the two.
 
 ### 1.83 `names_dropped_role()` fails unrelated concurrent role DDL
 
