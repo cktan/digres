@@ -1487,13 +1487,12 @@ static void add_tables(sm_session_t *s, uint64_t nspoid, List **out) {
 /*
  * The relations of sm's that smstore_relations() would give for the one
  * relation oid, a table, an index, a view or a sequence: it and, for a
- * table or an index, the table and all its indexes.  Every relation if oid is
- * an index whose table this thread has not met; none if there is no such
+ * table or an index, the table and all its indexes; none if there is no such
  * relation. For a catalog query on one relation, which needs no other's rows.
  */
 List *smstore_relations_of(Oid oid) {
   sm_session_t *s = xact_session();
-  Oid table = smstore_index_table(oid);
+  Oid table = smstore_find_index_table(oid);
   sm_table_def_t def;
   Oid nspoid;
   char *seq;
@@ -1517,10 +1516,7 @@ List *smstore_relations_of(Oid oid) {
     return out;
   }
   add_view(s, oid, &out);
-  if (out != NIL)
-    return out;
-  /* An index of a table not met: it may be any table's. */
-  return OidIsValid(table) ? NIL : smstore_relations();
+  return out;
 }
 
 /*
@@ -3150,6 +3146,30 @@ Oid smstore_index_table(Oid indexoid) {
 }
 
 /*
+ * smstore_index_table(), and of an index this thread has not met, from sm's
+ * catalog, with no lock: InvalidOid if indexoid is no index as this
+ * transaction sees it.  For an oid that may be an index's by itself, as a
+ * query gives one: a table's oid asks sm each time, so not for each lock.
+ */
+Oid smstore_find_index_table(Oid indexoid) {
+  Oid table = smstore_index_table(indexoid);
+  uint64_t found;
+
+  if (OidIsValid(table) || indexoid < FirstNormalObjectId)
+    return table;
+  switch (sm_cat_index_table(xact_session(), indexoid, &found)) {
+  case 0:
+    remember_index(indexoid, (Oid)found);
+    return (Oid)found;
+  case 1:
+    return InvalidOid;
+  default:
+    sm_error("look up an index");
+  }
+  return InvalidOid; /* not reached */
+}
+
+/*
  * The name CREATE INDEX ... USING gives the kind of the index indexoid of
  * the table table, or NULL if the table has no such index.
  */
@@ -3237,18 +3257,25 @@ bool smstore_relation_name(Oid relid, uint64 version, char **name,
 }
 
 /*
- * The name of relid, a table, an index or a view, as this transaction sees it
- * now, palloc'd, or NULL if it is gone.  It takes no lock, as get_rel_name()
- * does to build a descriptor: for a caller that must not wait.
+ * The name, palloc'd, the schema and the relkind of relid, a table, an index
+ * or a view, as this transaction sees it now; false if it is gone.  It takes
+ * no lock, so it waits for no DDL: for a lookup by oid, where the session has
+ * no descriptor of it (RelationGetClassForm()).
  */
-char *smstore_relation_name_now(Oid relid) {
-  char *name;
-  Oid nspoid;
+bool smstore_relation_now(Oid relid, char **name, Oid *nspoid, char *kind) {
+  Oid table = smstore_find_index_table(relid);
+  uint64_t version;
 
   /* No entry is of this version: so the name is always given. */
-  if (!smstore_relation_name(relid, SM_VERSION_OWN, &name, &nspoid))
-    return NULL;
-  return name;
+  if (!smstore_relation_name(relid, SM_VERSION_OWN, name, nspoid))
+    return false;
+  if (OidIsValid(table))
+    *kind = RELKIND_INDEX;
+  else if (0 == sm_cat_table_version_oid(xact_session(), relid, &version))
+    *kind = RELKIND_RELATION;
+  else
+    *kind = RELKIND_VIEW;
+  return true;
 }
 
 /*
@@ -7977,8 +8004,8 @@ static void check_version(Oid relid, sm_tbl_t *tbl);
  * is changing is read once the DDL has ended.  Only the conflict with DDL,
  * which takes X, matters here: the call into sm that uses the table takes
  * what it needs, so a writer takes IX and anything not exclusive IS -- an
- * index build or an analyze in sm keeps no writer out.  An index known by
- * its table (smstore_index_table()) is locked as its table, and a view by a
+ * index build or an analyze in sm keeps no writer out.  An index is locked
+ * as its table, found last if this thread has not met it, and a view by a
  * lock of its own; a sequence is not a table in sm, and takes nothing.
  */
 void smstore_lock_relation(Oid relid, LOCKMODE lockmode) {
@@ -7995,6 +8022,10 @@ void smstore_lock_relation(Oid relid, LOCKMODE lockmode) {
     check_version(relid, tbl);
   else if (lock_view(relid, mode, &version))
     RelationCheckSmVersion(relid, relid, version);
+  /* An index not met is now: lock_target() knows its table. */
+  else if (!OidIsValid(smstore_index_table(relid)) &&
+           OidIsValid(smstore_find_index_table(relid)))
+    smstore_lock_relation(relid, lockmode);
 }
 
 /*
@@ -8046,6 +8077,10 @@ bool smstore_trylock_relation(Oid relid, LOCKMODE lockmode) {
    */
   else if (!blocked && lock_view(relid, mode, &version))
     RelationCheckSmVersion(relid, relid, version);
+  /* An index not met, as smstore_lock_relation() locks it. */
+  else if (!blocked && !OidIsValid(smstore_index_table(relid)) &&
+           OidIsValid(smstore_find_index_table(relid)))
+    return smstore_trylock_relation(relid, lockmode);
   return !blocked;
 }
 

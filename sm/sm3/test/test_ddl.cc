@@ -1367,6 +1367,10 @@ TEST_CASE("an index's name follows its commits, and loads back") {
   CHECK(sm3::cat_get_index(db.ss, sm3::nsp_public, "i", table, index));
   CHECK(table == u);
   CHECK(index == ui);
+  table = 0;
+  CHECK(sm3::cat_get_index_table(db.ss, ui, table));
+  CHECK(table == u);
+  CHECK_FALSE(sm3::cat_get_index_table(db.ss, ti, table));
   db.commit();
 
   // 3. Restart.
@@ -1376,6 +1380,9 @@ TEST_CASE("an index's name follows its commits, and loads back") {
   CHECK(sm3::cat_get_index(db.ss, sm3::nsp_public, "i", table, index));
   CHECK(table == u);
   CHECK(index == ui);
+  table = 0;
+  CHECK(sm3::cat_get_index_table(db.ss, ui, table));
+  CHECK(table == u);
   db.commit();
 
   // 4. Drop u.
@@ -1384,6 +1391,7 @@ TEST_CASE("an index's name follows its commits, and loads back") {
   db.commit();
   db.begin();
   CHECK_FALSE(sm3::cat_get_index(db.ss, sm3::nsp_public, "i", table, index));
+  CHECK_FALSE(sm3::cat_get_index_table(db.ss, ui, table));
   db.commit();
 }
 

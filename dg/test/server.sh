@@ -7198,6 +7198,8 @@ source test/truncate_wait.sh
 source test/lock_view.sh
 # Two sessions write and lock one column store row too long for a tuple.
 source test/columnar_wide_lock.sh
+# The name of a relation by its oid waits for no lock.
+source test/name_lookup.sh
 # Check a check constraint against rows committed after the snapshot.
 source test/check_rr_validate.sh
 # ALTER COLUMN at REPEATABLE READ, and of an identity column.

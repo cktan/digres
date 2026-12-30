@@ -527,19 +527,6 @@ Oid RangeVarGetRelidExtended(const RangeVar *relation, LOCKMODE lockmode,
     }
 
     /*
-     * A table in sm, asked for without waiting, is locked before the
-     * callback: a callback reads its definition, which takes sm's lock IS
-     * and so waits out DDL (smstore_table_desc()).  The lock below then
-     * finds it held.
-     */
-    if (OidIsValid(relId) && relId >= FirstNormalObjectId &&
-        lockmode != NoLock && (flags & (RVR_NOWAIT | RVR_SKIP_LOCKED)) &&
-        !ConditionalLockRelationOid(relId, lockmode)) {
-      lock_not_available(relation, flags);
-      return InvalidOid;
-    }
-
-    /*
      * Invoke caller-supplied callback, if any.
      *
      * This callback is a good place to check permissions: we haven't

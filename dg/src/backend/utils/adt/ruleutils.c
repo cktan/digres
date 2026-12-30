@@ -1250,11 +1250,7 @@ static char *sm_indexdef(Oid indexrelid, int colno, bool attrsOnly,
   smstore_table_t *desc;
   const char *am = NULL;
 
-  /*
-   * An index is known by its table once found by its name or listed in
-   * pg_class or pg_index (smstore_index_table()).
-   */
-  if (!OidIsValid(smstore_index_table(indexrelid))) {
+  if (!OidIsValid(smstore_find_index_table(indexrelid))) {
     if (missing_ok)
       return NULL;
     elog(ERROR, "cache lookup failed for index %u", indexrelid);

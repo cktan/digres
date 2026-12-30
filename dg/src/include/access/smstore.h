@@ -265,7 +265,8 @@ extern bool smstore_get_fkey(Oid oid, smstore_fkey_t *out);
 extern List *smstore_referencing_tables(Oid relid);
 extern ObjectAddress smstore_rename_constraint(RenameStmt *stmt);
 extern void smstore_drop_indexes(DropStmt *stmt);
-extern char *smstore_relation_name_now(Oid relid);
+extern bool smstore_relation_now(Oid relid, char **name, Oid *nspoid,
+                                 char *kind);
 extern void smstore_lock_table(Oid relid, const char *relname,
                                LOCKMODE lockmode, bool nowait);
 extern void smstore_lock_relation(Oid relid, LOCKMODE lockmode);
@@ -283,6 +284,7 @@ extern ObjectAddress smstore_replace_view(Oid oid, const char *name,
 extern Datum smstore_view_reloptions(const char *options);
 extern void smstore_drop_views(DropStmt *stmt);
 extern Oid smstore_index_table(Oid indexoid);
+extern Oid smstore_find_index_table(Oid indexoid);
 extern const char *smstore_index_am(Oid table, Oid indexoid);
 extern bool smstore_relation_name(Oid relid, uint64 version, char **name,
                                   Oid *nspoid);

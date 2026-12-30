@@ -779,6 +779,8 @@ committed.
   **`cat_get_index(ss, nspoid, name, table, index)`** look up as
   the session's transaction sees it
   ([`NAMESPACE.md`](NAMESPACE.md)).
+- **`cat_get_index_table(ss, index, table)`** gives the table of
+  an index by the index's oid, in the same view, with no lock.
 - **`cat_get_index_state(ss, index_oid)`** gives an index's state
   as the session's transaction sees it.
 - **`cat_get_namespace`**, **`cat_get_namespace_name`** and

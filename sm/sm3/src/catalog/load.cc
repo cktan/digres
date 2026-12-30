@@ -381,6 +381,7 @@ int load(sm2::catkv_t *kv, sm3::catalog_t &cat) {
     cat.table_names[{rec.nspoid, rec.name}] = oid;
     for (const sm3::index_def_t &x : def->indexes) {
       cat.index_names[{def->nspoid, x.name}] = {oid, x.oid};
+      cat.index_tables[x.oid] = oid;
     }
     cat.tables[oid] = std::move(def);
   }

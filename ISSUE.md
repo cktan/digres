@@ -5796,37 +5796,32 @@ fails a `VACUUM` of several tables, and of one. `sm` and
 
 ### dg issue 114: a column store row over 64 KB cannot be deleted
 
-**Open (P2), in progress since 2026-12-30, found 2026-12-29,
-reproduced on `60ec0aea`.** A row of a column store table with more than 65,535 bytes in place can
-be loaded and read. But `UPDATE`, `DELETE` and
-`SELECT ... FOR UPDATE` of it fail while it is in a row group.
-One such row also fails a `DELETE` of the whole table.
-
-**Reproduction.** In a debug build, load 60 rows of 40 text
-values, each of 1,984 bytes, into an empty column store table.
-`count(*)` and a sort of whole rows succeed. Then:
-
-```sql
-delete from w where id = 5;
--- ERROR:  could not delete a row: tuple: a row of 79606 bytes is
--- longer than 65535
-```
+**Fixed 2026-12-30 (was P2), found 2026-12-29.** A row of a
+column store table with more than 65,535 bytes in place could be
+loaded and read. But `UPDATE`, `DELETE` and
+`SELECT ... FOR UPDATE` of it failed while it was in a row group,
+and so did a `DELETE` of the whole table. `ALTER COLUMN ... TYPE`
+and `SET NOT NULL` failed too.
 
 - It takes more than 31 values near 2,048 bytes in one row. A
   longer value is in the annex, and counts as 31 bytes.
-- The same row in the delta store can be updated and deleted, as
-  its long values are in TOAST there.
-- `TRUNCATE` works. So does a copy of the rows to keep into a new
-  table.
 
-**Cause.** A write or a lock reads the row by its `_id`.
-[`col_lookup()`][wide-lookup] encodes all its columns as one sm2
-tuple, which holds at most 65,535 bytes.
+**Cause.** Each of them read the row as one sm2 tuple, which
+holds at most 65,535 bytes.
 
-**Closes it.** A delete and a lock that need no tuple of a row in
-a row group, and an update that takes the row's values as datums.
+**Fix.** Each reads the row's datums
+([`COLSTORE.md`](sm/COLSTORE.md#123-a-row-of-an-rg-as-datums)
+§12.3):
 
-[wide-lookup]: sm/sm3/src/colstore/colstore.cc#L1445
+- A read by `_id` into a pin, and the old row of a write, are a
+  copy of the row's datums that the pin owns.
+- digres fetches, locks, updates and deletes by the pin. The
+  reads of a row store table are as before.
+
+**Tests.** `test_colstore.cc` in sm3, `test_colwide.rel`,
+`dg/test/columnar_wide.sql`, and `dg/test/columnar_wide_lock.sh`
+for two sessions. `sm/sm1/mvcc` cannot express it: sm1 has no
+columns.
 
 ### dg issue 115: TRUNCATE of a cached view or index aborts the server
 
@@ -5945,27 +5940,106 @@ PostgreSQL's `lock.sql`, whose output is the same. sm has no
 
 ### dg issue 119: the name of a locked table waits for the lock
 
-**Open (P3), in progress since 2026-12-30, reproduced on
-`aa7a025f`.** A
-session that prints the name of a table by its oid waits while
-another session holds the table exclusively. PostgreSQL prints it
-at once.
+**Fixed 2026-12-30 (was P3).** A session that printed the name of
+a table by its oid waited while another session held the table
+exclusively. PostgreSQL prints it at once.
 
 ```sql
 -- A:
 BEGIN; LOCK TABLE u;
--- B, a new session, which waits (16385 is u's oid):
+-- B, a new session, which waited (16385 is u's oid):
 SELECT 16385::regclass;
 ```
 
-**Cause.** `RelationGetClassForm()` builds the relation's
-descriptor if the session has none. The build takes sm's lock IS.
-Each lookup by oid that goes through it can wait in the same way:
-`get_rel_name()`, `get_rel_relkind()`, `get_rel_namespace()`.
+**Cause.** `RelationGetClassForm()` built the relation's
+descriptor if the session had none. The build takes sm's lock IS.
+Each lookup by oid goes through it: `get_rel_name()`,
+`get_rel_relkind()`, `get_rel_namespace()` and more.
 
-**What closes it.** Answer a name, a schema and a kind from sm's
-catalog with no lock when the session has no descriptor, as
-`smstore_relation_name_now()` does for a name.
+**Fix.** With no valid descriptor, it reads the name, the schema
+and the kind from sm's catalog, with no lock, and builds none.
+With one, nothing changes.
+
+- `LOCK TABLE ... NOWAIT` took the lock before it checked the
+  privilege, to keep that check from a wait. It checks first now,
+  as PostgreSQL does.
+- The cost, on the debug build, for 400 tables never opened: the
+  first query takes 4.4 ms, from 5.3, and a repeat 3.6 ms, from
+  2.2. A repeat found the descriptors that the first one built.
+
+**Tests.** `dg/test/name_lookup.sh`. sm's own lookups took no
+lock before, so its layers have nothing to test.
+
+### dg issue 120: a new session knows no index by its oid
+
+**Fixed 2026-12-30 (was P3).** An index's oid printed as a
+number, and `pg_get_indexdef()` of it was null, in a session that
+had not used the index's table. PostgreSQL gives the name and the
+definition.
+
+```sql
+CREATE TABLE t (a int); CREATE INDEX i ON t (a);
+-- A new session; 16385 is i's oid:
+SELECT 16385::regclass, pg_get_indexdef(16385);
+-- It gave 16385 and null.
+```
+
+**Cause.** sm keeps an index in its table's record. digres found
+the table of an index only in a map of the thread's own, which
+has the tables that the thread has met.
+
+**Fix.** sm3's catalog keeps the table of each index by the
+index's oid, and `sm_cat_index_table()` reads it with no lock.
+`smstore_find_index_table()` asks it for an oid that the thread's
+map does not have.
+
+- The lock of a table or a view, which is on every query's path,
+  asks nothing new. Only an oid that is neither one asks.
+- The map in sm takes about 40 bytes for each index.
+- A query of `pg_class` on one index no longer lists every
+  relation to find it.
+
+**Tests.** `test_overlay.cc`, `test_temp.cc` and `test_ddl.cc` in
+sm3, and `dg/test/name_lookup.sh`. 14 lookups of an index by its
+oid gave the same as PostgreSQL 18.6.
+
+### dg issue 121: a write reports no row, but is done, over a new TOAST value
+
+**Open (P1), found 2026-12-30, reproduced on `c13d9f0d`.** At
+READ COMMITTED, statement B waits for A's write of a row. A
+writes a long value, which goes to TOAST, and commits. Then B:
+
+- **reports `DELETE 0`, or `UPDATE 0`, and `RETURNING` gives no
+  row, but the row is deleted, or updated**;
+- or fails, if it reads the value: `could not read a value stored
+  out of line: toast: datum 4 is not there`. `SELECT ... FOR
+  UPDATE` fails so too.
+
+```sql
+CREATE TABLE t (id int PRIMARY KEY, b text);
+INSERT INTO t VALUES (2, 'x');
+-- A:
+BEGIN; UPDATE t SET b = (SELECT string_agg(md5(g::text), '')
+  FROM generate_series(1, 200) g) WHERE id = 2;
+-- B, which waits: DELETE FROM t WHERE id = 2;
+-- A: COMMIT;
+-- B prints DELETE 0. The row is gone.
+```
+
+- In a column store table, any update by A of a row in a row
+  group does it, if the row is over the TOAST threshold: the row
+  moves to the delta store, and its long values to TOAST.
+
+**Cause.** B reads the row's newest version, but its chunks at
+B's snapshot, which is older than A's commit: `toast_read()`
+gives `SM_ERR_NOTFOUND`. For the write, read from the code and
+not traced: sm puts the write, then fails with that code as it
+erases the old value, and `write_result()` in `smstore.c` takes
+the code for a row that is gone.
+
+**What closes it.** A read and an erase of a value of the newest
+version that see its chunks. And a code of its own for a chunk
+that is missing, which digres reports as an error.
 
 ## 4. RocksDB: known issues
 

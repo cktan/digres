@@ -365,11 +365,13 @@ void publish(sm3::session_t *s) {
     if (old != cat->tables.end()) {
       for (const sm3::index_def_t &x : old->second->indexes) {
         cat->index_names.erase({old->second->nspoid, x.name});
+        cat->index_tables.erase(x.oid);
       }
     }
     if (t.def) {
       for (const sm3::index_def_t &x : t.def->indexes) {
         cat->index_names[{t.def->nspoid, x.name}] = {t.oid, x.oid};
+        cat->index_tables[x.oid] = t.oid;
       }
       cat->tables[t.oid] = std::move(t.def);
       cat->table_seq[t.oid] = seq;
@@ -1383,6 +1385,53 @@ bool cat_get_index(const session_t *s, uint64_t nspoid, std::string_view name,
   }
   table = it->second.first;
   index = it->second.second;
+  return true;
+}
+
+/*
+ * An index's table by the index's oid; see sm3.h.
+ * 1. The tables the session changed, each as its newest change has it: one
+ *    that has the index is its table, whatever is committed.
+ * 2. The session's own temporary tables, which the catalog has not.
+ * 3. The committed index, unless its table is one of step 1's: that change
+ *    dropped it.
+ */
+bool cat_get_index_table(const session_t *s, uint64_t index, uint64_t &table) {
+  auto in = [&](uint64_t oid, const table_def_t *def) {
+    if (!def ||
+        std::none_of(def->indexes.begin(), def->indexes.end(),
+                     [&](const index_def_t &x) { return x.oid == index; })) {
+      return false;
+    }
+    table = oid;
+    return true;
+  };
+  std::vector<uint64_t> changed;
+  auto other = [&](uint64_t oid) {
+    return std::find(changed.begin(), changed.end(), oid) == changed.end();
+  };
+  // 1.
+  for (auto it = s->tables.rbegin(); it != s->tables.rend(); ++it) {
+    if (other(it->oid)) {
+      changed.push_back(it->oid);
+      if (in(it->oid, it->def.get())) {
+        return true;
+      }
+    }
+  }
+  // 2.
+  for (const auto &[oid, def] : s->temp_tables) {
+    if (other(oid) && in(oid, def.get())) {
+      return true;
+    }
+  }
+  // 3.
+  std::shared_lock lock(s->cat->mu);
+  auto it = s->cat->index_tables.find(index);
+  if (it == s->cat->index_tables.end() || !other(it->second)) {
+    return false;
+  }
+  table = it->second;
   return true;
 }
 

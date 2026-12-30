@@ -14855,12 +14855,53 @@ measures of the moves into ty, steps 458 to 464.
   locks each table and view that the query reads, in the same
   mode, by the privileges of the view's owner, or of the caller
   with `security_invoker`.
-- With `NOWAIT` the walk must not wait. `get_rel_name()` can, as
-  it builds a descriptor under sm's lock. So the walk reads the
-  name from sm with no lock (`smstore_relation_name_now()`).
+- With `NOWAIT` the walk must not wait. `get_rel_name()` could,
+  as it built a descriptor under sm's lock: step 529 ended that.
 - **Test**: `test/lock_view.sh`, in group 4 of `server.sh`, and
   the 11 statements of pgregress's `lock.sql` that were taken
   out.
 - `test/fx_scan.sh`, `fx_decimal.sh` and `estimate_drift.sh` now
   remove their data directory when they pass. Each run left
   26 to 105 MB behind.
+
+## 529. A lookup by oid takes no lock
+
+- **Was**: `RelationGetClassForm()` built a descriptor for a
+  relation the session had none of, under sm's lock IS. So
+  `16385::regclass` waited for a `LOCK TABLE` (dg issue 119 in
+  ISSUE.md).
+- **Now**: it reads the name, the schema and the kind from sm
+  with no lock (`smstore_relation_now()`), and builds nothing.
+- `RangeVarGetRelidExtended()` no longer locks before its
+  callback under `NOWAIT`: a role with no privilege is told so.
+- **Test**: `test/name_lookup.sh`, in group 4 of `server.sh`.
+- `test/leaks.sh` removes its data directory when it passes, as
+  the three scripts of step 528 do.
+
+## 530. An index is known by its oid alone
+
+- **Was**: a session knew an index only after it met the index's
+  table. `16385::regclass` printed a number, and
+  `pg_get_indexdef()` gave null (dg issue 120 in ISSUE.md).
+- **Now**: `smstore_find_index_table()` asks sm's catalog
+  (`sm_cat_index_table()`) for an oid that the thread's map does
+  not have, and remembers the answer.
+- A descriptor's build, a lookup of a name and
+  `pg_get_indexdef()` call it. A lock calls it last, for an oid
+  that is no table and no view.
+- **Test**: `test/name_lookup.sh`.
+
+## 531. A column store row is written and locked by its pin
+
+- **Was**: `UPDATE`, `DELETE` and `FOR UPDATE` of a row in a row
+  group took its tuple, and failed past 65,535 bytes (dg issue
+  114 in ISSUE.md).
+- **Now**: `smstore.c` keeps and reads the row by a pin's ref,
+  and asks for no tuple. The row that a statement keeps is
+  `kept_ref` alone, for both stores.
+- `smstore_delete()` copies the scan's row by `sm_pin_copy()`,
+  as `RETURNING` reads it after the scan has moved.
+- `smstore_lock_row()` compares two versions of a column store
+  row column by column (`slot_is_row()`).
+- **Test**: `test/columnar_wide.sql`, and
+  `test/columnar_wide_lock.sh` in group 4 of `server.sh`.

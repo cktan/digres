@@ -184,12 +184,8 @@ static bool LockViewRecurse_walker(Node *node,
       if (relkind != RELKIND_RELATION && relkind != RELKIND_PARTITIONED_TABLE &&
           relkind != RELKIND_VIEW)
         continue;
-      /*
-       * Only now: a subquery has no relid.  From sm with no lock, as
-       * get_rel_name() may wait for one, which nowait must not.
-       */
-      relname = relid >= FirstNormalObjectId ? smstore_relation_name_now(relid)
-                                             : get_rel_name(relid);
+      /* Only now: a subquery has no relid. */
+      relname = get_rel_name(relid);
 
       /*
        * We might be dealing with a self-referential view.  If so, we

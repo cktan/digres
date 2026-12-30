@@ -1719,6 +1719,16 @@ int sm_cat_index_oid(sm_session_t *session, uint64_t nspoid, const char *name,
   });
 }
 
+/* An index's table by the index's oid; 1 if none. */
+int sm_cat_index_table(sm_session_t *session, uint64_t index, uint64_t *table) {
+  return guard(session, [&] {
+    if (!table) {
+      return null_arg("sm_cat_index_table", "table");
+    }
+    return sm3::cat_get_index_table(session->sm3, index, *table) ? 0 : 1;
+  });
+}
+
 /* Create a sequence in the catalog. */
 int sm_cat_create_sequence(sm_session_t *session, uint64_t nspoid,
                            const char *name, uint64_t start, uint64_t increment,
