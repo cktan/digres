@@ -23,6 +23,27 @@ figures are in the results file that the entry links.
 - Run `rowstore/` on 10 million rows.
 - The first log after an open is still a slow one.
 
+## 2026-12-30: row store baseline
+
+- **Code:** `main` at `60ec0aea`.
+- **Run:** `bench/rowstore/run.sh`, all 216 runs, no failed
+  transaction.
+- **Figures:**
+  [`results/20261230-rowstore.md`](results/20261230-rowstore.md).
+
+### What we learned
+
+- digres leads on writes at 1 client, and on reads by primary
+  key at 64 clients.
+- It trails most on `read-range` (0.43 to 0.66 of PostgreSQL),
+  `read-sk` at 1 client (0.59) and `tpcb-like` at 64 (0.70).
+- Inserts with 3 indexes rose 17% to 46% since 2026-12-28.
+
+### Next
+
+- Run it again on the code with the zeroed logs (`b0445ab7`),
+  which this run does not have. Then look at `tpcb-like` at 64.
+
 ## 2026-12-30: profile of the 100-row range read
 
 - **Code:** `main` at `3859e984`.
