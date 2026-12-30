@@ -2351,8 +2351,8 @@ has its own, which ends with it.
 
 ### 1.61 `width_bucket()` of `numeric` can return a wrong bucket
 
-**Open (P2), found by a review of `ty/` at `40acb604`, and
-reproduced in SQL.** This gives 1, with no error, and PostgreSQL
+**Open (P2), in progress since 2026-12-30, found by a review of
+`ty/` at `40acb604`, and reproduced in SQL.** This gives 1, with no error, and PostgreSQL
 gives 4:
 
 ```sql
@@ -2374,8 +2374,8 @@ below 2^128, and `rem *= 2` and `rem += x` wrap.
 
 ### 1.62 A power of `numeric` fails when its exponent has many places
 
-**Open (P2), found by a review of `ty/` at `40acb604`, and
-reproduced in SQL.** Both fail with `value overflows numeric
+**Open (P2), in progress since 2026-12-30, found by a review of
+`ty/` at `40acb604`, and reproduced in SQL.** Both fail with `value overflows numeric
 format`. PostgreSQL gives 1000000000000 and 1:
 
 ```sql
@@ -2414,8 +2414,8 @@ digit follows it. Add the cases to `ty/test/test_decin.cc` and to
 
 ### 1.64 A `numeric` cut to 17 digits or fewer is rounded twice
 
-**Open (P2), found by a review of `ty/` at `40acb604`, and
-reproduced in SQL.** The last digit can be 1 too high. This gives
+**Open (P2), in progress since 2026-12-30, found by a review of
+`ty/` at `40acb604`, and reproduced in SQL.** The last digit can be 1 too high. This gives
 `2.1255536701376998`, and the right value ends in `7`:
 
 ```sql
