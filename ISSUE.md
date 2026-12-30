@@ -2318,10 +2318,10 @@ PostgreSQL's. The scripts of mvcc and `rel` cannot call
 
 ### 1.60 Each POSIX time zone text stays in memory until the server ends
 
-**Open (P2), found by a review of `ty/` at `40acb604`, and
-reproduced in SQL.** A role that is not a superuser named 60,000
-zones, and the server grew from 66 MB to 867 MB. The memory
-stayed after the session ended:
+**Open (P2), in progress since 2026-12-30, found by a review of
+`ty/` at `40acb604`, and reproduced in SQL.** A role that is not
+a superuser named 60,000 zones, and the server grew from 66 MB to
+867 MB. The memory stayed after the session ended:
 
 ```sql
 SELECT count(timestamp '2024-01-01' AT TIME ZONE
