@@ -7588,8 +7588,8 @@ return false. Test that a failed switch keeps the old state.
 
 ### dg issue 136: a change to column writes skips their tests
 
-**Open. Reproduced 2026-12-30** with the selector from
-[test.sh](test.sh). The earlier fix for the sampler covered
+**Open, in progress since 2026-12-30. Reproduced 2026-12-30** with
+the selector from [test.sh](test.sh). The earlier fix for the sampler covered
 only the analysis directory.
 
 1. Give `--changed` only `sm/sm3/src/table/table.cc`.
