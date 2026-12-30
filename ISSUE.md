@@ -2654,6 +2654,35 @@ the session's whole list of changes. A transaction that changes
 and drop from it at a subtransaction's abort. Measure first,
 with thousands of tables in one transaction.
 
+### 1.75 Float regression aggregates lose a perfect fit at large and small scales
+
+**Known limitation. Reproduced 2026-12-30** in ty and digres.
+Both points lie on the line y = x.
+
+```sql
+SELECT corr(x,x), regr_r2(x,x), regr_intercept(x,x)
+FROM (VALUES (0::float8), (1e110::float8)) t(x);
+```
+
+Expect 1, 1 and 0. The query gives 0, NaN and −Infinity.
+The same test in ty with 1e−110 gives Infinity, NaN and
+5e−111. With 1, all three results are correct.
+
+The sums in the regression state are finite. In
+[aggfloat.cc](ty/src/aggfloat.cc), `ty_float_corr()` and
+`ty_float_regr_r2()` multiply the two sums of squares.
+`ty_float_regr_intercept()` multiplies before it divides.
+Those products overflow or underflow even when the final
+results fit. The [wrappers](dg/src/backend/utils/adt/float.c)
+return the results unchanged.
+
+PostgreSQL 18.6 gives the same results for the query above.
+Changing these results would affect compatibility.
+
+**What closes it.** Document the limitation and test both
+scales in ty and digres. If the project chooses to depart
+from PostgreSQL here, scale the intermediate products.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
