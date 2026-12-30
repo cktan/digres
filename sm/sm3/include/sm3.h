@@ -479,6 +479,7 @@ struct stmt_t {
     sm1::stmt_t sm1;
     uint64_t snap_seq = 0;
     bool pinned = false;
+    bool in_stmt = false;
 };
 
 /*
@@ -513,7 +514,7 @@ int prepare(session_t* s, std::string_view gid);
  * Commit, or abort, the prepared transaction gid, as
  * sm1::commit_prepared and sm1::abort_prepared do. A commit hands
  * the transaction's counts of a column store table's delta rows and
- * delete markers to the sealer (../COLSTORE.md §10.4); an abort drops
+ * deleted rows to the sealer (../COLSTORE.md §10.4); an abort drops
  * them. After a restart there are none: a scan catches the rows.
  */
 int commit_prepared(session_t* s, std::string_view gid);
@@ -1706,10 +1707,10 @@ struct place_t {
  * tbl_scan_place gives it for a scan's last row.
  *
  * tbl_delete_at with rg_id 0 is tbl_delete. With a row group's, it
- * takes the row's exclusive lock, on its _id, then puts the row's
- * delete marker, at its place. tbl_update_at deletes so, then inserts values
+ * takes the row group's exclusive lock, then the row's, on its _id, then
+ * sets the row's bit in the row group's deletes entry (../COLSTORE.md §9). tbl_update_at deletes so, then inserts values
  * into the delta store under the same _id. Above read committed, a
- * marker or a new version of the row committed since the snapshot
+ * delete committed in the row group since the snapshot, of any row,
  * fails with SM_ERR_CONFLICT. At read committed, a row deleted since
  * fails with SM_ERR_NOTFOUND, and a row updated since, which lives
  * on in the delta store, with SM_ERR_UPDATED: the caller reads it
@@ -2019,7 +2020,7 @@ struct col_bound_t {
  * does not filter: the caller tests each row. A column not read is
  * null in the rows of the row groups. On any other table, tbl_scan.
  */
-int tbl_scan_columns(table_t* table, std::vector<bool> cols,
+int tbl_scan_columns(table_t* table, std::vector<uint8_t> cols,
                      std::vector<col_bound_t> bounds, uint64_t first,
                      uint64_t last, scan_t*& out);
 
@@ -2029,14 +2030,14 @@ int tbl_scan_columns(table_t* table, std::vector<bool> cols,
  * an attnum twice in it gets the same vector twice. A delta row's
  * 4-byte varlena header is 4-byte aligned, and a null fixed value is
  * zero bytes. vecs[i] and owners[i] are the vector of attnums[i]
- * and what keeps its buffers alive; deleted has a set bit for each deleted
- * row of a row group, and is empty if every row is live. Returns 0 with a
- * batch, 1 at the end, or -1.
+ * and what keeps its buffers alive; deleted has a byte a row of a row group,
+ * TY_VEC_NOTVALID if it is deleted, else 0, and is empty if every row is
+ * live. Returns 0 with a batch, 1 at the end, or -1.
  */
 int tbl_vec_batch_next(scan_t* scan, std::span<const int32_t> attnums,
                        uint32_t max_delta, ty_chunk_vec_t* vecs,
                        std::shared_ptr<const void>* owners,
-                       std::vector<bool>& deleted);
+                       std::vector<uint8_t>& deleted);
 
 /* A filter of a column store table's rows (../COLSTORE.md §12.2). */
 struct col_filter_t;
@@ -2161,7 +2162,7 @@ int tbl_filter_open(table_t* table, const col_filters_t& filters,
  * each row, as it does any, for a filter may be wider than its quals.
  * The columns of filters are read too. Returns 0 or -1.
  */
-int tbl_scan_filtered(table_t* table, std::vector<bool> cols,
+int tbl_scan_filtered(table_t* table, std::vector<uint8_t> cols,
                       const col_filters_t& filters, uint64_t first,
                       uint64_t last, scan_t*& out);
 
@@ -2172,7 +2173,7 @@ int tbl_scan_filtered(table_t* table, std::vector<bool> cols,
  * and filters no row. A "not equal" predicate prunes nothing. On
  * any other table, tbl_scan_columns. Returns 0 or -1.
  */
-int tbl_scan_pruned(table_t* table, std::vector<bool> cols,
+int tbl_scan_pruned(table_t* table, std::vector<uint8_t> cols,
                     const col_filters_t& filters, uint64_t first,
                     uint64_t last, scan_t*& out);
 
@@ -2189,23 +2190,12 @@ int tbl_filter_next(col_filter_t* filter, col_batch_t& batch);
 /* Close a filter; nullptr is a no-op. */
 void tbl_filter_close(col_filter_t* filter);
 
-/*
- * Fold the delete markers of version ver of row group rg_id of a
- * column store table into its validmap (../COLSTORE.md §11.1), in the caller's
- * transaction, at READ COMMITTED: X on the row group if no writer
- * holds IX, a new validmap, and the markers erased. A writer in
- * flight or prepared gives up: done is false, and nothing is
- * written.
- */
-int tbl_fold(table_t* table, uint64_t rg_id, uint32_t ver, bool& done);
-
 /* A version of a row group, as a transaction sees it: for tests. */
 struct rg_info_t {
   uint64_t rg_id = 0;
   uint32_t ver = 0;     /* the row group's version, 0 to 3 */
   uint32_t rows = 0;    /* its rows */
-  uint32_t dead = 0;    /* the rows its validmap and markers name */
-  uint32_t markers = 0; /* its delete markers */
+  uint32_t dead = 0;    /* its rows deleted */
 };
 
 /*
@@ -2216,14 +2206,14 @@ struct rg_info_t {
 int tbl_row_groups(table_t* table, std::vector<rg_info_t>& out);
 
 /*
- * The delete markers of version ver of row group rg_id of a column
- * store table that the transaction sees, of a version gone from it too, into n
+ * The rows deleted from version ver of row group rg_id of a column store
+ * table that the transaction sees, of a version gone from it too, into n
  * (../COLSTORE.md §11.4): for tests.
  */
-int tbl_rg_markers(table_t* table, uint64_t rg_id, uint32_t ver, size_t& n);
+int tbl_rg_deletes(table_t* table, uint64_t rg_id, uint32_t ver, uint32_t& n);
 
 /*
- * Erase the delete markers and validmap of version ver of row group
+ * Erase the deletes entry of version ver of row group
  * rg_id of a column store table, an old version that RG compaction replaced in place
  * (../COLSTORE.md §11.4), in the caller's transaction, once no
  * snapshot sees the version: done false, with nothing written, until

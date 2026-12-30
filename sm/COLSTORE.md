@@ -42,16 +42,17 @@ INSERT INTO ev VALUES (now(), 'click', 3);
 UPDATE ev SET amount = 4 WHERE _id = 900;
     -- Row 900 is at place (RG 1, version 0, rno 899). Two
     -- writes:
-    --   a delete marker at (RG 1, version 0, rno 899)
+    --   bit 899 of the deletes entry of (RG 1, version 0)
     --   a new version at delta key _id 900
     -- The row keeps _id 900.
 
 DELETE FROM ev WHERE _id <= 2000;
-    -- 1,999 more markers, and the delta row 900 deleted: a
-    -- fifth of the RG is dead. The sealer compacts RG 1 into
-    -- version 1: its 8,000 live rows, renumbered from rno 0. A
+    -- 1,999 more bits in the entry, written once, at the end of
+    -- the statement; and the delta row 900 deleted. A fifth of
+    -- the RG is dead. The sealer compacts RG 1 into version 1:
+    -- its 8,000 live rows, renumbered from rno 0. A
     -- snapshot older than the compaction still reads version 0
-    -- and its markers.
+    -- and its deletes entry.
 
 SELECT sum(amount) FROM ev WHERE kind = 'view';
     -- 1. Read the RG keys at the snapshot: (RG 1, version 1).
@@ -79,13 +80,11 @@ SELECT sum(amount) FROM ev WHERE kind = 'view';
 | `rno` | a row's position in a version; a new version renumbers its rows |
 | place | `(rg_id, ver, rno)`: a row's name in a version of an RG; `rg_id` 0 for the delta store |
 | dropped set (D) | the `rno`s of version 0 that a version does not hold, as a bitmap, in the version's RG key |
-| delete marker | a versioned key `(rg_id, ver, rno)` that says the version's row `rno` is deleted |
-| shadow marker | a delete marker at an older place of a row, which its writer's own snapshot reads |
-| validmap | a versioned key of a version; bit `rno` set means the row is deleted |
-| fold | the job that moves a version's markers into its validmap |
-| RG lock | a lock-table name of an RG, which writers hold IX and the sealer's jobs X on |
+| deletes entry | the versioned key of a version, `(rg_id, ver)`, that says which of its rows are deleted: their count, and the validmap |
+| validmap | a bitmap of a version's rows; bit `rno` set means the row is deleted |
+| RG lock | a lock-table name of an RG, which a writer of its rows and the sealer's jobs hold X on |
 | moved-in version | a delta row that elimination writes, from an RG; a writer sees through it (§11.3) |
-| cleanup | the job that erases an old version's markers and validmap, once no snapshot sees it |
+| cleanup | the job that erases an old version's deletes entry, once no snapshot sees it |
 | RG key | the versioned key that holds a version's metadata and the statistics of its CGs |
 | filter key | the versioned key that holds one CG's bloom filter or exact set |
 | stats key | the versioned key that holds what `ANALYZE` reads of a version: a sketch of each column and a few random rows |
@@ -102,7 +101,7 @@ SELECT sum(amount) FROM ev WHERE kind = 'view';
 | full RG | an RG at 10k rows (`rg_max_rows`), at 128 MB in place (`rg_max_bytes`), or at 4 GB in all (`rg_max_total_bytes`), whichever comes first (§7) |
 | in place | the bytes a row takes in its RG's CGs before encoding (`row_bytes`): 8 for its `_id`, and each non-null value's bytes; a value in TOAST counts at its length, and an annexed value as its 31-byte annex pointer |
 | in all | the bytes in place, and each annexed value's length |
-| sealer | sm3's worker thread of a catalog, which runs the seal, the fold, RG compaction, elimination and the cleanup (§10.4) |
+| sealer | sm3's worker thread of a catalog, which runs the seal, RG compaction, elimination and the cleanup (§10.4) |
 
 [`COLANNEX_PLAN.md`](COLANNEX_PLAN.md) has the design of the
 annex.
@@ -120,13 +119,13 @@ annex.
 | row identity | `_id`, drawn at insert, kept for the row's life, stored as a hidden CG | §8 |
 | a lookup by `_id` | each RG's `_id` min and max, its `_id` filter, then its `_id` CG alone; no map from `_id` to `rg_id` | §8 |
 | the TID that digres carries | `_id`; a write takes the row's place from the scan on it | §8 |
-| locks | row locks on delta key `_id`; IX on the RG for a writer, X for the sealer's jobs | §9.1 |
+| locks | row locks on delta key `_id`; X on the RG for a writer of its rows, and for the sealer's jobs | §9.1 |
 | isolation | READ COMMITTED and REPEATABLE READ; a SERIALIZABLE transaction that reads or writes a column store table fails | §9.1 |
 | how digres makes one | `CREATE TABLE ev (...) WITH (storage = columnar)`; sm3's catalog records the kind | §3 |
 | the executor | PostgreSQL's, a row at a time, until the Column Store is stable; then an executor for columnar operations | §3 |
 | `relpages` | the bytes of all CGs and of the delta store, divided by 8 KB | §7 |
-| an update or delete of a row in an RG | a delete marker at the row's newest place, plus a reinsert into the delta store for an update | §9 |
-| deleted rows | a marker for each, folded into the version's validmap, a plain bitmap, at 1% of its rows | §11.1 |
+| an update or delete of a row in an RG | a bit in the deletes entry of the row's newest version, plus a reinsert into the delta store for an update | §9 |
+| deleted rows | one versioned entry for each version of an RG: a count and a bitmap. Writers of one RG wait for each other | §4.3, §9.1 |
 | metadata keys | one RG key and one stats key for each version; one filter key for each CG | §4.3 |
 | pruning statistics | in RocksDB and in each file | §6 |
 | min and max | key bytes, cut to 32 bytes | §6.1 |
@@ -156,7 +155,7 @@ and an elimination come after a few hundred rows. The 20% and
 | the sealed tombstone, and the moved-in version's rule in first-committer-wins | sm1 | rules of the write path; sm1 knows no table |
 | file sets: the file I/O of CGs, their key class, their GC and their pending keys; later S3 and the local file cache | sm1, beside the Buffer Manager | sm1 owns the I/O of every byte, the order of fsync and RG key, and GC (§4.5) |
 | the CG file format, the encodings, the dictionary, the zonemap and the filter, and the pruning test on key bytes | sm2 | they need types and their key encodings; the pruning test compares key bytes and knows no type |
-| the RG keys, the seal, the fold, RG compaction, elimination, the cleanup, the scan, the lookup by `_id`, and the locks of §9.1 | sm3 | they need the table, its columns and predicates, as the `tbl_*` calls of a row store table do |
+| the RG keys, the seal, RG compaction, elimination, the cleanup, the scan, the lookup by `_id`, and the locks of §9.1 | sm3 | they need the table, its columns and predicates, as the `tbl_*` calls of a row store table do |
 
 ---
 
@@ -213,8 +212,8 @@ Files will move to S3. Local disk then holds a cache of them.
 
 - **A cached file never becomes stale**, as a file never
   changes. The cache needs eviction and no invalidation.
-- **RocksDB stays on local disk**: the delta store, the
-  markers, the RG keys and the filter keys. A decision about
+- **RocksDB stays on local disk**: the delta store, the deletes
+  entries, the RG keys and the filter keys. A decision about
   commit, visibility or GC never needs an S3 listing.
 - **A scan reads S3 only for a CG that it must read.** Every
   statistic that prunes is in RocksDB (§6).
@@ -233,8 +232,7 @@ one byte:
 | Class or relid | What | Key in RocksDB | Kind |
 | --- | --- | --- | --- |
 | relid `0x0001` | delta rows | `0x01 ‖ 0x0001 ‖ be64(_id)` | chained: the keyless row store as it is |
-| relid `0x0002` | delete markers | `0x00 ‖ 0x0002 ‖ be64(rg_id) ‖ ver ‖ be32(rno) ‖ ~wts ‖ ~seq` | versioned |
-| relid `0x0003` | validmaps | `0x00 ‖ 0x0003 ‖ be64(rg_id) ‖ ver ‖ ~wts ‖ ~seq` | versioned |
+| relid `0x0003` | deletes entries | `0x00 ‖ 0x0003 ‖ be64(rg_id) ‖ ver ‖ ~wts ‖ ~seq` | versioned |
 | relid `0x0004` | filter keys | `0x00 ‖ 0x0004 ‖ be64(rg_id) ‖ ver ‖ be16(attnum + 1) ‖ ~wts ‖ ~seq`; the `_id` CG's is 0 | versioned |
 | relid `0x0005` | RG lock names | `0x00 ‖ 0x0005 ‖ be64(rg_id)`; never written | a lock-table name only |
 | relid `0x0006` | stats keys | `0x00 ‖ 0x0006 ‖ be64(rg_id) ‖ ver ‖ ~wts ‖ ~seq` | versioned |
@@ -257,13 +255,19 @@ one byte:
   between.
   `TRUNCATE` and `DROP TABLE` erase no key: the table's old
   store goes, with its directory of files (§14).
-- **A marker names its version.** A version renumbers its rows:
-  `rno` 899 of version 1 is not `rno` 899 of version 0. A scan of
-  a version reads the markers of its own `(rg_id, ver)` alone.
-- **The value of a marker is empty.** The value of a validmap is
-  a plain bitmap of the version's row count; a version with no
-  validmap key has no bit set. It is mostly zeros, which
-  RocksDB's block compression makes nearly free.
+- **A deletes entry names its version.** A version renumbers its
+  rows: `rno` 899 of version 1 is not `rno` 899 of version 0. A
+  scan of a version reads the entry of its own `(rg_id, ver)`
+  alone.
+- **The value of a deletes entry** is a format byte, 1, the be32
+  count of the rows deleted, and the validmap. Bit `rno % 8` of
+  its byte `rno / 8` is row `rno`'s. It is as long as its last
+  bit set needs, at most 1,250 bytes for 10k rows. A version with
+  no entry has no row deleted. A reader of the count alone
+  decodes no bit.
+- **A reader makes a byte of each bit** (`validmap_flags()`):
+  `TY_VEC_NOTVALID` for a deleted row, else 0, as the flags of
+  ty's vectors are.
 - **The RG lock's key is a lock-table name only**
   (`sm1::lock_row` with relid `0x0005`). One name covers every
   version of the RG. No key of data has this name, so a lock on
@@ -292,6 +296,10 @@ RG key.
 
 The value is about 50 bytes for each column. A table of 30
 columns has RG keys of about 1.5 KB.
+
+A scan decodes the zonemaps of the columns that it reads or has a
+bound on, and skips the others (`rg_meta_decode`): to decode every
+zonemap of a wide table costs more than to read its RG keys.
 
 ### 4.5 File sets
 
@@ -505,8 +513,8 @@ These follow and need no field:
 - **A string type has no NaN and no infinity.** Its `in` takes
   any text, so `'NaN'` and `'Infinity'` are values as any other,
   in min and max (`has_specials` in `sm2/src/col/cg.cc`).
-- **`count(*)` of an RG** is its row count less its visible
-  delete markers.
+- **`count(*)` of an RG** is its row count less the
+  count of its deletes entry.
 - **An annexed value's key is cut to 32 bytes** in min and max,
   from the whole value when it is written (`sm2::cg_annex_key`).
   Cutting keeps order, so a cut min is still a lower bound; a min
@@ -615,7 +623,8 @@ of the version that it rewrites (§11.2).
   in place make RGs of fewer than 10k rows. One row is at most
   about 3.2 MB in place, so an RG has at least about 40 rows.
 - **An RG is a scan's unit**, as a page is to PostgreSQL's
-  `heapgetpage()`: a scan reads an RG and applies its markers.
+  `heapgetpage()`: a scan reads an RG and applies its deletes
+  entry.
 - **An RG is not a page of the cost model.** It holds 10k rows,
   and a page of PostgreSQL holds about 100. Counted as pages,
   RGs would make a scan look 100 times cheaper than it is, and
@@ -651,7 +660,7 @@ of the version that it rewrites (§11.2).
   to `rg_id`.
 - **The `_id` ranges of RGs can overlap.** An updated row has a
   dead copy in an old RG, and a later seal puts its new version
-  into a new RG. The validmaps and markers decide which copy is
+  into a new RG. The deletes entries decide which copy is
   live.
 - **A row's place is its position in a version**, `(rg_id, ver,
   rno)`. It is not stable: RG compaction renumbers a version's
@@ -670,17 +679,13 @@ its `_id` CG:
 5. Read its `_id` CG alone. Find `n` by a binary search if the
    CG is sorted, else by a walk row by row. No `n`: skip the
    version.
-6. Read the delete marker of `n`'s `rno`, then the version's
-   validmap. A marker, or the `rno`'s bit, is a dead copy: skip
-   the version.
+6. Read the version's deletes entry. The bit of `n`'s `rno` is
+   a dead copy: skip the version.
 7. The row is live here. For a read of the row (`col_read`), read
    the other CGs of the version, and decode the row at `rno`.
 
 - **Steps 1 to 4 and 6 read RocksDB alone.** An RG that holds
-  only a dead copy costs its `_id` CG and two reads of RocksDB.
-- **The marker is read before the validmap.** A fold erases the
-  marker and sets the bit in one commit (§11.1). In this order, a
-  read of the newest state sees one or the other.
+  only a dead copy costs its `_id` CG and one read of RocksDB.
 - **The read of the RG keys reads every RG key**, so a lookup
   still costs in proportion to the RGs of the table.
 - **A CG is read and decoded whole**, for the one row it gives.
@@ -749,19 +754,21 @@ costs a test of each bit below `rno_0` in each.
 | Statement | The row is in the delta store | The row is in a version of an RG |
 | --- | --- | --- |
 | `INSERT` | a new `_id`; `insert_new` at its delta key | — |
-| `DELETE` | a tombstone at its delta key | a delete marker at the row's newest place |
-| `UPDATE` | a new version at its delta key | a delete marker at the row's newest place, and the new version at delta key `_id` |
+| `DELETE` | a tombstone at its delta key | the row's bit in the deletes entry of its newest version |
+| `UPDATE` | a new version at its delta key | the row's bit in the deletes entry of its newest version, and the new version at delta key `_id` |
 
-**Every lock and check stays at the row.** A write of a row of
-an RG, at the place its snapshot sees (`mark_deleted` in
+**A transaction holds the deletes of each version it writes in
+memory** (`rg_deletes_t` in `sm3/src/catalog/internal.h`), as two
+bitmaps: `base`, the rows that others had deleted when it took the
+RG's lock, and `own`, the rows it deleted. A write of a row of an
+RG, at the place its snapshot sees (`mark_deleted` in
 `sm3/src/table/table.cc`):
 
-1. Take the row's exclusive lock on its delta key `_id`, as any
-   write does. A second writer, or a `FOR UPDATE` holder, is
-   waited for.
-2. Take IX on the RG (§9.1). It waits while the fold, RG
-   compaction or elimination holds X, and keeps them out to the
-   commit.
+1. Take X on the RG (§9.1). It waits for another writer of the
+   RG, and for RG compaction or elimination, and keeps them out
+   to the commit.
+2. Take the row's exclusive lock on its delta key `_id`, as any
+   write does. A `FOR UPDATE` holder is waited for.
 3. Read the RG's newest version at the newest state
    (`newest_place`):
    1. It is the version the snapshot sees: the newest place is
@@ -770,57 +777,93 @@ an RG, at the place its snapshot sees (`mark_deleted` in
    2. It is newer, and the snapshot sees the place's version: map
       the `rno` (§8.1). A row in the newest version's dropped
       set was deleted or updated since: the write fails as over
-      another's marker (step 6).
+      another's delete (step 5).
    3. It is newer, and the snapshot does not see the place's
       version, as for a place an earlier transaction read: find
       the row by its `_id`, at the newest state.
    4. The RG has no version: it is eliminated. Write the row at
       its delta key, as for a row of the delta store, where it is
       a moved-in version or a newer one (§11.3).
-4. Read the newest version's validmap at the newest state. A bit
-   set means the row was deleted or updated, and folded: the write
-   fails as over another's marker (step 6), `SM_ERR_CONFLICT` above
-   READ COMMITTED, `SM_ERR_UPDATED` or `SM_ERR_NOTFOUND` at READ
-   COMMITTED. A bit the snapshot sees, above READ COMMITTED, is
-   `SM_ERR_NOTFOUND`.
-5. Insert the delete marker at the newest place, a versioned key,
-   as a unique index entry is. First-committer-wins applies to it
-   as to any key. If the newest place is not the snapshot's,
-   insert a shadow marker at the snapshot's place too.
-6. A marker there already: if the running statement put it, the
-   statement changed the row already: the marker's lock, taken as
-   a row read, fails with `SM_ERR_SELFMODIFIED`, which digres
-   skips, as for a row store table. Otherwise, at READ COMMITTED,
-   the row was deleted since (`SM_ERR_NOTFOUND`), or updated
-   since, with its new version in the delta store
-   (`SM_ERR_UPDATED`, which the caller answers by a read of the
-   newest version).
+4. At the transaction's first write of the version, read its
+   deletes entry at the newest state into `base`
+   (`col_hold_deletes`). Above READ COMMITTED, an entry other
+   than the one the snapshot sees is `SM_ERR_CONFLICT`: another
+   transaction deleted a row of this version since. If the newest
+   place is not the snapshot's, do so for the snapshot's version
+   too.
+5. Test the row's bit (`need_live`):
+   1. In `own`, and not in the entry the statement sees: the
+      statement changed the row already, `SM_ERR_SELFMODIFIED`,
+      which digres skips, as for a row store table.
+   2. In `own` otherwise, or in `base` at READ COMMITTED: the row
+      was deleted (`SM_ERR_NOTFOUND`), or updated, with its new
+      version in the delta store (`SM_ERR_UPDATED`, which the
+      caller answers by a read of the newest version).
+   3. In `base` above READ COMMITTED: `SM_ERR_NOTFOUND`.
+6. Set the bit in `own` (`col_put_delete`), and the bit at the
+   snapshot's place, if it is another.
 
-- **First-committer-wins judges at the newest place.** Two
-  writers of one row, of any snapshots, meet at one marker key.
-- **A shadow marker is for the writer's own reads.** It commits
-  after every snapshot that sees its version, except the
-  writer's. So no other transaction sees it. It needs no lock: X
-  on the row's `_id` covers it.
+**The entry is written once a statement** (`col_flush_deletes`):
+`base` and `own` together, at the end of the statement. So a
+statement that deletes 2,000 rows of an RG writes one entry, and
+not 2,000. The entry is also written before a statement inside
+begins or ends, at a savepoint, before the commit and the
+prepare, and at once if no statement runs.
+
+- **A statement does not see its own deletes**, as they are not
+  written yet, or are written past its mark
+  ([`XCTMGR.md`](XCTMGR.md)).
+- **The write runs in a statement of sm1's own**, inside the one
+  that runs. sm1 refuses a second write of a key by one
+  statement, and a statement can write its entry twice: before a
+  statement inside it, and at its end.
+- **At READ COMMITTED, sm1 can answer the write with
+  `SM_ERR_UPDATED`**: another transaction committed the entry
+  since this one began. `base` has that commit already, as it was
+  read under X. So the write reads the newest entry, as sm1 asks,
+  and goes again.
+- **At REPEATABLE READ, first-committer-wins judges the version,
+  not the row.** A write of any row of a version fails if another
+  transaction deleted any row of it since the snapshot. A write
+  over the newest entry would show the transaction the deletes
+  that its snapshot must not see.
+- **A bit at the snapshot's place is for the writer's own
+  reads.** It commits after every snapshot that sees its version,
+  except the writer's. So no other transaction sees it.
+- **At READ COMMITTED, a statement's own entry brings `base` with
+  it.** A read after `sm_stmt_advance`, which keeps the
+  statement's snapshot and shows it its own writes, sees the rows
+  that others had deleted when the write took the RG's lock.
+  **So it can miss a row**: one of that RG that another
+  transaction updated after the snapshot. The old copy is deleted
+  in the entry, and the new version is too new for the snapshot.
+  This is accepted. digres does not do it: each of its commands
+  takes a new snapshot, and its one `sm_stmt_advance` in a
+  statement, in `CREATE TABLE AS`, comes before any write of a
+  row. The next statement sees the row, and REPEATABLE READ is
+  not affected.
 - **A write by `_id` alone hides the row too.** After it writes
   the row at its newest place, or over a moved-in version that
   its snapshot does not see (`sm1::wrote_over_moved_in`), it
   finds the place its snapshot sees the row at. A place other
-  than the one it wrote gets a shadow marker (`shadow_seen`).
+  than the one it wrote gets a bit there too (`hide_seen`).
 - **A delete older than the seal hides the delta row.** A writer
   whose snapshot is older than the seal of the row reads the row
-  in the delta store, live, and deletes it by its marker in
+  in the delta store, live, and deletes it by its bit in
   version 0, which its snapshot cannot see. So it puts a tombstone
   of its own over the seal's (`sm2::rel_hide_sealed`), in one
   write, as a statement may change a row only once. Another
   transaction sees a plain tombstone over the
-  seal's, and the marker in version 0. An update needs none: its
+  seal's, and the bit in version 0. An update needs none: its
   new version at the delta key hides the old one.
 - **An update of a row in an RG writes two keys in one
   transaction.** The delta key may hold a sealed tombstone. The
   insert goes in over it, as over any tombstone.
-- **A savepoint rollback undoes markers and delta writes** with
-  the undo list, as for any key.
+- **A savepoint rollback undoes the deletes and the delta
+  writes.** The entry and the delta rows go with the undo list,
+  as for any key. In memory, `col_undo_deletes` clears each bit
+  set since the savepoint, and drops each version first written
+  since.
 - **A wide update copies whole rows into the delta store.** The
   seal later puts them into new RGs.
 
@@ -838,39 +881,43 @@ space is `_id` space.
 table's chained store, wherever the row is. A move never
 takes a lock's row away.
 
-**RG locks.** A writer of a row of an RG takes IX on the RG's
-lock name (§4.3). The jobs of the sealer that change an RG take
-X, NOWAIT, and give up on a conflict. The lock modes are sm1's
-([`LOCKMGR.md`](LOCKMGR.md) §1.4).
+**RG locks.** A writer of a row of an RG takes X on the RG's lock
+name (§4.3), to its commit. So writers of one RG wait for each
+other, as they share its deletes entry. The jobs of the sealer
+that change an RG take X, NOWAIT, and give up on a conflict. The
+lock modes are sm1's ([`LOCKMGR.md`](LOCKMGR.md) §1.4).
 
 | Action | Table | RG | Row |
 | --- | --- | --- | --- |
 | `INSERT` | IX | none | none: the `_id` is new |
-| `DELETE`, `UPDATE` of a row of an RG | IX | IX | X on delta key `_id` |
+| `DELETE`, `UPDATE` of a row of an RG | IX | X | X on delta key `_id`, after the RG's |
 | `DELETE`, `UPDATE` of a delta row | IX | none | X on delta key `_id` |
 | `FOR UPDATE`, `FOR SHARE` | IX, IS | none | X, S on delta key `_id` |
 | plain `SELECT` | IS | none | none |
 | the seal | IX | none | a try of X on each row's delta key; a holder's row is passed over |
-| the fold, RG compaction | IX | X, NOWAIT | none |
+| RG compaction | IX | X, NOWAIT | none |
 | elimination | IX | X, NOWAIT | a try of X on each row's delta key; a holder makes it give up |
 | the cleanup | IX | none | none |
 
-- **NOWAIT keeps the sealer out of deadlocks.** A writer takes
-  only IX at the RG, and IX is compatible with IX. The sealer's
+- **NOWAIT keeps the sealer out of deadlocks.** The sealer's
   jobs never wait.
-- **A writer checks the newest version after IX.** A writer can
-  wait for IX while RG compaction or elimination holds X, and get
-  it after that commits. So after IX, it reads the RG's newest
-  version (§9 step 3).
-- **A writer checks the validmap's bit after IX.** The fold
-  erases a marker after it sets the bit. A writer that came to
-  the row by its `_id`, after a join or a sort, could insert a
-  marker over that erase and act on a row that is gone. The
-  writer holds IX, so no fold runs between its check and its
-  insert.
-- **A prepared transaction keeps its IX**, so the sealer's jobs
-  give up on its RG until `COMMIT PREPARED` or `ROLLBACK
-  PREPARED`.
+- **The RG's lock comes before the row's.** A writer that held a
+  row and waited for the RG would deadlock with the RG's holder,
+  when that one comes to the same row. A write by `_id` alone
+  finds the row's RG first, takes both locks, and finds the row
+  again if it is no longer live there (`col_write`,
+  `col_live_at`).
+- **Two deadlocks stay possible**, as between any two writers,
+  and the Lock Manager ends them: two transactions that write
+  two RGs in opposite orders, and a `FOR UPDATE` of a row, which
+  takes no lock on the RG, and then a write of it.
+- **A writer checks the newest version after X.** A writer can
+  wait for X while RG compaction or elimination holds it, and get
+  it after that commits. So after X, it reads the RG's newest
+  version (§9).
+- **A prepared transaction keeps its X**, so the sealer's jobs
+  give up on its RG, and other writers of it wait, until `COMMIT
+  PREPARED` or `ROLLBACK PREPARED`.
 
 **No SERIALIZABLE transaction uses a column store table.** A
 read or a write of one in a SERIALIZABLE transaction fails with
@@ -879,9 +926,9 @@ supported, SQLSTATE `0A000`. A column store table is for
 analytics, which runs at READ COMMITTED or REPEATABLE READ. The
 refusal frees the Column Store from SSI:
 
-- A scan takes no SIREAD lock, so pruning, the merge of delete
-  markers, and a later batch interface need no lock rule.
-- A delete of a row in an RG, which writes a marker and no
+- A scan takes no SIREAD lock, so pruning, the read of the
+  deletes entry, and a later batch interface need no lock rule.
+- A delete of a row in an RG, which writes a deletes entry and no
   delta key, needs no report to SSI of the delta key.
 - A bulk load needs no report of the `_id`s of its RGs.
 - A move of a row never meets a SIREAD lock.
@@ -949,7 +996,7 @@ begins and ends.
    added (§5.4). Before the first file, sm1 records `(rg_id, 0)`
    as pending (§13).
 5. Put the RG key, a filter key for each CG, and the stats key
-   (§6.4). The new version has no validmap.
+   (§6.4). The new version has no deletes entry.
 6. Erase the TOAST chunks of the rows taken, at once. A
    snapshot older than the seal's commit still sees them.
 7. Commit. sm1 then erases the pending key.
@@ -990,7 +1037,7 @@ version keeps its flags when it moves to OLD. In the write path
   `prev`. It does not judge against the seal's commit.
 - **A writer that passes that check gets `SM_ERR_SEALED`.** The
   Column Store then finds `_id` in the RGs, and writes the
-  delete marker, and the new version for an update.
+  row's bit, and the new version for an update.
 - **At READ COMMITTED**, a writer that waited on the seal finds
   the committed sealed tombstone, and follows `_id` in the
   same way.
@@ -1010,7 +1057,8 @@ UPDATE ev SET amount = 4 WHERE _id = 900;
     -- Delta key 900: a sealed tombstone at 105. Under it, the
     -- version committed at 80 <= 100: no conflict.
     -- SM_ERR_SEALED: find _id 900 in RG 1.
-    -- Write the marker (rg 1, _id 900) and delta key 900.
+    -- Set the row's bit in the deletes entry of RG 1, and write
+    -- delta key 900.
 ```
 
 ### 10.3 Isolation of the seal
@@ -1025,7 +1073,7 @@ no rw-edge.
 - **A seal job runs on the sealer of sm3**
   (`sm3/src/colstore/sealer.cc`): one worker thread for each
   catalog, with a queue of jobs, as the btree reaper has its
-  own: a seal of a table, and a fold, an RG compaction or an
+  own: a seal of a table, and an RG compaction or an
   elimination of a version (§11.5). A job is queued once until it
   starts. The cleanups wait in a set of their own, tried each
   second (§11.4). It has its own thread, not one of the reapers'
@@ -1041,7 +1089,7 @@ no rw-edge.
   its own, and hands them to the sealer at its commit, so a seal
   never starts before the rows it is to take are committed. A
   rollback to a savepoint drops what was counted since it, and so
-  for the delete markers of §11. At 10k rows or 128 MB the table
+  for the deleted rows of §11. At 10k rows or 128 MB the table
   is queued, and both counts start again at 0. A delete of a delta
   row does not take its row off the count, so the job can find too
   few rows: it then puts the rows it found back into the count,
@@ -1090,40 +1138,23 @@ many dead rows. They are GC, not a write path. Each is a job of
 the sealer (§10.4), in a READ COMMITTED transaction of its own
 (§10.3), at the newest committed state, and each holds X on the
 RG, NOWAIT (§9.1): a writer of the RG makes it give up. The
-commit that queues a job sets the RG's count of markers for it
-back to 0. So the RG is queued again only when 2,000 more
-markers are committed on it (100 for the fold), or when a scan
-meets it.
+commit that queues a job sets the RG's count of deleted rows back
+to 0. So the RG is queued again only when 2,000 more deletes are
+committed on it, or when a scan meets it.
 
 | Job | When | What |
 | --- | --- | --- |
-| the fold | markers of 1% of a version's rows | the markers into the version's validmap |
 | RG compaction | 20% of a version's rows dead, versions 0 to 2 | the next version, with the live rows alone |
 | elimination | 20% of version 3's rows dead, or an RG under half of its version 0's rows live | the live rows into the delta store |
-| the cleanup | no snapshot sees an old version | its markers and validmap erased |
+| the cleanup | no snapshot sees an old version | its deletes entry erased |
 
-### 11.1 The fold
+### 11.1 The threshold
 
-1. Take X on the RG, NOWAIT.
-2. Read the version's validmap and markers at the newest state.
-3. Put a new validmap: the old bits, and a bit for each marker.
-4. Erase each marker that step 2 read.
-5. Commit. The lock is held to the commit.
-
-- **The fold threshold is the most markers a scan reads for a
-  version**: 100 of 10k. A scan reads a version's validmap, one
-  key, and then each of its markers, one key each. A fold writes
-  a new validmap version, 1,250 bytes, that stays until the
-  watermark passes it. So a lower threshold makes scans cheaper,
-  and costs more folds.
-- **The fold needs no watermark.** It holds X on the RG, so no
-  marker is in flight. A snapshot older than the fold still sees
-  the old validmap and the markers, as its put and erases are
-  versions.
-- **Markers stay per row.** sm1 makes the uncommitted version of
-  a key its lock ([`MVCC_OVERVIEW.md`](MVCC_OVERVIEW.md) §5.1).
-  If writers wrote the validmap, a delete would lock the whole RG
-  to its commit.
+- **An RG is rewritten at 20% of a version's rows dead.** Below
+  it, the dead rows cost a scan less than a rewrite of the RG
+  costs.
+- **No job runs below the threshold.** A scan reads one deletes
+  entry of a version, whatever the count of its dead rows is.
 
 ### 11.2 RG compaction into the next version
 
@@ -1131,7 +1162,7 @@ meets it.
 of 0 to 2:
 
 1. Take X on the RG, NOWAIT.
-2. Read version `v`'s RG key, validmap and markers at the newest
+2. Read version `v`'s RG key and deletes entry at the newest
    state: its dead rows. `D_{v+1}` is `D_v` with the dead rows
    mapped to version 0.
 3. Write every CG of version `v+1`, with the live rows alone, in
@@ -1142,23 +1173,24 @@ of 0 to 2:
    `(rg_id, v+1)`, and `(rg_id, v)` stays as it is.
 4. Put the RG key of `(rg_id, v+1)`, with its zonemap and
    `D_{v+1}`, its filter keys and its stats key. The new version
-   has no validmap.
+   has no deletes entry.
 5. Erase the RG key of `(rg_id, v)`, its filter keys and its
    stats key.
 6. Commit; then give the sealer a cleanup of `(rg_id, v)`
    (§11.4).
 
-- **A snapshot older than the commit reads version `v`**, and
-  its markers, which step 5 does not erase. A newer one reads
+- **A snapshot older than the commit reads version `v`**, and its
+  deletes entry, which step 5 does not erase. A newer one reads
   version `v+1`. RG compaction does not wait for old snapshots,
-  and a reader takes no lock: analytic queries are long, and
-  they would hold back a compaction that waited for them.
+  and a reader takes no lock: analytic queries are long, and they
+  would hold back a compaction that waited for them.
 - **No row lock is tried.** A row lock is on the row's `_id`,
   which the next version keeps. A `FOR SHARE` or `FOR UPDATE`
   holder keeps its lock, and does not stop RG compaction.
 - **A writer older than the compaction** maps its `rno` (§8.1),
-  writes the marker at the newest place, and a shadow marker at
-  its own (§9).
+  and sets a bit at the newest place and one at its own (§9). It
+  conflicts if a row of the version it sees was deleted since its
+  snapshot.
 - **Every CG is written again.** The new version holds no dead
   row. Its `_id` CG stays in order if the old one was.
 
@@ -1196,8 +1228,8 @@ row's content, so it must not fail a user's transaction:
   `sm1::chain_read_latest` returns it.
 - **A writer older than it is told**
   (`sm1::wrote_over_moved_in`): the write went over a moved-in
-  version that its snapshot does not see. The writer puts a
-  shadow marker at the place its snapshot sees the row at (§9).
+  version that its snapshot does not see. The writer sets a bit
+  at the place its snapshot sees the row at (§9).
 - **The Garbage Collector** treats it as any version.
 
 - **The rows are written twice**, into the delta store now, and
@@ -1205,7 +1237,7 @@ row's content, so it must not fail a user's transaction:
   10,000 rows are left by then. A scan queues a version when a
   fifth of its own rows are dead: 10,000, then 8,000, 6,400,
   5,120, and 4,096 live, which is under half. A commit queues
-  the RG at each 2,000 markers: 10,000, then 8,000, 6,000, and
+  the RG at each 2,000 deletes: 10,000, then 8,000, 6,000, and
   4,000 live.
 - **An RG under half live is eliminated** at any version. Its
   rows wait in the delta store, as rows, until the next seal
@@ -1217,43 +1249,40 @@ row's content, so it must not fail a user's transaction:
 
 ### 11.4 The cleanup of an old version
 
-A version's markers and validmap outlive its RG key: a snapshot
-that sees the version reads them, and a writer of that snapshot
-can add a shadow marker. The cleanup (`col_cleanup`):
+A version's deletes entry outlives its RG key: a snapshot that
+sees the version reads it, and a writer of that snapshot can
+write it. The cleanup (`col_cleanup`):
 
 1. Ask sm1 whether the version's `_id` filter key is settled
    gone (`sm1::read_settled_versioned`): its newest version is a
    committed erase at or below the GC watermark. RG compaction
    and elimination erase it in the commit that erases the RG key,
    so no snapshot then sees the version. If not, keep the hint.
-2. Erase each marker of the version, shadow markers included, and
-   its validmap, at the newest state. Commit.
+2. Erase the version's deletes entry, at the newest state.
+   Commit.
 
-- **The erases are versions**, as any erase. The compaction
-  filter drops them and the keys under them later.
+- **The erase is a version**, as any erase. The compaction filter
+  drops it and the key's versions under it later.
 - **sm1 needs no new call.** `sm1::read_settled` cannot judge a
   file set key, of class `0x05`. The filter key is a versioned
   key, and its erase commits with the RG key's.
 - **A prepared writer holds the watermark back**, across a
-  restart too, so the cleanup waits for its shadow marker.
+  restart too, so the cleanup waits for its write of the entry.
 - **A restart loses the hints.** The sealer's first pass finds
-  each old version with markers or a validmap left, and no RG
-  key (`col_orphans()`), and gives each a hint. It tries a table
+  each old version with a deletes entry left, and no RG key
+  (`col_orphans()`), and gives each a hint. It tries a table
   that is locked again each second (§10.4).
 
 ### 11.5 When the jobs run
 
-- **A commit counts** the delete markers it committed on each
-  version, in memory; a prepared transaction's at its `COMMIT
-  PREPARED`, as its rows' (§10.4). At 1% of a full RG's rows it
-  queues a fold; at 20%, 2,000, a job that compacts or
-  eliminates. Below 20%, the dead rows cost a scan less than a
-  rewrite of the RG costs.
-- **A scan counts too.** A scan reads each version's validmap
-  and markers, so it counts them at no cost, and queues a job
-  at 20% of that version's rows, or a fold at 1%. The counts in
-  memory start at 0 when the database opens, and a scan catches
-  what they miss.
+- **A commit counts** the rows it deleted from each version, in
+  memory; a prepared transaction's at its `COMMIT PREPARED`, as
+  its rows' (§10.4). At 20% of a full RG's rows, 2,000, it queues
+  a job that compacts or eliminates.
+- **A scan counts too.** A scan reads each version's deletes
+  entry, so it has the count at no cost, and queues a job at 20%
+  of that version's rows. The counts in memory start at 0 when
+  the database opens, and a scan catches what they miss.
 - **The job decides** (`rg_plan()` in
   `sm3/src/colstore/sealer.cc`): an RG under half of its
   version 0's rows live is eliminated, as version 0 was a full
@@ -1336,12 +1365,11 @@ A scan at a snapshot:
    there is no match. An RG that a zonemap skips costs no read.
 4. Reads the CGs that the query needs, from the local cache or
    from S3.
-5. Reads the version's validmap, and its delete markers under
-   `0x0002 ‖ be64(rg_id) ‖ ver`, into a bitmap of dead rows
-   (`col_dead`), and skips each row whose `rno` is set. The
-   bitmap is a selection vector for a later columnar executor.
-6. Queues a fold of the version at markers of 1% of its rows, or
-   a job that compacts or eliminates it at 20% dead (§11.5).
+5. Reads the version's deletes entry into a byte for each row
+   (`col_dead`), and skips each row whose byte is set. The bytes
+   are a selection vector for the columnar executor.
+6. Queues a job that compacts or eliminates the version at 20%
+   dead (§11.5).
 7. Scans the delta store, as a keyless row store table.
 
 The RG keys of step 1 and the delta store of step 7 are read at
@@ -1351,7 +1379,7 @@ statement's snapshot is that one. With no statement, the scan
 opens both in a statement of its own (`at_one_snapshot()` in
 `sm3/src/colstore/colstore.h`). The delta store's cursor keeps
 that snapshot after the statement ends. The scan keeps the
-statement, and reads each RG's filter keys, validmap and markers
+statement, and reads each RG's filter keys and deletes entry
 in it (`at_snapshot()`). At the newest state, a row updated
 after the opens would be dead in its RG and missing from the
 delta store. A sample for `ANALYZE` (§12.1) runs in one such
@@ -1364,7 +1392,7 @@ file.
 
 | Statistic | How |
 | --- | --- |
-| row count | exact: the row counts of the RG keys, less their dead rows, the bits of their validmaps and their markers, plus the delta store's count |
+| row count | exact: the row counts of the RG keys, less the counts of their deletes entries, plus the delta store's count |
 | distinct counts | the sketches of every RG, merged for each column |
 | null fraction, most common values, histogram, correlation | the rows that the RGs store, less the dead ones: all of them, or `300 * target` at random; their order is that of the RGs and of the `rno`s |
 | the size, for `relpages` | the bytes of the delta store and of every CG, from the RG keys |
@@ -1782,7 +1810,7 @@ CG refuses a pointer that is not an annex pointer with its key.
    update's new version counted.
 6. RG compaction: the live rows rewritten into the next version;
    the give-up on a writer; a writer older than one compaction,
-   and than two; the trigger at 20%; the fold; the cleanup; the
+   and than two; the trigger at 20%; the cleanup; the
    elimination of version 3 and of an RG under half live, with
    writers older than it, by place and by `_id`.
 7. `ANALYZE`: the sample of the rows that the RGs store; the stats
@@ -1816,7 +1844,7 @@ CG refuses a pointer that is not an annex pointer with its key.
 16. A second delete or update of a row of an RG in one statement
     fails with `SM_ERR_SELFMODIFIED`; in the next statement, the
     first one's result is seen.
-17. A prepared transaction's delta rows and delete markers count
+17. A prepared transaction's delta rows and deleted rows count
     toward the seal and RG compaction at its `COMMIT PREPARED`,
     and not after `ROLLBACK PREPARED`.
 18. A value past 2,048 bytes is taken, and `ADD COLUMN` refuses a
@@ -1825,15 +1853,18 @@ CG refuses a pointer that is not an annex pointer with its key.
     past a load's last RG leave no annex; RG compaction copies
     annexed values; an update by name and elimination write
     values, not annex pointers; an RG full at its bytes in all.
-19. The fold: markers into the validmap, which every snapshot
-    agrees on; it gives up on a writer, and writers of one RG do
-    not wait for each other; a write of a folded row fails as of
-    a deleted one; the sealer folds at 1%.
+19. The deletes entry: the flags of a version's deleted rows; a
+    snapshot older than a delete reads the older entry; writers
+    of one RG wait for each other and do not deadlock on a row of
+    it; a REPEATABLE READ writer of an RG that another wrote
+    since its snapshot conflicts, and a READ COMMITTED one keeps
+    both deletes; a rollback to a savepoint, a statement inside a
+    statement, and a second delete in one.
 20. RG compaction into the next version: an old snapshot reads
     the version it saw; a writer older than one compaction, and
     than two, deletes the right row and no longer sees it; two
     writers on each side of a compaction conflict.
-21. The cleanup: an old version's markers go once no snapshot
+21. The cleanup: an old version's entry goes once no snapshot
     sees it, and not before; it waits for a prepared writer
     across a restart; the sealer's first pass finds an old
     version that a restart left.
@@ -1845,7 +1876,7 @@ CG refuses a pointer that is not an annex pointer with its key.
 23. A delete by a writer older than the seal hides the delta row,
     and an update's new version hides the old one; the newest
     version of a sealed row is read from its RG; a READ COMMITTED
-    write of a row updated since and folded is `SM_ERR_UPDATED`;
+    write of a row updated since is `SM_ERR_UPDATED`;
     an RR write by `_id` of a row deleted since conflicts; a write
     by `_id` of a row an elimination moves back meanwhile
     (`col_write_hook`) is written there, not lost; an elimination
@@ -1866,8 +1897,9 @@ CG refuses a pointer that is not an annex pointer with its key.
     prepared before `COMMIT PREPARED`; READ COMMITTED writers of the
     same rows, retried after `SM_ERR_UPDATED` as digres retries,
     which end as one after the other; a REPEATABLE READ writer of
-    any row, whose write fails with `SM_ERR_CONFLICT` exactly on a
-    row changed since, and ANALYZE's count of live rows exact after
+    any row, whose write fails with `SM_ERR_CONFLICT` on a row
+    changed since, and else only on an RG deleted from since; and
+    ANALYZE's count of live rows exact after
     each round. `SM3_SEED` picks another workload, `SM3_SEALER`
     runs the sealer's own jobs too, and `SM3_TOAST` writes values
     out of line.
@@ -1892,36 +1924,38 @@ counted toward the seal; two loads prepared across a restart,
 one committed and one aborted; bounds on a text column, with
 `"NaN"` and `"-Infinity"` as text in an RG; a
 prepared transaction's inserts sealed after `COMMIT PREPARED`;
-the fold; RG compaction into the next version, with a REPEATABLE
-READ writer older than it; elimination of an RG under half live,
-with a writer older than it; a `FOR SHARE` holder across an RG
+a second delete of a row; RG compaction into the next version,
+and a REPEATABLE READ writer older than its deletes, which
+conflicts; elimination of an RG under half live,
+with such a writer too; a `FOR SHARE` holder across an RG
 compaction, which keeps its lock.
 `rel/test/test_colstore_jobs.rel` runs the sealer's jobs by hand
-(`fold-rg`, `compact-rg`, `eliminate-rg`, `cleanup-rg`), on RGs of
-1,000 rows (`set-rg-rows`), and reads each version's dead rows and
-markers (`row-groups`, `markers-of`): the fold, with a snapshot
-older than it; the fold's give-up on a writer; a delete of a folded
-row; RG compaction into versions 1 to 3, with a writer older than
-two of them; the elimination of version 3, with an older writer's
-update by name (`update-at`) and the cleanup that waits for it; a
-`FOR SHARE` holder, which stops elimination and not RG compaction;
-`SM_ERR_CONFLICT` and `SM_ERR_UPDATED` for a row changed since; a
-prepared delete across a restart; a delete older than the seal,
-in a statement too.
-`rel/test/test_colstore_bytes.rel` gives RGs full at 100 wide
-rows' bytes (`set-rg-bytes`): too few bytes seal nothing; a
+(`compact-rg`, `eliminate-rg`, `cleanup-rg`), on RGs of 1,000
+rows (`set-rg-rows`), and reads each version's dead rows
+(`row-groups`, `deletes-of`): the deletes entry, with a snapshot
+older than it; writers of one RG, which wait at READ COMMITTED
+and conflict at REPEATABLE READ, and hold off RG compaction; a
+delete of a deleted row; RG compaction into versions 1 to 3, with
+a writer older than two of them; the elimination of version 3,
+with an older writer's update by name (`update-at`) and the
+cleanup that waits for it; a `FOR SHARE` holder, which stops
+elimination and not RG compaction; `SM_ERR_CONFLICT` and
+`SM_ERR_UPDATED` for a row changed since; a prepared delete
+across a restart; a delete older than the seal, in a statement
+too. `rel/test/test_colstore_bytes.rel` gives RGs full at 100
+wide rows' bytes (`set-rg-bytes`): too few bytes seal nothing; a
 commit that makes them enough queues the seal; the rows past a
-full RG stay in the delta store.
-`rel/test/test_toast.rel`, with TOAST on: 10k rows of values of
-2,000 bytes inserted one at a time, sealed by the seal's job,
-read back whole; a value of 2,049 bytes taken; a REPEATABLE
-READ session older than an RG's elimination deletes and updates
-rows whose values elimination put out of line again.
-`rel/test/test_colannex.rel`, with TOAST on: values of 2,048 and
-2,049 bytes, 5 MB and 100 MB through the seal, read back; RG
-compaction under an older snapshot, which reads the old version;
-an update by name; elimination; an aborted load and one rolled
-back to a savepoint leave no annex file; a rewrite.
+full RG stay in the delta store. `rel/test/test_toast.rel`, with
+TOAST on: 10k rows of values of 2,000 bytes inserted one at a
+time, sealed by the seal's job, read back whole; a value of 2,049
+bytes taken; a REPEATABLE READ session older than an RG's
+elimination deletes and updates rows whose values elimination put
+out of line again. `rel/test/test_colannex.rel`, with TOAST on:
+values of 2,048 and 2,049 bytes, 5 MB and 100 MB through the
+seal, read back; RG compaction under an older snapshot, which
+reads the old version; an update by name; elimination; an aborted
+load and one rolled back to a savepoint leave no annex file; a
+rewrite.
 
 `dg/test/columnar.sql`: `CREATE TABLE ... WITH (storage =
 columnar)`; the warnings of §14.1 but `EXCLUDE`'s, and the `NOT
@@ -1993,12 +2027,12 @@ is decided. §16.2 lists what is deferred.
    costs every insert a second key; row locks on `_id` need
    neither.
 2. **Logical decoding** ([`LOGICALDECODE.md`](LOGICALDECODE.md)),
-   which is not built. When it is: an insert into the delta
-   store or a bulk load's RG emits an insert for each row; a
-   delete marker emits a delete, with the row's values read
-   from the RG's CGs; an update emits one update; a shadow
-   marker, the seal, the fold, RG compaction, elimination and the
-   cleanup emit nothing, as they change no row.
+   which is not built. When it is: an insert into the delta store
+   or a bulk load's RG emits an insert for each row; a bit in a
+   deletes entry emits a delete, with the row's values read from
+   the RG's CGs; an update emits one update; a bit at an older
+   version, the seal, RG compaction, elimination and the cleanup
+   emit nothing, as they change no row.
 3. **Deferred features:** column patches for wide updates, a
    `sum` in the zonemap, the byte length of varlena values,
    `LIKE 'abc%'` pruning, RLE, frame-of-reference and FSST.

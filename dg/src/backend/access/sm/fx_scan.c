@@ -159,16 +159,15 @@ namespace {
     std::vector<ty_chunk_vec_t> vecs; /* a vector for each column */
     /* What keeps each vector's buffers alive. */
     std::vector<std::shared_ptr<const void>> owners;
-    std::vector<bool> deleted;
-    std::vector<uint8_t> dead;
+    std::vector<uint8_t> deleted; /* a byte a row, or none: sm's flags */
     uint64_t *batches; /* the node's count of the batches read */
     /* A decimal64 column of sm holds (value << 5) | scale a row: fx's d64 is
      * the value alone. The values of such a column, shifted. */
-    std::vector<bool> d64;
+    std::vector<uint8_t> d64;
     std::vector<std::vector<int64_t>> shifted;
     /* A text column of sm is a pointer to a varlena a row: fx's key is its
      * number (interned), an i32. */
-    std::vector<bool> text;
+    std::vector<uint8_t> text;
     std::vector<interned_t> interned;
     std::vector<std::vector<int32_t>> numbers;
     uint64_t intern_bytes = 0; /* the bytes of every interned value */
@@ -267,13 +266,7 @@ static int fx_sm_next(void *ctx, uint32_t max_n, fx_batch_t &batch) {
         out[r] = in[r] >> 5;
       batch.cols[i].values = out.data();
     }
-    batch.dead = nullptr;
-    if (!src->deleted.empty()) {
-      src->dead.assign(batch.n, 0);
-      for (uint32_t i = 0; i < batch.n; ++i)
-        src->dead[i] = src->deleted[i];
-      batch.dead = src->dead.data();
-    }
+    batch.dead = src->deleted.empty() ? nullptr : src->deleted.data();
     return 0;
   }
   catch(const pg_error_t &) { src->error->pg_error = true; }
@@ -380,7 +373,6 @@ static sm_source_t *open_sm_source(fx_run_t *run, uint64 *batches, Relation rel,
                        smstore_end_vec_scan},
                       std::vector<ty_chunk_vec_t>(attnums.size()),
                       std::vector<std::shared_ptr<const void>>(attnums.size()),
-                      {},
                       {},
                       batches};
   // A decimal64 column of sm holds its scale below its value; a text key is

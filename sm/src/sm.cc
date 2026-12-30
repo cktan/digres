@@ -2224,8 +2224,7 @@ int sm_tbl_row_groups(sm_tbl_t *tbl, sm_rg_info_t *out, size_t cap, size_t *n) {
     }
     *n = rgs.size();
     for (size_t i = 0; i < rgs.size() && i < cap; i++) {
-      out[i] = {rgs[i].rg_id, rgs[i].ver, rgs[i].rows, rgs[i].dead,
-                rgs[i].markers};
+      out[i] = {rgs[i].rg_id, rgs[i].ver, rgs[i].rows, rgs[i].dead};
     }
     return 0;
   });
@@ -2239,8 +2238,6 @@ int sm_tbl_rg_job(sm_tbl_t *tbl, sm_rg_job_t job, uint64_t rg_id, uint32_t ver,
       return null_arg("sm_tbl_rg_job", "tbl or done");
     }
     switch (job) {
-    case SM_RG_FOLD:
-      return sm3::tbl_fold(tbl->table, rg_id, ver, *done);
     case SM_RG_COMPACT:
       return sm3::tbl_compact_rg(tbl->table, rg_id, ver, *done);
     case SM_RG_ELIMINATE:
@@ -2252,13 +2249,14 @@ int sm_tbl_rg_job(sm_tbl_t *tbl, sm_rg_job_t job, uint64_t rg_id, uint32_t ver,
   });
 }
 
-/* The delete markers of a file set; see sm.h. */
-int sm_tbl_rg_markers(sm_tbl_t *tbl, uint64_t rg_id, uint32_t ver, size_t *n) {
+/* The rows deleted from a file set; see sm.h. */
+int sm_tbl_rg_deletes(sm_tbl_t *tbl, uint64_t rg_id, uint32_t ver,
+                      uint32_t *n) {
   return guard(tbl ? tbl->session : nullptr, [&] {
     if (!tbl || !n) {
-      return null_arg("sm_tbl_rg_markers", "tbl or n");
+      return null_arg("sm_tbl_rg_deletes", "tbl or n");
     }
-    return sm3::tbl_rg_markers(tbl->table, rg_id, ver, *n);
+    return sm3::tbl_rg_deletes(tbl->table, rg_id, ver, *n);
   });
 }
 
@@ -2864,7 +2862,7 @@ int sm_vec_scanopen(sm_tbl_t *tbl, const int32_t *attnums, size_t nattnums,
     if (!def.column_store)
       return sm1::seterr(SM_ERR_INVALID,
                          "batch scan needs a column store table");
-    std::vector<bool> cols(def.columns.size());
+    std::vector<uint8_t> cols(def.columns.size());
     for (size_t i = 0; i < nattnums; ++i) {
       const int32_t a = attnums[i];
       if (a < 0 || static_cast<size_t>(a) >= def.columns.size() ||
@@ -2902,7 +2900,7 @@ int sm_vec_scanopen(sm_tbl_t *tbl, const int32_t *attnums, size_t nattnums,
 /* Read a batch and transfer its buffer owners; see sm.h. */
 int sm_vec_scannxt(sm_vec_scan_t *scan, uint32_t max_delta,
                    ty_chunk_vec_t *vecs, std::shared_ptr<const void> *owners,
-                   std::vector<bool> &deleted) {
+                   std::vector<uint8_t> &deleted) {
   return guard(nullptr, [&] {
     if (!scan || !vecs || !owners || max_delta == 0 ||
         max_delta > TY_CHUNK_ITEM_MAX)
@@ -2948,12 +2946,12 @@ int sm_row_scanopen_columns(sm_tbl_t *tbl, const bool *cols, size_t ncols,
     }
     if (0 == nbounds) {
       if (sm3::tbl_scan_columns(tbl->table,
-                                std::vector<bool>(cols, cols + ncols), {}, 0,
+                                std::vector<uint8_t>(cols, cols + ncols), {}, 0,
                                 UINT64_MAX, scan) != 0) {
         return -1;
       }
     } else if (sm3::tbl_scan_filtered(tbl->table,
-                                      std::vector<bool>(cols, cols + ncols),
+                                      std::vector<uint8_t>(cols, cols + ncols),
                                       filters, 0, UINT64_MAX, scan) != 0) {
       return -1;
     }

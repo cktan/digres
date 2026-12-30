@@ -66,8 +66,8 @@ no state, and gives the same answer if it runs again. So a
 worker that fails costs a retry on the RG's new owner.
 
 **What a fragment takes from the primary.** The primary reads
-the RG versions its snapshot sees, and their dead rows (the
-validmap and the delete markers, which are in RocksDB). It sends
+the RG versions its snapshot sees, and their dead rows (one
+deletes entry for each version, which is in RocksDB). It sends
 each worker the CG keys and a bitmap of dead rows, 1 bit a row.
 The worker needs no snapshot and no sm1.
 

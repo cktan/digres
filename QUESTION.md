@@ -1,5 +1,85 @@
 # Questions
 
+## 11. Split the zonemaps out of the RG key? (2026-12-29)
+
+**Branch:** `wip-colentry-3`, which has option B built. Part B of
+[`sm/COLENTRY_PLAN.md`](sm/COLENTRY_PLAN.md) stops here, as its
+step "record the baseline of a wide table" says.
+
+**Question.** Part B gives each column of each row group (RG) two
+entries of its own: a zonemap and its `ANALYZE` statistics. Its
+reason was the cost of the RG key, which holds the zonemaps of
+every column. Is it still wanted, now that the cost is measured?
+
+A table of 1,000,000 rows in 100 RGs, with 100 columns, and one
+with 3. Medians of two rounds, in ms:
+
+| Query | 3 columns | 100 columns, now | 100 columns, option B |
+| --- | --: | --: | --: |
+| `sum(c1)` | 11.0 | 11.1 | 10.3 |
+| `sum(c1)`, a bound that leaves one RG | 0.37 | 1.35 | 0.77 |
+| `sum(c1)`, a bound that leaves no RG | 0.23 | 1.21 | 0.55 |
+
+In the last query, 82% of the time decodes RG keys, and 6% reads
+them from RocksDB. A scan of 2 columns decodes 100 zonemaps, two
+strings each. So the bytes of the RG key are not the cost.
+
+| Option | Gain | Cost |
+| --- | --- | --- |
+| A. Part B as planned: two entries for each column of each RG | the 0.98 ms, less a cursor for each bound; not built, not measured | about 20,000 keys where 200 are, for this table; `SELECT *` and `ANALYZE` read an entry for each column |
+| B. Keep the RG key, and decode only the zonemaps that a scan asks for | 0.66 ms of the 0.98 ms | about 20 lines; the layout does not change |
+| C. Nothing | nothing | nothing |
+
+The split of the `ANALYZE` statistics has no use from SQL today:
+digres refuses `ANALYZE t (a)` ("not supported yet"). A whole
+`ANALYZE` of the wide table takes 95 ms.
+
+**Recommended: B**, and drop part B of the plan. Take A up again
+if a table has so many RGs that the read of their keys counts, or
+when `ANALYZE t (a)` is built.
+
+## 10. A rule's second query, and an RG that others wrote (2026-12-29)
+
+**Answer (2026-12-29): A, accepted by the user.** `COLSTORE.md`
+§9 states the case. **Correction:** digres cannot reach it. It
+refuses `CREATE RULE`, and `CommandCounterIncrement()` takes a
+new snapshot at READ COMMITTED. Only another client of sm can, by
+a delete, `sm_stmt_advance` and a read in one statement.
+
+**Question.** A deletes entry holds the deleted rows of a whole
+row group (RG). At READ COMMITTED, a write puts its own deletes on
+top of the newest entry. So the entry it writes also has the rows
+that others deleted after the statement's snapshot. Should a later
+query of the same statement, at the same snapshot, see those?
+
+An example, with rows 5 and 7 in RG 1:
+
+1. T, at READ COMMITTED, starts a statement that a rule rewrote
+   into two queries. Its snapshot is 100.
+2. U updates row 7 and commits at 105. Row 7's old copy in RG 1
+   is dead. Its new version is in the delta store.
+3. T's first query deletes row 5. The entry it writes has bits 5
+   and 7.
+4. T's second query reads at snapshot 100. The old copy of row 7
+   is dead in the entry, and its new version is too new. The
+   query misses row 7.
+
+Only a query that follows a write at the same snapshot is so: a
+rule's, by `sm_stmt_advance`. A trigger's, a function's, and the
+next statement's take a new snapshot. REPEATABLE READ is not
+affected, as the write fails with `SM_ERR_CONFLICT`.
+
+| Option | Cost |
+| --- | --- |
+| A. Accept it, and say so in `COLSTORE.md` §9 | the case above |
+| B. Fail such a write with a retryable error | READ COMMITTED statements fail for a write of another row |
+| C. Keep the entry that the snapshot sees too, and give it, with the own deletes, to reads at that snapshot | a third bitmap for each version written, one more read of RocksDB at the first write, and a rule for when a snapshot is that one |
+
+**Recommended: A.** Rules on a column store table are rare, and
+the user accepted that writers of one RG meet. C can follow
+later, with no change of what is stored.
+
+
 ## 9. Keep a scan's RocksDB iterator across transactions? (2026-12-19)
 
 **Branch:** none. The recommended answer builds nothing; the work

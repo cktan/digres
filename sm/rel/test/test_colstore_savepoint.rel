@@ -1,5 +1,5 @@
 # test_colstore_savepoint.rel -- a savepoint's rollback takes its rows
-# and delete markers out of the counts that queue the sealer's jobs
+# and its deletes out of the counts that queue the sealer's jobs
 # (../../COLSTORE.md §10.4, §11.1; dg issue 48), on row groups of 100
 # rows. No step scans the table between a commit and its check, as a
 # scan queues the jobs too.

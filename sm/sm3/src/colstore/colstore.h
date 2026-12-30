@@ -29,8 +29,7 @@ namespace sm3 {
  * The relids of a column store table's keys (../COLSTORE.md §4.3).
  * An RG lock's is a lock-table name alone.
  */
-constexpr uint16_t marker_relid = 2;
-constexpr uint16_t validmap_relid = 3;
+constexpr uint16_t deletes_relid = 3;
 constexpr uint16_t filter_relid = 4;
 constexpr uint16_t rglock_relid = 5;
 constexpr uint16_t stats_relid = 6;
@@ -139,10 +138,13 @@ bool rg_map_rno(const rg_meta_t &from, uint32_t rno, const rg_meta_t &to,
 
 /*
  * Encode and decode an RG key's value: 0, or -1 with the error set; decode
- * fails SM_ERR_CORRUPT.
+ * fails SM_ERR_CORRUPT. With want, a flag for each attnum, decode leaves
+ * the zonemap of a column with no flag set empty, and its size and CRC as
+ * they are: a table of 100 columns has 100 zonemaps, and a scan reads few.
  */
 int rg_meta_encode(const rg_meta_t &meta, std::string &out);
-int rg_meta_decode(std::string_view in, rg_meta_t &meta);
+int rg_meta_decode(std::string_view in, rg_meta_t &meta,
+                   const std::vector<uint8_t> *want = nullptr);
 
 /*
  * The rows a full row group stores in its stats key for ANALYZE; one of
@@ -222,7 +224,7 @@ struct rg_build_t {
   std::string dropped;
   std::vector<uint64_t> ids;
   std::vector<std::vector<std::string>> vals; /* by column */
-  std::vector<std::vector<bool>> nulls;       /* by column */
+  std::vector<std::vector<uint8_t>> nulls;    /* by column */
   /* By column: an annexed value's key, cut, and hash; else empty, 0. */
   std::vector<std::vector<std::string>> keys;
   std::vector<std::vector<uint64_t>> hashes;
@@ -272,7 +274,7 @@ int rg_build_flush(rg_build_t &b);
 
 /*
  * A row group read for a scan: its metadata, the CGs of the columns
- * the scan reads, the rows its delete markers name, and the row it
+ * the scan reads, its rows deleted, and the row it
  * is at.
  */
 struct rg_read_t {
@@ -281,11 +283,11 @@ struct rg_read_t {
   rg_meta_t meta;
   std::vector<sm2::cg_t *> cgs; /* by column; nullptr: not read */
   /* By column: added since, no CG here, read as its missing value. */
-  std::vector<bool> added;
+  std::vector<uint8_t> added;
   sm2::cg_t *ids = nullptr;
-  std::vector<bool> deleted; /* by rno: its validmap's, or a marker's */
-  uint32_t ndeleted = 0;     /* the bits set in deleted */
-  uint32_t nmarkers = 0;     /* the rows of deleted its markers name */
+  std::vector<uint8_t> deleted; /* col_dead's flags by rno; empty: none */
+  uint32_t ndeleted = 0;        /* the rows of deleted set */
+
   uint32_t at = 0;
   uint32_t last = 0; /* the rno of the row read last */
 };
@@ -296,11 +298,11 @@ void rg_read_close(rg_read_t &r);
 /*
  * Read version ver of row group rg_id, with metadata meta, for a
  * scan of table: the CGs of the columns in cols, every column if
- * cols is empty, and its delete markers at the transaction's view.
+ * cols is empty, and its rows deleted at the transaction's view.
  * Returns 0 or -1.
  */
 int rg_read_open(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
-                 const std::vector<bool> &cols, rg_read_t &r);
+                 const std::vector<uint8_t> &cols, rg_read_t &r);
 
 /*
  * The next live row of r, as datums into values and isnull, one per
@@ -338,8 +340,9 @@ struct col_scan_t {
   size_t next = 0;
   bool open = false;
   rg_read_t rg;
-  std::vector<bool> cols; /* the columns read; empty: all */
+  std::vector<uint8_t> cols; /* the columns read; empty: all */
   std::vector<col_bound_t> bounds;
+  std::vector<uint8_t> zonemaps; /* the columns whose zonemaps it reads */
   uint64_t id_lo = 0, id_hi = UINT64_MAX;
   std::vector<sm2::datum_t> values;
   std::unique_ptr<bool[]> isnull;
@@ -372,7 +375,7 @@ int col_scan_filter_rg(col_scan_t *c);
  * Returns 0 or -1.
  */
 int tbl_filter_attach(table_t *table, const col_filters_t &filters,
-                      std::vector<bool> cols, uint64_t first, uint64_t last,
+                      std::vector<uint8_t> cols, uint64_t first, uint64_t last,
                       col_scan_t *&out);
 
 /* Free the filter of a scan, which does not own the scan's row groups. */
@@ -390,7 +393,7 @@ int col_filter_delta_row(col_filter_t *f, std::string_view tuple, bool &keep);
  * view: the columns cols, every one if empty; the rows that may meet
  * bounds; the _ids id_lo to id_hi. Returns 0 or -1.
  */
-int col_scan_open(table_t *table, std::vector<bool> cols,
+int col_scan_open(table_t *table, std::vector<uint8_t> cols,
                   std::vector<col_bound_t> bounds, uint64_t id_lo,
                   uint64_t id_hi, col_scan_t *&out);
 
@@ -424,14 +427,6 @@ inline place_t col_scan_place(const col_scan_t *c) {
 }
 
 /*
- * The rnos of the delete markers of version ver of row group rg_id
- * that the transaction sees, into rnos: its rows deleted
- * (../COLSTORE.md §4.3).
- */
-int col_markers(table_t *table, uint64_t rg_id, uint32_t ver,
-                std::vector<uint32_t> &rnos);
-
-/*
  * The bytes of the CGs of the row groups the transaction sees, their
  * long-value files included, into bytes (§7), and the rows their RG
  * keys count, deleted ones not compacted away included, into rows.
@@ -444,11 +439,20 @@ int col_bytes(table_t *table, uint64_t &bytes, uint64_t &rows);
  */
 int tbl_scan_delta(table_t *table, scan_t *&out);
 
-/* The key of the delete marker of the row at place (../COLSTORE.md §4.3). */
-std::string marker_key(place_t place);
+/*
+ * The key of the deletes entry of version ver of row group rg_id
+ * (../COLSTORE.md §4.3).
+ */
+std::string deletes_key(uint64_t rg_id, uint32_t ver);
 
-/* The key of the validmap of version ver of row group rg_id (§4.3). */
-std::string validmap_key(uint64_t rg_id, uint32_t ver);
+/*
+ * Encode a deletes entry: a format byte, the be32 count of the rows
+ * deleted, and bits, the validmap: a bit a row, as long as its last bit set
+ * needs. Decode one, bits viewing in: 0, or -1 with SM_ERR_CORRUPT.
+ */
+std::string deletes_encode(const std::vector<uint8_t> &bits);
+int deletes_decode(std::string_view in, uint32_t &count,
+                   std::string_view &bits);
 
 /* The lock-table name of row group rg_id (../COLSTORE.md §4.3, §9.1). */
 std::string rg_lock_key(uint64_t rg_id);
@@ -464,13 +468,52 @@ inline bool validmap_test(std::string_view bits, uint32_t rno) {
 
 /*
  * The rows of version ver of row group rg_id that are deleted, as the
- * transaction
- * sees them: the bits of its validmap, and its markers. Into dead,
- * a bit for each of its rows rows; ndead the bits set, and markers
- * those its markers name. Returns 0 or -1.
+ * transaction sees them, by its deletes entry. Into dead, a byte for each
+ * of its rows rows, TY_VEC_NOTVALID if it is deleted, else 0, or none if
+ * no row is; and ndead the rows deleted. Returns 0 or -1.
  */
 int col_dead(table_t *table, uint64_t rg_id, uint32_t ver, uint32_t rows,
-             std::vector<bool> &dead, uint32_t &ndead, uint32_t &markers);
+             std::vector<uint8_t> &dead, uint32_t &ndead);
+
+/*
+ * The rows the deletes entry of version ver of row group rg_id counts, as
+ * the transaction sees it, into n: 0 with no entry. Returns 0 or -1.
+ */
+int col_count_dead(table_t *table, uint64_t rg_id, uint32_t ver, uint32_t &n);
+
+/*
+ * The deletes of version ver of row group rg_id that the transaction
+ * holds, into out, for a write that holds X on the row group
+ * (../COLSTORE.md §9). At its first change of the version, read the
+ * newest entry; above read committed, fail with SM_ERR_CONFLICT if the
+ * transaction's view sees another. Returns 0 or -1.
+ */
+int col_hold_deletes(table_t *table, uint64_t rg_id, uint32_t ver,
+                     rg_deletes_t *&out);
+
+/*
+ * Whether place is still that of a live row at the newest committed state:
+ * its version is the live one, and the row is not deleted. 1, 0 or -1.
+ */
+int col_live_at(table_t *table, place_t place);
+
+/* Whether bit rno is set in bits, a bitmap a transaction holds. */
+bool col_bit(const std::vector<uint8_t> &bits, uint32_t rno);
+
+/*
+ * Put row rno in the rows the transaction of s deleted, in d. It is
+ * written at the end of the statement, or now if none runs. 0 or -1.
+ */
+int col_put_delete(session_t *s, rg_deletes_t &d, uint32_t rno);
+
+/*
+ * Write each deletes entry that the transaction of s changed and has not
+ * written (../COLSTORE.md §9). Returns 0 or -1.
+ */
+int col_flush_deletes(session_t *s);
+
+/* Take back the deletes made at savepoint depth d or deeper, in memory. */
+void col_undo_deletes(session_t *s, int d);
 
 /*
  * The live version of row group rg_id at the newest committed state,
@@ -489,9 +532,8 @@ int col_meta_seen(table_t *table, uint64_t rg_id, uint32_t ver,
                   rg_meta_t &meta);
 
 /*
- * Erase the delete markers, shadow markers among them, and the
- * validmap of version ver of row group rg_id of table, an old one RG
- * compaction replaced in place (../COLSTORE.md §11.4), in the
+ * Erase the deletes entry of version ver of row group rg_id of table, an
+ * old one RG compaction replaced in place (../COLSTORE.md §11.4), in the
  * caller's transaction: once no snapshot sees the version, as its
  * _id CG's filter key, erased in the compaction's commit, says. done
  * false, with nothing written, while one may. Returns 0 or -1.
@@ -499,30 +541,18 @@ int col_meta_seen(table_t *table, uint64_t rg_id, uint32_t ver,
 int col_cleanup(table_t *table, uint64_t rg_id, uint32_t ver, bool &done);
 
 /*
- * The versions of row groups of table that have delete markers or a
- * validmap and no RG key, at the newest committed state, into vers:
+ * The versions of row groups of table that have a deletes entry and no
+ * RG key, at the newest committed state, into vers:
  * old versions a cleanup has not erased yet, whose hints a restart
  * lost (../COLSTORE.md §11.4). Returns 0 or -1.
  */
 int col_orphans(table_t *table, std::set<rg_ver_t> &vers);
 
 /*
- * Fold the delete markers of version ver of row group rg_id of table
- * into its validmap (../COLSTORE.md §11.1), in the caller's transaction, at
- * the newest committed state: X on the row group, if it can be had
- * now; then a new validmap, with a bit for each marker, and the
- * markers erased. A writer of the row group in flight or prepared
- * makes it give up, done false, with nothing written. A version
- * gone, or with no marker, is done with nothing written. Returns 0
- * or -1.
- */
-int col_fold(table_t *table, uint64_t rg_id, uint32_t ver, bool &done);
-
-/*
  * Look up row id in the row groups the transaction sees
  * (../COLSTORE.md §8): the place of its live copy into place, and,
  * with tuple, its row encoded there. Of a version, it reads the _id
- * filter, then the _id CG alone, the row's marker and its validmap;
+ * filter, then the _id CG alone, and its deletes entry;
  * every CG only of the version that holds the row live. 0, 1 if no
  * row group holds it live, or -1.
  */
@@ -538,7 +568,7 @@ int col_find_latest(table_t *table, uint64_t id, place_t &place);
 
 /*
  * col_find_latest, as the transaction sees it: the place its own
- * reads give the row, which a writer hides by a shadow marker when it
+ * reads give the row, which a writer marks deleted when it
  * wrote the row at another (../COLSTORE.md §9). 0, 1, or -1.
  */
 int col_find_seen(table_t *table, uint64_t id, place_t &place);
@@ -553,7 +583,7 @@ extern std::function<void()> col_write_hook;
 
 /*
  * A test's hook: called by a column store table's write by _id after it
- * found the row's place in a row group, under the row's lock, so a test
+ * found the row's place in a row group, under its locks, so a test
  * can try a move there, an elimination. Empty, but in a test.
  */
 extern std::function<void()> col_found_hook;
@@ -662,7 +692,7 @@ using movein_fn = std::function<int(uint64_t id, std::span<const sm2::datum_t>,
  * (../COLSTORE.md §11.3), in the caller's transaction, at the newest
  * committed state: each live row given to movein, which puts it into
  * the delta store under its _id as a moved-in version; then the RG
- * key, filter keys and stats key erased. Its markers and validmap stay for the
+ * key, filter keys and stats key erased. Its deletes entry stays for the
  * snapshots that see it. A writer of the row group, or a holder of a
  * live row's lock, makes it give up, done false, with nothing left
  * written. Returns 0 or -1.
@@ -702,20 +732,16 @@ int tbl_seal(session_t *session, uint64_t oid, bool &sealed, col_delta_t &found,
              const std::function<int()> &at_scan, bool *locked = nullptr);
 
 /*
- * Count delete markers committed on version ver of row group rg_id
+ * Count rows committed as deleted from version ver of row group rg_id
  * of table oid; at a fifth of a row group's rows, the row group is
  * queued for its compaction (sealer.cc). A no-op with no sealer.
  */
-void sealer_count_marks(const catalog_t *cat, uint64_t oid, uint64_t rg_id,
-                        uint32_t ver, uint64_t marks);
+void sealer_count_deletes(const catalog_t *cat, uint64_t oid, uint64_t rg_id,
+                          uint32_t ver, uint64_t rows);
 
 /* Queue version ver of row group rg_id of table oid for its compaction. */
 void sealer_enqueue_rg(const catalog_t *cat, uint64_t oid, uint64_t rg_id,
                        uint32_t ver);
-
-/* Queue version ver of row group rg_id of table oid for its fold (§11.1). */
-void sealer_enqueue_fold(const catalog_t *cat, uint64_t oid, uint64_t rg_id,
-                         uint32_t ver);
 
 /* Queue table oid for its seal; a no-op with no sealer. */
 void sealer_enqueue(const catalog_t *cat, uint64_t oid);

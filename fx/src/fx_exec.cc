@@ -505,8 +505,7 @@ int pull_batch(fx_exec_t &x) {
  * 0, or -1 with the error set. */
 int prepare_batch(fx_exec_t &x) {
   if (x.batch.dead) {
-    for (uint32_t r = 0; r < x.batch.n; ++r)
-      x.live[r] = x.batch.dead[r] ? TY_VEC_NOTVALID : 0;
+    memcpy(x.live.data(), x.batch.dead, x.batch.n);
   } else {
     memset(x.live.data(), 0, x.batch.n);
   }

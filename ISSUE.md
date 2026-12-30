@@ -2077,20 +2077,19 @@ lists, so only sm3 tests it.
 ### 2.9 Sealer misses wide-row RGs on commit and retains retired entries
 
 **Open (P3), found by inspection of `12acd6db`.** Deleting rows
-from a wide-row RG never triggers commit-time fold or
-compaction, and the sealer's in-memory maps grow without bound
-over server uptime.
+from a wide-row RG never triggers commit-time compaction, and the
+sealer's in-memory maps grow without bound over server uptime.
 
-**Cause.** [`sealer_count_marks()`][sealer-marks] compares
-marker counts against `rg_rows(cat) / 5` (2,000) and
-`rg_rows(cat) / 100` (100), not the RG's actual row count. A
+**Cause.** [`sealer_count_deletes()`][sealer-marks] compares the
+rows deleted against `rg_rows(cat) / 5` (2,000), not the RG's
+actual row count. A
 wide-row RG capped by `rg_bytes` or `rg_total_bytes` holds only
 tens or hundreds of rows and never crosses the threshold on
 commit. In addition, [`sealer_t`'s maps][sealer-maps]
-(`counts`, `cut`, `fruitless`, `marks`, `fold_marks`) are never
+(`counts`, `cut`, `fruitless`, `marks`) are never
 pruned when a table is dropped or an RG version is retired.
 
-**What closes it.** Trigger fold and compaction against each
+**What closes it.** Trigger compaction against each
 RG's actual row count (or byte share) and evict map entries on
 table drop and RG retirement.
 

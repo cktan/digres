@@ -1097,7 +1097,7 @@ int sm_commit_prepared(sm_session_t* session, const char* gid);
 
 Commits the prepared transaction `gid`. It needs no active
 transaction on `session`, and disturbs none. The rows it put into
-a column store table's delta store, and its delete markers, then
+a column store table's delta store, and the rows it deleted, then
 count toward the seal and RG compaction
 ([`COLSTORE.md`](COLSTORE.md#104-when-the-seal-runs) §10.4);
 `sm_abort_prepared` drops them.
@@ -2798,8 +2798,12 @@ int sm_seal_wait(sm_session_t* session);
 
 A write identifies the column store row by `(place, id)`.
 Pass the place from `sm_row_scan_place`
-([`COLSTORE.md`](COLSTORE.md#9-writes)). Deletion writes a
-marker under the lock on the row's `_id`. An update also
+([`COLSTORE.md`](COLSTORE.md#9-writes)). Deletion sets
+the row's bit in the row group's deletes entry, under the lock on
+the row group and then the one on the row's `_id`. So writers of
+one row group wait for each other. Above READ COMMITTED, a write
+fails with `SM_ERR_CONFLICT` if another transaction deleted any
+row of the row group since the snapshot. An update also
 reinserts the row into the delta store. The write follows a
 row that the seal moved into a row group.
 
@@ -2821,13 +2825,13 @@ The write calls return the same errors as `sm_tbl_update`. At
 READ COMMITTED, after `SM_ERR_UPDATED`, read the latest row
 by `id` alone.
 
-### `sm_tbl_row_groups`, `sm_tbl_rg_markers`, `sm_tbl_rg_job`
+### `sm_tbl_row_groups`, `sm_tbl_rg_deletes`, `sm_tbl_rg_job`
 
 ```cpp
 int sm_tbl_row_groups(sm_tbl_t* tbl, sm_rg_info_t* out, size_t cap,
                       size_t* n);
-int sm_tbl_rg_markers(sm_tbl_t* tbl, uint64_t rg_id, uint32_t ver,
-                      size_t* n);
+int sm_tbl_rg_deletes(sm_tbl_t* tbl, uint64_t rg_id, uint32_t ver,
+                      uint32_t* n);
 int sm_tbl_rg_job(sm_tbl_t* tbl, sm_rg_job_t job, uint64_t rg_id,
                   uint32_t ver, bool* done);
 ```
@@ -2836,13 +2840,13 @@ These calls support column store tests.
 
 - `sm_tbl_row_groups` lists visible versions in `(rg_id, ver)`
   order. It writes up to `cap` entries and sets `*n` to the
-  total. Each entry holds the group ID, version, row count,
-  dead row count and delete marker count.
-- `sm_tbl_rg_markers` reports the visible delete marker count
-  for the requested version, including a version that is no
+  total. Each entry holds the group ID, version, row count
+  and dead row count.
+- `sm_tbl_rg_deletes` reports the count of rows deleted from the
+  requested version, including a version that is no
   longer current.
 - `sm_tbl_rg_job` runs a sealer job in the current READ
-  COMMITTED transaction. The jobs fold markers, compact or
+  COMMITTED transaction. The jobs compact or
   eliminate a group, or clean up an old version.
   `*done` reports whether the job ran. A lock holder, a writer
   or the watermark can defer the job.

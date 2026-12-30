@@ -16,7 +16,10 @@
 #include "sm0_codec.h"
 #include "sm0_crc.h"
 #include "sm0_defer.h"
+#include "ty_vec.h"
 
+#include <algorithm>
+#include <bit>
 #include <cstring>
 
 namespace {
@@ -62,33 +65,12 @@ std::string filter_key(uint64_t rg_id, uint32_t ver, int32_t attnum) {
   return k;
 }
 
-/* The bounds of the keys of version ver of row group rg_id's markers. */
-std::string marker_bound(uint64_t rg_id, uint32_t ver, unsigned char fill) {
-  std::string k;
-  put_be16(k, sm3::marker_relid);
-  put_rg_ver(k, rg_id, ver);
-  k.append(4, static_cast<char>(fill));
-  return k;
-}
-
-/* The length of a delete marker's key: relid, rg_id, ver and rno. */
-constexpr size_t marker_key_len = 2 + 8 + 1 + 4;
-
 } // namespace
 
-/* The key of a row's delete marker; see colstore.h. */
-std::string sm3::marker_key(place_t place) {
+/* The key of a version's deletes entry; see colstore.h. */
+std::string sm3::deletes_key(uint64_t rg_id, uint32_t ver) {
   std::string k;
-  put_be16(k, sm3::marker_relid);
-  put_rg_ver(k, place.rg_id, place.ver);
-  sm0::put_be32(k, place.rno);
-  return k;
-}
-
-/* The key of a version's validmap; see colstore.h. */
-std::string sm3::validmap_key(uint64_t rg_id, uint32_t ver) {
-  std::string k;
-  put_be16(k, sm3::validmap_relid);
+  put_be16(k, sm3::deletes_relid);
   put_rg_ver(k, rg_id, ver);
   return k;
 }
@@ -185,7 +167,8 @@ int rg_meta_encode(const rg_meta_t &meta, std::string &out) {
 }
 
 /* Decode an RG key's value; see colstore.h. */
-int rg_meta_decode(std::string_view in, rg_meta_t &meta) {
+int rg_meta_decode(std::string_view in, rg_meta_t &meta,
+                   const std::vector<uint8_t> *want) {
   meta = rg_meta_t();
   if (in.size() < 28 || sm0::get_be32(in.data()) != rg_meta_version) {
     return corrupt("an RG key's value is cut short, or of another version");
@@ -195,6 +178,8 @@ int rg_meta_decode(std::string_view in, rg_meta_t &meta) {
   meta.id_max = sm0::get_be64(in.data() + 16);
   uint32_t n = sm0::get_be32(in.data() + 24);
   in.remove_prefix(28);
+  // Each column takes 20 bytes or more: n is checked as they are read.
+  meta.cols.reserve(std::min<size_t>(n, in.size() / 20));
   for (uint32_t i = 0; i < n; i++) {
     if (in.size() < 20) {
       return corrupt("an RG key's column is cut short");
@@ -209,7 +194,10 @@ int rg_meta_decode(std::string_view in, rg_meta_t &meta) {
       return corrupt("an RG key's statistics are cut short");
     }
     std::string_view st = in.substr(0, len);
-    if (sm2::cg_stats_decode(st, c.stats) != 0) {
+    const bool wanted =
+        !want || c.attnum < 0 ||
+        (static_cast<size_t>(c.attnum) < want->size() && (*want)[c.attnum]);
+    if (wanted && sm2::cg_stats_decode(st, c.stats) != 0) {
       return -1;
     }
     in.remove_prefix(len);
@@ -667,7 +655,7 @@ namespace {
  * _id CG, read already, which r takes. Returns 0 or -1.
  */
 int rg_read_cgs(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
-                const std::vector<bool> &cols, rg_read_t &r,
+                const std::vector<uint8_t> &cols, rg_read_t &r,
                 sm2::cg_t *ids = nullptr) {
   rg_read_close(r);
   r.ids = ids;
@@ -677,7 +665,7 @@ int rg_read_cgs(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
   r.ver = ver;
   r.meta = std::move(meta);
   r.cgs.assign(def.columns.size(), nullptr);
-  std::vector<bool> in_rg(def.columns.size(), false);
+  std::vector<uint8_t> in_rg(def.columns.size(), false);
   // 1. Each CG wanted: its file, checked against its RG key.
   for (const rg_col_t &c : r.meta.cols) {
     bool want =
@@ -730,72 +718,302 @@ int rg_read_cgs(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
 
 /* Read a row group for a scan; see colstore.h. */
 int rg_read_open(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
-                 const std::vector<bool> &cols, rg_read_t &r) {
+                 const std::vector<uint8_t> &cols, rg_read_t &r) {
   // 1. Its CGs.
   if (rg_read_cgs(table, rg_id, ver, std::move(meta), cols, r) != 0) {
     return -1;
   }
-  // 2. Its rows deleted, at the transaction's view, as a bitmap by
-  //    rno: its validmap's, and its markers' (../COLSTORE.md §12).
-  return col_dead(table, rg_id, ver, sm2::cg_rows(r.ids), r.deleted, r.ndeleted,
-                  r.nmarkers);
+  // 2. Its rows deleted, at the transaction's view, as flags by
+  //    rno (../COLSTORE.md §12).
+  return col_dead(table, rg_id, ver, sm2::cg_rows(r.ids), r.deleted,
+                  r.ndeleted);
 }
 
-/* A version's rows deleted; see colstore.h. */
-int col_dead(table_t *table, uint64_t rg_id, uint32_t ver, uint32_t rows,
-             std::vector<bool> &dead, uint32_t &ndead, uint32_t &markers) {
-  dead.assign(rows, false);
-  ndead = 0;
-  markers = 0;
-  // 1. The validmap, if a fold wrote one.
-  std::string_view bits;
-  int r = sm1::read(tbl_session(table)->sm1, tbl_def(table).storeid,
-                    validmap_key(rg_id, ver), bits);
-  if (r < 0) {
-    return -1;
-  }
-  if (r == 0) {
-    for (uint32_t i = 0; i < rows; i++) {
-      if (validmap_test(bits, i)) {
-        dead[i] = true;
-        ndead++;
-      }
+namespace {
+
+/*
+ * Set flags[i] to TY_VEC_NOTVALID for each bit i set of bits, a validmap's
+ * bytes, and return the number set; the other flags are 0 already. A
+ * validmap is mostly zeros, so 8 rows with none dead cost one test:
+ * 1. Copy the byte into each of 8 lanes, and keep bit k in lane k.
+ * 2. Make each lane that is not 0 a 1: no lane carries into the next.
+ */
+uint32_t validmap_flags(std::string_view bits, std::vector<uint8_t> &flags) {
+  static_assert(1 == TY_VEC_NOTVALID);
+  static_assert(std::endian::native == std::endian::little);
+  uint32_t set = 0;
+  const size_t n = flags.size();
+  for (size_t at = 0; at < n && at / 8 < bits.size(); at += 8) {
+    const uint64_t b = static_cast<unsigned char>(bits[at / 8]);
+    if (0 == b) {
+      continue;
     }
-  }
-  // 2. The markers not folded yet.
-  std::vector<uint32_t> rnos;
-  if (col_markers(table, rg_id, ver, rnos) != 0) {
-    return -1;
-  }
-  for (uint32_t rno : rnos) {
-    if (rno < rows && !dead[rno]) {
-      dead[rno] = true;
-      ndead++;
-      markers++;
+    // 1. and 2.
+    uint64_t x = (b * 0x0101010101010101u) & 0x8040201008040201u;
+    x = ((x + 0x7f7f7f7f7f7f7f7fu) >> 7) & 0x0101010101010101u;
+    const size_t len = std::min<size_t>(8, n - at);
+    if (len < 8) {
+      x &= (uint64_t(1) << (8 * len)) - 1;
     }
+    memcpy(&flags[at], &x, len);
+    set += static_cast<uint32_t>(std::popcount(x));
   }
+  return set;
+}
+
+} // namespace
+
+/* The first byte of a deletes entry: its format. */
+constexpr char deletes_format = 1;
+
+/* Encode a deletes entry; see colstore.h. */
+std::string deletes_encode(const std::vector<uint8_t> &bits) {
+  uint32_t n = 0;
+  for (uint8_t b : bits) {
+    n += static_cast<uint32_t>(std::popcount(b));
+  }
+  std::string out(1, deletes_format);
+  sm0::put_be32(out, n);
+  out.append(reinterpret_cast<const char *>(bits.data()), bits.size());
+  return out;
+}
+
+/* Decode a deletes entry; see colstore.h. */
+int deletes_decode(std::string_view in, uint32_t &count,
+                   std::string_view &bits) {
+  if (in.size() < 5 || deletes_format != in[0]) {
+    return corrupt("a deletes entry is not of its format");
+  }
+  count = sm0::get_be32(in.data() + 1);
+  bits = in.substr(5);
   return 0;
 }
 
-/* A version's delete markers; see colstore.h. */
-int col_markers(table_t *table, uint64_t rg_id, uint32_t ver,
-                std::vector<uint32_t> &rnos) {
-  std::string lo = marker_bound(rg_id, ver, 0x00),
-              hi = marker_bound(rg_id, ver, 0xFF);
-  sm1::scan_t *c = nullptr;
-  if (sm1::scan(tbl_session(table)->sm1, tbl_def(table).storeid, lo.data(),
-                lo.size(), 1, hi.data(), hi.size(), 1, c) != 0) {
+namespace {
+
+/*
+ * Read the deletes entry of version ver of row group rg_id of table, as the
+ * transaction sees it: 0 with its count and bits, which view the session's
+ * last read, 1 if there is none, or -1.
+ */
+int read_deletes(table_t *table, uint64_t rg_id, uint32_t ver, uint32_t &count,
+                 std::string_view &bits) {
+  std::string_view d;
+  int r = sm1::read(tbl_session(table)->sm1, tbl_def(table).storeid,
+                    deletes_key(rg_id, ver), d);
+  if (0 != r) {
+    return r;
+  }
+  return deletes_decode(d, count, bits);
+}
+
+} // namespace
+
+/* A version's rows deleted; see colstore.h. */
+int col_dead(table_t *table, uint64_t rg_id, uint32_t ver, uint32_t rows,
+             std::vector<uint8_t> &dead, uint32_t &ndead) {
+  dead.clear();
+  ndead = 0;
+  std::string_view bits;
+  int r = read_deletes(table, rg_id, ver, ndead, bits);
+  if (0 != r) {
+    return r < 0 ? -1 : 0;
+  }
+  dead.assign(rows, 0);
+  ndead = validmap_flags(bits, dead);
+  return 0;
+}
+
+/* The count of a version's rows deleted; see colstore.h. */
+int col_count_dead(table_t *table, uint64_t rg_id, uint32_t ver, uint32_t &n) {
+  n = 0;
+  std::string_view bits;
+  return read_deletes(table, rg_id, ver, n, bits) < 0 ? -1 : 0;
+}
+
+/* Whether bit rno is set in bits; see colstore.h. */
+bool col_bit(const std::vector<uint8_t> &bits, uint32_t rno) {
+  return rno / 8 < bits.size() && 0 != (bits[rno / 8] >> (rno % 8) & 1);
+}
+
+/*
+ * Hold a version's deletes for a write; see colstore.h:
+ * 1. Changed by this transaction already: what it holds.
+ * 2. Else read the newest entry. X on the row group keeps it the newest.
+ * 3. Above read committed, read the entry of the transaction's view too.
+ *    Another is a commit since the snapshot: a write over it would show
+ *    this transaction the deletes that its snapshot must not see.
+ */
+int col_hold_deletes(table_t *table, uint64_t rg_id, uint32_t ver,
+                     rg_deletes_t *&out) {
+  session_t *ss = tbl_session(table);
+  // 1. Held already.
+  const rg_name_t name{tbl_def(table).storeid, rg_id, ver};
+  auto it = ss->deletes.find(name);
+  if (ss->deletes.end() != it) {
+    out = &it->second;
+    return 0;
+  }
+  // 2. The newest entry.
+  rg_deletes_t d;
+  d.depth = ss->depth;
+  uint32_t n;
+  std::string_view bits;
+  bool was = false;
+  if (0 != sm1::view_latest(ss->sm1, true, &was)) {
     return -1;
   }
-  std::string_view k, d;
-  int rc;
-  while ((rc = sm1::scannxt(c, k, d)) == 0) {
-    if (k.size() == marker_key_len) {
-      rnos.push_back(sm0::get_be32(k.data() + marker_key_len - 4));
+  int r = read_deletes(table, rg_id, ver, n, bits);
+  sm1::view_latest(ss->sm1, was);
+  if (r < 0) {
+    return -1;
+  }
+  if (0 == r) {
+    d.base.assign(bits.begin(), bits.end());
+    d.written = true;
+  }
+  // 3. The one seen.
+  if (sm1::xctlevel_t::read_committed != ss->level) {
+    r = read_deletes(table, rg_id, ver, n, bits);
+    if (r < 0) {
+      return -1;
+    }
+    if (d.written != (0 == r) ||
+        (d.written && !std::equal(d.base.begin(), d.base.end(), bits.begin(),
+                                  bits.end(), [](uint8_t a, char b) {
+                                    return a == static_cast<uint8_t>(b);
+                                  }))) {
+      return sm1::seterr(sm1::SM_ERR_CONFLICT,
+                         "column store: a row of the row group was changed "
+                         "since the snapshot");
     }
   }
-  sm1::scanend(c);
-  return rc < 0 ? -1 : 0;
+  out = &ss->deletes.emplace(name, std::move(d)).first->second;
+  return 0;
+}
+
+/* Put a row in the transaction's deletes; see colstore.h. */
+int col_put_delete(session_t *s, rg_deletes_t &d, uint32_t rno) {
+  if (d.own.size() <= rno / 8) {
+    d.own.resize(rno / 8 + 1, 0);
+  }
+  d.own[rno / 8] |= static_cast<uint8_t>(1u << (rno % 8));
+  d.dirty = true;
+  s->del_dirty = true;
+  if (s->depth > 0) {
+    s->del_undo.push_back({&d, rno, s->depth});
+  }
+  // With no statement, the next read sees this write.
+  return s->in_stmt ? 0 : col_flush_deletes(s);
+}
+
+namespace {
+
+/*
+ * Write the entry of version name, the deletes d: what others committed,
+ * and this transaction's.
+ */
+int write_deletes(session_t *s, const rg_name_t &name, rg_deletes_t &d) {
+  const auto &[storeid, rg_id, ver] = name;
+  const std::string key = deletes_key(rg_id, ver);
+  std::vector<uint8_t> bits = d.base;
+  bits.resize(std::max(d.base.size(), d.own.size()), 0);
+  for (size_t i = 0; i < d.own.size(); i++) {
+    bits[i] |= d.own[i];
+  }
+  const std::string value = deletes_encode(bits);
+  if (!d.written) {
+    return sm1::insert(s->sm1, storeid, key, value);
+  }
+  if (0 == sm1::update(s->sm1, storeid, key, value)) {
+    return 0;
+  }
+  // At read committed, another's commit since this transaction began: base
+  // has it, as X on the row group was taken after it. sm1 asks for a read of
+  // the newest version before it lets the write through.
+  if (sm1::SM_ERR_UPDATED != sm1::errnum()) {
+    return -1;
+  }
+  std::string_view newest;
+  if (0 != sm1::read_latest(s->sm1, storeid, key, newest)) {
+    return -1;
+  }
+  return sm1::update(s->sm1, storeid, key, value);
+}
+
+} // namespace
+
+/*
+ * Write the changed deletes entries; see colstore.h:
+ * 1. With a statement running, begin one inside: sm1 fails the second
+ *    write of a key by one statement, and a statement can flush twice.
+ * 2. Write each entry that has a bit not written.
+ * 3. End the inner statement.
+ */
+int col_flush_deletes(session_t *s) {
+  if (!s->del_dirty) {
+    return 0;
+  }
+  // 1. A statement of sm1's alone.
+  sm1::stmt_t outer;
+  if (s->in_stmt && 0 != sm1::stmt_begin(s->sm1, outer)) {
+    return -1;
+  }
+  // 2. The entries.
+  int rc = 0;
+  for (auto &[name, d] : s->deletes) {
+    if (!d.dirty) {
+      continue;
+    }
+    rc = write_deletes(s, name, d);
+    if (0 != rc) {
+      break;
+    }
+    d.written = true;
+    d.dirty = false;
+  }
+  s->del_dirty = 0 != rc;
+  // 3. The outer statement again; a failed write keeps its error.
+  if (s->in_stmt) {
+    const sm1::errnum_t e = sm1::errnum();
+    const std::string msg = 0 != rc ? sm1::errmsg() : "";
+    if (0 != sm1::stmt_end(s->sm1, outer) && 0 == rc) {
+      return -1;
+    }
+    if (0 != rc) {
+      return sm1::seterr(e, msg);
+    }
+  }
+  return rc;
+}
+
+/*
+ * Take back the deletes made at depth d or deeper; see colstore.h:
+ * 1. Clear each bit put there.
+ * 2. Drop each version first changed there: its row group's lock went.
+ * 3. What is left was written before the savepoint, or is not there.
+ */
+void col_undo_deletes(session_t *s, int d) {
+  // 1. The bits, newest first.
+  while (!s->del_undo.empty() && s->del_undo.back().depth >= d) {
+    const rg_delete_undo_t &u = s->del_undo.back();
+    u.of->own[u.rno / 8] &= static_cast<uint8_t>(~(1u << (u.rno % 8)));
+    s->del_undo.pop_back();
+  }
+  // 2. and 3. The versions.
+  auto any = [](const std::vector<uint8_t> &v) {
+    return std::any_of(v.begin(), v.end(), [](uint8_t b) { return 0 != b; });
+  };
+  for (auto it = s->deletes.begin(); it != s->deletes.end();) {
+    if (it->second.depth >= d) {
+      it = s->deletes.erase(it);
+      continue;
+    }
+    it->second.dirty = false;
+    it->second.written = any(it->second.base) || any(it->second.own);
+    ++it;
+  }
+  s->del_dirty = false;
 }
 
 /* The bytes of the row groups' CGs; see colstore.h. */
@@ -838,7 +1056,7 @@ int rg_read_next(table_t *table, rg_read_t &r, uint64_t &id,
     }
     uint64_t row_id;
     memcpy(&row_id, d.data(), 8);
-    // A row its delete marker names is gone from this row group.
+    // A row deleted is gone from this row group.
     if (i < r.deleted.size() && r.deleted[i]) {
       continue;
     }
@@ -909,7 +1127,7 @@ int rg_build_to_delta(
 }
 
 /* Open the row group part of a scan; see colstore.h. */
-int col_scan_open(table_t *table, std::vector<bool> cols,
+int col_scan_open(table_t *table, std::vector<uint8_t> cols,
                   std::vector<col_bound_t> bounds, uint64_t id_lo,
                   uint64_t id_hi, col_scan_t *&out) {
   out = nullptr;
@@ -920,6 +1138,14 @@ int col_scan_open(table_t *table, std::vector<bool> cols,
   c->id_lo = id_lo;
   c->id_hi = id_hi;
   const table_def_t &def = tbl_def(table);
+  // The zonemaps it reads: of the columns read, or all, and the bounds'.
+  c->zonemaps = c->cols;
+  c->zonemaps.resize(def.columns.size(), c->cols.empty());
+  for (const col_bound_t &b : c->bounds) {
+    if (b.attnum >= 0 && static_cast<size_t>(b.attnum) < def.columns.size()) {
+      c->zonemaps[b.attnum] = 1;
+    }
+  }
   c->values.assign(def.columns.size(), 0);
   c->isnull.reset(new bool[def.columns.size()]);
   // The row groups the transaction sees: their RG keys alone.
@@ -1002,7 +1228,7 @@ int advance_rgs(col_scan_t *c) {
     }
     const sm1::fileset_t &f = c->rgs[c->next++];
     rg_meta_t meta;
-    if (rg_meta_decode(f.payload, meta) != 0) {
+    if (rg_meta_decode(f.payload, meta, &c->zonemaps) != 0) {
       return -1;
     }
     int m = may_hold(c, f.rg_id, f.ver, meta);
@@ -1017,16 +1243,11 @@ int advance_rgs(col_scan_t *c) {
       return -1;
     }
     c->open = true;
-    // A row group a fifth dead is queued for its compaction, and
-    // one whose markers are 1% of its rows for its fold: a restart
-    // loses the markers' counts (../COLSTORE.md §11.1,
-    // ../COLSTORE.md §10.4).
-    const catalog_t *cat = tbl_session(c->table)->cat;
+    // A row group a fifth dead is queued for its compaction: a restart
+    // loses the counts of its commits (../COLSTORE.md §10.4).
     if (static_cast<uint64_t>(c->rg.ndeleted) * 5 >= c->rg.meta.rows) {
-      sealer_enqueue_rg(cat, tbl_def(c->table).oid, f.rg_id, f.ver);
-    } else if (c->rg.nmarkers > 0 &&
-               static_cast<uint64_t>(c->rg.nmarkers) * 100 >= c->rg.meta.rows) {
-      sealer_enqueue_fold(cat, tbl_def(c->table).oid, f.rg_id, f.ver);
+      sealer_enqueue_rg(tbl_session(c->table)->cat, tbl_def(c->table).oid,
+                        f.rg_id, f.ver);
     }
     return 0;
   }
@@ -1036,7 +1257,7 @@ int advance_rgs(col_scan_t *c) {
 
 /*
  * Open the next row group that may hold a row; see colstore.h. Its
- * filter keys, validmap and markers are read at the snapshot of the row
+ * filter keys and deletes entry are read at the snapshot of the row
  * group list, which the scan kept if its opens ran in a statement of
  * their own: at the newest state, a row updated since would be dead in
  * its row group and missing from the delta store (ISSUE.md 1.25).
@@ -1110,25 +1331,42 @@ namespace {
 
 /*
  * Whether row rno of version ver of row group rg_id is deleted, as
- * the transaction sees it: its delete marker, then its validmap's
- * bit. A fold erases the marker and sets the bit in one commit, so
- * read in this order, a read of the newest state sees one or the
- * other. 1, 0, or -1.
+ * the transaction sees it: 1, 0, or -1.
  */
 int rno_dead(table_t *table, uint64_t rg_id, uint32_t ver, uint32_t rno) {
-  sm1::session_t *s = tbl_session(table)->sm1;
-  const uint64_t storeid = tbl_def(table).storeid;
-  std::string_view d;
-  int r = sm1::read(s, storeid, marker_key({rg_id, ver, rno}), d);
-  if (1 != r) {
-    return r < 0 ? -1 : 1;
-  }
-  r = sm1::read(s, storeid, validmap_key(rg_id, ver), d);
+  uint32_t n;
+  std::string_view bits;
+  int r = read_deletes(table, rg_id, ver, n, bits);
   if (r < 0) {
     return -1;
   }
-  return 0 == r && validmap_test(d, rno) ? 1 : 0;
+  return 0 == r && validmap_test(bits, rno) ? 1 : 0;
 }
+
+} // namespace
+
+/* Whether a place is still that of a live row; see colstore.h. */
+int col_live_at(table_t *table, place_t place) {
+  uint32_t ver = place.ver;
+  rg_meta_t meta;
+  int r = col_newest_version(table, place.rg_id, ver, meta);
+  if (r != 0) {
+    return r < 0 ? -1 : 0;
+  }
+  if (ver != place.ver) {
+    return 0;
+  }
+  sm1::session_t *s = tbl_session(table)->sm1;
+  bool was = false;
+  if (sm1::view_latest(s, true, &was) != 0) {
+    return -1;
+  }
+  r = rno_dead(table, place.rg_id, place.ver, place.rno);
+  sm1::view_latest(s, was);
+  return r < 0 ? -1 : 1 - r;
+}
+
+namespace {
 
 /*
  * The rno of row id in an _id CG, into rno: a binary search if its
@@ -1427,7 +1665,7 @@ struct rg_job_t {
 
   /*
    * End on version ver of row group rg_id: erase its RG key, its stats
-   * key and its filter keys; its markers and validmap stay for the
+   * key and its filter keys; its deletes entry stays for the
    * snapshots that see it. The savepoint goes. Returns 0 or -1.
    */
   int end(uint64_t rg_id, uint32_t ver) {
@@ -1575,10 +1813,9 @@ int col_eliminate(table_t *table, uint64_t rg_id, uint32_t ver,
 }
 
 /*
- * The old versions with markers or a validmap left; see colstore.h:
+ * The old versions with a deletes entry left; see colstore.h:
  * 1. Read the newest committed state.
- * 2. Scan the keys of delete markers and of validmaps, for their
- *    versions.
+ * 2. Scan the keys of the deletes entries, for their versions.
  * 3. Take away each version that has an RG key.
  */
 int col_orphans(table_t *table, std::set<rg_ver_t> &vers) {
@@ -1591,29 +1828,25 @@ int col_orphans(table_t *table, std::set<rg_ver_t> &vers) {
     return -1;
   }
   defer { sm1::view_latest(s, was); };
-  // 2. The versions of markers and validmaps: be16(relid) ||
-  //    be64(rg_id) || ver, then a marker's be32(rno).
-  for (uint16_t relid : {marker_relid, validmap_relid}) {
-    std::string lo, hi;
-    put_be16(lo, relid);
-    put_be16(hi, relid);
-    hi.append(marker_key_len - 2, static_cast<char>(0xFF));
-    sm1::scan_t *c = nullptr;
-    if (sm1::scan(s, def.storeid, lo.data(), lo.size(), 1, hi.data(), hi.size(),
-                  1, c) != 0) {
-      return -1;
+  // 2. The versions of the entries: be16(relid) || be64(rg_id) || ver.
+  std::string lo, hi;
+  put_be16(lo, deletes_relid);
+  put_be16(hi, deletes_relid + 1);
+  sm1::scan_t *c = nullptr;
+  if (sm1::scan(s, def.storeid, lo.data(), lo.size(), 1, hi.data(), hi.size(),
+                0, c) != 0) {
+    return -1;
+  }
+  std::string_view k, d;
+  int rc;
+  while ((rc = sm1::scannxt(c, k, d)) == 0) {
+    if (k.size() == 11) {
+      vers.emplace(sm0::get_be64(k.data() + 2), static_cast<uint8_t>(k[10]));
     }
-    std::string_view k, d;
-    int rc;
-    while ((rc = sm1::scannxt(c, k, d)) == 0) {
-      if (k.size() >= 11) {
-        vers.emplace(sm0::get_be64(k.data() + 2), static_cast<uint8_t>(k[10]));
-      }
-    }
-    sm1::scanend(c);
-    if (rc < 0) {
-      return -1;
-    }
+  }
+  sm1::scanend(c);
+  if (rc < 0) {
+    return -1;
   }
   // 3. Less the live versions.
   std::vector<sm1::fileset_t> sets;
@@ -1626,13 +1859,13 @@ int col_orphans(table_t *table, std::set<rg_ver_t> &vers) {
   return 0;
 }
 
-/* Erase an old version's markers and validmap; see colstore.h. */
+/* Erase an old version's deletes entry; see colstore.h. */
 int col_cleanup(table_t *table, uint64_t rg_id, uint32_t ver, bool &done) {
   done = false;
   const table_def_t &def = tbl_def(table);
   sm1::session_t *s = tbl_session(table)->sm1;
-  // 1. Settled gone: no snapshot sees the version, so no reader reads
-  //    its markers and no writer adds a shadow marker to them.
+  // 1. Settled gone: no snapshot sees the version, so no reader reads its
+  //    entry and no writer adds a row to it.
   sm1::rawpin_t *pin = sm1::rawpin_new();
   defer { sm1::rawpin_free(pin); };
   std::string_view d;
@@ -1641,105 +1874,16 @@ int col_cleanup(table_t *table, uint64_t rg_id, uint32_t ver, bool &done) {
   if (r != 1) {
     return r < 0 ? -1 : 0;
   }
-  // 2. Its markers and its validmap, at the newest committed state.
+  // 2. Its entry, at the newest committed state.
   bool was = false;
   if (sm1::view_latest(s, true, &was) != 0) {
     return -1;
   }
   defer { sm1::view_latest(s, was); };
-  std::vector<uint32_t> rnos;
-  if (col_markers(table, rg_id, ver, rnos) != 0) {
+  const std::string key = deletes_key(rg_id, ver);
+  r = sm1::read(s, def.storeid, key, d);
+  if (r < 0 || (r == 0 && sm1::erase(s, def.storeid, key) != 0)) {
     return -1;
-  }
-  for (uint32_t rno : rnos) {
-    if (sm1::erase(s, def.storeid, marker_key({rg_id, ver, rno})) != 0) {
-      return -1;
-    }
-  }
-  r = sm1::read(s, def.storeid, validmap_key(rg_id, ver), d);
-  if (r < 0 ||
-      (r == 0 && sm1::erase(s, def.storeid, validmap_key(rg_id, ver)) != 0)) {
-    return -1;
-  }
-  done = true;
-  return 0;
-}
-
-/* Fold a version's markers into its validmap; see colstore.h. */
-int col_fold(table_t *table, uint64_t rg_id, uint32_t ver, bool &done) {
-  done = false;
-  const table_def_t &def = tbl_def(table);
-  sm1::session_t *s = tbl_session(table)->sm1;
-  // 1. X on the row group, if no writer holds IX: no marker is then
-  //    in flight, and each one read below is committed.
-  int got = sm1::trylock_row(s, def.storeid, rg_lock_key(rg_id),
-                             sm1::SM_LOCKMODE_EX, false, rglock_relid);
-  if (got != 0) {
-    return got < 0 ? -1 : 0;
-  }
-  // 2. The newest committed state, then the view as it was.
-  bool was = false;
-  if (sm1::view_latest(s, true, &was) != 0) {
-    return -1;
-  }
-  defer { sm1::view_latest(s, was); };
-  std::vector<sm1::fileset_t> sets;
-  if (sm1::fileset_list(s, def.storeid, sets) != 0) {
-    return -1;
-  }
-  const std::string *value = nullptr;
-  for (const sm1::fileset_t &f : sets) {
-    if (f.rg_id == rg_id && f.ver == ver) {
-      value = &f.payload;
-    }
-  }
-  if (!value) {
-    done = true;
-    return 0;
-  }
-  rg_meta_t meta;
-  if (rg_meta_decode(*value, meta) != 0) {
-    return -1;
-  }
-  // 3. Its validmap and its markers.
-  std::string bits;
-  {
-    std::string_view d;
-    int r = sm1::read(s, def.storeid, validmap_key(rg_id, ver), d);
-    if (r < 0) {
-      return -1;
-    }
-    if (r == 0) {
-      bits.assign(d.data(), d.size());
-    }
-  }
-  const bool had = !bits.empty();
-  std::vector<uint32_t> rnos;
-  if (col_markers(table, rg_id, ver, rnos) != 0) {
-    return -1;
-  }
-  if (rnos.empty()) {
-    done = true;
-    return 0;
-  }
-  // 4. A new validmap: the old bits, and a bit for each marker.
-  bits.resize((meta.rows + 7) / 8, '\0');
-  for (uint32_t rno : rnos) {
-    if (rno < meta.rows) {
-      bits[rno / 8] = static_cast<char>(
-          static_cast<unsigned char>(bits[rno / 8]) | (1u << (rno % 8)));
-    }
-  }
-  if ((had ? sm1::update(s, def.storeid, validmap_key(rg_id, ver), bits)
-           : sm1::insert(s, def.storeid, validmap_key(rg_id, ver), bits)) !=
-      0) {
-    return -1;
-  }
-  // 5. The markers it holds now, erased.
-  for (uint32_t rno : rnos) {
-    if (sm1::erase(s, def.storeid, marker_key({rg_id, ver, rno})) != 0) {
-      return -1;
-    }
   }
   done = true;
   return 0;

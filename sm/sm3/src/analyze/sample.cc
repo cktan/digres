@@ -476,11 +476,10 @@ int sample_columnar(sm3::table_t *table, uint64_t want, std::mt19937_64 &rng,
     }
     // 2. Its live rows.
     sm3::rg_meta_t meta;
-    std::vector<bool> dead;
-    uint32_t ndead = 0, markers = 0;
+    std::vector<uint8_t> dead;
+    uint32_t ndead = 0;
     if (sm3::rg_meta_decode(f.payload, meta) != 0 ||
-        sm3::col_dead(table, f.rg_id, f.ver, meta.rows, dead, ndead, markers) !=
-            0) {
+        sm3::col_dead(table, f.rg_id, f.ver, meta.rows, dead, ndead) != 0) {
       return -1;
     }
     if (ndead >= meta.rows) {

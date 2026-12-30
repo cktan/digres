@@ -172,7 +172,6 @@ is recorded as a fraction, which scales with the table.
 | A deleted row | not in the sample. Its value stays in the sketch until RG compaction, at a fifth dead (§5) |
 | RG compaction | the next version gets a stats key, of its live rows |
 | Elimination | the stats key is erased. The rows are in the delta store, and count again at their next seal |
-| The fold | changes no stats key: a version keeps its `rno`s |
 | `ADD COLUMN` with a default | §3.3 and §3.4 |
 | `DROP COLUMN` | its sketch is passed over, and its value in a stored row is not read |
 | `ALTER TYPE`, `CLUSTER` | the rewrite makes new RGs, and their stats keys |
