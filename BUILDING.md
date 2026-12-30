@@ -10,6 +10,22 @@ from a fresh checkout to a query.
 Developed on Ubuntu 24.04, aarch64. It also builds on x86_64,
 and with GCC 15 (Ubuntu 26.10).
 
+**`SETUP_NEW_MACHINE.sh`** starts from a new Ubuntu machine with
+no checkout, a gcloud VM for one. Use Ubuntu 26.10, whose
+`clang-format` is version 22, and a disk of 40 GB or more. Copy
+the script there, and run it as yourself:
+
+```
+gcloud compute scp SETUP_NEW_MACHINE.sh NAME:
+gcloud compute ssh NAME
+./SETUP_NEW_MACHINE.sh
+```
+
+It asks for git's name and email. It makes an ssh key, prints
+it, and waits until you add it to your GitHub account. Then it
+clones digres into `~/p/digres`, runs `SETUP_UBUNTU_DEV.sh`, and
+installs Claude Code.
+
 **`./SETUP_UBUNTU_DEV.sh`** does all of this section on a
 minimal Ubuntu machine. Each step is skipped once its result is
 there, so it can be run again after a failure; `SRC=` sets where
