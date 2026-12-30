@@ -115,3 +115,17 @@ SELECT 'millennium' AS u, i::text AS v, extract('millennium' FROM i)::text AS e,
 UNION ALL
 SELECT 'epoch' AS u, i::text AS v, extract('epoch' FROM i)::text AS e, date_part('epoch', i)::text AS dp FROM (VALUES ('1 year 2 months 3 days 04:05:06.789'::interval), ('-1 year -2 months -3 days -04:05:06.789'), ('0'), ('25 years 7 months 400 days'), ('-25 years -7 months'), ('1500 years'), ('-5 months'), ('-4 months'), ('-1 month'), ('11 months 99999 hours')) b(i)
 ) x ORDER BY 1, 2, 3, 4;
+-- Each unit of an infinite date, by date_part and by extract (dg issue 109):
+-- 1. A unit that rises and falls is null, by both.
+-- 2. A unit that only rises is infinite by date_part.
+-- 3. extract gives numeric, which has no infinity: an error that says so,
+--    for a date, a timestamp, a timestamptz and an interval.
+SELECT u, date_part(u, date 'infinity') AS dp, date_part(u, date '-infinity') AS dpn FROM (VALUES ('microseconds'), ('milliseconds'), ('second'), ('minute'), ('hour'), ('day'), ('month'), ('quarter'), ('week'), ('dow'), ('isodow'), ('doy')) x(u) ORDER BY u;
+SELECT extract(day FROM date 'infinity') AS d, extract(month FROM date '-infinity') AS m;
+SELECT u, date_part(u, date 'infinity') AS dp, date_part(u, date '-infinity') AS dpn FROM (VALUES ('year'), ('decade'), ('century'), ('millennium'), ('julian'), ('isoyear'), ('epoch')) x(u) ORDER BY u;
+\set ON_ERROR_STOP off
+SELECT extract(year FROM date 'infinity');
+SELECT extract(epoch FROM timestamp '-infinity');
+SELECT extract(epoch FROM timestamptz 'infinity');
+SELECT extract(epoch FROM interval '-infinity');
+\set ON_ERROR_STOP on

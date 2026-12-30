@@ -2952,17 +2952,10 @@ static Datum timestamp_part_common(PG_FUNCTION_ARGS, bool retnumeric) {
                                         TIMESTAMP_IS_NOBEGIN(timestamp), false);
 
     if (r != 0.0) {
-      if (retnumeric) {
-        if (r < 0)
-          return DirectFunctionCall3(numeric_in, CStringGetDatum("-Infinity"),
-                                     ObjectIdGetDatum(InvalidOid),
-                                     Int32GetDatum(-1));
-        else if (r > 0)
-          return DirectFunctionCall3(numeric_in, CStringGetDatum("Infinity"),
-                                     ObjectIdGetDatum(InvalidOid),
-                                     Int32GetDatum(-1));
-      } else
-        PG_RETURN_FLOAT8(r);
+      /* numeric has no infinity: the cast's error says so */
+      if (retnumeric)
+        return DirectFunctionCall1(float8_numeric, Float8GetDatum(r));
+      PG_RETURN_FLOAT8(r);
     } else
       PG_RETURN_NULL();
   }
@@ -3016,17 +3009,10 @@ static Datum timestamptz_part_common(PG_FUNCTION_ARGS, bool retnumeric) {
                                         TIMESTAMP_IS_NOBEGIN(timestamp), true);
 
     if (r != 0.0) {
-      if (retnumeric) {
-        if (r < 0)
-          return DirectFunctionCall3(numeric_in, CStringGetDatum("-Infinity"),
-                                     ObjectIdGetDatum(InvalidOid),
-                                     Int32GetDatum(-1));
-        else if (r > 0)
-          return DirectFunctionCall3(numeric_in, CStringGetDatum("Infinity"),
-                                     ObjectIdGetDatum(InvalidOid),
-                                     Int32GetDatum(-1));
-      } else
-        PG_RETURN_FLOAT8(r);
+      /* numeric has no infinity: the cast's error says so */
+      if (retnumeric)
+        return DirectFunctionCall1(float8_numeric, Float8GetDatum(r));
+      PG_RETURN_FLOAT8(r);
     } else
       PG_RETURN_NULL();
   }
@@ -3131,17 +3117,10 @@ static Datum interval_part_common(PG_FUNCTION_ARGS, bool retnumeric) {
                                      INTERVAL_IS_NOBEGIN(interval));
 
     if (r != 0.0) {
-      if (retnumeric) {
-        if (r < 0)
-          return DirectFunctionCall3(numeric_in, CStringGetDatum("-Infinity"),
-                                     ObjectIdGetDatum(InvalidOid),
-                                     Int32GetDatum(-1));
-        else if (r > 0)
-          return DirectFunctionCall3(numeric_in, CStringGetDatum("Infinity"),
-                                     ObjectIdGetDatum(InvalidOid),
-                                     Int32GetDatum(-1));
-      } else
-        PG_RETURN_FLOAT8(r);
+      /* numeric has no infinity: the cast's error says so */
+      if (retnumeric)
+        return DirectFunctionCall1(float8_numeric, Float8GetDatum(r));
+      PG_RETURN_FLOAT8(r);
     } else
       PG_RETURN_NULL();
   }

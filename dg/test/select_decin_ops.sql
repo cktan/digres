@@ -27,4 +27,12 @@ SELECT 0.1::float8::numeric(30,20) AS a, 1234567.891::float4::numeric(30,10) AS 
 SELECT 'NaN'::float8::numeric(30,6);
 SELECT 'Infinity'::float4::numeric(30,6);
 SELECT 1e40::float8::numeric(36,0);
+-- A float's places past 36 are rounded away, so a tiny one is zero; text's
+-- are refused (dg issue 110).
+SELECT '1e-40'::float8::numeric(17,3) AS a, '-1e-40'::float4::numeric(17,3) AS b, '5e-324'::float8::numeric(30,6) AS c, '1.234567e-33'::float8::numeric AS d;
+CREATE TEMP TABLE dec_tiny (i int primary key, n numeric(17,3), w numeric(36,36));
+INSERT INTO dec_tiny VALUES (1, '1e-40'::float8, '1e-40'::float8), (2, '1.5e-36'::float8, '1.5e-36'::float8);
+SELECT * FROM dec_tiny ORDER BY i;
+SELECT '1.5e-36'::numeric;
+DROP TABLE dec_tiny;
 DROP TABLE dec_in;

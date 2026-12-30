@@ -160,11 +160,25 @@ Datum bit_length_bit(PG_FUNCTION_ARGS) {
   return DirectFunctionCall1(bitlength, PG_GETARG_DATUM(0));
 }
 
-/* date_part(text, date): date_part($1, cast($2 as timestamp)). */
+/*
+ * date_part(text, date): date_part($1, cast($2 as timestamp)).  It is null
+ * for the hour, and the like, of an infinite date, so timestamp_part is
+ * called with a call info of its own: DirectFunctionCall refuses a null
+ * result.
+ */
 Datum date_part_date(PG_FUNCTION_ARGS) {
-  return DirectFunctionCall2(
-      timestamp_part, PG_GETARG_DATUM(0),
-      DirectFunctionCall1(date_timestamp, PG_GETARG_DATUM(1)));
+  LOCAL_FCINFO(call, 2);
+  Datum result;
+
+  InitFunctionCallInfoData(*call, NULL, 2, InvalidOid, NULL, NULL);
+  call->args[0].value = PG_GETARG_DATUM(0);
+  call->args[0].isnull = false;
+  call->args[1].value = DirectFunctionCall1(date_timestamp, PG_GETARG_DATUM(1));
+  call->args[1].isnull = false;
+  result = timestamp_part(call);
+  if (call->isnull)
+    PG_RETURN_NULL();
+  return result;
 }
 
 /* age(timestamptz): age(cast(current_date as timestamptz), $1). */

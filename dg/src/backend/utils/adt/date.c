@@ -37,6 +37,7 @@
 #include "ty_datetime.h"
 #include "ty_timezone.h"
 #include "utils/datetime.h"
+#include "utils/float.h"
 #include "utils/numeric.h"
 #include "utils/skipsupport.h"
 #include "utils/sortsupport.h"
@@ -791,14 +792,9 @@ Datum extract_date(PG_FUNCTION_ARGS) {
     case DTK_JULIAN:
     case DTK_ISOYEAR:
     case DTK_EPOCH:
-      if (DATE_IS_NOBEGIN(date))
-        PG_RETURN_NUMERIC(DatumGetNumeric(DirectFunctionCall3(
-            numeric_in, CStringGetDatum("-Infinity"),
-            ObjectIdGetDatum(InvalidOid), Int32GetDatum(-1))));
-      else
-        PG_RETURN_NUMERIC(DatumGetNumeric(DirectFunctionCall3(
-            numeric_in, CStringGetDatum("Infinity"),
-            ObjectIdGetDatum(InvalidOid), Int32GetDatum(-1))));
+      /* numeric has no infinity: the cast's error says so */
+      return DirectFunctionCall1(float8_numeric,
+                                 Float8GetDatum(get_float8_infinity()));
     default:
       ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
                       errmsg("unit \"%s\" not supported for type %s", lowunits,

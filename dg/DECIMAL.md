@@ -205,6 +205,15 @@ typedef struct decimal_t {  /* decimal128's, in two halves */
   own in `pg_cast`, and `int8` and `decimal64` have no common
   type: `coalesce(int8_col, 1.5)` is an error, and a user
   casts one of them.
+- **A float's places past 36 are rounded away** (decided
+  2026-12-30), so a tiny float casts to zero, as it does in
+  PostgreSQL with a typmod. It was an overflow error, which
+  stopped a load at one tiny measurement. A cast takes only 15
+  digits of a `float8`, so it rounds in any case. Text and
+  literals name each digit, so they are still refused. The
+  rounding is `ty_dec128_from_float()`'s. A typmod rounds the
+  result again: at a scale of 22 or more, the last place can
+  differ from PostgreSQL's by one.
 - **A `decimal64` finds `decimal128`'s functions**, where it
   has none of its own, before `float8`'s, the numeric
   category's preferred type: `func_select_candidate()`

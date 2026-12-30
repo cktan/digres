@@ -254,6 +254,9 @@ regression files are taken out for it (`test/pgregress`,
   a type's digits is an error, and `exp`, `ln`, `log`, a power
   with a fraction, `stddev` and `variance` are computed in
   double ([`DECIMAL.md`](DECIMAL.md#25-arithmetic) §2.5).
+  `extract()` gives numeric, so the year, or the epoch, of an
+  infinite date, timestamp or interval is an error;
+  `date_part()` gives `Infinity`, as in PostgreSQL.
 
 ## 6. Functions and languages
 

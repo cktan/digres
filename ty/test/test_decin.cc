@@ -271,3 +271,46 @@ TEST_CASE("numeric's text and float casts are digres's") {
   CHECK(0 == bad);
   CHECK(n > 6000);
 }
+
+TEST_CASE("a float past 36 places is rounded") {
+  // Verify that a float's digits past the 36th place round away, as a tiny
+  // measurement must load, while text that has them is still refused.
+  // 1. Floats with digits on both sides of the 36th place, and all past it.
+  // 2. The largest that fits, and one too large.
+  // 3. The same digits as text.
+  struct {
+    double x;
+    int digits;
+    const char *want;
+  } cases[] = {
+      {1e-36, 15, "0.000000000000000000000000000000000001"},
+      {-1.5e-36, 15, "-0.000000000000000000000000000000000002"},
+      {1.234567e-33, 15, "0.000000000000000000000000000000001235"},
+      {5e-37, 15, "0.000000000000000000000000000000000001"},
+      {4.9e-37, 15, "0.000000000000000000000000000000000000"},
+      {-1e-40, 15, "0.000000000000000000000000000000000000"},
+      {5e-324, 15, "0.000000000000000000000000000000000000"},
+      {(double)1e-40f, 6, "0.000000000000000000000000000000000000"},
+      {-0.0, 15, "0"},
+      {-0.1, 15, "-0.1"},
+  };
+  ty_dec128_t v;
+  int why;
+
+  // 1. Around the 36th place.
+  for (auto &c : cases) {
+    CAPTURE(c.x);
+    REQUIRE(0 == ty_dec128_from_float(c.x, c.digits, &v, &why));
+    CHECK(text(v) == c.want);
+  }
+
+  // 2. The largest that fits, and one too large.
+  REQUIRE(0 == ty_dec128_from_float(1e35, 15, &v, &why));
+  CHECK(text(v) == "1" + std::string(35, '0'));
+  CHECK(-1 == ty_dec128_from_float(1e36, 15, &v, &why));
+  CHECK(why == TY_DEC_IN_DIGITS);
+
+  // 3. The same digits as text.
+  CHECK(-1 == ty_dec128_parse("1.5e-36", -1, 0, &v, &why));
+  CHECK(why == TY_DEC_IN_DIGITS);
+}
