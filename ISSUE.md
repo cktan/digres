@@ -2812,7 +2812,7 @@ check or the write, or let tables share column families.
 
 ### 1.82 `aa_commit()` leaks `objects_commit_mutex` on role-only `DROP ROLE`
 
-**Open (P2), found by a review of `0d49ff5c`.** `aa_commit()`
+**Open (P2), in progress since 2026-12-30, found by a review of `0d49ff5c`.** `aa_commit()`
 ([`aa/src/aa.cc`](aa/src/aa.cc)) takes `objects_commit_mutex`
 when a transaction drops a role, even with no object changes,
 and leaves it locked when it returns. `aa_session_free()` does
@@ -2842,7 +2842,7 @@ test in `aa/test/test_objects.cc` that calls
 
 ### 1.83 `names_dropped_role()` fails unrelated concurrent role DDL
 
-**Open (P3), found by a review of `0d49ff5c`.**
+**Open (P3), in progress since 2026-12-30, found by a review of `0d49ff5c`.**
 `names_dropped_role()` ([`aa/src/aa.cc`](aa/src/aa.cc)) scans
 every membership in `s->working->members`, including unchanged
 rows copied from `s->base`.
