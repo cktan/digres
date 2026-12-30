@@ -2738,6 +2738,49 @@ not cover FX.
 and in `test_dec.cc`, `test_fx.cc` and `test_join.cc`
 under `fx/test/`. Check the FX and digres suites.
 
+### 1.80 Past the limit on time zones, a zone's abbreviation crashes the server
+
+**Open (P1), in progress since 2026-12-30, brought in by the fix
+of issue 1.60 (`643d9dc2`), and reproduced in SQL.** Any role can
+stop the server, and with it every session:
+
+```sql
+SELECT count(timestamp '2024-01-01' AT TIME ZONE
+             ('<L' || g || '>5')) FROM generate_series(1, 2000) g;
+SELECT date_trunc('day', now(), 'EST');
+```
+
+The first statement uses up the 1,000 zones that are not in the
+time zone database, and fails. The second ends the server with a
+segmentation fault.
+
+- **Offsets are refused too.** `SET TIME ZONE -7` then fails in
+  every session until the server restarts.
+- **The errors are wrong.** `SET TIME ZONE -7` says that the
+  offset is out of range, and `AT TIME ZONE` that the zone is not
+  recognized.
+
+**Cause.** [`DecodeTimezoneNameToTz()`][tz-name] takes the zone
+of an abbreviation's offset, and does not check for none.
+PostgreSQL always has one. `ty` now counts an offset as it counts
+a POSIX spec.
+
+**What closes it.** Check for none. Do not count an offset of a
+whole number of quarter hours, as every zone in use has: there
+are some 1,340, 31 MB at most. Give the limit an error of its
+own, and say it in the errors of dg. Add the cases to
+`ty/test/test_timezone.cc` and to `dg/test/tz_limit.sh`.
+
+[tz-name]: dg/src/backend/utils/adt/datetime.c#L531
+
+### 1.80 `fx` uses `std::vector<bool>`
+
+**Open (P3), found after issue 1.66, at `62c47148`.** `CLAUDE.md`
+forbids it. It is in `fx/src/fx_text.cc`, and in `test_dec.cc`,
+`test_fx.cc` and `test_join.cc` of `fx/test`.
+
+**What closes it.** Use `std::vector<uint8_t>`, a byte a flag.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
