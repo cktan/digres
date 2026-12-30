@@ -1711,8 +1711,8 @@ chained store (under `key_class_version`).
 
 ### 1.41 `tbl_insert_arbiter()` leaks its savepoint and entries on error, corrupting unique indexes
 
-**Open (P1), found by reading at `142679d6`.** When
-[`tbl_insert_arbiter()`][arb-leak] returns an error after
+**Open (P1), in progress since 2026-12-30, found by reading at
+`142679d6`.** When [`tbl_insert_arbiter()`][arb-leak] returns an error after
 creating its internal savepoint `mark`, it neither rolls back
 nor forgets `mark`. Under `dg`,
 [`smstore_insert_arbiter()`][arb-dg] calls it inside
@@ -1809,8 +1809,8 @@ transaction.
 
 ### 1.43 `col_write()` and `hide_seen()` invert the `rg -> row` lock order and leak partial writes on interrupt
 
-**Open (P1), found by reading at `f5c738a7`.**
-[`mark_deleted()`][col-mark-del] takes `lock_rg(rg_id)` before
+**Open (P1), in progress since 2026-12-30, found by reading at
+`f5c738a7`.** [`mark_deleted()`][col-mark-del] takes `lock_rg(rg_id)` before
 `sm2::rel_lock(row)` so concurrent RG writers cannot deadlock.
 Three paths break that lock order, and `hide_seen()` also breaks
 retry atomicity under `dg`'s `waiting()` loop:
