@@ -2356,13 +2356,12 @@ SELECT count(timestamp '2024-01-01' AT TIME ZONE
 `tzset_find()` keeps each zone it finds in a table of the
 process, at 23 KB a zone. The table now takes at most 1,000 zones
 that are not in the time zone database (`TY_TZ_SPECS_MAX`), about
-23 MB: those of a POSIX spec, and those of an offset. A new one
-past that is not a zone.
+23 MB: those of a POSIX spec, and those of an offset that is not
+of whole quarter hours. A new one past that is not a zone.
 
-**What stays.** One session can use up the limit. Until the
-server restarts, no session can then use a new POSIX spec, or a
-new offset in `SET TIME ZONE`. The error says that the zone is
-not recognized, or that the offset is out of range.
+The first fix counted each offset, and let an abbreviation crash
+the server past the limit: see issue 1.79, which also says what
+stays.
 
 Tests: `ty/test/test_timezone.cc`, and `dg/test/tz_limit.sh` in
 `server.sh`. The scripts of mvcc and `rel` have no time zone.
@@ -2743,9 +2742,9 @@ under `fx/test/`. Check the FX and digres suites.
 
 ### 1.79 Past the limit on time zones, a zone's abbreviation crashes the server
 
-**Open (P1), in progress since 2026-12-30, brought in by the fix
-of issue 1.60 (`643d9dc2`), and reproduced in SQL.** Any role can
-stop the server, and with it every session:
+**Fixed 2026-12-30 (was P1), brought in by the fix of issue 1.60
+(`643d9dc2`).** Any role could stop the server, and with it every
+session:
 
 ```sql
 SELECT count(timestamp '2024-01-01' AT TIME ZONE
@@ -2754,27 +2753,23 @@ SELECT date_trunc('day', now(), 'EST');
 ```
 
 The first statement uses up the 1,000 zones that are not in the
-time zone database, and fails. The second ends the server with a
-segmentation fault.
+time zone database. `DecodeTimezoneNameToTz()` then got no zone
+for the offset of `EST`, and did not check. `SET TIME ZONE -7` was
+refused too, as out of range.
 
-- **Offsets are refused too.** `SET TIME ZONE -7` then fails in
-  every session until the server restarts.
-- **The errors are wrong.** `SET TIME ZONE -7` says that the
-  offset is out of range, and `AT TIME ZONE` that the zone is not
-  recognized.
+- The function now checks, and gives an error.
+- An offset of whole quarter hours does not count towards the
+  limit: `EST`, `-7` and `5.75` are zones past it too. There are
+  some 1,340 of them, 31 MB at most.
+- The limit has a code of its own in ty, `TY_ERR_LIMIT`. Each
+  error of digres for a zone past the limit says so in its detail.
 
-**Cause.** [`DecodeTimezoneNameToTz()`][tz-name] takes the zone
-of an abbreviation's offset, and does not check for none.
-PostgreSQL always has one. `ty` now counts an offset as it counts
-a POSIX spec.
+**What stays.** One session can use up the limit for the others.
+Until the server restarts, no session can then use a new POSIX
+spec, or an offset that is not of whole quarter hours.
 
-**What closes it.** Check for none. Do not count an offset of a
-whole number of quarter hours, as every zone in use has: there
-are some 1,340, 31 MB at most. Give the limit an error of its
-own, and say it in the errors of dg. Add the cases to
-`ty/test/test_timezone.cc` and to `dg/test/tz_limit.sh`.
-
-[tz-name]: dg/src/backend/utils/adt/datetime.c#L531
+Tests: `ty/test/test_timezone.cc` and `dg/test/tz_limit.sh`. The
+scripts of mvcc and `rel` have no time zone.
 
 ### 1.81 `CREATE TABLE` gets slower with each table there is
 

@@ -126,6 +126,7 @@ extern thread_local /*LOCAL*/ PGDLLIMPORT pg_tz *session_timezone;
 extern void pg_timezone_initialize(void);
 extern pg_tz *pg_tzset(const char *tzname);
 extern pg_tz *pg_tzset_offset(long gmtoffset);
+extern const char *pg_tz_limit_detail(void);
 extern pg_tzenum *pg_tzenumerate_start(void);
 extern pg_tz *pg_tzenumerate_next(pg_tzenum *dir);
 extern void pg_tzenumerate_end(pg_tzenum *dir);

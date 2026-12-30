@@ -259,9 +259,10 @@ regression files are taken out for it (`test/pgregress`,
   `date_part()` gives `Infinity`, as in PostgreSQL.
 - **Time zones by a POSIX spec** — differs: the server keeps at
   most 1,000 zones that are not in the time zone database, such as
-  `<A1>5`, or an offset in `SET TIME ZONE`. A new one past that is
-  `not recognized`, until the server restarts. PostgreSQL has no
-  limit, as its zones end with the session.
+  `<A1>5`. A new one past that is refused, until the server
+  restarts. An offset of whole quarter hours, as in `SET TIME ZONE
+  -7`, does not count. PostgreSQL has no limit, as its zones end
+  with the session.
 
 ## 6. Functions and languages
 

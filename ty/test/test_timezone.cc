@@ -420,9 +420,11 @@ TEST_CASE("a pack of the host is used in place of ty's own") {
 // Verify that the process keeps no more than TY_TZ_SPECS_MAX zones of POSIX
 // specs, in a child process, as the zones stay.
 // 1. New specs are zones until the limit, and none is past it, by a spec or
-//    by an offset.
+//    by an offset, with TY_ERR_LIMIT; a name that is no zone is
+//    TY_ERR_INVALID, as before.
 // 2. A spec that was a zone still is, the same one.
 // 3. A zone of the database, not asked for before, is found.
+// 4. Each offset of whole quarter hours is a zone still.
 TEST_CASE("the zones of POSIX specs have a limit") {
   fflush(nullptr);
   pid_t pid = fork();
@@ -439,7 +441,9 @@ TEST_CASE("the zones of POSIX specs have a limit") {
     }
     // The tests before this one may have made up to 100.
     if (nullptr == first || n > TY_TZ_SPECS_MAX || n < TY_TZ_SPECS_MAX - 100 ||
-        nullptr != ty_tz_from_offset(12347)) {
+        TY_ERR_LIMIT != ty_errnum() || nullptr != ty_tz_from_offset(12347) ||
+        TY_ERR_LIMIT != ty_errnum() || nullptr != ty_tz_find("Nowhere/Land") ||
+        TY_ERR_INVALID != ty_errnum()) {
       _exit(1);
     }
     // 2. The first spec, asked for again.
@@ -447,7 +451,16 @@ TEST_CASE("the zones of POSIX specs have a limit") {
       _exit(2);
     }
     // 3. A zone of the database.
-    _exit(nullptr != ty_tz_find("Pacific/Kiritimati") ? 0 : 3);
+    if (nullptr == ty_tz_find("Pacific/Kiritimati")) {
+      _exit(3);
+    }
+    // 4. The offsets, to a day each way.
+    for (long west = -86400; west <= 86400; west += 900) {
+      if (nullptr == ty_tz_from_offset(west)) {
+        _exit(4);
+      }
+    }
+    _exit(0);
   }
   int status = 0;
 

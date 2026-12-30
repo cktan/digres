@@ -33,8 +33,10 @@ typedef enum ty_errnum_t {
 
   TY_ERR_CORRUPT = 7, /* stored bytes that are not what they say */
 
+  TY_ERR_LIMIT = 8, /* the process has as many of a thing as it may */
+
   /* The highest code; move it when one is appended. */
-  TY_ERR_LAST = TY_ERR_CORRUPT
+  TY_ERR_LAST = TY_ERR_LIMIT
 } ty_errnum_t;
 
 #endif /* TY_ERROR_H */

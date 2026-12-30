@@ -48,10 +48,22 @@ pg_tz *pg_tzset(const char *tzname) {
  * sign convention in the displayable abbreviation for the zone.
  *
  * Caution: this can fail (return NULL) if the specified offset is outside
- * the range allowed by the zic library.
+ * the range allowed by the zic library, or, if it is not of whole quarter
+ * hours, for the limit as pg_tzset.
  */
 pg_tz *pg_tzset_offset(long gmtoffset) {
   return (pg_tz *)ty_tz_from_offset(gmtoffset);
+}
+
+/*
+ * After a NULL of pg_tzset or pg_tzset_offset: the errdetail of the limit, if
+ * that is why; else NULL.
+ */
+const char *pg_tz_limit_detail(void) {
+  return TY_ERR_LIMIT == ty_errnum()
+             ? "The server has the most time zones it keeps that are not in "
+               "the time zone database."
+             : NULL;
 }
 
 /*

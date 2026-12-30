@@ -3563,6 +3563,10 @@ static int dt_decode(const char *str, int timeonly, size_t buflen,
 /* The error of a text that does not read: TY_ERR_INVALID, with the code. */
 static int dt_bad(int d, int *dterr) {
   *dterr = d > 0 ? DTERR_BAD_FORMAT : d;
+  // The host's zone hook may have said why, by ty_tz_find: the limit.
+  if (DTERR_BAD_TIMEZONE == d && TY_ERR_LIMIT == ty_errnum()) {
+    return -1;
+  }
   return ty_internal::set_error(TY_ERR_INVALID, "invalid date/time text");
 }
 

@@ -514,9 +514,13 @@ int DecodeTimezoneName(const char *tzname, int *offset, pg_tz **tz) {
   } else {
     /* try it as a full zone name */
     *tz = pg_tzset(tzname);
-    if (*tz == NULL)
+    if (*tz == NULL) {
+      const char *detail = pg_tz_limit_detail();
+
       ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-                      errmsg("time zone \"%s\" not recognized", tzname)));
+                      errmsg("time zone \"%s\" not recognized", tzname),
+                      detail ? errdetail_internal("%s", detail) : 0));
+    }
     return TZNAME_ZONE;
   }
 }
@@ -535,6 +539,14 @@ pg_tz *DecodeTimezoneNameToTz(const char *tzname) {
   if (DecodeTimezoneName(tzname, &offset, &result) == TZNAME_FIXED_OFFSET) {
     /* fixed-offset abbreviation, get a pg_tz descriptor for that */
     result = pg_tzset_offset(-offset); /* flip to POSIX sign convention */
+    /* unlike PostgreSQL's, ty's zones have a limit */
+    if (result == NULL) {
+      const char *detail = pg_tz_limit_detail();
+
+      ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+                      errmsg("time zone \"%s\" not recognized", tzname),
+                      detail ? errdetail_internal("%s", detail) : 0));
+    }
   }
   return result;
 }
@@ -667,11 +679,15 @@ void DateTimeParseError(int dterr, DateTimeErrorExtra *extra, const char *str,
             (errcode(ERRCODE_INVALID_TIME_ZONE_DISPLACEMENT_VALUE),
              errmsg("time zone displacement out of range: \"%s\"", str)));
     break;
-  case DTERR_BAD_TIMEZONE:
+  case DTERR_BAD_TIMEZONE: {
+    const char *detail = pg_tz_limit_detail();
+
     errsave(escontext,
             (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-             errmsg("time zone \"%s\" not recognized", extra->dtee_timezone)));
+             errmsg("time zone \"%s\" not recognized", extra->dtee_timezone),
+             detail ? errdetail_internal("%s", detail) : 0));
     break;
+  }
   case DTERR_BAD_ZONE_ABBREV:
     errsave(escontext,
             (errcode(ERRCODE_CONFIG_FILE_ERROR),

@@ -292,7 +292,8 @@ bool check_timezone(std::string &newval, void **extra, GucSource source) {
       new_tz = pg_tzset(newval.c_str());
 
       if (!new_tz) {
-        /* Doesn't seem to be any great value in errdetail here */
+        if (pg_tz_limit_detail())
+          GUC_check_errdetail("%s", pg_tz_limit_detail());
         return false;
       }
 
@@ -305,9 +306,12 @@ bool check_timezone(std::string &newval, void **extra, GucSource source) {
     }
   }
 
-  /* Test for failure in pg_tzset_offset, which we assume is out-of-range */
+  /* Test for failure in pg_tzset_offset: out of range, or the limit */
   if (!new_tz) {
-    GUC_check_errdetail("UTC timezone offset is out of range.");
+    const char *detail = pg_tz_limit_detail();
+
+    GUC_check_errdetail("%s", detail ? detail
+                                     : "UTC timezone offset is out of range.");
     return false;
   }
 
@@ -368,7 +372,8 @@ bool check_log_timezone(std::string &newval, void **extra, GucSource source) {
   new_tz = pg_tzset(newval.c_str());
 
   if (!new_tz) {
-    /* Doesn't seem to be any great value in errdetail here */
+    if (pg_tz_limit_detail())
+      GUC_check_errdetail("%s", pg_tz_limit_detail());
     return false;
   }
 

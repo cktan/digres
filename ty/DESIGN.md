@@ -219,8 +219,9 @@ takes ty's result with no copy.
 
 - ty has its own codes, in `include/ty_error.h`:
   `TY_ERR_INVALID`, `TY_ERR_NOMEM`, `TY_ERR_EXCEPTION`,
-  `TY_ERR_RANGE`, `TY_ERR_DIVZERO`, `TY_ERR_UNDERFLOW` and
-  `TY_ERR_CORRUPT`, stored bytes that are not what they say,
+  `TY_ERR_RANGE`, `TY_ERR_DIVZERO`, `TY_ERR_UNDERFLOW`,
+  `TY_ERR_CORRUPT`, stored bytes that are not what they say, and
+  `TY_ERR_LIMIT`, more of a thing than the process may have,
   today. An underflow is a result of `exp` or a power that
   is not zero, but is zero or below the smallest normal double.
 - `exp`, `ln`, `log` and the powers are computed in `double`,
@@ -910,8 +911,9 @@ from PostgreSQL's:
 2. The zones found are kept for the process, in one table, not for
    a thread. The table is never emptied, so it takes at most
    `TY_TZ_SPECS_MAX` zones that are not the database's: those of a
-   POSIX spec, and those of an offset. Past that, a new one is no
-   zone.
+   POSIX spec, and those of an offset. Past that, a new one is
+   `TY_ERR_LIMIT`. An offset of whole quarter hours, which people
+   use, does not count: there are some 1,340, 31 MB at most.
 3. No setting is read: the session's zone is the host's, who
    passes the zone, or NULL where a call has one.
 

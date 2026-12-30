@@ -15188,3 +15188,14 @@ measures of the moves into ty, steps 458 to 464.
   unchanged.
 - **Test**: `aa/test/test_objects.cc`. No SQL test: the window
   is inside one commit.
+
+## 557. Past the limit on time zones, an abbreviation is no crash
+
+- **Was**: past ty's limit (step 550), `pg_tzset_offset()` gave
+  NULL, and `DecodeTimezoneNameToTz()` returned it:
+  `date_trunc('day', now(), 'EST')` ended the server (issue 1.79
+  in ISSUE.md). `SET TIME ZONE -7` was refused, as out of range.
+- **Now**: ty does not count an offset of whole quarter hours. The
+  function checks for NULL, and `pg_tz_limit_detail()` gives the
+  errors of a zone the detail that the limit is why.
+- **Test**: `test/tz_limit.sh`.

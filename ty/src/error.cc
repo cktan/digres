@@ -53,6 +53,8 @@ const char *ty_errname(ty_errnum_t code) {
     return "TY_ERR_UNDERFLOW";
   case TY_ERR_CORRUPT:
     return "TY_ERR_CORRUPT";
+  case TY_ERR_LIMIT:
+    return "TY_ERR_LIMIT";
   }
   return "TY_ERR_UNKNOWN";
 }

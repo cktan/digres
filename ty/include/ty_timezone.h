@@ -44,19 +44,22 @@ typedef struct ty_tz_local_t {
 /*
  * The most zones made from a POSIX spec or an offset that the process keeps.
  * A zone is about 23 KB and is never freed, and a spec's text can be
- * anything, so the number has a limit; the database's zones do not count.
+ * anything, so the number has a limit. The database's zones do not count,
+ * nor those of an offset of whole quarter hours, which are some 1,340.
  */
 #define TY_TZ_SPECS_MAX 1000
 
 /*
- * The zone named name, or NULL if there is none (pg_tzset), or if name is a
- * new POSIX spec and the process has TY_TZ_SPECS_MAX of them.
+ * The zone named name (pg_tzset). NULL, with the thread's error, if there is
+ * none: TY_ERR_INVALID; or if name is a new POSIX spec and the process has
+ * TY_TZ_SPECS_MAX of them: TY_ERR_LIMIT.
  */
 const ty_tz_t *ty_tz_find(const char *name);
 
 /*
- * A zone with the one offset, west of Greenwich (pg_tzset_offset), or NULL
- * if the offset is out of range, or new past TY_TZ_SPECS_MAX, as a POSIX spec.
+ * A zone with the one offset, west of Greenwich (pg_tzset_offset). NULL, with
+ * ty_tz_find's errors, if the offset is out of range, or if it is new, is not
+ * of whole quarter hours, and the process has TY_TZ_SPECS_MAX zones.
  */
 const ty_tz_t *ty_tz_from_offset(long west);
 
