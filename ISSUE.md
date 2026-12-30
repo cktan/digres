@@ -5998,21 +5998,33 @@ such floats as errors, and `dg/test/select_decin_ops.sql`.
 
 ### dg issue 111: SET of a restricted parameter gives a wrong error
 
-**Open (P3), in progress since 2026-12-30, found by a comparison
-of privileges with PostgreSQL 18.6 at `2976420f`.** A role that is not a superuser runs `SET
-log_statement = 'none'`, `SET log_min_duration_statement = 5` or
-`ALTER SYSTEM`. digres refuses, as it must, but with the wrong
-error:
+**Fixed 2026-12-30 (was P3), found by a comparison of privileges
+with PostgreSQL 18.6 at `2976420f`.** A role that is not a
+superuser ran `SET log_statement = 'none'` or `ALTER SYSTEM`.
+digres refused, as it must, but with the wrong error:
 
 ```
 0A000: relation 6243 cannot be opened: digres has no catalog tables
 ```
 
 PostgreSQL gives `42501`, "permission denied to set parameter".
-Relation 6243 is `pg_parameter_acl`, which digres does not have.
+`RESET`, `set_config()`, a parameter of the connection, and
+`has_parameter_privilege()` had the same wrong error.
 
-**What closes it.** Take the parameter's ACL as the default one,
-with no lookup, so that the check fails with `42501`.
+**Cause.** `pg_parameter_aclcheck()` read `pg_parameter_acl`,
+relation 6243, which digres does not have.
+
+**Fix.** It reads no table. A superuser has each privilege, and
+no other role has one. That is PostgreSQL's answer for a
+parameter that no `GRANT` names. The errors are now the same as
+those of PostgreSQL 18.6 for the same statements.
+
+**What stays.** `GRANT` and `REVOKE ... ON PARAMETER` still fail
+with the error above, as digres has no place to keep the grant.
+
+**Test.** `dg/test/param_privs.sh`, where 13 checks fail on the
+old code. sm and aa have no parameters of a session, so their
+tests cannot express it.
 
 ### dg issue 112: ANALYZE fails when it names a table twice
 

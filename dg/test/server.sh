@@ -7214,6 +7214,8 @@ source test/ddl_deadlock.sh
 source test/owner_first.sh
 # A foreign key and OWNED BY ask for the privileges that PostgreSQL asks.
 source test/ddl_privs.sh
+# A role that may not set a parameter is told so.
+source test/param_privs.sh
 # A DROP that loses a race to another DROP finds no such object.
 source test/drop_race.sh
 # Check a check constraint against rows committed after the snapshot.

@@ -2989,62 +2989,6 @@ predefined:
 
 /*
  * Routine for examining a user's privileges for a configuration
- * parameter (GUC), identified by GUC name.
- */
-static AclMode pg_parameter_aclmask(const char *name, Oid roleid, AclMode mask,
-                                    AclMaskHow how) {
-  AclMode result;
-  char *parname;
-  text *partext;
-  HeapTuple tuple;
-
-  /* Superusers bypass all permission checking. */
-  if (superuser_arg(roleid))
-    return mask;
-
-  /* Convert name to the form it should have in pg_parameter_acl... */
-  parname = convert_GUC_name_for_parameter_acl(name);
-  partext = cstring_to_text(parname);
-
-  /* ... and look it up */
-  tuple = SearchSysCache1(PARAMETERACLNAME, PointerGetDatum(partext));
-
-  if (!HeapTupleIsValid(tuple)) {
-    /* If no entry, GUC has no permissions for non-superusers */
-    result = ACL_NO_RIGHTS;
-  } else {
-    Datum aclDatum;
-    bool isNull;
-    Acl *acl;
-
-    aclDatum = SysCacheGetAttr(PARAMETERACLNAME, tuple,
-                               Anum_pg_parameter_acl_paracl, &isNull);
-    if (isNull) {
-      /* No ACL, so build default ACL */
-      acl = acldefault(OBJECT_PARAMETER_ACL, BOOTSTRAP_SUPERUSERID);
-      aclDatum = (Datum)0;
-    } else {
-      /* detoast ACL if necessary */
-      acl = DatumGetAclP(aclDatum);
-    }
-
-    result = aclmask(acl, roleid, BOOTSTRAP_SUPERUSERID, mask, how);
-
-    /* if we have a detoasted copy, free it */
-    if (acl && (Pointer)acl != DatumGetPointer(aclDatum))
-      pfree(acl);
-
-    ReleaseSysCache(tuple);
-  }
-
-  pfree(parname);
-  pfree(partext);
-
-  return result;
-}
-
-/*
- * Routine for examining a user's privileges for a configuration
  * parameter (GUC), identified by the OID of its pg_parameter_acl entry.
  */
 static AclMode pg_parameter_acl_aclmask(Oid acl_oid, Oid roleid, AclMode mask,
@@ -3488,9 +3432,12 @@ AclResult pg_class_aclcheck_ext(Oid table_oid, Oid roleid, AclMode mode,
 /*
  * Exported routine for checking a user's access privileges to a configuration
  * parameter (GUC), identified by GUC name.
+ *
+ * digres has no pg_parameter_acl, so no parameter has an entry there, and
+ * only a superuser has a privilege for one.
  */
-AclResult pg_parameter_aclcheck(const char *name, Oid roleid, AclMode mode) {
-  if (pg_parameter_aclmask(name, roleid, mode, ACLMASK_ANY) != 0)
+AclResult pg_parameter_aclcheck(const char *, Oid roleid, AclMode) {
+  if (superuser_arg(roleid))
     return ACLCHECK_OK;
   else
     return ACLCHECK_NO_PRIV;

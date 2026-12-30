@@ -15066,3 +15066,16 @@ measures of the moves into ty, steps 458 to 464.
   PostgreSQL. `check_fkey_rows()` changed only in its comments.
 - **Test**: `test/fkey_validate_writes.sh`, in group 4 of
   `server.sh`.
+
+## 546. A parameter's privilege needs no catalog table
+
+- **Was**: `pg_parameter_aclcheck()` read `pg_parameter_acl`,
+  which digres does not have. A role that is not a superuser had
+  the error `relation 6243 cannot be opened` for a `SET` of a
+  restricted parameter (dg issue 111 in ISSUE.md).
+- **Now**: a superuser has each privilege for a parameter, and no
+  other role has one, as in PostgreSQL for a parameter that no
+  `GRANT` names. `pg_parameter_aclmask()` went.
+- **Left**: `GRANT ... ON PARAMETER`, which digres cannot keep,
+  still fails with that error, `0A000`.
+- **Test**: `test/param_privs.sh`, in group 4 of `server.sh`.
