@@ -1302,8 +1302,9 @@ Recovery at attach uses the defaults.
 
 `db_open()` refuses a value out of range with `SM_ERR_INVALID`.
 
-`db_options()` sets two `DBOptions` defaults before it parses
-`rocksdb_options`. `wal_compression` is `kZSTD`. A B-tree
+`db_options()` sets three `DBOptions` defaults before it parses
+`rocksdb_options`. The first is that `wal_compression` is
+`kZSTD`. A B-tree
 Index's insert logs its page whole, up to 4 KB
 ([`BTREEINDEX.md`](BTREEINDEX.md#101-a-page-written-whole)
 §10.1). Its sorted keys compress well, so the WAL writes fewer
@@ -1311,7 +1312,18 @@ bytes. The compression costs CPU on each write. The string
 `wal_compression=kNoCompression` turns it off. The root db and
 the temporary instance do not use `db_options()`.
 
-It sets another: `max_total_wal_size` is 1 GB (`wal_max_bytes`),
+The second is that `allow_concurrent_memtable_write` is false.
+RocksDB joins concurrent writes into a write group. By default,
+each writer of a group adds its own entries to the memtables, and
+the group waits for the last one. With the option off, one thread
+adds them all. On a machine with 4 processors, no workload was
+slower by more than 0.4%. `tpcb-like` at 64 clients rose by 24%,
+and a parallel load by 8% to 14%
+([measured](../bench/results/20261230-tpcb-memtable.md)). A
+machine with more processors was not measured. The string
+`allow_concurrent_memtable_write=true` turns it on.
+
+The third is that `max_total_wal_size` is 1 GB (`wal_max_bytes`),
 PostgreSQL's `max_wal_size`. A log lives while any CF has a write
 in it that is not flushed, so a rarely-written CF can keep every
 log since. Past the limit, RocksDB flushes the CFs that hold the
@@ -1654,10 +1666,6 @@ GC.md gives the trade-off of reclaiming space by compaction.
 - **Versions with `disableWAL`.** It loses committed data: a
   crash keeps the record and loses the versions.
 - **`enable_pipelined_write`.** It does not help the queue.
-- **`allow_concurrent_memtable_write=false`.** A row's write
-  waits less, but throughput hardly moves: -2% at 16 clients, +1%
-  to +3% at 64
-  ([measured](../bench/results/20261230-memtable-write.md)).
 - **A wake of every waiter when a sync ends.** Each woken commit
   would take the mutex in turn before one of them led, and the
   WAL sync would sit idle: 27% of the time at 16 clients. So a

@@ -136,9 +136,12 @@ TEST_CASE("sm1_mkdb rejects a malformed rocksdb_options string") {
 }
 
 TEST_CASE("a database's log has a limit, which its options can change") {
-  // Verify db_options() limits the log, and the option string goes over it.
-  // 1. Open a database with no option string: the limit is wal_max_bytes.
-  // 2. Open another with a limit of its own: it has that one.
+  // Verify db_options() sets its defaults, and the option string goes over
+  // them.
+  // 1. Open a database with no option string: the limit is wal_max_bytes,
+  //    and concurrent memtable writes are off.
+  // 2. Open another with a limit of its own and those writes on: it has
+  //    both.
   // 3. In that one, write a row to a store then idle, and 4 MB to another,
   //    in 16 commits: RocksDB flushes the idle store, with no checkpoint.
   home_t home;
@@ -147,15 +150,17 @@ TEST_CASE("a database's log has a limit, which its options can change") {
   REQUIRE(s);
   CHECK(sm1_internal::wal_max_bytes ==
         s->db->rdb->GetDBOptions().max_total_wal_size);
+  CHECK_FALSE(s->db->rdb->GetDBOptions().allow_concurrent_memtable_write);
   REQUIRE(sm1::closedb(s) == 0);
 
   sm1::options_t opt;
   opt.rocksdb_options = "max_total_wal_size=1000000;wal_compression="
-                        "kNoCompression";
+                        "kNoCompression;allow_concurrent_memtable_write=true";
   REQUIRE(sm1::mkdb(home.env(), "db2", &opt) == 0);
   s = opendb(home.env(), "db2", &opt);
   REQUIRE(s);
   CHECK(1000000u == s->db->rdb->GetDBOptions().max_total_wal_size);
+  CHECK(s->db->rdb->GetDBOptions().allow_concurrent_memtable_write);
 
   REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
   uint64_t idle = mkstore(s), busy = mkstore(s);

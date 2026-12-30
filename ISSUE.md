@@ -3519,7 +3519,10 @@ write group ([split](bench/results/20261230-rowwrite.md)).
 `allow_concurrent_memtable_write=false` cut the write to less
 than half, but throughput rose by only 1%
 ([measured](bench/results/20261230-memtable-write.md)), so it was
-not adopted.
+not adopted then. It was adopted 2026-12-30, after `tpcb-like` at
+64 clients rose by 24%
+([measured](bench/results/20261230-tpcb-memtable.md),
+[`sm/DBMGR.md`](sm/DBMGR.md#103-database-options) §10.3).
 
 **The log's unwritten blocks are the cost, found 2026-12-30.** Off
 WSL a new log is reserved, not written (§2.16), so a large commit

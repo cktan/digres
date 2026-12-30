@@ -392,6 +392,10 @@ int db_options(const sm1::options_t *opt, rocksdb::DBOptions *out) {
   // Compress the WAL: a tree's page put logs its page whole
   // (../DBMGR.md §10.3). The option string may turn it off.
   out->wal_compression = rocksdb::kZSTD;
+  // One thread fills the memtables for a write group: the writers then
+  // do not wait for each other (../DBMGR.md §10.3). The option string
+  // may turn it on.
+  out->allow_concurrent_memtable_write = false;
   // Let no idle column family keep more log than this alive: RocksDB
   // then flushes the ones that hold the oldest.
   out->max_total_wal_size = wal_max_bytes;
