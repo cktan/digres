@@ -3961,6 +3961,46 @@ and `ty` does (issue 1.66).
 **Tests.** The rows and entries do not change. The tests of sm3
 and dg insert with each kind of index.
 
+### 2.25 Compaction lists every row group twice for one target
+
+**Open. Found by inspection at `815e29cc`.** A sealer job
+already knows the table, row group and version. It still
+lists all visible file sets twice on a successful rewrite.
+
+1. [rg_plan()](sm/sm3/src/colstore/sealer.cc) lists them
+   to decide whether to compact or eliminate the group.
+2. [rg_job_t::begin()](sm/sm3/src/colstore/colstore.cc)
+   locks the group and calls `col_meta_seen()`. That call
+   lists them again to verify the version under the lock.
+
+[fileset_list()](sm/sm1/src/fileset.cc) copies every visible
+payload. For R groups and K successful compactions at a
+stable group count, these calls copy 2 × K × R payloads.
+This counts work in the code, not elapsed time or disk reads.
+
+**What closes it.** Look up the specified version by key in
+each view. Preserve the check under the lock. A point lookup
+would also serve the write after a version change described
+in the review of writes by place. Count entries visited as
+unrelated groups grow. Test a version retired between reads.
+
+### 2.26 A selective scan copies all row group metadata before pruning
+
+**Open. Found by inspection at `815e29cc`.**
+[col_scan_open()](sm/sm3/src/colstore/colstore.cc) calls
+[`fileset_list()`](sm/sm1/src/fileset.cc) before the first
+row. The scan retains all visible payloads. Only then does
+`advance_rgs()` test the bounds against each group's range.
+This affects even a scan that stops after its first match.
+Pruning still saves reads of column files.
+
+**What closes it.** Measure bytes retained and time to the
+first row for a narrow scan as table width and group count
+grow. Compare a bounded iterator with the current list.
+Keep the same statement snapshot for the groups, deletes
+and delta rows. Check rescans, early close, concurrent
+sealing and compaction. Compare full scan throughput too.
+
 ## 3. digres: known issues
 
 Moved here from `dg/ISSUE.md`. The numbers are digres's own, and
