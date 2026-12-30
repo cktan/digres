@@ -1820,6 +1820,73 @@ TEST_CASE("RG compaction rewrites live rows, and gives up on a writer") {
   sm3::session_close(ss3);
 }
 
+// Verify a row group job that gives up or fails leaves no savepoint and
+// no statement behind in the caller's transaction (ISSUE.md 1.42).
+// 1. Load R rows: one row group. S2 deletes a = 50, in flight.
+// 2. In one transaction, with a savepoint set: compactions and
+//    eliminations give up, more of them than sm1 holds savepoints, and one
+//    of a version that is not there fails with SM_ERR_NOTFOUND.
+// 3. The next savepoint is the second; a row inserted under it goes with
+//    its rollback, and one inserted under the first stays.
+// 4. S2 commits, and the job compacts in that same transaction.
+TEST_CASE("a row group job that gives up leaves no savepoint") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. The rows, and a writer in flight.
+  load_rows(db, c, rg_n);
+  const rgv_t rg = rgv(where(db, c, 100).first);
+  auto [p50, id50] = where(db, c, 50);
+  sm1::session_t *s2 = db.open();
+  sm3::session_t *ss2 = nullptr;
+  REQUIRE(sm3::session_open(db.cat, s2, ss2) == 0);
+  REQUIRE(sm3::begin(ss2, sm1::xctlevel_t::read_committed) == 0);
+  sm3::table_t *t2 = nullptr;
+  REQUIRE(sm3::tbl_open(ss2, c, sm1::SM_LOCKMODE_IX, t2) == 0);
+  REQUIRE(sm3::tbl_delete_at(t2, p50, id50) == 0);
+  sm3::tbl_close(t2);
+  // 2. The jobs.
+  db.begin();
+  REQUIRE(sm3::savepoint(db.ss) == 1);
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  bool done = true;
+  for (int i = 0; i <= sm1::max_savepoints / 2; i++) {
+    REQUIRE_MESSAGE(sm3::tbl_compact_rg(t, rg.rg_id, rg.ver, done) == 0,
+                    sm1::errmsg());
+    CHECK_FALSE(done);
+    REQUIRE_MESSAGE(sm3::tbl_eliminate_rg(t, rg.rg_id, rg.ver, done) == 0,
+                    sm1::errmsg());
+    CHECK_FALSE(done);
+  }
+  CHECK(sm3::tbl_compact_rg(t, rg.rg_id + 1000, 0, done) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_NOTFOUND);
+  // 3. The savepoints.
+  row_t kept(rg_n, "kept"), undone(rg_n + 1, "undone");
+  uint64_t id;
+  REQUIRE(sm3::tbl_insert(t, kept.d, kept.null, id) == 0);
+  REQUIRE(sm3::savepoint(db.ss) == 2);
+  REQUIRE(sm3::tbl_insert(t, undone.d, undone.null, id) == 0);
+  REQUIRE(sm3::rollback(db.ss, 2) == 0);
+  REQUIRE(sm3::forget(db.ss, 2) == 0);
+  REQUIRE(sm3::forget(db.ss, 1) == 0);
+  // 4. The job, now.
+  REQUIRE(sm3::commit(ss2) == 0);
+  REQUIRE_MESSAGE(sm3::tbl_compact_rg(t, rg.rg_id, rg.ver, done) == 0,
+                  sm1::errmsg());
+  CHECK(done);
+  sm3::tbl_close(t);
+  db.commit();
+  CHECK(rgv(where(db, c, 100).first) == rg + 1);
+  auto rows = scan_rows(db, c);
+  CHECK(rows.size() == size_t(rg_n));
+  CHECK(rows.count(50) == 0);
+  CHECK(rows.count(rg_n) == 1);
+  CHECK(rows.count(rg_n + 1) == 0);
+  sm3::session_close(ss2);
+}
+
 // Verify a writer whose snapshot is older than RG compaction follows
 // a moved row to its new row group.
 // 1. Load R rows; R (REPEATABLE READ) reads; RG compaction runs.
@@ -6364,6 +6431,46 @@ TEST_CASE("writers of a row on each side of a compaction conflict") {
   CHECK(scan_rows(db, c).size() == size_t(rg_n - cut1 - 1));
   sm3::session_close(ss2);
   sm3::session_close(ss3);
+}
+
+// Verify a row group job sees the deletes of its own transaction that are
+// not written yet, those of the statement that runs (ISSUE.md 1.42).
+// 1. Load R rows: one row group. For each job, compaction and then
+//    elimination of the version it made:
+// 2. In a statement, delete a row, and run the job in that statement.
+// 3. The row is gone, in the statement after it and after the commit.
+TEST_CASE("a row group job sees the deletes of the running statement") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1. The rows.
+  load_rows(db, c, rg_n);
+  int gone = 0;
+  for (auto job : {sm3::tbl_compact_rg, sm3::tbl_eliminate_rg}) {
+    // 2. The delete, and the job.
+    const int a = 50 + gone;
+    auto [p, id] = where(db, c, a);
+    REQUIRE(p.rg_id != 0);
+    db.begin();
+    sm3::table_t *t = nullptr;
+    REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+    REQUIRE(sm3::stmt_begin(db.ss) == 0);
+    REQUIRE(sm3::tbl_delete_at(t, p, id) == 0);
+    bool done = false;
+    REQUIRE_MESSAGE(job(t, p.rg_id, p.ver, done) == 0, sm1::errmsg());
+    CHECK(done);
+    gone++;
+    // 3. The row.
+    REQUIRE(sm3::stmt_begin(db.ss) == 0);
+    CHECK(count_in(db.ss, c) == size_t(rg_n - gone));
+    sm3::tbl_close(t);
+    db.commit();
+    auto rows = scan_rows(db, c);
+    CHECK(rows.size() == size_t(rg_n - gone));
+    CHECK(rows.count(a) == 0);
+  }
+  CHECK(row_groups(db, c) == 0);
 }
 
 namespace {

@@ -1760,50 +1760,31 @@ cannot send an interrupt.
 
 ### 1.42 `rg_job_t::give_up()` leaks its `sm1` savepoint on give-up and error
 
-**Open (P2), in progress since 2026-12-30, found by reading at
-`f5c738a7`.**
-[`rg_job_t::begin()`][rg-job-begin] opens an internal
-`sm1::savepoint()` directly for `col_compact()` and
-`col_eliminate()`. [`rg_job_t::give_up()`][rg-job-giveup] calls
-`sm1::rollback(s, depth)`, which keeps the mark at `depth` on
-`s->savepoints` ([`xct.cc`][xct-rb-keep]), and never calls
-`sm1::forget(s, depth)`.
-
-**Cause.**
-
-1. `rg_job_t::give_up()` calls `sm1::rollback(s, depth)` without
-   a matching `sm1::forget(s, depth)`. Unlike `rg_job_t::end()`,
-   every give-up (when a writer holds the RG or a row lock) and
-   every error leaves the savepoint on `sm1`'s stack while
-   `sm3::session_t::depth` stays unchanged.
-2. `rg_job_t::begin()` returns `-1` without forgetting `depth`
-   if `sm1::view_latest()` fails.
-3. Because `rg_job_t::begin()` bypasses `sm3::savepoint()` and
-   never calls `col_flush_deletes()`, calling `tbl_compact_rg()`
-   or `tbl_eliminate_rg()` in a transaction with unflushed
-   deletes misses those deletes.
-
-**Effect.** Any caller of `sm3::tbl_compact_rg()`,
-`sm3::tbl_eliminate_rg()`, or `sm_tbl_rg_job()` that keeps its
-transaction open after `done == false` gets a desynchronized
-`sm1`/`sm3` savepoint stack. After 64 give-ups in one
-transaction, `sm1::savepoint()` fails with
-`savepoint stack is full at 64`. The sealer masks this only
-because `compact_rg()` commits or aborts immediately after each
+**Fixed 2026-12-30 (was P2), found by reading at `f5c738a7`.**
+Only a caller that runs a row group job by hand was open to it,
+by `sm_tbl_rg_job()`. The sealer ends its transaction after each
 job.
 
-**What closes it.** Call `sm1::forget(s, depth)` after
-`sm1::rollback(s, depth)` in `rg_job_t::give_up()` (preserving
-the original error when `rc < 0`) and on `view_latest()` failure
-in `rg_job_t::begin()`, and flush deletes first. Add a test in
-`sm/sm3/test/test_colstore.cc` that triggers a give-up under a
-held RG lock and verifies that `sm3::savepoint()` /
-`sm3::forget()` stay in sync and 65 give-ups succeed in one
-transaction.
+**Cause.** RG compaction and elimination set a savepoint of
+sm1's, without sm3's knowledge. A job that gave up or failed
+rolled back to it, and did not forget it.
 
-[rg-job-begin]: sm/sm3/src/colstore/colstore.cc#L1641
-[rg-job-giveup]: sm/sm3/src/colstore/colstore.cc#L1626
-[xct-rb-keep]: sm/sm1/src/xct.cc#L712
+**Effect**, each reproduced:
+
+- **The savepoints of sm1 and sm3 went apart.** After 140 jobs
+  that gave up, the caller's second savepoint had the number 143.
+  sm1 holds 256 at most.
+- **A deleted row came back.** The job did not see a delete that
+  the running statement had made. The next version kept the row,
+  and the delete was lost with the old version.
+
+**Fix.** A job runs in a statement of its own, under a savepoint
+of sm3's (`rg_job_t`). A give-up and an error end both. An error
+keeps its code and message.
+
+**Tests.** Two in `sm/sm3/test/test_colstore.cc`, and the last
+two steps of `sm/rel/test/test_colstore_jobs.rel`. The scenarios
+of `sm/sm1/mvcc` and dg cannot run a job by hand.
 
 ### 1.43 `col_write()` and `hide_seen()` invert the `rg -> row` lock order and leak partial writes on interrupt
 

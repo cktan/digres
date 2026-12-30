@@ -1155,6 +1155,11 @@ commit that queues a job sets the RG's count of deleted rows back
 to 0. So the RG is queued again only when 2,000 more deletes are
 committed on it, or when a scan meets it.
 
+RG compaction and elimination each run in a statement of their
+own, under a savepoint (`rg_job_t`). So a job sees every delete
+that its transaction made before it. A job that gives up or fails
+leaves nothing written, no savepoint and no statement.
+
 | Job | When | What |
 | --- | --- | --- |
 | RG compaction | 20% of a version's rows dead, versions 0 to 2 | the next version, with the live rows alone |

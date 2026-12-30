@@ -39,6 +39,11 @@
 #     waits for a snapshot, does not stop the seal of another table
 #     (ISSUE.md 1.34). Once both transactions end, the cleanup is
 #     done.
+# 15. A job that gives up leaves no savepoint in its transaction
+#     (ISSUE.md 1.42): the next is the first, and its rollback undoes
+#     what came after it.
+# 16. A job sees a delete of the statement that runs: the row does not
+#     come back with the next version.
 
 (def test-dir (string (or (os/getenv "REL_TMP") "/tmp")
                       "/sm_rel_test_colstore_jobs"))
@@ -428,6 +433,50 @@
 (begin :rr)
     (assert-eq (scan-count lx) 700 "lx's rows")
     (assert-eq (scan-count ly) 1000 "ly's rows")
+(commit)
+
+# 15. A give-up, and then a savepoint.
+(begin :rc)
+    (table-create lz (columns (a :int4) (b :text)) :column-store)
+(commit)
+(begin :rc)
+    (def zids (load lz (map (fn [i] [i "z"]) (range 1000))))
+(commit)
+(def zp (places-of "lz"))
+(def z0 (rgv-of (get (rgs-of "lz") 0)))
+(session-open s2 "cjdb")
+(session-use s2)
+(begin :rc)
+    (delete-at lz (get zp (get zids 0)) (get zids 0))
+(session-use default)
+(begin :rc)
+    (assert-eq (_compact-rg "lz" (get z0 0) (get z0 1)) false "it gives up")
+    (assert-eq (_eliminate-rg "lz" (get z0 0) (get z0 1)) false "it gives up")
+    (def sp (savepoint))
+    (assert-eq sp 1 "no savepoint of the jobs is left")
+        (insert lz [1000 "undone"])
+    (rollback sp)
+    (forget sp)
+    (insert lz [1001 "kept"])
+(commit)
+(session-use s2)
+(commit)
+(session-use default)
+(session-close s2)
+(begin :rr)
+    (assert-eq (scan-count lz) 1000 "one row deleted, and one inserted")
+(commit)
+
+# 16. A delete, and a job, in one statement.
+(begin :rc)
+    (stmt-begin)
+    (delete-at lz (get zp (get zids 1)) (get zids 1))
+    (assert-eq (_compact-rg "lz" (get z0 0) (get z0 1)) true)
+    (stmt-begin)
+    (assert-eq (scan-count lz) 999 "the row is gone")
+(commit)
+(begin :rr)
+    (assert-eq (scan-count lz) 999 "and does not come back")
 (commit)
 
 (db-close)

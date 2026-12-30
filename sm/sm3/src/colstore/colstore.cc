@@ -1610,43 +1610,57 @@ namespace {
 
 /*
  * A row group job on one version, compaction's or elimination's, in
- * the caller's transaction at the newest committed state: a savepoint,
- * so a give-up leaves nothing, and X on the row group.
+ * the caller's transaction at the newest committed state: a statement
+ * of its own, so it sees the transaction's deletes; a savepoint, so a
+ * give-up leaves nothing; and X on the row group.
  */
 struct rg_job_t {
   explicit rg_job_t(table_t *t) : table(t), s(tbl_session(t)->sm1) {}
 
   table_t *table;
   sm1::session_t *s;
+  stmt_t outer; /* the caller's statement, if it runs one */
   int depth = -1;
   bool was = false;
   rg_meta_t meta;
 
-  /* Give up with rc: the view as it was, and nothing left written. */
+  /*
+   * Give up with rc: the view and the statement as they were, nothing
+   * left written, and no savepoint. If rc is -1, the job's error stays
+   * the error.
+   */
   int give_up(int rc) {
+    const sm1::errnum_t e = sm1::errnum();
+    const std::string msg = rc < 0 ? sm1::errmsg() : "";
+    session_t *ss = tbl_session(table);
     sm1::view_latest(s, was);
-    if (depth >= 0 && sm1::rollback(s, depth) != 0) {
-      return -1;
+    bool ok = depth < 0 ||
+              (sm3::rollback(ss, depth) == 0 && sm3::forget(ss, depth) == 0);
+    ok = sm3::stmt_end(ss, outer) == 0 && ok;
+    if (rc < 0) {
+      return sm1::seterr(e, msg);
     }
-    return rc;
+    return ok ? rc : -1;
   }
 
   /*
    * Begin on version ver of row group rg_id:
-   * 1. Set a savepoint, and read the newest committed state.
+   * 1. Begin a statement, read the newest committed state, and set a
+   *    savepoint.
    * 2. Take X on the row group, if no writer holds IX.
    * 3. Read the version's RG key: gone is SM_ERR_NOTFOUND.
    * Returns 0 to go on; 1, given up; or -1, given up.
    */
   int begin(uint64_t rg_id, uint32_t ver) {
     const table_def_t &def = tbl_def(table);
-    // 1. A savepoint; the newest committed state.
-    depth = sm1::savepoint(s);
-    if (depth < 0) {
+    session_t *ss = tbl_session(table);
+    // 1. A statement; the newest committed state; a savepoint.
+    if (sm3::stmt_begin(ss, outer) != 0) {
       return -1;
     }
-    if (sm1::view_latest(s, true, &was) != 0) {
-      return -1;
+    if (sm1::view_latest(s, true, &was) != 0 ||
+        (depth = sm3::savepoint(ss)) < 0) {
+      return give_up(-1);
     }
     // 2. X on the row group, NOWAIT: the sealer waits for no writer.
     int got = sm1::trylock_row(s, def.storeid, rg_lock_key(rg_id),
@@ -1668,7 +1682,8 @@ struct rg_job_t {
   /*
    * End on version ver of row group rg_id: erase its RG key, its stats
    * key and its filter keys; its deletes entry stays for the
-   * snapshots that see it. The savepoint goes. Returns 0 or -1.
+   * snapshots that see it. The savepoint and the statement go. Returns
+   * 0 or -1.
    */
   int end(uint64_t rg_id, uint32_t ver) {
     const table_def_t &def = tbl_def(table);
@@ -1682,7 +1697,8 @@ struct rg_job_t {
       }
     }
     sm1::view_latest(s, was);
-    return sm1::forget(s, depth);
+    session_t *ss = tbl_session(table);
+    return sm3::forget(ss, depth) != 0 ? -1 : sm3::stmt_end(ss, outer);
   }
 };
 
