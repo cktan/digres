@@ -21,7 +21,8 @@ Put the non-unique entries into that batch.
 Such an entry needs no check and no latch of its own:
 
 - Its key holds the index's columns and the row's key. So only
-  a writer of that row writes it.
+  a writer of that row writes it. No one locks it either: a lock
+  taken beside the insert could be missed (`sm1::put_t`).
 - A writer of a row holds the row's latch while it writes. Then
   its uncommitted version of the row is the lock on the row,
   until the transaction ends.

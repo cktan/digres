@@ -2091,3 +2091,73 @@ TEST_CASE("the row reaper reaps beside writers and readers of the same keys") {
   std::vector<std::string> payloads;
   CHECK(old_entries(f.s, c, &payloads).empty());
 }
+
+TEST_CASE("an entry's value over sm1::max_datalen is refused, with its row") {
+  // Verify the value limit on the entries of a chained insert, as on every
+  // other write (ISSUE.md 1.40).
+  // 1. Insert a row with a good entry, and one whose value is a byte over
+  //    the limit, by chain_insert and by chain_insert_new. Both fail with
+  //    SM_ERR_INVALID.
+  // 2. Neither the row nor the good entry is there, and the transaction
+  //    goes on: a row with an entry of exactly the limit goes in.
+  // 3. After the commit, the entry reads back whole.
+  chain_fixture_t f;
+  const uint64_t c = mkchain(f.s);
+  begin_xct(f.s);
+  std::vector<sm1::put_t> entries = {
+      {c, "small", "v"}, {c, "big", std::string(sm1::max_datalen + 1, 'x')}};
+  // 1.
+  CHECK(sm1::chain_insert(f.s, c, "k", "row", &entries) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+  CHECK(sm1::chain_insert_new(f.s, c, "k", "row", &entries) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+  // 2.
+  std::string_view data;
+  CHECK(sm1::chain_read(f.s, c, "k", data) == 1);
+  CHECK(sm1::read(f.s, c, "small", data) == 1);
+  entries[1].value.pop_back();
+  REQUIRE_MESSAGE(sm1::chain_insert(f.s, c, "k", "row", &entries) == 0,
+                  sm1::errmsg());
+  commit_xct(f.s);
+  // 3.
+  begin_xct(f.s);
+  REQUIRE(sm1::read(f.s, c, "big", data) == 0);
+  CHECK((data == entries[1].value));
+  commit_xct(f.s);
+}
+
+TEST_CASE("an entry of a store with no column family says so") {
+  // Verify a chained insert whose entry's store has lost its column family
+  // sets an error of its own (ISSUE.md 1.40).
+  // 1. Make two stores. Take the handle of the second's column family out
+  //    of the map of stores, as if it were missing.
+  // 2. Make a call fail with another error, then insert a row with an
+  //    entry of the second store: it fails with SM_ERR_CORRUPT, not with
+  //    the error before it.
+  // 3. Put the handle back: the insert goes in.
+  chain_fixture_t f;
+  const uint64_t c = mkchain(f.s), e = mkchain(f.s);
+  db_t *db = f.s->db;
+  // Give the store e the column family cf, and tell the sessions.
+  auto set_cf = [&](rocksdb::ColumnFamilyHandle *cf) {
+    std::unique_lock<std::shared_mutex> guard(db->store_mu);
+    std::swap(cf, db->stores.at(e).cf);
+    db->stores_version.fetch_add(1, std::memory_order_release);
+    return cf;
+  };
+  // 1.
+  rocksdb::ColumnFamilyHandle *cf = set_cf(nullptr);
+  begin_xct(f.s);
+  // 2.
+  std::string_view data;
+  REQUIRE(sm1::chain_read(f.s, 999999, "k", data) == -1);
+  REQUIRE(sm1::errnum() == sm1::SM_ERR_NOTFOUND);
+  const std::vector<sm1::put_t> entries = {{e, "x", "v"}};
+  CHECK(sm1::chain_insert(f.s, c, "k", "row", &entries) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_CORRUPT);
+  // 3.
+  set_cf(cf);
+  REQUIRE_MESSAGE(sm1::chain_insert(f.s, c, "k", "row", &entries) == 0,
+                  sm1::errmsg());
+  commit_xct(f.s);
+}

@@ -1651,45 +1651,29 @@ one without a table of millions of rows.
 
 ### 1.40 `chain_insert()` skips `max_datalen`, missing-CF error, and entry-latch checks
 
-**Open (P3), in progress since 2026-12-30, found by reading at `433d83bb`.** Three validation
-and concurrency gaps exist in the batched entry path of
-[`sm1::chain_insert()`][ch-ins-entries]:
+**Fixed 2026-12-30 (was P3), found by reading at `433d83bb`.**
+There were three gaps for the entries that `sm1::chain_insert()`
+and `sm1::chain_insert_new()` write with a row:
 
-1. **No value length check.** [`check_entries()`][ch-check-ent]
-   never checks `e.value.size() <= sm1::max_datalen`. Every
-   other write path in `sm1` enforces that 64 MB limit. Through
-   `sm3::tbl_insert()`, a non-unique LSM index with wide
-   `INCLUDE` columns bypasses it because `idx_entry()` does not
-   TOAST `INCLUDE` values.
-2. **Stale error on a missing CF.** `check_entries()` calls
-   `session_store()` and returns `-1` when `!st.cf` without
-   calling `set_error()`, unlike `store_of()` and
-   `chained_store()`, which set `SM_ERR_CORRUPT`.
-3. **Unlocked entry lock check.** [`chain_write()`][ch-lock-ent]
-   calls `locked_entry()` under the row's latch alone, not each
-   entry key's latch. A concurrent `sm1::lock_row()` on an entry
-   key takes that entry's latch (`access.cc#L513`) and can place
-   its lock between `locked_entry()` and `st.rdb->Write()`.
-   `sm3` never locks non-unique index entries, so only direct
-   `sm1` callers can hit this.
+1. **An entry's value had no limit.** `check_entries()` now
+   refuses one over `sm1::max_datalen`, with `SM_ERR_INVALID`.
+2. **An entry of a store with no column family left the error
+   before it.** It now sets `SM_ERR_CORRUPT`.
+3. **A lock of an entry's key could be missed**, as the insert
+   holds the latch of the row alone. No caller locks such a key.
+   `sm1.h` now says that no one may, at `sm1::put_t`. A latch for
+   each entry would slow each insert, for no caller.
 
-Also minor: [`sm1.h`][ch-ins-entries] states that each entry is
-a key of a versioned store, while `sm3` passes the table's own
-chained store (under `key_class_version`).
+`sm1.h` also says now that an entry's store may be the row's own.
 
-**What closes it.**
+**Not so.** This issue first said that a wide `INCLUDE` column
+passes the limit by `sm3::tbl_insert()`. It does not: an entry's
+value is a tuple, and `sm2::tup_encode()` refuses one over 65,535
+bytes. So only a direct caller of sm1 met the first gap.
 
-1. Check `e.value.size() <= sm1::max_datalen` and call
-   `store_of()` (or set `SM_ERR_CORRUPT`) in `check_entries()`.
-2. Document that `sm1::chain_insert()` callers must not race
-   with `sm1::lock_row()` on entry keys (or latch them), and
-   update the `sm1.h` comment for chained stores.
-3. Add a unit test in `sm/sm1/test/` for an oversized entry
-   value.
-
-[ch-ins-entries]: sm/sm1/include/sm1.h#L1626
-[ch-check-ent]: sm/sm1/src/chain.cc#L403
-[ch-lock-ent]: sm/sm1/src/chain.cc#L534
+Tests: `sm/sm1/test/test_chain.cc`, one for each of the first
+two; both fail on the old code. An mvcc scenario cannot give
+entries, and `rel` and dg cannot make such a value.
 
 ### 1.41 `tbl_insert_arbiter()` leaks its savepoint and entries on error, corrupting unique indexes
 

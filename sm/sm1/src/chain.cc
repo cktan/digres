@@ -403,13 +403,18 @@ static void stamp_copy(db_t *db, chain_version_t *v) {
 int check_entries(sm1::session_t *s, const store_t &row,
                   const std::vector<sm1::put_t> &entries) {
   for (const sm1::put_t &e : entries) {
+    if (e.value.size() > sm1::max_datalen) {
+      return set_error(sm1::SM_ERR_INVALID, "value of {} bytes exceeds {}",
+                       e.value.size(), sm1::max_datalen);
+    }
     if (access_enter(s, xct_view(s), e.storeid, e.key.data(), e.key.size()) !=
         0) {
       return -1;
     }
     const store_t &st = session_store(s, e.storeid);
     if (!st.cf) {
-      return -1;
+      return set_error(sm1::SM_ERR_CORRUPT, "store {} has no column family",
+                       e.storeid);
     }
     if (st.rdb != row.rdb || st.owner != row.owner) {
       return set_error(sm1::SM_ERR_INVALID,
@@ -466,7 +471,8 @@ int chain_write(sm1::session_t *s, uint64_t storeid, write_op_t op,
   const size_t nentry = entries ? entries->size() : 0;
   // Check the key and put the version under its latch, so no other
   // write of it comes between (../LOCKMGR.md §1.7). The entries need
-  // no latch: only the writer of this row writes their keys.
+  // no latch: only the writer of this row writes their keys, and no one
+  // locks them (sm1::put_t).
   std::unique_lock<std::mutex> latch(lock_latch(s->db, storeid, key));
   const bool inserting = op == WRITE_INSERT || op == WRITE_INSERT_NEW ||
                          op == WRITE_INSERT_SEALED ||

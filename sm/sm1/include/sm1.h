@@ -1654,8 +1654,13 @@ int store_chained(session_t* session, uint64_t storeid, bool& out);
 
 /*
  * An entry to write with a new chained row, in the row's WriteBatch
- * (../INSERT_BATCH_PLAN.md): a key of a versioned store of the
- * row's database, that no one but the row's writer writes.
+ * (../INSERT_BATCH_PLAN.md): a versioned key of a store of the
+ * row's database, which may be the row's own store. The value is at
+ * most max_datalen bytes.
+ *
+ * No one but the row's writer may write the key, and no one may lock
+ * it (sm1::lock_row, sm1::trylock_row): the insert holds the latch of
+ * the row alone, so a lock of the key taken beside it can be missed.
  */
 struct put_t {
     uint64_t    storeid;
