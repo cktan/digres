@@ -2470,10 +2470,11 @@ PostgreSQL's text. The sm layers have no such cast.
 
 ### 1.65 A column chunk or a filter made by hand can read past its end
 
-**Open (P3), found by a review of `ty/` at `40acb604`, by a fuzz
-test under the address sanitizer.** Two sizes in a chunk's bytes
-are used too early. A checksum stops ordinary damage to a chunk,
-so this needs bytes made for the purpose.
+**Open (P3), in progress since 2026-12-30, found by a review of
+`ty/` at `40acb604`, by a fuzz test under the address
+sanitizer.** Two sizes in a chunk's bytes are used too early. A
+checksum stops ordinary damage to a chunk, so this needs bytes
+made for the purpose.
 
 - [`filter_may_hold()`][filter-hold]: `(nbits + 7) / 8` wraps for
   a bloom filter of 2^32 - 7 bits or more. The check of the size
