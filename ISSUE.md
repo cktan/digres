@@ -2501,8 +2501,8 @@ bytes.
 
 ### 1.66 `ty` uses `std::vector<bool>`
 
-**Open (P3), found by a review of `ty/` at `40acb604`.**
-`CLAUDE.md` forbids it. It is in [`ty_chunk_build()`][chunk-bool]
+**Open (P3), in progress since 2026-12-30, found by a review of
+`ty/` at `40acb604`.** `CLAUDE.md` forbids it. It is in [`ty_chunk_build()`][chunk-bool]
 and [`tyvec_err_merge()`][merge-bool], and in
 `ty/test/test_chunk.cc` and `test_vec.cc`.
 
