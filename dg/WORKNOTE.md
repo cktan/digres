@@ -15180,7 +15180,7 @@ measures of the moves into ty, steps 458 to 464.
 - **Test**: `test/drop_role_race.sh`,
   `aa/test/test_objects.cc`.
 
-## 555. A REVOKE shows before its transaction's data does
+## 556. A REVOKE shows before its transaction's data does
 
 - **Was**: other sessions kept the old ACL until after the
   database's commit (issue 1.72 in ISSUE.md).
