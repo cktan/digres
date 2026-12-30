@@ -7,15 +7,18 @@
 #
 #   make -C dg release -j4 && bench/suites/rowstore/run.sh
 #
-# For each group of indexes (pk, idx3):
+# A group is a set of tables and indexes: pk and idx3 hold the table t,
+# and pgbench holds the tables of "pgbench -i", for its built-in
+# scripts. For each group:
 #   1. Load one instance of each system, and keep it as the base.
 #   2. For each round, workload, client count and system: copy the
 #      base if the workload writes, start the server, warm it, run
 #      pgbench, stop the server, and append a line to results.tsv.
 # The systems alternate, so that drift of the machine falls on both.
 # ROWS (10000000), CLIENTS ("1 16 64"), ROUNDS (3), SECS (60),
-# WARM (15), INDEXES ("pk idx3"), SYSTEMS ("dg pg"), WORKLOADS (all),
-# SHARED_BUFFERS (4GB) and OUT (build/run) change the run.
+# WARM (15), INDEXES ("pk idx3 pgbench"), SYSTEMS ("dg pg"), WORKLOADS
+# (all), SCALE (pgbench's, ROWS / 100000), SHARED_BUFFERS (4GB) and OUT
+# (build/run) change the run.
 set -euo pipefail
 cd "$(dirname "$0")"
 here=$PWD
@@ -26,9 +29,10 @@ clients=${CLIENTS:-1 16 64}
 rounds=${ROUNDS:-3}
 secs=${SECS:-60}
 warm=${WARM:-15}
-groups=${INDEXES:-pk idx3}
+groups=${INDEXES:-pk idx3 pgbench}
 systems=${SYSTEMS:-dg pg}
 sb=${SHARED_BUFFERS:-4GB}
+scale=${SCALE:-$((rows >= 100000 ? rows / 100000 : 1))}
 work=${OUT:-$here/build/run}
 digres=$root/dg/build/digres-release
 pgbin=${PGBIN:-$root/ext/pg18.6/install/bin}
@@ -42,10 +46,10 @@ if "$digres" --build | grep -E '^(digres|sq|sm) ' | grep -qv NDEBUG; then
   exit 1
 fi
 
-mkdir -p "$work"
-# One run at a time: a second would share the instances.
-exec 9> "$work/lock"
-flock -n 9 || { echo "rowstore: another run holds $work" >&2; exit 1; }
+mkdir -p "$work" "$here/build"
+# One run at a time, whatever its OUT: a second would share the port.
+exec 9> "$here/build/lock"
+flock -n 9 || { echo "rowstore: another run is going on" >&2; exit 1; }
 rm -rf "$work"/dg-* "$work"/pg-* "$work/log" "$work/plans"
 mkdir -p "$work/log" "$work/plans"
 : > "$work/results.tsv"
@@ -98,7 +102,7 @@ sql() {
 
 # Make the base instance of system $1 for index group $2.
 load() {
-  local sys=$1 group=$2 dir=$work/$1-base-$2 step=1000000 lo hi k
+  local sys=$1 group=$2 dir=$work/$1-base-$2
   echo "rowstore: load $sys $group"
   if [ "$sys" = dg ]; then
     "$digres" --init "$dir" > "$work/log/$sys-init-$group.log" 2>&1
@@ -106,6 +110,28 @@ load() {
     "$pgbin/initdb" -D "$dir" -A trust > "$work/log/$sys-init-$group.log" 2>&1
   fi
   start "$sys" "$dir"
+  if [ "$group" = pgbench ]; then
+    load_pgbench > "$work/log/$sys-load-$group.log" 2>&1
+  else
+    load_t "$group"
+  fi
+  sql -c checkpoint
+  stop
+  settle "$sys" "$dir"
+  echo "rowstore: $sys $group base is $(du -sh "$dir" | cut -f1)"
+}
+
+# Make pgbench's tables on the running server. The rows are made in the
+# server (-I G): digres refuses the COPY FREEZE of the default steps.
+load_pgbench() {
+  "$pgbin/pgbench" -i -I dtGvp -s "$scale" "$db"
+  sql -c "select count(*) from pgbench_accounts" |
+    grep -qx "$((scale * 100000))"
+}
+
+# Make the table t of index group $1 on the running server.
+load_t() {
+  local group=$1 step=1000000 lo hi k
   sql -c "create table t (id int8 primary key, k1 int8, k2 int8,
           k3 int8, n int8, filler text)" -c "create sequence t_id start $((rows + 1))"
   # k1 is a permutation of 1..rows: a lookup by k1 finds one row.
@@ -122,11 +148,7 @@ load() {
     for k in k1 k2 k3; do sql -c "create index t_$k on t ($k)"; done
   fi
   sql -c "vacuum analyze t"
-  sql -c checkpoint
   sql -c "select count(*) from t" | grep -qx "$rows"
-  stop
-  settle "$sys" "$dir"
-  echo "rowstore: $sys $group base is $(du -sh "$dir" | cut -f1)"
 }
 
 # Settle the base of system $1 on data directory $2, so that no run
@@ -161,6 +183,11 @@ plans() {
     read-range) q="select count(*), sum(n), sum(length(filler)) from t
                    where k1 between 4242 and 4341" ;;
     read-ionly) q="select count(*) from t where k1 between 4242 and 4341" ;;
+    tpcb-like) q="update pgbench_branches set bbalance = bbalance + 1
+                  where bid = 1" ;;
+    simple-update) q="update pgbench_accounts set abalance = abalance + 1
+                      where aid = 4242" ;;
+    select-only) q="select abalance from pgbench_accounts where aid = 4242" ;;
     esac
     { echo "== $sys $group $w"; sql -c "explain (costs off) $q"; } \
       >> "$work/plans/$group.txt"
@@ -173,6 +200,7 @@ workloads() {
   local all="insert update" w
   [ "$1" = idx3 ] &&
     all="insert update update-key read-pk read-sk read-range read-ionly"
+  [ "$1" = pgbench ] && all="tpcb-like simple-update select-only"
   for w in $all; do
     [[ " ${WORKLOADS:-$all} " == *" $w "* ]] && echo "$w"
   done
@@ -192,7 +220,7 @@ measure() {
   local name=$1-$2-c$3-$4-r$5
   dir=$base
   case $w in
-  insert | update*)
+  insert | update* | tpcb-like | simple-update)
     dir=$work/$sys-run
     rm -rf "$dir"
     cp -a "$base" "$dir"
@@ -200,16 +228,20 @@ measure() {
   *) rate=0.1 ;; # log a tenth of the reads: there are millions
   esac
   j=$((c < 4 ? c : 4))
+  # A built-in script runs with pgbench's startup vacuum, as the stock
+  # command does. The others have no tables for it to vacuum.
+  local script=(-n -f "$here/$w.sql")
+  [ "$group" != pgbench ] || script=(-b "$w")
   sync
   start "$sys" "$dir"
-  "$pgbin/pgbench" -n -M prepared -c "$c" -j "$j" -T "$warm" \
-    -D rows="$rows" -f "$here/$w.sql" "$db" > "$work/log/$name.warm" 2>&1 ||
+  "$pgbin/pgbench" -M prepared -c "$c" -j "$j" -T "$warm" \
+    -D rows="$rows" "${script[@]}" "$db" > "$work/log/$name.warm" 2>&1 ||
     { echo "rowstore: warm-up failed; see $work/log/$name.warm" >&2; exit 1; }
   rm -rf "$work/txlog" && mkdir "$work/txlog"
   s0=$(sectors)
-  "$pgbin/pgbench" -n -M prepared -c "$c" -j "$j" -T "$secs" \
+  "$pgbin/pgbench" -M prepared -c "$c" -j "$j" -T "$secs" \
     -D rows="$rows" -l --log-prefix="$work/txlog/tx" \
-    --sampling-rate="$rate" -f "$here/$w.sql" "$db" \
+    --sampling-rate="$rate" "${script[@]}" "$db" \
     > "$work/log/$name.log" 2>&1 ||
     { echo "rowstore: run failed; see $work/log/$name.log" >&2; exit 1; }
   s1=$(sectors)

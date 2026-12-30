@@ -227,7 +227,7 @@ workload to `rel`, then run it under valgrind.
 
 - [`suites/rowstore/`](suites/rowstore/README.md): the row
   store benchmark, single-row inserts, updates and index reads,
-  on digres and PostgreSQL 18.
+  and `pgbench`'s built-in scripts, on digres and PostgreSQL 18.
 
 ## 7. Benchmarks in other directories
 

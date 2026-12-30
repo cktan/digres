@@ -11,7 +11,8 @@ make -C dg release -j4
 bench/suites/rowstore/run.sh
 ```
 
-A full run takes about 4 to 5 hours and 10 GB of disk. The
+A run of the `pk` and `idx3` groups takes about 4 to 5 hours and
+10 GB of disk. The `pgbench` group adds about 1.5 hours. The
 header of `run.sh` lists the settings. A short test run:
 
 ```
@@ -38,6 +39,9 @@ and PostgreSQL builds B-tree indexes.
 | `pk` | the primary key |
 | `idx3` | the primary key, and `k1`, `k2`, `k3` |
 
+A third group, `pgbench`, holds the tables of `pgbench -i`.
+`SCALE` is `ROWS` / 100,000, so the default is 100.
+
 ## 3. The workloads
 
 | Workload | One transaction | Groups |
@@ -49,6 +53,16 @@ and PostgreSQL builds B-tree indexes.
 | `read-sk` | one row by `k1` | `idx3` |
 | `read-range` | 100 rows by a range of `k1`, fetched | `idx3` |
 | `read-ionly` | a count of 100 keys of `k1`, index only | `idx3` |
+
+The `pgbench` group runs `pgbench`'s built-in scripts, with its
+startup `VACUUM`. Each one has a directory with a `run.sh` that
+runs it alone.
+
+| Workload | One transaction |
+|---|---|
+| [`tpcb-like`](tpcb-like/run.sh) | three updates, one select, one insert; clients wait on the branch rows |
+| [`simple-update`](simple-update/run.sh) | one update, one select, one insert |
+| [`select-only`](select-only/run.sh) | one select by primary key |
 
 The run saves the plan of each statement in `build/run/plans/`.
 Check the plans after a change to the planner.
