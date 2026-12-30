@@ -6579,6 +6579,58 @@ SEQUENCE` cannot pass `InvalidOid` either. Add a concurrent
 [check-owner]: dg/src/backend/access/sm/smstore.c#L6107
 [ownercheck]: dg/src/backend/catalog/aclchk.c#L3515
 
+### dg issue 130: `CREATE SEQUENCE`, `CREATE TABLE AS`, and `SELECT INTO` skip schema `CREATE` privilege checks
+
+**Open (P1), found by reading `b47f3b9d`.** A role with no
+`CREATE` privilege on a schema can create sequences and tables in
+that schema, including in `public` (where `PUBLIC` has only
+`USAGE`) or in another role's schema where the caller has neither
+`USAGE` nor `CREATE`. PostgreSQL 18.6 refuses all three with
+`permission denied for schema ...`.
+
+**Cause.** PostgreSQL checks schema `ACL_CREATE` inside
+`DefineRelation()` via `RangeVarGetAndCheckCreationNamespace()`.
+digres bypasses `DefineRelation()` in two paths that call
+`RangeVarGetCreationNamespace()` instead (which does not check
+`ACL_CREATE` or `ACL_USAGE` on explicit schemas):
+
+1. **`CREATE SEQUENCE [schema.]s`**: `DefineSequence()`
+   ([`sequence.c`][def-seq]) delegates straight to
+   `smstore_create_sequence()` ([`smstore.c`][create-seq]), which
+   calls `RangeVarGetCreationNamespace(stmt->sequence)` and never
+   checks `ACL_CREATE`.
+2. **`CREATE TABLE [schema.]t AS SELECT ...` and `SELECT ... INTO
+   [schema.]t`**: `create_ctas_internal()`
+   ([`createas.c`][ctas-int]) delegates directly to
+   `smstore_create_table()` ([`smstore.c`][create-tbl]),
+   bypassing both `DefineRelation()` and `transformCreateStmt()`.
+   Neither `CreateTableAsRelExists()`
+   ([`createas.c`][ctas-exists]) nor `smstore_create_table()`
+   checks `ACL_CREATE`.
+
+Plain `CREATE TABLE` checks `ACL_CREATE` only because
+`transformCreateStmt()` ([`parse_utilcmd.c`][xform-create]) calls
+`RangeVarGetAndCheckCreationNamespace()`.
+
+**What closes it.** Call
+`RangeVarGetAndCheckCreationNamespace(..., NoLock, NULL)` instead
+of `RangeVarGetCreationNamespace()` in
+`smstore_create_sequence()` and `smstore_create_table()` (or
+`create_ctas_internal()`). Note that `ALTER TABLE ... ADD COLUMN
+... SERIAL` calls `DefineSequence()` too: check that a superuser
+or table owner adding a serial column follows PostgreSQL's
+`DefineRelation()` rule. Add tests for unqualified and
+schema-qualified `CREATE SEQUENCE`, `CREATE TABLE AS`, and
+`SELECT INTO` by a role without schema `CREATE` to
+`dg/test/ddl_privs.sh`.
+
+[def-seq]: dg/src/backend/commands/sequence.c#L69
+[create-seq]: dg/src/backend/access/sm/smstore.c#L2644
+[ctas-int]: dg/src/backend/commands/createas.c#L117
+[create-tbl]: dg/src/backend/access/sm/smstore.c#L2475
+[ctas-exists]: dg/src/backend/commands/createas.c#L388
+[xform-create]: dg/src/backend/parser/parse_utilcmd.c#L182
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
