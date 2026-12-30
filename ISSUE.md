@@ -2782,6 +2782,61 @@ not found.
 **What closes it.** Profile with call graphs, and find how often
 the OPTIONS file is written for one `CREATE TABLE`.
 
+### 1.82 `aa_commit()` leaks `objects_commit_mutex` on role-only `DROP ROLE`
+
+**Open (P2), found by a review of `0d49ff5c`.** `aa_commit()`
+([`aa/src/aa.cc`](aa/src/aa.cc)) takes `objects_commit_mutex`
+when a transaction drops a role, even with no object changes,
+and leaves it locked when it returns. `aa_session_free()` does
+not release the mutex.
+
+1. A session deletes a role with `aa_delete_role()`, calls
+   `aa_commit()`, and frees the session with
+   `aa_session_free()`, with no `aa_post_commit()` (as
+   [`aa/test/test_roles.cc`](aa/test/test_roles.cc),
+   `roles: delete`, already does).
+2. `env->objects_commit_mutex` stays locked.
+3. Another session calls `aa_object_settled()` or commits an
+   object change or role drop, and waits forever. Destroying
+   `aa_env_t` at `aa_close()` destroys a locked `std::mutex`.
+
+Failed `aa_commit()` calls have the same leak if the caller
+frees the session without calling `aa_abort()`, even though a
+failed `aa_commit()` writes nothing.
+
+**What closes it.** Release `objects_commit_mutex` before
+`aa_commit()` returns on any error, and on success when
+`s->changes` and `s->dropped_dbs` are empty (after updating
+`dropped_roles`). Also release it in `aa_session_free()`. Add a
+test in `aa/test/test_objects.cc` that calls
+`aa_object_settled()` from a second session after a role-only
+`aa_delete_role()` + `aa_commit()` + `aa_session_free()`.
+
+### 1.83 `names_dropped_role()` fails unrelated concurrent role DDL
+
+**Open (P3), found by a review of `0d49ff5c`.**
+`names_dropped_role()` ([`aa/src/aa.cc`](aa/src/aa.cc)) scans
+every membership in `s->working->members`, including unchanged
+rows copied from `s->base`.
+
+1. Role `u` is a member of role `g`.
+2. Session 1 starts an unrelated role change (`CREATE ROLE x`,
+   `ALTER ROLE y`, or `DROP ROLE z`). `working()` copies
+   `s->base`, so `s->working->members` holds the `(g, u)` row.
+3. Session 2 drops `u` (which removes `(g, u)` silently),
+   commits, and adds `u` to `env->dropped_roles`.
+4. Session 1 calls `aa_commit()`. `names_dropped_role()` sees
+   `u` in the untouched `(g, u)` row and fails with
+   `AA_ERR_CONFLICT`, even though session 1 never touched `u`
+   or `(g, u)`.
+
+**What closes it.** In `names_dropped_role()`, check only the
+memberships in `s->working->members` that are new or changed
+compared to `s->base->members`. Add a test in
+`aa/test/test_objects.cc` where session 1 adds an unrelated
+role while session 2 drops a member role, and confirm both
+commit.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
