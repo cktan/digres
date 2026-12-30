@@ -98,8 +98,9 @@ class  key                                   value
 - The first key is the index's entry, a versioned key. The UPDATE
   did not change `owner`, so sm3 left the entry alone.
 - The second key is the row's newest version, in CURR.
-- The third key is the version T2 displaced, in OLD, under the
-  fresh id 7. One `WriteBatch` wrote the second and the third.
+- The third key is the version T2 displaced, in OLD. Its id is
+  the `wts` of T2's write, here 7. One `WriteBatch` wrote the
+  second and the third.
 
 Each call goes down one level:
 
@@ -448,10 +449,12 @@ OLD value  = flags (1B) | xid or commit_ts (8B) | wts (8B) | seq (4B)
 - **`displaced` is the xid of the writer that replaced this
   version.** The Garbage Collector stamps it with that writer's
   commit_ts.
-- **OLD ids come from a counter in memory**, `store_t::next_old`.
-  At open it starts past the store's last OLD key
-  (`chain_next_old`). A temporary store's starts at 1. Ids drawn
-  for writes the log lost are never seen.
+- **An OLD id is the `wts` of the write that made the entry.** A
+  write makes at most one entry, and a `wts` is never used again,
+  not after a reopen or a crash either (XCTMGR.md, on leases).
+  An id must not be used again: a `prev` can name an entry that
+  compaction dropped, and the row reaper deletes what a `prev`
+  names (GC.md §13.5).
 - **A delete is a tombstone in CURR** whose `prev` is the row.
 - **An OLD entry no chain reaches is unlinked, not deleted**:
   flagged, with the ts of the unlinking. A reader that read CURR
@@ -603,8 +606,9 @@ committed version, as if never written.
 
 - **A versioned key** is one `Put` of a new key.
 - **A chained key** is one `WriteBatch`:
-  - CURR's version moves to OLD under a fresh id, `displaced` the
-    writer. The new version goes to CURR with `prev` that id.
+  - CURR's version moves to OLD, with `displaced` the writer.
+    Its id is the write's `wts`. The new version goes to CURR
+    with `prev` that id.
   - An update writes the old tuple again, to OLD. A delete copies
     the row likewise.
   - If CURR holds a dead version, the new version overwrites it.
@@ -2171,7 +2175,7 @@ versioned keys.
 | two writes by one transaction, then abort | both dead, and readers pass both. The repair walks to the first version not the transaction's | scenario g02; rel test_vchain §3 |
 | rollback to a savepoint | the undo list's chained keys are put back under their latches, and the entries passed are unlinked. A cursor of the transaction, opened before, still reads them at its RocksDB snapshot | scenarios b25, b31, c29, f10; rel test_vchain §5 |
 | undo list past its cap | with a savepoint set, the savepoints are lost. With none, nothing is recorded, and nothing needs to be | rel test_vchain §0, test_doomed |
-| crash | an abort of every transaction in flight. The `WriteBatch` keeps CURR and OLD together. OLD ids drawn for writes the log lost are never seen | rel test_vchain §6 |
+| crash | an abort of every transaction in flight. The `WriteBatch` keeps CURR and OLD together. An OLD id drawn for a write that the log lost is never seen | rel test_vchain §6 |
 | prepared transaction across a restart | its versions are in flight: readers pass them, writers wait. Its rollback is an abort | rel test_2pc |
 | two writers on one row | the second waits for the first's version, and first committer wins above READ COMMITTED | scenarios b01 to b36 |
 | old REPEATABLE READ snapshot | follows the chain, a `Get` a version newer than it. A long snapshot over hot rows pays the most | scenarios a13, g01; rel test_vchain §1, §2, §4 |

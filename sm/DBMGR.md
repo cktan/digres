@@ -416,9 +416,7 @@ version: the compaction filter keeps it as it is (GC.md), and a
 bulk load's check that a store is empty and a load's rollback
 leave it out ([`BULKLOAD.md`](BULKLOAD.md)).
 
-Pages sort after the versions. So a chained store's last key
-below class `0x04` is its highest old id, which `chain_next_old()`
-reads at open. A file set's key (class `0x05`,
+Pages sort after the versions. A file set's key (class `0x05`,
 [`COLSTORE.md`](COLSTORE.md#45-file-sets) §4.5) sorts after the
 pages, so it stays out of every range sm1 takes for row versions.
 It is versioned as a class `0x00` key is, and `src/fileset.cc`
@@ -768,8 +766,8 @@ SERIALIZABLE:
 a reader-writer lock, because stores are made and dropped while
 others read. There is one map for each open database. A `store_t`
 holds the RocksDB instance, the CF handle, the owner of a
-temporary store, the chained flag, and four shared pointers:
-`mem`, `files`, `next_old` and `hold`.
+temporary store, the chained flag, and three shared pointers:
+`mem`, `files` and `hold`.
 
 `hold` owns the handle (`cf_owner_t`). The last copy of a
 `store_t` destroys it, so a copy taken before a drop stays good
@@ -1572,7 +1570,7 @@ following:
 - It adds the memtable listener, and sets the environment's
   `Env`.
 - It starts each store's memtable counts at 0, as recovery
-  flushed its memtables, and reads a chained store's `next_old`.
+  flushed its memtables.
 - It refuses a database with an unknown CF, or without a fixed CF
   or the catalog.
 - It sizes the commit cache.

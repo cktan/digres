@@ -638,8 +638,11 @@ int chain_write(sm1::session_t *s, uint64_t storeid, write_op_t op,
   rocksdb::WriteBatch batch;
   uint64_t bytes = 0;
   if (c.have_head && !c.head_dead) {
-    // CURR's version moves to OLD under a fresh id, displaced by us.
-    uint64_t id = st.next_old->fetch_add(1);
+    // CURR's version moves to OLD, displaced by us, under this write's wts
+    // as its id. A wts is never used again, not after a reopen either: a
+    // prev can name an entry that compaction dropped, and the row reaper
+    // deletes what it names (../ROWSTORE.md §3.5).
+    const uint64_t id = wts;
     chain_version_t moved = c.head;
     stamp_copy(s->db, &moved);
     moved.displaced = s->xid;
@@ -1629,24 +1632,6 @@ int reap_one(db_t *db, const store_t &st, uint64_t storeid, rocksdb::Slice key,
   rocksdb::Status status = st.rdb->Write(store_write_options(st), &batch);
   if (!status.ok()) {
     return set_status_error(status, "reap a chain");
-  }
-  return 1;
-}
-
-/* The id after the store's last old version; see db.h. */
-uint64_t chain_next_old(rocksdb::DB *rdb, rocksdb::ColumnFamilyHandle *cf) {
-  // The old keys are the store's last versions, below its pages
-  // (../BTREEINDEX.md §4): the last key before the pages' class is the
-  // highest id, if it has any. In total order, past the CF's prefix
-  // extractor.
-  rocksdb::ReadOptions ro;
-  rocksdb::Slice pages(&key_class_page, 1);
-  ro.iterate_upper_bound = &pages;
-  ro.total_order_seek = true;
-  std::unique_ptr<rocksdb::Iterator> it(rdb->NewIterator(ro, cf));
-  it->SeekToLast();
-  if (it->Valid() && it->key().size() == 9 && it->key()[0] == key_class_old) {
-    return sm0::get_be64(it->key().data() + 1) + 1;
   }
   return 1;
 }

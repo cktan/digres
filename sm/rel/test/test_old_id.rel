@@ -1,0 +1,67 @@
+# test_old_id.rel -- an older version's id is not used again after a
+# reopen, so an update that aborts loses no other transaction's rows
+# (issue 1.53 in ISSUE.md).
+#
+# 1. Insert rows 1 to 200, and update rows 1 to 100. Compact the table: the
+#    older versions are dropped, and rows 1 to 100 still name them.
+# 2. Detach and attach the home again.
+# 3. s1 updates rows 101 to 200, and keeps its transaction open.
+# 4. s2 reads the table, which queues rows 1 to 100 to the row reaper, and
+#    runs a reaper pass. It still counts 200 rows.
+# 5. s1 aborts. The table has 200 rows, and rows 101 to 200 as inserted.
+
+(def test-dir (string (or (os/getenv "REL_TMP") "/tmp") "/sm_rel_test_old_id"))
+(rm-rf test-dir)
+(env-init test-dir)
+(env-attach test-dir)
+(db-create "oidb")
+
+# 1. Older versions that compaction drops.
+(session-open s1 "oidb")
+(session-use s1)
+(begin :rc)
+    (table-create t (columns (id :int4 :not-null) (v :int4)) (primary-key id))
+    (for i 1 201 (insert t [i 0]))
+(commit)
+(begin :rc)
+    (for i 1 101 (update t i [i 1]))
+(commit)
+(begin :rc)
+    (compact t)
+(commit)
+
+# 2. The database closes, and opens again.
+(session-close s1)
+(env-detach :force true)
+(env-attach test-dir)
+(session-open s1 "oidb")
+(session-open s2 "oidb")
+
+# 3. An open update of the other rows.
+(session-use s1)
+(begin :rc)
+    (for i 101 201 (update t i [i 2]))
+
+    # 4. The row reaper leaves their committed versions alone.
+    (session-use s2)
+(begin :rc)
+    (assert-count 200 (scan t))
+(commit)
+(reaper-pass)
+(begin :rc)
+    (assert-count 200 (scan t))
+(commit)
+
+# 5. The abort puts them back.
+(session-use s1)
+(abort)
+(begin :rc)
+    (assert-count 200 (scan t))
+    (for i 101 201 (assert-eq (read t i) [i 0]))
+(commit)
+
+(session-close s1)
+(session-close s2)
+(env-detach)
+(rm-rf test-dir)
+(print "test_old_id.rel: PASSED")

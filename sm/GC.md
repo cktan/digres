@@ -998,7 +998,7 @@ write, with no queue.
 4. Walk the chain behind H: Get the OLD entry named by `H.prev`,
    then the one named by its `prev`, until `prev` is 0 or an id
    is missing. Keep the ids.
-5. Move H to OLD under a fresh id, as now, with `prev` set to 0.
+5. Move H to OLD, as now, with `prev` set to 0.
    The chain behind the copy is cut.
 6. Add a `Delete` of each id from step 4 to the same
    `WriteBatch`. The new CURR names the copy as its `prev`.
@@ -1081,7 +1081,9 @@ A row pass, `sm1::row_reap_pass()`:
    skip the key: a key not yet settled is queued again by a later
    read.
 6. Walk the chain from `prev`, and collect the ids, until `prev`
-   is 0 or an id is missing.
+   is 0 or an id is missing. The compaction filter drops an OLD
+   entry and leaves the `prev` that names it, so the walk is
+   right only because no id is used again (ROWSTORE.md §3.5).
 7. Write one `WriteBatch`: a `Delete` of each id, and CURR again
    with `prev` set to 0, stamped with its writer's `commit_ts`.
    Then let go of the latch. Unstamped, the copy could outlive

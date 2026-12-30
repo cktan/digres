@@ -493,7 +493,7 @@ TEST_CASE("page: no version meets a page") {
   //    the page reads as written.
   // 3. Compaction, through the GC filter, keeps the page.
   // 4. With an old version compaction has not seen, reattached: the
-  //    chain's next old id is past it, not read from a page.
+  //    pages and the version read as written.
   // 5. A store holding only pages is empty to a load, and a rollback
   //    of the load to a savepoint before it leaves the pages.
   home_t home;
@@ -538,18 +538,15 @@ TEST_CASE("page: no version meets a page") {
               ->CompactRange(copt, sm1_internal::db_store(s->db, store).cf,
                              nullptr, nullptr)
               .ok());
-  // An old version compaction has not seen, so the next id is past it.
+  // An old version compaction has not seen.
   REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
   REQUIRE(sm1::chain_update(s, store, "k", "v3") == 0);
   REQUIRE(sm1::commit(s) == 0);
-  uint64_t next_old = sm1_internal::db_store(s->db, store).next_old->load();
-  REQUIRE(next_old > 1);
   REQUIRE(sm1::closedb(s) == 0);
 
   home.reattach();
   s = opendb(home.env(), "db");
   REQUIRE(s);
-  CHECK(next_old == sm1_internal::db_store(s->db, store).next_old->load());
   REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
   CHECK("page" == read_page(s, store, "k"));
   CHECK("last page" == read_page(s, store, std::string(8, '\xff')));

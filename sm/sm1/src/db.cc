@@ -583,18 +583,13 @@ db_t *db_open(const std::string &path, const char *dbname,
       // Its memtables were flushed in recovery: its counts start at 0.
       auto mem = std::make_shared<memcount_t>();
       db->listener->add(name, mem);
-      // A chained store's old versions are numbered on from its last.
-      db->stores[storeid] =
-          store_t{db->rdb,
-                  handles[i],
-                  nullptr,
-                  mem,
-                  std::make_shared<filesize_t>(),
-                  chained,
-                  chained ? std::make_shared<std::atomic<uint64_t>>(
-                                chain_next_old(db->rdb, handles[i]))
-                          : nullptr,
-                  hold_cf(db->rdb, handles[i])};
+      db->stores[storeid] = store_t{db->rdb,
+                                    handles[i],
+                                    nullptr,
+                                    mem,
+                                    std::make_shared<filesize_t>(),
+                                    chained,
+                                    hold_cf(db->rdb, handles[i])};
     } else {
       // Unknown CF: release its handle and fail the open.
       db->rdb->DestroyColumnFamilyHandle(handles[i]);
@@ -968,15 +963,13 @@ int db_create_store_cf(db_t *db, uint64_t storeid, sm1::session_t *owner,
   std::unique_lock<std::shared_mutex> guard(db->store_mu);
   // Register the handle, with the instance it is in.
   // A chained store's flag; a temporary one's lives only here.
-  db->stores[storeid] =
-      store_t{rdb,
-              h,
-              owner,
-              mem,
-              std::make_shared<filesize_t>(),
-              chained,
-              chained ? std::make_shared<std::atomic<uint64_t>>(1) : nullptr,
-              hold_cf(rdb, h)};
+  db->stores[storeid] = store_t{rdb,
+                                h,
+                                owner,
+                                mem,
+                                std::make_shared<filesize_t>(),
+                                chained,
+                                hold_cf(rdb, h)};
   db->had_temp = db->had_temp || owner;
   // Sessions read their handles again (../DBMGR.md).
   db->stores_version.fetch_add(1, std::memory_order_release);

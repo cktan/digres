@@ -242,10 +242,9 @@ one byte:
 - **RG keys, filter keys and stats keys are apart**, so a scan of
   RG keys reads no other.
 - **The class is `0x05`, past the pages' `0x04`.** sm1 takes
-  every key below `0x04` for a row version: a store's emptiness,
-  a rollback's range delete of a load, and the newest OLD id of
-  a chained store all read that range. A file set key must stay
-  out of it.
+  every key below `0x04` for a row version: a store's emptiness
+  and a rollback's range delete of a load both use that range. A
+  file set key must stay out of it.
 - **A snapshot's set of RGs is a scan of class `0x05` at the
   snapshot.** It needs no visibility rule of its own.
 - **An RG key, its filter keys and its stats key are put once and

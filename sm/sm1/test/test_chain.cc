@@ -95,8 +95,7 @@ TEST_CASE("a chained store is one column family, and stays chained across "
   // 2. Confirm the chained one's CF is chain.N, flagged, and the plain
   //    one's store.N; neither has another CF.
   // 3. Write a chained key; close every session and reopen: the store
-  //    is chained still, its key reads, and its next old id is past
-  //    the last one written.
+  //    is chained still, and its key reads.
   // 4. Drop the chained store, commit, and run GC: its CF goes.
   chain_fixture_t f;
   uint64_t c = mkchain(f.s);
@@ -121,7 +120,6 @@ TEST_CASE("a chained store is one column family, and stays chained across "
   REQUIRE(sm1::chain_insert(f.s, c, "k", "v1") == 0);
   REQUIRE(sm1::chain_update(f.s, c, "k", "v2") == 0);
   commit_xct(f.s);
-  uint64_t next = st.next_old->load();
   REQUIRE(sm1::closedb(f.s) == 0);
   // Detach closes the database, so the reattach opens it anew.
   f.home.reattach();
@@ -129,7 +127,6 @@ TEST_CASE("a chained store is one column family, and stays chained across "
   st = db_store(f.s->db, c);
   CHECK(st.chained);
   CHECK(!db_store(f.s->db, p).chained);
-  CHECK(st.next_old->load() == next);
   bool chained = false;
   REQUIRE(sm1::store_chained(f.s, c, chained) == 0);
   CHECK(chained);
@@ -2160,4 +2157,48 @@ TEST_CASE("an entry of a store with no column family says so") {
   REQUIRE_MESSAGE(sm1::chain_insert(f.s, c, "k", "row", &entries) == 0,
                   sm1::errmsg());
   commit_xct(f.s);
+}
+
+TEST_CASE("an id of an old version is not used again after a reopen") {
+  // Verify that the reaper of one row leaves another row's old version
+  // alone, after compaction dropped the newest old versions and the
+  // database was opened again (ISSUE.md 1.53).
+  // 1. Insert a, update it, and compact: a's old version is gone, and its
+  //    CURR version still names it.
+  // 2. Close the database, and open it again.
+  // 3. Insert b, and update it in another session's open transaction: the
+  //    old version has an id above the one that a names.
+  // 4. Read a, which queues it, and run a row pass: it reaps a alone, and
+  //    b reads as committed.
+  // 5. Abort the update: b reads as committed, also after a GC run.
+  chain_fixture_t f;
+  const uint64_t c = mkchain(f.s);
+  // 1.
+  chain_put(f.s, c, "a", "v1", true);
+  chain_put(f.s, c, "a", "v2", false);
+  REQUIRE(sm1::compact(f.s, c) == 0);
+  std::vector<std::string> payloads;
+  REQUIRE(old_entries(f.s, c, &payloads).empty());
+  const uint64_t gone = curr_of(f.s, c, "a").prev;
+  REQUIRE(gone != 0);
+  // 2.
+  REQUIRE(sm1::closedb(f.s) == 0);
+  f.home.reattach();
+  f.s = f.open();
+  // 3.
+  chain_put(f.s, c, "b", "w1", true);
+  sm1::session_t *t = f.open();
+  begin_xct(t);
+  REQUIRE(sm1::chain_update(t, c, "b", "w2") == 0);
+  CHECK(curr_of(f.s, c, "b").prev > gone);
+  // 4.
+  CHECK(read_one(f.s, c, "a") == "v2");
+  CHECK(sm1::row_reap_pass(f.s) == 1);
+  CHECK(curr_of(f.s, c, "a").prev == 0);
+  CHECK(read_one(f.s, c, "b") == "w1");
+  // 5.
+  REQUIRE(sm1::abort(t) == 0);
+  CHECK(read_one(f.s, c, "b") == "w1");
+  gc_run_once(f.s->db);
+  CHECK(read_one(f.s, c, "b") == "w1");
 }

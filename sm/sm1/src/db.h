@@ -89,12 +89,9 @@ struct store_t {
   std::shared_ptr<filesize_t> files;
   /*
    * Made chained (sm1::mkstore, ../ROWSTORE.md §3.5): its CF is named
-   * chain.<storeid>. next_old is the next id of an old version,
-   * started at open past the store's last one: shared, as store_t
-   * is copied.
+   * chain.<storeid>.
    */
   bool chained = false;
-  std::shared_ptr<std::atomic<uint64_t>> next_old;
   /*
    * cf's owner, shared by every copy (../DBMGR.md §6.2): the last
    * copy destroys the handle, so a copy taken before the store is
@@ -882,12 +879,6 @@ void chain_repair(db_t *db, const hint_queue_t::batch_t &repairs);
  * (sm1::store_work_begin).
  */
 int gc_store_try(db_t *db, uint64_t storeid);
-
-/*
- * The id after the store's last old version, for next_old: 1 if it
- * has none (chain.cc).
- */
-uint64_t chain_next_old(rocksdb::DB *rdb, rocksdb::ColumnFamilyHandle *cf);
 
 /*
  * Do the GC work that is due now. The worker calls this; tests call

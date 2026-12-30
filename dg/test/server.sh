@@ -7264,6 +7264,9 @@ if kill -0 $server 2> /dev/null; then
 fi
 wait $server || fail "smart shutdown: status"
 
+# Rows outlive a rolled back UPDATE after a VACUUM and a restart.
+source test/old_version_id.sh
+
 # Verify that with logging_collector on the log is in files that rotate, and
 # that sm's messages carry a thread id (WORKNOTE.md step 418).
 # 1. Start the server with logging_collector on, a 64 kB rotation size, the

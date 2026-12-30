@@ -2107,10 +2107,10 @@ commit.
 
 ### 1.53 Committed rows are lost: an OLD id is used again after a restart
 
-**Open (P0), in progress since 2026-12-30, found by a review of
-`sm/` at `40acb604`, and reproduced in SQL.** An `UPDATE` that
-rolls back can delete rows that other transactions committed. It needs a `VACUUM` and a
-restart before it, and no crash.
+**Fixed 2026-12-30 (was P0), found by a review of `sm/` at
+`40acb604`, and reproduced in SQL.** An `UPDATE` that rolled back
+could delete rows that other transactions committed. It needed a
+`VACUUM` and a restart before it, and no crash.
 
 **To reproduce.**
 
@@ -2127,7 +2127,7 @@ Without the restart, each count is 2,000.
 **Cause.** A row's CURR version names its older version by an id,
 `prev`. The ids come from a counter in memory, `next_old`. An
 open sets it to the highest OLD id *left* in the store, plus 1
-([`chain_next_old()`][chain-next]).
+(`chain_next_old()`).
 
 1. The update of row `a` writes OLD 1, and `a.prev` is 1.
 2. A compaction drops OLD 1, as no snapshot needs it. `a.prev`
@@ -2135,11 +2135,11 @@ open sets it to the highest OLD id *left* in the store, plus 1
 3. The database opens again. No OLD id is left, so the counter
    starts at 1.
 4. An open transaction updates row `b`. The committed version of
-   `b` goes to OLD 1 ([`chain_write()`][chain-id]).
+   `b` goes to OLD 1 ([`chain_write()`](sm/sm1/src/chain.cc)).
 5. A reader sees that `a` is settled and has a `prev`, and
    queues it for the row reaper.
-6. [`reap_one()`][reap-one] follows `a.prev`, and deletes OLD 1:
-   the version of `b`.
+6. `reap_one()` follows `a.prev`, and deletes OLD 1: the
+   version of `b`.
 7. The abort of `b`'s writer looks for the version before it,
    finds none, and deletes `b`.
 
@@ -2147,32 +2147,25 @@ A database that closes when it is idle opens again with the same
 effect, with no restart of the server. A compaction that RocksDB
 starts on its own does what `VACUUM` does.
 
-[`GC.md`](sm/GC.md) §13.3 and §13.5, on when an OLD entry is
-garbage and on the reaper, do not consider an id used again.
+[`GC.md`](sm/GC.md) §13.5, on the row reaper, did not consider
+an id used again. It does now.
 
-**What closes it.** Use the write's own `wts` as the OLD id. It
-comes from `db_alloc_ts()`, has a durable lease, and is never
-used again. Each write that makes an OLD entry has one already,
-so it costs nothing. A `wts` is above each id that the counter
-gave, so the format and the databases that exist stay good.
+**Fix.** The OLD id is now the `wts` of the write that makes the
+entry. A `wts` comes from `db_alloc_ts()`, has a durable lease,
+and is never used again. Each such write has one already, so it
+costs nothing.
 
-1. Remove `next_old`, `chain_next_old()`, and its read of each
-   store at open.
-2. Correct [`ROWSTORE.md`](sm/ROWSTORE.md),
-   [`DBMGR.md`](sm/DBMGR.md) and [`GC.md`](sm/GC.md).
-3. Change the checks of `next_old` in `test_chain.cc` and
-   `test_page.cc`.
+- `next_old`, `chain_next_old()`, and its read of each store at
+  open are gone.
+- A `wts` is above each id that the counter gave. So the format
+  does not change, and a database that the old code made is safe
+  from its next open. This was tested.
+- Rows that are lost already do not come back.
 
-This does not bring back rows that are lost already.
-
-**Tests.** In `sm/sm1/test/test_chain.cc`: update `a`, compact,
-open the database again, update `b` in an open transaction, reap
-`a`, and read `b` before and after the abort. In `dg/test`: the
-steps above. The mvcc scenarios cannot restart a database.
-
-[chain-next]: sm/sm1/src/chain.cc#L1637
-[chain-id]: sm/sm1/src/chain.cc#L642
-[reap-one]: sm/sm1/src/chain.cc#L1578
+**Tests.** `sm/sm1/test/test_chain.cc`,
+`sm/rel/test/test_old_id.rel` and `dg/test/old_version_id.sh`.
+Each fails on the old code. An mvcc scenario cannot open a
+database again.
 
 ### 1.54 A column store table loses rows in a filter on an interval
 
