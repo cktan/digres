@@ -5338,10 +5338,10 @@ exits 1 too. No suite ran: only `test.sh` changed.
 
 ### dg issue 90: pgregress does not test the Column Store
 
-**Open (P2), in progress since 2026-12-30, found on
-`5fde5272`.** `dg/test/pgregress` runs the 231 ported PostgreSQL
-files on row store tables only. No test of the Column Store runs
-the breadth of SQL that these files cover.
+**Open (P2), found on `5fde5272`.** `dg/test/pgregress` runs
+the 231 ported PostgreSQL files on row store tables only. No
+test of the Column Store runs the breadth of SQL that these
+files cover.
 
 **Cause.** A table is a Column Store table only through
 `CREATE TABLE ... WITH (storage = columnar)`. No setting makes
@@ -6632,6 +6632,53 @@ schema-qualified `CREATE SEQUENCE`, `CREATE TABLE AS`, and
 [create-tbl]: dg/src/backend/access/sm/smstore.c#L2475
 [ctas-exists]: dg/src/backend/commands/createas.c#L388
 [xform-create]: dg/src/backend/parser/parse_utilcmd.c#L182
+
+### dg issue 131: `WHERE CURRENT OF` takes an fx aggregate's row for a table's row
+
+**Open (P2), found on `bf6faf00`** by running the ported file
+`portals` on column store tables. A cursor over an aggregate has
+no current row of the table, so `UPDATE` and `DELETE ... WHERE
+CURRENT OF` must fail. On a column store table they do not when
+fx runs the aggregate:
+
+```sql
+CREATE TABLE u (f1 int, f2 text) WITH (storage = columnar);
+INSERT INTO u SELECT g % 5, 'r' || g
+  FROM generate_series(1, 3000) g;
+VACUUM ANALYZE u;
+BEGIN;
+DECLARE c CURSOR FOR SELECT sum(f1) FROM u WHERE f1 > 2;
+FETCH 1 FROM c;
+DELETE FROM u WHERE CURRENT OF c;
+```
+
+- **A row store table:** `cursor "c" is not a simply updatable
+  scan of table "u"`, as PostgreSQL says.
+- **A debug build:** the server aborts on
+  `Assert(DatumGetObjectId(ldatum) == table_oid)` in
+  `execCurrentOf()`.
+- **An optimized build:** no error. No row changed in the five
+  cursors tried, with and without `GROUP BY`.
+- **Before the first `FETCH`:** `cursor "c" is not positioned on
+  a row`, which is the wrong error.
+
+**Cause.** The plan is one node, `Custom Scan (FX colstore
+aggregate) on u`. `search_plan_tree()`
+([`execCurrent.c`][cur-search]) accepts each `CustomScanState`
+whose `ss_currentRelation` is the table. The fx node has one, but
+its scan tuple is a row of the aggregate. `execCurrentOf()` then
+reads the row's key from that tuple. The check of the tuple's
+`tableoid` is under `USE_ASSERT_CHECKING`, so an optimized build
+does not make it.
+
+**What closes it.** `search_plan_tree()` does not accept an fx
+aggregate node, so the row store's error comes. Add to
+`dg/test/colcursor.sh`: `DELETE` and `UPDATE` through a cursor
+over a filtered aggregate and over a `GROUP BY`, before and after
+a `FETCH`. Each must give that error, and the server must stay
+up. A cursor over a plain scan of the table must still work.
+
+[cur-search]: dg/src/backend/executor/execCurrent.c#L286
 
 ## 4. RocksDB: known issues
 
