@@ -394,7 +394,7 @@ ul{margin:0 0 12px;padding-left:20px}li{margin-bottom:6px;max-width:70ch}
   <div>
     <h2>Not built yet</h2>
     <ul>
-      <li><b>Rows over 64 KB in a scan.</b> A scan hands out sm2 tuples, so a row of many near-2 KB values fails.</li>
+      <li><b>Writes to rows over 64 KB.</b> A row of more than 31 values near 2 KB can be read, but in a row group it cannot be updated, deleted or locked.</li>
       <li><b>More queries on fx.</b> It takes simple aggregates and joins of two tables. <code>HAVING</code>, <code>DISTINCT</code>, <code>OR</code>, windows and subqueries stay on the row executor (<code>fx/FX_PLAN.md</code>).</li>
     </ul>
   </div>

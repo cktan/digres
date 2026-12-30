@@ -5503,6 +5503,40 @@ fails a `VACUUM` of several tables, and of one. `sm` and
 
 [vac-dg]: dg/src/backend/access/sm/smstore.c#L7777
 
+### dg issue 114: a column store row over 64 KB cannot be deleted
+
+**Open (P2), found 2026-12-29, reproduced on `60ec0aea`.** A row
+of a column store table with more than 65,535 bytes in place can
+be loaded and read. But `UPDATE`, `DELETE` and
+`SELECT ... FOR UPDATE` of it fail while it is in a row group.
+One such row also fails a `DELETE` of the whole table.
+
+**Reproduction.** In a debug build, load 60 rows of 40 text
+values, each of 1,984 bytes, into an empty column store table.
+`count(*)` and a sort of whole rows succeed. Then:
+
+```sql
+delete from w where id = 5;
+-- ERROR:  could not delete a row: tuple: a row of 79606 bytes is
+-- longer than 65535
+```
+
+- It takes more than 31 values near 2,048 bytes in one row. A
+  longer value is in the annex, and counts as 31 bytes.
+- The same row in the delta store can be updated and deleted, as
+  its long values are in TOAST there.
+- `TRUNCATE` works. So does a copy of the rows to keep into a new
+  table.
+
+**Cause.** A write or a lock reads the row by its `_id`.
+[`col_lookup()`][wide-lookup] encodes all its columns as one sm2
+tuple, which holds at most 65,535 bytes.
+
+**Closes it.** A delete and a lock that need no tuple of a row in
+a row group, and an update that takes the row's values as datums.
+
+[wide-lookup]: sm/sm3/src/colstore/colstore.cc#L1445
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds

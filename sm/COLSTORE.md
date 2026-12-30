@@ -8,11 +8,11 @@ match, from statistics kept in RocksDB.
 
 A value past 2,048 bytes, up to 1 GB, is in the annex of its RG
 version, and its CG holds an annex pointer to it
-([`COLANNEX_PLAN.md`](COLANNEX_PLAN.md)). A scan hands out sm2
-tuples, so a row of more than 64 KB in place, more than 31 values
-near 2,048 bytes, fails in a scan. [`NEXT.md`](NEXT.md) lists
-this and the other parts not built. §16 lists the questions that
-are still open.
+([`COLANNEX_PLAN.md`](COLANNEX_PLAN.md)). A row of more than
+64 KB in place, more than 31 values near 2,048 bytes, can be
+read, but not updated, deleted or locked while it is in an RG
+(§12.3). [`NEXT.md`](NEXT.md) lists the parts not built. §16
+lists the questions that are still open.
 
 ---
 
@@ -34,9 +34,9 @@ INSERT INTO ev VALUES (now(), 'click', 3);
     -- 2. Write three CG files, one for each column, and the
     --    _id CG: RG 1, version 0. Fsync them.
     -- 3. Put the RG key of (RG 1, version 0): the files, and
-    --    each CG's
-    --    min, max, null count and more. Put a filter key for
-    --    each CG: a bloom filter or an exact set.
+    --    each CG's min, max, null count and more. Put a filter
+    --    key for each CG, a bloom filter or an exact set, and
+    --    a stats key for ANALYZE.
     -- 4. Commit.
 
 UPDATE ev SET amount = 4 WHERE _id = 900;
@@ -122,7 +122,7 @@ annex.
 | locks | row locks on delta key `_id`; X on the RG for a writer of its rows, and for the sealer's jobs | §9.1 |
 | isolation | READ COMMITTED and REPEATABLE READ; a SERIALIZABLE transaction that reads or writes a column store table fails | §9.1 |
 | how digres makes one | `CREATE TABLE ev (...) WITH (storage = columnar)`; sm3's catalog records the kind | §3 |
-| the executor | PostgreSQL's, a row at a time, until the Column Store is stable; then an executor for columnar operations | §3 |
+| the executor | fx, in batches, for an aggregate of one column store table, or of a join of two, in the shapes that it takes; PostgreSQL's, a row at a time, for every other statement | §12.4 |
 | `relpages` | the bytes of all CGs and of the delta store, divided by 8 KB | §7 |
 | an update or delete of a row in an RG | a bit in the deletes entry of the row's newest version, plus a reinsert into the delta store for an update | §9 |
 | deleted rows | one versioned entry for each version of an RG: a count and a bitmap. Writers of one RG wait for each other | §4.3, §9.1 |
@@ -458,10 +458,9 @@ or less is in place (`col_max_value` in
 - **`ADD COLUMN` keeps the limit of 2,048 bytes for its missing
   value** (`sm3/src/ddl/ddl.cc`): an RG with no CG of the column
   gives the value to every row, in place in the tuple.
-- **A row of many values in place can still pass 64 KB.** A scan
-  hands out each row as an sm2 tuple, of 64 KB at most, so a row
-  of more than 31 values near 2,048 bytes fails in a scan
-  ([`NEXT.md`](NEXT.md)).
+- **A row of many values in place can pass 64 KB**, the most an
+  sm2 tuple holds. A scan reads such a row as datums, but a write
+  or a lock of it in an RG needs the tuple, and fails (§12.3).
 
 ### 5.5 A CG in memory
 
@@ -930,7 +929,7 @@ analytics, which runs at READ COMMITTED or REPEATABLE READ. The
 refusal frees the Column Store from SSI:
 
 - A scan takes no SIREAD lock, so pruning, the read of the
-  deletes entry, and a later batch interface need no lock rule.
+  deletes entry, and the batch scan (§12.4) need no lock rule.
 - A delete of a row in an RG, which writes a deletes entry and no
   delta key, needs no report to SSI of the delta key.
 - A bulk load needs no report of the `_id`s of its RGs.
@@ -1088,49 +1087,53 @@ no rw-edge.
   again after a second. So does a job for which no session opens.
 - **The insert path counts, for each table, in memory,** the rows
   of its delta store and their bytes (§7), an update's new
-  version of a row of an RG among them: each transaction counts
-  its own, and hands them to the sealer at its commit, so a seal
-  never starts before the rows it is to take are committed. A
-  rollback to a savepoint drops what was counted since it, and so
-  for the deleted rows of §11. At 10k rows or 128 MB the table
-  is queued, and both counts start again at 0. A delete of a delta
-  row does not take its row off the count, so the job can find too
-  few rows: it then puts the rows it found back into the count,
-  and a table that has two such jobs in a row has a fifth of a row
-  group taken off the count, so that it is not read at each
-  commit (dg issue 52). The job clears the count before its scan,
-  as the rows the count holds are committed, and its scan sees
-  them (dg issue 91). A commit reports its count after it is
-  visible, so a commit can be visible to the scan and report
-  later: each count has the `commit_ts` of its transaction
-  (`sm1::committed_ts`). With the table locked, the job takes the
-  scan's snapshot (`sm1::stmt_snapshot`), clears the count, and
-  sets a cut for the table to the snapshot, all in one hold of the
-  sealer's mutex. A count of a `commit_ts` at or below the cut is
-  dropped: the scan has counted those rows. A count above it is
-  of rows the scan does not see, and counts. A
-  seal is best effort: it passes over a row
-  that is locked or changed since the scan, and a job with too few
-  rows left takes none, and keeps no count of the lock (dg issue
-  92). A prepared
-  transaction's counts go with it, in a function that sm1 runs
-  when its `COMMIT PREPARED` commits it (`sm3::commit_prepared`),
-  added once to a transaction, though its prepare fail and be
-  tried again; `ROLLBACK PREPARED` drops it. A restart loses
-  them, and a scan catches the rows (below). - **A scan that
-  reads 10k rows or more of a delta store, or 128 MB of its
-  tuples, also queues a seal job.** The counts start at 0 when
-  the database opens, so this catches a delta store that grew
-  before a restart. Until then, a delta store can hold up to
-  twice the limit. The scan counts a value in TOAST as its
-  pointer, as reading the value would cost the scan: so a delta
-  store of rows in TOAST waits for the counts of new rows. -
-  **The seal takes no partial RG.** An idle table keeps fewer
+  version of a row of an RG among them. At 10k rows or 128 MB
+  the table is queued, and both counts start again at 0.
+- **Each transaction counts its own rows**, and hands the counts
+  to the sealer at its commit. So a seal never starts before the
+  rows it is to take are committed. A rollback to a savepoint
+  drops what was counted since it. The deleted rows of §11 are
+  counted in the same way.
+- **A delete of a delta row does not take its row off the
+  count**, so a job can find too few rows. It then puts the rows
+  it found back into the count. A table that has two such jobs in
+  a row has a fifth of an RG taken off the count, so that it is
+  not read at each commit (dg issue 52).
+- **A row is counted once** (dg issue 91). A commit reports its
+  count after it is visible, so a job's scan can see rows whose
+  count comes later. Each count has the `commit_ts` of its
+  transaction (`sm1::committed_ts`). With the table locked, a
+  job does these steps in one hold of the sealer's mutex:
+  1. Take the scan's snapshot (`sm1::stmt_snapshot`).
+  2. Clear the table's count: the rows it holds are committed,
+     and the scan sees them.
+  3. Set the table's cut to the snapshot. A count that comes
+     later with a `commit_ts` at or below the cut is dropped, as
+     the scan has counted its rows. A count above it is of rows
+     that the scan does not see, and counts.
+- **A seal is best effort.** It passes over a row that is locked
+  or changed since the scan. A job with too few rows left takes
+  none, and keeps no count of the lock (dg issue 92).
+- **A prepared transaction's counts go with it**, in a function
+  that sm1 runs when its `COMMIT PREPARED` commits it
+  (`sm3::commit_prepared`). The function is added once to a
+  transaction, also if its prepare fails and is tried again.
+  `ROLLBACK PREPARED` drops it. A restart loses the counts, and a
+  scan catches the rows.
+- **A scan that reads 10k rows or more of a delta store, or
+  128 MB of its tuples, also queues a seal job.** The counts
+  start at 0 when the database opens, so this catches a delta
+  store that grew before a restart. Until then, a delta store can
+  hold up to twice the limit. The scan counts a value in TOAST as
+  its pointer, as a read of the value would cost the scan. So a
+  delta store of rows in TOAST waits for the counts of new rows.
+- **The seal takes no partial RG.** An idle table keeps fewer
   than 10k rows in its delta store. A scan reads them as rows of
-  a row store table. - **One transaction for each RG.** A job
-  that finds more than one RG's worth of rows seals them one RG
-  at a time, until the delta store is below the limit. So the
-  seal's row locks last for one RG only.
+  a row store table.
+- **One transaction for each RG.** A job that finds more than one
+  RG's worth of rows seals them one RG at a time, until the delta
+  store is below the limit. So the seal's row locks last for one
+  RG only.
 
 ---
 
@@ -1353,9 +1356,8 @@ All access is by scan. A scan takes three things from digres:
   `_id`, and a column store table's scan gives its RGs' rows,
   then the delta store's: rows would be lost
   ([`../QUESTION.md`](../QUESTION.md) 4).
-- **A batch interface waits for the columnar executor.** It
-  changes the rule of sm3 that its interface is one tuple at a
-  time, so it is decided with that executor.
+- **A batch scan hands out whole RGs**, for the columnar executor
+  (§12.4).
 
 A scan at a snapshot:
 
@@ -1366,11 +1368,10 @@ A scan at a snapshot:
 3. For each bounded column whose bound is an equality or `IN`,
    reads its filter key, and skips the RG if the filter proves
    there is no match. An RG that a zonemap skips costs no read.
-4. Reads the CGs that the query needs, from the local cache or
-   from S3.
+4. Reads the CGs that the query needs.
 5. Reads the version's deletes entry into a byte for each row
-   (`col_dead`), and skips each row whose byte is set. The bytes
-   are a selection vector for the columnar executor.
+   (`col_dead`), and skips each row whose byte is set. A batch
+   scan hands out the bytes in place of a skip.
 6. Queues a job that compacts or eliminates the version at 20%
    dead (§11.5).
 7. Scans the delta store, as a keyless row store table.
@@ -1437,17 +1438,20 @@ The estimator takes the distinct count in this order:
 ty's evaluation engine
 ([`../ty/EVAL_PLAN.md`](../ty/EVAL_PLAN.md)) on the rows of a
 table, and give a byte for each row: 1 where the program is true.
-The executor decides what to do with the bytes, such as to count
-them. sm3 does not know the query.
+The caller decides what to do with the bytes, such as to count
+them. sm3 does not know the query. `tbl_filter_open` takes a
+program, or predicates from which sm3 makes it; `sm_filter_open`
+takes predicates alone. A scan of rows with bounds
+(`sm_row_scanopen_columns`) drops rows by the same filter.
 
 ```sql
 SELECT count(*) FROM t WHERE t.x = 10;
 ```
 
-The executor passes the program
-`(fn [x:i32.v] (cmp.eq.i32.v x (splat.i32 10)))`, the column `x`,
-and the bound `x = 10`. A test of a text column, such as `t =
-'abc'`, goes as a keyed bound with no program.
+The program is
+`(fn [x:i32.v] (cmp.eq.i32.v x (splat.i32 10)))`, on the column
+`x`, with the bound `x = 10`. A test of a text column, such as
+`t = 'abc'`, goes as a keyed bound with no program.
 
 1. Compile the program, and check its parameters against the
    columns: `int2` is `i16`, `int4` is `i32`, `int8` is `i64`,
@@ -1519,90 +1523,82 @@ and the bound `x = 10`. A test of a text column, such as `t =
 
 ### 12.3 A row of an RG as datums
 
-**Status: built** (proposal A below). The tests are in
-`sm3/test/test_colstore.cc`: a row group's row read by ref gives
-the datums of its tuple, and its ref goes stale as a ref to
-bytes does.
+A scan read by ref alone, as digres reads, hands out an RG's row
+as the datums that it decoded, and forms no sm2 tuple. A pin
+([`SM_API.md`](SM_API.md)) has a kind, bytes or datums:
 
-**The problem.** A scan forms an sm2 tuple from the datums of
-each row of an RG (`col_scan_next()`, `tup_encode()`). digres
-then decodes the tuple again (`sm_pin_deform()`). The tuple
-exists only to cross `sm.h`. On 2,000,000 rows of
-`../bench/micro/colcursor.sh`'s table, release build, 2026-12-19
-(latency the mean of three 5 s runs of `pgbench`; shares of the
-time from `perf`):
-
-| Query | Latency | `tup_encode` | `rg_read_next` | executor |
-| --- | --: | --: | --: | --: |
-| `count(*)` | 197 ms | 39% | 20% | 25% |
-| `count(*) … where x < 1000001` | 285 ms | 33% | 15% | 35% |
-
-`count(*)` reads no column, but each row is encoded as a tuple
-of nulls.
-
-**The design.** The pin of an RG's row holds the scan's
-datums, not tuple bytes. `sm.h` and digres do not change.
-
-1. `col_scan_next()` stops after `rg_read_next()`. Its datums
-   and null flags stay in the cursor (`col_scan_t::values`,
-   `isnull`).
-2. `tbl_scannxt()` with a ref alone (`sm_row_scannxt()`'s
-   second form) points the pin at them (`pin_scan_datums()`).
-   The pin has a kind: bytes or datums.
-3. `pin_deform()` and `pin_decode()` of a datums pin copy
-   datums out. They parse nothing.
+1. `col_scan_row()` leaves the row's datums and null flags in the
+   cursor (`col_scan_t::values`, `isnull`).
+2. `tbl_scannxt()` with a ref alone points the pin at them
+   (`pin_scan_datums()`).
+3. `pin_deform()` and `pin_decode()` of a datums pin copy datums
+   out. They parse nothing.
 4. `pin_tuple()` of a datums pin encodes the tuple at its first
-   call, into a string of the pin. Of a sequential scan's rows,
-   digres reads the bytes only for a write by the scan
-   (`scan_tuple()` in `smstore.c`), whose scan reads every
-   column. `entry_from_row()` reads them too, but of an index's
-   entries, not of an RG's rows.
-5. `tbl_scannxt()` with a `tuple` still gives the bytes, with a
-   ref or without. The index build uses them.
+   call, into a string of the pin. digres asks for it to write or
+   to lock the row, in a scan that reads every column.
+5. `tbl_scannxt()` with a `tuple` gives the bytes, with a ref or
+   without. The index build uses them.
 
-**What a datum points to.** A datum by reference points into
-the CG's decoded body (§5.5), not into a tuple. The rule of
-`sm.h` does not change: a value lasts as long as the ref. The
-next `tbl_scannxt()` makes the ref stale. The RG closes only
-in a later call (`rg_read_close()`), after its last row's ref
-is stale.
-
-**Tradeoffs.**
-
-| | A. datums pin (built) | B. digres fills the slot |
-| --- | --- | --- |
-| What changes | sm3's pin and cursor | `smstore_getnext()`, a call in `sm.h` |
-| Columns copied | only those digres deforms | every column read, at each row |
-| `count(*)` | copies nothing | copies the null flags |
-| Risk | a second kind of pin in every pin call | a second slot path in digres |
-
-B follows the tree entries' path (`sm_row_scan_cols()`). It
-copies each row's columns into the slot at once. The slot of A
-stays lazy (`TTSOpsSmRow`).
-
-**Risks, and what the tests found.**
-
-- **The varlena header.** A tuple stores each varlena in its
-  shortest form. A CG can hold a 4-byte header (§5.5). digres's
-  functions read both forms, but `datumIsEqual()` compares the
-  header bytes. The test compares the bytes of each datum, from
-  the pin and from the tuple, headers included, of `int4`,
-  `int8`, `float8`, `bool`, `uuid`, `text` and `bytea`, with a
-  4-byte header and a 1-byte one: they are the same.
-- **An annexed value** is a pointer in the CG, as in the tuple.
-  The test reads one through a datums pin.
+- **A row of more than 65,535 bytes as a tuple is read, sorted
+  and copied, but not written or locked.** `UPDATE`, `DELETE` and
+  `SELECT ... FOR UPDATE` of it fail, as each needs the tuple
+  ([`ISSUE.md`](../ISSUE.md), dg issue 114). An annexed value
+  counts as its 31-byte pointer, so only a row of many values in
+  place is so long. In the delta store, the row's long values are
+  in TOAST, and its tuple is short: there it has no such limit.
+- **A datum by reference points into the CG's decoded body**
+  (§5.5). It lasts as long as the ref, as any value does. The
+  next `tbl_scannxt()` makes the ref stale, and the RG closes
+  only in a later call (`rg_read_close()`).
 - **A rollback to a savepoint** leaves a column cursor open, so
   the datums stay. `release_all_pins()`, the cursor's next row
   and the end of the transaction make the ref stale.
+- **A varlena's bytes are those of its tuple**, its header
+  included, also with a 4-byte header: `datumIsEqual()` compares
+  the header too.
+- **digres copies only the columns that it deforms**, as its slot
+  is lazy (`TTSOpsSmRow`). A call that filled the slot would copy
+  every column read, at each row.
+- **The tuple is what the datums save.** `count(*)` of 2,000,000
+  rows takes 116 ms, and 197 ms with a tuple formed for each row
+  (`../bench/micro/colcursor.sh`, release build, 2026-12-19).
+- **PostgreSQL's executor tests the qual again** on each row,
+  also one that the filter applied exactly (§12.2).
 
-**The gain.** `tup_encode()`, `measure()`, `tup_read()` and
-their copies go. Measured as the table above, on the same day:
-`count(*)` 197 to 116 ms, and the pushed count 285 to 175 ms.
-What is left is `rg_read_next()` and the executor.
+### 12.4 The batch scan
 
-**Not in this proposal.** The executor tests again the qual
-that the filter applied exactly (§12, `NEXT.md`). Batches wait
-for a columnar executor (§12).
+`sm_vec_scanopen`, `sm_vec_scannxt` and `sm_vec_scanclose`
+([`SM_API.md`](SM_API.md); `tbl_scan_pruned` and
+`tbl_vec_batch_next` in sm3) hand out the rows of a column store
+table in batches of ty's vectors. fx, the columnar executor,
+reads them ([`../fx/FX_DESIGN.md`](../fx/FX_DESIGN.md#9-how-dg-calls-fx)
+§9 lists the statements that run on it).
+
+1. For each RG that the bounds do not rule out, give one batch: a
+   `ty_chunk_vec_t` for each column, and a byte for each row that
+   says whether it is deleted (§4.3). An RG with every row
+   deleted gives none. A batch has no `_id`: the `_id` CG is not
+   read, and the RG key gives the row count.
+2. Then pack the delta store's rows into batches, each of at most
+   the caller's `max_delta` rows.
+
+- **A column's vector is its CG's arrays** (§5.5), with no copy:
+  a dictionary stays one. An owner, a shared pointer, keeps them
+  alive after the scan goes on or closes.
+- **With no row deleted, there are no delete bytes.** The caller
+  tests for that once a batch, and not once a row.
+- **A bound prunes, and drops no row.** It skips an RG by its
+  zonemaps and its filter keys, as a scan of rows does. The
+  caller tests each row of a batch.
+- **A column added since the seal** has its missing value, or
+  null, in each row of the RG.
+- **An annexed value is its annex pointer** in the vector, and a
+  delta row's value in TOAST is its TOAST pointer.
+- **The types** are `bool`, `int2`, `int4`, `int8`, `float4`,
+  `float8`, `date`, `decimal64`, `bpchar`, `varchar` and `text`.
+  A column of another type is `SM_ERR_INVALID`.
+- **The snapshot, and the job that a fifth of dead rows queues,**
+  are as for a scan of rows (§12).
 
 ---
 
@@ -1725,9 +1721,8 @@ warning, so a script written for a row store table runs.
 ## 15. Tests
 
 A test goes to each layer that can express its scenario
-([`DESIGN.md`](DESIGN.md#4-testing-across-levels) §4). No
-existing scenario of `sm1/mvcc` changed. The tests not written
-yet are in [`NEXT.md`](NEXT.md).
+([`DESIGN.md`](DESIGN.md#4-testing-across-levels) §4). The tests
+not written yet are in [`NEXT.md`](NEXT.md).
 
 ### 15.1 mvcc: the rules of sm1
 
@@ -1913,6 +1908,22 @@ CG refuses a pointer that is not an annex pointer with its key.
     bytes, and a bulk load writes RGs full at their bytes; such
     an RG is compacted while half of its own rows live, and
     eliminated under half.
+26. The batch scan (§12.4): the columns of a batch keep their
+    rows together; a vector outlives the scan; text as pointers
+    to varlenas; delta rows with nulls, a `uuid`, and varlenas
+    with aligned headers; a column added after the seal; bounds
+    that prune RGs and drop no row; the `_id` CG not read.
+27. A row read by ref (§12.3): its datums are those of its tuple,
+    byte for byte; its ref goes stale as a ref to bytes does.
+28. The filter (§12.2): numbers by a program, and text by the
+    codes of a dictionary or by the keys of a plain CG; nulls,
+    deleted rows and an added column; an `IN` list; a program
+    that does not fit its columns; a row cursor with filters.
+29. One snapshot for a scan with no statement, a filter and a
+    sample: a seal or an update after the scan opens hides no row
+    from it.
+30. The sealer: a locked table stops only its own job; a job
+    whose session does not open is kept.
 
 A test can give its catalog smaller RGs (§3), so that a seal or
 an RG compaction comes after a few hundred rows.
@@ -1948,7 +1959,12 @@ across a restart; a delete older than the seal, in a statement
 too. `rel/test/test_colstore_bytes.rel` gives RGs full at 100
 wide rows' bytes (`set-rg-bytes`): too few bytes seal nothing; a
 commit that makes them enough queues the seal; the rows past a
-full RG stay in the delta store. `rel/test/test_toast.rel`, with
+full RG stay in the delta store.
+`rel/test/test_colstore_savepoint.rel`: a savepoint's rollback
+takes its rows and its deletes out of the counts that queue the
+sealer's jobs. `rel/test/test_colanalyze.rel`: `ANALYZE` counts a
+skewed column's values from the sketch of every RG.
+`rel/test/test_toast.rel`, with
 TOAST on: 10k rows of values of 2,000 bytes inserted one at a
 time, sealed by the seal's job, read back whole; a value of 2,049
 bytes taken; a REPEATABLE READ session older than an RG's
@@ -1984,6 +2000,14 @@ every tenth of 3,000 to 102,900 bytes, into an RG and the delta
 store, read back by their md5; copied into a row store table; an
 `UPDATE` that leaves the long column alone; a row of 40 values of
 10,000 bytes.
+`dg/test/columnar_deletes.sql`: deletes and updates in one RG
+against PostgreSQL's counts: a join that finds a row twice, a
+`DELETE` in a `WITH`, savepoints, an open cursor, REPEATABLE
+READ, and a change of the table after a delete in one
+transaction.
+`dg/test/columnar_filter.sql`: a scan with quals of each type
+that a scan can test gives the rows of a row store copy, with
+nulls, NaN, the infinities, deleted rows and delta rows.
 `dg/test/columnar_jobs.sql`: `DELETE`s and `UPDATE`s of a quarter of
 a table's rows each, which queue the sealer to compact and then
 eliminate its RGs while the statements that follow write them; a
@@ -1994,6 +2018,9 @@ whenever they do.
 READ, older than the seal of their rows, change every row.
 `dg/test/estimate_drift.sh` deletes rows while the sealer may be
 taking them.
+`dg/test/fx_scan.sh` and `dg/test/fx_decimal.sh`: aggregates and
+joins on fx give the answers of PostgreSQL's executor on row
+store copies, over sealed, deleted and delta rows.
 
 ### 15.5 Layers with no test
 
