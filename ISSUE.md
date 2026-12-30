@@ -2687,46 +2687,48 @@ from PostgreSQL here, scale the intermediate products.
 
 ### 1.76 The ACL reader keeps malformed items
 
-**Open, in progress since 2026-12-30. Reproduced 2026-12-30** with the aa library source.
-The [ACL tests](aa/test/test_acl.cc) say to stop at the
-first malformed item and keep only the preceding items.
+**Fixed 2026-12-30 (was open). Reproduced 2026-12-30** with
+the aa library source. `aa_acl_items()` is to stop at the
+first malformed item and keep only the preceding items. It
+kept an item with text after its last number, as
+`16385,10,2x`, and one with a number too large for its
+field, as `16385,4294967296,2`.
 
-1. Start with `16384,10,2` and a space.
-2. Append `16385,10`. `aa_acl_items()` returns one item.
-3. Replace the suffix with `16385,10,2x`, `16385,4294967296,2`
-   or `16385,10,18446744073709551616`. Each returns two items.
+**Cause.** The reader in [aa_acl.cc](aa/src/aa_acl.cc)
+appended an item before it checked the separator. It ignored
+the overflow of `strtoull()`, and cut role IDs to 32 bits:
+the grantee 4294967296 became 0, which is `PUBLIC`. The
+normal writer emits valid text, so no SQL failure was seen.
 
-In [aa_acl.cc](aa/src/aa_acl.cc), the reader appends an
-item before it checks the separator. It ignores overflow
-from `strtoull()` and narrows role IDs to 32 bits without
-checking their range. The normal writer emits valid text.
-This test covers malformed input to the library.
+**Fix.** The reader uses `std::from_chars()` on each field's
+own type, which refuses a number out of range. It appends an
+item only if a space or the end comes after it. The reader is
+not slower: three items take about 90 ns, and took 160 ns.
 
-**What closes it.** Check the field ranges and the end of
-the item before appending it. Add the three cases to the
-ACL tests and verify that the first item stays unchanged.
+**Tests.** The [ACL tests](aa/test/test_acl.cc) have eight
+malformed items, and the largest number of each field. SQL
+cannot write such an ACL, and sm has none.
 
 ### 1.77 Cancelling timer ID zero waits forever
 
-**Open, in progress since 2026-12-30. Reproduced 2026-12-30** in sm0.
-[sm_sys.h](sm/sm0/include/sm_sys.h) reserves zero and says
-that cancellation returns false for an absent ID.
+**Fixed 2026-12-30 (was open). Reproduced 2026-12-30** in
+sm0. [sm_sys.h](sm/sm0/include/sm_sys.h) reserves zero and
+says that cancellation returns false for an absent ID.
+`sm_timer_cancel(0)` did not return.
 
-1. Call `sm_timer_cancel(1)` in a fresh process with no
-   timers. It returns false.
-2. Repeat with `sm_timer_cancel(0)`. A two-second timeout
-   stops the process while it waits.
+**Cause.** In [interrupt.cc](sm/sm0/src/interrupt.cc), an
+idle timer service sets `firing` to zero. Cancellation
+waited until `firing != id` before it checked whether the ID
+exists. The [digres callers](dg/src/backend/utils/misc/timeout.c)
+guard against zero, so no SQL failure was seen.
 
-In [interrupt.cc](sm/sm0/src/interrupt.cc), an idle timer
-service sets `firing` to zero. Cancellation waits until
-`firing != id` before it checks whether the ID exists.
-With no timers, nothing can satisfy that wait.
+**Fix.** `sm_timer_cancel()` returns false for zero before it
+waits.
 
-The [digres callers](dg/src/backend/utils/misc/timeout.c)
-already guard against zero. No SQL failure was observed.
-
-**What closes it.** Return false for zero before waiting.
-Test zero and an absent nonzero ID with no timers armed.
+**Tests.** The
+[interrupt tests](sm/sm0/test/test_interrupt.cc) cancel zero
+and an absent ID, with no timer armed and with one. The other
+layers never cancel zero.
 
 ### 1.78 FX still uses packed flags for computed values
 

@@ -444,6 +444,11 @@ sm_timer_id_t sm_timer_at(const sm_thread_ref_t &t, int64_t when_us,
  * answer means its bits have landed.
  */
 bool sm_timer_cancel(sm_timer_id_t id) {
+  // 0 is no timer's id, and firing is 0 while none fires: the wait below
+  // would not end.
+  if (0 == id)
+    return false;
+
   timer_service_t *s = timers();
 
   // Decide cancel or fire under the service's lock.

@@ -60,6 +60,40 @@ TEST_CASE("acl: text malformed") {
   CHECK(2 == aa_acl_items("16384,10,2  0,10,2").size());
 }
 
+// Verify that an item is read only if all of it is right: its numbers in
+// range, and a space or the end after it (issue 1.76).
+// 1. Read text whose second item ends in a letter or a comma, or has a
+//    number too large for its field. The first item is kept, as it was, and
+//    the second and the third are not.
+// 2. Read an item of that kind alone: there is none.
+// 3. Read the largest number of each field: it is right.
+TEST_CASE("acl: an item with a bad end or a number too large") {
+  for (std::string bad :
+       {"16385,10,2x", "16385,10,2,", "16385,10,2\t", "4294967296,10,2",
+        "16385,4294967296,2", "16385,10,18446744073709551616",
+        "16385,10,99999999999999999999999", "99999999999999999999999,10,2"}) {
+    CAPTURE(bad);
+    // 1.
+    std::vector<aa_acl_item_t> items =
+        aa_acl_items("16384,10,2 " + bad + " 16386,10,2");
+    CHECK(1 == items.size());
+    REQUIRE(!items.empty());
+    CHECK(16384 == items[0].grantee);
+    CHECK(10 == items[0].grantor);
+    CHECK(2 == items[0].privs);
+    // 2.
+    CHECK(aa_acl_items(bad).empty());
+  }
+
+  // 3.
+  std::vector<aa_acl_item_t> most =
+      aa_acl_items("4294967295,4294967295,18446744073709551615");
+  REQUIRE(1 == most.size());
+  CHECK(UINT32_MAX == most[0].grantee);
+  CHECK(UINT32_MAX == most[0].grantor);
+  CHECK(UINT64_MAX == most[0].privs);
+}
+
 // Verify that an object with no ACL gets PostgreSQL's acldefault().
 // 1. Ask for a table's, a schema's and a database's default.
 // 2. Confirm the owner has all rights of the class, and a database

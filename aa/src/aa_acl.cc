@@ -7,8 +7,7 @@
  * aa_acl.cc -- ACLs as pg_global keeps them: their text, their items,
  * what two of them grant alike, and the one an object keeps none of.
  */
-#include <cctype>
-#include <cstdlib>
+#include <charconv>
 
 #include "aa.h"
 
@@ -29,36 +28,46 @@ std::string aa_acl_text(const std::vector<aa_acl_item_t> &items) {
 }
 
 /*
- * The number at *p, into *out, and *p past it: false if there is none.
- * strtoull() alone, not sscanf(): an ACL is read at each privilege check.
+ * The number at *p, into *out, and *p past it: false if there is none, or
+ * it is too large for *out. from_chars(), not sscanf(): an ACL is read at
+ * each privilege check.
  */
-static bool number(const char **p, uint64_t *out) {
-  char *end;
+template <typename T>
+static bool number(const char **p, const char *end, T *out) {
+  std::from_chars_result r = std::from_chars(*p, end, *out);
 
-  if (!isdigit((unsigned char)**p))
+  *p = r.ptr;
+  return std::errc() == r.ec;
+}
+
+/* Whether c is at *p, and *p past it if so. */
+static bool skip(const char **p, const char *end, char c) {
+  if (*p == end || c != **p)
     return false;
-  *out = strtoull(*p, &end, 10);
-  *p = end;
+  ++*p;
   return true;
 }
 
 /*
  * The items of an ACL as pg_global keeps it (aa_acl_text()), up to the
- * first that is not "grantee,grantor,privs".
+ * first that is not "grantee,grantor,privs" with a space or the end after
+ * it, each number in its field's range.
  */
 std::vector<aa_acl_item_t> aa_acl_items(const std::string &text) {
   std::vector<aa_acl_item_t> out;
-  const char *p = text.c_str();
+  const char *p = text.data();
+  const char *end = p + text.size();
 
-  while ('\0' != *p) {
-    uint64_t grantee, grantor, privs;
+  while (p != end) {
+    aa_acl_item_t item;
 
-    if (!number(&p, &grantee) || ',' != *p++ || !number(&p, &grantor) ||
-        ',' != *p++ || !number(&p, &privs))
+    if (!number(&p, end, &item.grantee) || !skip(&p, end, ',') ||
+        !number(&p, end, &item.grantor) || !skip(&p, end, ',') ||
+        !number(&p, end, &item.privs) || (p != end && ' ' != *p))
       break;
-    out.push_back({(aa_oid_t)grantee, (aa_oid_t)grantor, privs});
-    while (' ' == *p)
-      p++;
+    out.push_back(item);
+    while (skip(&p, end, ' ')) {
+    }
   }
   return out;
 }

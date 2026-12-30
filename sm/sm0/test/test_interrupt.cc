@@ -24,6 +24,7 @@
 #include <dirent.h>
 #include <fstream>
 #include <future>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -658,4 +659,30 @@ TEST_CASE("the last handle frees a block, and its timers are dropped") {
   CHECK(watch.expired());
   sleep_ms(50);
   CHECK_FALSE(sm_timer_cancel(id));
+}
+
+TEST_CASE("timer: a cancel of an id that is no timer's returns false") {
+  // Verify that a cancel of an id that is no timer's returns, that of 0
+  // too, which is no timer's ever (issue 1.77).
+  // 1. With no timer armed, cancel 0 and an id never given, each in a thread
+  //    of its own: a cancel that waits forever fails the test, and does not
+  //    hang it. Both return false.
+  // 2. Arm a timer due never, and do so again. The timer is still armed.
+  auto cancel = [](sm_timer_id_t id) {
+    auto done = std::make_shared<std::promise<bool>>();
+    std::future<bool> result = done->get_future();
+    std::thread([done, id] { done->set_value(sm_timer_cancel(id)); }).detach();
+    REQUIRE(std::future_status::ready ==
+            result.wait_for(std::chrono::seconds(10)));
+    return result.get();
+  };
+  // 1.
+  CHECK_FALSE(cancel(0));
+  CHECK_FALSE(cancel(UINT64_MAX));
+  // 2.
+  sm_timer_id_t armed = sm_timer_at(sm_thread_self(), SM_FOREVER, B1, 0);
+  CHECK(0 != armed);
+  CHECK_FALSE(cancel(0));
+  CHECK_FALSE(cancel(UINT64_MAX));
+  CHECK(cancel(armed));
 }
