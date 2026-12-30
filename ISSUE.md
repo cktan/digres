@@ -2458,6 +2458,34 @@ and [`tyvec_err_merge()`][merge-bool], and in
 [chunk-bool]: ty/src/chunk.cc#L712
 [merge-bool]: ty/src/vec.cc#L1256
 
+### 1.67 `to_char()` of a `bigint` with `EEEE` emits `10e+NN` when rounding carries
+
+**Open (P2), found by reading `b8f605dc` (at `e8adc1db`).**
+`int64_sci()` ([`tonum.cc`][int64-sci]) computes `exponent` from
+the unrounded digits of `v`, rounds the significand `sig` with
+`ty_dec128_round(&sig, scale, &r)`, and prints `r` directly
+without normalizing if rounding carries to `±10`.
+
+**Effect.**
+
+```sql
+SELECT to_char(999::bigint, '9EEEE');      -- gives " 10e+02", not " 1e+03"
+SELECT to_char(995::bigint, '9.9EEEE');    -- gives " 10.0e+02", not " 1.0e+03"
+SELECT to_char(-999::bigint, '9EEEE');     -- gives "-10e+02", not "-1e+03"
+```
+
+PostgreSQL 18 (and digres's own `int4` and `numeric` `to_char()`)
+normalizes the significand to `1` and increments the exponent.
+
+**What closes it.** After `ty_dec128_round()`, if the rounded
+significand has `n > r.scale + 1` digits (a carry to `±10`),
+divide `r.value` by `10` (or emit `1` and `scale` zeros) and
+increment `exponent`. Add carry cases (positive and negative,
+with `scale == 0` and `scale > 0`) to `ty/test/test_tochar.cc`
+and `dg/test/select_tonum_ops.sql`.
+
+[int64-sci]: ty/src/tonum.cc#L885
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
