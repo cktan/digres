@@ -30,7 +30,7 @@
 struct sm3::pin_t {
   sm1::rawpin_t *raw = nullptr; /* a read's row; made with the pin */
   std::string_view row;         /* the row's bytes; empty when free */
-  std::string own;              /* the tuple of a row of datums, once asked */
+  std::string own;              /* a tuple made or copied (pin_copy) */
   row_copy_t held;              /* a held pin's row of datums */
   /*
    * A row group's row as datums and null flags, one each a column of

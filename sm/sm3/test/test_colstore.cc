@@ -2018,9 +2018,13 @@ TEST_CASE("a read and a write by _id alone find a row of a row group") {
                   std::string(sm1::errmsg()));
   CHECK(decode(t, tuple).first == 5);
   sm3::pin_ref_t ref{};
+  // A pin has the row as datums, and makes its bytes when asked.
   REQUIRE(sm3::tbl_read(t, id5, ref, tuple) == 0);
+  CHECK(tuple.empty());
+  REQUIRE(sm3::pin_tuple(ref, tuple) == 0);
   CHECK(decode(t, tuple).first == 5);
   REQUIRE(sm3::tbl_read_latest(t, id6, ref, tuple) == 0);
+  REQUIRE(sm3::pin_tuple(ref, tuple) == 0);
   CHECK(decode(t, tuple).first == 6);
   // 3. The update.
   row_t r5(5, "five");
@@ -2028,6 +2032,7 @@ TEST_CASE("a read and a write by _id alone find a row of a row group") {
   // 4. The delete, and again.
   std::string_view old;
   REQUIRE_MESSAGE(sm3::tbl_delete(t, id6, ref, old) == 0, sm1::errmsg());
+  REQUIRE(sm3::pin_tuple(ref, old) == 0);
   CHECK(decode(t, old) == std::pair<int32_t, std::string>(6, "n6"));
   CHECK(sm3::tbl_delete(t, id6) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_NOTFOUND);
@@ -8678,7 +8683,8 @@ static void write_past_elimination(bool update) {
     std::string_view old;
     CHECK_MESSAGE(sm3::tbl_delete(t, id5, ref, old) == 0,
                   std::string(sm1::errmsg()));
-    CHECK((!old.empty() && decode(t, old).first == a5));
+    REQUIRE(sm3::pin_tuple(ref, old) == 0);
+    CHECK(decode(t, old).first == a5);
     sm3::unpin(ref);
   }
   CHECK(fired);
