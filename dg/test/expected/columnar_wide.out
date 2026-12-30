@@ -1,0 +1,185 @@
+-- Verify that a column store row of more than 65,535 bytes in place, too
+-- long for a tuple of sm's, is updated, deleted and locked in its row group,
+-- as a row of a row store is (dg issue 114).
+-- 1. Load 60 rows of 40 text values of 1,984 bytes, distinct, into a column
+--    store table and a row store one: full row groups on any build, with row
+--    groups of 16 MB or 1,000 rows on a debug one.
+-- 2. DELETE one row; DELETE one RETURNING its values, first and last.
+-- 3. UPDATE one column: the other 39 stay, and RETURNING gives them.
+-- 4. DELETE by a join, whose scan is no longer on the row.
+-- 5. FOR UPDATE and FOR SHARE, at READ COMMITTED and REPEATABLE READ.
+-- 6. DELETE and UPDATE of a cursor's row, RETURNING.
+-- 7. A DELETE rolled back to a savepoint leaves its row.
+-- 8. A rewrite of the table, ALTER COLUMN TYPE, and SET NOT NULL read the
+--    rows; the same writes then work again.
+-- 9. The rows left are the row store's, after the same statements.
+-- 10. DELETE of every row.
+select 'columnar_wide_' || pg_backend_pid() as sch \gset
+create schema :sch;
+set search_path = :sch;
+\set QUIET on
+select 'create table ' || t || ' (id int, '
+    || string_agg('c' || i || ' text', ', ' order by i) || ')' || w
+  from generate_series(1, 40) i,
+    (values ('wc', ' with (storage = columnar)'), ('wr', '')) k(t, w)
+  group by t, w order by t \gexec
+create table wc (id int, c1 text, c2 text, c3 text, c4 text, c5 text, c6 text, c7 text, c8 text, c9 text, c10 text, c11 text, c12 text, c13 text, c14 text, c15 text, c16 text, c17 text, c18 text, c19 text, c20 text, c21 text, c22 text, c23 text, c24 text, c25 text, c26 text, c27 text, c28 text, c29 text, c30 text, c31 text, c32 text, c33 text, c34 text, c35 text, c36 text, c37 text, c38 text, c39 text, c40 text) with (storage = columnar)
+create table wr (id int, c1 text, c2 text, c3 text, c4 text, c5 text, c6 text, c7 text, c8 text, c9 text, c10 text, c11 text, c12 text, c13 text, c14 text, c15 text, c16 text, c17 text, c18 text, c19 text, c20 text, c21 text, c22 text, c23 text, c24 text, c25 text, c26 text, c27 text, c28 text, c29 text, c30 text, c31 text, c32 text, c33 text, c34 text, c35 text, c36 text, c37 text, c38 text, c39 text, c40 text)
+select 'insert into wr select g, '
+    || string_agg('rpad(g || ''.' || i || '.'', 1984, md5((g * 100 + '
+         || i || ')::text))', ', ' order by i)
+    || ' from generate_series(1, 60) g'
+  from generate_series(1, 40) i \gexec
+insert into wr select g, rpad(g || '.1.', 1984, md5((g * 100 + 1)::text)), rpad(g || '.2.', 1984, md5((g * 100 + 2)::text)), rpad(g || '.3.', 1984, md5((g * 100 + 3)::text)), rpad(g || '.4.', 1984, md5((g * 100 + 4)::text)), rpad(g || '.5.', 1984, md5((g * 100 + 5)::text)), rpad(g || '.6.', 1984, md5((g * 100 + 6)::text)), rpad(g || '.7.', 1984, md5((g * 100 + 7)::text)), rpad(g || '.8.', 1984, md5((g * 100 + 8)::text)), rpad(g || '.9.', 1984, md5((g * 100 + 9)::text)), rpad(g || '.10.', 1984, md5((g * 100 + 10)::text)), rpad(g || '.11.', 1984, md5((g * 100 + 11)::text)), rpad(g || '.12.', 1984, md5((g * 100 + 12)::text)), rpad(g || '.13.', 1984, md5((g * 100 + 13)::text)), rpad(g || '.14.', 1984, md5((g * 100 + 14)::text)), rpad(g || '.15.', 1984, md5((g * 100 + 15)::text)), rpad(g || '.16.', 1984, md5((g * 100 + 16)::text)), rpad(g || '.17.', 1984, md5((g * 100 + 17)::text)), rpad(g || '.18.', 1984, md5((g * 100 + 18)::text)), rpad(g || '.19.', 1984, md5((g * 100 + 19)::text)), rpad(g || '.20.', 1984, md5((g * 100 + 20)::text)), rpad(g || '.21.', 1984, md5((g * 100 + 21)::text)), rpad(g || '.22.', 1984, md5((g * 100 + 22)::text)), rpad(g || '.23.', 1984, md5((g * 100 + 23)::text)), rpad(g || '.24.', 1984, md5((g * 100 + 24)::text)), rpad(g || '.25.', 1984, md5((g * 100 + 25)::text)), rpad(g || '.26.', 1984, md5((g * 100 + 26)::text)), rpad(g || '.27.', 1984, md5((g * 100 + 27)::text)), rpad(g || '.28.', 1984, md5((g * 100 + 28)::text)), rpad(g || '.29.', 1984, md5((g * 100 + 29)::text)), rpad(g || '.30.', 1984, md5((g * 100 + 30)::text)), rpad(g || '.31.', 1984, md5((g * 100 + 31)::text)), rpad(g || '.32.', 1984, md5((g * 100 + 32)::text)), rpad(g || '.33.', 1984, md5((g * 100 + 33)::text)), rpad(g || '.34.', 1984, md5((g * 100 + 34)::text)), rpad(g || '.35.', 1984, md5((g * 100 + 35)::text)), rpad(g || '.36.', 1984, md5((g * 100 + 36)::text)), rpad(g || '.37.', 1984, md5((g * 100 + 37)::text)), rpad(g || '.38.', 1984, md5((g * 100 + 38)::text)), rpad(g || '.39.', 1984, md5((g * 100 + 39)::text)), rpad(g || '.40.', 1984, md5((g * 100 + 40)::text)) from generate_series(1, 60) g
+insert into wc select * from wr;
+\echo 2. DELETE
+2. DELETE
+delete from wc where id = 1;
+delete from wc where id = 2
+  returning id, left(c1, 5), left(c40, 5), length(c40);
+ id | left  | left  | length 
+----+-------+-------+--------
+  2 | 2.1.7 | 2.40. |   1984
+(1 row)
+
+\echo 3. UPDATE
+3. UPDATE
+update wc set c7 = 'seven' where id = 3
+  returning id, c7, left(c40, 5), length(c40);
+ id |  c7   | left  | length 
+----+-------+-------+--------
+  3 | seven | 3.40. |   1984
+(1 row)
+
+update wc set c40 = c1 where id = 4 returning id, left(c40, 5);
+ id | left  
+----+-------
+  4 | 4.1.8
+(1 row)
+
+\echo 4. DELETE by a join
+4. DELETE by a join
+delete from wc using (values (5), (6), (6)) j(k) where id = k
+  returning id, left(c39, 5);
+ id | left  
+----+-------
+  5 | 5.39.
+  6 | 6.39.
+(2 rows)
+
+\echo 5. locks
+5. locks
+select id, left(c40, 5) from wc where id = 8 for update;
+ id | left  
+----+-------
+  8 | 8.40.
+(1 row)
+
+select id, left(c40, 5) from wc where id = 8 for share;
+ id | left  
+----+-------
+  8 | 8.40.
+(1 row)
+
+begin isolation level repeatable read;
+select id, left(c40, 5) from wc where id = 9 for update;
+ id | left  
+----+-------
+  9 | 9.40.
+(1 row)
+
+update wc set c1 = 'nine' where id = 9;
+delete from wc where id = 10 returning left(c40, 6);
+  left  
+--------
+ 10.40.
+(1 row)
+
+commit;
+\echo 6. a cursor
+6. a cursor
+begin;
+declare c cursor for select id, left(c40, 6) from wc where id in (11, 12)
+  for update;
+fetch c;
+ id |  left  
+----+--------
+ 11 | 11.40.
+(1 row)
+
+delete from wc where current of c returning id, left(c1, 5);
+ id | left  
+----+-------
+ 11 | 11.1.
+(1 row)
+
+fetch c;
+ id |  left  
+----+--------
+ 12 | 12.40.
+(1 row)
+
+update wc set c2 = 'two' where current of c returning id, left(c1, 5), c2;
+ id | left  | c2  
+----+-------+-----
+ 12 | 12.1. | two
+(1 row)
+
+commit;
+\echo 7. a savepoint
+7. a savepoint
+begin;
+savepoint a;
+delete from wc where id = 13;
+rollback to a;
+select count(*) from wc where id = 13;
+ count 
+-------
+     1
+(1 row)
+
+commit;
+\echo 8. a rewrite
+8. a rewrite
+alter table wc alter column id type bigint;
+alter table wc alter column c40 set not null;
+delete from wc where id = 14 returning id, left(c40, 6);
+ id |  left  
+----+--------
+ 14 | 14.40.
+(1 row)
+
+update wc set c1 = 'fifteen' where id = 15;
+\echo 9. as a row store
+9. as a row store
+delete from wr where id in (1, 2, 5, 6, 10, 11, 14);
+update wr set c7 = 'seven' where id = 3;
+update wr set c40 = c1 where id = 4;
+update wr set c1 = 'nine' where id = 9;
+update wr set c2 = 'two' where id = 12;
+update wr set c1 = 'fifteen' where id = 15;
+select 'create view ' || t || '_sum as select id, md5('
+    || string_agg('c' || i, ' || ' order by i) || ') as sum from ' || t
+  from generate_series(1, 40) i, (values ('wc'), ('wr')) k(t)
+  group by t order by t \gexec
+create view wc_sum as select id, md5(c1 || c2 || c3 || c4 || c5 || c6 || c7 || c8 || c9 || c10 || c11 || c12 || c13 || c14 || c15 || c16 || c17 || c18 || c19 || c20 || c21 || c22 || c23 || c24 || c25 || c26 || c27 || c28 || c29 || c30 || c31 || c32 || c33 || c34 || c35 || c36 || c37 || c38 || c39 || c40) as sum from wc
+create view wr_sum as select id, md5(c1 || c2 || c3 || c4 || c5 || c6 || c7 || c8 || c9 || c10 || c11 || c12 || c13 || c14 || c15 || c16 || c17 || c18 || c19 || c20 || c21 || c22 || c23 || c24 || c25 || c26 || c27 || c28 || c29 || c30 || c31 || c32 || c33 || c34 || c35 || c36 || c37 || c38 || c39 || c40) as sum from wr
+select count(*), count(c.id), count(r.id), sum((c.sum = r.sum)::int) as same
+  from wc_sum c full join wr_sum r on c.id = r.id;
+ count | count | count | same 
+-------+-------+-------+------
+    53 |    53 |    53 |   53
+(1 row)
+
+\echo 10. every row
+10. every row
+delete from wc;
+select count(*) from wc;
+ count 
+-------
+     0
+(1 row)
+
+drop view wc_sum, wr_sum;
+drop table wc, wr;
+drop schema :sch;

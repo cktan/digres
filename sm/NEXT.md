@@ -294,13 +294,6 @@ Owed, and blocking nothing above:
 - **The Column Store's parts not built**
   ([`COLSTORE.md`](COLSTORE.md)). Each is owed; none blocks the
   table's use:
-  - **A write or a lock of a row in an RG encodes its tuple**, so
-    `UPDATE`, `DELETE` and `SELECT ... FOR UPDATE` fail on a row
-    of more than 64 KB in place, more than 31 values near 2,048
-    bytes (§12.3; [`../ISSUE.md`](../ISSUE.md), dg issue 114). A
-    scan reads it. A longer value is in the annex
-    ([`COLANNEX_PLAN.md`](COLANNEX_PLAN.md)), and its row holds
-    its 31-byte pointer.
   - **A lookup by `_id` reads every RG key, and CGs whole** (§8).
     It reads the `_id` filter, the `_id` CG alone, and the
     deletes entry, of each RG that may hold the row; only the RG

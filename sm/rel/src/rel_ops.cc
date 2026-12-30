@@ -2296,10 +2296,10 @@ static Janet cfun_read(int32_t argc, Janet *argv) {
   row_name_t name;
   row_name_of(p_tdef, argv, 1, name, "read");
 
-  const void *tuple = nullptr;
-  size_t len = 0;
-  int rc = name.pk ? sm_tbl_read(tbl, name.key, &tuple, &len)
-                   : sm_tbl_read(tbl, name.id, &tuple, &len);
+  // By ref: a row group's row may be longer than a tuple.
+  sm_pin_ref_t ref = {};
+  int rc = name.pk ? sm_tbl_read(tbl, name.key, &ref, nullptr, nullptr)
+                   : sm_tbl_read(tbl, name.id, &ref, nullptr, nullptr);
   if (rc == 1) {
     return janet_wrap_nil();
   }
@@ -2309,9 +2309,8 @@ static Janet cfun_read(int32_t argc, Janet *argv) {
 
   size_t ncols = p_tdef->columns.size();
   row_values_t out(ncols);
-  if (sm_tbl_deform(tbl, tuple, len, out.values.data(), out.isnull.get(),
-                    ncols) != 0) {
-    panic_sm_error("read sm_tbl_deform");
+  if (sm_pin_deform(ref, 0, ncols, out.values.data(), out.isnull.get()) != 0) {
+    panic_sm_error("read sm_pin_deform");
   }
 
   Janet *vals = janet_tuple_begin(ncols);
@@ -2320,6 +2319,7 @@ static Janet cfun_read(int32_t argc, Janet *argv) {
                              p_tdef->columns[i].type_code,
                              p_tdef->columns[i].typmod, tbl);
   }
+  sm_unpin(&ref);
   return janet_wrap_tuple(janet_tuple_end(vals));
 }
 
@@ -2401,10 +2401,10 @@ static Janet cfun_read_latest(int32_t argc, Janet *argv) {
   row_name_t name;
   row_name_of(p_tdef, argv, 1, name, "read-latest");
 
-  const void *tuple = nullptr;
-  size_t len = 0;
-  int rc = name.pk ? sm_tbl_read_latest(tbl, name.key, &tuple, &len)
-                   : sm_tbl_read_latest(tbl, name.id, &tuple, &len);
+  // By ref: a row group's row may be longer than a tuple.
+  sm_pin_ref_t ref = {};
+  int rc = name.pk ? sm_tbl_read_latest(tbl, name.key, &ref, nullptr, nullptr)
+                   : sm_tbl_read_latest(tbl, name.id, &ref, nullptr, nullptr);
   if (rc == 1) {
     return janet_wrap_nil();
   }
@@ -2414,9 +2414,8 @@ static Janet cfun_read_latest(int32_t argc, Janet *argv) {
 
   size_t ncols = p_tdef->columns.size();
   row_values_t out(ncols);
-  if (sm_tbl_deform(tbl, tuple, len, out.values.data(), out.isnull.get(),
-                    ncols) != 0) {
-    panic_sm_error("read-latest sm_tbl_deform");
+  if (sm_pin_deform(ref, 0, ncols, out.values.data(), out.isnull.get()) != 0) {
+    panic_sm_error("read-latest sm_pin_deform");
   }
 
   Janet *vals = janet_tuple_begin(ncols);
@@ -2425,6 +2424,7 @@ static Janet cfun_read_latest(int32_t argc, Janet *argv) {
                              p_tdef->columns[i].type_code,
                              p_tdef->columns[i].typmod, tbl);
   }
+  sm_unpin(&ref);
   return janet_wrap_tuple(janet_tuple_end(vals));
 }
 
@@ -2758,23 +2758,19 @@ static Janet cfun_update(int32_t argc, Janet *argv) {
   // The heap write and every index it changes, in one call; the
   // row replaced pinned until its values are Janet's.
   sm_pin_ref_t ref = {};
-  const void *old_tuple = nullptr;
-  size_t old_len = 0;
-  if (0 !=
-      (name.pk
-           ? sm_tbl_update(tbl, name.key, row.values.data(), row.isnull.get(),
-                           row.values.size(), &ref, &old_tuple, &old_len)
-           : sm_tbl_update(tbl, name.id, row.values.data(), row.isnull.get(),
-                           row.values.size(), &ref, &old_tuple, &old_len))) {
+  if (0 != (name.pk
+                ? sm_tbl_update(tbl, name.key, row.values.data(),
+                                row.isnull.get(), row.values.size(), &ref)
+                : sm_tbl_update(tbl, name.id, row.values.data(),
+                                row.isnull.get(), row.values.size(), &ref))) {
     abort_failed_write(s);
     panic_sm_error("update sm_tbl_update");
   }
 
   size_t ncols = p_tdef->columns.size();
   row_values_t old(ncols);
-  if (sm_tbl_deform(tbl, old_tuple, old_len, old.values.data(),
-                    old.isnull.get(), ncols) != 0) {
-    panic_sm_error("update sm_tbl_deform");
+  if (sm_pin_deform(ref, 0, ncols, old.values.data(), old.isnull.get()) != 0) {
+    panic_sm_error("update sm_pin_deform");
   }
   Janet *old_vals = janet_tuple_begin(ncols);
   for (size_t i = 0; i < ncols; i++) {
@@ -3101,20 +3097,16 @@ static Janet cfun_delete(int32_t argc, Janet *argv) {
 
   // The row deleted, pinned until its values are Janet's.
   sm_pin_ref_t ref = {};
-  const void *old_tuple = nullptr;
-  size_t old_len = 0;
-  if (0 != (name.pk
-                ? sm_tbl_delete(tbl, name.key, &ref, &old_tuple, &old_len)
-                : sm_tbl_delete(tbl, name.id, &ref, &old_tuple, &old_len))) {
+  if (0 != (name.pk ? sm_tbl_delete(tbl, name.key, &ref)
+                    : sm_tbl_delete(tbl, name.id, &ref))) {
     abort_failed_write(s);
     panic_sm_error("delete sm_tbl_delete");
   }
 
   size_t ncols = p_tdef->columns.size();
   row_values_t old(ncols);
-  if (sm_tbl_deform(tbl, old_tuple, old_len, old.values.data(),
-                    old.isnull.get(), ncols) != 0) {
-    panic_sm_error("delete sm_tbl_deform");
+  if (sm_pin_deform(ref, 0, ncols, old.values.data(), old.isnull.get()) != 0) {
+    panic_sm_error("delete sm_pin_deform");
   }
   Janet *old_vals = janet_tuple_begin(ncols);
   for (size_t i = 0; i < ncols; i++) {
@@ -3200,19 +3192,19 @@ static Janet cfun_scan(int32_t argc, Janet *argv) {
 
   JanetArray *rows = janet_array(16);
   uint64_t rowno = 0;
-  const void *tuple = nullptr;
-  size_t len = 0;
+  // By ref: a row group's row may be longer than a tuple.
+  sm_pin_ref_t ref;
   size_t ncols = p_tdef->columns.size();
 
   int rc;
-  while ((rc = sm_row_scannxt(rscan, &rowno, &tuple, &len)) == 0) {
+  while ((rc = sm_row_scannxt(rscan, &rowno, &ref)) == 0) {
     Janet *vals = janet_tuple_begin(ncols);
     for (size_t i = 0; i < ncols; i++) {
       sm_datum_t val = 0;
       bool isnull = false;
-      if (sm_tbl_decode(tbl, tuple, len, i, &val, &isnull) != 0) {
+      if (sm_pin_decode(ref, i, &val, &isnull) != 0) {
         sm_row_scanclose(rscan);
-        panic_sm_error("scan sm_tbl_decode");
+        panic_sm_error("scan sm_pin_decode");
       }
       vals[i] = value_to_janet(val, isnull, p_tdef->columns[i].type_code,
                                p_tdef->columns[i].typmod, tbl);

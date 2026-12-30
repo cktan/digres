@@ -1760,7 +1760,10 @@ int sm_tbl_load_end(sm_tbl_t* tbl);
  * *old and *len view it until the pin is released. The row *ref held
  * before is released only when the write succeeds, so values may
  * point into it. On failure *old is NULL, and *ref keeps what it
- * held.
+ * held. old and len may both be NULL, for a caller that reads the row by
+ * its ref (sm_pin_deform). A column store table's row in a row group is
+ * then given at any length; its tuple, if asked, fails the call after
+ * the write when it is longer than 65,535 bytes, with *ref zero.
  */
 int sm_tbl_update(sm_tbl_t* tbl, uint64_t id, const sm_datum_t* values,
                   const bool* isnull, size_t n, sm_pin_ref_t* ref = nullptr,
@@ -1918,7 +1921,10 @@ int sm_tbl_read_key(sm_tbl_t* tbl, const void* key, size_t len,
 /*
  * sm_tbl_read into a pin, with no copy: the tuple is valid until
  * the pin *ref then names is released. A pin *ref names already
- * is released first; on 1 or -1 *ref is zero.
+ * is released first; on 1 or -1 *ref is zero. tuple and len may both be
+ * NULL, for a caller that reads the row by its ref (sm_pin_deform): so
+ * alone is a column store table's row read that is longer than a tuple,
+ * 65,535 bytes.
  */
 int sm_tbl_read(sm_tbl_t* tbl, uint64_t id, sm_pin_ref_t* ref,
                 const void** tuple, size_t* len);
@@ -2041,7 +2047,19 @@ int sm_pin_deform_cols(sm_pin_ref_t ref, const uint32_t* cols, size_t ncols,
 int sm_pin_decode(sm_pin_ref_t ref, size_t ordinal, sm_datum_t* val,
                   bool* isnull);
 
-/* The bytes of the row ref pins; SM_ERR_INVALID if ref is stale. */
+/*
+ * Copy the row from pins into a pin of its own, which *ref then names,
+ * until sm_unpin: for a caller that keeps a cursor's row past the
+ * cursor's next one. What *ref held is not released. 0, or -1 with *ref
+ * zero.
+ */
+int sm_pin_copy(sm_pin_ref_t from, sm_pin_ref_t* ref);
+
+/*
+ * The bytes of the row ref pins; SM_ERR_INVALID if ref is stale, and
+ * SM_ERR_ROWTOOLONG if a row group's row is longer than a tuple, 65,535
+ * bytes.
+ */
 int sm_pin_tuple(sm_pin_ref_t ref, const void** tuple, size_t* len);
 
 /*

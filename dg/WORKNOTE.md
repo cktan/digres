@@ -14903,3 +14903,18 @@ measures of the moves into ty, steps 458 to 464.
   infinity to numeric", not "invalid input syntax".
 - **Tests**: `test/select_decin_ops.sql`,
   `test/select_part_ops.sql`.
+
+## 532. A column store row is written and locked by its pin
+
+- **Was**: `UPDATE`, `DELETE` and `FOR UPDATE` of a row in a row
+  group took its tuple, and failed past 65,535 bytes (dg issue
+  114 in ISSUE.md).
+- **Now**: `smstore.c` keeps and reads the row by a pin's ref,
+  and asks for no tuple. The row that a statement keeps is
+  `kept_ref` alone, for both stores.
+- `smstore_delete()` copies the scan's row by `sm_pin_copy()`,
+  as `RETURNING` reads it after the scan has moved.
+- `smstore_lock_row()` compares two versions of a column store
+  row column by column (`slot_is_row()`).
+- **Test**: `test/columnar_wide.sql`, and
+  `test/columnar_wide_lock.sh` in group 4 of `server.sh`.

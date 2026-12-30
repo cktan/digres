@@ -12,6 +12,7 @@
 #define SM3_TABLE_PIN_H
 
 #include "../catalog/internal.h"
+#include "../colstore/colstore.h"
 
 #include <memory>
 #include <optional>
@@ -26,18 +27,16 @@
  * on one of its session's lists: free, held by a read or a write, or
  * a cursor's.
  */
-namespace sm3 {
-struct col_scan_t;
-}
-
 struct sm3::pin_t {
   sm1::rawpin_t *raw = nullptr; /* a read's row; made with the pin */
   std::string_view row;         /* the row's bytes; empty when free */
-  std::string own;              /* a row group's row, which no raw pin holds */
+  std::string own;              /* a tuple made or copied (pin_copy) */
+  row_copy_t held;              /* a held pin's row of datums */
   /*
    * A row group's row as datums and null flags, one each a column of
-   * def, which the cursor holds until its next row; nullptr for a row
-   * of bytes. Its tuple is made into own, and row, when asked.
+   * def, which the cursor holds until its next row, or held does;
+   * nullptr for a row of bytes. Its tuple is made into own, and row,
+   * when asked.
    */
   const sm2::datum_t *datums = nullptr;
   const bool *nulls = nullptr;
@@ -165,6 +164,13 @@ pin_t *pin_reread(pin_ref_t &ref);
 /* Hold row, read under def, in a taken pin, and point ref at it. */
 void pin_hold(pin_t *pin, const std::shared_ptr<const table_def_t> &def,
               std::string_view row, pin_ref_t &ref);
+
+/*
+ * Hold the row of datums in a taken pin's held, a row of def, and point
+ * ref at it.
+ */
+void pin_hold_copy(pin_t *pin, const std::shared_ptr<const table_def_t> &def,
+                   pin_ref_t &ref);
 
 /* Give a taken pin that holds no row the caller keeps back to the pool. */
 void pin_put(pin_t *pin);

@@ -314,9 +314,8 @@ static thread_local /*LOCAL*/ List *savepoints = NIL;
  * found changed by a commit since the statement's snapshot, then its newest
  * version, which smstore_lock_row() read; or one just deleted, as it was.
  * The statement's own read of the key would give neither.  kept_key is the
- * key encoded (sm_tbl_row_key()), kept_tuple views the row pinned in
- * kept_ref, and is NULL when the row is yet to be read; kept_oid is
- * InvalidOid when none is kept.
+ * key encoded (sm_tbl_row_key()), kept_ref the row's pin, or zero when the
+ * row is yet to be read; kept_oid is InvalidOid when none is kept.
  */
 static thread_local /*LOCAL*/ Oid kept_oid = InvalidOid;
 
@@ -326,10 +325,6 @@ static thread_local /*LOCAL*/ Oid kept_oid = InvalidOid;
  */
 static thread_local /*LOCAL*/ Oid load_oid = InvalidOid;
 static thread_local /*LOCAL*/ std::string kept_key;
-/* A column store table's row deleted from a row group, kept_tuple's copy. */
-static thread_local /*LOCAL*/ std::string kept_copy;
-static thread_local /*LOCAL*/ const char *kept_tuple = NULL;
-static thread_local /*LOCAL*/ Size kept_len = 0;
 static thread_local /*LOCAL*/ sm_pin_ref_t kept_ref = {};
 
 /*
@@ -620,7 +615,6 @@ static void close_tables(void) {
   open_scans.clear();
   /* The kept row's pin goes with the transaction, which releases it. */
   kept_oid = InvalidOid;
-  kept_tuple = NULL;
   kept_ref = {};
   /* And so does a bulk load: sm ended it, and the handle is closed. */
   load_oid = InvalidOid;
@@ -901,7 +895,6 @@ void smstore_statement_start(void) {
   /* A row is kept for the statement that wrote it, and no longer. */
   sm_unpin(&kept_ref);
   kept_oid = InvalidOid;
-  kept_tuple = NULL;
 }
 
 /*
@@ -918,7 +911,6 @@ void smstore_statement_end(void) {
     return;
   /* The kept row is the statement's, and its pin goes with the rest. */
   kept_oid = InvalidOid;
-  kept_tuple = NULL;
   kept_ref = {};
   sm_release_all_pins(s);
 }
@@ -1083,18 +1075,15 @@ static sm_datum_t numeric_bound(Datum num, Oid typid, Oid coltypid,
 }
 
 /*
- * Whether the TOAST pointer val is the one old, the tuple of a row of tbl,
+ * Whether the TOAST pointer val is the one old, a pinned row, or NULL,
  * holds for its column at ordinal: what an update that leaves the column
  * alone gives back, which sm keeps without a write.
  */
-static bool own_pointer(sm_tbl_t *tbl, const std::string_view *old,
-                        int ordinal, sm_datum_t val) {
+static bool own_pointer(const sm_pin_ref_t *old, int ordinal, sm_datum_t val) {
   sm_datum_t oval;
   bool onull;
 
-  if (old == NULL ||
-      sm_tbl_decode(tbl, old->data(), old->size(), ordinal, &oval, &onull) !=
-          0)
+  if (old == NULL || sm_pin_decode(*old, ordinal, &oval, &onull) != 0)
     return false;
   return !onull && sm_datum_is_toast(oval) &&
          memcmp((const void *)oval, (const void *)val,
@@ -1105,12 +1094,12 @@ static bool own_pointer(sm_tbl_t *tbl, const std::string_view *old,
  * The datums of a row of desc as sm takes them: values itself, or a
  * palloc'd copy where one differs: each numeric its integer at its column's
  * scale, and each TOAST pointer of sm's its value, read, unless it is old's
- * own for its column -- old the tuple of the row of tbl an update replaces,
- * or NULL.  sm takes no other pointer.
+ * own for its column -- old the pin of the row an update replaces, or
+ * NULL.  sm takes no other pointer.
  */
-static const sm_datum_t *row_to_sm(sm_tbl_t *tbl, TupleDesc desc,
-                                   Datum *values, bool *isnull, int natts,
-                                   const std::string_view *old) {
+static const sm_datum_t *row_to_sm(sm_tbl_t *tbl, TupleDesc desc, Datum *values,
+                                   bool *isnull, int natts,
+                                   const sm_pin_ref_t *old) {
   sm_datum_t *out = NULL;
 
   for (int i = 0; i < natts && i < desc->natts; i++) {
@@ -1123,7 +1112,7 @@ static const sm_datum_t *row_to_sm(sm_tbl_t *tbl, TupleDesc desc,
       val = numeric_to_sm(values[i], att->atttypid, att->atttypmod);
     else if (att->attlen == -1 &&
              VARATT_IS_EXTERNAL_SM(DatumGetPointer(values[i])) &&
-             !own_pointer(tbl, old, i, (sm_datum_t)values[i]))
+             !own_pointer(old, i, (sm_datum_t)values[i]))
       val = (sm_datum_t)detoast_external_attr(
           (struct varlena *)DatumGetPointer(values[i]));
     else
@@ -3659,7 +3648,7 @@ struct smstore_scan_t {
   bool ra_point;
   /*
    * A column store table's scan that reads some of its columns: its rows
-   * are not the table's, and no fetch takes them (scan_tuple()).
+   * are not the table's, and no fetch takes them (scan_row()).
    */
   bool partial;
   bool ra_done;
@@ -3835,17 +3824,12 @@ static void ref_into_slot(sm_pin_ref_t ref, uint64_t rowno,
 }
 
 /*
- * The tuple of the row at rowno into slot, cleared, as a virtual tuple, its
- * tid its rowno: its first natts columns, the only ones valid.  A value by
- * reference points into sm's tuple, and lasts as long as it does.
+ * Make slot, whose first natts columns are filled, the row at rowno, as a
+ * virtual tuple, its tid its rowno.  Only those columns are valid.
  */
-static void tuple_into_slot(sm_tbl_t *tbl, uint64_t rowno, const void *tuple,
-                            size_t len, int natts, TupleTableSlot *slot) {
+static void store_columns(uint64_t rowno, int natts, TupleTableSlot *slot) {
   int all = slot->tts_tupleDescriptor->natts;
 
-  if (sm_tbl_deform(tbl, tuple, len, (sm_datum_t *)slot->tts_values,
-                    slot->tts_isnull, natts) != 0)
-    sm_error("read a row");
   /* The columns left out are null to a materializing, which copies all. */
   memset(slot->tts_isnull + natts, true, all - natts);
   ExecStoreVirtualTuple(slot);
@@ -3856,6 +3840,31 @@ static void tuple_into_slot(sm_tbl_t *tbl, uint64_t rowno, const void *tuple,
    */
   slot->tts_nvalid = natts;
   slot->tts_rowno = rowno;
+}
+
+/*
+ * The tuple of the row at rowno into slot, cleared, as a virtual tuple, its
+ * tid its rowno: its first natts columns, the only ones valid.  A value by
+ * reference points into sm's tuple, and lasts as long as it does.
+ */
+static void tuple_into_slot(sm_tbl_t *tbl, uint64_t rowno, const void *tuple,
+                            size_t len, int natts, TupleTableSlot *slot) {
+  if (sm_tbl_deform(tbl, tuple, len, (sm_datum_t *)slot->tts_values,
+                    slot->tts_isnull, natts) != 0)
+    sm_error("read a row");
+  store_columns(rowno, natts, slot);
+}
+
+/*
+ * The row ref pins into slot, as tuple_into_slot() a tuple: a value by
+ * reference lasts as long as the pin.
+ */
+static void pin_into_slot(sm_pin_ref_t ref, uint64_t rowno, int natts,
+                          TupleTableSlot *slot) {
+  if (sm_pin_deform(ref, 0, natts, (sm_datum_t *)slot->tts_values,
+                    slot->tts_isnull) != 0)
+    sm_error("read a row");
+  store_columns(rowno, natts, slot);
 }
 
 /*
@@ -10403,24 +10412,20 @@ static sm_tbl_t *table_to_write(Relation rel) {
 }
 
 /*
- * Keep the row at key, encoded, of the table oid for the statement: its
- * tuple, the row the caller pinned in kept_ref, or none yet if tuple is
- * NULL.
+ * Keep the row at key, encoded, of the table oid for the statement: the row
+ * ref pins, or none yet if ref is zero.  The row kept before is let go.
  */
-static void keep_row(Oid oid, const std::string &key, const void *tuple,
-                     size_t len) {
+static void keep_row(Oid oid, const std::string &key, sm_pin_ref_t ref) {
   /* Until the statement ends, or the transaction. */
-  if (NULL == tuple)
-    sm_unpin(&kept_ref);
+  sm_unpin(&kept_ref);
   kept_oid = oid;
   kept_key = key;
-  kept_tuple = (const char *)tuple;
-  kept_len = len;
+  kept_ref = ref;
 }
 
 /* Whether the row at key, encoded, of the table oid is kept, read. */
 static bool kept_at(Oid oid, const std::string &key) {
-  return kept_oid == oid && kept_key == key && kept_tuple != NULL;
+  return kept_oid == oid && kept_key == key && kept_ref.pin != NULL;
 }
 
 /*
@@ -10606,14 +10611,53 @@ static smstore_scan_t *scan_at(Oid oid, const std::string &key) {
 }
 
 /*
- * The row the scan's cursor is on, as its pin holds it, into *tuple and
- * *len; false with no scan, if the scan has not read the row, or if the
- * pin has let it go.
+ * The pin of the row the scan's cursor is on, into *ref; false with no scan,
+ * if the scan has not read the row, or if the pin has let it go, which the
+ * read of a column tells.
  */
-static bool scan_tuple(smstore_scan_t *scan, const void **tuple, size_t *len) {
-  return scan != NULL && !scan->partial && scan->cur_pinned &&
-         sm_pin_tuple(scan->cursor != NULL ? scan->row_ref : scan->ref, tuple,
-                      len) == 0;
+static bool scan_row(smstore_scan_t *scan, sm_pin_ref_t *ref) {
+  sm_datum_t val;
+  bool isnull;
+
+  if (scan == NULL || scan->partial || !scan->cur_pinned)
+    return false;
+  *ref = scan->cursor != NULL ? scan->row_ref : scan->ref;
+  return sm_pin_decode(*ref, 0, &val, &isnull) == 0;
+}
+
+/*
+ * The row of tbl at key into slot, cleared, its first natts columns: as the
+ * statement sees it, or its newest version if latest.  The slot owns what it
+ * holds.  0, 1 if there is none, or -1.  A column store table's row is read
+ * by a pin, as it may be longer than a tuple of sm's
+ * (../../../../../sm/COLSTORE.md section 12.3).
+ */
+static int read_into_slot(sm_tbl_t *tbl, const sm_row_key_t &key, bool latest,
+                          uint64_t rowno, int natts, TupleTableSlot *slot) {
+  const void *tuple;
+  size_t len;
+  int rc;
+
+  if (sm_tbl_def(tbl)->column_store) {
+    sm_pin_ref_t ref = {};
+
+    rc = latest ? sm_tbl_read_latest(tbl, key, &ref, NULL, NULL)
+                : sm_tbl_read(tbl, key, &ref, NULL, NULL);
+    if (rc != 0)
+      return rc;
+    pin_into_slot(ref, rowno, natts, slot);
+    ExecMaterializeSlot(slot);
+    sm_unpin(&ref);
+    return 0;
+  }
+  rc = latest ? sm_tbl_read_latest(tbl, key, &tuple, &len)
+              : sm_tbl_read(tbl, key, &tuple, &len);
+  if (rc != 0)
+    return rc;
+  tuple_into_slot(tbl, rowno, tuple, len, natts, slot);
+  /* sm lends the row only until its next call. */
+  ExecMaterializeSlot(slot);
+  return 0;
 }
 
 /*
@@ -10640,33 +10684,25 @@ bool smstore_fetch_row(Relation rel, const RowKey *key, int natts,
   slot->tts_tableOid = RelationGetRelid(rel);
   if (kept_at(RelationGetRelid(rel), bytes)) {
     ExecClearTuple(slot);
-    tuple_into_slot(tbl, rowno, kept_tuple, kept_len, natts, slot);
+    pin_into_slot(kept_ref, rowno, natts, slot);
     return true;
   }
-  const void *tuple;
-  size_t len;
+  sm_pin_ref_t ref;
   smstore_scan_t *scan = scan_at(RelationGetRelid(rel), bytes);
 
-  if (scan_tuple(scan, &tuple, &len)) {
+  if (scan_row(scan, &ref)) {
     ExecClearTuple(slot);
-    tuple_into_slot(tbl, scan->cur_rowno, tuple, len, natts, slot);
+    pin_into_slot(ref, scan->cur_rowno, natts, slot);
     /* The scan's pin lasts until its cursor moves. */
     ExecMaterializeSlot(slot);
     return true;
   }
   ExecClearTuple(slot);
-  switch (sm_tbl_read(tbl, sk, &tuple, &len)) {
-  case 0:
-    break;
-  case 1:
-    return false;
-  default:
+  int rc = read_into_slot(tbl, sk, false, rowno, natts, slot);
+
+  if (rc < 0)
     sm_error("read a row");
-  }
-  tuple_into_slot(tbl, rowno, tuple, len, natts, slot);
-  /* sm lends the row only until its next call. */
-  ExecMaterializeSlot(slot);
-  return true;
+  return rc == 0;
 }
 
 /*
@@ -10687,7 +10723,7 @@ static TM_Result write_result(Relation rel, const std::string &key, int rc,
   tmfd->xmax = InvalidTransactionId;
   switch (sm_errnum()) {
   case SM_ERR_UPDATED:
-    keep_row(RelationGetRelid(rel), key, NULL, 0);
+    keep_row(RelationGetRelid(rel), key, sm_pin_ref_t{});
     return TM_Updated;
   case SM_ERR_SELFMODIFIED:
     return TM_SelfModified;
@@ -10735,7 +10771,7 @@ TM_Result smstore_update(Relation rel, const RowKey *key, TupleTableSlot *slot,
   sm_datum_t vals[INDEX_MAX_KEYS];
   sm_row_key_t sk = key_to_sm(rel, key, vals);
   std::string bytes = key_bytes(tbl, sk);
-  std::string_view old;
+  sm_pin_ref_t old;
   sm_pin_ref_t ref = {};
   bool have_old = false;
 
@@ -10747,21 +10783,16 @@ TM_Result smstore_update(Relation rel, const RowKey *key, TupleTableSlot *slot,
    */
   if (has_toast(slot->tts_tupleDescriptor, slot->tts_values, slot->tts_isnull,
                 slot->tts_nvalid)) {
-    const void *tuple;
-    size_t len;
-
     if (kept_at(RelationGetRelid(rel), bytes)) {
-      old = std::string_view(kept_tuple, kept_len);
+      old = kept_ref;
       have_old = true;
-    } else if (scan_tuple(scan_at(RelationGetRelid(rel), bytes), &tuple,
-                          &len)) {
-      old = std::string_view((const char *)tuple, len);
+    } else if (scan_row(scan_at(RelationGetRelid(rel), bytes), &old)) {
       have_old = true;
     } else {
-      switch (sm_tbl_read(tbl, sk, &ref, &tuple, &len)) {
+      switch (sm_tbl_read(tbl, sk, &ref, NULL, NULL)) {
       case 0:
         /* Pinned, as the fetches of the values out of line are calls. */
-        old = std::string_view((const char *)tuple, len);
+        old = ref;
         have_old = true;
         break;
       case 1:
@@ -10798,8 +10829,7 @@ TM_Result smstore_delete(Relation rel, const RowKey *key,
   sm_datum_t vals[INDEX_MAX_KEYS];
   sm_row_key_t sk = key_to_sm(rel, key, vals);
   std::string bytes = key_bytes(tbl, sk);
-  const void *old;
-  size_t len;
+  sm_pin_ref_t old = {};
   smstore_scan_t *scan;
   sm_row_place_t place = scan_place(tbl, rel, bytes, &scan);
 
@@ -10807,26 +10837,44 @@ TM_Result smstore_delete(Relation rel, const RowKey *key,
    * A row group's row, the scan on it: deleted by its name, and kept as the
    * scan read it, copied, as the scan's pin lasts until its cursor moves.
    */
-  if (0 != place.rg_id && scan_tuple(scan, &old, &len)) {
-    std::string was((const char *)old, len);
-    int rc = waiting(
+  int rc;
+
+  if (0 != place.rg_id && scan_row(scan, &old)) {
+    sm_pin_ref_t was;
+
+    if (sm_pin_copy(old, &was) != 0)
+      sm_error("read a row");
+    old = was;
+    rc = waiting(
         [&] { return sm_tbl_delete_at(tbl, place, key_rowno(rel, key)); });
-
-    if (0 == rc) {
-      sm_unpin(&kept_ref);
-      kept_copy = std::move(was);
-      keep_row(RelationGetRelid(rel), bytes, kept_copy.data(),
-               kept_copy.size());
-    }
-    return write_result(rel, bytes, rc, NULL, tmfd, "delete a row");
+    if (rc != 0)
+      sm_unpin(&old);
+  } else {
+    old = {};
+    rc = waiting([&] { return sm_tbl_delete(tbl, sk, &old); });
   }
-  /* The row deleted, pinned in kept_ref, which lets go of the last. */
-  int rc =
-      waiting([&] { return sm_tbl_delete(tbl, sk, &kept_ref, &old, &len); });
-
   if (rc == 0)
-    keep_row(RelationGetRelid(rel), bytes, old, len);
+    keep_row(RelationGetRelid(rel), bytes, old);
   return write_result(rel, bytes, rc, NULL, tmfd, "delete a row");
+}
+
+/* Whether slot, every column of it filled, holds the row ref pins. */
+static bool slot_is_row(TupleTableSlot *slot, sm_pin_ref_t ref) {
+  TupleDesc desc = slot->tts_tupleDescriptor;
+
+  for (int i = 0; i < desc->natts; i++) {
+    Form_pg_attribute att = TupleDescAttr(desc, i);
+    sm_datum_t val;
+    bool isnull;
+
+    if (sm_pin_decode(ref, i, &val, &isnull) != 0)
+      sm_error("read a row");
+    if (isnull != slot->tts_isnull[i] ||
+        (!isnull && !datumIsEqual(slot->tts_values[i], (Datum)val,
+                                  att->attbyval, att->attlen)))
+      return false;
+  }
+  return true;
 }
 
 /*
@@ -10869,7 +10917,9 @@ TM_Result smstore_lock_row(Relation rel, const RowKey *key,
   sm_row_key_t sk = key_to_sm(rel, key, vals);
   std::string bytes = key_bytes(tbl, sk);
   uint64 rowno = key_rowno(rel, key);
-  bool after_write = kept_oid == oid && kept_key == bytes && kept_tuple == NULL;
+  int natts = slot->tts_tupleDescriptor->natts;
+  bool after_write =
+      kept_oid == oid && kept_key == bytes && kept_ref.pin == NULL;
 
   slot->tts_tableOid = oid;
   if (!after_write) {
@@ -10911,7 +10961,7 @@ TM_Result smstore_lock_row(Relation rel, const RowKey *key,
    * version, as such, only at READ COMMITTED.
    */
   if (IsolationUsesXactSnapshot()) {
-    switch (sm_tbl_read(tbl, sk, &tuple, &len)) {
+    switch (read_into_slot(tbl, sk, false, rowno, natts, slot)) {
     case 0:
       break;
     case 1:
@@ -10920,30 +10970,58 @@ TM_Result smstore_lock_row(Relation rel, const RowKey *key,
       sm_error("read a row");
     }
     tmfd->traversed = false;
-    tuple_into_slot(tbl, rowno, tuple, len, slot->tts_tupleDescriptor->natts,
-                    slot);
-    /* sm's bytes last until its next call. */
-    ExecMaterializeSlot(slot);
     return TM_Ok;
   }
   /* After a write, the version is kept, pinned in kept_ref. */
-  switch (after_write ? sm_tbl_read_latest(tbl, sk, &kept_ref, &tuple, &len)
-                      : sm_tbl_read_latest(tbl, sk, &tuple, &len)) {
+  if (after_write) {
+    sm_pin_ref_t ref = {};
+
+    switch (sm_tbl_read_latest(tbl, sk, &ref, NULL, NULL)) {
+    case 0:
+      break;
+    case 1:
+      kept_oid = InvalidOid;
+      return TM_Deleted;
+    default:
+      sm_error("read a row's newest version");
+    }
+    keep_row(oid, bytes, ref);
+    pin_into_slot(ref, rowno, natts, slot);
+    tmfd->traversed = true;
+    return TM_Ok;
+  }
+  /* A column store table's: compared by its columns, not by its tuple. */
+  if (sm_tbl_def(tbl)->column_store) {
+    sm_pin_ref_t seen = {};
+
+    switch (read_into_slot(tbl, sk, true, rowno, natts, slot)) {
+    case 0:
+      break;
+    case 1:
+      return TM_Deleted;
+    default:
+      sm_error("read a row's newest version");
+    }
+    switch (sm_tbl_read(tbl, sk, &seen, NULL, NULL)) {
+    case 0:
+      tmfd->traversed = !slot_is_row(slot, seen);
+      sm_unpin(&seen);
+      break;
+    case 1:
+      tmfd->traversed = true;
+      break;
+    default:
+      sm_error("read a row");
+    }
+    return TM_Ok;
+  }
+  switch (sm_tbl_read_latest(tbl, sk, &tuple, &len)) {
   case 0:
     break;
   case 1:
-    if (after_write)
-      kept_oid = InvalidOid;
     return TM_Deleted;
   default:
     sm_error("read a row's newest version");
-  }
-  if (after_write) {
-    keep_row(oid, bytes, tuple, len);
-    tuple_into_slot(tbl, rowno, kept_tuple, kept_len,
-                    slot->tts_tupleDescriptor->natts, slot);
-    tmfd->traversed = true;
-    return TM_Ok;
   }
   /* sm's bytes last until its next call: the read below is one. */
   std::string latest((const char *)tuple, len);
