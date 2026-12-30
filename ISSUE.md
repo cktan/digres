@@ -1847,7 +1847,8 @@ keep the queue busy at will.
 
 ### 1.45 `walfs_t` races `sm1::rmdb()`, steals spares across databases, and stalls shutdown
 
-**Open (P2), found by reading at `0fa4d1cc`.** One
+**Open (P2), in progress since 2026-12-30, found by reading at
+`0fa4d1cc`.** One
 [`walfs_t`][walfs-env] instance serves every database in an
 `env_t`, with a single background thread `m_zeroer` and one
 `m_spare` path. Three problems result after `b0445ab7` added
