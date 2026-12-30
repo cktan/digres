@@ -2035,6 +2035,38 @@ a missing table.
 
 [bw-wait]: sm/sm3/src/builder/builder.cc#L411
 
+### 1.51 A `DROP` of a table made after the statement began fails
+
+**Open (P3), seen and reproduced 2026-12-30 at `932c8e97`.** A
+`DROP` that waits, and then comes to an object that another
+session made during the wait, fails:
+
+```sql
+CREATE TABLE t (a int);
+-- A: BEGIN; LOCK TABLE t;
+-- B, which waits: DROP TABLE t, n;
+-- C: CREATE TABLE n (a int);
+-- A: ROLLBACK;
+-- B: ERROR:  could not drop a table: key was changed by a
+--    transaction that committed after this one began;
+--    sm1_read_latest it first
+```
+
+PostgreSQL drops both. `DROP VIEW` and `DROP INDEX` fail in the
+same way, each time. With no wait it is rare: 1 to 4 of 60,000 or
+more `DROP`s of a name that another session makes and drops.
+
+**Cause.** By reading alone. dg finds the new object, as it looks
+a name up as last committed. `erase_name()`
+([`ddl.cc`](sm/sm3/src/catalog/ddl.cc)) then erases its name with
+no read of the newest version first, so sm1 judges the erase at
+the statement's older snapshot. `erase_if_there()` beside it does
+read the newest version.
+
+**What closes it.** Read the newest version of the name under its
+lock before the erase, as `erase_if_there()` does. Then look for
+the same gap in the other catalog erases.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
@@ -6492,69 +6524,59 @@ roles, `COPY` with files, and DML. No other one was let through
 that PostgreSQL refuses, but `REINDEX` and `CLUSTER`, which do
 nothing in digres. The statements about roles ran again outside a
 transaction block, as digres needs, and were refused as
-PostgreSQL refuses them. Not covered: the objects that digres
-cannot make, as types, functions and statistics.
+PostgreSQL refuses them. Not covered:
+
+- the objects that digres cannot make, as types, functions and
+  statistics;
+- a schema where the role has no `CREATE`, but for a plain table
+  and a view. The role had it on `public`, so the run missed dg
+  issue 130.
 
 **Test.** `dg/test/ddl_privs.sh`. sm's tests cannot express it,
 as sm knows no role.
 
 ### dg issue 129: `DROP` that loses a race to `DROP` gives an internal error
 
-**Open (P2), in progress since 2026-12-30, found by reading
-`b5bf3cf6` (at `bf6faf00`), reproduced at `4821303a`.**
-`b5bf3cf6` (`dg issue 127`) moved `check_owner(relid, ..., true)`
-into `check_drop()` ([`smstore.c`][check-drop]), which
-`RangeVarGetRelidExtended()` calls with no lock on `relid`. The
-same unlocked `check_owner(..., true)` call also runs in
-`drop_sequence()` ([`smstore.c`][drop-seq]) and
-`smstore_drop_indexes()` ([`smstore.c`][drop-idx]).
+**Fixed 2026-12-30 (was P2), found by reading `b5bf3cf6`,
+reproduced at `4821303a`.** Another session can drop a relation
+between two lookups of a `DROP`, which has no lock on it yet. The
+`DROP` then gave an internal error.
 
-**Cause.** `check_owner()` ([`smstore.c`][check-owner]) makes
-three separate unlocked lookups of `oid`:
+**Seen.** One session made and dropped an object, over and over.
+Two others dropped it, one of them with `IF EXISTS`, for 8 s:
 
-1. A non-owner runs `DROP TABLE`, `DROP VIEW`, `DROP INDEX`, or
-   `DROP SEQUENCE` (with or without `IF EXISTS`).
-2. `object_ownercheck(RelationRelationId, oid, GetUserId())`
-   returns `false`.
-3. Another session commits a `DROP` of the object.
-4. `check_owner()` calls `get_rel_namespace(oid)`, which returns
-   `InvalidOid` (`0`) because the object is gone.
-5. `check_owner()` passes `0` to
-   `object_ownercheck(NamespaceRelationId, 0, GetUserId())`.
-   `aclchk.c` ([`aclchk.c`][ownercheck]) converts a missing
-   lookup to `42P01` only for `RelationRelationId` (`dg issue
-   125`). For `NamespaceRelationId`, `SearchSysCache1()` returns
-   `NULL` and raises `elog(ERROR, "cache lookup failed for schema
-   0")` (`XX000`).
+| Error | Object | Role |
+| --- | --- | --- |
+| `cache lookup failed for schema 0` | each kind | not the owner |
+| `relation with OID N does not exist` | each kind | not the owner |
+| `"ks" is not a sequence` | sequence | any |
+| `sequence N does not exist`, internal | sequence | the owner |
+| `could not open relation with OID N` | index | the owner |
+| `deadlock detected` | index | the owner |
 
-**Related gaps in `check_drop()`.**
+The deadlock needs no race on one name. `DROP INDEX` read the
+table's definition, which locks the table IS, and then asked for
+X. So two sessions that drop two indexes of one table could each
+wait for the other.
 
-- If the relation is dropped between `get_rel_relkind(relid)` and
-  `object_ownercheck(RelationRelationId, ...)`, `DROP TABLE IF
-  EXISTS` or `DROP VIEW IF EXISTS` fails with `relation with OID
-  N does not exist` (`42P01`) instead of returning for
-  `RangeVarGetRelidExtended()` to retry and emit a `NOTICE`.
-- `check_drop()` returns early when `relid < FirstNormalObjectId
-  && RELKIND_RELATION == expected`, so an unprivileged role
-  running `DROP TABLE pg_class` still acquires
-  `AccessExclusiveLock` on `pg_class` before `drop_table()`
-  refuses it.
+**Fix.**
 
-**What closes it.** Read `RelationGetClassForm(relid, &form)`
-once in `check_drop()` (returning if `false`), and check
-`form.relkind`, `form.relowner` (`superuser_arg` /
-`has_privs_of_role`), and `form.relnamespace` (only when
-`OidIsValid`) from that single snapshot. Guard `OidIsValid` on
-`get_rel_namespace(oid)` in `check_owner()` (or snapshot via
-`RelationGetClassForm()` there too) so `DROP INDEX` and `DROP
-SEQUENCE` cannot pass `InvalidOid` either. Add a concurrent
-`DROP` race test to `dg/test/name_lookup.sh`.
+- `check_drop()` and `drop_sequence()` read the kind, the owner
+  and the schema in one lookup, `RelationGetClassForm()`. If the
+  relation is gone, `DROP` finds no such object, and `IF EXISTS`
+  skips it.
+- `lock_index()` locks the index's table X before anything reads
+  its definition. Then it looks the name up again.
+- A sequence that is gone when sm locks it is no such object too.
+- `DROP TABLE pg_class` is refused before the lock. sm locks no
+  catalog, so the lock did no harm.
 
-[check-drop]: dg/src/backend/access/sm/smstore.c#L4760
-[drop-seq]: dg/src/backend/access/sm/smstore.c#L2772
-[drop-idx]: dg/src/backend/access/sm/smstore.c#L9433
-[check-owner]: dg/src/backend/access/sm/smstore.c#L6107
-[ownercheck]: dg/src/backend/catalog/aclchk.c#L3515
+**Left.** Two rarer errors in the same runs have another cause:
+issue 1.50, and issue 1.51, a `DROP` of what is newer than the
+statement.
+
+**Test.** `dg/test/drop_race.sh`. sm's tests cannot express it:
+the lookups are dg's.
 
 ### dg issue 130: `CREATE SEQUENCE`, `CREATE TABLE AS`, and `SELECT INTO` skip schema `CREATE` privilege checks
 

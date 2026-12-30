@@ -15024,3 +15024,14 @@ measures of the moves into ty, steps 458 to 464.
 - **Now**: its longest values go out of line. Nothing changed in
   `dg/`.
 - **Test**: the last step of `test/wide_rows.sql`.
+
+## 542. A DROP that loses a race finds no such object
+
+- **Was**: a `DROP` looked its relation up more than once with no
+  lock, and gave an internal error if it went between two (dg
+  issue 129 in ISSUE.md). Two `DROP INDEX` of one table could
+  deadlock.
+- **Now**: `check_drop()` and `drop_sequence()` look it up once,
+  with `RelationGetClassForm()`. `lock_index()` locks the table X
+  first, and then finds the index again.
+- **Test**: `test/drop_race.sh`, in group 4 of `server.sh`.

@@ -53,6 +53,7 @@
 #include "catalog/pg_class_d.h"
 #include "catalog/pg_collation_d.h"
 #include "catalog/pg_constraint.h"
+#include "catalog/pg_namespace.h"
 #include "catalog/pg_namespace_d.h"
 #include "catalog/pg_rewrite_d.h"
 #include "catalog/pg_sequence_d.h"
@@ -78,6 +79,7 @@
 #include "parser/parse_type.h"
 #include "parser/parse_utilcmd.h"
 #include "rewrite/rewriteHandler.h"
+#include "storage/lmgr.h"
 #include "storage/lockdefs.h"
 #include "storage/proc.h"
 #include "tcop/pquery.h"
@@ -98,6 +100,7 @@
 #include "utils/rel.h"
 #include "utils/ruleutils.h"
 #include "utils/session_thread.h"
+#include "utils/syscache.h"
 #include "utils/timeout.h"
 #include "utils/timestamp.h"
 #include "utils/tuplestore.h"
@@ -1663,7 +1666,8 @@ Oid smstore_relation_oid(const char *name, Oid nspoid) {
 static void drop_table(RangeVar *rv, bool missing_ok, bool cascade,
                        const std::vector<Oid> &dropping);
 static void drop_sequence(RangeVar *rv, bool missing_ok);
-static void check_owner(Oid oid, const char *name, bool schema_too);
+static void check_owner(Oid oid, const char *name);
+static void check_drop_owner(const FormData_pg_class *form, const char *name);
 static bool may_maintain(Oid oid, const char *name, const char *what,
                          bool named);
 static void change_owner(Oid relid, const char *relname, RoleSpec *spec);
@@ -2757,8 +2761,33 @@ static bool drop_schema_missing(const RangeVar *rv, bool missing_ok) {
  */
 static void drop_sequence(RangeVar *rv, bool missing_ok) {
   Oid oid = RangeVarGetRelid(rv, NoLock, true);
+  FormData_pg_class form;
+  bool found = OidIsValid(oid) && RelationGetClassForm(oid, &form);
 
-  if (!OidIsValid(oid)) {
+  if (found && RELKIND_SEQUENCE != form.relkind)
+    ereport(ERROR, (errcode(ERRCODE_WRONG_OBJECT_TYPE),
+                    errmsg("\"%s\" is not a sequence", rv->relname)));
+  if (found) {
+    check_drop_owner(&form, rv->relname);
+    sm_session_t *s = xact_session();
+
+    if (waiting([&] { return sm_cat_drop_sequence(s, oid); }) != 0) {
+      if (sm_errnum() == SM_ERR_INUSE)
+        ereport(ERROR,
+                (errcode(ERRCODE_DEPENDENT_OBJECTS_STILL_EXIST),
+                 errmsg("cannot drop sequence %s because other objects depend "
+                        "on it",
+                        rv->relname),
+                 errdetail("A column owns it: it is dropped with its table."),
+                 errhint("Drop the column, or for a SERIAL column's, use ALTER "
+                         "SEQUENCE ... OWNED BY NONE first.")));
+      /* sm locks it, and another session dropped it before that. */
+      if (sm_errnum() != SM_ERR_NOTFOUND)
+        sm_error("drop a sequence");
+      found = false;
+    }
+  }
+  if (!found) {
     if (drop_schema_missing(rv, missing_ok))
       return;
     if (!missing_ok)
@@ -2768,26 +2797,8 @@ static void drop_sequence(RangeVar *rv, bool missing_ok) {
                             rv->relname)));
     return;
   }
-  if (!smstore_sequence_exists(oid))
-    ereport(ERROR, (errcode(ERRCODE_WRONG_OBJECT_TYPE),
-                    errmsg("\"%s\" is not a sequence", rv->relname)));
-  check_owner(oid, rv->relname, true);
-  sm_session_t *s = xact_session();
-
   /* Its owner's entry goes with it, after the commit (ROLE.md). */
   pg_global_forget(pg_global_dbid(MyDatabaseId), oid);
-  if (waiting([&] { return sm_cat_drop_sequence(s, oid); }) != 0) {
-    if (sm_errnum() == SM_ERR_INUSE)
-      ereport(ERROR,
-              (errcode(ERRCODE_DEPENDENT_OBJECTS_STILL_EXIST),
-               errmsg("cannot drop sequence %s because other objects depend "
-                      "on it",
-                      rv->relname),
-               errdetail("A column owns it: it is dropped with its table."),
-               errhint("Drop the column, or for a SERIAL column's, use ALTER "
-                       "SEQUENCE ... OWNED BY NONE first.")));
-    sm_error("drop a sequence");
-  }
   CacheInvalidateCatalog(RelationRelationId);
   CacheInvalidateCatalog(SequenceRelationId);
 }
@@ -4761,15 +4772,19 @@ static void drop_readers(Oid oid, int32_t attnum, const std::string &what,
  */
 static void check_drop(const RangeVar *rv, Oid relid, Oid oldrelid, void *arg) {
   char expected = *(const char *)arg;
+  FormData_pg_class form;
   char kind;
 
-  /* A catalog a query can read is not sm's to drop: drop_table() says so. */
-  if (!OidIsValid(relid) ||
-      (relid < FirstNormalObjectId && RELKIND_RELATION == expected))
+  if (!OidIsValid(relid))
     return;
-  kind = get_rel_relkind(relid);
-  if ('\0' == kind)
+  /* A catalog a query can read is not sm's to drop. */
+  if (relid < FirstNormalObjectId && RELKIND_RELATION == expected)
+    ereport(ERROR, (errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+                    errmsg("permission denied: \"%s\" is a system catalog",
+                           rv->relname)));
+  if (!RelationGetClassForm(relid, &form))
     return; /* dropped since its name was found: it is looked up again */
+  kind = form.relkind;
   if (kind != expected && RELKIND_RELATION == expected)
     ereport(ERROR, (errcode(ERRCODE_WRONG_OBJECT_TYPE),
                     errmsg("\"%s\" is not a table", rv->relname)));
@@ -4779,7 +4794,7 @@ static void check_drop(const RangeVar *rv, Oid relid, Oid oldrelid, void *arg) {
                     RELKIND_RELATION == kind
                         ? errhint("Use DROP TABLE to remove a table.")
                         : 0));
-  check_owner(relid, rv->relname, true);
+  check_drop_owner(&form, rv->relname);
 }
 
 /*
@@ -4805,11 +4820,6 @@ static void drop_table(RangeVar *rv, bool missing_ok, bool cascade,
             (errmsg("table \"%s\" does not exist, skipping", rv->relname)));
     return;
   }
-  /* A catalog a query can read is not sm's to drop. */
-  if (oid < FirstNormalObjectId)
-    ereport(ERROR, (errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
-                    errmsg("permission denied: \"%s\" is a system catalog",
-                           rv->relname)));
   drop_readers(oid, -1, std::string("table ") + rv->relname, cascade, {},
                nullptr);
   drop_referencing(oid, rv->relname, cascade, dropping);
@@ -5026,7 +5036,7 @@ static void forget_table(Oid relid);
  */
 ObjectAddress smstore_replace_view(Oid oid, const char *name, Query *query,
                                    List *options) {
-  check_owner(oid, name, false);
+  check_owner(oid, name);
   sm_session_t *s = xact_session();
   sm_view_def_t def = view_def(s, query, options);
   ObjectAddress address;
@@ -6015,7 +6025,7 @@ void smstore_alter_table(Oid relid, AlterTableStmt *stmt) {
   const char *relname = stmt->relation->relname;
   ListCell *l;
 
-  check_owner(relid, relname, false);
+  check_owner(relid, relname);
   /* OWNER TO alone: a table's, a view's, a sequence's or an index's. */
   if (1 == list_length(stmt->cmds) &&
       AT_ChangeOwner == linitial_node(AlterTableCmd, stmt->cmds)->subtype) {
@@ -6097,19 +6107,39 @@ void smstore_alter_table(Oid relid, AlterTableStmt *stmt) {
 
 /*
  * Refuse DDL on the relation oid, named name, to a role that does not own
- * it, nor, if schema_too, as DROP allows, its schema: as PostgreSQL's
- * RangeVarCallbackOwnsRelation() and RangeVarCallbackForDropRelation()
- * do.  The owner is pg_global's (utils/init/pg_global.c).
+ * it, as PostgreSQL's RangeVarCallbackOwnsRelation() does.  The owner is
+ * pg_global's (utils/init/pg_global.c).
  */
-static void check_owner(Oid oid, const char *name, bool schema_too) {
+static void check_owner(Oid oid, const char *name) {
   char kind = get_rel_relkind(oid);
 
-  if (object_ownercheck(RelationRelationId, oid, GetUserId()))
+  if (!object_ownercheck(RelationRelationId, oid, GetUserId()))
+    aclcheck_error(ACLCHECK_NOT_OWNER, get_relkind_objtype(kind), name);
+}
+
+/*
+ * Refuse a DROP of the relation that form describes, named name, to a role
+ * that owns neither it nor its schema, as PostgreSQL's
+ * RangeVarCallbackForDropRelation() does.  It looks nothing up by the
+ * relation's oid, as no lock keeps another session from dropping it (dg
+ * issue 129).
+ */
+static void check_drop_owner(const FormData_pg_class *form, const char *name) {
+  HeapTuple tuple;
+  bool owns;
+
+  if (has_privs_of_role(GetUserId(), form->relowner))
     return;
-  if (schema_too && object_ownercheck(NamespaceRelationId,
-                                      get_rel_namespace(oid), GetUserId()))
-    return;
-  aclcheck_error(ACLCHECK_NOT_OWNER, get_relkind_objtype(kind), name);
+  /* A schema that is gone, with what was in it, is nobody's. */
+  tuple = SearchSysCache1(NAMESPACEOID, ObjectIdGetDatum(form->relnamespace));
+  owns = HeapTupleIsValid(tuple) &&
+         has_privs_of_role(GetUserId(),
+                           ((Form_pg_namespace)GETSTRUCT(tuple))->nspowner);
+  if (HeapTupleIsValid(tuple))
+    ReleaseSysCache(tuple);
+  if (!owns)
+    aclcheck_error(ACLCHECK_NOT_OWNER, get_relkind_objtype(form->relkind),
+                   name);
 }
 
 /*
@@ -9130,7 +9160,7 @@ ObjectAddress smstore_create_index(Oid relid, IndexStmt *stmt) {
   List *colnames;
   std::string eval;
 
-  check_owner(relid, stmt->relation->relname, false);
+  check_owner(relid, stmt->relation->relname);
   /*
    * A column store table has no index (../../../../../sm/COLSTORE.md
    * §14.1): a PRIMARY KEY, UNIQUE, EXCLUDE or CREATE INDEX is taken, and
@@ -9439,6 +9469,32 @@ static void drop_index(uint64_t table, uint64_t index) {
 }
 
 /*
+ * The index named rv, as find_index() finds it, for a DROP INDEX: with its
+ * table locked against other sessions' use until the transaction ends.
+ * 1. Find the index, and refuse a role that may not drop it.
+ * 2. Lock its table X, before anything reads the table's definition: that
+ *    locks it IS, and two sessions with IS that ask for X are a deadlock.
+ * 3. Find the index again, as another session may have dropped it before
+ *    the lock.  If the name is another index's now, begin again with that.
+ */
+static bool lock_index(const RangeVar *rv, uint64_t *table, uint64_t *index) {
+  uint64_t locked = 0; /* the index whose table is locked */
+
+  while (find_index(rv, table, index)) {
+    FormData_pg_class form;
+
+    if (*index == locked)
+      return true;
+    if (!RelationGetClassForm((Oid)*index, &form))
+      return false; /* dropped since its name was found */
+    check_drop_owner(&form, rv->relname);
+    LockRelationOid((Oid)*table, AccessExclusiveLock);
+    locked = *index;
+  }
+  return false;
+}
+
+/*
  * Drop the indexes a DROP INDEX names, from sm, in this transaction.  The
  * index of a primary key or a unique constraint is the constraint's, which
  * DROP CONSTRAINT drops, as PostgreSQL has it.
@@ -9454,7 +9510,7 @@ void smstore_drop_indexes(DropStmt *stmt) {
     uint64_t table, index;
     sm_table_def_t def;
 
-    if (!find_index(rv, &table, &index)) {
+    if (!lock_index(rv, &table, &index)) {
       if (!stmt->missing_ok)
         ereport(ERROR, (errcode(ERRCODE_UNDEFINED_OBJECT),
                         errmsg("index \"%s\" does not exist", rv->relname)));
@@ -9462,7 +9518,6 @@ void smstore_drop_indexes(DropStmt *stmt) {
               (errmsg("index \"%s\" does not exist, skipping", rv->relname)));
       continue;
     }
-    check_owner((Oid)index, rv->relname, true);
     if (table_def_now((Oid)table, def))
       for (const sm_index_def_t &x : def.indexes)
         if (x.oid == index && (x.primary || x.constraint))
