@@ -23,6 +23,25 @@ figures are in the results file that the entry links.
 - Nothing. Issue 2.23 is closed as won't fix: a patch of RocksDB,
   for about 10%, is not worth its upkeep.
 
+## 2026-12-30: tpcb-like without concurrent memtable writes
+
+- **Code:** `main` at `a2492c15`, old and new in turn.
+- **Figures:**
+  [`results/20261230-tpcb-memtable.md`](results/20261230-tpcb-memtable.md).
+
+### What we learned
+
+- `allow_concurrent_memtable_write=false` raised `tpcb-like` 8%
+  at 16 clients and 24% at 64. At 1 client it did nothing.
+- CPU a transaction fell 8% and 13%.
+- The rejection in `sm/DBMGR.md` §16 rests on one-row inserts
+  alone.
+
+### Next
+
+- Run it on the other write workloads and a parallel load, then
+  decide.
+
 ## 2026-12-30: profile of tpcb-like at 64 clients
 
 - **Code:** `main` at `4f2b5142`.
