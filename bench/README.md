@@ -231,9 +231,6 @@ workload to `rel`, then run it under valgrind.
 - [`suites/oltp/`](suites/oltp/README.md): `pgbench`'s
   `tpcb-like`, `simple-update` and `select-only`, on digres
   and PostgreSQL 18.
-- [`suites/write/`](suites/write/README.md): inserts and
-  updates with 0 to 16 secondary indexes, and the bytes written
-  for each transaction.
 
 ## 7. Benchmarks in other directories
 
