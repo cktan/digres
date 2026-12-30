@@ -5966,7 +5966,8 @@ PostgreSQL's `lock.sql`, whose output is the same. sm has no
 
 ### dg issue 119: the name of a locked table waits for the lock
 
-**Open (P3), found 2026-12-30, reproduced on `aa7a025f`.** A
+**Open (P3), in progress since 2026-12-30, reproduced on
+`aa7a025f`.** A
 session that prints the name of a table by its oid waits while
 another session holds the table exclusively. PostgreSQL prints it
 at once.
