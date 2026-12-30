@@ -29,6 +29,7 @@
 #include <condition_variable>
 #include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <shared_mutex>
@@ -90,12 +91,12 @@ struct sealer_t {
 
 /* Every attached catalog's sealer. */
 std::mutex g_mu;
-std::unordered_map<const catalog_t *, sealer_t *> g_sealers;
+std::unordered_map<const catalog_t *, std::shared_ptr<sealer_t>> g_sealers;
 
 /* The sealer of cat, or nullptr; under g_mu. */
 sealer_t *sealer_of(const catalog_t *cat) {
   auto it = g_sealers.find(cat);
-  return it == g_sealers.end() ? nullptr : it->second;
+  return it == g_sealers.end() ? nullptr : it->second.get();
 }
 
 /* Queue a job of table oid on z, once; under z->mu. */
@@ -577,34 +578,35 @@ int sealer_attach(catalog_t *cat, std::function<sm1::session_t *()> open) {
   if (sealer_of(cat)) {
     return 0;
   }
-  sealer_t *z = new sealer_t;
+  auto z = std::make_shared<sealer_t>();
   z->cat = cat;
   z->open = std::move(open);
   // The worker, which waits for a table to seal.
-  z->thread = std::thread(work, z);
+  z->thread = std::thread(work, z.get());
   g_sealers[cat] = z;
   return 0;
 }
 
 /* Stop and join cat's sealer; see colstore.h. */
 void sealer_detach(catalog_t *cat) {
-  sealer_t *z = nullptr;
+  std::shared_ptr<sealer_t> z;
   {
     std::lock_guard<std::mutex> g(g_mu);
-    z = sealer_of(cat);
-    g_sealers.erase(cat);
-  }
-  if (!z) {
-    return;
+    auto it = g_sealers.find(cat);
+    if (it == g_sealers.end()) {
+      return;
+    }
+    z = std::move(it->second);
+    g_sealers.erase(it);
   }
   {
     std::lock_guard<std::mutex> g(z->mu);
     z->stop = true;
     z->cv.notify_all();
   }
-  // The job under way ends its transaction first.
+  // The job under way ends its transaction first. A sealer_wait_idle in
+  // progress may hold z longer than this call.
   z->thread.join();
-  delete z;
 }
 
 /* Count rows put into a delta store; see colstore.h. */
@@ -681,19 +683,24 @@ void sealer_enqueue(const catalog_t *cat, uint64_t oid) {
   }
 }
 
-/* Wait until cat's sealer has nothing to do; see colstore.h. */
+/*
+ * Wait until cat's sealer has nothing to do, or is detached; see
+ * colstore.h. It shares the sealer, as a detach may run meanwhile.
+ */
 void sealer_wait_idle(const catalog_t *cat) {
-  sealer_t *z = nullptr;
+  std::shared_ptr<sealer_t> z;
   {
     std::lock_guard<std::mutex> g(g_mu);
-    z = sealer_of(cat);
-  }
-  if (!z) {
-    return;
+    auto it = g_sealers.find(cat);
+    if (it == g_sealers.end()) {
+      return;
+    }
+    z = it->second;
   }
   std::unique_lock<std::mutex> h(z->mu);
-  z->cv.wait(
-      h, [&] { return z->queue.empty() && z->waiting.empty() && !z->busy; });
+  z->cv.wait(h, [&] {
+    return z->stop || (z->queue.empty() && z->waiting.empty() && !z->busy);
+  });
 }
 
 } // namespace sm3

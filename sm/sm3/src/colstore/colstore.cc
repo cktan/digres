@@ -495,9 +495,13 @@ namespace {
 /*
  * Draw the rows of b that its stats key stores, into stats
  * (../COLSTATS_PLAN.md §3.3):
- * 1. Take a full row group's rows, by b's share of one, rounded up.
- * 2. Draw their rnos by Floyd's algorithm, from a seed of the version's
- *    own: a sample need not differ from run to run.
+ * 1. Take a full row group's rows, by b's share of one. A share that is
+ *    not whole is rounded up as often as its fraction says, so that small
+ *    row groups together store their share, and no more. At least one row:
+ *    a table may have small row groups alone.
+ * 2. Draw their rnos by Floyd's algorithm. This draw and the rounding are
+ *    from a seed of the version's own: a sample need not differ from run
+ *    to run.
  * 3. Encode each as its values (rg_row_next), with no limit on the row
  *    as a tuple has (dg issue 99). An annexed value is its annex pointer.
  */
@@ -507,9 +511,14 @@ void draw_rows(const rg_build_t &b, uint64_t rg_id, uint32_t ver,
   const uint64_t n = b.ids.size();
   // 1. The share.
   const uint64_t full = rg_rows(tbl_session(b.table)->cat);
-  const uint64_t want = std::min(n, (n * rg_stats_rows + full - 1) / full);
-  // 2. The rnos.
+  const uint64_t share = n * rg_stats_rows;
   std::mt19937_64 rng(rg_id << 8 | ver);
+  uint64_t want = share / full;
+  if (share % full != 0 && rng() % full < share % full) {
+    want++;
+  }
+  want = std::min(n, std::max<uint64_t>(want, 1));
+  // 2. The rnos.
   for (uint64_t r : floyd(n, want, rng)) {
     // 3. The row: each column's bytes, as its CG holds them, at most
     //    col_max_value; a dropped column's as null.

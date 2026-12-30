@@ -642,34 +642,34 @@ does.
 
 ### 1.14 Column store filter, stats, and sealer validation gaps
 
-**Open (P3), in progress since 2026-12-30, found by inspection of
-`12acd6db`.** Four small validation and concurrency gaps remain in
-`sm3`:
+**Fixed 2026-12-30 (was P3), found by inspection of `12acd6db`.**
+There were four gaps in `sm3`:
 
-1. [The code-width assertion][filter-code-assert] checks
-   `TY_CHUNK_READ_MAX <= 32768`, off by one: `cr.hi` can equal
-   `dict_n == TY_CHUNK_READ_MAX` and is cast to `int16_t` (max
-   32,767).
-2. [`tbl_scan_pruned()`][scan-pruned-bounds] does not check
-   `filters.size() <= def.columns.size()` or dropped columns,
-   unlike `open_by_filters()`.
-3. [`draw_rows()`][stats-draw-rows] picks
-   `ceil(n * rg_stats_rows / rg_rows)` rows per RG. Wide-row
-   RGs capped by bytes (small `n`) are oversampled relative to
-   full-row RGs in `ANALYZE`.
-4. [`sealer_wait_idle()`][sealer-wait-uaf] releases `g_mu`
-   before locking `z->mu`, racing with `sealer_detach()`
-   deleting `z`.
+1. **The assertion on the width of a dictionary code was off by
+   one.** It allowed 32,768 rows in a CG, and the end of a run of
+   codes is cast to `int16_t`. It did no harm: a CG has at most
+   10,000 rows. The limit is now `INT16_MAX`.
+2. **`tbl_scan_pruned()` did not check its filters.** A list
+   longer than the table's columns crashed the process. No SQL
+   reached it, as `sm.h`'s wrapper makes the list from the table's
+   columns. It now refuses such a list, and a predicate on a
+   dropped column, with `SM_ERR_INVALID`, as `tbl_filter_open()`
+   does (`check_filters()`).
+3. **`draw_rows()` rounded a small RG's share up.** 100 RGs of 11
+   rows, where a full one has 100, stored 400 rows for `ANALYZE`,
+   and their share is 330. The share is now rounded up as often
+   as its fraction says. An RG stores at least one row still, so
+   one of fewer than 334 rows, of a full 10,000, counts for more
+   than its rows. That needs rows of 400 KB or more.
+4. **`sealer_wait_idle()` could use a sealer that
+   `sealer_detach()` had deleted**, or wait for ever. It now
+   shares the sealer, and ends when the sealer is detached.
 
-**What closes it.** Tighten the `static_assert` to `32767`,
-validate `filters` in `tbl_scan_pruned()`, account for mixed RG
-sizes in sampling, and keep `sealer_t` alive across
-`sealer_wait_idle()`.
-
-[filter-code-assert]: sm/sm3/src/colstore/filter.cc#L85
-[scan-pruned-bounds]: sm/sm3/src/colstore/filter.cc#L1161
-[stats-draw-rows]: sm/sm3/src/colstore/colstore.cc#L488
-[sealer-wait-uaf]: sm/sm3/src/colstore/sealer.cc#L628
+Tests: `sm/sm3/test/test_colstore.cc`. The first gap has no test
+but its assertion. The scripts of `rel` and digres cannot reach
+the others: the wrapper checks their columns, they see no stored
+row, and a `rel` script has one thread, so it cannot detach while
+it waits.
 
 ### 1.15 FX join API skips null, failed-state, exception, and plan checks
 

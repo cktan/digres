@@ -98,8 +98,9 @@ of distinct keys already, and for a bloom filter their hashes.
 
 - **A full RG stores 30 rows.** An RG of fewer rows, as one that
   is full by its bytes or was compacted, stores its share: 30 for
-  each `rg_rows`, rounded up. So a row of a small RG weighs about
-  as much as a row of a full one.
+  each `rg_rows`, and at least one. A share that is not whole is
+  rounded up as often as its fraction says (issue 1.14). So a row
+  of a small RG weighs about as much as a row of a full one.
 - **They are drawn by `floyd()`**, from a generator seeded by the
   `rg_id` and `ver`. The writer has every row in memory, so the
   draw reads nothing.

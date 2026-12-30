@@ -1245,6 +1245,44 @@ TEST_CASE("a bounded int4 batch scan prunes row groups and no rows") {
   CHECK(read(op::ne, sm2::datum_from_int32(-1)) == std::pair<int, int>{1, 1});
 }
 
+// Verify that a pruned scan refuses predicates on columns the table has
+// not, as a filter does (ISSUE.md 1.14).
+// 1. Make a table of two columns, and drop the second.
+// 2. Open a pruned scan with a list of three columns: SM_ERR_INVALID.
+// 3. Open one with a predicate on the dropped column: SM_ERR_INVALID.
+// 4. Open one with no predicate on it: it opens.
+TEST_CASE("a pruned scan refuses predicates on no such column") {
+  col_db_t db;
+  // 1.
+  db.begin();
+  const uint64_t c = make(db, "pruned_bad", true);
+  db.commit();
+  db.begin();
+  REQUIRE_MESSAGE(sm3::drop_column(db.ss, c, "b") == 0, sm1::errmsg());
+  db.commit();
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+  sm3::col_pred_t p;
+  p.op = sm3::col_op_t::eq;
+  p.value = sm2::datum_from_int32(1);
+  sm3::scan_t *scan = nullptr;
+  auto open = [&](const sm3::col_filters_t &filters) {
+    return sm3::tbl_scan_pruned(t, {true, false}, filters, 0, UINT64_MAX, scan);
+  };
+  // 2.
+  CHECK(open({{p}, {}, {p}}) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+  // 3.
+  CHECK(open({{}, {p}}) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+  // 4.
+  REQUIRE_MESSAGE(open({{p}, {}}) == 0, sm1::errmsg());
+  sm3::tbl_scanend(scan);
+  sm3::tbl_close(t);
+  db.commit();
+}
+
 // Verify that an equality prunes a row group by its zonemap and by its
 // filter, alone and beside a range on another column, as may_hold tests
 // every zonemap before it reads a filter (ISSUE.md 2.10).
@@ -8846,6 +8884,54 @@ TEST_CASE("the seal makes a row group full at its bytes") {
   CHECK(rows[149] == std::string(1000, 'a' + 149 % 26));
 }
 
+// Verify that row groups full by their bytes store their share of the
+// rows for ANALYZE, and no more, over many of them (ISSUE.md 1.14).
+// 1. A full row group is of 100 rows, and stores 30. Make 100 row groups
+//    that are full at 11 rows' bytes: the share of each is 3.3 rows.
+// 2. Each stores 3 rows or 4, and all of them 330, give or take 20: the
+//    share rounded up is 400.
+// 3. Make row groups of one row: each stores it.
+TEST_CASE("a small row group stores its share of ANALYZE's rows") {
+  col_db_t db(100);
+  // 1.
+  REQUIRE(sm3::cat_set_rg_bytes(db.cat, 11 * wide_bytes(200)) == 0);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  uint64_t one = make(db, "one", true);
+  db.commit();
+  insert_wide(db, c, 0, 1100, 200);
+  while (seal(db.ss, c)) {
+  }
+  // The rows that each row group of a table stores.
+  auto stored = [&](uint64_t oid) {
+    std::vector<size_t> out;
+    db.begin();
+    for (rgv_t rv : rgs_in(db.ss, oid)) {
+      sm3::rg_stats_t stats;
+      REQUIRE(stats_in(db.ss, oid, rv, stats));
+      out.push_back(stats.rows.size());
+    }
+    db.commit();
+    return out;
+  };
+  // 2.
+  std::vector<size_t> n = stored(c);
+  REQUIRE(n.size() == 100);
+  size_t all = 0;
+  for (size_t k : n) {
+    CHECK((k == 3 || k == 4));
+    all += k;
+  }
+  CHECK(all >= 310);
+  CHECK(all <= 350);
+  // 3.
+  REQUIRE(sm3::cat_set_rg_bytes(db.cat, 1) == 0);
+  insert_wide(db, one, 0, 5, 100);
+  while (seal(db.ss, one)) {
+  }
+  CHECK(stored(one) == std::vector<size_t>(5, 1));
+}
+
 // Verify the seal counts a value out of line in TOAST at its own
 // length, not its pointer's (../COLSTORE.md §7).
 // 1. With TOAST on, row groups full at 100 rows' bytes; insert 100
@@ -10450,6 +10536,49 @@ bool soon(const std::function<bool()> &done) {
 }
 
 } // namespace
+
+// Verify that a wait for the sealer ends when the sealer is detached, though
+// a job of its is not done (ISSUE.md 1.14).
+// 1. Lock a table EX, attach a sealer, and queue the table: its job waits
+//    for the lock.
+// 2. A thread waits for the sealer to be idle, and does not end.
+// 3. Detach the sealer: the wait ends.
+TEST_CASE("a detach of the sealer ends a wait for it") {
+  col_db_t db(100);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  insert_rows(db, c, 0, 100);
+  // 1.
+  sm3::session_t *lock = nullptr;
+  REQUIRE(sm3::session_open(db.cat, db.open(), lock) == 0);
+  REQUIRE(sm3::begin(lock, sm1::xctlevel_t::read_committed) == 0);
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(lock, c, sm1::SM_LOCKMODE_EX, t) == 0);
+  sm3::tbl_close(t);
+  attach_sealer(db);
+  sm3::sealer_enqueue(db.cat, c);
+  // 2.
+  std::atomic<bool> ended{false};
+  std::thread waiter([&] {
+    sm3::sealer_wait_idle(db.cat);
+    ended = true;
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  CHECK_FALSE(ended);
+  // 3. In a thread of its own: a detach that waits for the waiter hangs.
+  std::thread detacher([&] { sm3::sealer_detach(db.cat); });
+  const bool done = soon([&] { return ended.load(); });
+  if (!done) {
+    // Neither thread can be joined.
+    MESSAGE("the wait for the sealer did not end");
+    abort();
+  }
+  waiter.join();
+  detacher.join();
+  REQUIRE(sm3::commit(lock) == 0);
+  sm3::session_close(lock);
+}
 
 // Verify that a job of a locked table waits by itself: the sealer does
 // the other tables' jobs meanwhile, and that one once the lock is gone
