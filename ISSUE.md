@@ -2773,9 +2773,8 @@ scripts of mvcc and `rel` have no time zone.
 
 ### 1.81 `CREATE TABLE` gets slower with each table there is
 
-**Closed (2026-12-30): won't fix.** There is little that `sm`
-can do: the cost is in RocksDB, which `sm` gives one column
-family for each table.
+**Closed (2026-12-30): won't fix.** The cost is in RocksDB, and
+`sm` gives it one column family for each table.
 
 **Measured** on the optimized build.
 
@@ -2801,6 +2800,10 @@ serialization and the parsing of this file.
 **Not measured.** No run turned the check or the write off, so
 the share of this file in the cost is not known. Why one
 transaction costs more than autocommit was not found.
+
+**Known upstream.** See
+[RocksDB issue 5117](https://github.com/facebook/rocksdb/issues/5117),
+open since 2019.
 
 **If it ever matters.** Patch RocksDB in `ext/` to skip the
 check or the write, or let tables share column families.
