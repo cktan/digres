@@ -1628,7 +1628,7 @@ reported the null pointers. Only sm0 can express it: `fx` and
 
 ### 1.39 Full-table keyless `ANALYZE` runs `floyd()` and skips interrupt polls
 
-**Open (P3), found by reading at `c5c2f913`.** Three gaps remain
+**Open (P3), in progress since 2026-12-30, found by reading at `c5c2f913`.** Three gaps remain
 in `sm/sm3/src/analyze/` after issue 1.36:
 
 1. **Full-table keyless sampling.** When `max_slots == slots`
@@ -1669,7 +1669,7 @@ in `sm/sm3/src/analyze/` after issue 1.36:
 
 ### 1.40 `chain_insert()` skips `max_datalen`, missing-CF error, and entry-latch checks
 
-**Open (P3), found by reading at `433d83bb`.** Three validation
+**Open (P3), in progress since 2026-12-30, found by reading at `433d83bb`.** Three validation
 and concurrency gaps exist in the batched entry path of
 [`sm1::chain_insert()`][ch-ins-entries]:
 
