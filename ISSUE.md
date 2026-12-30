@@ -7011,13 +7011,12 @@ the lookups are dg's.
 
 ### dg issue 130: `CREATE SEQUENCE`, `CREATE TABLE AS`, and `SELECT INTO` skip schema `CREATE` privilege checks
 
-**Open (P1), in progress since 2026-12-30, found by reading
-`b47f3b9d`.** A role with no
-`CREATE` privilege on a schema can create sequences and tables in
-that schema, including in `public` (where `PUBLIC` has only
-`USAGE`) or in another role's schema where the caller has neither
-`USAGE` nor `CREATE`. PostgreSQL 18.6 refuses all three with
-`permission denied for schema ...`.
+**Closed 2026-12-30 (was P1), found by reading `b47f3b9d`.** A
+role with no `CREATE` privilege on a schema could create
+sequences and tables in that schema, including in `public` (where
+`PUBLIC` has only `USAGE`) or in another role's schema. It could
+also add a `serial` column to its own table there. PostgreSQL
+18.6 refuses each with `permission denied for schema ...`.
 
 **Cause.** PostgreSQL checks schema `ACL_CREATE` inside
 `DefineRelation()` via `RangeVarGetAndCheckCreationNamespace()`.
@@ -7043,17 +7042,14 @@ Plain `CREATE TABLE` checks `ACL_CREATE` only because
 `transformCreateStmt()` ([`parse_utilcmd.c`][xform-create]) calls
 `RangeVarGetAndCheckCreationNamespace()`.
 
-**What closes it.** Call
-`RangeVarGetAndCheckCreationNamespace(..., NoLock, NULL)` instead
-of `RangeVarGetCreationNamespace()` in
-`smstore_create_sequence()` and `smstore_create_table()` (or
-`create_ctas_internal()`). Note that `ALTER TABLE ... ADD COLUMN
-... SERIAL` calls `DefineSequence()` too: check that a superuser
-or table owner adding a serial column follows PostgreSQL's
-`DefineRelation()` rule. Add tests for unqualified and
-schema-qualified `CREATE SEQUENCE`, `CREATE TABLE AS`, and
-`SELECT INTO` by a role without schema `CREATE` to
-`dg/test/ddl_privs.sh`.
+**The fix.** `smstore_create_sequence()` and
+`smstore_create_table()` use
+`RangeVarGetAndCheckCreationNamespace()`, which asks for
+`CREATE` on the schema.
+
+**Test.** `dg/test/ddl_privs.sh`: each statement refused and then
+allowed, in another role's schema and in `public`. PostgreSQL 18.6
+gives the same results.
 
 [def-seq]: dg/src/backend/commands/sequence.c#L69
 [create-seq]: dg/src/backend/access/sm/smstore.c#L2644

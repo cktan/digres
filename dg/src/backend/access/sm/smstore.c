@@ -2476,10 +2476,13 @@ ObjectAddress smstore_create_table(CreateStmt *stmt) {
   ListCell *l;
 
   bool columnar = check_create_table(stmt);
-  nspoid = RangeVarGetCreationNamespace(stmt->relation);
+  /*
+   * As DefineRelation(), which this stands in for: CREATE on the schema.
+   * A table in pg_temp is made temporary, and a temporary one is in no
+   * other.
+   */
+  nspoid = RangeVarGetAndCheckCreationNamespace(stmt->relation, NoLock, NULL);
   check_system_namespace(stmt->relation->relname, nspoid);
-  /* A table in pg_temp is temporary, and a temporary one is in no other. */
-  RangeVarAdjustRelationPersistence(stmt->relation, nspoid);
   temp = stmt->relation->relpersistence == RELPERSISTENCE_TEMP;
   if (!temp && stmt->oncommit != ONCOMMIT_NOOP)
     ereport(ERROR, (errcode(ERRCODE_INVALID_TABLE_DEFINITION),
@@ -2645,7 +2648,8 @@ ObjectAddress smstore_create_sequence(CreateSeqStmt *stmt) {
     ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
                     errmsg("a sequence counts up from 1 or more, by 1 or "
                            "more, yet")));
-  nspoid = RangeVarGetCreationNamespace(stmt->sequence);
+  /* CREATE on the schema, asked before IF NOT EXISTS, as PostgreSQL does. */
+  nspoid = RangeVarGetAndCheckCreationNamespace(stmt->sequence, NoLock, NULL);
   check_system_namespace(name, nspoid);
   if (stmt->if_not_exists && OidIsValid(smstore_relation_oid(name, nspoid))) {
     ereport(NOTICE, (errcode(ERRCODE_DUPLICATE_TABLE),

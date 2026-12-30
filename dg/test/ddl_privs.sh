@@ -1,8 +1,9 @@
 # Copyright (c) 2026 CK Tan
 # SPDX-License-Identifier: MIT
 
-# Verify that a foreign key and ALTER SEQUENCE ... OWNED BY ask for the
-# privileges that PostgreSQL asks for (../ISSUE.md, dg issue 128).
+# Verify that a foreign key, ALTER SEQUENCE ... OWNED BY, and each way to
+# make a table or a sequence ask for the privileges that PostgreSQL asks
+# for (../ISSUE.md, dg issues 128 and 130).
 # 1. Make a table and a sequence, a table that a role may refer to, and one
 #    that another role owns. The first role owns a table of its own.
 # 2. A session reads the first table, and holds its transaction open.
@@ -14,6 +15,11 @@
 #    table: their sequences are that role's, which draws from them, and
 #    drops the table with them.
 # 6. The superuser may not link a sequence and a table of two owners.
+# 7. A role with no CREATE on a schema is refused a sequence, CREATE TABLE
+#    AS, SELECT INTO and a serial column there, by name and by search_path,
+#    also with IF NOT EXISTS for a sequence that exists.
+# 8. It makes a temporary table with CREATE TABLE AS, and, given CREATE,
+#    each of the things it was refused.
 # Sourced by server.sh, using its server and held sessions.
 
 local_psql -v ON_ERROR_STOP=1 \
@@ -69,3 +75,34 @@ pr_as pr_other 'DROP TABLE' 'drop table pr_o'
 pr_as none 'DROP ROLE' 'drop table pr_mine, pr_may, pr_t' \
   'drop sequence pr_s' 'revoke all on schema public from pr_none' \
   'drop role pr_none, pr_other'
+
+local_psql -v ON_ERROR_STOP=1 \
+  -c 'create role pr_low' -c 'create schema pr_sch' \
+  -c 'grant usage on schema pr_sch to pr_low' \
+  -c 'create sequence pr_sch.has' \
+  -c 'create table pr_sch.own (a int)' \
+  -c 'alter table pr_sch.own owner to pr_low' >> "$work/pr.log" 2>&1 ||
+  fail "ddl privileges: setup of pr_low"
+
+no="ERROR:  permission denied for schema pr_sch"
+pr_as pr_low "$no" 'create sequence pr_sch.s'
+pr_as pr_low "$no" 'create sequence if not exists pr_sch.has'
+pr_as pr_low "$no" 'create table pr_sch.t as select 1 a'
+pr_as pr_low "$no" 'create table pr_sch.t as select 1 a with no data'
+pr_as pr_low "$no" 'select 1 a into pr_sch.t'
+pr_as pr_low "$no" 'alter table pr_sch.own add column s serial'
+pr_as pr_low "$no" 'create view pr_sch.v as select 1 a'
+no="ERROR:  permission denied for schema public"
+pr_as pr_low "$no" 'create sequence pr_low_s'
+pr_as pr_low "$no" 'create table pr_low_t as select 1 a'
+pr_as pr_low "$no" 'select 1 a into pr_low_t'
+pr_as pr_low 'SELECT 1' 'create temp table pr_tmp as select 1 a'
+local_psql -v ON_ERROR_STOP=1 -c 'grant create on schema pr_sch to pr_low' \
+  >> "$work/pr.log" 2>&1 || fail "ddl privileges: grant to pr_low"
+pr_as pr_low 'CREATE SEQUENCE' 'create sequence pr_sch.s'
+pr_as pr_low 'SELECT 1' 'create table pr_sch.t as select 1 a'
+pr_as pr_low 'SELECT 1' 'select 1 a into pr_sch.u'
+pr_as pr_low 'ALTER TABLE' 'alter table pr_sch.own add column s serial'
+pr_as none 'DROP ROLE' 'drop table pr_sch.t, pr_sch.u, pr_sch.own' \
+  'drop sequence pr_sch.s, pr_sch.has' 'drop schema pr_sch' \
+  'drop role pr_low'

@@ -15079,3 +15079,13 @@ measures of the moves into ty, steps 458 to 464.
 - **Left**: `GRANT ... ON PARAMETER`, which digres cannot keep,
   still fails with that error, `0A000`.
 - **Test**: `test/param_privs.sh`, in group 4 of `server.sh`.
+
+## 547. Every new table and sequence checks CREATE on its schema
+
+- **Was**: `CREATE SEQUENCE`, `CREATE TABLE AS`, `SELECT INTO` and
+  an added `serial` column asked for no `CREATE` on the schema (dg
+  issue 130 in ISSUE.md).
+- **Now**: `smstore_create_sequence()` and
+  `smstore_create_table()` look the schema up with
+  `RangeVarGetAndCheckCreationNamespace()`.
+- **Test**: `test/ddl_privs.sh`, in group 4 of `server.sh`.
