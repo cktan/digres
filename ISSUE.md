@@ -6281,8 +6281,8 @@ mvcc and rel cannot express it.
 
 ### dg issue 125: `TRUNCATE` that loses a race to `DROP` gives an internal error
 
-**Open (P3), reproduced at `6309bb4a`.** A statement that finds a
-table by its name, and then reads its form by oid, fails with
+**Open (P3), in progress since 2026-12-30, reproduced at
+`6309bb4a`.** A statement that finds a table by its name, and then reads its form by oid, fails with
 `cache lookup failed for relation N` if another session drops the
 table between the two. That is an internal error (`XX000`), where
 the user expects `relation "kt" does not exist`.
