@@ -68,8 +68,8 @@ estimate in those documents.
 - A btree index fixes q3's probe, not its row reads by key in
   RocksDB (`MultiGet`).
 - With RocksDB at zero cost, q3 would still be about 1.24 times
-  PostgreSQL's instructions ([`PERF.md`](PERF.md), "What parity
-  requires").
+  PostgreSQL's instructions (`git show ea896e29:PERF.md`,
+  "What parity requires").
 - The known route to parity is a table's rows in sm's own pages,
   with RocksDB below for the WAL and page storage. The user
   dropped it on 2026-11-09, as a redesign of the row store.
@@ -123,15 +123,7 @@ simple-update) at 1, 8 and 32 clients, and a trial of
 (`sm/sm1/src/env.cc:357`). It is expected to help with many
 clients, and is not tested.
 
-## 5. Not yet told to the user
-
-- [`PERF.md`](PERF.md) says a `Get` looks the index block up in
-  the block cache. sm1 does not set
-  `cache_index_and_filter_blocks`, whose default is false, so
-  the table reader probably holds the index block instead.
-  Confirm this before correcting the document.
-
-## 6. Where to look in the code
+## 5. Where to look in the code
 
 - `dg/src/backend/access/sm/smstore.c`: `open_probe()` opens an
   index probe; `tree_kind()` reads the index kind from the access
@@ -152,9 +144,8 @@ clients, and is not tested.
 - The first machine's shell exports `DEBUG=1`, which makes a
   plain `make` build `-O1`. If the new one does too, use
   `env -u DEBUG` for a benchmark build.
-- [`bench/run.sh`](bench/run.sh) times q0 to q4. It needs both
-  servers running, with `DG_PORT` and `PG_PORT` set. It drops and
-  loads the database `bench` again.
+- [`bench/suites/rowstore/run.sh`](bench/suites/rowstore/run.sh)
+  is the row store benchmark. It starts its own servers.
 - On the first machine (aarch64, WSL2, 12 CPUs) `perf stat` had
   no package for the kernel. `valgrind` was installed.
 - Uncommitted there when this was written, and not part of this

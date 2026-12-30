@@ -17,7 +17,6 @@
 #                       each in build/test-logs (test.sh); make test-ty,
 #                       test-sm, test-sq, test-aa or test-dg, one part's
 #   make -j4 tsan       digres under the thread sanitizer, and its tests
-#   make -j4 bench      the release build, then bench/run.sh
 #   make format         clang-format 22 on ty, sm, sq and aa
 #   make clean          remove every part's build directory
 #
@@ -54,10 +53,6 @@ $(TESTDIRS):
 tsan: ext
 	$(MAKE) -C dg tsan
 
-bench: ext
-	$(MAKE) -C dg release
-	bench/run.sh
-
 # PostgreSQL 18.6 for the tests and the benchmark, and RocksDB; once.
 ext:
 	$(MAKE) -C ext
@@ -83,4 +78,4 @@ $(CLEANDIRS):
 	$(MAKE) -C $(@:clean-%=%) clean
 
 .PHONY: $(TESTDIRS) $(CLEANDIRS) $(FORMATDIRS)
-.PHONY: all ext test tsan bench format check-clang-format clean
+.PHONY: all ext test tsan format check-clang-format clean

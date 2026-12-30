@@ -20,7 +20,7 @@ cost.
 
 Each index kind is good at one half
 ([`BTREEINDEX.md`](BTREEINDEX.md#10-what-a-tree-costs) §10,
-[`../LSM_DECISIONS.md`](../LSM_DECISIONS.md)):
+`git show ea896e29:LSM_DECISIONS.md`):
 
 | | an LSM Index | a tree |
 | --- | --- | --- |

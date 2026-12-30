@@ -5,7 +5,7 @@ the sm storage stack (`sm/`). DG keeps PG's wire protocol,
 analyzer, planner, and executor. It replaces the process model,
 storage engine, transaction manager, catalog, and authentication
 layer. It moves the operations of the SQL types into a library,
-`ty/`. [`PERF.md`](PERF.md) measures how fast DG runs against PG.
+`ty/`. [`bench/DIARY.md`](bench/DIARY.md) records how fast DG runs against PG.
 
 > **Roles, authentication, and authorization are redone.** DG
 > does not keep PG's role and privilege machinery. A new

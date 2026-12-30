@@ -276,7 +276,7 @@ Assume the role of Andy Pavlo, the Database Professor from CMU.
   without it, `-O3 -DNDEBUG`. The debug `dg/build/digres`
   links sm as built, as its `--build` shows. Run benchmarks on the optimized build,
   `dg/build/digres-release` (`make -C dg release -j4`, sm
-  `-O3 -DNDEBUG`), as `bench/run.sh` does.
+  `-O3 -DNDEBUG`), as the suites in `bench/suites/` require.
 
 - **Performance gate: manual, on one machine.** Development is on
   many machines, with different processors and disks, so their

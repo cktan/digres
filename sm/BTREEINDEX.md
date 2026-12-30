@@ -1359,7 +1359,7 @@ what would close the rest (§12.2).
 ### 10.2 Against PostgreSQL
 
 `../bench/run.sh`'s q1 to q3 on `usertable`, 10,000 rows, one
-client ([`../PERF.md`](../PERF.md)). Latency over PostgreSQL's:
+client (`git show ea896e29:PERF.md`). Latency over PostgreSQL's:
 
 | Query | an LSM Index | a tree |
 | --- | --- | --- |
@@ -1384,7 +1384,7 @@ Writes and loads, from the old bench
 
 - **The goal, 1.5× of PostgreSQL's instructions, is met by q1
   and q2, not by q3.** q3's gap is a row's read, mostly RocksDB's
-  `MultiGet` ([`../PARITY.md`](../PARITY.md#4-prognosis) §4,
+  `MultiGet` (`git show ea896e29:PARITY.md`, "Prognosis",
   [`NEXT.md`](NEXT.md#1-next) §1).
 - **A load is 5.6 times an LSM Index's on that machine**, against
   1.5 in §10.1, on both builds, and why is not known. Its profile

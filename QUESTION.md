@@ -111,8 +111,8 @@ sought. Instructions a statement:
 
 **Recommendation, not built:** D, once you approve the cost. It
 holds disk for a bounded time, which CLAUDE.md says to ask about
-first. Until then A stays. `LSM_DECISIONS.md` §4.4 has the
-details.
+first. Until then A stays. `git show ea896e29:LSM_DECISIONS.md` §4.4
+has the details.
 
 ## 8. A delete older than the seal: how it hides the delta row (2026-11-22)
 

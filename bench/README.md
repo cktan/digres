@@ -7,8 +7,7 @@ environment variables are.
 
 | Where | What it holds |
 |---|---|
-| `run.sh`, `perf.sh` | the two main entry points; `lib.sh` and `judge.py` serve `perf.sh` |
-| `queries/` | the queries and the data of `run.sh` |
+| `perf.sh` | the performance gate; `lib.sh` and `judge.py` serve it |
 | `micro/` | scripts that measure the cost of one code path |
 | `leak/` | long runs and the search for memory leaks |
 | `suites/` | the cases of the gate, and the larger suites |
@@ -21,9 +20,8 @@ environment variables are.
 
 - Use the optimized build, `dg/build/digres-release`
   (`make -C dg release -j4`): a debug build's number measures
-  the build. `run.sh` refuses a debug build of either side: a
-  server whose `debug_assertions` is on, or a digres whose
-  `--build` is not a release's.
+  the build. The scripts of `suites/` and `perf.sh` refuse a
+  digres whose `--build` is not a release's.
 - Use PostgreSQL 18.6 in `../ext/pg18.6/install`, optimized,
   and its `pgbench` and `psql`: `make` builds them
   ([`../ext/Makefile`](../ext/Makefile)).
@@ -122,45 +120,16 @@ The gate has limits of its own:
   it.
 - Both servers share the machine with `pgbench`.
 
-## 3. Query throughput: run.sh
+## 3. The row store benchmark
 
-`run.sh` is the main benchmark. It times five queries with
-`pgbench`: prepared statements, one client, `Q_SECONDS` (10)
-for each. It prints a table of digres against PostgreSQL.
+[`suites/rowstore/`](suites/rowstore/README.md) is the main
+benchmark: it compares digres with PostgreSQL 18 on single-row
+statements. It starts its own servers.
 
 ```
-DG_PORT=5432 PG_PORT=5433 bench/run.sh
-DG_PORT=5432 PG_PORT=5433 make -j4 bench   # from the top
+make -C dg release -j4
+bench/suites/rowstore/run.sh
 ```
-
-`make bench` builds `dg/build/digres-release`, then runs
-`run.sh`. Both servers must run before you start it. The run
-does these steps on each server:
-
-1. Load the data again: `queries/load.sql`.
-2. Run q0 and q4, which use no secondary index.
-3. Make the regular indexes: `mkregidx.sql`.
-4. Run q1 to q3.
-5. Make the B-tree indexes: `mkbtidx.sql`.
-6. Run q1 to q3 again.
-
-A regular index is an LSM index: it keeps each entry as a
-RocksDB key. A B-tree index is a B-link tree whose pages are
-RocksDB values ([`../sm/BTREEINDEX.md`](../sm/BTREEINDEX.md)).
-[`../PERF.md`](../PERF.md) has the results, against PostgreSQL
-18, MyRocks and InnoDB.
-
-| File | What it measures |
-|---|---|
-| `q0-pkget.sql` | one row by the primary key |
-| `q1-sk10.sql` | a count by `lastname`: about 10 rows |
-| `q2-sk180.sql` | a count by `state = 'CA'`: about 200 rows |
-| `q3-skfetchrow.sql` | `phone` by `lastname`: an index, then each row |
-| `q4-seqscan.sql` | a sum over the whole table: a sequential scan |
-
-These files are in `queries/`. The data is `usertable.csv.gz`,
-10,000 users. `gen.py` writes it, the same each time. The results of past runs on GCP are in
-`results/`.
 
 ## 4. Cost of one code path
 

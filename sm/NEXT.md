@@ -532,7 +532,7 @@ item points.
      rows in sm's own pages (2026-11-09).
    - For lsm indexes, the default, q1 to q3 are 1.45, 3.08 and
      2.34 times PostgreSQL's
-     ([`../LSM_DECISIONS.md`](../LSM_DECISIONS.md) §5, §6). Their
+     (`git show ea896e29:LSM_DECISIONS.md` §5, §6). Their
      leftovers are dropped with the item: RocksDB's own cost of
      an entry and a probe, one cursor a scan, and an entry that
      is all key ([`LSMINDEX.md`](LSMINDEX.md#8-the-kind-of-an-index)
