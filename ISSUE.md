@@ -6365,9 +6365,9 @@ it, as the weaker lock was dg's.
 
 ### dg issue 127: `RENAME` and `DROP` lock a table before they check its owner
 
-**Open (P2), reproduced at `84a961cb`.** A role that does not own
-a table can wait for its lock X with `ALTER TABLE ... RENAME` or
-`DROP TABLE`. While it waits behind a long reader, every new
+**Open (P2), in progress since 2026-12-30, reproduced at
+`84a961cb`.** A role that does not own a table can wait for its
+lock X with `ALTER TABLE ... RENAME` or `DROP TABLE`. While it waits behind a long reader, every new
 reader of the table waits behind it. So a role with no privilege
 can hold up a table that it cannot read.
 
