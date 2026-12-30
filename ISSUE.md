@@ -2372,8 +2372,8 @@ at about half of PostgreSQL's tps, from CPU cost.
 
 ### 2.17 After `VACUUM`, a small hot table gets a sequential scan
 
-**Open (P2), partly fixed 2026-12-28.** digres scanned
-`pgbench_branches` sequentially after `VACUUM`, and tpcb-like
+**Open (P2), partly fixed 2026-12-28, in progress since
+2026-12-30.** digres scanned `pgbench_branches` sequentially after `VACUUM`, and tpcb-like
 loses 20% to 30% of its throughput.
 
 **Reproduce.** Load `pgbench` at scale 100. Run `explain` of
@@ -2542,7 +2542,7 @@ words, and skip a chunk with no dead row.
 
 ### 2.21 RocksDB keeps gigabytes of WAL after a bulk load
 
-**Priority: P2. Open.**
+**Priority: P2. Open, in progress since 2026-12-30.**
 
 After a bulk load, digres keeps the load's RocksDB log files.
 They stay until a restart, and `CHECKPOINT` does not remove
@@ -2593,7 +2593,7 @@ measure the cost on a write load first.
 
 ### 2.22 Inserts at 64 clients are slower than PostgreSQL
 
-**Priority: P2.**
+**Priority: P2. Open, in progress since 2026-12-30.**
 
 At 1 client digres inserts faster than PostgreSQL 18. At 64
 clients it is slower.
