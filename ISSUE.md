@@ -2565,8 +2565,8 @@ Count both builds on the same day, with the same client.
 
 ### 2.16 A commit's sync takes 1.3 ms, because the log file grows
 
-**Open (P1), partly fixed 2026-12-27.** A digres commit that
-waits on the disk is far slower than PostgreSQL's. The cause is
+**Open (P1), partly fixed 2026-12-27, in progress since
+2026-12-30.** A digres commit that waits on the disk is far slower than PostgreSQL's. The cause is
 in how RocksDB's log uses the file, not in sm.
 
 **Cause.** Each `fdatasync` of a growing file also commits the
