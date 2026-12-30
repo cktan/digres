@@ -2726,6 +2726,18 @@ already guard against zero. No SQL failure was observed.
 **What closes it.** Return false for zero before waiting.
 Test zero and an absent nonzero ID with no timers armed.
 
+### 1.78 FX still uses packed flags for computed values
+
+**Open (P3). Found by inspection 2026-12-30.** The repository
+rules require a byte per computed flag. The earlier review
+of insert costs noted this in passing. The fix for ty did
+not cover FX.
+
+**What closes it.** Replace `std::vector<bool>` with
+`std::vector<uint8_t>` in [fx_text.cc](fx/src/fx_text.cc)
+and in `test_dec.cc`, `test_fx.cc` and `test_join.cc`
+under `fx/test/`. Check the FX and digres suites.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
@@ -7410,6 +7422,96 @@ nothing.
 
 **Test.** `dg/test/expression_reread.sql`, whose output is that
 of PostgreSQL 18.6.
+
+### dg issue 134: a reload skips a repaired log directory
+
+**Open. Reproduced 2026-12-30.** A second reload leaves
+the server writing to the old file indefinitely when both
+automatic rotation limits are zero.
+
+1. Enable the logging collector. Set `log_rotation_age` and
+   `log_rotation_size` to zero.
+2. Set `log_directory` to `new/log` with no `new` directory.
+3. Reload. Wait for the message that the file cannot open.
+4. Create both directories under the data directory.
+5. Reload again. The old file records both reloads.
+   `SHOW log_directory` gives `new/log`, which stays empty.
+6. Call `pg_rotate_logfile()`. The new file appears.
+
+[logfile_reload()](dg/src/backend/utils/error/logfile.c)
+stores the new settings before it tries the new file.
+After a failure it compares the next request with those
+settings, so it sees no change.
+
+**What closes it.** Retry a pending change on reload until
+the switch succeeds. Test both the failure and the retry.
+
+### dg issue 135: log rotation reports success if redirection fails
+
+**Open. Found by inspection 2026-12-30.**
+[logfile_rotate_locked()](dg/src/backend/utils/error/logfile.c)
+sets the byte count from the new file before `dup2()`.
+If redirection fails, the function logs the error, records
+the new file as active and returns true. The old descriptor
+still receives the messages. Startup also treats this as a
+successful switch.
+
+**What closes it.** Publish the new state only after the
+switch succeeds. On failure, close the new descriptor and
+return false. Test that a failed switch keeps the old state.
+
+### dg issue 136: a change to column writes skips their tests
+
+**Open. Reproduced 2026-12-30** with the selector from
+[test.sh](test.sh). The earlier fix for the sampler covered
+only the analysis directory.
+
+1. Give `--changed` only `sm/sm3/src/table/table.cc`.
+2. Observe that sm3, rel and dg select only row tests.
+3. Substitute `sm/sm3/src/analyze/sample.cc`. All three
+   now select both stores.
+
+[table.cc](sm/sm3/src/table/table.cc) implements `col_write()`
+and `col_read()`. The row selection excludes
+[test_colstore.cc](sm/sm3/test/test_colstore.cc), including
+the concurrent update tests that use `col_write_hook`.
+
+**What closes it.** Select both stores for this shared file.
+Check the selection with this path alone.
+
+### dg issue 137: ON UPDATE leaves a stored generated column stale
+
+**Open (P1). Reproduced 2026-12-30.** A later statement
+reads the wrong value. A unique index on the generated
+column then accepts rows whose expressions are equal.
+
+```sql
+CREATE TABLE t (
+  id int PRIMARY KEY, x int,
+  v int DEFAULT 0 DEFAULT 1 ON UPDATE,
+  g int GENERATED ALWAYS AS (v + 1) STORED UNIQUE
+);
+INSERT INTO t(id,x) VALUES (1,1);
+UPDATE t SET x = 2 RETURNING v,g;
+INSERT INTO t(id,x,v) VALUES (2,1,1);
+SELECT id,v,g,v+1 FROM t ORDER BY id;
+```
+
+The update returns `(1,1)` instead of `(1,2)`. The insert
+succeeds. Both rows have `v = 1`, but their stored values
+of `g` are 1 and 2. An explicit `SET v = 1` recomputes
+`g` correctly after the second row is removed.
+
+The same stale value occurs with `ON CONFLICT (id) DO UPDATE
+SET x = 2`. The
+[rewriter](dg/src/backend/rewrite/rewriteHandler.c)
+adds the implicit assignment to the target list. It does
+not add it to the set of updated columns there.
+
+**What closes it.** Include implicit writes when deciding
+which stored expressions to recompute. Test both update
+paths, a later read and the unique constraint. Check how
+to detect and repair rows already affected.
 
 ## 4. RocksDB: known issues
 
