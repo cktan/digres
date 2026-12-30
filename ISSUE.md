@@ -2687,7 +2687,7 @@ from PostgreSQL here, scale the intermediate products.
 
 ### 1.76 The ACL reader keeps malformed items
 
-**Open. Reproduced 2026-12-30** with the aa library source.
+**Open, in progress since 2026-12-30. Reproduced 2026-12-30** with the aa library source.
 The [ACL tests](aa/test/test_acl.cc) say to stop at the
 first malformed item and keep only the preceding items.
 
@@ -2708,7 +2708,7 @@ ACL tests and verify that the first item stays unchanged.
 
 ### 1.77 Cancelling timer ID zero waits forever
 
-**Open. Reproduced 2026-12-30** in sm0.
+**Open, in progress since 2026-12-30. Reproduced 2026-12-30** in sm0.
 [sm_sys.h](sm/sm0/include/sm_sys.h) reserves zero and says
 that cancellation returns false for an absent ID.
 
