@@ -2267,8 +2267,8 @@ and `0`, as PostgreSQL says they are equal.
 
 ### 1.57 No target runs sm1, sm2 and sm3 under the address sanitizer
 
-**Open (P3), found by a review of `sm/` at `40acb604`.** `make
-test` of sm0 runs its tests under the address and UB sanitizers
+**Open (P3), in progress since 2026-12-30, found by a review of
+`sm/` at `40acb604`.** `make test` of sm0 runs its tests under the address and UB sanitizers
 too. sm1, sm2 and sm3 have no such target, only `tsan`. The
 review ran all three by hand. The code of `sm/` had no report,
 but two tests are at fault:
