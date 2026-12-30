@@ -15143,3 +15143,11 @@ measures of the moves into ty, steps 458 to 464.
   their own `fcinfo` to `jsonb_numeric()`, and return NULL if it
   sets `isnull`.
 - **Test**: `test/select_jsonb_numbers.sql`.
+
+## 552. An index-only scan gives a stored -0 back
+
+- **Was**: an index's key folds `-0` into `0`, and an index-only
+  scan printed `0` (issue 1.56 in ISSUE.md).
+- **Now**: sm flags the entry, and the scan reads its row. dg is
+  unchanged.
+- **Test**: `test/negative_zero.sql`.

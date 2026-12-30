@@ -1520,8 +1520,9 @@ int idx_scan_seek(index_scan_t* scan, const bound_t& lo);
 /*
  * The key columns of the entry idx_scannxt last returned, one
  * datum and null flag per column, as idx_scan takes them: 0; 1 if
- * the key does not give them back -- it was cut, or a column's key
- * keeps no datum (key_decodable) -- and the row has them; -1 on
+ * the key does not give them back -- it was cut, a column's key
+ * keeps no datum (key_decodable), or a float is -0 -- and the row has them;
+ * -1 on
  * error. A by-reference datum is valid until the next call on the
  * cursor.
  */

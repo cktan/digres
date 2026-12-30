@@ -506,7 +506,9 @@ what it gets ([`LSMINDEX.md`](LSMINDEX.md#24-cut-keys) §2.4).
 ### 5.4 An index-only scan
 
 **WARNING: a cut entry's row is always read, on any leaf.** A cut
-key does not give its columns back.
+key does not give its columns back. An entry whose float column
+is `-0` has the cut flag too, as its key gives back `0`
+([`LSMINDEX.md`](LSMINDEX.md#24-cut-keys) §2.4).
 
 An index-only scan skips an entry's row only when all of these
 hold:

@@ -134,8 +134,10 @@ int page_insert_bytes(const page_view_t &v, std::string_view key,
  * entry, and clear page_all_visible, laid out anew in out with its
  * version moved: true; false if neither changes anything, out
  * untouched. No entry is decoded: a bit changes in the page's bytes.
+ * flags are set in the entry's first value byte besides.
  */
-bool page_mark_in_doubt(const page_view_t &v, size_t i, std::string &out);
+bool page_mark_in_doubt(const page_view_t &v, size_t i, std::string &out,
+                        uint8_t flags = 0);
 
 /*
  * Insert key, with value, into page, which page_insert found full,

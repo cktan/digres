@@ -115,8 +115,9 @@ int tree_insert_unique(
  * changes a key, after the row's write (../BTREEINDEX.md §9): the latch
  * orders it against vacuum, which judges a leaf latched before it
  * clears an entry's mark or sets the bit.
+ * flags are added to the entry's first value byte.
  */
-int tree_mark_in_doubt(tree_t &tree, std::string_view key);
+int tree_mark_in_doubt(tree_t &tree, std::string_view key, uint8_t flags = 0);
 
 /*
  * Remove key, if the tree has it and keep(key, value) says no, under

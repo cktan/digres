@@ -43,7 +43,10 @@ Three rules follow, and they apply to every type below.
   is an optimization rather than a requirement. Every type but
   `bpchar` has one (§3.5); a float's gives back the datum its
   key keeps, `0` for `-0` and the quiet NaN for any NaN (§3.3),
-  which PostgreSQL calls equal to the original.
+  which PostgreSQL calls equal to the original. PostgreSQL prints
+  `-0` as `-0`, so an entry whose float is `-0` has the cut flag:
+  an index-only scan reads its row
+  ([`../LSMINDEX.md`](../LSMINDEX.md#24-cut-keys) §2.4).
 - **Where PostgreSQL calls two datums equal, they may share a
   key.** That is agreement with PostgreSQL, not a collision.
   `-0.0` and `0.0` are the case that comes up.

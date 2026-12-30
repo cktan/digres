@@ -198,10 +198,12 @@ int page_insert_bytes(const page_view_t &v, std::string_view key,
 }
 
 /* Mark an entry in doubt in a page's bytes; see page.h. */
-bool page_mark_in_doubt(const page_view_t &v, size_t i, std::string &out) {
+bool page_mark_in_doubt(const page_view_t &v, size_t i, std::string &out,
+                        uint8_t flags) {
   std::string_view value = i < v.count() ? v.value(i) : std::string_view();
   bool mark = !value.empty() && !entry_in_doubt(value);
-  if (!mark && 0 == (v.flags() & page_all_visible)) {
+  bool add = !value.empty() && 0 != (flags & ~static_cast<uint8_t>(value[0]));
+  if (!mark && !add && 0 == (v.flags() & page_all_visible)) {
     return false;
   }
   std::string_view old = v.bytes();
@@ -213,6 +215,9 @@ bool page_mark_in_doubt(const page_view_t &v, size_t i, std::string &out) {
   }
   if (mark) {
     p[value.data() - old.data()] |= static_cast<char>(entry_indoubt);
+  }
+  if (add) {
+    p[value.data() - old.data()] |= static_cast<char>(flags);
   }
   return true;
 }

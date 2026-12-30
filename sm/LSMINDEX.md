@@ -233,6 +233,12 @@ only an entry's columns can be cut.
 - **A key is never hashed.** A hash keeps equality and destroys
   order. An index that cannot serve a range or an `ORDER BY` is
   not worth having.
+- **A float `-0` is flagged too.** Its key is that of `0`, but
+  PostgreSQL prints it as `-0`. The flag says that a scan must
+  read the row, and the key stays whole. A unique index takes
+  the flag as well. An `UPDATE` between `0` and `-0` rewrites the
+  entry, though the two compare equal. A tree's entry keeps the
+  flag once set, as an older version of the row can be `-0`.
 
 ## 3. Entries
 
@@ -493,7 +499,9 @@ An entry is MVCC, so a scan needs no row to decide visibility.
   columns. `tbl_idx_value_schema` gives its schema. It decodes
   the cut flag alone, and only of a key as long as a cut one: a
   cut key's columns take the whole budget (§2.4), so a shorter key
-  is whole. `idx_scan_row` decodes the row's key at its first ask,
+  is whole. `idx_scan_key` decodes the flag of a shorter key only
+  when a float column is zero, for a `-0` (§2.4). A primary
+  key's float zero always returns 1. `idx_scan_row` decodes the row's key at its first ask,
   as a view into the value. A keyless table's `_id` is
   decoded at once, as `idx_scannxt` returns it.
 - The entry never holds a TOAST pointer (§7.8), so an index-only

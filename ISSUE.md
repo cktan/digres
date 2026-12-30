@@ -2251,23 +2251,22 @@ runs one call at a time.
 
 ### 1.56 An index-only scan gives `0` for a stored `-0`
 
-**Open (P3), in progress since 2026-12-30, found by a review of `sm/` at `40acb604`, and
-reproduced in SQL.** A `float4` or `float8` column holds `-0`. A
-sequential scan prints `-0`, and an index-only scan prints `0`.
+**Fixed 2026-12-30 (was P3), found by a review of `sm/` at
+`40acb604`.** A `float4` or `float8` column holds `-0`. A
+sequential scan printed `-0`, and an index-only scan printed `0`.
 PostgreSQL prints `-0` from both.
 
-**Cause.** [`float_key()`][float-key] writes one key for `-0`
-and `0`, as PostgreSQL says they are equal.
-[`TYPE.md`](sm/sm2/TYPE.md) §1 states that the key gives back
-`0`. An index-only scan then returns the value of the key.
+**Cause.** `float_key()` writes one key for `-0` and `0`, as
+PostgreSQL says they are equal.
 
-**What closes it.** One of two, for the user to choose:
+**The fix.** An entry with a `-0` has the cut flag, so a scan
+reads its row ([`sm/LSMINDEX.md`](sm/LSMINDEX.md#24-cut-keys)
+§2.4). An `UPDATE` between `0` and `-0` rewrites the entry. An
+index made before the fix needs a `REINDEX`.
 
-- State the difference in `dg/UNSUPPORTED.md`. It costs nothing.
-- Read the row when a decoded float is 0. An index-only scan of
-  a column with many zeros then reads many rows.
-
-[float-key]: sm/sm2/src/type/float.cc#L103
+**Test.** `sm/sm2/test/test_index.cc` and
+`dg/test/negative_zero.sql`, whose output is that of PostgreSQL
+18.6.
 
 ### 1.57 No target runs sm1, sm2 and sm3 under the address sanitizer
 
