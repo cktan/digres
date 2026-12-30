@@ -295,6 +295,36 @@ TEST_CASE("to_char of numbers prints what PostgreSQL printed") {
   CHECK(n > 6000);
 }
 
+// Verify that EEEE writes every place of a long format, for each type: an
+// int8's text was once cut at the size of a buffer, or written past it.
+// 1. Formats of 0 to 500 places, over the sizes a buffer may have.
+// 2. A positive and a negative number of each type: the sign, the digits,
+//    a zero for each place that is left, and the exponent.
+// 3. The longest digits of an int8 before the zeros.
+TEST_CASE("to_char with EEEE writes every place of a long format") {
+  // 1. The formats.
+  for (size_t places : {0,  1,  18, 19, 60,  88,  89,  90,  91,  92,  93,
+                        94, 95, 96, 97, 120, 121, 122, 123, 127, 128, 500}) {
+    const std::string fmt =
+        "9" + (places ? "." + std::string(places, '9') : "") + "EEEE";
+    const std::string rest =
+        (places ? "." + std::string(places, '0') : "") + "e+00";
+
+    CAPTURE(places);
+    // 2. Each type, both signs.
+    for (const char *t : {"i4", "i8", "f4", "f8"}) {
+      CAPTURE(t);
+      CHECK(num_char(t, "1", fmt) == " 1" + rest);
+      CHECK(num_char(t, "-1", fmt) == "-1" + rest);
+    }
+    // 3. The least int8.
+    if (places >= 18) {
+      CHECK(num_char("i8", "-9223372036854775808", fmt) ==
+            "-9.223372036854775808" + std::string(places - 18, '0') + "e+18");
+    }
+  }
+}
+
 // Verify the checks of a number format, the locale, and the errors.
 // 1. Each check of the format, with PostgreSQL's message.
 // 2. D, G, L and S take the host's symbols; a format with none of them

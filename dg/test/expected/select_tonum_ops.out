@@ -52,3 +52,14 @@ SELECT to_char('NaN'::float8, '999TH');
 psql:test/select_tonum_ops.sql:21: ERROR:  "NaN" is not a number
 SELECT to_char(5, 'TH');
 psql:test/select_tonum_ops.sql:22: ERROR:  "." is not a number
+-- EEEE of a long format, for each type: the length, and the text without its zeros.
+SELECT n, length(to_char(1::int8, f)) AS i8, length(to_char((-9223372036854775807)::int8, f)) AS neg, replace(to_char((-9223372036854775807)::int8, f), '0', '') AS digits, to_char(1::int8, f) = to_char(1::int4, f) AS i4, to_char(1::int8, f) = to_char(1::float8, f) AS f8, to_char(1::int8, f) = to_char(1::numeric, f) AS num FROM (SELECT n, '9.' || repeat('9', n) || 'EEEE' AS f FROM (VALUES (20), (60), (95), (130), (500)) w(n)) v;
+  n  | i8  | neg |         digits          | i4 | f8 | num 
+-----+-----+-----+-------------------------+----+----+-----
+  20 |  27 |  27 | -9.2233723685477587e+18 | t  | t  | t
+  60 |  67 |  67 | -9.2233723685477587e+18 | t  | t  | t
+  95 | 102 | 102 | -9.2233723685477587e+18 | t  | t  | t
+ 130 | 137 | 137 | -9.2233723685477587e+18 | t  | t  | t
+ 500 | 507 | 507 | -9.2233723685477587e+18 | t  | t  | t
+(5 rows)
+

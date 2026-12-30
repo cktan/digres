@@ -2298,28 +2298,23 @@ with a hook that throws.
 
 ### 1.59 `to_char()` of a `bigint` with a long `EEEE` format crashes the server
 
-**Open (P1), in progress since 2026-12-30, found by a review of
-`ty/` at `40acb604`, and reproduced in SQL.** Any role that can
-run a `SELECT` can stop the server, and with it every session:
+**Fixed 2026-12-30 (was P1), found by a review of `ty/` at
+`40acb604`.** Any role that can run a `SELECT` could stop the
+server, and with it every session:
 
 ```sql
 SELECT to_char(1::bigint, '9.' || repeat('9', 500) || 'EEEE');
 ```
 
-An optimized and a debug server both abort with `stack smashing
-detected`. PostgreSQL gives the text. `int4`, `float4`, `float8`
-and `numeric` are right.
+`int64_sci()` wrote one `0` for each place of the format into a
+buffer of 96 bytes on the stack, and nothing limits the places.
+It now allocates the text by the places of the format, as
+`float_sci()` does for the other types.
 
-**Cause.** [`int64_sci()`][int64-sci] writes one `0` for each
-place of the format into `char txt[96]`. Nothing limits the
-places. Its caller's `sci[128]` cuts a text that is shorter than
-that.
-
-**What closes it.** Size the text by the places of the format.
-Add formats of 60 to 500 places to `ty/test/test_tochar.cc` and
-to `dg/test/select_tonum_ops.sql`.
-
-[int64-sci]: ty/src/tonum.cc#L883
+Tests: `ty/test/test_tochar.cc`, formats of 0 to 500 places for
+each type, and `dg/test/select_tonum_ops.sql`, whose output is
+PostgreSQL's. The scripts of mvcc and `rel` cannot call
+`to_char()`.
 
 ### 1.60 Each POSIX time zone text stays in memory until the server ends
 

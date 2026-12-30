@@ -20,3 +20,5 @@ SELECT to_char(1, '9V9999999999');
 SELECT to_char(1::int8, '9V9999999999999999999');
 SELECT to_char('NaN'::float8, '999TH');
 SELECT to_char(5, 'TH');
+-- EEEE of a long format, for each type: the length, and the text without its zeros.
+SELECT n, length(to_char(1::int8, f)) AS i8, length(to_char((-9223372036854775807)::int8, f)) AS neg, replace(to_char((-9223372036854775807)::int8, f), '0', '') AS digits, to_char(1::int8, f) = to_char(1::int4, f) AS i4, to_char(1::int8, f) = to_char(1::float8, f) AS f8, to_char(1::int8, f) = to_char(1::numeric, f) AS num FROM (SELECT n, '9.' || repeat('9', n) || 'EEEE' AS f FROM (VALUES (20), (60), (95), (130), (500)) w(n)) v;

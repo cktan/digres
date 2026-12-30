@@ -878,15 +878,16 @@ int int_to_char(int64_t v, const ty_num_format_t *f, const ty_num_locale_t *loc,
 /*
  * An int8 in scientific notation, as digres's numeric_out_sci makes it:
  * the exponent from its digits, and the significand rounded to scale places
- * as a decimal, then "e" and the exponent's sign and 2 digits at least.
+ * as a decimal, then "e" and the exponent's sign and 2 digits at least. The
+ * sign of a positive one is a space. The text is of the alloc function; NULL
+ * if it has no memory.
  */
-void int64_sci(int64_t v, int scale, char *buf, size_t size) {
+char *int64_sci(int64_t v, int scale) {
   char dig[24];
   uint64_t u = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
   int nd = snprintf(dig, sizeof dig, "%llu", (unsigned long long)u);
   int exponent = 0 == v ? 0 : nd - 1;
   ty_dec128_t sig = {(ty_int128_t)v, exponent}, r = sig;
-  char txt[96];
   int pos = 0;
 
   if (scale < 0) {
@@ -894,6 +895,13 @@ void int64_sci(int64_t v, int scale, char *buf, size_t size) {
   }
   if (scale < sig.scale) {
     ty_dec128_round(&sig, scale, &r);
+  }
+  /* a byte a place, and room for the sign, 20 digits, a point and "e+18" */
+  size_t size = (size_t)scale + 64;
+  char *txt = (char *)ty_alloc(size);
+
+  if (nullptr == txt) {
+    return nullptr;
   }
   /* the decimal's text: every place of its scale */
   {
@@ -907,9 +915,7 @@ void int64_sci(int64_t v, int scale, char *buf, size_t size) {
       d[n++] = (char)('0' + (int)(ux % 10));
       ux /= 10;
     } while (ux);
-    if (x < 0) {
-      txt[pos++] = '-';
-    }
+    txt[pos++] = x < 0 ? '-' : ' ';
     if (n <= r.scale) {
       txt[pos++] = '0';
       if (r.scale > 0) {
@@ -941,8 +947,8 @@ void int64_sci(int64_t v, int scale, char *buf, size_t size) {
       txt[pos++] = '0';
     }
   }
-  txt[pos] = '\0';
-  snprintf(buf, size, "%se%+03d", txt, exponent);
+  snprintf(txt + pos, size - (size_t)pos, "e%+03d", exponent);
+  return txt;
 }
 
 /* A float in scientific notation, the sign of a positive one a space. */
@@ -1163,12 +1169,15 @@ int ty_int64_to_char(int64_t v, const ty_num_format_t *f,
         loc, out);
   }
   if (d->flag & F_EEEE) {
-    char sci[128];
+    char *s = int64_sci(v, d->post);
 
-    /* the sign of a positive number is a space */
-    sci[0] = ' ';
-    int64_sci(v, d->post, sci + 1, sizeof sci - 1);
-    return digits_to_char(f, '-' == sci[1] ? sci + 1 : sci, loc, out);
+    if (nullptr == s) {
+      return ty_internal::set_error(TY_ERR_NOMEM, "out of memory");
+    }
+    int rc = digits_to_char(f, s, loc, out);
+
+    ty_free(s);
+    return rc;
   }
   int pre = d->pre;
 
