@@ -1257,6 +1257,7 @@ options are fixed in code, and no caller sets them.
 | `block_size` | store CFs | 16 KB (`store_block_size`), as MyRocks; fixed CFs keep 4 KB | a scan looks up a quarter as many blocks, about 19% off a scan of 566-byte rows; a point read by key was no slower |
 | `data_block_index_type` | store CFs | `kDataBlockBinaryAndHash` | a `Get` jumps to its restart interval by a table of one byte a bucket, and does not search the block's restart points; 0.3 thousand instructions fewer a query on a row read by key; a scan pays nothing |
 | `block_restart_interval` | store CFs | 4 (`store_restart_interval`) | a `Get` reads entries one by one from the restart point; 8.5% fewer instructions a query measured with `MultiGet`; tables grew under 4% |
+| `index_block_restart_interval` | store CFs | 4 (`store_index_restart_interval`) | the search of the index touches fewer lines of memory: a read of 100 scattered rows is 3 to 6% faster, and the index is smaller; other reads stayed within 2% |
 | bloom filter | store CFs | 10 bits a key, on the prefix; `whole_key_filtering` off | whole version keys are never looked up |
 | `prefix_extractor` | store CFs | `sm.prefix.v2` (§6.4) | |
 | `comparator` | store CFs | `sm.store.v2` (§6.3) | |

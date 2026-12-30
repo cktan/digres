@@ -370,6 +370,9 @@ rocksdb::ColumnFamilyOptions store_cf_options(db_t *db, uint64_t storeid) {
       rocksdb::BlockBasedTableOptions::kDataBlockBinaryAndHash;
   // A restart point every few entries, where that index lands.
   bbto.block_restart_interval = store_restart_interval;
+  // And one every few entries of an index block, so that its search reads
+  // fewer lines of memory.
+  bbto.index_block_restart_interval = store_index_restart_interval;
   // Ten bits per key.
   bbto.filter_policy.reset(rocksdb::NewBloomFilterPolicy(10));
   // Whole version keys are never looked up.

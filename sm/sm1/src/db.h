@@ -802,6 +802,13 @@ constexpr size_t store_block_size = 16 << 10;
 constexpr int store_restart_interval = 4;
 
 /*
+ * Entries between an index block's restart points, not RocksDB's 1: the
+ * binary search over the restart points touches fewer lines of memory,
+ * and the index is smaller (../DBMGR.md §10).
+ */
+constexpr int store_index_restart_interval = 4;
+
+/*
  * Options for a fixed CF: RocksDB's defaults, LZ4, its
  * blocks read through cache when one is given.
  */

@@ -4,6 +4,25 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2026-12-30: RocksDB's MultiGet on scattered rows
+
+- **Code:** `main` at `75ddd768`, one setting changed at a time.
+- **Figures:**
+  [`results/20261230-multiget.md`](results/20261230-multiget.md).
+
+### What we learned
+
+- No setting of RocksDB closes the gap of a range by a secondary
+  index. The best of them all give 11% at 1 client.
+- A restart point every 4 entries of an index block gives 3 to
+  6%, and is in.
+- `MultiGet` is 65% of the query. sm and digres's scan are 7%.
+
+### Next
+
+- Nothing. Issue 2.23 is closed as won't fix: a patch of RocksDB,
+  for about 10%, is not worth its upkeep.
+
 ## 2026-12-30: profile of tpcb-like at 64 clients
 
 - **Code:** `main` at `4f2b5142`.

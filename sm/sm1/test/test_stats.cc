@@ -130,6 +130,32 @@ public:
     return out;
   }
 
+  /* The restart interval of the index of each sorted file of the store. */
+  std::vector<uint64_t> index_restart_intervals() {
+    rocksdb::TablePropertiesCollection props;
+    REQUIRE(m_s->db->rdb->GetPropertiesOfAllTables(cf(), &props).ok());
+    std::vector<uint64_t> out;
+    for (const auto &[file, p] : props) {
+      out.push_back(p->index_block_restart_interval);
+    }
+    return out;
+  }
+
+  /* How many of the n rows that load() made under prefix a read finds. */
+  int rows_read(char prefix, int n) {
+    REQUIRE(sm1::begin(m_s, sm1::xctlevel_t::repeatable_read) == 0);
+    int found = 0;
+    for (int i = 0; i < n; i++) {
+      std::string key(1, prefix);
+      sm0::put_be32(key, i);
+      std::string_view data;
+      found += 0 == sm1::read(m_s, m_store, key, data) &&
+               0 == data.compare(0, key.size(), key);
+    }
+    REQUIRE(sm1::commit(m_s) == 0);
+    return found;
+  }
+
   /*
    * The last word of the store's one data block, its restart count,
    * read from the file; the store must be one file of one block,
@@ -671,6 +697,31 @@ TEST_CASE("a store's data blocks restart every store_restart_interval") {
   CHECK((n + sm1_internal::store_restart_interval - 1) /
             sm1_internal::store_restart_interval ==
         (f.sole_block_restarts() & 0x7fffffffu));
+}
+
+TEST_CASE("a store's index blocks restart every "
+          "store_index_restart_interval") {
+  // Verify a store CF writes a restart point every
+  // store_index_restart_interval entries of an index block, not at each
+  // entry, as RocksDB does, and finds its rows by such an index
+  // (ISSUE.md 2.23).
+  // 1. Load about 450 KB of rows and flush: each file has the interval.
+  // 2. So has each file after compacting into the bottom level.
+  // 3. Each row is read by its key.
+  stats_fixture_t f;
+  f.load('a', 2000, 200);
+  f.flush();
+  const uint64_t want = sm1_internal::store_index_restart_interval;
+  REQUIRE(want > 1);
+  REQUIRE(!f.index_restart_intervals().empty());
+  for (uint64_t n : f.index_restart_intervals()) {
+    CHECK(want == n);
+  }
+  f.compact();
+  for (uint64_t n : f.index_restart_intervals()) {
+    CHECK(want == n);
+  }
+  CHECK(2000 == f.rows_read('a', 2000));
 }
 
 TEST_CASE("a store's blocks are store_block_size") {

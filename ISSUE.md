@@ -3115,7 +3115,11 @@ million rows above was not measured again.
 
 ### 2.23 A range of 100 rows by a secondary index is slow
 
-**Priority: P2. Open, in progress since 2026-12-30.**
+**Won't fix (was P2), decided 2026-12-30.** One setting made the
+query 3 to 6% faster. The rest of the gap is the cost of a row in
+RocksDB, and a patch of RocksDB is not worth its upkeep for about
+10%. The same goal was dropped on 2026-12-20
+([`sm/NEXT.md`](sm/NEXT.md)).
 
 digres reads 100 rows by a range of a secondary index at 0.44 to
 0.66 times PostgreSQL's rate.
@@ -3148,8 +3152,31 @@ in the cache. The rows are already read in batches of 8.
 **Not the cause.** digres has no bitmap scan for a row store
 table, but PostgreSQL without its bitmap scan is faster still.
 
-**What closes it.** Time `MultiGet` alone on scattered keys,
-with other table settings, before a change in digres.
+**Measured 2026-12-30**
+([figures](bench/results/20261230-multiget.md)). `MultiGet` alone
+was timed with other settings, and the query with the best ones.
+
+- **Done:** an index block has a restart point every 4 entries
+  (`store_index_restart_interval`). The query is 3 to 6% faster.
+  Only files written since have it. Test:
+  `sm/sm1/test/test_stats.cc`. No result changes, so no other
+  layer can show it.
+- **No setting closes the gap.** The best of them all make the
+  query 11% faster at 1 client. Most of a row's 2.2 µs is the
+  wait for memory.
+- **A batch shares little:** RocksDB splits it by file, and 8
+  scattered rows are in about 8 files. Batches of 32 are slower.
+- **digres's own code is not the cause:** sm and the scan take
+  0.23 µs a row.
+
+**Not done, each with a cost:**
+
+- a patch of RocksDB that prefetches a batch's rows. It needs
+  larger files, which cost each compaction more;
+- a block cache with a table of a fixed size. It holds less if
+  the blocks are smaller than its estimate;
+- no bloom filter on the last level. A look-up of a missing key,
+  as an insert's check for a duplicate, then reads a block.
 
 ## 3. digres: known issues
 
