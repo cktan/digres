@@ -2460,7 +2460,8 @@ and [`tyvec_err_merge()`][merge-bool], and in
 
 ### 1.67 `to_char()` of a `bigint` with `EEEE` emits `10e+NN` when rounding carries
 
-**Open (P2), found by reading `b8f605dc` (at `e8adc1db`).**
+**Open (P2), in progress since 2026-12-30, found by reading
+`b8f605dc` (at `e8adc1db`).**
 `int64_sci()` ([`tonum.cc`][int64-sci]) computes `exponent` from
 the unrounded digits of `v`, rounds the significand `sig` with
 `ty_dec128_round(&sig, scale, &r)`, and prints `r` directly
