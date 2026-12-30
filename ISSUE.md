@@ -1626,6 +1626,267 @@ reported the null pointers. Only sm0 can express it: `fx` and
 
 [rf-write]: sm/sm0/src/rfile.cc#L475
 
+### 1.39 Full-table keyless `ANALYZE` runs `floyd()` and skips interrupt polls
+
+**Open (P3), found by reading at `c5c2f913`.** Three gaps remain
+in `sm/sm3/src/analyze/` after issue 1.36:
+
+1. **Full-table keyless sampling.** When `max_slots == slots`
+   (any keyless table up to `budget_factor * want` rows, or 30M
+   rows at target 10000), [`sample_table()`][an-full] sets
+   `k = slots` and still calls [`floyd()`][an-floyd]. `floyd()`
+   builds a `slots`-entry `std::unordered_set`, sorts a vector
+   of every slot, and then `sample_table()` inserts every slot
+   into a second `std::unordered_set` (`chosen`) and a
+   `std::vector<run_t>`. Neither `floyd()`, `more_slots()`, nor
+   that loop calls `analyze_check_stop()`. On 3M rows `floyd()`
+   alone delays a cancel by about 0.5 s; on 30M rows it uses
+   gigabytes and blocks cancellation for seconds before reading
+   a row. [`sample_by_key()`][an-keyed-full] already scans the
+   table directly when `max_slots == s`.
+2. **Empty key gaps in keyed sampling.** In
+   [`read_slots()`][an-read-slots], slots skipped because the
+   cursor is already past `*end` call `tbl_range_size()` without
+   calling `next()` or `analyze_check_stop()`.
+3. **Oversized merge buffer.** [`analyze_sort()`][an-sort-buf]
+   copies the left run of `width` items (`2^k`) into `left`.
+   When `n` is just above a power of two, `left` holds up to
+   `n - 1` items, not half of `v` as the comment states.
+
+**What closes it.**
+
+1. Add a direct full-scan path to `sample_table()` when
+   `max_slots == slots`, and poll `analyze_check_stop()` inside
+   `floyd()`, `more_slots()`, and `read_slots()`.
+2. Copy the shorter run in `analyze_sort()` so its scratch
+   buffer stays at most `n / 2` items.
+
+[an-full]: sm/sm3/src/analyze/sample.cc#L626
+[an-floyd]: sm/sm3/src/analyze/sample.cc#L352
+[an-keyed-full]: sm/sm3/src/analyze/sample.cc#L281
+[an-read-slots]: sm/sm3/src/analyze/sample.cc#L180
+[an-sort-buf]: sm/sm3/src/analyze/analyze.h#L55
+
+### 1.40 `chain_insert()` skips `max_datalen`, missing-CF error, and entry-latch checks
+
+**Open (P3), found by reading at `433d83bb`.** Three validation
+and concurrency gaps exist in the batched entry path of
+[`sm1::chain_insert()`][ch-ins-entries]:
+
+1. **No value length check.** [`check_entries()`][ch-check-ent]
+   never checks `e.value.size() <= sm1::max_datalen`. Every
+   other write path in `sm1` enforces that 64 MB limit. Through
+   `sm3::tbl_insert()`, a non-unique LSM index with wide
+   `INCLUDE` columns bypasses it because `idx_entry()` does not
+   TOAST `INCLUDE` values.
+2. **Stale error on a missing CF.** `check_entries()` calls
+   `session_store()` and returns `-1` when `!st.cf` without
+   calling `set_error()`, unlike `store_of()` and
+   `chained_store()`, which set `SM_ERR_CORRUPT`.
+3. **Unlocked entry lock check.** [`chain_write()`][ch-lock-ent]
+   calls `locked_entry()` under the row's latch alone, not each
+   entry key's latch. A concurrent `sm1::lock_row()` on an entry
+   key takes that entry's latch (`access.cc#L513`) and can place
+   its lock between `locked_entry()` and `st.rdb->Write()`.
+   `sm3` never locks non-unique index entries, so only direct
+   `sm1` callers can hit this.
+
+Also minor: [`sm1.h`][ch-ins-entries] states that each entry is
+a key of a versioned store, while `sm3` passes the table's own
+chained store (under `key_class_version`).
+
+**What closes it.**
+
+1. Check `e.value.size() <= sm1::max_datalen` and call
+   `store_of()` (or set `SM_ERR_CORRUPT`) in `check_entries()`.
+2. Document that `sm1::chain_insert()` callers must not race
+   with `sm1::lock_row()` on entry keys (or latch them), and
+   update the `sm1.h` comment for chained stores.
+3. Add a unit test in `sm/sm1/test/` for an oversized entry
+   value.
+
+[ch-ins-entries]: sm/sm1/include/sm1.h#L1626
+[ch-check-ent]: sm/sm1/src/chain.cc#L403
+[ch-lock-ent]: sm/sm1/src/chain.cc#L534
+
+### 1.41 `tbl_insert_arbiter()` leaks its savepoint and entries on error, corrupting unique indexes
+
+**Open (P1), found by reading at `142679d6`.** When
+[`tbl_insert_arbiter()`][arb-leak] returns an error after
+creating its internal savepoint `mark`, it neither rolls back
+nor forgets `mark`. Under `dg`,
+[`smstore_insert_arbiter()`][arb-dg] calls it inside
+`waiting()`, which retries on a harmless `SM_ERR_INTERRUPTED`
+(such as `client_connection_check_interval`).
+
+**Effect.**
+
+1. Session A runs `BEGIN; INSERT INTO t VALUES (1, 100);` on
+   `t (id int primary key, u int unique)`.
+2. Session B sets `client_connection_check_interval = '10ms'`
+   and runs `BEGIN; INSERT INTO t VALUES (1, 200) ON CONFLICT
+   DO NOTHING;`.
+3. `tbl_insert_arbiter()` sets `mark` (depth 1), inserts
+   `u = 200 -> id = 1` into `t_u`, and waits on `id = 1`.
+4. The connection check raises `SM_ERR_INTERRUPTED`. Line 1084
+   returns `-1` without rolling back `mark`, leaving both
+   `mark` and the uncommitted `u = 200` entry in place.
+5. `waiting()` retries `sm_tbl_insert_arbiter()` in the same
+   statement. The retry sets depth 2, hits `SM_ERR_DUPKEY` on
+   its own leaked `u = 200` entry, rolls back only depth 2, and
+   calls `find_now()` on `u = 200`.
+6. If Session A commits `(1, 100)`, `find_now()` reads A's row
+   via B's leaked index entry and returns a conflict. When B
+   commits, `t_u` holds a corrupt phantom entry `u = 200 -> 1`
+   pointing at `(1, 100)`.
+7. If Session A aborts, `find_now()` sees no row, loops via
+   `goto look`, and pushes savepoints until `sm1::savepoint()`
+   fails with `savepoint stack is full at 64`.
+
+**Second leak.** [`find_now()`][arb-find-now] uses
+`if (rc < 0 || rollback(...) || forget(...))`. Short-circuit
+evaluation skips `rollback()` and `forget()` whenever `rc < 0`
+(for example, `SM_ERR_INTERRUPTED` while waiting in
+`rel_lock()` or `idx_find_latest()`), leaking its savepoint and
+locks across `waiting()` retries too.
+
+**What closes it.** Roll back and forget `mark` on every error
+path in `tbl_insert_arbiter()` (both the LSM and tree loops)
+and in `find_now()`, while keeping the original `sm1::errnum()`
+and `sm1::errmsg()`. Test `SM_ERR_INTERRUPTED` after the first
+arbiter write in `sm/sm3/test/test_arbiter.cc` and under
+`client_connection_check_interval` in `dg/test/server.sh`.
+
+[arb-leak]: sm/sm3/src/table/table.cc#L1070
+[arb-dg]: dg/src/backend/access/sm/smstore.c#L3324
+[arb-find-now]: sm/sm3/src/table/table.cc#L950
+
+### 1.42 `rg_job_t::give_up()` leaks its `sm1` savepoint on give-up and error
+
+**Open (P2), found by reading at `f5c738a7`.**
+[`rg_job_t::begin()`][rg-job-begin] opens an internal
+`sm1::savepoint()` directly for `col_compact()` and
+`col_eliminate()`. [`rg_job_t::give_up()`][rg-job-giveup] calls
+`sm1::rollback(s, depth)`, which keeps the mark at `depth` on
+`s->savepoints` ([`xct.cc`][xct-rb-keep]), and never calls
+`sm1::forget(s, depth)`.
+
+**Cause.**
+
+1. `rg_job_t::give_up()` calls `sm1::rollback(s, depth)` without
+   a matching `sm1::forget(s, depth)`. Unlike `rg_job_t::end()`,
+   every give-up (when a writer holds the RG or a row lock) and
+   every error leaves the savepoint on `sm1`'s stack while
+   `sm3::session_t::depth` stays unchanged.
+2. `rg_job_t::begin()` returns `-1` without forgetting `depth`
+   if `sm1::view_latest()` fails.
+3. Because `rg_job_t::begin()` bypasses `sm3::savepoint()` and
+   never calls `col_flush_deletes()`, calling `tbl_compact_rg()`
+   or `tbl_eliminate_rg()` in a transaction with unflushed
+   deletes misses those deletes.
+
+**Effect.** Any caller of `sm3::tbl_compact_rg()`,
+`sm3::tbl_eliminate_rg()`, or `sm_tbl_rg_job()` that keeps its
+transaction open after `done == false` gets a desynchronized
+`sm1`/`sm3` savepoint stack. After 64 give-ups in one
+transaction, `sm1::savepoint()` fails with
+`savepoint stack is full at 64`. The sealer masks this only
+because `compact_rg()` commits or aborts immediately after each
+job.
+
+**What closes it.** Call `sm1::forget(s, depth)` after
+`sm1::rollback(s, depth)` in `rg_job_t::give_up()` (preserving
+the original error when `rc < 0`) and on `view_latest()` failure
+in `rg_job_t::begin()`, and flush deletes first. Add a test in
+`sm/sm3/test/test_colstore.cc` that triggers a give-up under a
+held RG lock and verifies that `sm3::savepoint()` /
+`sm3::forget()` stay in sync and 65 give-ups succeed in one
+transaction.
+
+[rg-job-begin]: sm/sm3/src/colstore/colstore.cc#L1641
+[rg-job-giveup]: sm/sm3/src/colstore/colstore.cc#L1626
+[xct-rb-keep]: sm/sm1/src/xct.cc#L712
+
+### 1.43 `col_write()` and `hide_seen()` invert the `rg -> row` lock order and leak partial writes on interrupt
+
+**Open (P1), found by reading at `f5c738a7`.**
+[`mark_deleted()`][col-mark-del] takes `lock_rg(rg_id)` before
+`sm2::rel_lock(row)` so concurrent RG writers cannot deadlock.
+Three paths break that lock order, and `hide_seen()` also breaks
+retry atomicity under `dg`'s `waiting()` loop:
+
+1. **`col_write()` retry loop.** In [`col_write()`][col-w-loop],
+   iteration 1 skips `lock_rg()` when `col_find_latest()`
+   returns `f == 1`, takes `rel_lock(key)`, and loops with
+   `locked = true`. If a concurrent seal puts the row into an RG
+   before iteration 2, iteration 2 calls `lock_rg(place.rg_id)`
+   while holding `rel_lock(key)` (`row -> rg`). If the row moves
+   from `rg_1` to `rg_2` between iterations, iteration 2 also
+   takes `lock_rg(rg_2)` while holding `rel_lock(key)` and
+   `lock_rg(rg_1)`. For a missing row (`f == 1`), the loop also
+   scans all RGs twice and takes an `EX` lock on a nonexistent
+   `_id`.
+2. **`hide_seen()` after a write.** After `write()` modifies a
+   moved-in delta row ([`col_write()`][col-w-over]) or after
+   step 4 deletes/updates a re-sealed `place` in `rg_2`
+   ([`col_write()`][col-w-s5]), [`hide_seen()`][col-hide-seen]
+   calls `lock_rg(seen.rg_id)` while holding the row's write
+   lock (and `rg_2`). A writer holding `seen.rg_id` and locking
+   `id` deadlocks (`row -> rg` vs `rg -> row`). Worse, if
+   `lock_rg(seen.rg_id)` fails with a harmless
+   `SM_ERR_INTERRUPTED` (such as
+   `client_connection_check_interval`), the delta or `rg_2`
+   write is already applied while `seen.rg_id` stays unhidden.
+   `dg`'s `waiting()` retries `sm_tbl_update()` /
+   `sm_tbl_delete()`, hits `SM_ERR_SELFMODIFIED`, and skips the
+   row; later reads in the same transaction see both the old RG
+   row and the new delta row (or still see a deleted row).
+3. **`SELECT ... FOR UPDATE` before `UPDATE`/`DELETE`.**
+   [`lock_row()`][col-lock-row] locks only `_id`, so a later
+   `mark_deleted()` acquires `lock_rg()` while holding `_id` and
+   deadlocks against another writer holding `lock_rg()` and
+   locking `_id`.
+
+**What closes it.** Take `lock_rg(seen.rg_id)` before modifying
+the row (or roll back an internal savepoint on `hide_seen()`
+error), avoid taking `lock_rg()` after `rel_lock()` in
+`col_write()`'s loop (and stop immediately when `f == 1` with no
+live copy), and decide whether `lock_row()` or deadlock retry
+handles the `FOR UPDATE` cycle. Test `SM_ERR_INTERRUPTED` during
+`hide_seen()` and concurrent `col_write()` / `mark_deleted()`
+in `sm/sm3/test/test_colstore.cc`.
+
+[col-mark-del]: sm/sm3/src/table/table.cc#L2244
+[col-w-loop]: sm/sm3/src/table/table.cc#L1931
+[col-w-over]: sm/sm3/src/table/table.cc#L1913
+[col-w-s5]: sm/sm3/src/table/table.cc#L1993
+[col-hide-seen]: sm/sm3/src/table/table.cc#L1800
+[col-lock-row]: sm/sm3/src/table/table.cc#L2095
+
+### 1.44 Sealer starves `z->waiting` and `z->cleanups` while `z->queue` stays busy
+
+**Open (P2), found by reading at `f5c738a7`.** In
+[`work()`][seal-work], deferred jobs in `z->waiting` (locked
+tables, failed session opens, and restart orphan scans) are
+re-enqueued and `cleanup_pass()` runs only inside
+`if (z->queue.empty())`.
+
+**Effect.** While other column store tables keep `z->queue`
+non-empty with seals or compactions, `cv.wait_for()` wakes
+immediately on `!z->queue.empty()` and `if (z->queue.empty())`
+never runs. Previously locked tables never seal or compact after
+their locks clear, restart orphan scans stall, and retired RG
+deletes entries accumulate without cleanup.
+
+**What closes it.** Track the next due time (1 second) on a
+monotonic clock, and drain `z->waiting` and run `cleanup_pass()`
+whenever that deadline expires even if `z->queue` is non-empty.
+Add a test in `sm/sm3/test/test_colstore.cc` where a busy second
+table keeps queueing jobs while a locked table unlocks and a
+cleanup becomes eligible.
+
+[seal-work]: sm/sm3/src/colstore/sealer.cc#L514
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
@@ -5536,6 +5797,58 @@ tuple, which holds at most 65,535 bytes.
 a row group, and an update that takes the row's values as datums.
 
 [wide-lookup]: sm/sm3/src/colstore/colstore.cc#L1445
+
+### dg issue 115: TRUNCATE of a cached view or index aborts the server
+
+**Open (P2), found by reading at `c5c2f913` and reproduced on
+the debug build.** Running `TRUNCATE` on a view or an index
+that is already in the session's relcache crashes the server
+with `SIGABRT`. PostgreSQL 18.6 reports `42809`, `"..." is not a
+table`.
+
+**Reproduce:**
+
+```sql
+CREATE VIEW rv_v AS SELECT 1;
+SELECT * FROM rv_v;
+TRUNCATE rv_v;
+-- TRAP: failed Assert("lockmode != NoLock ||
+-- CheckRelationLockedByMe(r, AccessShareLock, true)"),
+-- File: "src/backend/access/common/relation.c", Line: 67
+```
+
+The same crash occurs for a cached index:
+
+```sql
+CREATE TABLE rv_t (a int);
+CREATE INDEX rv_i ON rv_t (a);
+SELECT * FROM rv_t WHERE a = 1;
+TRUNCATE rv_i;
+```
+
+**Cause.**
+
+1. [`truncate_in_sm()`][trunc-sm] resolves each target with
+   `RangeVarGetRelid(..., NoLock, false)` and takes no lock.
+2. It calls `smstore_referencing_tables()`, which opens only a
+   table (`IS`). For a view or an index, `open_table()` returns
+   `NULL` with no lock taken.
+3. Line 1814 calls `relation_open(lfirst_oid(cell), NoLock)`
+   before it checks `relkind`. On a relcache hit,
+   `RelationIdGetRelation()` does not lock the relation, and
+   [`relation_open()`][rel-open-assert] fails its assertion.
+4. For real tables, `truncate_in_sm()` also takes `IS` in
+   `smstore_referencing_tables()` and upgrades to `EX` later in
+   `smstore_truncate()`, which can deadlock concurrent
+   `TRUNCATE`s.
+
+**What closes it.** Take `AccessExclusiveLock` (or lock the
+relation before `relation_open()`) when resolving targets in
+`truncate_in_sm()`, instead of passing `NoLock`. Add a test in
+`dg/test/` that truncates a cached view and a cached index.
+
+[trunc-sm]: dg/src/backend/commands/tablecmds.c#L1767
+[rel-open-assert]: dg/src/backend/access/common/relation.c#L67
 
 ## 4. RocksDB: known issues
 
