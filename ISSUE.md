@@ -2176,9 +2176,10 @@ steps above. The mvcc scenarios cannot restart a database.
 
 ### 1.54 A column store table loses rows in a filter on an interval
 
-**Open (P1), found by a review of `sm/` at `40acb604`, and
-reproduced in SQL.** A comparison of an `interval` column with a
-constant returns too few rows from a column store table.
+**Open (P1), in progress since 2026-12-30, found by a review of
+`sm/` at `40acb604`, and reproduced in SQL.** A comparison of an
+`interval` column with a constant returns too few rows from a
+column store table.
 
 ```sql
 create table ci (i interval) with (storage = columnar);
