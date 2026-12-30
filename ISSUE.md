@@ -6320,8 +6320,9 @@ sm's tests cannot express it, as the checks are dg's.
 
 ### dg issue 126: `ALTER TABLE` and `CREATE INDEX` deadlock with a `DROP` of the one table
 
-**Open (P3), reproduced at `2056aa51`.** Two statements that each
-name one table should wait for each other. Here one can fail with
+**Open (P3), in progress since 2026-12-30, reproduced at
+`2056aa51`.** Two statements that each name one table should wait
+for each other. Here one can fail with
 `deadlock detected`, and `ALTER TABLE` also with `could not open
 relation with OID N` (`XX000`), or `could not add a column: table
 N does not exist`.
