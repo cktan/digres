@@ -1760,7 +1760,8 @@ cannot send an interrupt.
 
 ### 1.42 `rg_job_t::give_up()` leaks its `sm1` savepoint on give-up and error
 
-**Open (P2), found by reading at `f5c738a7`.**
+**Open (P2), in progress since 2026-12-30, found by reading at
+`f5c738a7`.**
 [`rg_job_t::begin()`][rg-job-begin] opens an internal
 `sm1::savepoint()` directly for `col_compact()` and
 `col_eliminate()`. [`rg_job_t::give_up()`][rg-job-giveup] calls
@@ -1844,7 +1845,8 @@ time.
 
 ### 1.44 Sealer starves `z->waiting` and `z->cleanups` while `z->queue` stays busy
 
-**Open (P2), found by reading at `f5c738a7`.** In
+**Open (P2), in progress since 2026-12-30, found by reading at
+`f5c738a7`.** In
 [`work()`][seal-work], deferred jobs in `z->waiting` (locked
 tables, failed session opens, and restart orphan scans) are
 re-enqueued and `cleanup_pass()` runs only inside
