@@ -6636,7 +6636,8 @@ schema-qualified `CREATE SEQUENCE`, `CREATE TABLE AS`, and
 
 ### dg issue 131: `WHERE CURRENT OF` takes an fx aggregate's row for a table's row
 
-**Open (P2), found on `bf6faf00`** by running the ported file
+**Open (P2), in progress since 2026-12-30, found on `bf6faf00`**
+by running the ported file
 `portals` on column store tables. A cursor over an aggregate has
 no current row of the table, so `UPDATE` and `DELETE ... WHERE
 CURRENT OF` must fail. On a column store table they do not when
