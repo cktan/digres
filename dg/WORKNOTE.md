@@ -14795,3 +14795,21 @@ measures of the moves into ty, steps 458 to 464.
   check began it again, so a check more often than the timeout
   kept it from ending the wait.
 - **Test**: `test/interrupt_write.sh`, in `server.sh`'s group 4.
+
+## 525. `TRUNCATE` checks and locks what it names first
+
+- **Was**: `truncate_in_sm()` resolved each name with no lock,
+  and opened it before it looked at its kind. A view or an index
+  in the session's relcache then failed an assertion, which ended
+  the server (dg issue 115 in ISSUE.md).
+- **Now**: it resolves by `RangeVarGetRelidExtended()`, with an
+  exclusive lock and `RangeVarCallbackForTruncate()`, as
+  PostgreSQL does. The callback checks the kind and the privilege
+  before the lock. It reads the descriptor
+  (`RelationGetClassForm()`), as a user's relation has no row in
+  `pg_class`.
+- **Changed**: a sequence is `"..." is not a table`, PostgreSQL's
+  error. A `TRUNCATE` that is refused as another table references
+  the table waits for that table's lock first, as PostgreSQL's.
+- **Test**: `test/truncate_kinds.sql`. Its messages are
+  PostgreSQL 18.6's.

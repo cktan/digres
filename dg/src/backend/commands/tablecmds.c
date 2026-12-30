@@ -1763,13 +1763,20 @@ static void RangeVarCallbackForDropRelation(const RangeVar *rel, Oid relOid,
  * heap_truncate_check_FKs() has it: CASCADE adds it, else it is an error.
  * sm has no sequences to restart yet, nor inheritance, so RESTART IDENTITY
  * is refused and ONLY changes nothing.
+ * 1. Check each name's kind and privilege, and then take its table's lock
+ *    exclusive, before anything opens it.  A shared lock first would have
+ *    to be upgraded, which can deadlock.
+ * 2. Add the tables that reference one of them, each locked the same way.
+ * 3. Truncate each.
  */
 static bool truncate_in_sm(TruncateStmt *stmt) {
   List *relids = NIL;
   ListCell *cell;
 
   foreach (cell, stmt->relations) {
-    Oid relid = RangeVarGetRelid(lfirst_node(RangeVar, cell), NoLock, false);
+    Oid relid = RangeVarGetRelidExtended(lfirst_node(RangeVar, cell),
+                                         AccessExclusiveLock, 0,
+                                         RangeVarCallbackForTruncate, NULL);
 
     if (relid < FirstNormalObjectId)
       return false;
@@ -1788,8 +1795,10 @@ static bool truncate_in_sm(TruncateStmt *stmt) {
 
       if (list_member_oid(relids, child))
         continue;
-      /* For their names: the truncate takes sm's X on each. */
-      Relation crel = relation_open(child, AccessShareLock);
+      /* To truncate the child too, or for its name in the error. */
+      Relation crel = relation_open(child, DROP_CASCADE == stmt->behavior
+                                               ? AccessExclusiveLock
+                                               : AccessShareLock);
       Relation prel = relation_open(relid, AccessShareLock);
 
       if (stmt->behavior != DROP_CASCADE)
@@ -1813,10 +1822,6 @@ static bool truncate_in_sm(TruncateStmt *stmt) {
   foreach (cell, relids) {
     Relation rel = relation_open(lfirst_oid(cell), NoLock);
 
-    if (rel->rd_rel->relkind != RELKIND_RELATION)
-      ereport(ERROR,
-              (errcode(ERRCODE_WRONG_OBJECT_TYPE),
-               errmsg("\"%s\" is not a table", RelationGetRelationName(rel))));
     /* TRUNCATE's privilege on each, a table CASCADE adds too. */
     truncate_check_perms(RelationGetRelid(rel), rel->rd_rel);
     /* Not while this session has a scan of it open, as a cursor's. */
@@ -17432,7 +17437,7 @@ void RangeVarCallbackMaintainsTable(const RangeVar *relation, Oid relId,
  */
 static void RangeVarCallbackForTruncate(const RangeVar *relation, Oid relId,
                                         Oid oldRelId, void *arg) {
-  HeapTuple tuple;
+  FormData_pg_class form;
 
   /* Nothing to do if the relation was not found. */
   if (!OidIsValid(relId))
@@ -17443,14 +17448,12 @@ static void RangeVarCallbackForTruncate(const RangeVar *relation, Oid relId,
                     errmsg("permission denied: \"%s\" is a system catalog",
                            relation->relname)));
 
-  tuple = SearchSysCache1(RELOID, ObjectIdGetDatum(relId));
-  if (!HeapTupleIsValid(tuple)) /* should not happen */
+  /* Its row of pg_class, from its descriptor: a user's relation has none. */
+  if (!RelationGetClassForm(relId, &form)) /* should not happen */
     elog(ERROR, "cache lookup failed for relation %u", relId);
 
-  truncate_check_rel(relId, (Form_pg_class)GETSTRUCT(tuple));
-  truncate_check_perms(relId, (Form_pg_class)GETSTRUCT(tuple));
-
-  ReleaseSysCache(tuple);
+  truncate_check_rel(relId, &form);
+  truncate_check_perms(relId, &form);
 }
 
 /*

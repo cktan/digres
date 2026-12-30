@@ -5851,55 +5851,75 @@ a row group, and an update that takes the row's values as datums.
 
 ### dg issue 115: TRUNCATE of a cached view or index aborts the server
 
-**Open (P2), in progress since 2026-12-30, found by reading at
-`c5c2f913` and reproduced on the debug build.** Running `TRUNCATE` on a view or an index
-that is already in the session's relcache crashes the server
-with `SIGABRT`. PostgreSQL 18.6 reports `42809`, `"..." is not a
-table`.
+**Fixed 2026-12-30 (was P2), found by reading at `c5c2f913`.**
+`TRUNCATE` of a view or an index that was in the session's
+relcache ended a debug server with `SIGABRT`. PostgreSQL 18.6
+reports `42809`, `"..." is not a table`.
 
-**Reproduce:**
+**Cause.** `truncate_in_sm()` resolved each name with no lock,
+and opened the relation before it looked at its kind.
+`relation_open()` asserts that the caller holds a lock.
+
+**Fix.** It resolves each name as PostgreSQL does: check the kind
+and the privilege, then take the lock exclusive, and only then
+open it. A table that `CASCADE` adds is locked the same way, at
+its first open.
+
+- 20 other commands were tried on a cached view, index and
+  sequence. None ended the server.
+- The issue also expected two `TRUNCATE`s at once to deadlock. 4
+  sessions did not, before or after the change. They fail in
+  another way: dg issue 116.
+
+**Tests.** `dg/test/truncate_kinds.sql`. Its messages are the
+same as PostgreSQL 18.6's. sm has no view or index to truncate by
+name, so its layers cannot express it.
+
+### dg issue 116: a TRUNCATE that waits for another fails
+
+**Open (P2), found 2026-12-30, reproduced on `0fa4d1cc`.** A
+`TRUNCATE` that waits for another session's `TRUNCATE` of the
+table fails when that one commits. PostgreSQL runs it.
 
 ```sql
-CREATE VIEW rv_v AS SELECT 1;
-SELECT * FROM rv_v;
-TRUNCATE rv_v;
--- TRAP: failed Assert("lockmode != NoLock ||
--- CheckRelationLockedByMe(r, AccessShareLock, true)"),
--- File: "src/backend/access/common/relation.c", Line: 67
+-- A:
+BEGIN; TRUNCATE t;
+-- B, which waits:
+TRUNCATE t;
+-- A:
+COMMIT;
+-- B: ERROR: could not truncate a table: key was changed by a
+-- transaction that committed after this one began;
+-- sm1_read_latest it first
 ```
 
-The same crash occurs for a cached index:
+- B can run the statement again. No data is wrong.
+- B's `TRUNCATE` works after a wait for an `INSERT`, a `CREATE
+  INDEX` or an `ALTER TABLE ... ADD COLUMN`, and so does an
+  `ALTER TABLE` after a wait for a `TRUNCATE`.
+- With 4 sessions that truncate one table for 5 s, 3 of them
+  stopped on this error.
 
-```sql
-CREATE TABLE rv_t (a int);
-CREATE INDEX rv_i ON rv_t (a);
-SELECT * FROM rv_t WHERE a = 1;
-TRUNCATE rv_i;
-```
+**Cause.** Not yet known. A `TRUNCATE` alone gives the table a
+new store and drops the old one, in `sm3::truncate_table()`. So
+the first place to look is whether B still reads the old store's
+id after its wait.
 
-**Cause.**
+### dg issue 117: a DROP SEQUENCE fails another session's statement
 
-1. [`truncate_in_sm()`][trunc-sm] resolves each target with
-   `RangeVarGetRelid(..., NoLock, false)` and takes no lock.
-2. It calls `smstore_referencing_tables()`, which opens only a
-   table (`IS`). For a view or an index, `open_table()` returns
-   `NULL` with no lock taken.
-3. Line 1814 calls `relation_open(lfirst_oid(cell), NoLock)`
-   before it checks `relkind`. On a relcache hit,
-   `RelationIdGetRelation()` does not lock the relation, and
-   [`relation_open()`][rel-open-assert] fails its assertion.
-4. For real tables, `truncate_in_sm()` also takes `IS` in
-   `smstore_referencing_tables()` and upgrades to `EX` later in
-   `smstore_truncate()`, which can deadlock concurrent
-   `TRUNCATE`s.
+**Open (P3), found 2026-12-30, seen once** in 8 sessions that
+each made and dropped a sequence. A `CREATE INDEX` on another
+table failed with `could not read a sequence: no error`.
 
-**What closes it.** Take `AccessExclusiveLock` (or lock the
-relation before `relation_open()`) when resolving targets in
-`truncate_in_sm()`, instead of passing `NoLock`. Add a test in
-`dg/test/` that truncates a cached view and a cached index.
+**Cause**, from reading. `add_sequence()` in `smstore.c` reads
+the definition of each sequence that a list of the relations
+gave. `sm_cat_sequence_def()` returns 1 for a sequence dropped
+since the list was read. `add_sequence()` takes 1 for an error,
+but sm set none. `sequence_owner_table()` has the same test.
 
-[trunc-sm]: dg/src/backend/commands/tablecmds.c#L1767
-[rel-open-assert]: dg/src/backend/access/common/relation.c#L67
+**What closes it.** Leave out a sequence that is gone, and fail
+only on -1. Test it in `dg/test/server.sh`: one session makes and
+drops sequences while another reads `pg_class`.
 
 ## 4. RocksDB: known issues
 
