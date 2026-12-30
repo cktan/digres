@@ -34,13 +34,6 @@ server_init() {
     die "initdb failed: $2.init.log"
 }
 
-# Make a PostgreSQL data directory $1.
-pg_init() {
-  rm -rf "$1"
-  "$pgbin/initdb" -D "$1" > "$1.init.log" 2>&1 ||
-    die "initdb failed: $1.init.log"
-}
-
 # Start binary $1 on data directory $2, and wait until it accepts; more
 # arguments go to the server.
 server_start() {

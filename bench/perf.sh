@@ -5,16 +5,12 @@
 # perf.sh -- keep track of digres's performance.
 #
 #   bench/perf.sh gate [BASE]   fail if the working tree is slower than BASE
-#   bench/perf.sh full          measure the working tree against PostgreSQL
 #   bench/perf.sh report        print history.tsv, by case
 #
 # gate builds the release server of BASE (by default the merge base with
 # origin/main) and of the working tree, and runs suites/gate.cases on
 # each in turn (README.md section 2). It takes about 20 minutes, and the
 # builds. It appends the working tree's medians to history.tsv.
-#
-# full runs the same cases on PostgreSQL 18, with durable commits, and on
-# the working tree. It fails no run: it records where digres stands.
 #
 # The exit status is 0 if nothing is slower, 1 if a case is, and 2 if
 # the run failed. REPS (3), SECS (30), WARM (10), SCALE (100),
@@ -83,14 +79,9 @@ turn() {
   echo "perf: round $round, $side done" >&2
 }
 
-# Start the server of side $1: PostgreSQL, or a digres binary.
+# Start the server of side $1, a digres binary.
 start_side() {
-  if [ "$1" = pg ]; then
-    server_start "$pgbin/postgres" "$work/data-pg" -c max_wal_size=8GB \
-      -c fsync=on -c synchronous_commit=on
-  else
-    server_start "$work/$1" "$work/data-$1"
-  fi
+  server_start "$work/$1" "$work/data-$1"
 }
 
 # Set commit to the working tree's, "+" if it has changes, take the lock,
@@ -118,12 +109,8 @@ measure() {
   export TMPDIR=$work
   for side in "$@"; do
     rm -f "$work/data-$side.log"
-    if [ "$side" = pg ]; then
-      pg_init "$work/data-pg"
-    else
-      check_release "$work/$side"
-      server_init "$work/$side" "$work/data-$side"
-    fi
+    check_release "$work/$side"
+    server_init "$work/$side" "$work/data-$side"
     start_side "$side"
     echo "perf: loading $side, scale $scale" >&2
     "$pgbin/pgbench" -i -I dtGvp -s "$scale" > "$work/log/load-$side.log" \
@@ -168,18 +155,8 @@ gate() {
   record "$work/runs" suites/gate.limits
 }
 
-# Compare the working tree with PostgreSQL.
-full() {
-  local commit
-  prepare
-  measure pg new
-  echo "full: $commit against PostgreSQL on $machine"
-  record --pg "$work/runs"
-}
-
 case ${1:-} in
   gate) gate "${2:-}" ;;
-  full) full ;;
   report) report ;;
-  *) die "usage: perf.sh gate [BASE] | full | report" ;;
+  *) die "usage: perf.sh gate [BASE] | report" ;;
 esac
