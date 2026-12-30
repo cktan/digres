@@ -2610,7 +2610,7 @@ not adopted. No next step is known.
 
 ### 2.23 A range of 100 rows by a secondary index is slow
 
-**Priority: P2. Open.**
+**Priority: P2. In progress 2026-12-30: profile.**
 
 digres reads 100 rows by a range of a secondary index at 0.44 to
 0.66 times PostgreSQL's rate.
