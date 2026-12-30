@@ -15123,3 +15123,13 @@ measures of the moves into ty, steps 458 to 464.
   numeric format`; the SQLSTATE, 22003, is the same.
 - **Test**: `test/select_numeric.sql`, which calls an old one
   too, and `numbin` in `server.sh`.
+
+## 550. The zones of POSIX specs have a limit
+
+- **Was**: each new POSIX spec or offset that a session named as
+  its zone stayed in ty's table for the life of the server (issue
+  1.60 in ISSUE.md).
+- **Now**: ty keeps at most 1,000 such zones
+  (`TY_TZ_SPECS_MAX`), and `pg_tzset()` gives NULL for a new one
+  past that.
+- **Test**: `test/tz_limit.sh`, last in group 4 of `server.sh`.

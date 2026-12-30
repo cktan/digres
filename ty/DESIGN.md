@@ -908,7 +908,10 @@ from PostgreSQL's:
    it. [`TZDATA.md`](TZDATA.md) says how the file is made, and how
    to make it again when PostgreSQL has newer data.
 2. The zones found are kept for the process, in one table, not for
-   a thread.
+   a thread. The table is never emptied, so it takes at most
+   `TY_TZ_SPECS_MAX` zones that are not the database's: those of a
+   POSIX spec, and those of an offset. Past that, a new one is no
+   zone.
 3. No setting is read: the session's zone is the host's, who
    passes the zone, or NULL where a call has one.
 

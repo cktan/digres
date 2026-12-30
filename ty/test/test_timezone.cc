@@ -417,6 +417,45 @@ TEST_CASE("a pack of the host is used in place of ty's own") {
   CHECK(0 == WEXITSTATUS(status));
 }
 
+// Verify that the process keeps no more than TY_TZ_SPECS_MAX zones of POSIX
+// specs, in a child process, as the zones stay.
+// 1. New specs are zones until the limit, and none is past it, by a spec or
+//    by an offset.
+// 2. A spec that was a zone still is, the same one.
+// 3. A zone of the database, not asked for before, is found.
+TEST_CASE("the zones of POSIX specs have a limit") {
+  fflush(nullptr);
+  pid_t pid = fork();
+
+  REQUIRE(pid >= 0);
+  if (pid == 0) {
+    // 1. New specs, until one is refused.
+    const ty_tz_t *first = ty_tz_find("<L0>5");
+    int n = 1;
+
+    while (n <= TY_TZ_SPECS_MAX &&
+           nullptr != ty_tz_find(("<L" + std::to_string(n) + ">5").c_str())) {
+      n++;
+    }
+    // The tests before this one may have made up to 100.
+    if (nullptr == first || n > TY_TZ_SPECS_MAX || n < TY_TZ_SPECS_MAX - 100 ||
+        nullptr != ty_tz_from_offset(12347)) {
+      _exit(1);
+    }
+    // 2. The first spec, asked for again.
+    if (first != ty_tz_find("<l0>5")) {
+      _exit(2);
+    }
+    // 3. A zone of the database.
+    _exit(nullptr != ty_tz_find("Pacific/Kiritimati") ? 0 : 3);
+  }
+  int status = 0;
+
+  REQUIRE(waitpid(pid, &status, 0) == pid);
+  CHECK(WIFEXITED(status));
+  CHECK(0 == WEXITSTATUS(status));
+}
+
 // Verify the shapes of PostgreSQL's library: the fields, and the abbreviations.
 // 1. ty_tz_localtime_pg gives the same instant as ty_tz_localtime, with the
 //    month from 0 and the year from 1900.

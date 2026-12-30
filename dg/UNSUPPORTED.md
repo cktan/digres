@@ -257,6 +257,11 @@ regression files are taken out for it (`test/pgregress`,
   `extract()` gives numeric, so the year, or the epoch, of an
   infinite date, timestamp or interval is an error;
   `date_part()` gives `Infinity`, as in PostgreSQL.
+- **Time zones by a POSIX spec** — differs: the server keeps at
+  most 1,000 zones that are not in the time zone database, such as
+  `<A1>5`, or an offset in `SET TIME ZONE`. A new one past that is
+  `not recognized`, until the server restarts. PostgreSQL has no
+  limit, as its zones end with the session.
 
 ## 6. Functions and languages
 

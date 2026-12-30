@@ -2335,10 +2335,10 @@ PostgreSQL's. The scripts of mvcc and `rel` cannot call
 
 ### 1.60 Each POSIX time zone text stays in memory until the server ends
 
-**Open (P2), in progress since 2026-12-30, found by a review of
-`ty/` at `40acb604`, and reproduced in SQL.** A role that is not
-a superuser named 60,000 zones, and the server grew from 66 MB to
-867 MB. The memory stayed after the session ended:
+**Fixed 2026-12-30 (was P2), found by a review of `ty/` at
+`40acb604`.** A role that is not a superuser named 60,000 zones,
+and the server grew from 66 MB to 867 MB. The memory stayed after
+the session ended:
 
 ```sql
 SELECT count(timestamp '2024-01-01' AT TIME ZONE
@@ -2346,20 +2346,19 @@ SELECT count(timestamp '2024-01-01' AT TIME ZONE
   FROM generate_series(1, 60000) g;
 ```
 
-**Cause.** [`tzset_find()`][tzset-find] keeps each zone it finds
-in `g_cache`, a table of the process, at 23 KB a zone. The names
-of the time zone data are few, but a POSIX text such as `<A1>5`
-can be anything. PostgreSQL's table is the same, but a backend
-has its own, which ends with it.
+`tzset_find()` keeps each zone it finds in a table of the
+process, at 23 KB a zone. The table now takes at most 1,000 zones
+that are not in the time zone database (`TY_TZ_SPECS_MAX`), about
+23 MB: those of a POSIX spec, and those of an offset. A new one
+past that is not a zone.
 
-**What closes it.** One of two, for the user to choose:
+**What stays.** One session can use up the limit. Until the
+server restarts, no session can then use a new POSIX spec, or a
+new offset in `SET TIME ZONE`. The error says that the zone is
+not recognized, or that the offset is out of range.
 
-- A limit on the POSIX zones of the process, and an error past
-  it. One session can then use up the limit for the others.
-- A table of POSIX zones for each session, freed with it. A
-  pointer to a zone must then not outlive its session.
-
-[tzset-find]: ty/src/timezone.cc#L2019
+Tests: `ty/test/test_timezone.cc`, and `dg/test/tz_limit.sh` in
+`server.sh`. The scripts of mvcc and `rel` have no time zone.
 
 ### 1.61 `width_bucket()` of `numeric` can return a wrong bucket
 

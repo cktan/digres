@@ -31,7 +31,8 @@ thread_local /*LOCAL*/ pg_tz *session_timezone = NULL;
 /*
  * Load a timezone, or find it in ty's table: a name in any case, or a POSIX
  * spec. "GMT" is always the tzparse() definition, never a file, so it cannot
- * fail, and the bootstrap default of the timezone setting works.
+ * fail, and the bootstrap default of the timezone setting works. A new spec
+ * is NULL once the server has TY_TZ_SPECS_MAX of them.
  */
 pg_tz *pg_tzset(const char *tzname) {
   return (pg_tz *)ty_tz_find(tzname);

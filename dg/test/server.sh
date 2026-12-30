@@ -7227,6 +7227,9 @@ source test/alter_column.sh
 # TLS: a server of its own, with ssl on.
 source test/tls.sh
 
+# A limit on the zones of POSIX specs; last, as the server keeps the zones.
+source test/tz_limit.sh
+
 kill -INT $server
 wait $server || fail "crashed retype: shutdown status"
 

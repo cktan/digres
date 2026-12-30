@@ -1928,6 +1928,7 @@ std::mutex g_mu; /* guards the cache and the pack */
 std::unordered_map<std::string, ty_tz_t *> g_cache; /* by the upper-case name */
 std::atomic<const pack_t *> g_pack{nullptr}; /* the host's pack, once checked */
 bool g_zone_found = false; /* a zone is out: the pack is fixed */
+int g_nspecs = 0;          /* the zones of g_cache made from a POSIX spec */
 
 /* The pack of this build, checked on its first use. */
 const pack_t *pack() {
@@ -2013,7 +2014,8 @@ std::string upper_name(const char *name) {
  * 2. Look in the table of zones found, by the upper-case name.
  * 3. "GMT" is the tzparse definition, never a file: it cannot fail.
  * 4. Else load the zone from the pack; if there is none, the name may be a
- *    POSIX spec (but not one that starts with a colon).
+ *    POSIX spec (but not one that starts with a colon), up to
+ *    TY_TZ_SPECS_MAX of them, as the table is never emptied.
  * 5. Keep it in the table.
  */
 ty_tz_t *tzset_find(const char *tzname) {
@@ -2037,10 +2039,12 @@ ty_tz_t *tzset_find(const char *tzname) {
     }
     strcpy(canonname, up.c_str());
   } else if (tzload(up.c_str(), canonname, &tz->state, true) != 0) {
-    if (up[0] == ':' || !tzparse(up.c_str(), &tz->state, false)) {
-      delete tz; /* an unknown zone */
+    if (up[0] == ':' || g_nspecs >= TY_TZ_SPECS_MAX ||
+        !tzparse(up.c_str(), &tz->state, false)) {
+      delete tz; /* an unknown zone, or one spec too many */
       return nullptr;
     }
+    g_nspecs++;
     /* For a POSIX spec, the upper-case name is the canonical one. */
     strcpy(canonname, up.c_str());
   }
