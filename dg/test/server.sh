@@ -4623,7 +4623,10 @@ held_wait fnkept "f2:false:true" && grep -qxF "f1:false:true" "$work/fnkept.out"
 local_psql -c 'grant pg_read_all_stats to rgf' >> "$work/fnkept.out" 2>&1
 held_send fnkept "select 'f3:' || (count(*) > 0) from pg_get_backend_memory_contexts();"
 held_send fnkept "prepare fk as select 'f4:' || (count(*) > 0) from pg_get_backend_memory_contexts(); execute fk; execute fk;"
-held_wait fnkept "f3:true" && held_wait fnkept "f4:true" &&
+# A line after both runs of fk: a wait for the first run's can end before
+# the second has printed.
+held_send fnkept "select 'f4:end';"
+held_wait fnkept "f3:true" && held_wait fnkept "f4:end" &&
   [ "$(grep -cxF "f4:true" "$work/fnkept.out")" = 2 ] ||
   fail "fnkept: after the grant"
 local_psql -c 'revoke pg_read_all_stats from rgf' >> "$work/fnkept.out" 2>&1
