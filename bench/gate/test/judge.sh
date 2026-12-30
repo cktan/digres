@@ -14,8 +14,8 @@
 # 6. Judge with a history file: one line a case is appended to it.
 set -u
 cd "$(dirname "$0")/.."
-work=$(mktemp -d build/judge.XXXXXX 2> /dev/null) ||
-  { mkdir -p build && work=$(mktemp -d build/judge.XXXXXX); }
+mkdir -p ../build
+work=$(mktemp -d ../build/judge.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 failed=0
 : > "$work/limits"

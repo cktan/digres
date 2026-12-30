@@ -280,7 +280,7 @@ Assume the role of Andy Pavlo, the Database Professor from CMU.
 
 - **Performance gate: manual, on one machine.** Development is on
   many machines, with different processors and disks, so their
-  numbers do not compare. The user runs `bench/perf.sh gate` by
+  numbers do not compare. The user runs `bench/gate/perf.sh gate` by
   hand, on one machine: see [`bench/README.md`](bench/README.md)
   §2.
 	- Do not run the gate for a commit, a merge or a push, and do

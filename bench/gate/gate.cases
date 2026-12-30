@@ -4,6 +4,6 @@
 tpcb     1
 tpcb    16
 tpcb    64
-insert   1   -f suites/insert.sql
-insert  16   -f suites/insert.sql
+insert   1   -f insert.sql
+insert  16   -f insert.sql
 select  16   -S

@@ -7,20 +7,18 @@ environment variables are.
 
 | Where | What it holds |
 |---|---|
-| `perf.sh` | the performance gate; `lib.sh` and `judge.py` serve it |
+| `gate/` | the performance gate, its cases and its history |
 | `micro/` | scripts that measure the cost of one code path |
 | `leak/` | long runs and the search for memory leaks |
-| `suites/` | the cases of the gate, and the larger suites |
+| `suites/` | the larger suites |
 | `results/` | the reports of past runs |
-| `test/` | the test of `judge.py` |
 | `DIARY.md` | one entry for each benchmark run |
-| `history.tsv` | a line for each case of each gate run |
 
 ## 1. Rules for every run
 
 - Use the optimized build, `dg/build/digres-release`
   (`make -C dg release -j4`): a debug build's number measures
-  the build. The scripts of `suites/` and `perf.sh` refuse a
+  the build. The scripts of `suites/` and `gate/perf.sh` refuse a
   digres whose `--build` is not a release's.
 - Use PostgreSQL 18.6 in `../ext/pg18.6/install`, optimized,
   and its `pgbench` and `psql`: `make` builds them
@@ -55,7 +53,7 @@ environment variables are.
   the server's with `perf stat -e instructions -p PID` over a
   fixed `pgbench -t N`.
 
-## 2. The performance gate: perf.sh
+## 2. The performance gate: gate/
 
 The gate answers one question: is this code slower than the code
 of a base commit?
@@ -68,16 +66,16 @@ such as the last commit in `history.tsv`: the default base is
 then the same code.
 
 ```
-bench/perf.sh gate          # against the merge base
-bench/perf.sh gate 249a48d  # against a commit
-bench/perf.sh report        # the history, case by case
+bench/gate/perf.sh gate          # against the merge base
+bench/gate/perf.sh gate 249a48d  # against a commit
+bench/gate/perf.sh report        # the history, case by case
 ```
 
 It does these steps:
 
 1. Build the release server of the working tree.
 2. Build the release server of the base commit, in a worktree
-   under `build/perf/`. The binary is kept for the next run.
+   under `bench/build/perf/`. The binary is kept for the next run.
 3. Load one instance for each server: `pgbench` at scale 100.
 4. Run every case on each server, for 3 rounds of 30 s. The
    server that goes first alternates.
@@ -89,10 +87,15 @@ It does these steps:
 A run takes about 20 minutes, and the builds. The exit status is
 0 if nothing is slower, 1 if a case is, and 2 if the run failed.
 
+The files are in `gate/`:
+
 | File | What it holds |
 |---|---|
-| `suites/gate.cases` | the cases: name, clients, `pgbench` arguments |
-| `suites/gate.limits` | the largest drop allowed for a case |
+| `perf.sh` | the script that runs the gate; it loads `lib.sh` |
+| `judge.py` | the verdict of a run |
+| `gate.cases` | the cases: name, clients, `pgbench` arguments |
+| `gate.limits` | the largest drop allowed for a case |
+| `insert.sql` | the script of the `insert` case |
 | `history.tsv` | a line for each case of each gate run |
 | `test/judge.sh` | the test of `judge.py` |
 

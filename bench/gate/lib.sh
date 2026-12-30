@@ -7,7 +7,7 @@
 # The caller sets PERF_SOCK (a directory for the socket) and calls
 # server_stop on exit.
 
-repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 pgbin=${PGBIN:-$repo/ext/pg18.6/install/bin}
 export PGPORT=${PERF_PORT:-5498} PGPASSWORD=pw PGDATABASE=postgres
 server_pid=

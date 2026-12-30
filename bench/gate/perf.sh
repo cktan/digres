@@ -4,12 +4,12 @@
 
 # perf.sh -- keep track of digres's performance.
 #
-#   bench/perf.sh gate [BASE]   fail if the working tree is slower than BASE
-#   bench/perf.sh report        print history.tsv, by case
+#   bench/gate/perf.sh gate [BASE]   fail if the working tree is slower than BASE
+#   bench/gate/perf.sh report        print history.tsv, by case
 #
 # gate builds the release server of BASE (by default the merge base with
-# origin/main) and of the working tree, and runs suites/gate.cases on
-# each in turn (README.md section 2). It takes about 20 minutes, and the
+# origin/main) and of the working tree, and runs gate.cases on
+# each in turn (../README.md section 2). It takes about 20 minutes, and the
 # builds. It appends the working tree's medians to history.tsv.
 #
 # The exit status is 0 if nothing is slower, 1 if a case is, and 2 if
@@ -21,7 +21,7 @@ cd "$(dirname "$0")"
 . ./lib.sh
 
 reps=${REPS:-3} secs=${SECS:-30} warm=${WARM:-10} scale=${SCALE:-100}
-work=$PWD/build/perf
+work=$repo/bench/build/perf
 machine=${PERF_MACHINE:-$(uname -m)-$(nproc)cpu}
 
 # Print history.tsv as one block a case, the newest last.
@@ -74,7 +74,7 @@ turn() {
     grep -q '^number of failed transactions: 0 ' "$log" ||
       die "failed transactions: $log"
     echo "$round $side $name $clients $tps" >> "$work/runs"
-  done < suites/gate.cases
+  done < gate.cases
   server_stop
   echo "perf: round $round, $side done" >&2
 }
@@ -152,7 +152,7 @@ gate() {
   cp "$(binary_of "$base")" "$work/base"
   measure base new
   echo "gate: $commit against $base on $machine"
-  record "$work/runs" suites/gate.limits
+  record "$work/runs" gate.limits
 }
 
 case ${1:-} in
