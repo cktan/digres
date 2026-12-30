@@ -63,3 +63,11 @@ SELECT n, length(to_char(1::int8, f)) AS i8, length(to_char((-922337203685477580
  500 | 507 | 507 | -9.2233723685477587e+18 | t  | t  | t
 (5 rows)
 
+-- EEEE that rounds up to 10: int8 and numeric keep it in the significand, as PostgreSQL does.
+SELECT v, to_char(v, '9EEEE') AS i8, to_char(-v, '9.9EEEE') AS neg, to_char(v::numeric, '9EEEE') AS num, to_char(v::int4, '9EEEE') AS i4 FROM (VALUES (994::int8), (999)) t(v);
+  v  |   i8    |    neg    |   num   |   i4   
+-----+---------+-----------+---------+--------
+ 994 |  10e+02 | -9.9e+02  |  10e+02 |  1e+03
+ 999 |  10e+02 | -10.0e+02 |  10e+02 |  1e+03
+(2 rows)
+

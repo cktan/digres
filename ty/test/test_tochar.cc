@@ -616,3 +616,15 @@ TEST_CASE("to_number reads the digits and the scale") {
   CHECK(read("IIII", "RN") == "ERR invalid Roman numeral");
   CHECK(read("1234", "9.99EEEE") == "ERR \"EEEE\" not supported for input");
 }
+
+// Verify that EEEE of an int8 keeps a carry of the rounding in the
+// significand, as PostgreSQL does: not a bug to fix (../../ISSUE.md, 1.67).
+// 1. Values that round up to 10, of both signs, with and without places.
+// 2. An int4 is printed as a float8, and carries into the exponent.
+TEST_CASE("to_char with EEEE of an int8 prints 10 as PostgreSQL does") {
+  // 1. An int8.
+  CHECK(num_char("i8", "999", "9EEEE") == " 10e+02");
+  CHECK(num_char("i8", "-995", "9.9EEEE") == "-10.0e+02");
+  // 2. An int4.
+  CHECK(num_char("i4", "999", "9EEEE") == " 1e+03");
+}

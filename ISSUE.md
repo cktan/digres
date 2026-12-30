@@ -2501,32 +2501,19 @@ and [`tyvec_err_merge()`][merge-bool], and in
 
 ### 1.67 `to_char()` of a `bigint` with `EEEE` emits `10e+NN` when rounding carries
 
-**Open (P2), in progress since 2026-12-30, found by reading
-`b8f605dc` (at `e8adc1db`).**
-`int64_sci()` ([`tonum.cc`][int64-sci]) computes `exponent` from
-the unrounded digits of `v`, rounds the significand `sig` with
-`ty_dec128_round(&sig, scale, &r)`, and prints `r` directly
-without normalizing if rounding carries to `±10`.
+**Won't fix, 2026-12-30 (was P2), found by reading `b8f605dc`.**
+PostgreSQL 18.6 prints the same, so it is not a bug in digres.
 
-**Effect.**
+| Type | `to_char(999, '9EEEE')` in PostgreSQL 18.6 and digres |
+| --- | --- |
+| `int4`, `float8` | `1e+03` |
+| `int8`, `numeric` | `10e+02` |
 
-```sql
-SELECT to_char(999::bigint, '9EEEE');      -- gives " 10e+02", not " 1e+03"
-SELECT to_char(995::bigint, '9.9EEEE');    -- gives " 10.0e+02", not " 1.0e+03"
-SELECT to_char(-999::bigint, '9EEEE');     -- gives "-10e+02", not "-1e+03"
-```
-
-PostgreSQL 18 (and digres's own `int4` and `numeric` `to_char()`)
-normalizes the significand to `1` and increments the exponent.
-
-**What closes it.** After `ty_dec128_round()`, if the rounded
-significand has `n > r.scale + 1` digits (a carry to `±10`),
-divide `r.value` by `10` (or emit `1` and `scale` zeros) and
-increment `exponent`. Add carry cases (positive and negative,
-with `scale == 0` and `scale > 0`) to `ty/test/test_tochar.cc`
-and `dg/test/select_tonum_ops.sql`.
-
-[int64-sci]: ty/src/tonum.cc#L885
+`int8` and `numeric` round the significand after they take the
+exponent, and do not move a carry into it. The entry first said
+that PostgreSQL does, which is true only for `int4` and `float8`.
+`ty/test/test_tochar.cc` and `dg/test/select_tonum_ops.sql` pin
+the output.
 
 ## 2. Costs to profile
 
