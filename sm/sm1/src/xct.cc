@@ -214,22 +214,16 @@ bool cache_get_locked(db_t *db, uint64_t xid, uint64_t *commit_ts) {
 }
 
 /*
- * Move xid from the active table into the commit cache. It never
- * throws: running out of memory aborts the process (env.cc's
- * new-handler).
+ * Move xid from the active table into the commit cache, with txn_mu
+ * held. It never throws: running out of memory aborts the process
+ * (env.cc's new-handler).
  */
-void enter_cache(db_t *db, uint64_t xid, uint64_t commit_ts) noexcept {
-  {
-    // Hold txn_mu, so the xid moves atomically.
-    std::lock_guard<std::mutex> guard(db->txn_mu);
-    // No longer in flight.
-    db->active.erase(xid);
-    db->xid_owner.erase(xid);
-    // Cache its commit_ts by xid.
-    cache_put_locked(db, xid, commit_ts);
-  }
-  // Writers waiting for it look again (../LOCKMGR.md §1.11).
-  lock_wake(db, false);
+void enter_cache_locked(db_t *db, uint64_t xid, uint64_t commit_ts) noexcept {
+  // No longer in flight.
+  db->active.erase(xid);
+  db->xid_owner.erase(xid);
+  // Cache its commit_ts by xid.
+  cache_put_locked(db, xid, commit_ts);
 }
 
 /*
@@ -924,12 +918,16 @@ int enter_queue(sm1::session_t *s, commit_entry_t &e, bool prepared,
  * 3. Sync the WAL, unless durability was traded away, or no
  *    transaction of the batch wrote the WAL: one that wrote only
  *    temporary stores keeps nothing a crash would not lose.
- * 4. Enter each commit into the commit cache, so a reader that misses
- *    its xid in the active table finds it (../DBMGR.md §6.6).
- * 5. Under commit_mu, raise visible_ts to one below the queue's first
- *    commit_ts, or to global_ts - 1 if the queue is empty; hand the
- *    next batch to the queue's first commit, if any.
- * 6. Wake the next leader first, then the batch's other commits.
+ * 4. Under commit_mu, and in one hold of txn_mu, enter each commit into
+ *    the commit cache, so a reader that misses its xid in the active
+ *    table finds it (../DBMGR.md §6.6); and raise visible_ts to one below
+ *    the queue's first commit_ts, or to global_ts - 1 if the queue is
+ *    empty. A session that finds a commit by its xid, as a writer that
+ *    waited for it does, so finds it visible.
+ * 5. Still under commit_mu, hand the next batch to the queue's first
+ *    commit, if any.
+ * 6. Wake the next leader first, then the writers that wait for the
+ *    batch's xids, then the batch's other commits.
  *
  * A failed write or sync aborts the process: the batch's outcome is
  * unknown, and WAL replay decides (../XCTMGR.md §8.3). A WriteBatch
@@ -995,19 +993,23 @@ void lead_batch(db_t *db, commit_entry_t *self) {
             db->name.c_str(), st.ToString().c_str());
     }
   }
-  // Resolve before publishing.
-  for (commit_entry_t *e = batch; nullptr != e; e = e->next) {
-    enter_cache(db, e->xid, e->commit_ts);
-  }
   commit_entry_t *next_lead = nullptr;
   {
     // Hold commit_mu to publish and hand on: no claim runs meanwhile.
     std::lock_guard<std::mutex> guard(db->commit_mu);
     uint64_t v = db->commit_head ? db->commit_head->commit_ts - 1
                                  : db->global_ts.load() - 1;
-    // Never move visible_ts backwards.
-    if (v > db->visible_ts.load()) {
-      db->visible_ts.store(v);
+    {
+      // Hold txn_mu over both, so no lookup of an xid runs between them.
+      std::lock_guard<std::mutex> txn_guard(db->txn_mu);
+      // Resolve before publishing.
+      for (commit_entry_t *e = batch; nullptr != e; e = e->next) {
+        enter_cache_locked(db, e->xid, e->commit_ts);
+      }
+      // Never move visible_ts backwards.
+      if (v > db->visible_ts.load()) {
+        db->visible_ts.store(v);
+      }
     }
     next_lead = db->commit_head;
     if (next_lead) {
@@ -1020,6 +1022,8 @@ void lead_batch(db_t *db, commit_entry_t *self) {
   if (next_lead) {
     next_lead->wake.release();
   }
+  // Writers waiting for the batch's xids look again (../LOCKMGR.md §1.11).
+  lock_wake(db, false);
   // A woken commit may return at once, its entry gone: read next first.
   while (nullptr != batch) {
     commit_entry_t *next = batch->next;

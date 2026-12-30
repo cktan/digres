@@ -6263,18 +6263,32 @@ two-update `FOR KEY SHARE` test in `dg/test/toast_latest.sh`.
 
 ### dg issue 124: a waiting UPDATE can still miss a new TOAST value
 
-**Open (P1), in progress since 2026-12-30, reproduced at
-`70f41656`.** This is the case of dg issue 121, which its fix did
-not close in full. At READ COMMITTED, B's `UPDATE` waits for A,
-which gives the row a value of 64,000 bytes. After A commits, B
-can fail with `could not read a value stored out of line: toast:
-datum N is not there`.
+**Fixed 2026-12-30 (was P1), reproduced at `70f41656`.** This is
+the case of dg issue 121, which its fix did not close in full. At
+READ COMMITTED, B's `UPDATE` waits for A, which gives the row a
+value of 64,000 bytes. After A committed, B could fail with
+`could not read a value stored out of line: toast: datum N is not
+there`. In a loop of this case with 8 workers for 45 s, 68 of
+1,609 runs failed. `dg/test/toast_latest.sh` failed once in a full
+run.
 
-**Seen.** `dg/test/toast_latest.sh` failed once in a full run, for
-`b = b || 'z'` on a table with an index on `left(b, 10)`. In a
-loop of this case with 8 workers for 45 s, 68 of 1,609 runs
-failed. The cause is not known. It is not dg issue 123, which
-needs two updates of the row.
+**Cause.** The leader of a commit batch (`lead_batch()`) did two
+things in the wrong order:
+
+1. It moved A's xid to the commit cache, and woke the writers that
+   waited for the xid.
+2. It raised `visible_ts` past A's commit.
+
+B could go on between the two. It read the row's newest version by
+the xid's status, and then looked for the chunks at `visible_ts`,
+which did not have them yet.
+
+**What closed it.** The leader does both in one hold of `txn_mu`,
+which each lookup of an xid takes, and wakes the writers after it
+([`sm/XCTMGR.md`](sm/XCTMGR.md) §8.2). Test:
+`sm/sm1/test/test_groupsync.cc`, "a commit that has a status is
+visible". The case needs two threads in a race, so the scripts of
+mvcc and rel cannot express it.
 
 ## 4. RocksDB: known issues
 
