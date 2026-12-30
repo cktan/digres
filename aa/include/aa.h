@@ -228,6 +228,11 @@ int aa_new_oid(aa_session_t *s, aa_oid_t *out);
  */
 void aa_put_role(aa_session_t *s, const aa_role_t &role);
 void aa_delete_role(aa_session_t *s, aa_oid_t oid);
+/*
+ * A caller of aa_delete_role() checks first that nothing depends on the
+ * role, after aa_object_settled(): aa_commit() then fails with
+ * AA_ERR_CONFLICT if a later commit made something depend on it.
+ */
 void aa_put_member(aa_session_t *s, const aa_member_t &member);
 void aa_delete_member(aa_session_t *s, aa_oid_t oid);
 

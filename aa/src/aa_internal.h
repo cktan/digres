@@ -13,6 +13,7 @@
 #include <deque>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "aa.h"
 #include "sm.h"
@@ -65,6 +66,9 @@ struct aa_env_t {
   /* The newest epoch an entry of changed was trimmed off of, 0 if none:
    * a session behind it may have missed an object, and drops all. */
   uint64_t changed_lost = 0;
+  /* The roles dropped since the load, guarded by mutex; an oid is never
+   * reused. A commit that names one fails (aa_commit()). */
+  std::unordered_set<aa_oid_t> dropped_roles;
 };
 
 /*
@@ -146,6 +150,10 @@ struct aa_session_t {
    * changes began from, and it with the changes, which the session sees. */
   std::shared_ptr<const aa_roles_t> base;
   std::shared_ptr<aa_roles_t> working;
+
+  /* For each role the transaction drops, the objects epoch as of which
+   * the caller checked what depends on it (aa_delete_role()). */
+  std::map<aa_oid_t, uint64_t> drop_epochs;
 
   /* The objects epoch this session's caches are of. */
   uint64_t objects_epoch = 0;

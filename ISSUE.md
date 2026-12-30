@@ -2584,77 +2584,62 @@ never issues a value twice.
 
 ### 1.71 `DROP ROLE` can leave objects of the role it drops
 
-**Open (P2), in progress since 2026-12-30, found by a review of `aa/` at `c0a36ef9`, and
-reproduced in SQL.** `DROP ROLE` checks the committed owners and
-ACLs, and those of its own transaction. No lock holds the role
-against a grant or a new object of a transaction in progress:
+**Closed (2026-12-30).** `aa_commit()` lets only one of the two
+commit ([`aa/AA_DESIGN.md`](aa/AA_DESIGN.md) §5). The `DROP ROLE`
+does not wait, as it does in PostgreSQL: the second commit fails
+with a serialization error. A lock was not used, as
+`LockSharedObject()` takes none in `digres`, and no lock of `sm`
+spans two databases.
 
-```sql
--- session 1
-BEGIN;
-SET ROLE carl;
-CREATE TABLE c (a int);
--- session 2
-DROP ROLE carl;   -- succeeds
--- session 1
-COMMIT;
-```
+**It was.** `DROP ROLE` checked only the committed owners and
+ACLs, so a role could be dropped while a transaction in progress
+made it an owner or a grantee.
 
-**Effect.** `c` belongs to `unknown (OID=...)`. An uncommitted
-`GRANT ... TO bob` also survives `DROP ROLE bob`, and the ACL
-keeps the dropped oid. PostgreSQL 18.6 refuses both drops.
-
-**What closes it.** Either `dg` locks the role that a grant or a
-new owner names, as PostgreSQL's `shdepLockAndCheckObject()`
-does, or `aa_commit()` refuses a change that names a role that
-is gone, and a `DROP ROLE` that an entry names.
+**What remains.** A temporary object's owner and ACL are its
+session's alone. A `DROP ROLE` in another session does not see
+them.
 
 ### 1.72 A `REVOKE` takes effect after its transaction's data shows
 
-**Open (P2), in progress since 2026-12-30, found by a review of `aa/` at `c0a36ef9`, and
-reproduced with a unit test of `aa`.** `aa_commit()` writes to
-`pg_global` each entry that is to grant less, but it does not
-publish it. The sessions keep the old entry until
-`aa_post_commit()`, after the database commits.
+**Closed (2026-12-30).** `aa_commit()` publishes the reduced
+entries that it writes, and `aa_abort()` publishes the old ones
+again ([`aa/AA_DESIGN.md`](aa/AA_DESIGN.md) §5). The cost is one
+more copy of the objects' snapshot, for a commit that takes a
+privilege away.
 
-**Effect.** After `BEGIN; REVOKE ...; INSERT ...; COMMIT`, a
-role that lost `SELECT` can read the new row until
-`aa_post_commit()` ends. An owner change has the same window.
-The timing window was not reproduced from SQL.
-[`aa/AA_DESIGN.md`](aa/AA_DESIGN.md) §5 says that an object
-grants at most what both versions grant.
-
-**What closes it.** `aa_commit()` publishes the entries it
-wrote, as `publish_intermediates()` does, and `aa_abort()`
-publishes the old ones again. It costs one more copy of the
-objects' snapshot for a commit that grants less. Test it in
-`aa/test/test_objects.cc`.
+**It was.** The sessions kept the old entry until
+`aa_post_commit()`, so a role that lost `SELECT` could read the
+new rows of the same transaction for a moment.
 
 ### 1.73 A role change can survive a transaction that fails
 
-**Open (P3), in progress since 2026-12-30, found by reading `c0a36ef9`, not reproduced.**
-`pg_global_commit()` commits the role changes before the
-database commits. Its comment says that the database's
-transaction has nothing else, as role DDL runs outside a
-transaction block. A `DO` block or a function can run role DDL
-and other statements in one transaction.
-
-**Effect.** If `smstore_commit()` then fails, the role changes
-stay, and `pg_global_abort()` cannot take them back.
-
-**What closes it.** Refuse role DDL where the transaction has
-other work, or state the difference in `dg/UNSUPPORTED.md`.
+**Closed (2026-12-30): not a bug.** The finding was wrong. Role
+DDL calls `PreventInTransactionBlock()`, which refuses a
+transaction block and a batch of statements. `digres` has no
+PL/pgSQL and no SQL functions, so no `DO` block or function can
+run role DDL beside other work. `pg_global_commit()`'s comment
+is right.
 
 ### 1.74 A transaction with many DDL changes is quadratic in aa
 
-**Open (P3), in progress since 2026-12-30, found by reading `c0a36ef9`, not measured.**
+**Closed (2026-12-30): won't fix.**
 `aa_find_object()` and `base_epoch_of()` in `aa/src/aa.cc` search
-the session's whole list of changes. A transaction that changes
-`n` objects does work in proportion to `n` squared.
+the session's whole list of changes. The cost of
+`aa_set_object()` for all the changes of one transaction, on an
+optimized build:
 
-**What closes it.** Keep a map from each key to its last change,
-and drop from it at a subtransaction's abort. Measure first,
-with thousands of tables in one transaction.
+| Changes | Total |
+| --- | --- |
+| 1,000 | 0.3 ms |
+| 4,000 | 5.3 ms |
+| 16,000 | 97 ms |
+
+A transaction that creates 800 tables spends 0.00% of its
+samples in `aa_find_object()`. The tables themselves cost far
+more (issue 1.81).
+
+**If it ever matters.** Keep a map from each key to its last change,
+and drop from it at a subtransaction's abort.
 
 ### 1.75 Float regression aggregates lose a perfect fit at large and small scales
 
@@ -2774,6 +2759,28 @@ own, and say it in the errors of dg. Add the cases to
 `ty/test/test_timezone.cc` and to `dg/test/tz_limit.sh`.
 
 [tz-name]: dg/src/backend/utils/adt/datetime.c#L531
+
+### 1.81 `CREATE TABLE` gets slower with each table there is
+
+**Open (P2), measured 2026-12-30** on the optimized build.
+
+| Case | Time |
+| --- | --- |
+| 250 tables, one transaction | 8 s |
+| 500 tables, one transaction | 51 s |
+| 1,000 tables, one transaction | 249 s |
+| first 250 tables, autocommit | 8 s |
+| next 250 tables, autocommit | 20 s |
+
+A profile of 800 creates in one transaction shows RocksDB's
+option serialization (`UnescapeOptionString()`,
+`SerializeOptions()`), with `malloc` and `memcpy`. RocksDB
+writes its OPTIONS file, for every column family, when one is
+added. The cause of the faster growth inside one transaction was
+not found.
+
+**What closes it.** Profile with call graphs, and find how often
+the OPTIONS file is written for one `CREATE TABLE`.
 
 ## 2. Costs to profile
 
@@ -7650,6 +7657,44 @@ a false failure.
 **What closes it.** Give each parser a separate output
 directory. Repeat the overlap and verify that only the
 driver with the wrong result fails.
+
+### dg issue 140: `DROP TABLE` keeps the entry of its own sequence
+
+**Open (P3), found during the fix of issue 1.71.** A table with
+a serial column has a sequence of its own. `DROP TABLE` drops the
+sequence, but `pg_global` keeps the sequence's row in
+`pg_object`. `DROP ROLE` passes over it, as the object is gone.
+
+```sql
+create table o (a serial);
+alter table o owner to r;
+drop table o;   -- the sequence's entry still names r
+drop role r;    -- succeeds
+```
+
+**Effect.** `pg_global` grows by a row for each such table. Its
+owner can name a dropped role.
+
+**What closes it.** The path that drops a table's own sequence
+calls `pg_global_forget()`, with a test that counts the
+entries.
+
+### dg issue 141: `GRANT ... ON ALL TABLES IN SCHEMA` fails
+
+**Open (P2). Reproduced 2026-12-30.**
+
+```sql
+create table g (a int);
+create role r;
+grant select on all tables in schema public to r;
+-- ERROR:  relation 1259 cannot be written: digres has no
+--         catalog tables
+```
+
+`GRANT ... ON g` succeeds.
+
+**What closes it.** Find the write of `pg_class` on this path,
+and test each form of `ALL ... IN SCHEMA`.
 
 ## 4. RocksDB: known issues
 

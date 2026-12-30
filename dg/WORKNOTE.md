@@ -15171,3 +15171,20 @@ measures of the moves into ty, steps 458 to 464.
   default as written. `updatedCols` stays as it was, as it is the
   set for the UPDATE privilege.
 - **Test**: `test/slt/on_update.test`, steps 14 to 16.
+
+## 555. A DROP ROLE and a name of the role do not both commit
+
+- **Was**: a role could be dropped while another transaction
+  made it an owner or a grantee (issue 1.71 in ISSUE.md).
+- **Now**: `aa_commit()` fails the second one. dg is unchanged.
+- **Test**: `test/drop_role_race.sh`,
+  `aa/test/test_objects.cc`.
+
+## 556. A REVOKE shows before its transaction's data does
+
+- **Was**: other sessions kept the old ACL until after the
+  database's commit (issue 1.72 in ISSUE.md).
+- **Now**: `aa_commit()` publishes what is to grant less. dg is
+  unchanged.
+- **Test**: `aa/test/test_objects.cc`. No SQL test: the window
+  is inside one commit.

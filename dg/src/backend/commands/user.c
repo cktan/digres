@@ -1182,6 +1182,9 @@ void DropRole(DropRoleStmt *stmt) {
                       errmsg("cannot drop role %s because it is required by "
                              "the database system",
                              NameStr(roleform->rolname))));
+    /* Note what the check is as of: a later commit that names the role
+     * fails this one (aa_commit()). */
+    pg_global_settle();
     detail = pg_global_role_dependents(roleid);
     if (detail != NULL)
       ereport(ERROR, (errcode(ERRCODE_DEPENDENT_OBJECTS_STILL_EXIST),

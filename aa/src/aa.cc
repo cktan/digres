@@ -20,6 +20,7 @@
  *    commit, rather than lose that change. Objects' entries that are to
  *    grant less are written here too, granting only what they grant
  *    before and after.
+ *    Those are published at once, and aa_abort() takes them back.
  * 4. After the database's commit, aa_post_commit() writes the objects'
  *    entries.
  */
@@ -177,6 +178,9 @@ void aa_put_role(aa_session_t *s, const aa_role_t &role) {
 
 /* Remove the role oid, in the session's transaction. */
 void aa_delete_role(aa_session_t *s, aa_oid_t oid) {
+  /* What another commits after this epoch, the caller's check missed. */
+  s->drop_epochs[oid] =
+      s->settled ? s->settled_epoch : s->env->objects_epoch.load();
   delete_by_oid(working(s).roles, oid);
 }
 
@@ -523,6 +527,11 @@ static int write_roles_and(aa_session_t *s, sm_session_t *session,
   return 0;
 }
 
+/* Publish what aa_commit() wrote, or, if undo, take it back; below. */
+static void publish_written(aa_env_t *env,
+                            const std::vector<aa_restore_t> &written,
+                            bool undo);
+
 /* Let go of the objects' commit order, if the session holds it. */
 static void release_objects_order(aa_session_t *s) {
   if (s->objects_committing) {
@@ -579,30 +588,130 @@ static bool objects_changed_since_read(aa_session_t *s) {
   return false;
 }
 
+/* The roles the session's transaction drops. */
+static std::vector<aa_oid_t> drops_of(const aa_session_t *s) {
+  std::vector<aa_oid_t> out;
+  std::unordered_set<aa_oid_t> left;
+
+  if (nullptr == s->working)
+    return out;
+  for (const aa_role_t &r : s->working->roles)
+    left.insert(r.oid);
+  for (const aa_role_t &r : s->base->roles)
+    if (0 == left.count(r.oid))
+      out.push_back(r.oid);
+  return out;
+}
+
+/*
+ * Whether a change of the session's transaction names a role that another
+ * session dropped: as an owner, in an ACL, or in a membership. Called
+ * holding the commit order of what it changes, so no drop commits
+ * meanwhile.
+ */
+static bool names_dropped_role(aa_session_t *s) {
+  std::lock_guard<std::mutex> lock(s->env->mutex);
+  const std::unordered_set<aa_oid_t> &gone = s->env->dropped_roles;
+
+  if (gone.empty())
+    return false;
+  for (const auto &[key, c] : last_changes(s)) {
+    if (!c->present)
+      continue;
+    if (gone.count(c->object.owner))
+      return true;
+    if (c->object.has_acl)
+      for (const aa_acl_item_t &i : aa_acl_items(c->object.acl))
+        if (gone.count(i.grantee) || gone.count(i.grantor))
+          return true;
+  }
+  if (nullptr != s->working)
+    for (const aa_member_t &m : s->working->members)
+      if (gone.count(m.roleid) || gone.count(m.member) || gone.count(m.grantor))
+        return true;
+  return false;
+}
+
+/*
+ * Whether a role the session drops is named by what another session
+ * committed since this one checked what depends on it. Only those
+ * commits are looked at: an older entry that still names the role is one
+ * the check passed over, of an object that is gone. Called holding both
+ * commit orders.
+ * 1. Each membership the session does not remove, or that it never read,
+ *    must not name the role.
+ * 2. If the log of changes lost an epoch after the check, say named.
+ * 3. No entry the log has at a later epoch may name the role.
+ */
+static bool drops_named_role(aa_session_t *s,
+                             const std::vector<aa_oid_t> &drops) {
+  std::shared_ptr<const aa_roles_t> now = aa_roles(s->env);
+  std::unordered_set<aa_oid_t> gone(drops.begin(), drops.end());
+  std::unordered_set<aa_oid_t> read;
+
+  auto in_membership = [&](const aa_member_t &m) {
+    return gone.count(m.roleid) || gone.count(m.member) ||
+           gone.count(m.grantor);
+  };
+  for (const aa_member_t &m : s->working->members)
+    if (in_membership(m))
+      return true;
+  for (const aa_member_t &m : s->base->members)
+    read.insert(m.oid);
+  for (const aa_member_t &m : now->members)
+    if (0 == read.count(m.oid) && in_membership(m))
+      return true;
+
+  std::lock_guard<std::mutex> lock(s->env->mutex);
+  std::shared_ptr<const aa_objects_t> all = aa_objects(s->env);
+  for (aa_oid_t oid : drops) {
+    uint64_t checked = s->drop_epochs[oid];
+
+    if (s->env->changed_lost > checked)
+      return true;
+    for (const aa_changed_t &c : s->env->changed) {
+      if (c.epoch <= checked)
+        continue;
+      auto found = all->find(c.key);
+      if (all->end() != found &&
+          (found->second.owner == oid || acl_names(found->second, oid)))
+        return true;
+    }
+  }
+  return false;
+}
+
 /*
  * At the commit of the session's transaction, before the database's:
  * write its changes to pg_global.
- * 1. If objects' entries changed, take the objects' commit order, held
- *    to the end of aa_post_commit() or aa_abort().
+ * 1. If objects' entries changed, or a role is dropped, take the objects'
+ *    commit order, held to the end of aa_post_commit() or aa_abort().
  * 2. If another commit changed an entry since the transaction read it,
  *    fail with AA_ERR_CONFLICT, writing nothing.
- * 3. Find each entry that is to grant less (intermediates()).
- * 4. If the roles changed, take the role commits' order.
- * 5. In one transaction of pg_global's, write the role changes, and each
+ * 3. If the roles changed, take the role commits' order.
+ * 4. If the transaction names a role that another commit dropped, or
+ *    drops a role that another commit's entry or membership now names,
+ *    fail with AA_ERR_CONFLICT.
+ * 5. Find each entry that is to grant less (intermediates()).
+ * 6. In one transaction of pg_global's, write the role changes, and each
  *    entry that is to grant less as granting only what it grants before
  *    and after; read the roles back, and commit.
- * 6. Keep those entries as they were, for aa_abort() to put back if the
- *    database's commit fails.
- * 7. If the roles changed, replace the roles' snapshot with those read.
+ * 7. Keep those entries as they were, for aa_abort() to put back if the
+ *    database's commit fails, and publish them as written, so no session
+ *    sees the database's commit and still holds what it took away.
+ * 8. If the roles changed, replace the roles' snapshot with those read.
  */
 int aa_commit(aa_session_t *s) {
   bool roles = nullptr != s->working;
   sm_session_t *session;
 
+  std::vector<aa_oid_t> drops = drops_of(s);
+
   // Changes to objects' entries commit one transaction at a time, to the
   // end of aa_post_commit() or aa_abort(): read the entries under it, as
-  // the commit before left them.
-  if ((!s->changes.empty() || !s->dropped_dbs.empty()) &&
+  // the commit before left them. A role's drop too, so no entry that
+  // names the role commits while it is checked.
+  if ((!s->changes.empty() || !s->dropped_dbs.empty() || !drops.empty()) &&
       !s->objects_committing) {
     s->env->objects_commit_mutex.lock();
     s->objects_committing = true;
@@ -613,9 +722,6 @@ int aa_commit(aa_session_t *s) {
     return aa_seterr(AA_ERR_CONFLICT,
                      "Another session changed an owner or ACL since this "
                      "one read it.");
-  std::vector<intermediate_t> before = intermediates(s);
-  if (!roles && before.empty())
-    return 0;
   // One role commit at a time, from before its transaction begins: its
   // snapshot then holds every role commit before it, and the roles it
   // reads back are pg_global's as they are at its commit.
@@ -623,6 +729,17 @@ int aa_commit(aa_session_t *s) {
                                      std::defer_lock);
   if (roles)
     order.lock();
+  // A DROP ROLE and a name of the role cannot both commit.
+  if (names_dropped_role(s))
+    return aa_seterr(AA_ERR_CONFLICT,
+                     "Another session dropped a role that this one names.");
+  if (!drops.empty() && drops_named_role(s, drops))
+    return aa_seterr(AA_ERR_CONFLICT,
+                     "Another session made something depend on a role that "
+                     "this one drops.");
+  std::vector<intermediate_t> before = intermediates(s);
+  if (!roles && before.empty())
+    return 0;
   if (0 != write_session(s, &session))
     return -1;
   if (0 != sm_begin(session, SM_XCT_READ_COMMITTED, 0))
@@ -659,16 +776,21 @@ int aa_commit(aa_session_t *s) {
   s->to_restore.clear();
   for (const intermediate_t &i : before)
     s->to_restore.push_back({i.key, i.base, i.base_present, i.middle});
+  /* What is taken away goes before the database's commit shows. */
+  if (!s->to_restore.empty())
+    publish_written(s->env, s->to_restore, false);
   if (!roles)
     return 0;
   s->base.reset();
   s->working.reset();
+  s->drop_epochs.clear();
   s->version++;
 
   // Replace the snapshot with the roles read: the commits are in order,
   // so no later read is lost to an earlier one.
   std::lock_guard<std::mutex> lock(s->env->mutex);
   s->env->roles.store(next, std::memory_order_release);
+  s->env->dropped_roles.insert(drops.begin(), drops.end());
   // The session's caches hold its own change already, but not one of
   // another's it has not seen: it is up to date only if it was before.
   bool fresh = s->epoch == s->env->epoch.load();
@@ -693,19 +815,23 @@ int aa_abort(aa_session_t *s) {
   s->changes.clear();
   s->version++;
   s->dropped_dbs.clear();
+  s->drop_epochs.clear();
   s->to_restore.clear();
   s->settled = false;
   // The temporary objects' owners and ACLs, as the transaction began.
   undo_temp(s, 0);
   if (restore.empty())
     return 0;
-  return write_objects(s, [&](sm_tbl_t *tbl) {
+  int rc = write_objects(s, [&](sm_tbl_t *tbl) {
     // An entry that was none goes, so its object is again what none means.
     for (const aa_restore_t &r : restore)
       if (0 != aa_store_write_object(tbl, r.key, r.present ? &r.object : NULL))
         return -1;
     return 0;
   });
+  if (0 == rc)
+    publish_written(s->env, restore, true);
+  return rc;
 }
 
 /*
@@ -727,7 +853,8 @@ static void publish_objects(aa_env_t *env,
       (*next)[key] = c->object;
     else
       next->erase(key);
-    env->changed.push_back({epoch, key, c->present ? c->object.classid : 0});
+    env->changed.push_back(
+        {epoch, key, c->present || c->level < 0 ? c->object.classid : 0});
   }
   for (uint64_t dbid : dropped) {
     next->erase(next->lower_bound(aa_key_t(dbid, 0)),
@@ -745,19 +872,24 @@ static void publish_objects(aa_env_t *env,
 }
 
 /*
- * The final write failed: pg_global keeps the entries aa_commit() wrote,
- * which grant less. Replace the objects' snapshot with them, so the
- * privileges in force are those a restart reads.
+ * Replace the objects' snapshot with the entries aa_commit() wrote, so
+ * what a commit takes away is gone before the database's commit, and the
+ * privileges in force are those a restart reads. If undo, replace it with
+ * the entries as they were before, which aa_abort() wrote back; an entry
+ * that had none goes, its class recorded (level -1), so a host drops what
+ * it caches of its class.
  */
-static void publish_intermediates(aa_env_t *env,
-                                  const std::vector<aa_restore_t> &written) {
+static void publish_written(aa_env_t *env,
+                            const std::vector<aa_restore_t> &written,
+                            bool undo) {
   std::vector<aa_change_t> changes;
   std::map<aa_key_t, const aa_change_t *> last;
 
   // Reserved so the pointers in last stay valid.
   changes.reserve(written.size());
   for (const aa_restore_t &r : written) {
-    changes.push_back({0, r.key, true, r.middle, 0});
+    changes.push_back({undo ? -1 : 0, r.key, !undo || r.present,
+                       undo ? r.object : r.middle, 0});
     last[r.key] = &changes.back();
   }
   publish_objects(env, last, std::vector<uint64_t>());
@@ -769,18 +901,16 @@ static void publish_intermediates(aa_env_t *env,
  * 1. Write each object's entry as the transaction left it.
  * 2. Remove the entries of the databases it dropped.
  * 3. If the writes succeed, replace the objects' snapshot
- *    (publish_objects()).
- * 4. If they fail, replace it with the entries aa_commit() wrote, which
- *    pg_global keeps (publish_intermediates()): less is granted, as
- *    after a restart.
- * 5. Forget the changes, whether the writes succeed or not.
+ *    (publish_objects()). If they fail, it keeps the entries aa_commit()
+ *    published, which pg_global keeps: less is granted, as after a
+ *    restart.
+ * 4. Forget the changes, whether the writes succeed or not.
  */
 int aa_post_commit(aa_session_t *s) {
   // The commit order goes once the snapshot is replaced.
   objects_order_release_t release{s};
   std::map<aa_key_t, const aa_change_t *> last;
   std::shared_ptr<const aa_objects_t> all;
-  std::vector<aa_restore_t> written = std::move(s->to_restore);
   int rc;
 
   s->to_restore.clear();
@@ -805,8 +935,6 @@ int aa_post_commit(aa_session_t *s) {
   });
   if (0 == rc)
     publish_objects(s->env, last, s->dropped_dbs);
-  else if (!written.empty())
-    publish_intermediates(s->env, written);
   s->changes.clear();
   s->dropped_dbs.clear();
   s->version++;

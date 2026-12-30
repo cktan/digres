@@ -805,3 +805,159 @@ TEST_CASE("objects: temporary rolled back") {
   CHECK("16500,16500,3" == acl);
   aa_session_free(s);
 }
+
+/* Make a role named name, committed, and return its oid. */
+static aa_oid_t new_role(aa_session_t *s, const char *name) {
+  aa_role_t r;
+
+  REQUIRE(0 == aa_new_oid(s, &r.oid));
+  r.rolname = name;
+  aa_put_role(s, r);
+  commit(s);
+  return r.oid;
+}
+
+/* Check that s's commit fails with a conflict, and abort it. */
+static void conflicts(aa_session_t *s) {
+  CHECK(-1 == aa_commit(s));
+  CHECK(AA_ERR_CONFLICT == aa_errnum());
+  CHECK(0 == aa_abort(s));
+}
+
+// Verify that a DROP ROLE and a transaction that names the role cannot
+// both commit: the second one fails (../ISSUE.md, issue 1.71).
+// 1. For a new owner and for a grantee: a session names a role in an
+//    entry, another drops the role and commits; the first one's commit
+//    fails.
+// 2. The other order: the drop begins, the entry commits; the drop
+//    fails, and the role stays.
+// 3. A membership that names a role dropped meanwhile fails.
+// 4. A drop of a role that a membership now names fails.
+// 5. A role that nothing names is dropped.
+TEST_CASE("objects: a dropped role and a name of it conflict") {
+  home_t h;
+  aa_session_t *s1 = aa_session_new(h.aa());
+  aa_session_t *s2 = aa_session_new(h.aa());
+  aa_object_t o;
+
+  // 1.
+  aa_oid_t owner = new_role(s1, "owner");
+  aa_set_object(s1, 1, table(20000, owner));
+  aa_delete_role(s2, owner);
+  commit(s2);
+  conflicts(s1);
+  CHECK(!aa_find_object(h.aa(), NULL, aa_key_t(1, 20000), &o));
+
+  aa_oid_t grantee = new_role(s1, "grantee");
+  aa_object_t t = table(20001, AA_BOOTSTRAP_SUPERUSER);
+  t.has_acl = true;
+  t.acl = aa_acl_text({{grantee, AA_BOOTSTRAP_SUPERUSER, AA_SELECT}});
+  aa_set_object(s1, 1, t);
+  aa_delete_role(s2, grantee);
+  commit(s2);
+  conflicts(s1);
+
+  // 2.
+  aa_oid_t late = new_role(s1, "late");
+  aa_delete_role(s2, late);
+  aa_set_object(s1, 1, table(20002, late));
+  commit(s1);
+  conflicts(s2);
+  CHECK(nullptr != find_role(*aa_roles(h.aa()), "late"));
+
+  // 3.
+  aa_oid_t group = new_role(s1, "group");
+  aa_oid_t user = new_role(s1, "user");
+  aa_member_t m;
+  REQUIRE(0 == aa_new_oid(s1, &m.oid));
+  m.roleid = group;
+  m.member = user;
+  m.grantor = AA_BOOTSTRAP_SUPERUSER;
+  aa_put_member(s1, m);
+  aa_delete_role(s2, user);
+  commit(s2);
+  conflicts(s1);
+
+  // 4.
+  aa_oid_t user2 = new_role(s1, "user2");
+  aa_delete_role(s2, user2);
+  REQUIRE(0 == aa_new_oid(s1, &m.oid));
+  m.member = user2;
+  aa_put_member(s1, m);
+  commit(s1);
+  conflicts(s2);
+  CHECK(nullptr != find_role(*aa_roles(h.aa()), "user2"));
+
+  // 5.
+  aa_delete_role(s2, new_role(s1, "free"));
+  commit(s2);
+  CHECK(nullptr == find_role(*aa_roles(h.aa()), "free"));
+  aa_session_free(s1);
+  aa_session_free(s2);
+}
+
+/* Whether roleid has SELECT on the table 20000 of the database 1. */
+static bool selects(const home_t &h, aa_session_t *s, aa_oid_t roleid) {
+  return 0 != aa_object_mask(const_cast<home_t &>(h).aa(), s, 1, 20000,
+                             AA_CLASS_RELATION, roleid, AA_SELECT);
+}
+
+// Verify that what a commit takes away is gone from every session once
+// aa_commit() returns, before the database's commit, whose data must
+// not show to a role that lost it (../ISSUE.md, issue 1.72).
+// 1. Grant SELECT on a table to PUBLIC.
+// 2. Revoke it, and call aa_commit() alone: another session that had the
+//    answer cached is refused, and is told the table moved.
+// 3. Abort: it is granted again, in memory and after a restart.
+// 4. Revoke and commit: it stays refused.
+// 5. Change the owner, and call aa_commit() alone: neither owner has the
+//    table. After aa_post_commit() the new one does.
+TEST_CASE("objects: a revoke shows before the database commits") {
+  home_t h;
+  aa_session_t *s1 = aa_session_new(h.aa());
+  aa_session_t *s2 = aa_session_new(h.aa());
+  const aa_acl_item_t mine = {16500, 16500, AA_ALL_RIGHTS_RELATION};
+  aa_moved_t moved;
+
+  // 1.
+  aa_object_t open = table(20000, 16500);
+  open.has_acl = true;
+  open.acl = aa_acl_text({mine, {AA_PUBLIC, 16500, AA_SELECT}});
+  aa_set_object(s1, 1, open);
+  commit(s1);
+  CHECK(selects(h, s2, 30000));
+  CHECK(aa_objects_moved(s2, 1, &moved));
+
+  // 2.
+  aa_object_t shut = open;
+  shut.acl = aa_acl_text({mine});
+  aa_set_object(s1, 1, shut);
+  REQUIRE(0 == aa_commit(s1));
+  CHECK(!selects(h, s2, 30000));
+  CHECK(aa_objects_moved(s2, 1, &moved));
+
+  // 3.
+  REQUIRE(0 == aa_abort(s1));
+  CHECK(selects(h, s2, 30000));
+  CHECK(aa_objects_moved(s2, 1, &moved));
+
+  // 4.
+  aa_set_object(s1, 1, shut);
+  commit(s1);
+  CHECK(!selects(h, s2, 30000));
+
+  // 5.
+  aa_object_t given = shut;
+  given.owner = 16501;
+  given.acl = aa_acl_text({{16501, 16501, AA_ALL_RIGHTS_RELATION}});
+  aa_set_object(s1, 1, given);
+  REQUIRE(0 == aa_commit(s1));
+  CHECK(!selects(h, s2, 16500));
+  CHECK(!selects(h, s2, 16501));
+  REQUIRE(0 == aa_post_commit(s1));
+  CHECK(selects(h, s2, 16501));
+  aa_session_free(s1);
+  aa_session_free(s2);
+  h.restart();
+  CHECK(selects(h, NULL, 16501));
+}
