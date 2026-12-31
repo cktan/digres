@@ -7683,27 +7683,23 @@ for elapsed time and file cleanup.
 
 ### dg issue 139: concurrent parser tests can hide a wrong result
 
-**Open, in progress since 2026-12-30. Reproduced 2026-12-30** with
-an isolated copy of [the parser driver](sq/test/run.sh) and two
-test programs.
+**Fixed 2026-12-30.** [test.sh](test.sh) runs sq's suite and dg's
+at the same time, and both run
+[the parser driver](sq/test/run.sh): one with sq's parser, one
+with digres's. Both wrote to `sq/build/test`. One run could
+replace a wrong result of the other before it was compared, and
+both passed.
 
-1. Start the driver with a parser that writes a wrong
-   result for the first file. Pause it before it exits.
-2. Run the driver again with a parser that writes the
-   expected results. Let this run finish.
-3. Resume the first parser. Both drivers report success.
+The driver now writes the results of a parser that `SQ_PARSE`
+names to `sq/build/host`, and those of sq's parser to `sq/build`
+as before. No caller has to choose a directory.
 
-[test.sh](test.sh) runs sq and dg concurrently. The
-[sq suite](sq/Makefile) and the [dg stage](dg/test/stages.sh)
-both call the same driver. It writes the same output and
-diff paths under `sq/build/test` for both parsers. The
-second parser can replace the first result before the
-first driver compares it. A partial write can also cause
-a false failure.
-
-**What closes it.** Give each parser a separate output
-directory. Repeat the overlap and verify that only the
-driver with the wrong result fails.
+**Check.** One parser gave a wrong result and waited, while a run
+of the right parser went to its end. Before the fix, both runs
+passed. Now only the run of the wrong parser fails, whichever of
+the two it is. This overlap was run by hand: no suite has it.
+Two runs with `SQ_PARSE` still share a directory; no suite starts
+two.
 
 ### dg issue 140: `DROP TABLE` keeps the entry of its own sequence
 

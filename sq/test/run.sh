@@ -32,9 +32,13 @@
 # Step 3 is then left out: it is sq's scanner alone, and needs sq's
 # own tools built.
 #
-# What differs is left in build/test/DIR/NAME.out or .tok, and .diff.
+# What sq's parser prints is left in build/DIR/NAME.out, .loc or .tok, and
+# what differs in a .diff beside it; those of SQ_PARSE are in
+# build/host/DIR. The two runs go side by side in ../test.sh, and in one
+# directory each could compare what the other printed.
 cd "$(dirname "$0")/.." || exit 1
 parse=${SQ_PARSE:-build/sq_parse}
+out=build${SQ_PARSE:+/host}
 failed=0
 count=0
 
@@ -42,11 +46,11 @@ count=0
 check() {
   local dir=$1 ext=$2
   shift 2
-  mkdir -p "build/$dir"
+  mkdir -p "$out/$dir"
   for sql in "$dir"/*.sql; do
     local name
     name=$(basename "$sql" .sql)
-    local got="build/$dir/$name.$ext" want="$dir/expected/$name.$ext"
+    local got="$out/$dir/$name.$ext" want="$dir/expected/$name.$ext"
     "$@" < "$sql" > "$got" 2>&1
     count=$((count + 1))
     if [ "$accept" = 1 ]; then
