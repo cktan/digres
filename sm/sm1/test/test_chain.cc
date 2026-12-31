@@ -14,6 +14,7 @@
 #include "chain.h"
 #include "db.h"
 #include "session.h"
+#include "sm0_codec.h"
 #include "sm1.h"
 
 #include <string.h>
@@ -1846,6 +1847,287 @@ TEST_CASE(
 
   evict_commit_cache(f.s->db);
   CHECK(read_one(f.s, c, "k") == "v5");
+}
+
+namespace {
+
+/* What the hook of a copy does, and what its sweep returned. */
+bool g_copy_sweeps = false;
+bool g_copy_evicts = false;
+std::atomic<int64_t> g_copy_sweep{-2};
+
+/*
+ * A copy hook that runs once what a race would put there: a CF:txn sweep
+ * from start to end, and lookups by others that push the version's writer
+ * out of the commit cache.
+ */
+void sweep_in_copy(db_t *db) {
+  g_copy_hook = nullptr;
+  if (g_copy_sweeps) {
+    g_copy_sweep = gc_sweep_txn(db, true);
+  }
+  if (g_copy_evicts) {
+    evict_commit_cache(db);
+  }
+}
+
+/*
+ * Update k to value in s's transaction, or erase it with none, with the
+ * hook between the write's read of k and its copy.
+ */
+void write_past_sweep(sm1::session_t *s, uint64_t c, bool sweeps, bool evicts,
+                      const char *value = "v2") {
+  g_copy_sweeps = sweeps;
+  g_copy_evicts = evicts;
+  g_copy_sweep = -2;
+  g_copy_hook = sweep_in_copy;
+  int rc =
+      value ? sm1::chain_update(s, c, "k", value) : sm1::chain_erase(s, c, "k");
+  const bool ran = nullptr == g_copy_hook.load();
+  g_copy_hook = nullptr;
+  REQUIRE_MESSAGE(rc == 0, sm1::errmsg());
+  REQUIRE(ran);
+  // The sweep did not wait for the write: it deleted the status records.
+  if (sweeps) {
+    CHECK(g_copy_sweep > 0);
+  }
+}
+
+/*
+ * Take the stamp off the OLD version of k whose payload is payload, written
+ * by xid, as a database written before a write stamped its copies may hold.
+ */
+void unstamp_old(sm1::session_t *s, uint64_t c, const std::string &payload,
+                 uint64_t xid) {
+  std::string buf;
+  chain_version_t v = raw_version(s, c, true, "k", payload, buf);
+  REQUIRE((v.flags & version_stamped));
+  v.flags &= ~version_stamped;
+  v.xid = xid;
+  // An OLD version's id is the prev of the CURR over it.
+  const uint64_t id = curr_of(s, c, "k").prev;
+  REQUIRE(id != 0);
+  store_t st = db_store(s->db, c);
+  REQUIRE(st.rdb
+              ->Put(rocksdb::WriteOptions(), st.cf, old_key(id),
+                    chain_value(v, true))
+              .ok());
+}
+
+} // namespace
+
+TEST_CASE("a rollback stamps both copies of the version it puts back, or "
+          "fails in doubt") {
+  // Verify that a rollback to a savepoint that puts back an unstamped OLD
+  // version, as an older database may hold, stamps it in CURR and in the
+  // unlinked OLD entry a reader may be on its way to; and that it fails,
+  // and leaves the chain, if the writer's status cannot be read (ISSUE.md
+  // 1.91).
+  // 1. Insert k = v1 and commit. Past a savepoint, update k to v2, and
+  //    take the stamp off v1's copy in OLD.
+  // 2. Roll back: v1 is stamped in CURR and in OLD, with one commit_ts.
+  // 3. Or damage the writer's status record, and empty the commit cache:
+  //    the rollback fails, and CURR still holds v2.
+  // 4. Mend the record: once the transaction has aborted, k is v1.
+  chain_fixture_t f;
+  uint64_t c = mkchain(f.s);
+  // 1.
+  chain_put(f.s, c, "k", "v1", true);
+  const uint64_t writer = curr_of(f.s, c, "k").xid;
+  uint64_t commit_ts = 0;
+  REQUIRE(xct_status(f.s->db, writer, &commit_ts) == XCT_COMMITTED);
+  begin_xct(f.s);
+  const int depth = sm1::savepoint(f.s);
+  REQUIRE(depth > 0);
+  REQUIRE(sm1::chain_update(f.s, c, "k", "v2") == 0);
+  unstamp_old(f.s, c, "v1", writer);
+  std::string payload;
+
+  SUBCASE("the status is read") {
+    // 2.
+    REQUIRE(sm1::rollback(f.s, depth) == 0);
+    chain_version_t v = curr_of(f.s, c, "k", &payload);
+    CHECK(payload == "v1");
+    CHECK((v.flags & version_stamped));
+    CHECK(v.commit_ts == commit_ts);
+    std::string buf;
+    v = raw_version(f.s, c, true, "k", "v1", buf);
+    CHECK((v.flags & chain_unlinked));
+    CHECK((v.flags & version_stamped));
+    CHECK(v.commit_ts == commit_ts);
+    commit_xct(f.s);
+  }
+  SUBCASE("the status cannot be read") {
+    // 3.
+    rocksdb::DB *rdb = f.s->db->rdb;
+    std::string key, record;
+    std::unique_ptr<rocksdb::Iterator> it(
+        rdb->NewIterator(rocksdb::ReadOptions(), f.s->db->cf_txn));
+    for (it->SeekToFirst(); it->Valid(); it->Next()) {
+      if (it->value().size() >= 17 &&
+          sm0::get_be64(it->value().data() + 9) == commit_ts) {
+        key = it->key().ToString();
+        record = it->value().ToString();
+      }
+    }
+    REQUIRE(!key.empty());
+    auto put = [&](const std::string &value) {
+      REQUIRE(
+          rdb->Put(rocksdb::WriteOptions(), f.s->db->cf_txn, key, value).ok());
+    };
+    put("x");
+    evict_commit_cache(f.s->db);
+    CHECK(sm1::rollback(f.s, depth) == -1);
+    curr_of(f.s, c, "k", &payload);
+    CHECK(payload == "v2");
+    // 4.
+    put(record);
+    REQUIRE(sm1::abort(f.s) == 0);
+    CHECK(read_one(f.s, c, "k") == "v1");
+  }
+}
+
+TEST_CASE("a write over a moved-in version stamps its copy with the move's "
+          "commit") {
+  // Verify that the two timestamps of a moved-in version stay apart: a
+  // write judges conflicts by the version under it, but stamps its copy
+  // with the move's own commit_ts (ISSUE.md 1.91).
+  // 1. Insert k and delete it, each committed.
+  // 2. Begin t at repeatable read: its snapshot sees the delete.
+  // 3. Move a row into k, and commit.
+  // 4. Update k in t: no conflict, as the move changed no row. The write
+  //    says that it went over a moved-in version.
+  // 5. The copy in OLD carries the move's commit_ts.
+  chain_fixture_t f;
+  uint64_t c = mkchain(f.s);
+  // 1.
+  chain_put(f.s, c, "k", "v1", true);
+  begin_xct(f.s);
+  REQUIRE(sm1::chain_erase(f.s, c, "k") == 0);
+  commit_xct(f.s);
+  // 2.
+  sm1::session_t *t = f.open();
+  begin_xct(t, sm1::xctlevel_t::repeatable_read);
+  CHECK(chain_get(t, c, "k") == "-");
+  // 3.
+  begin_xct(f.s);
+  REQUIRE_MESSAGE(sm1::chain_insert_moved_in(f.s, c, "k", "m1") == 0,
+                  sm1::errmsg());
+  commit_xct(f.s);
+  uint64_t moved_ts = 0;
+  REQUIRE(xct_status(f.s->db, curr_of(f.s, c, "k").xid, &moved_ts) ==
+          XCT_COMMITTED);
+  // 4.
+  REQUIRE_MESSAGE(sm1::chain_update(t, c, "k", "v2") == 0, sm1::errmsg());
+  CHECK(sm1::wrote_over_moved_in(t));
+  commit_xct(t);
+  // 5.
+  std::string buf;
+  chain_version_t copy = raw_version(f.s, c, true, "k", "m1", buf);
+  CHECK((copy.flags & version_stamped));
+  CHECK(copy.commit_ts == moved_ts);
+  CHECK(read_one(f.s, c, "k") == "v2");
+}
+
+TEST_CASE("a CF:txn sweep that overlaps an update leaves the committed row "
+          "readable") {
+  // Verify that the version an update moves to OLD keeps its commit, when
+  // a sweep runs between the update's read of it and its copy (ISSUE.md
+  // 1.91). The copy goes in after the sweep's pass, so nothing stamps it.
+  // 1. Insert k = v1 and commit: CURR is v1, unstamped.
+  // 2. Update k to v2, with the hook at the race point: a whole sweep
+  //    stamps the stored v1 and deletes its writer's status record, and
+  //    the writer leaves the commit cache.
+  // 3. The update commits: a snapshot older than it reads v1.
+  // 4. Or the update aborts: k is v1 to everyone, also once a compaction
+  //    and a GC run have put the chain back.
+  // 5. Or it is undone by a rollback to a savepoint: the same.
+  // 6. Or it is a delete, and aborts: the same.
+  // 7. Or CURR held a dead v0 over v1, unstamped in OLD: the write copies
+  //    v1 there again, and aborts: the same.
+  // 8. Controls: with the sweep alone, or the eviction alone, v1 stays.
+  chain_fixture_t f;
+  uint64_t c = mkchain(f.s);
+  // 1.
+  chain_put(f.s, c, "k", "v1", true);
+  REQUIRE(!(curr_of(f.s, c, "k").flags & version_stamped));
+  sm1::session_t *t = f.open();
+
+  SUBCASE("the update commits, and an older snapshot reads") {
+    // 2. and 3.
+    begin_xct(t, sm1::xctlevel_t::repeatable_read);
+    CHECK(chain_get(t, c, "k") == "v1");
+    begin_xct(f.s);
+    write_past_sweep(f.s, c, true, true);
+    commit_xct(f.s);
+    CHECK(chain_get(t, c, "k") == "v1");
+    commit_xct(t);
+    CHECK(read_one(t, c, "k") == "v2");
+  }
+  SUBCASE("the update aborts") {
+    // 2. and 4.
+    begin_xct(f.s);
+    write_past_sweep(f.s, c, true, true);
+    REQUIRE(sm1::abort(f.s) == 0);
+    CHECK(read_one(t, c, "k") == "v1");
+    compact_chain(f.s, c);
+    gc_run_once(f.s->db);
+    CHECK(read_one(t, c, "k") == "v1");
+  }
+  SUBCASE("the update is undone by a rollback to a savepoint") {
+    // 2. and 5.
+    begin_xct(f.s);
+    const int depth = sm1::savepoint(f.s);
+    REQUIRE(depth > 0);
+    write_past_sweep(f.s, c, true, true);
+    REQUIRE(sm1::rollback(f.s, depth) == 0);
+    commit_xct(f.s);
+    CHECK(read_one(t, c, "k") == "v1");
+    compact_chain(f.s, c);
+    gc_run_once(f.s->db);
+    CHECK(read_one(t, c, "k") == "v1");
+  }
+  SUBCASE("a delete aborts") {
+    // 6.
+    begin_xct(f.s);
+    write_past_sweep(f.s, c, true, true, nullptr);
+    CHECK(chain_get(f.s, c, "k") == "-");
+    REQUIRE(sm1::abort(f.s) == 0);
+    CHECK(read_one(t, c, "k") == "v1");
+    compact_chain(f.s, c);
+    gc_run_once(f.s->db);
+    CHECK(read_one(t, c, "k") == "v1");
+  }
+  SUBCASE("the update is over a dead version, and aborts") {
+    // 7.
+    const uint64_t writer = curr_of(f.s, c, "k").xid;
+    begin_xct(f.s);
+    REQUIRE(sm1::chain_update(f.s, c, "k", "v0") == 0);
+    REQUIRE(sm1::abort(f.s) == 0);
+    unstamp_old(f.s, c, "v1", writer);
+    begin_xct(f.s);
+    write_past_sweep(f.s, c, true, true);
+    std::string buf;
+    CHECK((raw_version(f.s, c, true, "k", "v1", buf).flags & version_stamped));
+    REQUIRE(sm1::abort(f.s) == 0);
+    CHECK(read_one(t, c, "k") == "v1");
+  }
+  SUBCASE("a sweep alone does no harm: the commit cache answers") {
+    // 8.
+    begin_xct(f.s);
+    write_past_sweep(f.s, c, true, false);
+    REQUIRE(sm1::abort(f.s) == 0);
+    evict_commit_cache(f.s->db);
+    CHECK(read_one(t, c, "k") == "v1");
+  }
+  SUBCASE("an eviction alone does no harm: the status record answers") {
+    // 8.
+    begin_xct(f.s);
+    write_past_sweep(f.s, c, false, true);
+    REQUIRE(sm1::abort(f.s) == 0);
+    evict_commit_cache(f.s->db);
+    CHECK(read_one(t, c, "k") == "v1");
+  }
 }
 
 namespace {

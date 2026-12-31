@@ -169,7 +169,7 @@ table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-bl
 <p><b>T2 aborts.</b> An abort must change nothing. But <code>v1</code> now reads as aborted too, and the row is gone.</p></li>
 </ol>
 <nav class="scroll" aria-label="Sections"><a href="#mvcc">How it should work</a><a href="#bug">What goes wrong</a><a href="#design">What failed in the design</a><a href="#evidence">Evidence</a><a href="#fix">The fix</a><a href="#state">Open points</a></nav>
-<p class="state" style="margin-top:14px">Issue 1.91 (<a href="ISSUE.md">ISSUE.md</a>), as of 2026-12-31. Reproduced, not fixed. The text form is <a href="MVCC_BUG.md">MVCC_BUG.md</a>.</p>
+<p class="state" style="margin-top:14px">Issue 1.91 (<a href="ISSUE.md">ISSUE.md</a>), as of 2026-12-31. Reproduced, and fixed. The page tells of the code as it was before the fix. The text form, with the review of the fix, is <a href="MVCC_BUG.md">MVCC_BUG.md</a>.</p>
 </div></header>
 
 <section class="band"><div class="wrap">
@@ -179,7 +179,7 @@ table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-bl
 <li><b>The cause:</b> the proof that makes the sweep safe assumes that a committed version is written once. A chained store copies it.</li>
 </ul><ul>
 <li><b>How likely:</b> very rare. No run lost a row with the default timestamp lease. But the loss is silent.</li>
-<li><b>The proposed fix:</b> stamp the copy with the commit timestamp that the write has already found. A trial passed every test it was given. It costs no time: it removes a lookup.</li>
+<li><b>The fix:</b> stamp the copy with the commit timestamp that the write has already found. It costs no time: it removes a lookup.</li>
 </ul></div>
 </div></section>
 
@@ -291,7 +291,7 @@ table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-bl
 <tr><td>rolls back to a savepoint</td><td><span class="bad">The same as an abort.</span></td></tr>
 </tbody></table>
 <p style="margin-top:14px">An aborted update must change nothing, so the last two break atomicity and durability. No error is raised, and nothing is logged.</p>
-<p>A delete goes through the same code in <code>chain_write()</code>, so it has the same fault. This was read in the code, not tested.</p>
+<p>A delete goes through the same code in <code>chain_write()</code>, so it has the same fault.</p>
 </div></section>
 
 <section class="band" id="design"><div class="wrap">
@@ -313,9 +313,9 @@ table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-bl
 </ol>
 
 <p>The repair broke a second assumption, in <code>GC.md</code> §8.3: a reader leaves its epoch "once it is done resolving what it read". A write that copies a version is not done until the copy has its stamp.</p>
-<figure class="fig"><div class="scroll"><svg viewBox="0 0 760 214" role="img" aria-label="Today T2 asks again after its epoch has ended and the record is deleted. With the fix, the answer found inside the epoch is carried to the copy.">
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 760 214" role="img" aria-label="Before the fix, T2 asks again after its epoch has ended and the record is deleted. With the fix, the answer found inside the epoch is carried to the copy.">
 <path class="rl" d="M440 24V180" stroke-dasharray="6 7"/><text class="r" x="440" y="16" text-anchor="middle">the record is deleted</text>
-<text x="0" y="72">Today</text><path class="f" d="M150 67H740"/><rect x="180" y="53" width="150" height="28" rx="5" style="fill:var(--soft)"/><text class="b" x="255" y="72" text-anchor="middle">read epoch: 90</text><circle class="r" cx="620" cy="67" r="11"/><text class="r" x="620" y="98" text-anchor="middle">asks again: "dead"</text>
+<text x="0" y="72">Before</text><path class="f" d="M150 67H740"/><rect x="180" y="53" width="150" height="28" rx="5" style="fill:var(--soft)"/><text class="b" x="255" y="72" text-anchor="middle">read epoch: 90</text><circle class="r" cx="620" cy="67" r="11"/><text class="r" x="620" y="98" text-anchor="middle">asks again: "dead"</text>
 <text x="0" y="152">With the fix</text><path class="f" d="M150 147H740"/><rect x="180" y="133" width="150" height="28" rx="5" style="fill:var(--soft)"/><text class="b" x="255" y="152" text-anchor="middle">read epoch: 90</text><path class="bl" d="M330 147H604"/><circle class="b" cx="620" cy="147" r="11"/><text class="b" x="620" y="178" text-anchor="middle">stamps with the 90 it kept</text>
 <text class="m x" x="740" y="208" text-anchor="end">time →</text></svg></div>
 <figcaption>The answer from inside the epoch stays true. The question is not safe to ask again outside it.</figcaption></figure>
@@ -325,33 +325,39 @@ table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-bl
 
 <section class="band" id="evidence"><div class="wrap">
 <h2>Evidence</h2>
-<h3>The unit test fails today, and passes with the trial fix</h3>
+<h3>The unit test failed before the fix, and passes with it</h3>
 <p><code>sm/sm1/test/test_chain.cc</code>, "a CF:txn sweep that overlaps an update leaves the committed row readable". A hook in the debug build, <code>g_copy_hook</code>, runs the sweep and the eviction at the exact point of the race.</p>
-<table><thead><tr><th>Case</th><th>Today</th><th>Trial fix</th></tr></thead><tbody>
+<table><thead><tr><th>Case</th><th>Before</th><th>With the fix</th></tr></thead><tbody>
 <tr><td>the update commits, an older snapshot reads</td><td class="bad">fails</td><td class="good">passes</td></tr>
 <tr><td>the update aborts</td><td class="bad">fails</td><td class="good">passes</td></tr>
 <tr><td>rollback to a savepoint</td><td class="bad">fails</td><td class="good">passes</td></tr>
+<tr><td>a delete aborts</td><td class="bad">fails</td><td class="good">passes</td></tr>
+<tr><td>the update is over a dead version in CURR, and aborts</td><td class="bad">fails</td><td class="good">passes</td></tr>
 <tr><td>control: the sweep alone</td><td class="good">passes</td><td class="good">passes</td></tr>
 <tr><td>control: the eviction alone</td><td class="good">passes</td><td class="good">passes</td></tr>
 </tbody></table>
-<p style="margin-top:12px">The other 465 cases of sm1's unit suite pass in both columns.</p>
+<p style="margin-top:12px">The case of a dead version needs an unstamped version in OLD, as a database written before <code>88bddc01</code> can hold. The test plants it.</p>
+<p>Two more tests came with the fix: a rollback that puts an unstamped version back, and a write over a version that <code>sm</code> moved in, whose two timestamps differ. Each part of the fix was taken out in turn, and each time a test failed.</p>
 
 <h3>Threads alone, with no hook, lost 523 rows</h3>
 <p>Each writer updates its own key, commits, updates it again, and aborts. It then reads the key. One thread sweeps without a pause. The commit cache has 2 entries, not 65,536.</p>
 <table class="stack n"><thead><tr><th>Writers</th><th>Timestamp lease</th><th>Pause between updates</th><th>Code</th><th>Tries</th><th>Rows lost</th></tr></thead><tbody>
-<tr><td>64</td><td>7</td><td>none</td><td>today</td><td>59,897</td><td><i class="bar" style="width:2px"></i>5</td></tr>
-<tr><td>64</td><td>7</td><td>0 to 60 ms</td><td>today</td><td>41,766</td><td>0</td></tr>
-<tr><td>200</td><td>7</td><td>0 to 60 ms</td><td>today</td><td>50,434</td><td class="bad"><i class="bar" style="width:100px"></i>523</td></tr>
-<tr><td>64</td><td>1,000,000 (default)</td><td>none</td><td>today</td><td>506,408</td><td>0</td></tr>
-<tr><td>200</td><td>1,000,000 (default)</td><td>none</td><td>today</td><td>779,861</td><td>0</td></tr>
-<tr><td>200</td><td>1,000,000 (default)</td><td>0 to 60 ms</td><td>today</td><td>156,707</td><td>0</td></tr>
+<tr><td>64</td><td>7</td><td>none</td><td>before</td><td>59,897</td><td><i class="bar" style="width:2px"></i>5</td></tr>
+<tr><td>64</td><td>7</td><td>0 to 60 ms</td><td>before</td><td>41,766</td><td>0</td></tr>
+<tr><td>200</td><td>7</td><td>0 to 60 ms</td><td>before</td><td>50,434</td><td class="bad"><i class="bar" style="width:100px"></i>523</td></tr>
+<tr><td>64</td><td>1,000,000 (default)</td><td>none</td><td>before</td><td>506,408</td><td>0</td></tr>
+<tr><td>200</td><td>1,000,000 (default)</td><td>none</td><td>before</td><td>779,861</td><td>0</td></tr>
+<tr><td>200</td><td>1,000,000 (default)</td><td>0 to 60 ms</td><td>before</td><td>156,707</td><td>0</td></tr>
 <tr><td>64</td><td>7</td><td>0 to 60 ms</td><td class="good">trial fix</td><td>39,028</td><td>0</td></tr>
 <tr><td>200</td><td>7</td><td>0 to 60 ms</td><td class="good">trial fix</td><td>51,643</td><td class="good">0</td></tr>
+<tr><td>64</td><td>7</td><td>0 to 60 ms</td><td class="good">the fix</td><td>31,054</td><td>0</td></tr>
+<tr><td>200</td><td>7</td><td>0 to 60 ms</td><td class="good">the fix</td><td>39,603</td><td class="good">0</td></tr>
 </tbody></table>
 <ul style="margin-top:14px">
 <li><b>What this shows:</b> the race is real, and needs no hook.</li>
 <li><b>What it does not show:</b> a rate in production. The settings were chosen to make the race likely. The runs with the default lease do not prove that the race cannot happen there.</li>
-<li>Only the row of 200 writers and a lease of 7 tells much about the fix: 523 rows lost before it, and none after it.</li>
+<li><b>The trial fix</b> was an earlier form of the fix, with the same idea.</li>
+<li>Only the rows of 200 writers and a lease of 7 tell much about the fix: 523 rows lost before it, and none after it.</li>
 </ul>
 
 <h3><code>chain_restore()</code> does not start the fault</h3>
@@ -362,8 +368,8 @@ table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-bl
 </div></section>
 
 <section class="band" id="fix"><div class="wrap">
-<h2>The proposed fix: keep the answer</h2>
-<p><code>chain_latest()</code> knows T1's commit timestamp, and found it inside its epoch. Keep it, and stamp the copy with it.</p>
+<h2>The fix: keep the answer</h2>
+<p><code>chain_latest()</code> knows T1's commit timestamp, and found it inside its epoch. The write keeps it, and stamps the copy with it.</p>
 <div class="story" data-story="fix"><h3>Story: the same race, with the fix</h3>
 <ol class="steps">
 <li><b>T2 reads <code>v1</code></b> inside its epoch, and learns that 80 committed at 90. This time it <b>keeps the 90</b>.</li>
@@ -374,30 +380,27 @@ table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-bl
 </ol></div>
 <div class="two">
 <div><h3>In the code</h3><ul>
-<li><b>Keep the timestamp.</b> Add <code>writer_ts</code> to <code>checked_t</code>, and set it where <code>chain_latest()</code> sets <code>commit_ts</code>. A field of its own is needed, as <code>chain_write()</code> can replace <code>commit_ts</code> for a sealed version.</li>
-<li><b>Stamp from it.</b> <code>chain_write()</code> gives <code>writer_ts</code> to <code>stamp_copy()</code>, which then does not ask again.</li>
+<li><b>Stamp from what was found.</b> <code>chain_write()</code> gives <code>c.commit_ts</code> to <code>stamp_copy()</code>, at both places where it copies a version to OLD. It does not ask for the status again.</li>
+<li><b>Keep the two timestamps apart.</b> The conflict check of a sealed version uses a local <code>conflict_ts</code>. So <code>c.commit_ts</code> stays the writer's own.</li>
+<li><b>Assert it.</b> A debug build checks that no version of another transaction goes to OLD without a stamp.</li>
 </ul></div>
-<div><h3>In the documents</h3><ul>
-<li><code>GC.md</code> §8.1 and §8.3: add the case of a copy, and the missing rule.</li>
-<li><code>ROWSTORE.md</code> §3.7: say where the stamp comes from.</li>
-<li><code>DBMGR.md</code> §6.6: it says that only the compaction filter writes a stamp, which is no longer true.</li>
+<div><h3>Around it</h3><ul>
+<li><b>Tighten <code>chain_restore()</code>.</b> It holds a read epoch, fails if it cannot read the status, and stamps the unlinked OLD entry too.</li>
+<li><b>Correct the documents.</b> <code>GC.md</code> §8.1 now has the case of a copy, and the missing rule. <code>GC.md</code> §8.3, <code>ROWSTORE.md</code> §3.7 and <code>DBMGR.md</code> §6.6 follow it.</li>
 </ul></div></div>
 <h3>The two options</h3>
 <table class="stack"><thead><tr><th>Option</th><th>Cost on the write path</th><th>Closes the bug</th></tr></thead><tbody>
-<tr><td>stamp with the timestamp already found (proposed)</td><td>one status lookup less</td><td>yes</td></tr>
+<tr><td>stamp with the timestamp already found (done)</td><td>one status lookup less</td><td>yes</td></tr>
 <tr><td>hold the read epoch until the copy is written (the issue's proposal)</td><td>a longer epoch for each write, also over a lease renewal</td><td>yes, by reading; not tried</td></tr>
 </tbody></table>
 <p style="margin-top:14px">The fix prevents new damage. It does not bring back a row that is already lost, and the Garbage Collector may have deleted it.</p>
 </div></section>
 
 <section class="band" id="state"><div class="wrap">
-<h2>State and open points</h2>
+<h2>Open points</h2>
 <ul>
-<li><b>In the working tree of <code>wip-epoch-stamp</code>, not committed:</b> the hook, the unit test, and the new text of issue 1.91. The test fails until the fix is in, so the branch must not be merged before that.</li>
-<li><b>The trial fix</b> is not in the tree.</li>
-<li><b>Not run:</b> the mvcc scenarios, and the suites of sm3, aa and dg. They must run with the fix.</li>
-<li><b>Not done:</b> a way to find out if an existing database has lost a row in this way.</li>
-<li><b>Not done:</b> a test at the level of SQL. The race needs a hook inside sm1, which a SQL script cannot set.</li>
+<li><b>No way to find old damage.</b> Nothing finds out if an existing database has lost a row in this way.</li>
+<li><b>No test at the level of SQL, or in the mvcc scenarios.</b> The race needs a hook inside sm1, which neither can set.</li>
 </ul>
 </div></section>
 

@@ -1,7 +1,8 @@
 # MVCC_BUG: a committed row can read as aborted
 
 This is a report on issue 1.91 ([`ISSUE.md`](ISSUE.md)), as of
-2026-12-31. The bug is reproduced, and it is not fixed.
+2026-12-31. The bug is reproduced, and fixed. The report tells of
+the code as it was before the fix, but for §5 and §6.
 [`MVCC_BUG.html`](MVCC_BUG.html) tells the same in pictures and
 animated steps: open it in a browser.
 
@@ -136,9 +137,8 @@ is a case where it does not.
   a committed version is written once. A chained store copies it.
 - **How likely:** very rare. No run lost a row with the default
   timestamp lease. But the loss is silent.
-- **The proposed fix:** stamp the copy with the commit timestamp
-  that the write has already found. A trial passed every test it
-  was given. It costs no time: it removes a lookup.
+- **The fix:** stamp the copy with the commit timestamp that the
+  write has already found. It costs no time: it removes a lookup.
 
 ## 2. What goes wrong
 
@@ -179,7 +179,7 @@ atomicity and durability. No error is raised, and nothing is
 logged.
 
 A delete goes through the same code in `chain_write()`, so it has
-the same fault. This was read in the code, not tested.
+the same fault.
 
 ## 3. Which part of the design failed
 
@@ -224,15 +224,24 @@ update leaves the committed row readable". A hook in the debug
 build, `g_copy_hook`, runs the sweep and the eviction at the
 exact point of the race.
 
-| Case | Today | With the trial fix |
+| Case | Before the fix | With the fix |
 | --- | --- | --- |
 | the update commits, an older snapshot reads | fails | passes |
 | the update aborts | fails | passes |
 | rollback to a savepoint | fails | passes |
+| a delete aborts | fails | passes |
+| the update is over a dead version in CURR, and aborts | fails | passes |
 | control: the sweep alone | passes | passes |
 | control: the eviction alone | passes | passes |
 
-The other 465 cases of sm1's unit suite pass in both columns.
+The case of a dead version needs an unstamped version in OLD, as
+a database written before `88bddc01` can hold. The test plants
+it.
+
+Two more tests came with the fix: a rollback that puts an
+unstamped version back, and a write over a version that `sm`
+moved in, whose two timestamps differ. Each part of the fix was
+taken out in turn, and each time a test failed.
 
 ### 4.2 Threads, with no hook
 
@@ -242,20 +251,24 @@ The commit cache has 2 entries, not 65,536.
 
 | Writers | Timestamp lease | Pause between updates | Code | Tries | Rows lost |
 | --- | --- | --- | --- | --- | --- |
-| 64 | 7 | none | today | 59,897 | 5 |
-| 64 | 7 | 0 to 60 ms | today | 41,766 | 0 |
-| 200 | 7 | 0 to 60 ms | today | 50,434 | **523** |
-| 64 | 1,000,000 (default) | none | today | 506,408 | 0 |
-| 200 | 1,000,000 (default) | none | today | 779,861 | 0 |
-| 200 | 1,000,000 (default) | 0 to 60 ms | today | 156,707 | 0 |
+| 64 | 7 | none | before | 59,897 | 5 |
+| 64 | 7 | 0 to 60 ms | before | 41,766 | 0 |
+| 200 | 7 | 0 to 60 ms | before | 50,434 | **523** |
+| 64 | 1,000,000 (default) | none | before | 506,408 | 0 |
+| 200 | 1,000,000 (default) | none | before | 779,861 | 0 |
+| 200 | 1,000,000 (default) | 0 to 60 ms | before | 156,707 | 0 |
 | 64 | 7 | 0 to 60 ms | trial fix | 39,028 | 0 |
 | 200 | 7 | 0 to 60 ms | trial fix | 51,643 | 0 |
+| 64 | 7 | 0 to 60 ms | the fix | 31,054 | 0 |
+| 200 | 7 | 0 to 60 ms | the fix | 39,603 | 0 |
 
 - **What this shows:** the race is real, and needs no hook.
 - **What it does not show:** a rate in production. The settings
   were chosen to make the race likely. The runs with the default
   lease do not prove that the race cannot happen there.
-- Only the row of 200 writers and a lease of 7 tells much about
+- **The trial fix** was an earlier form of the fix, with the same
+  idea.
+- Only the rows of 200 writers and a lease of 7 tell much about
   the fix: 523 rows lost before it, and none after it.
 
 ### 4.3 `chain_restore()` does not start the fault
@@ -272,47 +285,47 @@ Two exceptions are possible in theory, and were not tested:
   unstamped, and report nothing.
 - A database written before `88bddc01` can hold unstamped copies.
 
-## 5. The proposed fix
+## 5. The fix
 
 `chain_latest()` knows T1's commit timestamp, and found it inside
-its epoch. Keep it, and stamp the copy with it.
+its epoch. The write keeps it, and stamps the copy with it. This
+is the simpler form that the epilogue asks for.
 
-1. **Keep the timestamp.** Add `writer_ts` to `checked_t`, and
-   set it where `chain_latest()` sets `commit_ts`. A field of its
-   own is needed, as `chain_write()` can replace `commit_ts` for
-   a sealed version.
-2. **Stamp from it.** `chain_write()` gives `writer_ts` to
-   `stamp_copy()`, which then does not ask again.
-3. **Correct the documents.**
-   - `GC.md` §8.1 and §8.3: add the case of a copy, and the
-     rule of §3 above.
-   - `ROWSTORE.md` §3.7: say where the stamp comes from.
-   - `DBMGR.md` §6.6: it says that only the compaction filter
-     writes a stamp, which is no longer true.
+1. **Stamp from what was found.** `chain_write()` gives
+   `c.commit_ts` to `stamp_copy()`, at both places where it
+   copies a version to OLD. It does not ask for the status again.
+2. **Keep the two timestamps apart.** The conflict check of a
+   sealed version uses a local `conflict_ts`. So `c.commit_ts`
+   stays the writer's own.
+3. **Assert it.** A debug build checks that no version of another
+   transaction goes to OLD without a stamp.
+4. **Tighten `chain_restore()`.** It holds a read epoch, fails if
+   it cannot read the status, and stamps the unlinked OLD entry
+   too.
+5. **Correct the documents.** `GC.md` §8.1 now has the case of a
+   copy, and the rule of §3 above. `GC.md` §8.3, `ROWSTORE.md`
+   §3.7 and `DBMGR.md` §6.6 follow it.
 
 | Option | Cost on the write path | Closes the bug |
 | --- | --- | --- |
-| **stamp with the timestamp already found** (proposed) | one status lookup less | yes |
+| **stamp with the timestamp already found** (done) | one status lookup less | yes |
 | hold the read epoch until the copy is written (the issue's proposal) | a longer epoch for each write, also over a lease renewal | yes, by reading; not tried |
 
 The fix prevents new damage. It does not bring back a row that is
 already lost, and the Garbage Collector may have deleted it.
 
-## 6. State and open points
+## 6. Open points
 
-- **In the working tree of `wip-epoch-stamp`, not committed:**
-  the hook, the unit test, and the new text of issue 1.91. The
-  test fails until the fix is in, so the branch must not be
-  merged before that.
-- **The trial fix** is not in the tree.
-- **Not run:** the mvcc scenarios, and the suites of sm3, aa and
-  dg. They must run with the fix.
-- **Not done:** a way to find out if an existing database has
-  lost a row in this way.
-- **Not done:** a test at the level of SQL. The race needs a hook
-  inside sm1, which a SQL script cannot set.
+- **No way to find old damage.** Nothing finds out if an existing
+  database has lost a row in this way.
+- **No test at the level of SQL, or in the mvcc scenarios.** The
+  race needs a hook inside sm1, which neither can set.
 
 ## Epilogue
+
+This is the review of the fix as first proposed, which kept the
+timestamp in a new field, `writer_ts`. All of it is done, in the
+simpler form at the end (§5).
 
 ### Suggestions
 
