@@ -2,6 +2,8 @@
 
 This is a report on issue 1.91 ([`ISSUE.md`](ISSUE.md)), as of
 2026-12-31. The bug is reproduced, and it is not fixed.
+[`MVCC_BUG.html`](MVCC_BUG.html) tells the same in pictures and
+animated steps: open it in a browser.
 
 ## Prologue: how MVCC is meant to work here
 
