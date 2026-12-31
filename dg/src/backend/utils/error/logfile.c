@@ -133,7 +133,8 @@ static void set_next_rotation_time(logfile_state_t *st) {
 
 /*
  * Rotate: open the next log file and point stderr at it, with the mutex
- * held.  Return false, and keep the old file, if it cannot be opened.
+ * held.  Return false, and keep the old file and its state, if the next one
+ * cannot be opened, or stderr cannot be pointed at it.
  *
  * 1. Name the file.  For a time-based rotation use the planned time, not
  *    the present, so the name does not slip when the rotation is late.
@@ -141,8 +142,9 @@ static void set_next_rotation_time(logfile_state_t *st) {
  *    is on, the rotation is time-based, and the name differs from the old.
  * 3. Open the file.  If it fails, stop automatic rotation, unless the process
  *    is out of descriptors, which will pass.
- * 4. Point stderr at the new file, which closes the old one.
- * 5. Plan the next time-based rotation.
+ * 4. Point stderr at the new file, which closes the old one.  If it fails,
+ *    close the new file, and stop automatic rotation.
+ * 5. Record the new file, and plan the next time-based rotation.
  */
 static bool logfile_rotate_locked(logfile_state_t *st, bool time_based) {
   std::string filename =
@@ -151,6 +153,7 @@ static bool logfile_rotate_locked(logfile_state_t *st, bool time_based) {
                   filename != st->name;
   int mode = st->conf.file_mode | S_IWUSR; /* the file must be ours to write */
   struct stat sb;
+  off_t bytes;
   int fd;
 
   /* Always O_APPEND, as stray writers share the open file with us. */
@@ -171,12 +174,18 @@ static bool logfile_rotate_locked(logfile_state_t *st, bool time_based) {
   if (0 != fchmod(fd, mode))
     logfile_say("could not set the mode of log file \"%s\": %s",
                 filename.c_str(), strerror(errno));
-  st->bytes = 0 == fstat(fd, &sb) ? sb.st_size : 0;
+  bytes = 0 == fstat(fd, &sb) ? sb.st_size : 0;
   /* From now on the file is stderr: writes of any kind land in it. */
-  if (dup2(fd, STDERR_FILENO) < 0)
+  if (dup2(fd, STDERR_FILENO) < 0) {
     logfile_say("could not redirect stderr to \"%s\": %s", filename.c_str(),
                 strerror(errno));
+    logfile_say("disabling automatic rotation (use SIGHUP to re-enable)");
+    st->rotation_disabled = true;
+    close(fd);
+    return false;
+  }
   close(fd);
+  st->bytes = bytes;
   st->name = filename;
   st->enabled = true;
   set_next_rotation_time(st);
@@ -280,7 +289,7 @@ void logfile_reload(void) {
 
 /*
  * Rotate the log file now: pg_rotate_logfile() calls this.  Return false if
- * the log is not in a file, or the next file cannot be opened.  Like a
+ * the log is not in a file, or cannot be switched to the next.  Like a
  * size-based rotation, it never truncates.
  */
 bool logfile_rotate(void) {

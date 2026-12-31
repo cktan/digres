@@ -7573,18 +7573,29 @@ the switch succeeds. Test both the failure and the retry.
 
 ### dg issue 135: log rotation reports success if redirection fails
 
-**Open, in progress since 2026-12-30. Found by inspection
-2026-12-30.**
-[logfile_rotate_locked()](dg/src/backend/utils/error/logfile.c)
-sets the byte count from the new file before `dup2()`.
-If redirection fails, the function logs the error, records
-the new file as active and returns true. The old descriptor
-still receives the messages. Startup also treats this as a
-successful switch.
+**Fixed 2026-12-30 (was open). Found by inspection
+2026-12-30.** If a rotation opened the next log file and
+could not point stderr at it, the server recorded the new
+file as active. The old file still got the messages.
+`pg_rotate_logfile()` returned true, and a start went on.
+No such failure was seen in use: `dup2()` onto stderr
+rarely fails.
 
-**What closes it.** Publish the new state only after the
-switch succeeds. On failure, close the new descriptor and
-return false. Test that a failed switch keeps the old state.
+**Cause.**
+[logfile_rotate_locked()](dg/src/backend/utils/error/logfile.c)
+set the byte count before `dup2()`, and only logged its
+failure.
+
+**Fix.** It records the new state only after `dup2()`
+succeeds. On a failure it closes the new file, keeps the old
+state and returns false. Automatic rotation stops until a
+reload, as when a file cannot be opened. A start stops with
+an error (`dg/WORKNOTE.md` step 559).
+
+**Tests.** `dg/test/log_rotate.sh` makes `dup2()` fail with
+a small library loaded before libc. It covers a reload,
+`pg_rotate_logfile()`, the kept size and a start. The other
+layers have no log file.
 
 ### dg issue 136: a change to column writes skips their tests
 

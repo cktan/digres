@@ -15222,3 +15222,16 @@ measures of the moves into ty, steps 458 to 464.
   are for features that digres does not have.
 - **Test**: `test/grant_all.sh`, and pgregress's `privileges`,
   trimmed again.
+
+## 559. A rotation that cannot redirect stderr fails
+
+- **Was**: if `dup2()` failed, `logfile_rotate_locked()` logged
+  it, recorded the new file as the one in use, and returned true
+  (dg issue 135 in ISSUE.md). The messages still went to the old
+  file. A start went on in the same way.
+- **Now**: it closes the new file, keeps the old file's name,
+  size and rotation time, and returns false. As when a file
+  cannot be opened, automatic rotation stops until a reload, and
+  a start is refused. The new file stays, empty if it is new.
+- **Test**: `test/log_rotate.sh`, with a small library loaded
+  before libc that makes `dup2()` fail.

@@ -7439,6 +7439,9 @@ fi
 wait $server || fail "logging_collector: status"
 rm "$work/data/postgresql.conf"
 
+# A log file that stderr cannot be pointed at is no rotation.
+source test/log_rotate.sh
+
 # Verify that unix_socket_group gives the socket that group, and that a
 # group that does not exist stops the start (WORKNOTE.md step 477).
 # 1. Start the server with a group of the user, a second one if there is
