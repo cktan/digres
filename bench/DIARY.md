@@ -4,6 +4,27 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2026-12-31: row store, the full suite
+
+- **Code:** `main` at `aa62cf48`.
+- **Run:** `bench/rowstore/run.sh`, all 216 runs, no failed
+  transaction.
+- **Figures:**
+  [`results/20261231-rowstore.md`](results/20261231-rowstore.md).
+
+### What we learned
+
+- digres is ahead or even on all 21 write cases. `tpcb-like` at
+  64 clients went from 0.83 of PostgreSQL to 0.99.
+- Reads did not move. `read-range` (0.45 to 0.66) and `read-sk`
+  at 1 client (0.60) are the largest gaps.
+- The p99 of `update` at 64 clients rose from about 5.6 to
+  8 ms.
+
+### Next
+
+- Find why the p99 of `update` at 64 clients rose.
+
 ## 2026-12-30: CREATE TABLE as tables accumulate
 
 - **Code:** `main` at `827568de`, `sm/rel` alone.
