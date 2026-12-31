@@ -15248,3 +15248,16 @@ measures of the moves into ty, steps 458 to 464.
 - **Not covered**: a sequence that `sm` sweeps after the commit
   (../sm/SEQUENCE.md §3.5), and entries from older builds.
 - **Test**: `test/owned_sequence.sh`.
+
+## 561. A reload tries a failed log rotation again
+
+- **Was**: `logfile_reload()` compared the new settings with the
+  last ones it read. After a failed switch to a new
+  `log_directory`, the next reload saw no change, and did not
+  try again (dg issue 134 in ISSUE.md).
+- **Now**: the log file's state has `rotation_failed`, true from
+  the start of a rotation until it succeeds. A reload rotates if
+  a setting changed, or if it is true.
+- **PostgreSQL** tries again too, but not if the process was out
+  of descriptors. digres does in that case also.
+- **Test**: `test/log_rotate.sh`.

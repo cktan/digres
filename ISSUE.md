@@ -7539,27 +7539,28 @@ of PostgreSQL 18.6.
 
 ### dg issue 134: a reload skips a repaired log directory
 
-**Open, in progress since 2026-12-31. Reproduced
-2026-12-30.** A second reload leaves
-the server writing to the old file indefinitely when both
-automatic rotation limits are zero.
+**Fixed 2026-12-31 (was open). Reproduced 2026-12-30.** With
+both automatic rotation limits zero, `log_directory` was set
+to `new/log`, with no directory `new`. The reload could not
+open the file, as is right. After `new` was made, another
+reload did not try again. The server wrote to the old file
+until `pg_rotate_logfile()` was called.
 
-1. Enable the logging collector. Set `log_rotation_age` and
-   `log_rotation_size` to zero.
-2. Set `log_directory` to `new/log` with no `new` directory.
-3. Reload. Wait for the message that the file cannot open.
-4. Create both directories under the data directory.
-5. Reload again. The old file records both reloads.
-   `SHOW log_directory` gives `new/log`, which stays empty.
-6. Call `pg_rotate_logfile()`. The new file appears.
-
+**Cause.**
 [logfile_reload()](dg/src/backend/utils/error/logfile.c)
-stores the new settings before it tries the new file.
-After a failure it compares the next request with those
-settings, so it sees no change.
+stored the new settings before it tried the new file. It
+compared the next request with those settings, and saw no
+change.
 
-**What closes it.** Retry a pending change on reload until
-the switch succeeds. Test both the failure and the retry.
+**Fix.** The server keeps whether the last rotation failed.
+A reload then tries again, until the switch succeeds
+(`dg/WORKNOTE.md` step 561). It makes the last directory of
+the path itself, as before, but not `new`.
+
+**Tests.** `dg/test/log_rotate.sh` covers the failure, a
+second failure, the repair, and a reload with no switch
+pending. It also covers a server out of descriptors. The
+other layers have no log file.
 
 ### dg issue 135: log rotation reports success if redirection fails
 
@@ -7584,8 +7585,8 @@ an error (`dg/WORKNOTE.md` step 559).
 
 **Tests.** `dg/test/log_rotate.sh` makes `dup2()` fail with
 a small library loaded before libc. It covers a reload,
-`pg_rotate_logfile()`, the kept size and a start. The other
-layers have no log file.
+`pg_rotate_logfile()` and a start. The other layers have no
+log file.
 
 ### dg issue 136: a change to column writes skips their tests
 

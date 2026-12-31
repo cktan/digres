@@ -56,6 +56,7 @@ struct logfile_state_t {
   off_t bytes = 0;             /* what the file holds */
   pg_time_t next_rotation = 0; /* when rotation_age next rotates */
   bool rotation_disabled = false; /* a rotation failed: no automatic one */
+  bool rotation_failed = false;   /* the last one did: a reload tries again */
 };
 
 /* Make the state, empty: pcb_init() calls it. */
@@ -145,6 +146,7 @@ static void set_next_rotation_time(logfile_state_t *st) {
  * 4. Point stderr at the new file, which closes the old one.  If it fails,
  *    close the new file, and stop automatic rotation.
  * 5. Record the new file, and plan the next time-based rotation.
+ * Until step 5 the rotation counts as failed, so that a reload tries again.
  */
 static bool logfile_rotate_locked(logfile_state_t *st, bool time_based) {
   std::string filename =
@@ -156,6 +158,7 @@ static bool logfile_rotate_locked(logfile_state_t *st, bool time_based) {
   off_t bytes;
   int fd;
 
+  st->rotation_failed = true;
   /* Always O_APPEND, as stray writers share the open file with us. */
   fd = open(filename.c_str(),
             O_WRONLY | O_CREAT | O_APPEND | (truncate ? O_TRUNC : 0), mode);
@@ -188,6 +191,7 @@ static bool logfile_rotate_locked(logfile_state_t *st, bool time_based) {
   st->bytes = bytes;
   st->name = filename;
   st->enabled = true;
+  st->rotation_failed = false;
   set_next_rotation_time(st);
   return true;
 }
@@ -261,7 +265,8 @@ void logfile_open(void) {
  *
  * 1. Copy in the new settings, and allow automatic rotation again.
  * 2. If the directory or the file name pattern changed, rotate to the new
- *    name, so that the log goes where the settings say.
+ *    name, so that the log goes where the settings say.  Do so too if the
+ *    last rotation failed: what stopped it may be repaired.
  * 3. Otherwise plan the next time-based rotation again, as the age may have
  *    changed.
  */
@@ -280,7 +285,7 @@ void logfile_reload(void) {
   changed =
       old_directory != st->conf.directory || old_filename != st->conf.filename;
   st->rotation_disabled = false;
-  if (changed) {
+  if (changed || st->rotation_failed) {
     (void)MakePGDirectory(st->conf.directory.c_str());
     logfile_rotate_locked(st, false);
   } else
