@@ -76,8 +76,8 @@ not visible, the reader follows the link to OLD, and asks again.
 
 The rule for an unknown `xid` makes aborts and crash recovery
 free, as there is nothing to undo. But it has a price: **a
-missing status record means "aborted".** To delete a record too early is to abort a
-committed transaction after the fact.
+missing status record means "aborted".** To delete a record too
+early is to abort a committed transaction after the fact.
 
 ### Deleting status records safely
 
