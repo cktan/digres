@@ -3040,8 +3040,8 @@ PostgreSQL stores such a value out of line.
 
 ### 1.91 A committed row can read as aborted
 
-**Open (P2), found 2026-12-31 by reading `sm/` at `aa62cf48`, not
-reproduced.** The damage is a wrong result, but the window is
+**In progress (P2), found 2026-12-31 by reading `sm/` at
+`aa62cf48`, not reproduced.** The damage is a wrong result, but the window is
 very small. `chain_restore()`, called from `rollback()` in
 [`xct.cc`](sm/sm1/src/xct.cc), and `stamp_copy()`, called from
 `chain_write()` in [`chain.cc`](sm/sm1/src/chain.cc), ask for the
