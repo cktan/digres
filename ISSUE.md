@@ -7691,8 +7691,9 @@ for elapsed time and file cleanup.
 
 ### dg issue 139: concurrent parser tests can hide a wrong result
 
-**Open. Reproduced 2026-12-30** with an isolated copy of
-[the parser driver](sq/test/run.sh) and two test programs.
+**Open, in progress since 2026-12-30. Reproduced 2026-12-30** with
+an isolated copy of [the parser driver](sq/test/run.sh) and two
+test programs.
 
 1. Start the driver with a parser that writes a wrong
    result for the first file. Pause it before it exits.
