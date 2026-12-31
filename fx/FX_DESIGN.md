@@ -324,9 +324,10 @@ executor.
      and constants with `+`, `-` and `*`. The translator keeps
      the scale of each expression and makes a calc of it. It
      declines where it cannot show that the program fails only
-     where decimal64's own operator does. `avg(c)` is `sum(c)`
-     and `count(c)`, which the scan divides as the aggregate
-     does.
+     where decimal64's own operator does. It also declines a
+     constant alone, as `sum(1.5)`: a calc must read a column.
+     `avg(c)` is `sum(c)` and `count(c)`, which the scan
+     divides as the aggregate does.
    - Quals joined by AND. Each is `c <op> constant` of an
      integer column, of a date column (with a date or a
      timestamp constant), or of a decimal64 column (with a

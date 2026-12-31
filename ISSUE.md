@@ -2954,9 +2954,10 @@ stamped copy, costs 8 bytes a version. Add an mvcc scenario.
 
 ### 1.89 An aggregate of a decimal constant fails on a columnar table
 
-**In progress (P1), found 2026-12-31 by a comparison of the row
-store, the column store and PostgreSQL at `aa62cf48`, reproduced
-in SQL.**
+**Fixed 2026-12-31 (was P1)**, [`dg/WORKNOTE.md`](dg/WORKNOTE.md)
+step 565. Found by a comparison of the row store, the column
+store and PostgreSQL at `aa62cf48`, and reproduced in SQL at
+`994463a0`.
 
 ```sql
 CREATE TABLE k (a int, g int) WITH (storage = columnar);
@@ -2965,20 +2966,24 @@ SELECT g, sum(1.5) FROM k GROUP BY g;
 -- ERROR:  fx plan: 1:16: a calc reads no column
 ```
 
-- `sum`, `min`, `max`, `avg` and `count` fail if the query also
-  has a key, a filter, or another aggregate that reads a column.
+- `sum`, `min`, `max`, `avg` and `count` failed if the query also
+  had a key, a filter, or another aggregate that read a column.
 - `sum(1.5)` alone, `sum(2)`, and an aggregate with a `FILTER`
-  work. A row store table works.
+  worked. A row store table worked.
 
 **Cause.** `resolve()` in
-[`fx_scan.c`](dg/src/backend/access/sm/fx_scan.c) makes a calc of
+[`fx_scan.c`](dg/src/backend/access/sm/fx_scan.c) made a calc of
 any decimal expression, a constant too. `read_calc()` in
 [`fx_text.cc`](fx/src/fx_text.cc) refuses a calc that reads no
-column. The plan is chosen by then, so the query fails.
+column. The plan was chosen by then, so the query failed.
 
-**What closes it.** Return false from `resolve()` for a constant,
-so that the query takes the path a `float8` constant takes. Add
-the queries to `dg/test/`, over both kinds of table.
+**The fix.** `resolve()` declines a constant, so PostgreSQL's
+executor runs the query, as for a `float8` constant.
+
+**Tests.** `dg/test/fx_decimal.sh` runs six queries over both
+kinds of table, and checks that three stay off fx. It failed
+before the fix. ty, sm and fx cannot express it: the fault was
+in the planner's choice.
 
 ### 1.90 A catalog value over 64 KB is refused
 

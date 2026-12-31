@@ -8,7 +8,8 @@
 # 1. Load sealed and delta rows with nulls, deletes and updates.
 # 2. Run a battery of statements on the column store table and on a row
 #    store copy of it, which never takes the fx path, and compare.
-# 3. Verify which statements take the fx path and which stay.
+# 3. Verify which statements take the fx path and which stay: an aggregate
+#    of a decimal constant stays (ISSUE 1.89).
 # 4. Verify an error of a row the filter keeps, and none of a row it drops.
 # 5. Verify a short key that a wide delta row keeps out of line is grouped.
 # 6. Verify a deleted row of a text key makes no group.
@@ -182,6 +183,12 @@ SELECT count(*), sum(q), min(q) FROM fx_empty;
 SELECT count(*) FROM fx_empty WHERE sd < date '1994-01-01' AND q < 3;
 SELECT sum(a * b), max(a - b) FROM fx_big WHERE c <> 2;
 SELECT sum(a * b) FROM fx_big WHERE a < 20000000;
+SELECT k, sum(1.5), min(1.5), max(1.5), avg(1.5), count(1.5) FROM fx_dec GROUP BY k ORDER BY k;
+SELECT sum(1.5), min(1.5), max(1.5), avg(1.5), count(1.5) FROM fx_dec WHERE q < 24;
+SELECT sum(1.5), sum(k), sum(p * 1.5) FROM fx_dec;
+SELECT sum(1.0 + 0.5), sum(q) FROM fx_dec;
+SELECT sum(1.5) FROM fx_dec;
+SELECT sum(1.5), sum(q) FROM fx_empty;
 SQL
 { echo "SET work_mem = '64kB';"; cat "$work/battery.sql"; } |
   q -f - > "$work/battery.on"
@@ -192,6 +199,7 @@ diff -u "$work/battery.off" "$work/battery.on"
 [[ $(q -c "SELECT sum(a), count(*) FROM fx_big") == '99999999999999999+10000003|3' ]] ||
   [[ $(q -c "SELECT sum(a), count(*) FROM fx_big") == '100000000010000002|3' ]]
 [[ $(q -c "SELECT count(*), min(q) FROM fx_dec WHERE id > 24000") == '4|-0.01' ]]
+[[ $(q -c "SELECT sum(1.5), count(q) FROM fx_dec WHERE id > 24000") == '6.0|3' ]]
 [[ $(q -c "SELECT min(p), max(p) FROM fx_dec WHERE id > 24000") == '-5.50|9999999999.99' ]]
 
 # 3. Which statements take the path.
@@ -225,6 +233,9 @@ for stmt in \
   "SELECT c1, count(*) FROM fx_txt WHERE c1 = 'A' GROUP BY c1" \
   "SELECT sum(p / d) FROM fx_dec" \
   "SELECT sum(-p) FROM fx_dec" \
+  "SELECT k, sum(1.5) FROM fx_dec GROUP BY k" \
+  "SELECT count(1.5) FROM fx_dec WHERE q < 24" \
+  "SELECT sum(1.5), sum(p) FROM fx_dec" \
   "SELECT sum(p::numeric(30,5)) FROM fx_dec" \
   "SELECT count(*) FROM fx_dec WHERE sd = timestamp '1994-01-01 12:00'" \
   "SELECT count(*) FROM fx_dec WHERE sd <> timestamp '1994-01-01 00:00'" \

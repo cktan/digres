@@ -15297,3 +15297,13 @@ measures of the moves into ty, steps 458 to 464.
   `LD_PRELOAD` library was replaced by the one that `make tsan`
   names in `DIGRES`. The test now puts its own in front of it.
 - **Found by** the first run of `nightly.sh`.
+
+## 565. An aggregate of a decimal constant stays off fx
+
+- **Was**: on a column store table, `SELECT g, sum(1.5) FROM k
+  GROUP BY g` failed with `a calc reads no column` (issue 1.89 in
+  ISSUE.md). The planner made a calc of the constant, and fx
+  refuses a calc that reads no column.
+- **Now**: `resolve()` in `fx_scan.c` declines a decimal constant,
+  as it does a `float8` one. PostgreSQL's executor runs the query.
+- **Test**: `test/fx_decimal.sh`, over both kinds of table.

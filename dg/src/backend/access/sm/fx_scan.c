@@ -2192,7 +2192,8 @@ void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped,
     if (IsA(e, Var)) {
       if (!column_xe(e, p, x))
         return false;
-    } else if (!decimal_xe(e, p, true, x)) {
+    } else if (!decimal_xe(e, p, true, x) || x.is_const) {
+      // fx has no calc that reads no column: a constant alone is not one.
       return false;
     }
     type = x.type;
