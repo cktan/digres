@@ -7785,6 +7785,19 @@ after the `GRANT` needs its own.
 statements in `dg/test/pgregress/sql/privileges.sql`. The other
 layers have no SQL.
 
+### dg issue 142: `DROP OWNED BY` leaves an entry whose object is gone
+
+**Open (P3), in progress since 2026-12-31. Found during the fix
+of dg issue 140.** An entry of `pg_object` can name an object
+that no longer exists: an older build left it (dg issue 140), or
+a crash between the two commits of a `DROP` did
+([`aa/ROLE.md`](aa/ROLE.md) §3). `DROP OWNED BY` passes over such
+an entry. `DROP ROLE` in another database counts it, and refuses.
+With one in each of two databases, no command can drop the role.
+
+**What closes it.** `DROP OWNED BY` removes the entries of its
+database that name the role and whose object is gone.
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
