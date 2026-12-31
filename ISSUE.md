@@ -2877,6 +2877,262 @@ server's environment does the same.
 Figures:
 [`20261231-rowstore-memory.md`](bench/results/20261231-rowstore-memory.md).
 
+### 1.86 `DROP TABLE` waits for a session that holds no lock, and can hang all DDL
+
+**Open (P1), found 2026-12-31 by a review of `sm/` at `aa62cf48`,
+reproduced in SQL.** `finish_drops()` in
+[`catalog.cc`](sm/sm1/src/catalog.cc) waits until the last copy
+of the store's handle is gone. A session keeps its copies in
+`store_handles` to the end of its transaction. A rollback to a
+savepoint releases the table lock, and keeps the copy.
+
+1. Session B: `BEGIN; SAVEPOINT s; SELECT count(*) FROM t;
+   ROLLBACK TO s;`
+2. Session A: `DROP TABLE t`. It commits, but does not return
+   until B's transaction ends.
+3. Session B, in the same transaction: `CREATE TABLE u (a int)`.
+   It waits for aa's commit order, which A holds (issue 1.87). A
+   and B now wait for each other.
+4. Any other session: `CREATE TABLE` waits too.
+
+No deadlock check sees this, as neither wait is a lock of sm's.
+`pg_cancel_backend()` and the end of both clients do not help.
+Only a restart does.
+
+**What closes it.** Both parts:
+
+- When a rollback to a savepoint releases a store's lock, erase
+  the session's handle of that store. This removes the cause.
+- Give the wait a limit, and end it at an interrupt. The drop is
+  committed by then, and the files go when the last copy does.
+
+Add the steps above to rel and to `dg/test/server.sh`.
+
+### 1.87 The wait for aa's commit order has no end
+
+**Open (P1), found 2026-12-31 by a review of `aa/` at `aa62cf48`,
+reproduced in SQL by the steps of issue 1.86.**
+`commit_changes()` in [`aa.cc`](aa/src/aa.cc) locks
+`objects_commit_mutex`, and `aa_post_commit()` or `aa_abort()`
+unlocks it. The whole commit of the database is between them.
+`aa_object_settled()` waits for the same mutex at each GRANT,
+REVOKE, change of an owner, and new object.
+
+It is a `std::mutex`, so no cancel, no `statement_timeout` and no
+end of the client ends the wait. One commit that hangs stops the
+DDL of every database. `sm/CODE.md` §7 asks that every wait can
+be cut short, and that a guard holds every mutex.
+
+**What closes it.** Replace the mutex with a flag, and wait for
+the flag by `sm_wait_work()`. `aa_object_settled()` must then
+return an `int`. Add a unit test that cancels the wait.
+
+### 1.88 SERIALIZABLE commits a write skew when a third write moves the version
+
+**Open (P1), found 2026-12-31 by a review of `sm/` at `aa62cf48`,
+reproduced in SQL and in rel.** With `x = 0` and `y = 0` in a row
+store table, all SERIALIZABLE:
+
+1. T1 begins, and reads another key, which takes its snapshot.
+2. T2 reads `y`, sets `x = 10`, and commits.
+3. T3 sets `x = x + 1`, and commits.
+4. T1 reads `x`, and sees 0. It sets `y = 100`, and commits.
+
+T1 read `x` before T2 wrote it, and T2 read `y` before T1 wrote
+it, so T1 must fail. Without T3 it does.
+
+**Cause.** T3's write moves T2's version, and `stamp_copy()` in
+[`chain.cc`](sm/sm1/src/chain.cc) puts T2's `commit_ts` in the
+copy. A stamped version has no writer xid, so `skip_version()`
+passes 0 to `ssi_on_skip()`, which finds no node and records no
+edge. Issue 1.32 had another cause.
+
+**What closes it.** Look the writer's node up by its `commit_ts`
+when the version is stamped. Only a SERIALIZABLE reader that
+passes a version pays for it. The other way, to keep the xid in a
+stamped copy, costs 8 bytes a version. Add an mvcc scenario.
+
+### 1.89 An aggregate of a decimal constant fails on a columnar table
+
+**Open (P1), found 2026-12-31 by a comparison of the row store,
+the column store and PostgreSQL at `aa62cf48`, reproduced in
+SQL.**
+
+```sql
+CREATE TABLE k (a int, g int) WITH (storage = columnar);
+INSERT INTO k SELECT i, i % 3 FROM generate_series(1, 2000) i;
+SELECT g, sum(1.5) FROM k GROUP BY g;
+-- ERROR:  fx plan: 1:16: a calc reads no column
+```
+
+- `sum`, `min`, `max`, `avg` and `count` fail if the query also
+  has a key, a filter, or another aggregate that reads a column.
+- `sum(1.5)` alone, `sum(2)`, and an aggregate with a `FILTER`
+  work. A row store table works.
+
+**Cause.** `resolve()` in
+[`fx_scan.c`](dg/src/backend/access/sm/fx_scan.c) makes a calc of
+any decimal expression, a constant too. `read_calc()` in
+[`fx_text.cc`](fx/src/fx_text.cc) refuses a calc that reads no
+column. The plan is chosen by then, so the query fails.
+
+**What closes it.** Return false from `resolve()` for a constant,
+so that the query takes the path a `float8` constant takes. Add
+the queries to `dg/test/`, over both kinds of table.
+
+### 1.90 A catalog value over 64 KB is refused
+
+**Open (P2), found 2026-12-31 by a review of `sm/` at `aa62cf48`,
+reproduced in SQL.** A part of a definition is one sm2 tuple of
+at most 65,535 bytes ([`blob.cc`](sm/sm3/src/catalog/blob.cc)).
+Only a view's query is cut into pieces.
+
+- `CHECK (x IN (...))` with 400 numbers is accepted. With 450 it
+  fails: `tuple: a row of 67730 bytes is longer than 65535`.
+- A column's default, `ADD COLUMN` with a default, an index
+  expression, a partial index's predicate and a generated column
+  meet the same limit. digres stores the node text, so a text
+  default of about 16 KB fails.
+
+PostgreSQL stores such a value out of line.
+
+**What closes it.** Cut every long value into pieces, as
+`view_query_piece()` does, with one helper for all kinds.
+
+### 1.91 A committed row can read as aborted
+
+**Open (P2), found 2026-12-31 by reading `sm/` at `aa62cf48`, not
+reproduced.** The damage is a wrong result, but the window is
+very small. `chain_restore()`, called from `rollback()` in
+[`xct.cc`](sm/sm1/src/xct.cc), and `stamp_copy()`, called from
+`chain_write()` in [`chain.cc`](sm/sm1/src/chain.cc), ask for the
+status of a version's writer outside a read epoch.
+
+The `CF:txn` sweep can delete that status between the read of the
+version and the question. The copy is then written with no stamp,
+and with an xid that has no record. Such a version reads as
+aborted.
+
+**What closes it.** Hold `db_read_enter` around both.
+`chain_write()` is a hot path, so measure it first. Add a unit
+test with a hook that sweeps in the window.
+
+### 1.92 `finish_drops()` can drop a column family without its lock
+
+**Open (P2), found 2026-12-31 by reading `sm/` at `aa62cf48`, not
+reproduced.** `finish_drops()` in
+[`catalog.cc`](sm/sm1/src/catalog.cc) ignores the results of
+`begin()` and of `lock_store(X)`. A cancel that is pending while
+a GC run holds IX ends the wait for X, and the column family is
+dropped anyway. Its own comment says the harm: a write to a
+dropped column family fails the whole RocksDB write group, with
+another session's commit record in it.
+
+**What closes it.** If the lock fails, leave the store on the
+queue for GC, which takes what is left there already.
+
+### 1.93 A seek of a tree index cursor can miss rows
+
+**Open (P3), found 2026-12-31 by a review of `sm/` at `aa62cf48`,
+reproduced in a unit test.** Nothing in dg, aa or rel calls
+`sm_idx_scan_seek()`. `cursor_seek()` in
+[`tree.cc`](sm/sm2/src/tree/tree.cc) does not reset `done`:
+
+1. Open a cursor over `k1` to `k9` with the upper bound `k8`.
+2. Read `k1`. The batch holds the end of the range, so `done` is
+   set.
+3. Seek to `k5`, and read. The cursor says "end". It must give
+   `k5`.
+
+The seek also drops the cursor's `wide` flag, and accepts a move
+back, which the LSM index refuses.
+
+**What closes it.** Set `done` to false in `cursor_seek()`, or
+delete `sm_idx_scan_seek()`.
+
+### 1.94 A session can abort another session's prepared transaction
+
+**Open (P3), found 2026-12-31 by a review of `sm/` at `aa62cf48`,
+reproduced in rel.** digres calls no `sm_prepare()`. A session
+remembers only the gid of its prepared transaction, in
+[`xct.cc`](sm/sm1/src/xct.cc):
+
+1. Session A prepares `g`. Session B resolves it.
+2. Session C prepares a new `g`.
+3. A's `begin` fails with `SM_ERR_INTRANS`, and A's `abort`
+   aborts C's transaction.
+
+**What closes it.** Keep the xid beside the gid, and compare
+both.
+
+### 1.95 One ICU upgrade makes a database impossible to open
+
+**Open (P3), found 2026-12-31 by reading `sm/` at `aa62cf48`, not
+reproduced.** `cat_open()` opens each collation at the ICU
+version it recorded, and one that differs fails the whole open.
+[`CATALOG.md`](sm/CATALOG.md) §6.1 documents this. The tables
+with no collation are closed too, and there is no way in to fix
+it. PostgreSQL warns, and goes on.
+
+**What closes it.** Open the database, mark the collation, and
+refuse only the indexes that use it until a `REINDEX`.
+
+### 1.96 Smaller faults of the review of `sm/`, `aa/`, `fx/` and `ty/`
+
+**Open (P3), found 2026-12-31 at `aa62cf48`, most by reading
+alone.** Each is small, and digres meets few of them. The reports
+list them with the place and the harm:
+
+- [`SM_REPORT.md`](SM_REPORT.md) §3.9 and §3.10: 14 faults, and 4
+  places where `sm.h` and the code differ.
+- [`AA_REPORT.md`](AA_REPORT.md) §3.2 and §3.3: what
+  `aa_subabort()` does not undo, and 6 faults.
+- [`FX_REPORT.md`](FX_REPORT.md) §3.1 and §3.4: an old error's
+  message on a source that sets none, and 7 faults.
+- [`TY_REPORT.md`](TY_REPORT.md) §4.4: 5 faults.
+
+**What closes it.** Fix or refuse each one, and take it out of
+its table. Give a fault that proves larger an issue of its own.
+
+### 1.97 `ty_dch_parse()` can read past the end of its text
+
+**Open (P3), found 2026-12-31 under the address sanitizer at
+`aa62cf48`, reproduced.** No way from digres is known, as it
+checks UTF-8 when a text comes in. `from_char()` in
+[`fromchar.cc`](ty/src/fromchar.cc) steps over a character by the
+length that its first byte says, and does not look for the NUL.
+The format `x-YYYY` and a text of the one byte `E6` step over the
+NUL.
+
+**What closes it.** Stop at a NUL inside the character. Add this
+case to the unit tests.
+
+### 1.98 `to_char()` of a very long interval overflows an `int`
+
+**Open (P3), found 2026-12-31 under the undefined behavior
+sanitizer at `aa62cf48`, reproduced.** `to_char(interval
+'2147483647 days', 'IYYY')` overflows in `ty_date2j()`, and other
+intervals do in the ISO week functions of
+[`datetime.cc`](ty/src/datetime.cc). The answer is PostgreSQL's
+today. PostgreSQL and `dg/Makefile` compile with `-fwrapv`, and
+[`ty/Makefile`](ty/Makefile) does not, so a new compiler may
+change it.
+
+**What closes it.** Add `-fwrapv` to ty's flags, after a
+benchmark of its loops, or compute in `int64_t`.
+
+### 1.99 ty reads and writes decimals by the locale of the process
+
+**Open (P3), found 2026-12-31 by a review of `ty/` at `aa62cf48`,
+reproduced with a program.** digres keeps `LC_NUMERIC` at `C`, so
+another host of sm would meet this. With `de_DE.utf8`,
+`ty_fp64_parse("1.5")` gives 1, and `ty_dec128_from_double(2.5,
+1)` gives 166, both with no error. The cause is `strtod()`,
+`strtof()` and `snprintf()`.
+
+**What closes it.** State the rule for the host in `ty.h`, or use
+`std::from_chars()` and `std::to_chars()`, which read no locale.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
@@ -4120,6 +4376,81 @@ own transaction and another load and compact.
 `dg/test/columnar_list.sql`: a cursor with writes after it.
 The old code fails the sm3 test. rel's `scan` reads a table in
 one call, and mvcc has no column store.
+
+### 2.27 A join with an empty build side reads the whole probe side
+
+**Open (P2), found 2026-12-31 by a review of `fx/` at `aa62cf48`,
+reproduced in SQL.** On the debug build, a `count(*)` of a join
+of 2,000,000 rows and an empty table takes 56 ms by fx, which
+reads every batch. PostgreSQL's hash join over the row store
+takes 0.13 ms, and never starts the probe side. The time grows
+with the probe table. The same happens if no build row passes its
+qual.
+
+**What closes it.** In `join_next()`
+([`fx_join.cc`](fx/src/fx_join.cc)), end an inner, a right and a
+semi join after the build if no build row was kept, in memory or
+in a file.
+
+### 2.28 A filter in fx copies every row, also where none passes
+
+**Open (P3), measured 2026-12-31 at `aa62cf48`.** For 50 million
+rows of ten `int8` columns, a filter with all columns out takes
+0.19 to 0.22 s, whether 0 or 10,000 rows of a batch pass. The
+filter alone takes 0.05 s. digres runs such a plan on each side
+of a join that has a qual. The cause is `gather_rows()` in
+[`fx_exec.cc`](fx/src/fx_exec.cc), which copies each column and
+then squeezes it.
+
+**What closes it.** Skip a batch with no live row. Gather by a
+list of the live rows if they are few. Give the source's vectors
+if all are live.
+
+### 2.29 A semi or an anti join keeps every copy of a hot key
+
+**Open (P3), found 2026-12-31 by a review of `fx/` at `aa62cf48`,
+reproduced with a program.** digres gives fx no semi join yet. A
+partition of one key does not split, so its rows stay in memory
+past the limit. 20 million build rows of one key took 1,006 MB
+with a limit of 4 MB. An inner join needs all the rows. A semi or
+an anti join needs one for each key.
+
+**What closes it.** In the join of a hot key, keep the first row
+of each key only. Do this before digres gives semi joins to fx.
+
+### 2.30 A column chunk is slow to build
+
+**Open (P3), measured 2026-12-31 at `aa62cf48`,** on the
+optimized library, 10,000 values a chunk.
+[`COLSTORE_REVIEW.md`](sm/COLSTORE_REVIEW.md) has the first
+figure for a distinct `int4`.
+
+| Values | Build, ns a value |
+|---|--:|
+| `int4`, 100 distinct | 178 |
+| `int4`, all distinct | 562 |
+| `int8`, ascending | 329 |
+| `int8`, all distinct | 554 |
+| Text of 10 bytes | 628 |
+| Text of 40 bytes | 1,047 |
+
+`ty_chunk_build()` in [`chunk.cc`](ty/src/chunk.cc) makes three
+`std::string`s for each value, and sorts the keys and the datums.
+`pack()` writes one bit at a time.
+
+**What closes it.** Give a type of 2, 4 or 8 bytes a path that
+sorts an array of `uint64_t`. Write `pack()` a word at a time.
+The bytes of the file stay the same.
+
+### 2.31 A commit that changes a privilege copies every entry
+
+**Open (P3), measured 2026-12-31 at `aa62cf48`.** A commit that
+changes an entry of aa copies the entries of every object of
+every database. With 200,000 objects in `pg_global`, one commit
+with a new entry takes 20 ms, against 0.4 ms with none.
+[`AA_REPORT.md`](AA_REPORT.md) §4 has the table.
+
+**What closes it.** Not decided: §4 of the report gives the ways.
 
 ## 3. digres: known issues
 
