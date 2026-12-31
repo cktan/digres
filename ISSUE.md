@@ -2954,9 +2954,9 @@ stamped copy, costs 8 bytes a version. Add an mvcc scenario.
 
 ### 1.89 An aggregate of a decimal constant fails on a columnar table
 
-**Open (P1), found 2026-12-31 by a comparison of the row store,
-the column store and PostgreSQL at `aa62cf48`, reproduced in
-SQL.**
+**In progress (P1), found 2026-12-31 by a comparison of the row
+store, the column store and PostgreSQL at `aa62cf48`, reproduced
+in SQL.**
 
 ```sql
 CREATE TABLE k (a int, g int) WITH (storage = columnar);
