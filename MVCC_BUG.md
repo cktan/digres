@@ -311,3 +311,32 @@ already lost, and the Garbage Collector may have deleted it.
   lost a row in this way.
 - **Not done:** a test at the level of SQL. The race needs a hook
   inside sm1, which a SQL script cannot set.
+
+## Epilogue
+
+### Suggestions
+
+The proposed fix is sound. Stamping from `writer_ts` removes a
+status lookup on each chained write, keeps the read epoch off
+timestamp lease syncs, and keeps `writer_ts` separate from
+`commit_ts` for sealed versions. Four details make it complete:
+
+1. **Stamp at both copy sites in `chain_write()`.** Update both
+   the `c.head` copy to OLD and the `c.version` copy to OLD
+   under a dead CURR. Both copy the version that `chain_latest()`
+   resolved, so `c.writer_ts` applies to both (`0` only for the
+   transaction's own version).
+2. **Tighten `chain_restore()`, and remove the old
+   `stamp_copy()`.** `chain_restore()` currently calls
+   `stamp_copy()` with no read epoch and ignores `XCT_ERROR`. It
+   also pushes `keep`'s OLD id onto `passed` and rewrites that
+   OLD entry without stamping it. Enter a read epoch around the
+   OLD lookup and status check, return `-1` on `XCT_ERROR`, and
+   copy the stamp onto `keep`'s unlinked OLD entry too.
+3. **Assert the invariant in `chain_write()`.** After stamping
+   `moved` and `hid`, assert `(v.flags & version_stamped) ||
+   v.xid == s->xid` so no future edit can write another
+   transaction's unstamped version to OLD.
+4. **Add two test cases to `test_chain.cc`.** Test a `DELETE`
+   that overlaps the sweep, and an `UPDATE` over a dead CURR to
+   cover the second copy site.
