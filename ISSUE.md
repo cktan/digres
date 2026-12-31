@@ -3749,9 +3749,9 @@ no batch scan, and sm1 has no column store.
 
 ### 2.20 A few deleted rows make a column store scan much slower
 
-**Open (P3), measured by the design review on a release build a
-few commits older than `2976420f`**, with other jobs running. `sum`
-of one column of 1,000,000 rows:
+**Open (P3), in progress since 2026-12-31, measured by the design
+review on a release build a few commits older than `2976420f`**,
+with other jobs running. `sum` of one column of 1,000,000 rows:
 
 | Rows deleted | ms |
 | --- | --: |
