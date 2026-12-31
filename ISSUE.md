@@ -2888,53 +2888,57 @@ Figures:
 
 ### 1.86 `DROP TABLE` waits for a session that holds no lock, and can hang all DDL
 
-**In progress (P1), found 2026-12-31 by a review of `sm/` at
+**Fixed 2026-12-31 (was P1), found by a review of `sm/` at
 `aa62cf48`, reproduced in SQL.** `finish_drops()` in
-[`catalog.cc`](sm/sm1/src/catalog.cc) waits until the last copy
-of the store's handle is gone. A session keeps its copies in
+[`catalog.cc`](sm/sm1/src/catalog.cc) waited until the last copy
+of the store's handle was gone. A session keeps its copies in
 `store_handles` to the end of its transaction. A rollback to a
-savepoint releases the table lock, and keeps the copy.
+savepoint released the table lock, and kept the copy.
 
 1. Session B: `BEGIN; SAVEPOINT s; SELECT count(*) FROM t;
    ROLLBACK TO s;`
-2. Session A: `DROP TABLE t`. It commits, but does not return
-   until B's transaction ends.
+2. Session A: `DROP TABLE t`. It committed, but did not return
+   until B's transaction ended.
 3. Session B, in the same transaction: `CREATE TABLE u (a int)`.
-   It waits for aa's commit order, which A holds (issue 1.87). A
-   and B now wait for each other.
-4. Any other session: `CREATE TABLE` waits too.
+   It waited for aa's commit order, which A held (issue 1.87). A
+   and B then waited for each other.
+4. Any other session: `CREATE TABLE` waited too. Only a restart
+   ended it.
 
-No deadlock check sees this, as neither wait is a lock of sm's.
-`pg_cancel_backend()` and the end of both clients do not help.
-Only a restart does.
+**Fix.** Both parts:
 
-**What closes it.** Both parts:
+- A rollback to a savepoint keeps the session's handles only
+  weakly, as the end of a transaction does. The next lookup of a
+  store takes its handle back.
+- `finish_drops()` ends its wait after 10 s, with a warning in
+  the log, or at an interrupt. The drop is committed by then, and
+  the files go with the last copy.
 
-- When a rollback to a savepoint releases a store's lock, erase
-  the session's handle of that store. This removes the cause.
-- Give the wait a limit, and end it at an interrupt. The drop is
-  committed by then, and the files go when the last copy does.
-
-Add the steps above to rel and to `dg/test/server.sh`.
+**Tests.** `sm/sm1/test/test_gc.cc`,
+`sm/rel/test/test_drop_space.rel` and
+`dg/test/drop_savepoint.sh`. Each fails without the first part.
+mvcc has no drop under the caller's lock.
 
 ### 1.87 The wait for aa's commit order has no end
 
-**In progress (P1), found 2026-12-31 by a review of `aa/` at
+**Fixed 2026-12-31 (was P1), found by a review of `aa/` at
 `aa62cf48`, reproduced in SQL by the steps of issue 1.86.**
-`commit_changes()` in [`aa.cc`](aa/src/aa.cc) locks
-`objects_commit_mutex`, and `aa_post_commit()` or `aa_abort()`
-unlocks it. The whole commit of the database is between them.
-`aa_object_settled()` waits for the same mutex at each GRANT,
-REVOKE, change of an owner, and new object.
+`commit_changes()` in [`aa.cc`](aa/src/aa.cc) held a `std::mutex`
+across the whole commit of the database, and
+`aa_object_settled()` waited for it at each GRANT, REVOKE, change
+of an owner, and new object. No cancel, no `statement_timeout`
+and no end of the client ended the wait. One commit that hung
+stopped the DDL of every database.
 
-It is a `std::mutex`, so no cancel, no `statement_timeout` and no
-end of the client ends the wait. One commit that hangs stops the
-DDL of every database. `sm/CODE.md` §7 asks that every wait can
-be cut short, and that a guard holds every mutex.
+**Fix.** The commit order is a flag, and a wait for it is an
+`sm_wait_work()`. An interrupt ends it with `AA_ERR_INTERRUPTED`,
+and digres raises what the interrupt calls for.
 
-**What closes it.** Replace the mutex with a flag, and wait for
-the flag by `sm_wait_work()`. `aa_object_settled()` must then
-return an `int`. Add a unit test that cancels the wait.
+**Tests.** `aa/test/test_objects.cc` interrupts both waits. With
+the fix of issue 1.86 no SQL makes a commit hang, so `dg/test`
+cannot express it. By hand, with that fix taken out, a `CREATE
+TABLE` that waits behind the drop ends at its
+`statement_timeout`.
 
 ### 1.88 SERIALIZABLE commits a write skew when a third write moves the version
 

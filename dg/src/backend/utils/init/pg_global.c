@@ -74,6 +74,12 @@ static void aa_failed(int elevel) {
              errmsg("could not serialize access due to concurrent update"),
              errdetail("%s", aa_errmsg())));
     break;
+  case AA_ERR_INTERRUPTED:
+    /* Raise what a cancel, an end or a timeout calls for. */
+    CHECK_FOR_INTERRUPTS();
+    ereport(elevel,
+            (errcode(ERRCODE_QUERY_CANCELED), errmsg("%s", aa_errmsg())));
+    break;
   case AA_ERR_LIMIT:
     ereport(elevel, (errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
                      errmsg("%s", aa_errmsg())));
@@ -504,6 +510,17 @@ bool pg_global_owner_of(Oid objid, Oid *owner) {
 }
 
 /*
+ * Wait out another session's commit of objects in flight
+ * (aa_object_settled()).  An error an earlier interrupt calls for is raised
+ * first: one held off until now is a flag, which would not end aa's wait.
+ */
+static void settle(aa_session_t *s) {
+  CHECK_FOR_INTERRUPTS();
+  if (0 != aa_object_settled(s))
+    aa_failed(ERROR);
+}
+
+/*
  * The entry of the object objid, of class classid, in the database dbid,
  * as the session sees it, or a new one of no owner if it has none.
  */
@@ -534,7 +551,7 @@ void pg_global_set_owner(uint64_t dbid, Oid classid, Oid objid, Oid owner,
     aa_set_temp_owner(s, GetCurrentTransactionNestLevel(), objid, owner);
   else {
     /* An entry another session's commit is writing is read as it leaves it. */
-    aa_object_settled(s);
+    settle(s);
     pg_global_object_t object = entry_of(s, dbid, classid, objid);
 
     object.owner = owner;
@@ -619,7 +636,7 @@ void pg_global_change_owner(uint64_t dbid, Oid classid, Oid objid, Oid owner,
                             bool temp) {
   /* The old owner and ACL as another session's commit in flight leaves them. */
   if (!temp)
-    aa_object_settled(session_state());
+    settle(session_state());
   Oid old = DatabaseRelationId == classid ? pg_global_database_owner(dbid)
                                           : pg_global_owner(objid);
   Acl *acl = pg_global_acl(dbid, objid);
@@ -660,7 +677,7 @@ void pg_global_subabort(void) {
  * what it changed, so the caches read next are as it left them.
  */
 void pg_global_settle(void) {
-  aa_object_settled(session_state());
+  settle(session_state());
   AcceptInvalidationMessages();
 }
 

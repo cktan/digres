@@ -213,9 +213,9 @@ both the old and the new version grant.
 
 **One commit of objects' entries at a time.** The database's
 commit releases the transaction's locks before step 3 writes and
-publishes the entries. So a session that changed entries holds a
-mutex of aa's from step 1 to the end of step 3 or step 4, across
-the database's commit. This gives three guarantees:
+publishes the entries. So a session that changed entries holds
+aa's **commit order** from step 1 to the end of step 3 or step 4,
+across the database's commit. This gives three guarantees:
 
 - **One order.** `pg_global` and the objects snapshot change in
   the same order: the order of the commits.
@@ -227,7 +227,7 @@ the database's commit. This gives three guarantees:
   session's change, and lose that change.
 - **A lost update fails at commit.** A statement that reads an
   entry to change it also notes the objects epoch of its read.
-  In step 1, under the mutex, `aa_commit()` fails with
+  In step 1, under the commit order, `aa_commit()` fails with
   `AA_ERR_CONFLICT` in two cases: the log of changes shows that
   another commit changed the entry after that epoch, or the log
   lost entries after it. Without this check, two transactions
@@ -243,8 +243,17 @@ entry's first change keeps the epoch of the ACL's read, and the
 commit check uses that epoch. Otherwise the second call could
 hide, from the check, a revoke that committed in between.
 
-A transaction that changes no entry never takes the mutex: DML,
-for example, or a change to a temporary object. Commits that
+**An interrupt ends a wait for the commit order.** The holder's
+commit can be slow, or hang, and every session that changes an
+entry waits for it. So the commit order is a flag under a mutex,
+and a wait for it is an `sm_wait_work()`
+([`INTERRUPT.md`](../sm/sm0/INTERRUPT.md) §5.1). A cancel, a
+timeout or the end of the client ends the wait, and the call
+fails with `AA_ERR_INTERRUPTED`: `aa_object_settled()` before the
+change, or `aa_commit()` before it writes anything.
+
+A transaction that changes no entry never takes the commit order:
+DML, for example, or a change to a temporary object. Commits that
 change entries wait for one another, each across its database's
 WAL sync.
 
@@ -253,7 +262,7 @@ a transaction names it. So two transactions can pass their own
 checks: one drops a role, and the other makes the role an owner,
 a grantee or a member. `aa_commit()` lets only the first commit.
 
-1. A `DROP ROLE` takes the same mutex as a change of an entry.
+1. A `DROP ROLE` takes the commit order, as a change of an entry.
    `aa_commit()` releases it before it returns, as the drop is
    then done.
 2. A commit that names a role dropped since the server started
@@ -421,6 +430,7 @@ finds nothing returns `false`. aa never throws exceptions.
 | `AA_ERR_NOTABLE` | `pg_global` lacks a table | refuse to start; run `digres --init` |
 | `AA_ERR_CONFLICT` | another session changed the same role, membership or object entry first (§5) | fail the transaction as a serialization failure; it may be retried |
 | `AA_ERR_LIMIT` | no oid is left | report it |
+| `AA_ERR_INTERRUPTED` | an interrupt of the host's ended a wait for another session's commit (§5) | act on the interrupt; abort the transaction |
 
 ---
 

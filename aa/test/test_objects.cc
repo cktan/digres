@@ -11,8 +11,10 @@
 #include "doctest.h"
 
 #include "home.h"
+#include "sm_sys.h"
 
 #include <chrono>
+#include <functional>
 #include <future>
 #include <thread>
 
@@ -253,6 +255,66 @@ TEST_CASE("objects: an abort lets go of the commit order") {
   std::future<void> settled =
       std::async(std::launch::async, [&] { aa_object_settled(s2); });
   CHECK(std::future_status::ready == settled.wait_for(std::chrono::seconds(5)));
+  aa_session_free(s1);
+  aa_session_free(s2);
+}
+
+// Verify that an interrupt ends a wait for the objects' commit order, as
+// one commit that hangs would else hang every session that changes an
+// entry (../../ISSUE.md, issue 1.87).
+// 1. Session 1 sets a table's owner, and runs aa_commit().
+// 2. Session 2 asks to read entries settled, and waits. An interrupt ends
+//    the wait with AA_ERR_INTERRUPTED.
+// 3. Session 2 sets another table's owner, and its aa_commit() waits. An
+//    interrupt ends it the same way, and it aborts.
+// 4. Session 1 runs aa_post_commit(): its owner is there, and session 2's
+//    is not.
+// 5. Session 2 changes its table again, and commits: an interrupted wait
+//    left the order free.
+TEST_CASE("objects: an interrupt ends a wait for the commit order") {
+  home_t h;
+  aa_session_t *s1 = aa_session_new(h.aa());
+  aa_session_t *s2 = aa_session_new(h.aa());
+  aa_object_t o;
+
+  // Run wait in a thread of its own; it must not return in 200 ms. Then
+  // interrupt the thread; wait must fail with AA_ERR_INTERRUPTED.
+  auto interrupted = [](const std::function<int()> &wait) {
+    std::promise<sm_thread_ref_t> self;
+    std::future<aa_errnum_t> done = std::async(std::launch::async, [&] {
+      self.set_value(sm_thread_self());
+      return 0 == wait() ? AA_OK : aa_errnum();
+    });
+    sm_thread_ref_t waiter = self.get_future().get();
+    CHECK(std::future_status::timeout ==
+          done.wait_for(std::chrono::milliseconds(200)));
+    sm_interrupt(waiter, 1);
+    CHECK(AA_ERR_INTERRUPTED == done.get());
+  };
+
+  // 1.
+  aa_set_object(s1, 1, table(20000, 16500));
+  REQUIRE(0 == aa_commit(s1));
+
+  // 2.
+  interrupted([&] { return aa_object_settled(s2); });
+
+  // 3.
+  aa_set_object(s2, 1, table(20001, 16500));
+  interrupted([&] { return aa_commit(s2); });
+  REQUIRE(0 == aa_abort(s2));
+
+  // 4.
+  REQUIRE(0 == aa_post_commit(s1));
+  CHECK(aa_find_object(h.aa(), s2, aa_key_t(1, 20000), &o));
+  CHECK(!aa_find_object(h.aa(), s2, aa_key_t(1, 20001), &o));
+
+  // 5.
+  REQUIRE(0 == aa_object_settled(s2));
+  aa_set_object(s2, 1, table(20001, 16500));
+  REQUIRE(0 == aa_commit(s2));
+  REQUIRE(0 == aa_post_commit(s2));
+  CHECK(aa_find_object(h.aa(), s1, aa_key_t(1, 20001), &o));
   aa_session_free(s1);
   aa_session_free(s2);
 }

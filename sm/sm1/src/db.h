@@ -700,6 +700,10 @@ struct db_t {
   /* Test hook, as test_before_commit, for a timestamp lease's write. */
   std::function<rocksdb::Status()> test_before_lease;
 
+  /* How long sm1::finish_drops waits for the last copies of its stores'
+   * handles; a test makes it shorter. */
+  int64_t drop_wait_us = 10'000'000;
+
   /* Test hook: called by gc_run_once after its drops. */
   std::function<void()> test_gc_after_drops;
 

@@ -10,6 +10,7 @@
 #define AA_INTERNAL_H
 
 #include <atomic>
+#include <condition_variable>
 #include <deque>
 #include <mutex>
 #include <unordered_map>
@@ -17,6 +18,7 @@
 
 #include "aa.h"
 #include "sm.h"
+#include "sm_sys.h"
 
 /* Record an error; each returns -1, so a failing path is one line. */
 int aa_seterr(aa_errnum_t code, const char *fmt, ...)
@@ -50,8 +52,12 @@ struct aa_env_t {
    * end of aa_post_commit() or aa_abort(), across the database's commit,
    * so pg_global and the objects' snapshot change in one order, and a
    * change's read of an entry waits for it (aa_object_settled()). Taken
-   * before roles_commit_mutex. */
-  std::mutex objects_commit_mutex;
+   * before roles_commit_mutex. A flag and not a mutex, so that a host's
+   * interrupt ends a wait for it: objects_order_mutex guards it, for a
+   * moment, and objects_order_cv is told when it goes. */
+  std::mutex objects_order_mutex;
+  std::condition_variable objects_order_cv;
+  bool objects_order_held = false;
   std::atomic<std::shared_ptr<const aa_roles_t>> roles;
   /* How many times roles was replaced: a session's caches of them are
    * stale when it has moved (aa_roles_moved()). */
@@ -170,7 +176,7 @@ struct aa_session_t {
   /* What the transaction changed of them, each as it was before, in
    * order: an abort puts them back. */
   std::vector<aa_temp_undo_t> temp_undo;
-  /* Whether the session holds env->objects_commit_mutex, from its
+  /* Whether the session holds the objects' commit order, from its
    * aa_commit() to its aa_post_commit() or aa_abort(). */
   bool objects_committing = false;
   /* The objects epoch at the session's last aa_object_settled() in the

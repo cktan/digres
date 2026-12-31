@@ -46,11 +46,12 @@ typedef uint32_t aa_oid_t;
 
 enum aa_errnum_t {
   AA_OK = 0,
-  AA_ERR_SM = 1,       /* sm failed; the message is sm's */
-  AA_ERR_NODB = 2,     /* no pg_global: a data directory made before it */
-  AA_ERR_NOTABLE = 3,  /* pg_global lacks a table: an older initdb made it */
-  AA_ERR_CONFLICT = 4, /* a row another session changed meanwhile */
-  AA_ERR_LIMIT = 5     /* no oid is left */
+  AA_ERR_SM = 1,         /* sm failed; the message is sm's */
+  AA_ERR_NODB = 2,       /* no pg_global: a data directory made before it */
+  AA_ERR_NOTABLE = 3,    /* pg_global lacks a table: an older initdb made it */
+  AA_ERR_CONFLICT = 4,   /* a row another session changed meanwhile */
+  AA_ERR_LIMIT = 5,      /* no oid is left */
+  AA_ERR_INTERRUPTED = 6 /* an interrupt of the host's ended a wait */
 };
 
 /* The thread's last error, and its message. */
@@ -260,9 +261,10 @@ void aa_forget_object(aa_session_t *s, int level, const aa_key_t &key);
  * entry it changes; a session in its own commit does not wait. It also
  * notes the objects epoch the reads are as of: aa_commit() fails with
  * AA_ERR_CONFLICT if another commit changed an entry the transaction
- * changes after that epoch.
+ * changes after that epoch. Returns -1 with AA_ERR_INTERRUPTED if an
+ * interrupt that stops the caller's work (sm_should_stop()) ends the wait.
  */
-void aa_object_settled(aa_session_t *s);
+int aa_object_settled(aa_session_t *s);
 
 /* Remove every entry of the database dbid, after the commit. */
 void aa_forget_database(aa_session_t *s, uint64_t dbid);

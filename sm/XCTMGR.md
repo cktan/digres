@@ -606,7 +606,10 @@ that depth it fails with `SM_ERR_NOSAVEPOINT`.
     to the mark.
 11. Set `seq_hwm` to the mark's, `seq` to `seq_hwm`, and lower
     `stmt_seq` to at most `seq`.
-12. Release the locks taken since the mark.
+12. Keep the session's store handles only weakly, as a
+    transaction's end does (DBMGR.md §7.6), then release the locks
+    taken since the mark. Another session may drop a store whose
+    lock goes here, while this transaction goes on.
 13. Wake the writers that wait for this transaction, as a version
     they wait on may be gone (`rollback_epoch`).
 14. Drop the marks inside this one. This mark stays, so it can be

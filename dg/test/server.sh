@@ -7228,6 +7228,8 @@ source test/ddl_privs.sh
 source test/param_privs.sh
 # A DROP that loses a race to another DROP finds no such object.
 source test/drop_race.sh
+# A reader that rolled back to a savepoint holds up no DROP, and no DDL.
+source test/drop_savepoint.sh
 # A DROP ROLE and a name of the role do not both commit.
 source test/drop_role_race.sh
 # GRANT ... ON ALL TABLES IN SCHEMA reaches each of them.
