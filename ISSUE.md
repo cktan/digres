@@ -8386,9 +8386,10 @@ failed then, and the checks saw no failure.
 ### dg issue 145: a `statement_timeout` did not stop an fx spill, once
 
 **Open, found 2026-12-31 while testing issue 1.91. Seen once, and
-not reproduced; the cause is not known.** The check "a timeout
-cancels a spill" of [fx_scan.sh](dg/test/fx_scan.sh) failed with
-"no timeout of 500ms", in a run of every part's suite at once.
+not reproduced; the cause is not known.** The step of
+[fx_scan.sh](dg/test/fx_scan.sh) that cancels a spill with a
+timeout failed with "no timeout of 500ms", in a run of every
+part's suite at once.
 
 - **What happened.** `SELECT x, count(*), ... FROM fx_spill GROUP
   BY x` ran to its end under a `statement_timeout` of 500 ms. Its
