@@ -10,13 +10,12 @@
 /* The pictorial form of MVCC_BUG.md. Red is the fault, blue is what is
    known to be committed. Each story is a list of steps in the HTML, and a
    list of scene states, by the same index, in the script at the end. */
-:root{color-scheme:light dark;--bg:light-dark(#fff,#120d0b);--ink:light-dark(#111,#f3ece8);--mute:light-dark(#5c5c5c,#b3a7a1);--rule:light-dark(#dcdcdc,#3d312c);--soft:light-dark(#f6f4f2,#1d1613);--card:light-dark(#fff,#2a201c);--red:light-dark(#d23509,#ff6a3d);--redsoft:light-dark(#ffe9e2,#3a1a10);--blue:light-dark(#2465a4,#7db4ea);--bluesoft:light-dark(#dfecf9,#16293c);--code:light-dark(#f3f1ef,#1f1814)}
-:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+:root{color-scheme:light;--bg:#D0E2F3;--ink:#111;--mute:#4a4440;--rule:#a3bbd2;--soft:#fff;--card:#fff;--red:#b82c05;--redsoft:#ffe3da;--blue:#1f5a94;--bluesoft:#dfecf9;--code:#fff}
 *{box-sizing:border-box;min-width:0}
 html{scroll-padding-top:16px}
 body{background:var(--bg);color:var(--ink);font:16px/1.6 "Instrument Sans",system-ui,sans-serif;overflow-x:clip;margin:0}
 .band{padding-block:clamp(26px,3.6vw,54px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
-.band.soft{background:var(--soft)}
+.band+.band{padding-top:0}.band+.band>.wrap{border-top:3px solid var(--ink);padding-top:clamp(22px,3vw,40px)}
 .wrap{max-width:1180px;margin:0 auto}
 h1,h2{font-family:"Sofia Sans Condensed","Arial Narrow",sans-serif;font-weight:800;line-height:1.05;letter-spacing:-.02em;margin:0}
 h1{font-size:clamp(38px,5.4vw,52px)}
@@ -34,6 +33,8 @@ nav a{flex:none;padding:11px 0;text-decoration:none}nav a:hover{color:var(--red)
 .two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 48px}
 blockquote{margin:0 0 14px;padding:14px 18px;background:var(--soft);font-size:18px;max-width:64ch;border-radius:6px}
 .rule{background:var(--redsoft);padding:18px 20px;border-radius:6px;font-size:18px;max-width:none}
+
+.box code,.steps .on code,.rule code,blockquote code{background:none;padding:0}
 
 /* tables */
 table{border-collapse:collapse;width:100%;font-size:15px}
@@ -66,7 +67,6 @@ figcaption{font-size:15px;color:var(--mute);margin-top:6px;max-width:70ch}
 .story{margin:18px 0 8px;display:grid;grid-template-columns:minmax(0,1.9fr) minmax(0,1fr);gap:18px 28px;align-items:start}
 .story h3{grid-column:1/-1;margin:14px 0 0;font-size:21px}
 .stage{position:relative;display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;background:var(--soft);border-radius:10px;padding:14px}
-.soft .stage{background:var(--bg)}
 .col{display:grid;gap:12px;align-content:start}
 .col>h4{margin:0;font-size:14px;line-height:1.3;color:var(--mute);font-weight:600}
 .box{border:1.5px solid var(--rule);border-radius:8px;padding:9px 10px;font-size:14px;line-height:1.35;transition:border-color .3s,opacity .3s}
@@ -111,10 +111,10 @@ figcaption{font-size:15px;color:var(--mute);margin-top:6px;max-width:70ch}
 .steps li{counter-increment:s;margin:0;padding:8px 10px 8px 38px;position:relative;font-size:15px;line-height:1.45;border-radius:6px;cursor:pointer}
 .steps li::before{content:counter(s);position:absolute;left:8px;top:9px;width:21px;height:21px;border-radius:50%;background:var(--rule);font-size:13px;font-weight:600;line-height:21px;text-align:center}
 .js .steps li::before{content:attr(data-n)}
-.steps li.on{background:var(--bluesoft)}.steps li.on::before{background:var(--ink);color:var(--bg)}
+.steps li.on{background:var(--soft)}.steps li.on::before{background:var(--ink);color:var(--bg)}
 .steps li.fault.on{background:var(--redsoft)}
 .ctl{display:flex;gap:8px;align-items:center;margin-top:12px}
-.ctl button{min-height:44px;min-width:44px;padding:0 16px;border:1.5px solid var(--ink);border-radius:7px;background:var(--bg);color:var(--ink);font:600 16px "Instrument Sans",system-ui,sans-serif;cursor:pointer}
+.ctl button{min-height:44px;min-width:44px;padding:0 16px;border:1.5px solid var(--ink);border-radius:7px;background:var(--soft);color:var(--ink);font:600 16px "Instrument Sans",system-ui,sans-serif;cursor:pointer}
 .ctl .play{background:var(--ink);color:var(--bg);min-width:104px}
 .ctl button:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
 .ctl span{color:var(--mute);font-size:14px;margin-left:4px}
@@ -172,7 +172,7 @@ table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-bl
 <p class="state" style="margin-top:14px">Issue 1.91 (<a href="ISSUE.md">ISSUE.md</a>), as of 2026-12-31. Reproduced, not fixed. The text form is <a href="MVCC_BUG.md">MVCC_BUG.md</a>.</p>
 </div></header>
 
-<section class="band soft"><div class="wrap">
+<section class="band"><div class="wrap">
 <h2>Summary</h2>
 <div class="two"><ul>
 <li><b>The damage:</b> if the update aborts, the committed row is lost for good. If it commits, an older snapshot misses the row.</li>
@@ -254,7 +254,7 @@ table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-bl
 </tbody></table>
 </div></section>
 
-<section class="band soft" id="bug"><div class="wrap">
+<section class="band" id="bug"><div class="wrap">
 <h2>What goes wrong</h2>
 <p>The same update, but this time a sweep overlaps it. T2 reads <code>v1</code> just before the sweep stamps it, and writes its copy just after.</p>
 <div class="story" data-story="bug"><h3>Story: the row that vanished</h3>
@@ -300,7 +300,7 @@ table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-bl
 <blockquote>Every committed version with <code>commit_ts &lt;= W0</code> was already in RocksDB when the pass began.</blockquote>
 <p>The pass visits what is in RocksDB, so it stamps all of them, and the status records can go. That holds only if a version is written once.</p>
 <figure class="fig"><div class="scroll"><svg viewBox="0 0 760 236" role="img" aria-label="In a versioned store the one write of v1 is before the pass. In a chained store v1 is copied again after the pass, which never visits the copy.">
-<rect x="350" y="10" width="130" height="190" rx="6" style="fill:var(--bluesoft)"/><text class="b" x="415" y="33" text-anchor="middle">the pass stamps</text>
+<rect x="350" y="10" width="130" height="190" rx="6" style="fill:var(--soft)"/><text class="b" x="415" y="33" text-anchor="middle">the pass stamps</text>
 <text x="0" y="78">Versioned store</text><path class="f" d="M150 73H740"/><circle class="b" cx="230" cy="73" r="9"/><text class="x" x="230" y="104" text-anchor="middle">v1 is written</text><text class="x m" x="620" y="104" text-anchor="middle">nothing more to stamp</text>
 <text x="0" y="158">Chained store</text><path class="f" d="M150 153H740"/><circle class="b" cx="230" cy="153" r="9"/><text class="x" x="230" y="184" text-anchor="middle">v1 is written</text><circle class="r" cx="620" cy="153" r="11"/><text class="r" x="620" y="184" text-anchor="middle">v1 is copied to OLD: never visited</text>
 <text class="m x" x="740" y="228" text-anchor="end">time →</text></svg></div>
@@ -315,15 +315,15 @@ table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-bl
 <p>The repair broke a second assumption, in <code>GC.md</code> §8.3: a reader leaves its epoch "once it is done resolving what it read". A write that copies a version is not done until the copy has its stamp.</p>
 <figure class="fig"><div class="scroll"><svg viewBox="0 0 760 214" role="img" aria-label="Today T2 asks again after its epoch has ended and the record is deleted. With the fix, the answer found inside the epoch is carried to the copy.">
 <path class="rl" d="M440 24V180" stroke-dasharray="6 7"/><text class="r" x="440" y="16" text-anchor="middle">the record is deleted</text>
-<text x="0" y="72">Today</text><path class="f" d="M150 67H740"/><rect x="180" y="53" width="150" height="28" rx="5" style="fill:var(--bluesoft)"/><text class="b" x="255" y="72" text-anchor="middle">read epoch: 90</text><circle class="r" cx="620" cy="67" r="11"/><text class="r" x="620" y="98" text-anchor="middle">asks again: "dead"</text>
-<text x="0" y="152">With the fix</text><path class="f" d="M150 147H740"/><rect x="180" y="133" width="150" height="28" rx="5" style="fill:var(--bluesoft)"/><text class="b" x="255" y="152" text-anchor="middle">read epoch: 90</text><path class="bl" d="M330 147H604"/><circle class="b" cx="620" cy="147" r="11"/><text class="b" x="620" y="178" text-anchor="middle">stamps with the 90 it kept</text>
+<text x="0" y="72">Today</text><path class="f" d="M150 67H740"/><rect x="180" y="53" width="150" height="28" rx="5" style="fill:var(--soft)"/><text class="b" x="255" y="72" text-anchor="middle">read epoch: 90</text><circle class="r" cx="620" cy="67" r="11"/><text class="r" x="620" y="98" text-anchor="middle">asks again: "dead"</text>
+<text x="0" y="152">With the fix</text><path class="f" d="M150 147H740"/><rect x="180" y="133" width="150" height="28" rx="5" style="fill:var(--soft)"/><text class="b" x="255" y="152" text-anchor="middle">read epoch: 90</text><path class="bl" d="M330 147H604"/><circle class="b" cx="620" cy="147" r="11"/><text class="b" x="620" y="178" text-anchor="middle">stamps with the 90 it kept</text>
 <text class="m x" x="740" y="208" text-anchor="end">time →</text></svg></div>
 <figcaption>The answer from inside the epoch stays true. The question is not safe to ask again outside it.</figcaption></figure>
 <p class="rule"><b>The rule that was missing:</b> a copy of a committed version must be stamped, and the stamp must come from a status found in the read epoch in which the version was read.</p>
 <p>PostgreSQL has no such case: an update leaves the old tuple where it is, and does not copy it.</p>
 </div></section>
 
-<section class="band soft" id="evidence"><div class="wrap">
+<section class="band" id="evidence"><div class="wrap">
 <h2>Evidence</h2>
 <h3>The unit test fails today, and passes with the trial fix</h3>
 <p><code>sm/sm1/test/test_chain.cc</code>, "a CF:txn sweep that overlaps an update leaves the committed row readable". A hook in the debug build, <code>g_copy_hook</code>, runs the sweep and the eviction at the exact point of the race.</p>
@@ -390,7 +390,7 @@ table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-bl
 <p style="margin-top:14px">The fix prevents new damage. It does not bring back a row that is already lost, and the Garbage Collector may have deleted it.</p>
 </div></section>
 
-<section class="band soft" id="state"><div class="wrap">
+<section class="band" id="state"><div class="wrap">
 <h2>State and open points</h2>
 <ul>
 <li><b>In the working tree of <code>wip-epoch-stamp</code>, not committed:</b> the hook, the unit test, and the new text of issue 1.91. The test fails until the fix is in, so the branch must not be merged before that.</li>
