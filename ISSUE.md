@@ -2822,6 +2822,34 @@ the transaction adds or changes.
 another session dropped a role that was in a membership the
 first one had only read.
 
+### 1.84 The sanitizer builds link an old `ty`, or none
+
+**Open (P3), found 2026-12-31 by a first run of `nightly.sh`.**
+`make asan`, `make tsan` and any make with `BUILD=` set, in
+`sm/`, `aa/` and `fx/`, do not bring `ty/build/libty.a` up to
+date:
+
+- With no library there, the build stops: `No rule to make target
+  'build/libty.a'`.
+- With an old one there, ty's make says `Nothing to be done`, and
+  the tests link the old code. No message says so.
+
+**Cause.** A variable of the command line passes to every make
+below. [`ty.mk`](ty/ty.mk) runs ty's make for `build/libty.a`,
+but there `BUILD` is `build/asan`, so no rule names that file.
+
+**A release build beside a debug `ty` is wrong, not only old.**
+`TY_CHUNK_ITEM_MAX` depends on `NDEBUG`: 1,024 values in a debug
+build. `make -C sm/sm3 BUILD=build/release test` with a debug
+`libty.a` fails 66 of 476 cases, with `chunk: too many values`.
+With a release `libty.a` all pass. `digres-release` is not
+concerned: it links `libty-release.a`.
+
+**Until it is fixed**, run `make -C ty -j4` first, with the same
+`DEBUG`, as `nightly.sh` does. The fix must not pass `OPTFLAGS` on
+either: ty's plain library would then be built under the
+sanitizer.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
@@ -7826,6 +7854,43 @@ mvcc cannot express it: whether the object is gone is dg's to ask.
 dropped. Each is a row in `pg_global` that does no harm until
 then.
 
+### dg issue 143: the test of `VACUUM` fails now and then
+
+**Open (P3), found 2026-12-31 by a first run of `nightly.sh`.**
+`server.sh` checks that `VACUUM` takes a table whose rows are all
+deleted to under a third of its size. On the release build it
+failed once in 5 runs of its group: `vacuum drops dead versions:
+4620067 of 4216820`. The debug build passed 4 runs of 4.
+
+- The check alone, on a server of its own, passed 5 times of 5 on
+  each build. The size was 0.
+- The size left is that of the rows and their tombstones, so that
+  `VACUUM` kept every version.
+- **Likely cause, not proved.** `VACUUM` drops what no snapshot
+  needs when its compaction starts. A background thread, such as
+  the sealer or the btree reaper, can hold a snapshot from before
+  the `DELETE` at that time. The next `VACUUM` then drops the
+  versions. That is a fault of the check, not of `VACUUM`.
+
+**What closes it.** Find who holds the snapshot. If it is a
+background thread, let the check run `VACUUM` again until the
+size falls, up to a time limit.
+
+### dg issue 144: `make tsan` fails in the test of log rotation
+
+**Open (P3), found 2026-12-31 by a first run of `nightly.sh`.**
+Eight checks of [`log_rotate.sh`](dg/test/log_rotate.sh) fail
+under the thread sanitizer, each time. The sanitizer itself
+reports nothing.
+
+**Cause.** The test makes `dup2()` and `open()` fail by a library
+in `LD_PRELOAD`. `make tsan` starts the server by `env
+LD_PRELOAD=.../nobti.so`, which replaces the test's own. No call
+fails then, and the checks see no failure.
+
+**What closes it.** The test adds its library to the preload that
+`DIGRES` names, if it names one.
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
@@ -7873,7 +7938,8 @@ decides.
 - **A TSan suppression**,
   `race:rocksdb::crc32c::IsFastCrc32Supported`, given through
   `TSAN_OPTIONS` by dg's `make tsan`. RocksDB stays as it is;
-  recommended.
+  recommended. `nightly.sh` gives it since 2026-12-31; `make
+  tsan` alone does not.
 - **A patch in `ext/`**: delete the write in
   `IsFastCrc32Supported()`. Static initialization has set the
   flag already. Carried through each RocksDB upgrade.

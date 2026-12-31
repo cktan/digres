@@ -172,3 +172,44 @@ A test opens with a one-line synopsis and numbered steps.
 Before it is committed, it is shown to fail by breaking what
 it checks.
 
+## The nightly tests
+
+`nightly.sh` runs what `make test` is too short for. The jobs
+are whole suites under the sanitizers, the tests on the release
+build, and the long scripts of the table above:
+
+```
+./nightly.sh                    # every job, on the newest origin/main
+./nightly.sh tsan-sm3 leaks     # some of them; --list names them all
+./nightly.sh --commit REF JOB   # on another commit
+```
+
+- **It uses every core for about 2 hours.** Run it on a machine
+  with no other work. A run took 106 minutes on an ARM machine
+  with 4 cores and 15 GB of memory (2026-12-31).
+- **It needs 10 GB of disk**, beside `ext/`.
+- **It does not touch your checkout.** It builds and tests in a
+  git worktree of its own, `bench/build/nightly/src`. It tests a
+  commit, never a change that is not committed.
+- **Read `bench/build/nightly/latest/summary` first.** It has the
+  commit, the result and time of each job, and for a job that
+  failed its log and the command that runs it again.
+- A job that failed keeps its test directories in `JOB.data`,
+  beside its log. A run is deleted after 7 days.
+- `SKIPPED` counts as a failure: a tool that the job needs is not
+  installed.
+- The exit status is 0 if every job passed, 1 if one did not, and
+  2 if the run could not start or was stopped.
+- `NIGHTLY_DIR` names another place than `bench/build/nightly`.
+
+To run it each night at 2, add a line to `crontab -e`:
+
+```
+0 2 * * * cd $HOME/p/digres && ./nightly.sh > bench/build/nightly.out 2>&1
+```
+
+The fetch needs an ssh key with no passphrase. The jobs are those
+of the commit tested, so your checkout may be old.
+
+To add a job, add a `job` line in `nightly.sh`: its name, its
+limit in minutes, and its command.
