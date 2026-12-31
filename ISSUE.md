@@ -2853,26 +2853,35 @@ sanitizer.
 ### 1.85 `malloc` keeps free pages, and the server grows
 
 **Open (P3), found 2026-12-31 by `bench/rowstore/memory/`.**
-Under `tpcb-like` with 8 clients the server's memory grows, but
-the memory in use does not. It is not a leak.
+Under `tpcb-like` the server's memory grows, but the memory in
+use does not. It is not a leak.
 
-| At rest, after 3.1 million transactions | In use | PSS |
-|---|--:|--:|
-| glibc's default | 287 MB | 423 MB |
-| `MALLOC_ARENA_MAX=2` | 291 MB | 290 MB |
+| At rest | Transactions | In use | PSS |
+|---|--:|--:|--:|
+| 8 clients, glibc's default | 3.1 million | 287 MB | 423 MB |
+| 8 clients, 2 arenas | 3.1 million | 291 MB | 290 MB |
+| 64 clients, glibc's default | 1.9 million | 303 MB | 369 MB |
+| 64 clients, 4 arenas | 1.9 million | 301 MB | 360 MB |
+| 64 clients, 2 arenas | 1.7 million | 308 MB | 306 MB |
 
 - The difference is free pages in `malloc`'s arenas, which
-  `malloc_trim()` does not give back. It grew by steps, and no
+  `malloc_trim()` does not give back. It grows by steps, and no
   ceiling was seen.
-- glibc makes up to 8 arenas for each core, 32 here. The likely
-  cause is that memtables and other long-lived blocks lie among
-  short-lived ones in many arenas. This is not proved.
+- Two arenas stop most of it. Four hardly help, so the number of
+  arenas is not the whole cause.
+- With 64 clients, the first step comes in the round in which a
+  compaction cuts the number of `.sst` files. The cause is not
+  proved.
 
-**Fix, not decided.** Limit the arenas at the start of the
-server, with `mallopt(M_ARENA_MAX, n)`. The speed was the same
-with 8 clients. More sessions wait more for an arena's lock, so
-measure 64 clients first. Until then, `MALLOC_ARENA_MAX=2` in the
-server's environment does the same.
+**Fix, not decided.** Until then, `MALLOC_ARENA_MAX=2` in the
+server's environment keeps the memory down.
+
+1. Find what a compaction leaves in the arenas.
+2. If the answer is a limit, set it at the start of the server,
+   with `mallopt(M_ARENA_MAX, 2)`. Sessions that share an arena
+   wait for its lock, so measure the speed with 64 clients first:
+   [`arenas.sh`](bench/rowstore/memory/arenas.sh), on the
+   benchmark machine.
 
 Figures:
 [`20261231-rowstore-memory.md`](bench/results/20261231-rowstore-memory.md).
