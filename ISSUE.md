@@ -3156,6 +3156,21 @@ another host of sm would meet this. With `de_DE.utf8`,
 **What closes it.** State the rule for the host in `ty.h`, or use
 `std::from_chars()` and `std::to_chars()`, which read no locale.
 
+### 1.100 A scenario with no expected transcript passes
+
+**Open (P3), found 2026-12-31 while fixing issue 1.88.** `make
+scenarios` in `sm/sm1` passes a new script that has no file in
+`mvcc/good/`. The log shows only `diff: ... No such file or
+directory`, and the run ends with "scripts match". A forgotten or
+misnamed transcript thus checks nothing.
+
+**Cause.** [`scenarios.sh`](sm/sm1/mvcc/scenarios.sh) appends the
+output of `diff` to `NAME.diff`, and ignores its exit status.
+For a missing file, `diff` writes only to stderr, so `NAME.diff`
+is empty, and the script removes it.
+
+**What closes it.** Fail a scenario whose `good/` file is missing.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
