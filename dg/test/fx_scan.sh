@@ -58,6 +58,21 @@ done
 grep -q 'ready to accept connections' "$work/server.log"
 
 q() { "$psql" -XAtq -v ON_ERROR_STOP=1 "$@" 2>> "$work/psql.log"; }
+# Require statement $2 to fail of a statement_timeout of $1, by its own
+# errors, which go to psql.log too.
+times_out() {
+  local err
+  if err=$("$psql" -XAtq -v ON_ERROR_STOP=1 \
+    -c "SET statement_timeout = '$1'; $2" 2>&1 > /dev/null); then
+    echo "fx_scan: no timeout of $1: $2"
+    exit 1
+  fi
+  printf '%s\n' "$err" >> "$work/psql.log"
+  grep -q 'canceling statement due to statement timeout' <<< "$err" || {
+    echo "fx_scan: not a timeout: $2: $err"
+    exit 1
+  }
+}
 
 # 1. The data, in column store tables (fx_*) and, from the same
 #    statements, in row store tables (rs_*), which PostgreSQL's
@@ -413,7 +428,10 @@ leftover() { find "$work/data" -name 'pgsql_tmp-*' -type f | wc -l; }
 # The log has a line for each file, as PostgreSQL's temporary files do: the
 # aggregate makes 16 on its first level, and more below.
 [[ $(grep -c 'temporary file: path' "$work/server.log") -ge 16 ]]
-q -c "SET statement_timeout = '1500ms'; $agg fx_spill $grouped" > /dev/null || true
+# The timeout falls while fx writes its files: each is logged as it goes.
+before=$(grep -c 'temporary file: path .*pgsql_tmp-' "$work/server.log")
+times_out 500ms "SET log_temp_files = 0; $agg fx_spill $grouped"
+[[ $(grep -c 'temporary file: path .*pgsql_tmp-' "$work/server.log") -gt $before ]]
 [[ $(leftover) -eq 0 ]]
 # q keeps the errors of psql in psql.log.
 q -c "SET temp_file_limit = '1MB'; $agg fx_spill $grouped" > /dev/null || true
@@ -570,17 +588,15 @@ done
 # A join of 180 million rows is stopped by a timeout.
 q -c "CREATE TABLE fx_fan (k int, v int) WITH (storage = columnar)"
 q -c "INSERT INTO fx_fan SELECT i % 20, i FROM generate_series(1, 60000) AS src(i)"
-q -c "SET statement_timeout = '700ms'; SELECT count(*), sum(a.v) FROM fx_fan a JOIN fx_fan b ON a.k = b.k" > /dev/null || true
-tail -n 1 "$work/psql.log" | grep -q 'statement timeout'
+times_out 700ms "SELECT count(*), sum(a.v) FROM fx_fan a JOIN fx_fan b ON a.k = b.k"
 [[ $(leftover) -eq 0 ]]
 # One key: each row of a batch joins to all 200,000 rows.
 q -c "CREATE TABLE fx_one (k int, v int) WITH (storage = columnar)"
 q -c "INSERT INTO fx_one SELECT 1, i FROM generate_series(1, 200000) AS src(i)"
 [[ $(joined "SELECT count(*), sum(a.v) FROM fx_one a JOIN fx_one b ON a.k = b.k") == 1 ]]
 began=$SECONDS
-q -c "SET statement_timeout = '1s'; SELECT count(*), sum(a.v) FROM fx_one a JOIN fx_one b ON a.k = b.k" > /dev/null || true
+times_out 1s "SELECT count(*), sum(a.v) FROM fx_one a JOIN fx_one b ON a.k = b.k"
 took=$((SECONDS - began))
-tail -n 1 "$work/psql.log" | grep -q 'statement timeout'
 ((took < 5)) || { echo "a join's cancel took $took s, for a timeout of 1 s"; exit 1; }
 # 7. A hot key just under the budget: the probe side is the bigger table.
 q <<'SQL'

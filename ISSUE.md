@@ -7686,25 +7686,19 @@ first. It was tested on 3,571 stale rows in each store.
 
 ### dg issue 138: FX cancellation tests can pass without a timeout
 
-**Open, in progress since 2026-12-31. Reproduced
-2026-12-30** with the checks from
-[fx_scan.sh](dg/test/fx_scan.sh) in isolation. This is a
-test defect. It does not show that cancellation fails.
+**Closed (2026-12-31).** [fx_scan.sh](dg/test/fx_scan.sh) now
+requires each of the three statements to fail, and reads that
+statement's own errors for the statement timeout. The elapsed
+time and file cleanup checks stay.
 
-1. Substitute a successful query for `q` and zero for
-   `leftover`. Run the spill cancellation check. It passes
-   without any error message.
-2. Leave the preceding join's timeout at the end of
-   `psql.log`. Run the single-key join check with the same
-   substitute. It also passes.
+**It was.** All three discarded the exit status. The spill check
+tested only file cleanup, and the joins checked the last line of
+a shared log. This was a test defect, not a failure to cancel.
 
-All three timeout queries discard the exit status. The
-spill check tests only file cleanup. The joins check the
-last line of a shared log, which can be an earlier error.
-
-**What closes it.** Require each query to fail. Check its
-own error output for a statement timeout. Keep the checks
-for elapsed time and file cleanup.
+**Also changed.** The spill statement's timeout is 500 ms, not
+1,500 ms: with no timeout it took 2.3 s, too close for a check
+that requires the failure. The test now also checks that `fx`
+made temporary files before the cancel.
 
 ### dg issue 139: concurrent parser tests can hide a wrong result
 

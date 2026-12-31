@@ -15274,3 +15274,15 @@ measures of the moves into ty, steps 458 to 464.
   says whether one is there, in its catalog as it is now.
 - **Test**: `test/drop_owned_dead.sh`. It leaves a dead entry by a
   `REPEATABLE READ` drop that misses a sequence (step 560).
+
+## 563. FX's timeout checks require the timeout
+
+- **Was**: `test/fx_scan.sh` discarded the status of the three
+  statements that it cancels. One check looked only at the files,
+  and two at the last line of a shared log. A statement that
+  succeeded could pass (dg issue 138 in ISSUE.md).
+- **Now**: `times_out()` requires each statement to fail, and its
+  own errors to name the statement timeout.
+- The spill statement's timeout is 500 ms, not 1,500 ms: with no
+  timeout it took 2.3 s on one machine. The test also checks that
+  `fx` made temporary files before the cancel.
