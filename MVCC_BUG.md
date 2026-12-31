@@ -340,3 +340,25 @@ timestamp lease syncs, and keeps `writer_ts` separate from
 4. **Add two test cases to `test_chain.cc`.** Test a `DELETE`
    that overlaps the sweep, and an `UPDATE` over a dead CURR to
    cover the second copy site.
+
+### Improvement/Simplification
+
+Keep `c.commit_ts` as the writer's commit timestamp. This avoids
+adding `writer_ts` to `checked_t`. Only the conflict check needs
+the timestamp of the version under a sealed version.
+
+In [`chain_write()`](sm/sm1/src/chain.cc#L566), follow the
+pattern in [`lock_chained()`](sm/sm1/src/chain.cc#L930).
+
+1. Initialize a local `conflict_ts` from `c.commit_ts`.
+2. For a sealed version, pass `&conflict_ts` to
+   `chain_under_commit_ts()`.
+3. Use `conflict_ts` for the first-committer-wins check.
+4. Use `c.commit_ts` for `over_moved_in` and both copies to OLD.
+   A zero timestamp leaves the transaction's own copy unstamped.
+
+Add a test in `test_chain.cc` that distinguishes the timestamps.
+Give a REPEATABLE READ writer a snapshot after a delete and
+before a move into the same key. Its update must succeed because
+the snapshot sees the delete. The copy in OLD must carry the
+move's commit timestamp.
