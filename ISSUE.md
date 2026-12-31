@@ -4433,7 +4433,7 @@ one call, and mvcc has no column store.
 
 ### 2.27 A join with an empty build side reads the whole probe side
 
-**Open (P2), found 2026-12-31 by a review of `fx/` at `aa62cf48`,
+**In progress (P2), found 2026-12-31 by a review of `fx/` at `aa62cf48`,
 reproduced in SQL.** On the debug build, a `count(*)` of a join
 of 2,000,000 rows and an empty table takes 56 ms by fx, which
 reads every batch. PostgreSQL's hash join over the row store
