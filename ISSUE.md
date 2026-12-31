@@ -3005,7 +3005,7 @@ in the planner's choice.
 
 ### 1.90 A catalog value over 64 KB is refused
 
-**Open (P2), found 2026-12-31 by a review of `sm/` at `aa62cf48`,
+**In progress (P2), found 2026-12-31 by a review of `sm/` at `aa62cf48`,
 reproduced in SQL.** A part of a definition is one sm2 tuple of
 at most 65,535 bytes ([`blob.cc`](sm/sm3/src/catalog/blob.cc)).
 Only a view's query is cut into pieces.
