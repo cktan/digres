@@ -99,6 +99,9 @@ the reads. Verify that no job rewrites the wrong version.
 
 ### A selective scan pays before it can prune
 
+**Done 2026-12-31**, by a resume after a logical key; see
+[the selective scan issue][scan].
+
 [col_scan_open()](sm3/src/colstore/colstore.cc) retains
 all visible RG payloads before `advance_rgs()` tests the
 bounds. A zone map records a column's range in a group.

@@ -2570,6 +2570,23 @@ listing that comes first in a statement takes the statement's
 snapshot. Errors: `SM_ERR_NOTFOUND` (store),
 `SM_ERR_CORRUPT`, `SM_ERR_NOTRANS`, `SM_ERR_PREPARED`.
 
+### int sm1::fileset_open(sm1::session_t* session, uint64_t storeid, sm1::fileset_cursor_t& cursor)
+
+Opens a listing of `storeid` that `fileset_next` reads in
+batches. It reads no key, but it is a read, as `fileset_list`
+is. The cursor keeps the view of its open: a later write, of
+this transaction or another, is not listed. It holds nothing
+of the database, and is not closed. It is good for its
+transaction alone. Errors: `SM_ERR_NOTFOUND` (store),
+`SM_ERR_NOTRANS`, `SM_ERR_PREPARED`.
+
+### int sm1::fileset_next(sm1::session_t* session, sm1::fileset_cursor_t& cursor, size_t max_sets, size_t max_bytes, std::vector<sm1::fileset_t>& out)
+
+The next file sets of `cursor`, in `(rg_id, ver)` order, in
+place of what `out` held; none at the end. A batch ends at
+`max_sets` file sets, or at the one whose payload takes the
+batch to `max_bytes`. Errors: as `fileset_list`.
+
 ---
 
 ## Page API

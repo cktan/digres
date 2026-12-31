@@ -336,8 +336,9 @@ struct col_filter_t;
 
 struct col_scan_t {
   table_t *table = nullptr;
-  std::vector<sm1::fileset_t> rgs; /* the versions, with their RG keys */
-  size_t next = 0;
+  sm1::fileset_cursor_t list;      /* the row groups, at the opens' view */
+  std::vector<sm1::fileset_t> rgs; /* a batch: versions, with RG keys */
+  size_t next = 0;                 /* the next of the batch */
   bool open = false;
   rg_read_t rg;
   std::vector<uint8_t> cols; /* the columns read; empty: all */

@@ -4025,21 +4025,46 @@ covers a version retired behind a snapshot.
 
 ### 2.26 A selective scan copies all row group metadata before pruning
 
-**Open, in progress since 2026-12-31. Found by inspection at
-`815e29cc`.**
-[col_scan_open()](sm/sm3/src/colstore/colstore.cc) calls
-[`fileset_list()`](sm/sm1/src/fileset.cc) before the first
-row. The scan retains all visible payloads. Only then does
-`advance_rgs()` test the bounds against each group's range.
-This affects even a scan that stops after its first match.
-Pruning still saves reads of column files.
+**Closed (2026-12-31). Found by inspection at `815e29cc`.**
+`col_scan_open()` copied the RG key of every visible row group
+before the first row, and the scan held them to its end.
 
-**What closes it.** Measure bytes retained and time to the
-first row for a narrow scan as table width and group count
-grow. Compare a bounded iterator with the current list.
-Keep the same statement snapshot for the groups, deletes
-and delta rows. Check rescans, early close, concurrent
-sealing and compaction. Compare full scan throughput too.
+**Measured** on the release build, on copies of one RG key, so
+with little else in the store. An RG has 10,000 rows. The
+query has one bound; the first row is in the first RG, or in
+none. The new "held" is after the first row, and counts the
+column it reads, about 120 kB:
+
+| Columns | RGs | Held, kB | First row, ms | No row, ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 5 | 1,000 | 422 → 143 | 0.19 → 0.06 | 0.35 → 0.37 |
+| 5 | 10,000 | 4,517 → 143 | 1.9 → 0.10 | 4.0 → 3.8 |
+| 30 | 10,000 | 17,492 → 237 | 3.4 → 0.14 | 10.2 → 9.0 |
+| 100 | 10,000 | 53,742 → 401 | 5.4 → 0.15 | 24.4 → 21.7 |
+
+**Fix.** A scan reads the RG keys in batches of at most 64
+keys, or about 256 kB, as it needs them (`sm1::fileset_open()`
+and `fileset_next()`). Each batch reads at the view of the
+scan's open: its snapshot, and the transaction's own writes
+before it. A batch goes on after the last key of the one
+before it. No RocksDB iterator is held between batches. Batches
+are about as fast as the whole list, so an iterator held open
+has nothing to gain.
+
+**Not changed.** A lookup by `_id`, `ANALYZE`, and the counts
+of a table's size still read the whole list, and hold it for
+their call. Most of the time of a scan that prunes a wide table goes to
+`rg_meta_decode()`, which steps over the columns that the scan
+does not read.
+
+**Tests.** `sm/sm1/test/test_fileset.cc`: every size of batch,
+one that ends between two versions, the bound on bytes, and
+writes after the open. `sm/sm3/test/test_colstore.cc`: a scan
+of 150 row groups holds 64, and reads each row once while its
+own transaction and another load and compact.
+`dg/test/columnar_list.sql`: a cursor with writes after it.
+The old code fails the sm3 test. rel's `scan` reads a table in
+one call, and mvcc has no column store.
 
 ## 3. digres: known issues
 

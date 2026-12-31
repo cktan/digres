@@ -1158,8 +1158,8 @@ int col_scan_open(table_t *table, std::vector<uint8_t> cols,
   }
   c->values.assign(def.columns.size(), 0);
   c->isnull.reset(new bool[def.columns.size()]);
-  // The row groups the transaction sees: their RG keys alone.
-  if (sm1::fileset_list(tbl_session(table)->sm1, def.storeid, c->rgs) != 0) {
+  // The row groups the transaction sees: advance_rgs reads their RG keys.
+  if (sm1::fileset_open(tbl_session(table)->sm1, def.storeid, c->list) != 0) {
     return -1;
   }
   out = c.release();
@@ -1229,12 +1229,28 @@ int may_hold(col_scan_t *c, uint64_t rg_id, uint32_t ver,
   return 1;
 }
 
+/*
+ * The RG keys a scan reads at a time: up to 64, and no more once they hold
+ * 256 kB. A scan of a wide table of many row groups does not hold them all,
+ * and one that stops early does not read them all (ISSUE.md 2.26).
+ */
+constexpr size_t list_batch_rgs = 64;
+constexpr size_t list_batch_bytes = size_t{256} << 10;
+
 /* Open the next row group of c that may hold a row: col_scan_advance at
  * the snapshot it reads at. */
 int advance_rgs(col_scan_t *c, bool with_ids) {
   for (;;) {
     if (c->next >= c->rgs.size()) {
-      return 1;
+      // The next batch of the list.
+      c->next = 0;
+      if (sm1::fileset_next(tbl_session(c->table)->sm1, c->list, list_batch_rgs,
+                            list_batch_bytes, c->rgs) != 0) {
+        return -1;
+      }
+      if (c->rgs.empty()) {
+        return 1;
+      }
     }
     const sm1::fileset_t &f = c->rgs[c->next++];
     rg_meta_t meta;

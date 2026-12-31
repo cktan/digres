@@ -10838,3 +10838,108 @@ TEST_CASE("a batch scan does not read the _id files") {
   sm3::tbl_close(t);
   sm3::rollback(db.ss, 0);
 }
+
+// Verify a scan reads its row group list in batches: it holds no more than
+// one, reads one if it stops early, and each row once whatever is written
+// while it runs (ISSUE.md 2.26), with row groups of 10 rows.
+// 1. Load 1,500 rows, 150 row groups, in one transaction.
+// 2. The row group part of a scan holds no RG key at its open, and 64 at
+//    its first row group. Its batches are 64, 64 and 22 row groups.
+// 3. Bounds that no row group meets go through every batch, to the end.
+// 4. At READ COMMITTED with no statement, and at REPEATABLE READ, a scan
+//    reads its first row.
+// 5. Another session deletes three rows of the last row group and compacts
+//    it, so that its version 0 is retired, and loads 100 rows. The reader
+//    itself loads 100 rows. All are past the first batch.
+// 6. The scan goes on, and gives the 1,500 rows once each, and no other.
+// 7. A new scan sees the deletes and the loads.
+TEST_CASE("a scan reads its row group list in batches") {
+  for (sm1::xctlevel_t level :
+       {sm1::xctlevel_t::read_committed, sm1::xctlevel_t::repeatable_read}) {
+    CAPTURE(static_cast<int>(level));
+    col_db_t db(10);
+    db.begin();
+    uint64_t c = make(db, "c", true);
+    db.commit();
+    // 1. The row groups.
+    load_rows(db, c, 1500);
+    REQUIRE(row_groups(db, c) == 150);
+    // 2. The batches.
+    db.begin();
+    sm3::table_t *t = nullptr;
+    REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+    sm3::col_scan_t *cs = nullptr;
+    REQUIRE(sm3::col_scan_open(t, {}, {}, 0, UINT64_MAX, cs) == 0);
+    CHECK(cs->rgs.empty());
+    std::vector<size_t> sizes;
+    int n = 0;
+    while (sm3::col_scan_advance(cs) == 0) {
+      if (cs->next == 1) {
+        sizes.push_back(cs->rgs.size());
+      }
+      n++;
+    }
+    CHECK(n == 150);
+    CHECK(sizes == std::vector<size_t>{64, 64, 22});
+    sm3::col_scan_close(cs);
+    // 3. Bounds that match nothing.
+    CHECK(sm3::col_scan_open(t, {}, {}, 5000, UINT64_MAX, cs) == 0);
+    CHECK(sm3::col_scan_advance(cs) == 1);
+    CHECK(sm3::col_scan_advance(cs) == 1);
+    sm3::col_scan_close(cs);
+    sm3::tbl_close(t);
+    db.commit();
+    // 4. The reader's first row.
+    const auto last = rgv(where(db, c, 1499).first);
+    sm3::session_t *ss2 = nullptr;
+    REQUIRE(sm3::session_open(db.cat, db.open(), ss2) == 0);
+    REQUIRE(sm3::begin(ss2, level) == 0);
+    REQUIRE(sm3::tbl_open(ss2, c, sm1::SM_LOCKMODE_IX, t) == 0);
+    sm3::scan_t *scan = nullptr;
+    REQUIRE(sm3::tbl_scan_columns(t, {}, {}, 0, UINT64_MAX, scan) == 0);
+    std::set<uint64_t> ids;
+    size_t rows = 0;
+    uint64_t id;
+    std::string_view tuple;
+    REQUIRE(sm3::tbl_scannxt(scan, id, tuple) == 0);
+    ids.insert(id);
+    rows++;
+    // 5. The other session's writes, and the reader's own.
+    delete_rows(db, c, 1490, 1493);
+    REQUIRE(compact(db.ss, c, last));
+    load_rows(db, c, 100);
+    sm3::loader_t *l = nullptr;
+    REQUIRE_MESSAGE(sm3::tbl_load_open(t, l) == 0, sm1::errmsg());
+    for (int i = 0; i < 100; i++) {
+      row_t r(9000 + i, "own");
+      uint64_t own = 0;
+      REQUIRE(sm3::tbl_load_add(l, r.d, r.null, own) == 0);
+    }
+    REQUIRE_MESSAGE(sm3::tbl_load_close(l) == 0, sm1::errmsg());
+    // 6. The rest of the scan.
+    int rc;
+    while ((rc = sm3::tbl_scannxt(scan, id, tuple)) == 0) {
+      ids.insert(id);
+      rows++;
+    }
+    CHECK_MESSAGE(rc == 1, sm1::errmsg());
+    sm3::tbl_scanend(scan);
+    sm3::tbl_close(t);
+    REQUIRE_MESSAGE(sm3::commit(ss2) == 0, sm1::errmsg());
+    CHECK(rows == 1500);
+    CHECK(ids.size() == 1500);
+    // 7. A new scan.
+    db.begin();
+    REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+    REQUIRE(sm3::tbl_scan_columns(t, {}, {}, 0, UINT64_MAX, scan) == 0);
+    rows = 0;
+    while (sm3::tbl_scannxt(scan, id, tuple) == 0) {
+      rows++;
+    }
+    sm3::tbl_scanend(scan);
+    sm3::tbl_close(t);
+    db.commit();
+    CHECK(rows == 1500 - 3 + 200);
+    sm3::session_close(ss2);
+  }
+}

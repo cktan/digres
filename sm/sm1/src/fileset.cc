@@ -908,33 +908,69 @@ int sm1::fileset_get(sm1::session_t *s, uint64_t storeid, uint64_t rg_id,
   return 0;
 }
 
-/* The file sets of a store the transaction sees; see sm1.h. */
-int sm1::fileset_list(sm1::session_t *s, uint64_t storeid,
-                      std::vector<sm1::fileset_t> &out) {
-  out.clear();
+/* Open a listing to be read in batches; see sm1.h. */
+int sm1::fileset_open(sm1::session_t *s, uint64_t storeid,
+                      sm1::fileset_cursor_t &cursor) {
+  cursor = sm1::fileset_cursor_t();
   if (xct_check_active(s) != 0) {
     return -1;
   }
-  const store_t &st = session_store(s, storeid);
-  if (!st.cf) {
+  if (!session_store(s, storeid).cf) {
     return set_error(sm1::SM_ERR_NOTFOUND, "store {} does not exist", storeid);
   }
   // A listing is a read: under a statement boundary the first one takes the
   // statement's snapshot, so the reads after it see the same state. Under
   // view_latest or view_snapshot its state is read, and no snapshot is taken.
-  view_t view =
+  const view_t view =
       s->view_latest || s->view_taken ? xct_view(s) : xct_read_view(s);
+  cursor.storeid = storeid;
+  cursor.snapshot_ts = view.snapshot_ts;
+  cursor.seq_hwm = view.seq_hwm;
+  return 0;
+}
+
+/*
+ * The next batch of a listing; see sm1.h.
+ * 1. Seek to the cursor's key. No iterator is kept between batches: a long
+ *    scan would hold RocksDB's files with it.
+ * 2. The first version of each file set's key that the cursor's view sees
+ *    decides the set: a payload is given, a tombstone is not.
+ * 3. At the end of a batch, move the cursor past the last set's key, and so
+ *    past its older versions.
+ */
+int sm1::fileset_next(sm1::session_t *s, sm1::fileset_cursor_t &cursor,
+                      size_t max_sets, size_t max_bytes,
+                      std::vector<sm1::fileset_t> &out) {
+  out.clear();
+  if (xct_check_active(s) != 0) {
+    return -1;
+  }
+  if (cursor.done) {
+    return 0;
+  }
+  const store_t &st = session_store(s, cursor.storeid);
+  if (!st.cf) {
+    return set_error(sm1::SM_ERR_NOTFOUND, "store {} does not exist",
+                     cursor.storeid);
+  }
+  // The view of the open, less the own writes undone since.
+  const view_t view = {cursor.snapshot_ts, s->xid,
+                       std::min(s->seq_hwm, cursor.seq_hwm)};
   uint64_t epoch = db_read_enter(s->db);
   defer { db_read_leave(s->db, epoch); };
+  // 1. The cursor's key.
   rocksdb::ReadOptions ro;
   ro.total_order_seek = true;
-  std::string lo(1, key_class_fileset), hi(1, key_class_fileset + 1);
+  std::string hi(1, key_class_fileset + 1);
   rocksdb::Slice upper(hi);
   ro.iterate_upper_bound = &upper;
   std::unique_ptr<rocksdb::Iterator> it(st.rdb->NewIterator(ro, st.cf));
-  // The first visible version of each file set's key decides it.
+  // 2. The first visible version of each file set's key decides it.
   std::string decided;
-  for (it->Seek(lo); it->Valid(); it->Next()) {
+  size_t bytes = 0;
+  for (it->Seek(version_bound(fs_userkey(cursor.rg_id, cursor.ver), '\x00',
+                              key_class_fileset));
+       it->Valid(); it->Next()) {
     version_t v;
     version_decode_key(it->key(), &v);
     sm1::fileset_t f;
@@ -957,12 +993,31 @@ int sm1::fileset_list(sm1::session_t *s, uint64_t storeid,
       decided = uk;
       if (!(v.flags & version_tombstone)) {
         f.payload.assign(v.payload.data(), v.payload.size());
+        bytes += f.payload.size();
         out.push_back(std::move(f));
+        // 3. The batch is full.
+        if (out.size() >= max_sets || bytes >= max_bytes) {
+          cursor.rg_id = out.back().rg_id;
+          cursor.ver = out.back().ver + 1;
+          return 0;
+        }
       }
     }
   }
   if (!it->status().ok()) {
     return set_status_error(it->status(), "read file set keys");
   }
+  cursor.done = true;
   return 0;
+}
+
+/* The file sets of a store the transaction sees; see sm1.h. */
+int sm1::fileset_list(sm1::session_t *s, uint64_t storeid,
+                      std::vector<sm1::fileset_t> &out) {
+  out.clear();
+  sm1::fileset_cursor_t cursor;
+  if (sm1::fileset_open(s, storeid, cursor) != 0) {
+    return -1;
+  }
+  return sm1::fileset_next(s, cursor, SIZE_MAX, SIZE_MAX, out);
 }

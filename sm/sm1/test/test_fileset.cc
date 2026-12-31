@@ -1132,3 +1132,119 @@ TEST_CASE("a file set is read by its name") {
   REQUIRE(sm1::commit(s) == 0);
   REQUIRE(sm1::closedb(w) == 0);
 }
+
+// Verify a listing read in batches gives what a whole one gives, at the
+// view it was opened at, and reads no more than a batch (ISSUE.md 2.26).
+// 1. Commit 40 file sets of 100 bytes of payload.
+// 2. A reader takes its snapshot. Another session then replaces version 0
+//    of set 3 with version 1, erases set 7, and adds set 100.
+// 3. Batches of 1 to 41 sets each give the 40 sets, in order, and then
+//    nothing: a batch may end between the versions of set 3.
+// 4. A bound on the bytes ends a batch at the payload that reaches it: 250
+//    bytes give 3 sets, and 1 byte gives 1.
+// 5. The first batch of 2 steps over 2 keys at most.
+TEST_CASE("a listing is read in batches") {
+  fs_fixture_t f;
+  sm1::session_t *s = f.s();
+  // 1. The sets.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  for (uint64_t i = 1; i <= 40; i++) {
+    make_set(s, f.store(), i, 0, std::string(100, 'a' + i % 26));
+  }
+  REQUIRE(sm1::commit(s) == 0);
+  // 2. The snapshot, and the writes after it.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::repeatable_read) == 0);
+  const std::vector<sm1::fileset_t> whole = listed(s, f.store());
+  REQUIRE(whole.size() == 40);
+  sm1::session_t *w = f.open();
+  REQUIRE(sm1::begin(w, sm1::xctlevel_t::read_committed) == 0);
+  make_set(w, f.store(), 3, 1, "v1");
+  REQUIRE(sm1::fileset_erase(w, f.store(), 3, 0) == 0);
+  REQUIRE(sm1::fileset_erase(w, f.store(), 7, 0) == 0);
+  make_set(w, f.store(), 100, 0, "new");
+  REQUIRE(sm1::commit(w) == 0);
+  // 3. Every size of batch.
+  sm1::fileset_cursor_t cur;
+  std::vector<sm1::fileset_t> batch;
+  for (size_t n = 1; n <= 41; n++) {
+    CAPTURE(n);
+    REQUIRE(sm1::fileset_open(s, f.store(), cur) == 0);
+    size_t at = 0;
+    bool same = true;
+    do {
+      REQUIRE(sm1::fileset_next(s, cur, n, SIZE_MAX, batch) == 0);
+      REQUIRE(batch.size() <= n);
+      REQUIRE(at + batch.size() <= whole.size());
+      for (const sm1::fileset_t &b : batch) {
+        same = same && b.rg_id == whole[at].rg_id && b.ver == whole[at].ver &&
+               b.payload == whole[at].payload;
+        at++;
+      }
+    } while (!batch.empty());
+    CHECK(same);
+    CHECK(at == whole.size());
+    // Nothing more, however often it is asked.
+    REQUIRE(sm1::fileset_next(s, cur, n, SIZE_MAX, batch) == 0);
+    CHECK(batch.empty());
+  }
+  // 4. The bytes.
+  REQUIRE(sm1::fileset_open(s, f.store(), cur) == 0);
+  REQUIRE(sm1::fileset_next(s, cur, SIZE_MAX, 250, batch) == 0);
+  CHECK(batch.size() == 3);
+  REQUIRE(sm1::fileset_next(s, cur, SIZE_MAX, 1, batch) == 0);
+  REQUIRE(batch.size() == 1);
+  CHECK(batch[0].rg_id == 4);
+  // 5. The keys stepped over.
+  REQUIRE(sm1::fileset_open(s, f.store(), cur) == 0);
+  rocksdb::SetPerfLevel(rocksdb::PerfLevel::kEnableCount);
+  rocksdb::get_perf_context()->Reset();
+  REQUIRE(sm1::fileset_next(s, cur, 2, SIZE_MAX, batch) == 0);
+  CHECK(rocksdb::get_perf_context()->next_on_memtable_count <= 2);
+  rocksdb::SetPerfLevel(rocksdb::PerfLevel::kDisable);
+  CHECK(batch.size() == 2);
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(sm1::closedb(w) == 0);
+}
+
+// Verify a listing sees what its open saw, at READ COMMITTED with no
+// statement, where each read takes the newest state (ISSUE.md 2.26).
+// 1. Commit sets 1 and 2. A reader opens a listing, and reads set 1.
+// 2. The reader itself puts set 3, and another session commits set 4.
+// 3. The listing goes on with set 2, and ends.
+// 4. A new listing gives all four.
+// 5. A listing of a store that does not exist fails.
+TEST_CASE("a listing keeps the view of its open") {
+  fs_fixture_t f;
+  sm1::session_t *s = f.s();
+  // 1. The listing begins.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  make_set(s, f.store(), 1, 0, "one");
+  make_set(s, f.store(), 2, 0, "two");
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  sm1::fileset_cursor_t cur;
+  std::vector<sm1::fileset_t> batch;
+  REQUIRE(sm1::fileset_open(s, f.store(), cur) == 0);
+  REQUIRE(sm1::fileset_next(s, cur, 1, SIZE_MAX, batch) == 0);
+  REQUIRE(batch.size() == 1);
+  CHECK(batch[0].rg_id == 1);
+  // 2. The writes after its open.
+  make_set(s, f.store(), 3, 0, "own");
+  sm1::session_t *w = f.open();
+  REQUIRE(sm1::begin(w, sm1::xctlevel_t::read_committed) == 0);
+  make_set(w, f.store(), 4, 0, "other");
+  REQUIRE(sm1::commit(w) == 0);
+  // 3. Neither is listed.
+  REQUIRE(sm1::fileset_next(s, cur, SIZE_MAX, SIZE_MAX, batch) == 0);
+  REQUIRE(batch.size() == 1);
+  CHECK(batch[0].rg_id == 2);
+  REQUIRE(sm1::fileset_next(s, cur, SIZE_MAX, SIZE_MAX, batch) == 0);
+  CHECK(batch.empty());
+  // 4. A new listing.
+  CHECK(listed(s, f.store()).size() == 4);
+  // 5. No store.
+  CHECK(sm1::fileset_open(s, UINT64_MAX, cur) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_NOTFOUND);
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(sm1::closedb(w) == 0);
+}

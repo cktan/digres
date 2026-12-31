@@ -1383,7 +1383,10 @@ All access is by scan. A scan takes three things from digres:
 A scan at a snapshot:
 
 1. Reads the RG keys at the snapshot: of each RG, the one
-   version that the snapshot sees.
+   version that the snapshot sees. It reads them in batches of
+   at most 64 keys, or about 256 kB (`sm1::fileset_next`), as
+   steps 2 to 6 use them up. A scan that stops early does not
+   read them all, and none holds them all.
 2. Skips the RG if the zonemap of a bounded column proves there
    is no match (`may_hold`, §6.2). The zonemaps are in memory.
 3. For each bounded column whose bound is an equality or `IN`,

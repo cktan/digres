@@ -2216,6 +2216,43 @@ int fileset_list(session_t* session, uint64_t storeid,
                  std::vector<fileset_t>& out);
 
 /*
+ * A listing read in batches: the view it reads at, and where it goes on.
+ * It holds nothing of the database, and is not closed. It is good for the
+ * transaction that opened it, whose snapshot keeps what the view sees.
+ */
+struct fileset_cursor_t {
+    uint64_t storeid     = 0;
+    uint64_t snapshot_ts = 0; /* the view: its snapshot, */
+    uint32_t seq_hwm     = 0; /* and the last own write that it sees */
+    uint64_t rg_id       = 0; /* the next key it reads, or one after it */
+    uint32_t ver         = 0;
+    bool     done        = false; /* every file set was given */
+};
+
+/*
+ * Open a listing of storeid, as fileset_list, to be read in batches by
+ * fileset_next. It reads no key, but it is a read: it takes the
+ * statement's snapshot if it comes first. What the transaction, or
+ * another, writes after it is not listed.
+ *
+ * Errors: SM_ERR_NOTFOUND (store), SM_ERR_NOTRANS, SM_ERR_PREPARED.
+ */
+int fileset_open(session_t* session, uint64_t storeid,
+                 fileset_cursor_t& cursor);
+
+/*
+ * The next file sets of cursor, in order, into out, in place of what it
+ * held: none at the end. A batch ends at max_sets of them, or at the one
+ * whose payload takes the batch to max_bytes, so that a payload of any
+ * size is given.
+ *
+ * Errors: as fileset_list.
+ */
+int fileset_next(session_t* session, fileset_cursor_t& cursor,
+                 size_t max_sets, size_t max_bytes,
+                 std::vector<fileset_t>& out);
+
+/*
  * Pages (../BTREEINDEX.md §2): keys of a store the level above lays out
  * as B+tree pages, apart from its versions, and none of a
  * transaction's. A page is written outside every transaction, in one
