@@ -39,11 +39,14 @@ figures are in the results file that the entry links.
 - Under `tpcb-like` the process still grows, because `malloc`
   keeps free pages in its arenas. After 3.1 million transactions
   the PSS at rest is 423 MB, of which 287 MB is in use.
-- With `MALLOC_ARENA_MAX=2` it is 290 MB, at the same speed.
+- With `MALLOC_ARENA_MAX=2` it is 290 MB.
+- With 64 clients the picture is the same. Four arenas hardly
+  help: 360 MB, where the default has 369 MB.
 
 ### Next
 
-- Measure two and four arenas with 64 clients (issue 1.85).
+- Find what a compaction leaves in the arenas (issue 1.85).
+- Measure the speed with two arenas, on the benchmark machine.
 
 ## 2026-12-30: CREATE TABLE as tables accumulate
 

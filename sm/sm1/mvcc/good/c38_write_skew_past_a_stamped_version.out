@@ -1,0 +1,69 @@
+# c38 -- a write skew whose version a third write moved.
+#
+# T1 --rw--> T2 and T2 --rw--> T1, on R1 and R2. T3 writes R1
+# after T2 committed, so T2's version moves out of the row's
+# place, stamped with its commit_ts and without its xid. T1 then
+# reads past both, and still owes T2 the edge: at S+S not both
+# T1 and T2 may commit (ISSUE 1.88).
+
+
+== pairing RR/RR == T1=RR T2=RR T3=RR
+@1 T1 begin -> ok
+@2 T1 read R3 -> 0
+@3 T2 begin -> ok
+@4 T2 read R2 -> 0
+@5 T2 write R1 10 -> ok
+@6 T2 commit -> ok
+@7 T3 begin -> ok
+@8 T3 write R1 11 -> ok
+@9 T3 commit -> ok
+@10 T1 read R1 -> 0
+@11 T1 write R2 100 -> ok
+@12 T1 commit? -> recorded
+@13 check committed T2 T3 -> satisfied
+@13 check committed T1 T2 T3 -> satisfied
+== pairing RR/S == T1=RR T2=SER T3=SER
+@1 T1 begin -> ok
+@2 T1 read R3 -> 0
+@3 T2 begin -> ok
+@4 T2 read R2 -> 0
+@5 T2 write R1 10 -> ok
+@6 T2 commit -> ok
+@7 T3 begin -> ok
+@8 T3 write R1 11 -> ok
+@9 T3 commit -> ok
+@10 T1 read R1 -> 0
+@11 T1 write R2 100 -> ok
+@12 T1 commit? -> recorded
+@13 check committed T2 T3 -> satisfied
+@13 check committed T1 T2 T3 -> satisfied
+== pairing S/RR == T1=SER T2=RR T3=RR
+@1 T1 begin -> ok
+@2 T1 read R3 -> 0
+@3 T2 begin -> ok
+@4 T2 read R2 -> 0
+@5 T2 write R1 10 -> ok
+@6 T2 commit -> ok
+@7 T3 begin -> ok
+@8 T3 write R1 11 -> ok
+@9 T3 commit -> ok
+@10 T1 read R1 -> 0
+@11 T1 write R2 100 -> ok
+@12 T1 commit? -> recorded
+@13 check committed T2 T3 -> satisfied
+@13 check committed T1 T2 T3 -> satisfied
+== pairing S/S == T1=SER T2=SER T3=SER
+@1 T1 begin -> ok
+@2 T1 read R3 -> 0
+@3 T2 begin -> ok
+@4 T2 read R2 -> 0
+@5 T2 write R1 10 -> ok
+@6 T2 commit -> ok
+@7 T3 begin -> ok
+@8 T3 write R1 11 -> ok
+@9 T3 commit -> ok
+@10 T1 read R1 -> 0
+@11 T1 write R2 100 -> ok
+@12 T1 commit? -> recorded
+@13 check committed T2 T3 -> satisfied
+@13 check not-all-committed T1 T2 -> satisfied

@@ -1,0 +1,51 @@
+# Verify that SERIALIZABLE finds a write skew after a third write moved the
+# version the reader passes (ISSUE 1.88). The mvcc scenario c38 is the same
+# schedule in sm1.
+# 1. Make two tables, x and y, with a row of 0 in each, and an empty z.
+# 2. Session t1 begins and reads z, which takes its snapshot.
+# 3. Session t2 reads y, sets x to 10, and commits.
+# 4. Session t3 sets x to 11, and commits.
+# 5. Session t1 reads x, which is old, and sets y.
+# 6. Require t1's commit to fail serialization.
+(def test-dir (string (os/getenv "REL_TMP") "/stamped_ssi"))
+(env-init test-dir)
+(env-attach test-dir)
+(db-create "db")
+(db-open "db")
+(session-open "t1" "db")
+(session-open "t2" "db")
+(session-open "t3" "db")
+
+(session-use "default")
+(begin :rc)
+    (table-create x (columns (k :int8 :not-null) (v :int8 :not-null))
+      (primary-key k))
+    (table-create y (columns (k :int8 :not-null) (v :int8 :not-null))
+      (primary-key k))
+    (table-create z (columns (k :int8 :not-null)) (primary-key k))
+    (insert x [1 0])
+    (insert y [1 0])
+(commit)
+
+(session-use "t1")
+(begin :ser)
+(assert-count 0 (scan z))
+(session-use "t2")
+(begin :ser)
+(assert-count 1 (scan y))
+(update x 1 [1 10])
+(commit)
+(session-use "t3")
+(begin :ser)
+(update x 1 [1 11])
+(commit)
+(session-use "t1")
+(assert-count 1 (scan x))
+(update y 1 [1 100])
+(assert-err :err-serialization (commit))
+
+(session-close "t1")
+(session-close "t2")
+(session-close "t3")
+(session-use "default")
+(db-close)

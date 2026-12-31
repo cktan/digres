@@ -120,6 +120,8 @@ bench/rowstore/memory/floors.sh
 - `floors.sh` gives the proof. It prints the memory in use after
   each of 12 rounds, with the memtables flushed. It takes 40
   minutes.
+- `arenas.sh` measures speed: what a limit on `malloc`'s arenas
+  costs. Run it on the benchmark machine only.
 
 The last results are in
 [`20261231-rowstore-memory.md`](../results/20261231-rowstore-memory.md).

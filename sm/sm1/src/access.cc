@@ -114,7 +114,7 @@ int skip_version(sm1::session_t *s, const version_t &v, const view_t &view) {
   }
   // Concurrent: record the edge reader -> writer.
   if (c) {
-    ssi_on_skip(s, v.xid);
+    ssi_on_skip(s, v.xid, v.commit_ts); // a stamped one has no xid
   }
   return 0;
 }

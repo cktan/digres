@@ -657,6 +657,9 @@ struct db_t {
   std::unordered_map<uint64_t, std::list<ssi_range_t>>
       ssi_ranges; /* by storeid */
   std::unordered_map<uint64_t, ssi_node_t *> ssi_by_xid;
+  /* A committed writer's node by its commit_ts, for a reader that
+     steps past a stamped version, which carries no xid. */
+  std::unordered_map<uint64_t, ssi_node_t *> ssi_by_commit_ts;
 
   /*
    * Restored prepared transactions, xid -> commit_ts (0 while
@@ -696,6 +699,10 @@ struct db_t {
 
   /* Test hook, as test_before_commit, for a timestamp lease's write. */
   std::function<rocksdb::Status()> test_before_lease;
+
+  /* How long sm1::finish_drops waits for the last copies of its stores'
+   * handles; a test makes it shorter. */
+  int64_t drop_wait_us = 10'000'000;
 
   /* Test hook: called by gc_run_once after its drops. */
   std::function<void()> test_gc_after_drops;

@@ -788,7 +788,8 @@ void ssi_on_read(sm1::session_t *session, uint64_t storeid, rocksdb::Slice key);
 
 /* A read stepped past a version of concurrent writer xid (../XCTMGR.md §7.3).
  */
-void ssi_on_skip(sm1::session_t *session, uint64_t writer_xid);
+void ssi_on_skip(sm1::session_t *session, uint64_t writer_xid,
+                 uint64_t commit_ts);
 
 /* A write of (storeid, key): edges from its concurrent readers (../XCTMGR.md
  * §7.3). */

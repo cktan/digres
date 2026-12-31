@@ -15308,7 +15308,27 @@ measures of the moves into ty, steps 458 to 464.
   as it does a `float8` one. PostgreSQL's executor runs the query.
 - **Test**: `test/fx_decimal.sh`, over both kinds of table.
 
-## 566. A constant is a scalar operand of fx's programs
+## 566. A test of a write skew past a stamped version
+
+- `test/stamped_ssi.sh`, sourced by `server.sh`, runs the
+  schedule of the mvcc scenario `c38` in SQL (issue 1.88 in
+  ISSUE.md). The fix is in sm1.
+
+## 567. No DROP waits for a reader that rolled back, and no DDL hangs
+
+- **Was**: a session that read a table inside a savepoint, and
+  rolled back to it, held up a `DROP` of the table to the end of
+  its transaction. If it then made a table, all DDL of the server
+  hung until a restart (issues 1.86 and 1.87 in ISSUE.md).
+- **Now**: sm lets go of the table's files at the rollback, and
+  ends its wait for them after 10 s. `aa_object_settled()` and
+  `aa_commit()` end their wait at an interrupt.
+- **In dg**: `settle()` in `pg_global.c` calls
+  `aa_object_settled()` and reports its error. `aa_failed()`
+  raises what a cancel or a timeout calls for.
+- **Test**: `test/drop_savepoint.sh`, in group 4 of `server.sh`.
+
+## 568. A constant is a scalar operand of fx's programs
 
 - **Was**: a qual such as `x < 5` went to fx as `(cmp.lt.i32.v x
   (splat.i32 5))`: a vector of copies of 5, and a compare that
@@ -15320,7 +15340,7 @@ measures of the moves into ty, steps 458 to 464.
 - A decimal constant is an operand on either side, as in
   `(sub.d64.sv 100 d)` of `1 - d`.
 
-## 567. fx runs an aggregate of a decimal constant
+## 569. fx runs an aggregate of a decimal constant
 
 - **Was**: `resolve()` declined it (step 565), so one `sum(1.5)`
   took the whole query off fx (issue 1.89 in ISSUE.md).

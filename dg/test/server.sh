@@ -7199,6 +7199,7 @@ source test/tree_load_ssi.sh
 source test/seat_ssi.sh
 # An anomaly fails although an unrelated transaction ends inside it.
 source test/freed_pivot_ssi.sh
+source test/stamped_ssi.sh
 # Two sessions' string settings stay their own.
 source test/guc_local.sh
 # A stale timer ends no bulk load.
@@ -7227,6 +7228,8 @@ source test/ddl_privs.sh
 source test/param_privs.sh
 # A DROP that loses a race to another DROP finds no such object.
 source test/drop_race.sh
+# A reader that rolled back to a savepoint holds up no DROP, and no DDL.
+source test/drop_savepoint.sh
 # A DROP ROLE and a name of the role do not both commit.
 source test/drop_role_race.sh
 # GRANT ... ON ALL TABLES IN SCHEMA reaches each of them.

@@ -2853,83 +2853,105 @@ sanitizer.
 ### 1.85 `malloc` keeps free pages, and the server grows
 
 **Open (P3), found 2026-12-31 by `bench/rowstore/memory/`.**
-Under `tpcb-like` with 8 clients the server's memory grows, but
-the memory in use does not. It is not a leak.
+Under `tpcb-like` the server's memory grows, but the memory in
+use does not. It is not a leak.
 
-| At rest, after 3.1 million transactions | In use | PSS |
-|---|--:|--:|
-| glibc's default | 287 MB | 423 MB |
-| `MALLOC_ARENA_MAX=2` | 291 MB | 290 MB |
+| At rest | Transactions | In use | PSS |
+|---|--:|--:|--:|
+| 8 clients, glibc's default | 3.1 million | 287 MB | 423 MB |
+| 8 clients, 2 arenas | 3.1 million | 291 MB | 290 MB |
+| 64 clients, glibc's default | 1.9 million | 303 MB | 369 MB |
+| 64 clients, 4 arenas | 1.9 million | 301 MB | 360 MB |
+| 64 clients, 2 arenas | 1.7 million | 308 MB | 306 MB |
 
 - The difference is free pages in `malloc`'s arenas, which
-  `malloc_trim()` does not give back. It grew by steps, and no
+  `malloc_trim()` does not give back. It grows by steps, and no
   ceiling was seen.
-- glibc makes up to 8 arenas for each core, 32 here. The likely
-  cause is that memtables and other long-lived blocks lie among
-  short-lived ones in many arenas. This is not proved.
+- Two arenas stop most of it. Four hardly help, so the number of
+  arenas is not the whole cause.
+- With 64 clients, the first step comes in the round in which a
+  compaction cuts the number of `.sst` files. The cause is not
+  proved.
 
-**Fix, not decided.** Limit the arenas at the start of the
-server, with `mallopt(M_ARENA_MAX, n)`. The speed was the same
-with 8 clients. More sessions wait more for an arena's lock, so
-measure 64 clients first. Until then, `MALLOC_ARENA_MAX=2` in the
-server's environment does the same.
+**Fix, not decided.** Until then, `MALLOC_ARENA_MAX=2` in the
+server's environment keeps the memory down.
+
+1. Find what a compaction leaves in the arenas.
+2. If the answer is a limit, set it at the start of the server,
+   with `mallopt(M_ARENA_MAX, 2)`. Sessions that share an arena
+   wait for its lock, so measure the speed with 64 clients first:
+   [`arenas.sh`](bench/rowstore/memory/arenas.sh), on the
+   benchmark machine.
 
 Figures:
 [`20261231-rowstore-memory.md`](bench/results/20261231-rowstore-memory.md).
 
 ### 1.86 `DROP TABLE` waits for a session that holds no lock, and can hang all DDL
 
-**In progress (P1), found 2026-12-31 by a review of `sm/` at
+**Fixed 2026-12-31 (was P1), found by a review of `sm/` at
 `aa62cf48`, reproduced in SQL.** `finish_drops()` in
-[`catalog.cc`](sm/sm1/src/catalog.cc) waits until the last copy
-of the store's handle is gone. A session keeps its copies in
+[`catalog.cc`](sm/sm1/src/catalog.cc) waited until the last copy
+of the store's handle was gone. A session keeps its copies in
 `store_handles` to the end of its transaction. A rollback to a
-savepoint releases the table lock, and keeps the copy.
+savepoint released the table lock, and kept the copy.
 
 1. Session B: `BEGIN; SAVEPOINT s; SELECT count(*) FROM t;
    ROLLBACK TO s;`
-2. Session A: `DROP TABLE t`. It commits, but does not return
-   until B's transaction ends.
+2. Session A: `DROP TABLE t`. It committed, but did not return
+   until B's transaction ended.
 3. Session B, in the same transaction: `CREATE TABLE u (a int)`.
-   It waits for aa's commit order, which A holds (issue 1.87). A
-   and B now wait for each other.
-4. Any other session: `CREATE TABLE` waits too.
+   It waited for aa's commit order, which A held (issue 1.87). A
+   and B then waited for each other.
+4. Any other session: `CREATE TABLE` waited too. Only a restart
+   ended it.
 
-No deadlock check sees this, as neither wait is a lock of sm's.
-`pg_cancel_backend()` and the end of both clients do not help.
-Only a restart does.
+**Fix.** Both parts:
 
-**What closes it.** Both parts:
+- A rollback to a savepoint keeps the session's handles only
+  weakly, as the end of a transaction does. The next lookup of a
+  store takes its handle back.
+- `finish_drops()` ends its wait after 10 s, with a warning in
+  the log, or at an interrupt. The drop is committed by then, and
+  the files go with the last copy.
 
-- When a rollback to a savepoint releases a store's lock, erase
-  the session's handle of that store. This removes the cause.
-- Give the wait a limit, and end it at an interrupt. The drop is
-  committed by then, and the files go when the last copy does.
-
-Add the steps above to rel and to `dg/test/server.sh`.
+**Tests.** `sm/sm1/test/test_gc.cc`,
+`sm/rel/test/test_drop_space.rel` and
+`dg/test/drop_savepoint.sh`. Each fails without the first part.
+mvcc has no drop under the caller's lock.
 
 ### 1.87 The wait for aa's commit order has no end
 
-**In progress (P1), found 2026-12-31 by a review of `aa/` at
+**Fixed 2026-12-31 (was P1), found by a review of `aa/` at
 `aa62cf48`, reproduced in SQL by the steps of issue 1.86.**
-`commit_changes()` in [`aa.cc`](aa/src/aa.cc) locks
-`objects_commit_mutex`, and `aa_post_commit()` or `aa_abort()`
-unlocks it. The whole commit of the database is between them.
-`aa_object_settled()` waits for the same mutex at each GRANT,
-REVOKE, change of an owner, and new object.
+`commit_changes()` in [`aa.cc`](aa/src/aa.cc) held a `std::mutex`
+across the whole commit of the database, and
+`aa_object_settled()` waited for it at each GRANT, REVOKE, change
+of an owner, and new object. No cancel, no `statement_timeout`
+and no end of the client ended the wait. One commit that hung
+stopped the DDL of every database.
 
-It is a `std::mutex`, so no cancel, no `statement_timeout` and no
-end of the client ends the wait. One commit that hangs stops the
-DDL of every database. `sm/CODE.md` §7 asks that every wait can
-be cut short, and that a guard holds every mutex.
+**Fix.** The commit order is a flag, and a wait for it is an
+`sm_wait_work()`. An interrupt ends it with `AA_ERR_INTERRUPTED`,
+and digres raises what the interrupt calls for.
 
-**What closes it.** Replace the mutex with a flag, and wait for
-the flag by `sm_wait_work()`. `aa_object_settled()` must then
-return an `int`. Add a unit test that cancels the wait.
+**Tests.** `aa/test/test_objects.cc` interrupts both waits. With
+the fix of issue 1.86 no SQL makes a commit hang, so `dg/test`
+cannot express it. By hand, with that fix taken out, a `CREATE
+TABLE` that waits behind the drop ends at its
+`statement_timeout`.
 
 ### 1.88 SERIALIZABLE commits a write skew when a third write moves the version
 
-**In progress (P1), found 2026-12-31 by a review of `sm/` at `aa62cf48`,
+**Fixed 2026-12-31.** `ssi_on_skip()` now takes the `commit_ts`
+of a stamped version, and finds its writer in `ssi_by_commit_ts`,
+or in `ssi_restored`. A SERIALIZABLE writer's commit adds one
+entry to that map. Tests: the mvcc scenarios `c38` and `c39`,
+"a restored transaction is still caught past a stamped version"
+in `test_2pc.cc`, `sm/rel/test/test_stamped_ssi.rel`, and
+`dg/test/stamped_ssi.sh`. No test is in `aa/` or `sq/`: they do
+not reach SSI.
+
+**Found 2026-12-31 by a review of `sm/` at `aa62cf48`,
 reproduced in SQL and in rel.** With `x = 0` and `y = 0` in a row
 store table, all SERIALIZABLE:
 
@@ -2955,7 +2977,7 @@ stamped copy, costs 8 bytes a version. Add an mvcc scenario.
 ### 1.89 An aggregate of a decimal constant fails on a columnar table
 
 **Fixed 2026-12-31 (was P1)**, [`dg/WORKNOTE.md`](dg/WORKNOTE.md)
-steps 565 and 567. Found by a comparison of the row store, the column
+steps 565 and 569. Found by a comparison of the row store, the column
 store and PostgreSQL at `aa62cf48`, and reproduced in SQL at
 `994463a0`.
 
@@ -2990,7 +3012,7 @@ sm cannot express it.
 
 ### 1.90 A catalog value over 64 KB is refused
 
-**Open (P2), found 2026-12-31 by a review of `sm/` at `aa62cf48`,
+**In progress (P2), found 2026-12-31 by a review of `sm/` at `aa62cf48`,
 reproduced in SQL.** A part of a definition is one sm2 tuple of
 at most 65,535 bytes ([`blob.cc`](sm/sm3/src/catalog/blob.cc)).
 Only a view's query is cut into pieces.
@@ -3140,6 +3162,21 @@ another host of sm would meet this. With `de_DE.utf8`,
 
 **What closes it.** State the rule for the host in `ty.h`, or use
 `std::from_chars()` and `std::to_chars()`, which read no locale.
+
+### 1.100 A scenario with no expected transcript passes
+
+**Open (P3), found 2026-12-31 while fixing issue 1.88.** `make
+scenarios` in `sm/sm1` passes a new script that has no file in
+`mvcc/good/`. The log shows only `diff: ... No such file or
+directory`, and the run ends with "scripts match". A forgotten or
+misnamed transcript thus checks nothing.
+
+**Cause.** [`scenarios.sh`](sm/sm1/mvcc/scenarios.sh) appends the
+output of `diff` to `NAME.diff`, and ignores its exit status.
+For a missing file, `diff` writes only to stderr, so `NAME.diff`
+is empty, and the script removes it.
+
+**What closes it.** Fail a scenario whose `good/` file is missing.
 
 ## 2. Costs to profile
 

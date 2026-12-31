@@ -349,6 +349,9 @@ leaves no bit behind.
   `sm_wait_work()` on the builder's condition, the same way.
 - A wait for a page of sm1's buffer pool is a `sm_wait_work()`
   too.
+- `sm1::finish_drops()` polls `sm_should_stop()` as it waits for
+  a dropped store's files. An interrupt ends the wait and not the
+  call, as the drop is committed.
 - sm0's sort polls `sm_should_stop()` (§5.1). A sort opened with
   `interruptible_input` off, as a bulk load's streams are, polls
   only as it ends: a load's row goes into several streams, and one

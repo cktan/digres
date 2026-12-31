@@ -227,6 +227,21 @@ void enter_cache_locked(db_t *db, uint64_t xid, uint64_t commit_ts) noexcept {
 }
 
 /*
+ * Keep the session's store handles weakly from now on: its next lookup of
+ * a store takes the handle back. For a session that has let go of its
+ * locks: it then keeps no store's files after a drop (sm1::finish_drops).
+ * No entry goes, so a reference to one stays good.
+ */
+void weaken_store_handles(sm1::session_t *s) {
+  for (auto &kv : s->store_handles) {
+    if (kv.second.store.hold) {
+      kv.second.weak = kv.second.store.hold;
+      kv.second.store.hold.reset();
+    }
+  }
+}
+
+/*
  * Forget the transaction; the session has none afterwards. Its
  * snapshot stops holding back gc_watermark.
  */
@@ -285,13 +300,8 @@ void reset(sm1::session_t *s) {
   std::erase_if(s->store_handles,
                 [&](const auto &kv) { return kv.second.version != version; });
   // The rest it keeps weakly, so an idle session holds no store's
-  // files after a drop (sm1::finish_drops).
-  for (auto &kv : s->store_handles) {
-    if (kv.second.store.hold) {
-      kv.second.weak = kv.second.store.hold;
-      kv.second.store.hold.reset();
-    }
-  }
+  // files after a drop.
+  weaken_store_handles(s);
 }
 
 /*
@@ -697,6 +707,9 @@ int rollback(sm1::session_t *s, int depth) {
   // writes again (../XCTMGR.md §5).
   s->stmt_seq = std::min(s->stmt_seq, s->seq);
 
+  // Keep no store's files once its lock goes below: another session
+  // may drop the store then, while this transaction goes on.
+  weaken_store_handles(s);
   // Give back the locks taken after the mark; nobody saw our
   // intent on those rows.
   lock_release_from(s, m.locks);

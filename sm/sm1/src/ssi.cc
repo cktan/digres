@@ -309,6 +309,17 @@ void watch_writers(db_t *db, ssi_node_t *ro) {
   }
 }
 
+/*
+ * Map a committed writer's commit_ts, n->end_ts, to its node, with
+ * ssi_mu held. A node with no xid wrote nothing, and its end_ts is
+ * not its own: it is left out, as is a prepared node with no end yet.
+ */
+void index_commit_ts(db_t *db, ssi_node_t *n) {
+  if (n->xid != 0 && n->end_ts != UINT64_MAX) {
+    db->ssi_by_commit_ts[n->end_ts] = n;
+  }
+}
+
 /* Unlink node from every index and free it, with ssi_mu held. */
 void free_node(db_t *db, ssi_node_t *n) {
   // Remove its SIREAD entries.
@@ -325,6 +336,11 @@ void free_node(db_t *db, ssi_node_t *n) {
     // Only if the map still points at this node.
     if (it != db->ssi_by_xid.end() && it->second == n) {
       db->ssi_by_xid.erase(it);
+    }
+    // And its commit_ts, if it committed.
+    auto cit = db->ssi_by_commit_ts.find(n->end_ts);
+    if (cit != db->ssi_by_commit_ts.end() && cit->second == n) {
+      db->ssi_by_commit_ts.erase(cit);
     }
   }
   // Drop its edges from the nodes at their other ends.
@@ -406,9 +422,12 @@ void ssi_on_read(sm1::session_t *s, uint64_t storeid, rocksdb::Slice key) {
   }
 }
 
-/* A read stepped past a version of concurrent writer xid (../XCTMGR.md §7.3).
+/*
+ * A read stepped past a version of a concurrent writer (../XCTMGR.md
+ * §7.3): writer_xid names it, or, for a stamped version, which
+ * carries no xid, writer_xid is 0 and commit_ts names it.
  */
-void ssi_on_skip(sm1::session_t *s, uint64_t writer_xid) {
+void ssi_on_skip(sm1::session_t *s, uint64_t writer_xid, uint64_t commit_ts) {
   // Non-SERIALIZABLE readers make no edges.
   if (!s->ssi) {
     return;
@@ -419,16 +438,20 @@ void ssi_on_skip(sm1::session_t *s, uint64_t writer_xid) {
   if (s->ssi->safe) {
     return;
   }
-  // Stepping past a restored transaction's version dooms the reader.
-  if (s->db->ssi_restored.count(writer_xid)) {
-    // A transaction restored in doubt lost its SIREAD entries
-    // and flags, so its edges out are unknowable (../XCTMGR.md §10).
-    s->ssi->doomed = true;
-    return;
+  // Stepping past a restored transaction's version dooms the reader:
+  // it lost its SIREAD entries and flags at the restart, so its edges
+  // out are unknowable (../XCTMGR.md §10).
+  for (const auto &kv : s->db->ssi_restored) {
+    if (writer_xid != 0 ? kv.first == writer_xid : kv.second == commit_ts) {
+      s->ssi->doomed = true;
+      return;
+    }
   }
-  // Find the writer's node by its xid.
-  auto it = s->db->ssi_by_xid.find(writer_xid);
-  if (it == s->db->ssi_by_xid.end() || it->second == s->ssi) {
+  // Find the writer's node, by its xid or by its commit_ts.
+  const auto &index =
+      writer_xid != 0 ? s->db->ssi_by_xid : s->db->ssi_by_commit_ts;
+  auto it = index.find(writer_xid != 0 ? writer_xid : commit_ts);
+  if (it == index.end() || it->second == s->ssi) {
     return; // not a SERIALIZABLE writer, or ourselves
   }
   // Record the edge reader -> writer.
@@ -655,6 +678,8 @@ int ssi_precommit(sm1::session_t *s, uint64_t end_ts) {
   n->committed = true;
   // Record when it ended.
   n->end_ts = end_ts;
+  // A reader of a stamped version finds a writer by it.
+  index_commit_ts(s->db, n);
   // Declared, or having written nothing and not prepared: read-only.
   n->read_only = n->read_only || (s->xid == 0 && end_ts != UINT64_MAX);
   // Its edges out are final: settle the read-only nodes waiting on it.
@@ -697,6 +722,7 @@ void ssi_prepared_committed(sm1::session_t *s, uint64_t end_ts) {
   // Give a prepared node its end.
   if (s->ssi) {
     s->ssi->end_ts = end_ts;
+    index_commit_ts(s->db, s->ssi);
   }
   // Find the transaction among the restored.
   auto it = s->db->ssi_restored.find(s->xid);

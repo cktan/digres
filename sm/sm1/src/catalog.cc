@@ -31,6 +31,7 @@
 #include "session.h"
 #include "sm0_codec.h"
 #include "sm0_defer.h"
+#include "sm_sys.h"
 
 #include <algorithm>
 #include <chrono>
@@ -319,7 +320,9 @@ int sm1::rmstore(sm1::session_t *session, uint64_t storeid, bool locked) {
  *    locks, as a session's close does for its temporary stores.
  * 2. Erase the session's own cached handles of them.
  * 3. Wait until each handle's last copy is destroyed: RocksDB deletes
- *    a dropped column family's files then, in that thread.
+ *    a dropped column family's files then, in that thread. Go on without
+ *    it after db_t::drop_wait_us, or at an interrupt that stops the
+ *    caller: the drops stand, and the files go with the last copy.
  */
 int sm1::finish_drops(sm1::session_t *session) {
   if (nullptr == session) {
@@ -358,20 +361,22 @@ int sm1::finish_drops(sm1::session_t *session) {
     session->store_handles.erase(storeid);
   }
   // 3. Another copy is held for a moment: a sweep's compaction of the
-  //    store, or statistics. A wait of more than 10 s is logged once.
+  //    store, or statistics. One held longer is logged, as a fault: the
+  //    caller may hold what the copy's holder waits for.
+  const int64_t deadline = sm_now_us() + session->db->drop_wait_us;
   for (const auto &[storeid, gone] : waits) {
-    auto start = std::chrono::steady_clock::now();
-    bool warned = false;
     while (!gone->load(std::memory_order_acquire)) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
-      if (!warned &&
-          std::chrono::steady_clock::now() - start > std::chrono::seconds(10)) {
-        log_msg(sm1::loglevel_t::warn,
-                "database {}: the drop of store {} waits for a copy of its "
-                "handle",
-                session->db->name.c_str(), storeid);
-        warned = true;
+      if (sm_should_stop()) {
+        return rc;
       }
+      if (sm_now_us() >= deadline) {
+        log_msg(sm1::loglevel_t::warn,
+                "database {}: the drop of store {} left its files to a copy "
+                "of its handle",
+                session->db->name.c_str(), storeid);
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
   }
   return rc;

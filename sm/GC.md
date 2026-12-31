@@ -452,7 +452,8 @@ store (CATALOG.md §2.2). Then:
    CF, and RocksDB failed the whole write group, a commit
    record's with it, which aborts the process.
 4. `finish_drops` lets go of X, and waits until the handle's last
-   copy is destroyed: RocksDB has then deleted its files.
+   copy is destroyed: RocksDB has then deleted its files. The wait
+   has a limit (below).
 5. The queue's entry later finds the store gone.
 
 A crash between the commit and step 3 leaves a CF with no
@@ -483,15 +484,21 @@ sets its `gone` flag, which `finish_drops` waits for. A copy is
 held for a moment only:
 
 - **A session's `store_handles` entry** holds the handle within a
-  transaction, and only weakly between transactions (DBMGR.md
-  §7.6), so an idle session keeps no files.
+  transaction, and only weakly between transactions and after a
+  rollback to a savepoint (DBMGR.md §7.6). So a session that let go
+  of its locks keeps no files.
 - **The `CF:txn` sweep** takes each store's handle only while it
   compacts that store. A store dropped meanwhile is passed over.
 - **Statistics, the GC worker and the reapers** hold a copy for
   one call or one pass. A drop under its X waits for the reapers'
   and the GC worker's IX anyway (LOCKMGR.md §2.3).
 
-`finish_drops` logs a wait of more than 10 seconds.
+**The wait has an end.** The caller can hold what a copy's holder
+waits for: digres holds aa's commit order across the call. So
+`finish_drops` goes on without the files after 10 seconds, which
+it logs, or at an interrupt that stops the caller
+(`sm_should_stop()`). The drop stands, and the files go with the
+last copy.
 
 **Buffer pool frames.** A drop does not walk the frames. A
 dropped store's frames age out. No frame can be mistaken for

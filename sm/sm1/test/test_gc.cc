@@ -15,6 +15,7 @@
 #include "db.h"
 #include "session.h"
 #include "sm1.h"
+#include "sm_sys.h"
 #include "version.h"
 
 #include <stdio.h>
@@ -925,6 +926,97 @@ TEST_CASE("an idle session and an old snapshot keep no dropped store's "
     sm1::closedb(i);
   }
   sm1::closedb(r);
+  sm1::closedb(s);
+}
+
+TEST_CASE("a rollback to a savepoint keeps no dropped store's files") {
+  // Verify that a session which gave back its locks of a store by a
+  // rollback to a savepoint holds up no drop of it (../GC.md §6).
+  // 1. Make store U with rows in sorted files. Session I reads store 1,
+  //    sets a savepoint, reads U, rolls back to it, and stays in its
+  //    transaction.
+  // 2. S drops U with locked and commits; finish_drops returns within
+  //    5 s, and U's files are gone.
+  // 3. I's transaction goes on: it reads store 1 as before, and commits.
+  gc_fixture_t f;
+  sm1::session_t *s = f.open();
+  sm1::session_t *i = f.open();
+  // 1. Session I reads U inside a savepoint, and rolls back to it.
+  commit_put(s, "k", "v");
+  uint64_t ustoreid = flushed_store(f, s);
+  std::vector<std::string> files = sst_files(f.db(), ustoreid);
+  REQUIRE(sm1::begin(i, sm1::xctlevel_t::read_committed) == 0);
+  CHECK(get(i, g_store, "k") == "v");
+  REQUIRE(sm1::savepoint(i) == 1);
+  CHECK(get(i, ustoreid, "k0") == std::string(100, 'v'));
+  REQUIRE(sm1::rollback(i, 1) == 0);
+
+  // 2. The drop goes at once.
+  drop_locked(s, ustoreid);
+  std::future<int> done =
+      std::async(std::launch::async, [&] { return sm1::finish_drops(s); });
+  bool returned =
+      done.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+  CHECK(returned);
+  CHECK_FALSE(any_exists(files));
+  if (!returned) {
+    // Let it go, so the test ends.
+    sm1::closedb(i);
+    i = nullptr;
+  }
+  CHECK(done.get() == 0);
+
+  // 3. I's transaction goes on.
+  if (i) {
+    CHECK(get(i, g_store, "k") == "v");
+    REQUIRE(sm1::commit(i) == 0);
+    sm1::closedb(i);
+  }
+  sm1::closedb(s);
+}
+
+TEST_CASE("a drop leaves its files to a copy of the handle that stays") {
+  // Verify that finish_drops does not wait for ever (../GC.md §6): an
+  // interrupt ends its wait, and so does its limit. The drop stands, and
+  // the files go with the last copy.
+  // 1. Make store U with rows in sorted files, and keep a copy of its
+  //    handle. Drop U with locked, and commit.
+  // 2. A thread calls finish_drops, and waits. An interrupt ends the
+  //    call, which returns 0. U is gone, and its files are there.
+  // 3. The copy goes, and U's files with it.
+  // 4. The same with no interrupt, and a limit of 100 ms.
+  gc_fixture_t f;
+  sm1::session_t *s = f.open();
+  for (bool interrupt : {true, false}) {
+    CAPTURE(interrupt);
+    // 1. Make store U, keep a copy of its handle, and drop it.
+    uint64_t ustoreid = flushed_store(f, s);
+    std::vector<std::string> files = sst_files(f.db(), ustoreid);
+    store_t copy = db_store(f.db(), ustoreid);
+    drop_locked(s, ustoreid);
+    f.db()->drop_wait_us = interrupt ? 60'000'000 : 100'000;
+
+    // 2. and 4. The wait ends, and the drop stands.
+    std::promise<sm_thread_ref_t> self;
+    std::future<int> done = std::async(std::launch::async, [&] {
+      self.set_value(sm_thread_self());
+      return sm1::finish_drops(s);
+    });
+    sm_thread_ref_t waiter = self.get_future().get();
+    if (interrupt) {
+      CHECK(done.wait_for(std::chrono::milliseconds(300)) ==
+            std::future_status::timeout);
+      sm_interrupt(waiter, 1);
+    }
+    CHECK(done.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+    CHECK(any_exists(files));
+
+    // 3. The last copy's end deletes the files.
+    copy = store_t{};
+    CHECK(done.get() == 0);
+    CHECK_FALSE(any_exists(files));
+    CHECK(db_store(f.db(), ustoreid).cf == nullptr);
+  }
   sm1::closedb(s);
 }
 

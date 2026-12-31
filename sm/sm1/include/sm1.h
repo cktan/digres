@@ -1221,8 +1221,11 @@ int rmstore(session_t* session, uint64_t storeid, bool locked = false);
  * deleted. Call it after sm1::commit or sm1::commit_prepared,
  * outside any mutex of the caller's: it waits for every copy of
  * each store's handle to go, which a sweep or statistics may hold
- * for a moment. A store not dropped by it goes as an unlocked
- * drop's does, by the GC worker, or at the next open.
+ * for a moment. It waits 10 s at most, and an interrupt that stops
+ * the caller's work (sm_should_stop()) ends the wait: the stores are
+ * dropped then, and their files go with the last copies. A store not
+ * dropped by it goes as an unlocked drop's does, by the GC worker, or
+ * at the next open.
  * Returns 0, or -1 if a drop failed; the failed store goes at the
  * next open.
  */

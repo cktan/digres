@@ -95,11 +95,45 @@ aa_session_t *aa_session_new(aa_env_t *env) {
   return s;
 }
 
+/*
+ * Wait until no session holds the objects' commit order, with lock, which
+ * is of env->objects_order_mutex, held on return. An interrupt that stops
+ * the caller's work ends the wait, with AA_ERR_INTERRUPTED: the holder's
+ * commit may take long, or hang.
+ */
+static int wait_objects_order(aa_env_t *env,
+                              std::unique_lock<std::mutex> *lock) {
+  auto free = [](void *arg) {
+    return !static_cast<aa_env_t *>(arg)->objects_order_held;
+  };
+
+  if (SM_WAIT_DONE !=
+      sm_wait_work(lock, &env->objects_order_cv, free, env, SM_FOREVER))
+    return aa_seterr(AA_ERR_INTERRUPTED,
+                     "The wait for another session's commit of owners and "
+                     "ACLs was interrupted.");
+  return 0;
+}
+
+/* Take the objects' commit order for the session, waiting for it. */
+static int take_objects_order(aa_session_t *s) {
+  std::unique_lock<std::mutex> lock(s->env->objects_order_mutex);
+
+  if (0 != wait_objects_order(s->env, &lock))
+    return -1;
+  s->env->objects_order_held = true;
+  s->objects_committing = true;
+  return 0;
+}
+
 /* Let go of the objects' commit order, if the session holds it. */
 static void release_objects_order(aa_session_t *s) {
   if (s->objects_committing) {
     s->objects_committing = false;
-    s->env->objects_commit_mutex.unlock();
+    std::lock_guard<std::mutex> lock(s->env->objects_order_mutex);
+    s->env->objects_order_held = false;
+    // All: a waiter that only reads takes no order, and wakes no other.
+    s->env->objects_order_cv.notify_all();
   }
 }
 
@@ -550,15 +584,18 @@ struct objects_order_release_t {
 };
 
 /* Wait out another session's commit of objects in flight; see aa.h. */
-void aa_object_settled(aa_session_t *s) {
+int aa_object_settled(aa_session_t *s) {
   if (s->objects_committing)
-    return;
-  // Taken and let go at once: held only while a commit is in flight.
-  std::lock_guard<std::mutex> wait(s->env->objects_commit_mutex);
-  // No commit is publishing: the epoch is of a whole snapshot, which the
-  // reads after this one see, or a newer one.
+    return 0;
+  std::unique_lock<std::mutex> lock(s->env->objects_order_mutex);
+  if (0 != wait_objects_order(s->env, &lock))
+    return -1;
+  // No commit is publishing, and none begins while the mutex is held: the
+  // epoch is of a whole snapshot, which the reads after this one see, or a
+  // newer one.
   s->settled_epoch = s->env->objects_epoch.load();
   s->settled = true;
+  return 0;
 }
 
 /*
@@ -725,10 +762,8 @@ static int commit_changes(aa_session_t *s) {
   // the commit before left them. A role's drop too, so no entry that
   // names the role commits while it is checked.
   if ((!s->changes.empty() || !s->dropped_dbs.empty() || !drops.empty()) &&
-      !s->objects_committing) {
-    s->env->objects_commit_mutex.lock();
-    s->objects_committing = true;
-  }
+      !s->objects_committing && 0 != take_objects_order(s))
+    return -1;
   // Under the commit order no commit publishes: an entry changed since it
   // was read would be overwritten, with what another's commit left lost.
   if (s->objects_committing && objects_changed_since_read(s))

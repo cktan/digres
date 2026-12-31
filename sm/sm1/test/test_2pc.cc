@@ -935,6 +935,46 @@ TEST_CASE("write skew with a transaction restored in doubt is still caught") {
   sm1::closedb(t);
 }
 
+TEST_CASE("a restored transaction is still caught past a stamped version") {
+  // Verify the restored rule where no xid is left to find it by (ISSUE 1.88).
+  // 1. Make a chained store with "a" and "b".
+  // 2. T_prep (SERIALIZABLE) reads "a", updates "b", prepares.
+  // 3. Restart: T_prep is restored without its SSI state.
+  // 4. T_new (SERIALIZABLE) takes its snapshot.
+  // 5. Commit T_prep, then update "b" again: T_prep's version moves,
+  //    stamped with its commit_ts.
+  // 6. T_new reads "b", updates "a", and fails at commit.
+  tpc_fixture_t f;
+  sm1::session_t *s = f.open();
+  uint64_t c;
+  std::string_view v;
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::mkstore(s, c, false, true) == 0);
+  REQUIRE(sm1::chain_insert(s, c, "a", "0") == 0);
+  REQUIRE(sm1::chain_insert(s, c, "b", "0") == 0);
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::serializable) == 0);
+  REQUIRE(sm1::chain_read(s, c, "a", v) == 0);
+  REQUIRE(sm1::chain_update(s, c, "b", "1") == 0);
+  REQUIRE(sm1::prepare(s, "gp") == 0);
+  f.restart();
+
+  sm1::session_t *t = f.open();
+  REQUIRE(sm1::begin(t, sm1::xctlevel_t::serializable) == 0);
+  sm1::session_t *w = f.open();
+  REQUIRE(sm1::commit_prepared(w, "gp") == 0);
+  REQUIRE(sm1::begin(w, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::chain_update(w, c, "b", "2") == 0);
+  REQUIRE(sm1::commit(w) == 0);
+  REQUIRE(sm1::chain_read(t, c, "b", v) == 0);
+  CHECK(v == "0");
+  REQUIRE(sm1::chain_update(t, c, "a", "1") == 0);
+  CHECK(sm1::commit(t) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_SERIALIZATION);
+  sm1::closedb(w);
+  sm1::closedb(t);
+}
+
 TEST_CASE("a transaction prepared when the process is killed is restored") {
   // Verify the PREPARED record is durable against SIGKILL (../DBMGR.md §17.2).
   // 1. A child process inserts "c", prepares "g-crash", reports,

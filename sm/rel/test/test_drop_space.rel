@@ -10,6 +10,9 @@
 # 3. Fill u in the same way, truncate it and commit: the sorted files
 #    are under half their bytes again.
 # 4. s2 commits.
+# 5. s2 reads w inside a savepoint, rolls back to it, and stays in its
+#    transaction. s1 drops w and commits: the sorted files are under half
+#    their bytes at once. s2 then makes a table, and commits.
 
 (def test-dir (string (or (os/getenv "REL_TMP") "/tmp") "/sm_rel_test_drop_space"))
 (rm-rf test-dir)
@@ -84,6 +87,33 @@
 
 # 4. s2 ends.
 (session-use s2)
+(commit)
+
+# 5. A reader that rolled back to a savepoint holds no file.
+(session-use s1)
+(begin :rc)
+    (table-create w (columns (a :int4 :not-null) (b :text)))
+    (for i 0 20000 (insert w [i (noise)]))
+(commit)
+(begin :rc)
+    (compact w)
+(commit)
+(session-use s2)
+(begin :rc)
+    (def sp (savepoint))
+        (assert-count 20000 (scan w))
+    (rollback sp)
+    (session-use s1)
+(def before-w (sst-bytes test-dir))
+(begin :rc)
+    (table-drop w)
+(commit)
+(def after-w (sst-bytes test-dir))
+(assert-eq (< after-w (/ before-w 2)) true
+           (string "a drop after a reader's rollback frees its files: "
+                   before-w " bytes, then " after-w))
+    (session-use s2)
+    (table-create x (columns (a :int4 :not-null)))
 (commit)
 
 (session-close s1)

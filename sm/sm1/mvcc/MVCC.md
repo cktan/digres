@@ -391,6 +391,8 @@ that costs.
 | c35 | c31 with T2's lookup of the store already in its session's store cache | all commit | all commit | at most one commits | `in/c35_write_skew_across_a_cached_drop.t` |
 | c36 | `T1: r(R1)` ‖ `T2: w(R2)` ‖ `T1: r(R2)` ‖ `T2: r(R3)` ‖ `T1: w(R3)`, T1's read of R2 past a reused iterator | all commit | all commit | at most one commits | `in/c36_write_skew_past_a_reused_iterator.t` |
 | c37 | c07 with T3's reads after T2's commit, and T4, on another row, ended before them | all commit | all commit | not all commit | `in/c37_pivot_outlives_its_t3.t` |
+| c38 | `T1: begin` ‖ `T2: r(R2) w(R1) c` ‖ `T3: w(R1) c` ‖ `T1: r(R1) w(R2)`, T1's read past T2's stamped version | all commit | all commit | T1 and T2 not both | `in/c38_write_skew_past_a_stamped_version.t` |
+| c39 | c38 with T3 rolled back, so the stamped version returns to the row's place | all commit | all commit | T1 and T2 not both | `in/c39_write_skew_past_a_restored_version.t` |
 
 Half of this family — c01, c08 through c12, c14, c15, c19,
 c20, c25, c33 — exists to bound the other half. A level that failed
