@@ -8383,6 +8383,33 @@ failed then, and the checks saw no failure.
 **Fix.** The test puts its library in front of the preload that
 `DIGRES` names, if it names one.
 
+### dg issue 145: a `statement_timeout` did not stop an fx spill, once
+
+**Open, found 2026-12-31 while testing issue 1.91. Seen once, and
+not reproduced; the cause is not known.** The check "a timeout
+cancels a spill" of [fx_scan.sh](dg/test/fx_scan.sh) failed with
+"no timeout of 500ms", in a run of every part's suite at once.
+
+- **What happened.** `SELECT x, count(*), ... FROM fx_spill GROUP
+  BY x` ran to its end under a `statement_timeout` of 500 ms. Its
+  spill files span 3.3 s in the server's log, so the query was
+  not too fast for the timeout.
+- **What it normally does.** With no timeout it takes 1.9 s. The
+  timeout fired in 516 of 516 runs on the same data, six at a
+  time. `fx_scan` alone passed, and so did a second run of the
+  whole dg suite.
+- **Issue 1.91's fix is not known to be the cause.** The query
+  only reads a columnar table, and the fix changes writes and
+  rollbacks of chained rows. `main` was not tested for it.
+- **Why it matters.** A timeout or a cancel that is lost leaves a
+  statement running that the user meant to stop.
+
+**What closes it.** Run the check in a loop beside the other
+suites until it fails again, with a log line where the timer
+fires and where the backend's thread takes the interrupt. That
+tells a timer that did not fire from an interrupt that was
+dropped on the way through fx. Then fix the one at fault.
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
