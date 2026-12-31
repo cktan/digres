@@ -3192,6 +3192,52 @@ is empty, and the script removes it.
 
 **What closes it.** Fail a scenario whose `good/` file is missing.
 
+### 1.101 `DROP TABLE` can wait for a whole `CF:txn` sweep
+
+**Open (P3), found 2026-12-31 while fixing issue 1.92, from
+reading alone: not reproduced, not measured.** A GC run keeps IX
+on each store it repairs or purges until the run ends
+(`gc_run_once()` in [`gc.cc`](sm/sm1/src/gc.cc)). The run's last
+work can be a sweep of `CF:txn`, which compacts every store
+([`GC.md`](sm/GC.md) §8.6). `finish_drops()` waits for X on the
+store it drops.
+
+1. A GC run purges a key of table `t`, and then starts a sweep.
+2. A session drops `t`. The drop commits, and then waits for the
+   sweep to end. The 10 s limit of issue 1.86 is for the files,
+   not for this wait.
+3. The session holds aa's commit order meanwhile (issue 1.87), so
+   DDL of other sessions waits too.
+
+A cancel or a `statement_timeout` ends each wait. A sweep starts
+only when `CF:txn` holds a million records more than the last one
+left, so this is rare.
+
+**What closes it.** Release the GC's locks after the purges,
+before the sweep. The sweep needs none: it takes each store's
+handle only while it compacts it, and passes over a store dropped
+meanwhile.
+
+### 1.102 `make -C aa tsan` links a RocksDB the sanitizer cannot see into
+
+**Open (P3), measured 2026-12-31.** 2 of 60 runs on `main`
+(`20b4cbc9`) fail with one data race: a `rocksdb:low` thread
+frees an index block in `~BinarySearchIndexReader()` that a scan
+of `aa_load()` had read. All test cases pass, but the sanitizer's
+exit status fails the run, and so the `tsan-aa` job of
+`nightly.sh`.
+
+**Cause.** [`aa/Makefile`](aa/Makefile) links RocksDB's release
+build under `tsan`. sm1, sm2, sm3 and dg link the build made with
+`-fsanitize=thread`. Without it, the sanitizer does not see
+RocksDB's atomic operations, which order the last read before the
+free. So the report is probably false. This is not proven: no run
+with the other library was made.
+
+**What closes it.** Link `$(ROCKSDB_TSAN)` in aa's `tsan` target,
+as sm3's does, and repeat the 60 runs. If the race still shows,
+it is RocksDB's own: move this issue to the RocksDB section.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
