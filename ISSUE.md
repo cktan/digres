@@ -7879,18 +7879,17 @@ size falls, up to a time limit.
 
 ### dg issue 144: `make tsan` fails in the test of log rotation
 
-**Open (P3), in progress since 2026-12-31, found by a first run
-of `nightly.sh`.**
-Eight checks of [`log_rotate.sh`](dg/test/log_rotate.sh) fail
-under the thread sanitizer, each time. The sanitizer itself
-reports nothing.
+**Fixed 2026-12-31 (was P3), found by a first run of
+`nightly.sh`.** Eight checks of
+[`log_rotate.sh`](dg/test/log_rotate.sh) failed under the thread
+sanitizer, each time. The sanitizer itself reported nothing.
 
 **Cause.** The test makes `dup2()` and `open()` fail by a library
 in `LD_PRELOAD`. `make tsan` starts the server by `env
-LD_PRELOAD=.../nobti.so`, which replaces the test's own. No call
-fails then, and the checks see no failure.
+LD_PRELOAD=.../nobti.so`, which replaced the test's own. No call
+failed then, and the checks saw no failure.
 
-**What closes it.** The test adds its library to the preload that
+**Fix.** The test puts its library in front of the preload that
 `DIGRES` names, if it names one.
 
 ## 4. RocksDB: known issues

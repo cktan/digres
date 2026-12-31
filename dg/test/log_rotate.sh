@@ -63,11 +63,13 @@ lr_a=$work/data/log/rot-a.log
 lr_b=$work/data/log/rot-b.log
 
 # Start the server with the library, its stderr in $work/log_rotate.err, and
-# the arguments given.
+# the arguments given. "make tsan" has a preload of its own in $digres, which
+# would replace this one: the library goes in front of it (dg issue 144).
 lr_start() {
   DUP2_FAILS=$work/dup2_fails OPEN_FAILS=$work/open_fails \
     LD_PRELOAD=$work/dup2.so \
-    $digres -D "$work/data" -k "$work" -p "$port" -c logging_collector=on \
+    ${digres/LD_PRELOAD=/LD_PRELOAD=$work/dup2.so:} \
+    -D "$work/data" -k "$work" -p "$port" -c logging_collector=on \
     -c log_rotation_size=64 "$@" > "$work/log_rotate.err" 2>&1 &
   server=$!
 }
