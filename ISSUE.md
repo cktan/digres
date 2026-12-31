@@ -2929,7 +2929,7 @@ return an `int`. Add a unit test that cancels the wait.
 
 ### 1.88 SERIALIZABLE commits a write skew when a third write moves the version
 
-**Open (P1), found 2026-12-31 by a review of `sm/` at `aa62cf48`,
+**In progress (P1), found 2026-12-31 by a review of `sm/` at `aa62cf48`,
 reproduced in SQL and in rel.** With `x = 0` and `y = 0` in a row
 store table, all SERIALIZABLE:
 
