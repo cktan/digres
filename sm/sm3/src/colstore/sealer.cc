@@ -267,18 +267,14 @@ enum rg_plan_t : int { plan_none = 0, plan_compact = 1, plan_eliminate = 2 };
 int rg_plan(table_t *t, uint64_t rg_id, uint32_t ver, int &plan) {
   plan = plan_none;
   // 1. The version.
-  std::vector<sm1::fileset_t> rgs;
-  if (sm1::fileset_list(tbl_session(t)->sm1, tbl_def(t).storeid, rgs) != 0) {
-    return -1;
-  }
-  auto at = std::find_if(rgs.begin(), rgs.end(), [&](const auto &r) {
-    return r.rg_id == rg_id && r.ver == ver;
-  });
-  if (at == rgs.end()) {
-    return 0;
+  std::string meta;
+  int found = sm1::fileset_get(tbl_session(t)->sm1, tbl_def(t).storeid, rg_id,
+                               ver, meta);
+  if (found <= 0) {
+    return found;
   }
   uint64_t live = 0, rows = 0, rows0 = 0;
-  if (live_rows(t, rg_id, ver, at->payload, live, rows, rows0) != 0) {
+  if (live_rows(t, rg_id, ver, meta, live, rows, rows0) != 0) {
     return -1;
   }
   // 2. Small; 3. a fifth dead.

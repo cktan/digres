@@ -521,14 +521,15 @@ void col_undo_deletes(session_t *s, int d);
  * The live version of row group rg_id at the newest committed state,
  * into ver: 0, 1 if it has none, or -1. One read when it is version
  * ver on entry, and meta is left as it is. Else meta is the new
- * version's metadata, read from a list of every row group.
+ * version's metadata, read by the key of each version.
  */
 int col_newest_version(table_t *table, uint64_t rg_id, uint32_t &ver,
                        rg_meta_t &meta);
 
 /*
  * The metadata of version ver of row group rg_id as the transaction
- * sees it: 0, 1 if it sees none, or -1. It lists every row group.
+ * sees it: 0, 1 if it sees none, or -1. It reads that version's key
+ * alone.
  */
 int col_meta_seen(table_t *table, uint64_t rg_id, uint32_t ver,
                   rg_meta_t &meta);
@@ -618,8 +619,8 @@ extern std::function<void()> col_found_hook;
 extern std::function<void()> col_open_hook;
 
 /*
- * A test's hook: called by col_meta_seen, which lists every row group,
- * so a test can count the lists a write makes. Empty, but in a test.
+ * A test's hook: called by col_meta_seen, so a test can count the
+ * reads of a version's metadata a write makes. Empty, but in a test.
  */
 extern std::function<void()> col_meta_hook;
 

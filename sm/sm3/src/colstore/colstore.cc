@@ -1614,15 +1614,17 @@ int col_newest_version(table_t *table, uint64_t rg_id, uint32_t &ver,
       return 0;
     }
   }
-  // 2. Else each version, for the row group's.
-  std::vector<sm1::fileset_t> sets;
-  if (sm1::fileset_list(s, def.storeid, sets) != 0) {
-    return -1;
-  }
-  for (const sm1::fileset_t &f : sets) {
-    if (f.rg_id == rg_id) {
-      ver = f.ver;
-      return rg_meta_decode(f.payload, meta);
+  // 2. Else each version, for the row group's. In ascending order: a
+  //    compaction that commits between two reads puts a later version.
+  std::string payload;
+  for (uint32_t v = 0; v <= sm1::fileset_last_ver; v++) {
+    int r = sm1::fileset_get(s, def.storeid, rg_id, v, payload);
+    if (r < 0) {
+      return -1;
+    }
+    if (r == 1) {
+      ver = v;
+      return rg_meta_decode(payload, meta);
     }
   }
   return 1;
@@ -1634,17 +1636,13 @@ int col_meta_seen(table_t *table, uint64_t rg_id, uint32_t ver,
   if (col_meta_hook) {
     col_meta_hook();
   }
-  std::vector<sm1::fileset_t> sets;
-  if (sm1::fileset_list(tbl_session(table)->sm1, tbl_def(table).storeid,
-                        sets) != 0) {
-    return -1;
+  std::string payload;
+  int r = sm1::fileset_get(tbl_session(table)->sm1, tbl_def(table).storeid,
+                           rg_id, ver, payload);
+  if (r <= 0) {
+    return r < 0 ? -1 : 1;
   }
-  for (const sm1::fileset_t &f : sets) {
-    if (f.rg_id == rg_id && f.ver == ver) {
-      return rg_meta_decode(f.payload, meta);
-    }
-  }
-  return 1;
+  return rg_meta_decode(payload, meta);
 }
 
 namespace {

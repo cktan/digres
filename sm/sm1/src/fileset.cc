@@ -859,6 +859,55 @@ int sm1::fileset_erase(sm1::session_t *s, uint64_t storeid, uint64_t rg_id,
   return fs_write(s, storeid, rg_id, ver, {}, true);
 }
 
+/* One file set, if the transaction sees it; see sm1.h. */
+int sm1::fileset_get(sm1::session_t *s, uint64_t storeid, uint64_t rg_id,
+                     uint32_t ver, std::string &payload) {
+  payload.clear();
+  if (xct_check_active(s) != 0 || check_ver(ver) != 0) {
+    return -1;
+  }
+  const store_t &st = session_store(s, storeid);
+  if (!st.cf) {
+    return set_error(sm1::SM_ERR_NOTFOUND, "store {} does not exist", storeid);
+  }
+  // A read, with the view of fileset_list.
+  view_t view =
+      s->view_latest || s->view_taken ? xct_view(s) : xct_read_view(s);
+  uint64_t epoch = db_read_enter(s->db);
+  defer { db_read_leave(s->db, epoch); };
+  rocksdb::ReadOptions ro;
+  ro.prefix_same_as_start = true;
+  std::unique_ptr<rocksdb::Iterator> it(st.rdb->NewIterator(ro, st.cf));
+  const std::string uk = fs_userkey(rg_id, ver);
+  // The first visible version of the key decides it.
+  for (it->Seek(version_bound(uk, '\x00', key_class_fileset)); it->Valid();
+       it->Next()) {
+    version_t v;
+    version_decode_key(it->key(), &v);
+    if (it->key()[0] != key_class_fileset || v.userkey != uk) {
+      break;
+    }
+    if (!version_decode_value(it->value(), &v)) {
+      return set_error(sm1::SM_ERR_CORRUPT, "malformed version value");
+    }
+    int r = access_visible(s->db, v, view, nullptr, nullptr);
+    if (r < 0) {
+      return -1;
+    }
+    if (r == 1) {
+      if (v.flags & version_tombstone) {
+        return 0;
+      }
+      payload.assign(v.payload.data(), v.payload.size());
+      return 1;
+    }
+  }
+  if (!it->status().ok()) {
+    return set_status_error(it->status(), "read file set keys");
+  }
+  return 0;
+}
+
 /* The file sets of a store the transaction sees; see sm1.h. */
 int sm1::fileset_list(sm1::session_t *s, uint64_t storeid,
                       std::vector<sm1::fileset_t> &out) {

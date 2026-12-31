@@ -2552,6 +2552,15 @@ snapshot fails with `SM_ERR_CONFLICT`, retryable. Errors:
 `SM_ERR_DEADLOCK`, `SM_ERR_NOTRANS`, `SM_ERR_PREPARED`,
 `SM_ERR_READONLY`.
 
+### int sm1::fileset_get(sm1::session_t* session, uint64_t storeid, uint64_t rg_id, uint32_t ver, std::string& payload)
+
+The file set `(rg_id, ver)`, if the transaction sees it: its
+payload into `payload`. It reads that key alone. It is a read,
+as `fileset_list` is. Returns 1 if the transaction sees the set,
+0 if not, or -1. Errors: `SM_ERR_NOTFOUND` (store),
+`SM_ERR_INVALID` (`ver`), `SM_ERR_CORRUPT`, `SM_ERR_NOTRANS`,
+`SM_ERR_PREPARED`.
+
 ### int sm1::fileset_list(sm1::session_t* session, uint64_t storeid, std::vector<sm1::fileset_t>& out)
 
 Every file set of `storeid` the transaction sees, in

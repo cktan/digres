@@ -4012,27 +4012,16 @@ and dg insert with each kind of index.
 
 ### 2.25 Compaction lists every row group twice for one target
 
-**Open, in progress since 2026-12-30. Found by inspection at
-`815e29cc`.** A sealer job
-already knows the table, row group and version. It still
-lists all visible file sets twice on a successful rewrite.
+**Closed (2026-12-31).** `sm1::fileset_get()` reads one file set
+by its key. `rg_plan()` and `col_meta_seen()` use it, so a
+compaction job no longer lists the row groups to find its own.
+A write by place after a version change also reads by key: it
+tries the four versions in ascending order.
 
-1. [rg_plan()](sm/sm3/src/colstore/sealer.cc) lists them
-   to decide whether to compact or eliminate the group.
-2. [rg_job_t::begin()](sm/sm3/src/colstore/colstore.cc)
-   locks the group and calls `col_meta_seen()`. That call
-   lists them again to verify the version under the lock.
-
-[fileset_list()](sm/sm1/src/fileset.cc) copies every visible
-payload. For R groups and K successful compactions at a
-stable group count, these calls copy 2 × K × R payloads.
-This counts work in the code, not elapsed time or disk reads.
-
-**What closes it.** Look up the specified version by key in
-each view. Preserve the check under the lock. A point lookup
-would also serve the write after a version change described
-in the review of writes by place. Count entries visited as
-unrelated groups grow. Test a version retired between reads.
+**Tests.** `a file set is read by its name` in `sm1` checks the
+views and counts the keys a read steps over, with 400 unrelated
+sets. `RG compaction of a retired version finds none` in `sm3`
+covers a version retired behind a snapshot.
 
 ### 2.26 A selective scan copies all row group metadata before pruning
 

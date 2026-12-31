@@ -2192,6 +2192,18 @@ int fileset_erase(session_t* session, uint64_t storeid, uint64_t rg_id,
                   uint32_t ver);
 
 /*
+ * File set (rg_id, ver) of storeid, if the transaction sees it: its
+ * key's payload into payload. It reads that key alone, however many
+ * file sets the store has. It is a read, as fileset_list is. Returns
+ * 1 if it sees the set, 0 if not, or -1.
+ *
+ * Errors: SM_ERR_NOTFOUND (store), SM_ERR_INVALID (ver),
+ * SM_ERR_CORRUPT, SM_ERR_NOTRANS, SM_ERR_PREPARED.
+ */
+int fileset_get(session_t* session, uint64_t storeid, uint64_t rg_id,
+                uint32_t ver, std::string& payload);
+
+/*
  * Every file set of storeid the transaction sees, in (rg_id, ver)
  * order, into out. It is a read: under a statement boundary
  * (sm1::stmt_begin) the first read of a statement takes the

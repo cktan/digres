@@ -18,6 +18,9 @@
 #include "util.h"
 #include "version.h"
 
+#include <rocksdb/perf_context.h>
+#include <rocksdb/perf_level.h>
+
 #include <unistd.h>
 
 #include <filesystem>
@@ -1064,4 +1067,68 @@ TEST_CASE("an erase of a file set reports a failed read of its key") {
   CHECK(sm1::fileset_erase(s, f.store(), 1, 0) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_CORRUPT);
   REQUIRE(sm1::abort(s) == 0);
+}
+
+// Verify a get of one file set sees what a listing sees, and steps
+// over no other set's key (ISSUE.md 2.25).
+// 1. Commit file set (500, 0).
+// 2. A get finds it, and no set of another id or version.
+// 3. Commit 200 sets with lower ids and 200 with higher ids.
+// 4. A get of (500, 0) steps over no key; a listing steps over all.
+// 5. Another session replaces version 0 with version 1: the reader
+//    whose snapshot is older still gets version 0.
+// 6. A new snapshot gets version 1 and not version 0.
+// 7. A get of a version past 3 is refused.
+TEST_CASE("a file set is read by its name") {
+  fs_fixture_t f;
+  sm1::session_t *s = f.s();
+  std::string payload;
+  // 1. One set.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  make_set(s, f.store(), 500, 0, "v0");
+  REQUIRE(sm1::commit(s) == 0);
+  // 2. Found, and not found.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  CHECK(sm1::fileset_get(s, f.store(), 500, 0, payload) == 1);
+  CHECK(payload == "v0");
+  CHECK(sm1::fileset_get(s, f.store(), 500, 1, payload) == 0);
+  CHECK(sm1::fileset_get(s, f.store(), 499, 0, payload) == 0);
+  CHECK(payload.empty());
+  REQUIRE(sm1::commit(s) == 0);
+  // 3. Unrelated sets on both sides.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  for (uint64_t i = 0; i < 200; i++) {
+    make_set(s, f.store(), 100 + i, 0, "low");
+    make_set(s, f.store(), 600 + i, 0, "high");
+  }
+  REQUIRE(sm1::commit(s) == 0);
+  // 4. The keys each call steps over, all in the memtable.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::repeatable_read) == 0);
+  rocksdb::SetPerfLevel(rocksdb::PerfLevel::kEnableCount);
+  rocksdb::get_perf_context()->Reset();
+  CHECK(sm1::fileset_get(s, f.store(), 500, 0, payload) == 1);
+  CHECK(rocksdb::get_perf_context()->next_on_memtable_count == 0);
+  rocksdb::get_perf_context()->Reset();
+  CHECK(listed(s, f.store()).size() == 401);
+  CHECK(rocksdb::get_perf_context()->next_on_memtable_count >= 400);
+  rocksdb::SetPerfLevel(rocksdb::PerfLevel::kDisable);
+  // 5. A replacement behind the reader's snapshot.
+  sm1::session_t *w = f.open();
+  REQUIRE(sm1::begin(w, sm1::xctlevel_t::read_committed) == 0);
+  make_set(w, f.store(), 500, 1, "v1");
+  REQUIRE(sm1::fileset_erase(w, f.store(), 500, 0) == 0);
+  REQUIRE(sm1::commit(w) == 0);
+  CHECK(sm1::fileset_get(s, f.store(), 500, 0, payload) == 1);
+  CHECK(sm1::fileset_get(s, f.store(), 500, 1, payload) == 0);
+  REQUIRE(sm1::commit(s) == 0);
+  // 6. A new snapshot.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  CHECK(sm1::fileset_get(s, f.store(), 500, 0, payload) == 0);
+  CHECK(sm1::fileset_get(s, f.store(), 500, 1, payload) == 1);
+  CHECK(payload == "v1");
+  // 7. A bad version.
+  CHECK(sm1::fileset_get(s, f.store(), 500, 4, payload) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(sm1::closedb(w) == 0);
 }

@@ -1930,6 +1930,51 @@ TEST_CASE("a row group job that gives up leaves no savepoint") {
   sm3::session_close(ss2);
 }
 
+// Verify a compaction job on a version another session retired finds
+// no version, though its transaction's snapshot still sees it
+// (ISSUE.md 2.25).
+// 1. Load R rows and delete a fifth of them and more.
+// 2. A (REPEATABLE READ) reads; B compacts the row group and commits.
+// 3. A compacts the old version: SM_ERR_NOTFOUND.
+TEST_CASE("RG compaction of a retired version finds none") {
+  col_db_t db;
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  load_rows(db, c, rg_n);
+  const sm3::place_t rg = where(db, c, 0).first;
+  // 1. The deletes.
+  delete_rows(db, c, 0, rg_n / 4);
+  // 2. The snapshot, then the compaction behind it.
+  sm1::session_t *s2 = db.open();
+  sm3::session_t *ss2 = nullptr;
+  REQUIRE(sm3::session_open(db.cat, s2, ss2) == 0);
+  db.begin(sm1::xctlevel_t::repeatable_read);
+  sm3::table_t *t = nullptr, *t2 = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  sm3::scan_t *scan = nullptr;
+  REQUIRE(sm3::tbl_scan_rows(t, scan) == 0);
+  uint64_t id;
+  std::string_view tuple;
+  REQUIRE(sm3::tbl_scannxt(scan, id, tuple) == 0);
+  CHECK(sm3::tbl_scan_place(scan).ver == rg.ver);
+  sm3::tbl_scanend(scan);
+  REQUIRE(sm3::begin(ss2, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm3::tbl_open(ss2, c, sm1::SM_LOCKMODE_IX, t2) == 0);
+  bool done = false;
+  REQUIRE_MESSAGE(sm3::tbl_compact_rg(t2, rg.rg_id, rg.ver, done) == 0,
+                  sm1::errmsg());
+  CHECK(done);
+  sm3::tbl_close(t2);
+  REQUIRE(sm3::commit(ss2) == 0);
+  // 3. The old version is retired.
+  CHECK(sm3::tbl_compact_rg(t, rg.rg_id, rg.ver, done) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_NOTFOUND);
+  sm3::tbl_close(t);
+  db.commit();
+  sm3::session_close(ss2);
+}
+
 // Verify a writer whose snapshot is older than RG compaction follows
 // a moved row to its new row group.
 // 1. Load R rows; R (REPEATABLE READ) reads; RG compaction runs.
