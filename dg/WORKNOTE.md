@@ -15286,3 +15286,14 @@ measures of the moves into ty, steps 458 to 464.
 - The spill statement's timeout is 500 ms, not 1,500 ms: with no
   timeout it took 2.3 s on one machine. The test also checks that
   `fx` made temporary files before the cancel.
+
+## 564. Two checks of server.sh that failed for the wrong reason
+
+- **The size after `VACUUM`** (dg issue 143 in ISSUE.md). `VACUUM`
+  keeps the versions that an older snapshot sees, and a thread of
+  sm's can hold one for a moment. The check now runs `VACUUM`
+  again until the size falls, for 10 s at most.
+- **The log rotation under `make tsan`** (dg issue 144). The test's
+  `LD_PRELOAD` library was replaced by the one that `make tsan`
+  names in `DIGRES`. The test now puts its own in front of it.
+- **Found by** the first run of `nightly.sh`.
