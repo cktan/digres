@@ -2193,10 +2193,12 @@ void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped,
     if (IsA(e, Var)) {
       if (!column_xe(e, p, x))
         return false;
-    } else if (!decimal_xe(e, p, true, x) || x.is_const) {
-      // fx has no calc that reads no column: a constant alone is not one.
+    } else if (!decimal_xe(e, p, true, x)) {
       return false;
     }
+    // A constant alone is a scalar, and a calc is a vector.
+    if (x.is_const)
+      x.text = "(splat.d64 " + x.text + ")";
     type = x.type;
     scale = x.scale;
     name = x.is_column ? x.text : p.use_calc(x.text);

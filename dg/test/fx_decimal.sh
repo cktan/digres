@@ -9,7 +9,8 @@
 # 2. Run a battery of statements on the column store table and on a row
 #    store copy of it, which never takes the fx path, and compare.
 # 3. Verify which statements take the fx path and which stay: an aggregate
-#    of a decimal constant stays (ISSUE 1.89).
+#    of a decimal constant takes it (ISSUE 1.89), if the statement names a
+#    column.
 # 4. Verify an error of a row the filter keeps, and none of a row it drops.
 # 5. Verify a short key that a wide delta row keeps out of line is grouped.
 # 6. Verify a deleted row of a text key makes no group.
@@ -189,6 +190,8 @@ SELECT sum(1.5), sum(k), sum(p * 1.5) FROM fx_dec;
 SELECT sum(1.0 + 0.5), sum(q) FROM fx_dec;
 SELECT sum(1.5) FROM fx_dec;
 SELECT sum(1.5), sum(q) FROM fx_empty;
+SELECT id, sum(1.5), avg(1.5), count(q) FROM fx_dec GROUP BY id ORDER BY id;
+SELECT sum(1.5), count(1.5) FROM fx_dec WHERE k > 100;
 SQL
 { echo "SET work_mem = '64kB';"; cat "$work/battery.sql"; } |
   q -f - > "$work/battery.on"
@@ -223,6 +226,9 @@ for stmt in \
   "SELECT c1, count(*), sum(v), avg(v) FROM fx_txt GROUP BY c1" \
   "SELECT c1, c3, k, avg(v * 2) FROM fx_txt GROUP BY c1, c3, k" \
   "SELECT k, c2, count(*) FROM fx_txt WHERE v > 1 GROUP BY c2, k" \
+  "SELECT k, sum(1.5) FROM fx_dec GROUP BY k" \
+  "SELECT count(1.5) FROM fx_dec WHERE q < 24" \
+  "SELECT sum(1.5), sum(p) FROM fx_dec" \
   "SELECT count(*) FROM fx_dec WHERE q < 24 AND k <> 3"; do
   [[ $(explain "$stmt") == 1 ]] || { echo "not on fx: $stmt"; exit 1; }
 done
@@ -233,9 +239,7 @@ for stmt in \
   "SELECT c1, count(*) FROM fx_txt WHERE c1 = 'A' GROUP BY c1" \
   "SELECT sum(p / d) FROM fx_dec" \
   "SELECT sum(-p) FROM fx_dec" \
-  "SELECT k, sum(1.5) FROM fx_dec GROUP BY k" \
-  "SELECT count(1.5) FROM fx_dec WHERE q < 24" \
-  "SELECT sum(1.5), sum(p) FROM fx_dec" \
+  "SELECT sum(1.5) FROM fx_dec" \
   "SELECT sum(p::numeric(30,5)) FROM fx_dec" \
   "SELECT count(*) FROM fx_dec WHERE sd = timestamp '1994-01-01 12:00'" \
   "SELECT count(*) FROM fx_dec WHERE sd <> timestamp '1994-01-01 00:00'" \

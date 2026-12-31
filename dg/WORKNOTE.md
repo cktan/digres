@@ -15319,3 +15319,13 @@ measures of the moves into ty, steps 458 to 464.
   `.vv`, no longer `.v`.
 - A decimal constant is an operand on either side, as in
   `(sub.d64.sv 100 d)` of `1 - d`.
+
+## 567. fx runs an aggregate of a decimal constant
+
+- **Was**: `resolve()` declined it (step 565), so one `sum(1.5)`
+  took the whole query off fx (issue 1.89 in ISSUE.md).
+- **Now**: fx takes a calc that reads no column, and `resolve()`
+  makes the constant one, `(splat.d64 15)`. ty fills its vector
+  once, not each batch.
+- **Not this**: `SELECT sum(1.5) FROM t`. It names no column, so
+  fx has nothing to scan.

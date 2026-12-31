@@ -597,3 +597,93 @@ TEST_CASE("fx calc: a column a program computes") {
     CHECK(-1 == fx_plan_compile(late.data(), late.size(), plan));
   }
 }
+
+// Verify that a calc may read no column: a constant, the same in each row,
+// which counts for the rows that are live alone (ISSUE 1.89).
+// 1. Aggregates of a constant, with a filter, over a batch with a dead row
+//    and a row the filter drops, and a batch where no row passes.
+// 2. The same with a key.
+// 3. The constant as an output.
+// 4. A null constant: a count of 0, and a null sum.
+// 5. A constant that fails: an error if a row is live, and none if not.
+TEST_CASE("fx calc: a constant reads no column") {
+  mem_batch_t one, two;
+  one.n = 5;
+  one.cols = {col_of<int32_t>({1, 2, 1, 9, 2})};
+  one.dead = {0, 0, TY_VEC_NOTVALID, 0, 0};
+  two.n = 2;
+  two.cols = {col_of<int32_t>({9, 9})};
+  // Open the plan of a text on the two batches.
+  auto open = [&](const std::string &text, mem_source_t &s) {
+    s.batches = {one, two};
+    fx_plan_t plan;
+    fx_exec_t *x = nullptr;
+    REQUIRE(0 == fx_plan_compile(text.data(), text.size(), plan));
+    REQUIRE(0 == fx_open(plan, mem_src(s), x));
+    return x;
+  };
+  const std::string head = "(plan [k:i32] (calc c (splat.d64 15))"
+                           " (filter (cmp.lt.i32.vs k 9)) ";
+  fx_result_t r;
+  {
+    // 1.
+    mem_source_t s;
+    fx_exec_t *x = open(head + "(agg (sum c) (count c) (min c) (max c)))", s);
+    REQUIRE(0 == fx_next(x, r));
+    CHECK(45 == result_at<ty_int128_t>(r.cols[0], 0));
+    CHECK(3 == result_at<int64_t>(r.cols[1], 0));
+    CHECK(15 == result_at<int64_t>(r.cols[2], 0));
+    CHECK(15 == result_at<int64_t>(r.cols[3], 0));
+    fx_close(x);
+  }
+  {
+    // 2.
+    mem_source_t s;
+    fx_exec_t *x = open(head + "(group [k] (sum c) (count c)))", s);
+    REQUIRE(0 == fx_next(x, r));
+    REQUIRE(2 == r.n);
+    for (uint32_t i = 0; i < 2; ++i) {
+      const int64_t rows = 1 == result_at<int32_t>(r.cols[0], i) ? 1 : 2;
+      CHECK(15 * rows == result_at<ty_int128_t>(r.cols[1], i));
+      CHECK(rows == result_at<int64_t>(r.cols[2], i));
+    }
+    fx_close(x);
+  }
+  {
+    // 3.
+    mem_source_t s;
+    fx_exec_t *x = open(head + "(out c k))", s);
+    REQUIRE(0 == fx_next(x, r));
+    REQUIRE(3 == r.n);
+    for (uint32_t i = 0; i < 3; ++i)
+      CHECK(15 == result_at<int64_t>(r.cols[0], i));
+    fx_close(x);
+  }
+  {
+    // 4.
+    mem_source_t s;
+    fx_exec_t *x = open(
+        "(plan [k:i32] (calc c (splat.d64 nil)) (agg (count c) (sum c)))", s);
+    REQUIRE(0 == fx_next(x, r));
+    CHECK(0 == result_at<int64_t>(r.cols[0], 0));
+    REQUIRE(nullptr != r.cols[1].flags);
+    CHECK(0 != (r.cols[1].flags[0] & TY_VEC_NULL));
+    fx_close(x);
+  }
+  // 5.
+  for (int limit : {9, 0}) {
+    mem_source_t s;
+    fx_exec_t *x = open("(plan [k:i32] (calc c (splat.i32 (div.i32 1 0)))"
+                        " (filter (cmp.lt.i32.vs k " +
+                            std::to_string(limit) + ")) (agg (count c)))",
+                        s);
+    if (9 == limit) {
+      CHECK(-1 == fx_next(x, r));
+      CHECK(TY_ERR_DIVZERO == fx_errty());
+    } else {
+      REQUIRE(0 == fx_next(x, r));
+      CHECK(0 == result_at<int64_t>(r.cols[0], 0));
+    }
+    fx_close(x);
+  }
+}
