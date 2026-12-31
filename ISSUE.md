@@ -2852,7 +2852,7 @@ sanitizer.
 
 ### 1.85 `malloc` keeps free pages, and the server grows
 
-**Open (P3), found 2026-12-31 by `bench/rowstore/memory/`.**
+**In progress (P3), found 2026-12-31 by `bench/rowstore/memory/`.**
 Under `tpcb-like` the server's memory grows, but the memory in
 use does not. It is not a leak.
 
