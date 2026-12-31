@@ -243,7 +243,7 @@ text is what dg's translator writes, and what a worker reads.
 
 ```janet
 (plan [x:i32 z:f64]
-  (filter (cmp.lt.i32.v x (splat.i32 20000)))
+  (filter (cmp.lt.i32.vs x 20000))
   (agg (count) (sum x) (min z)))
 ```
 
@@ -260,6 +260,7 @@ With keys, the clause at the end is a group:
   `fn`, `let`, `nil`, `true` or `false`.
 - `(calc name E)` is optional, any number of times. `E` is a
   ty expression of the source's columns and of earlier calcs.
+  It may name none: `(splat.d64 15)` is 15 in each row.
   The calc is a new column after the source's, named `name`,
   of the type of `E`. Later calcs, the aggregates, the keys
   and `out` may read it. The filter may not: it runs first.
@@ -324,8 +325,9 @@ executor.
      and constants with `+`, `-` and `*`. The translator keeps
      the scale of each expression and makes a calc of it. It
      declines where it cannot show that the program fails only
-     where decimal64's own operator does. It also declines a
-     constant alone, as `sum(1.5)`: a calc must read a column.
+     where decimal64's own operator does. A constant alone, as
+     in `sum(1.5)`, is a calc that reads no column. Some other
+     part of the statement must name one.
      `avg(c)` is `sum(c)` and `count(c)`, which the scan
      divides as the aggregate does.
    - Quals joined by AND. Each is `c <op> constant` of an

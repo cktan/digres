@@ -77,8 +77,8 @@ std::string run(prog_run_t &p, uint32_t n, const std::vector<ty_arg_t> &args,
 // 3. With a null lim, every row null but those whose y settles it.
 TEST_CASE("a run gives the plan's example row by row") {
   prog_run_t p("(fn [x:i32.v y:i32.v lim:i32]\n"
-               "  (and.bool.v (cmp.gt.i32.v x (splat.i32 (add.i32 lim 1)))\n"
-               "              (cmp.lt.i32.v y (splat.i32 10))))");
+               "  (and.bool.vv (cmp.gt.i32.vv x (splat.i32 (add.i32 lim 1)))\n"
+               "              (cmp.lt.i32.vv y (splat.i32 10))))");
   // 1. The rows.
   const int32_t x[] = {9, 2, 9, 0, 9, 2}, y[] = {1, 1, 20, 0, 0, 0};
   const uint8_t fx[] = {0, 0, 0, TY_VEC_NULL, 0, 0};
@@ -105,23 +105,23 @@ TEST_CASE("a run gives the plan's example row by row") {
 TEST_CASE("a run raises a row's error only where the row needs it") {
   const int32_t b[] = {4, 0, 200, 0, 1};
   // 1. OR drops it.
-  prog_run_t p1("(fn [b:i32.v] (or.bool.v (cmp.eq.i32.v b (splat.i32 0))\n"
-                "  (cmp.gt.i32.v (div.i32.v (splat.i32 100) b) (splat.i32 "
+  prog_run_t p1("(fn [b:i32.v] (or.bool.vv (cmp.eq.i32.vv b (splat.i32 0))\n"
+                "  (cmp.gt.i32.vv (div.i32.vv (splat.i32 100) b) (splat.i32 "
                 "1))))");
   CHECK(run<uint8_t>(p1, 5, {{b, nullptr}}) == "0 t\n1 t\n2 f\n3 t\n4 t\n");
   // 2. AND's left side.
-  prog_run_t p2("(fn [b:i32.v] (and.bool.v\n"
-                "  (cmp.gt.i32.v (div.i32.v (splat.i32 100) b) (splat.i32 1))"
-                "  (cmp.eq.i32.v b (splat.i32 0))))");
+  prog_run_t p2("(fn [b:i32.v] (and.bool.vv\n"
+                "  (cmp.gt.i32.vv (div.i32.vv (splat.i32 100) b) (splat.i32 1))"
+                "  (cmp.eq.i32.vv b (splat.i32 0))))");
   CHECK(run<uint8_t>(p2, 5, {{b, nullptr}}) ==
         "ERR TY_ERR_DIVZERO row 1: division by zero");
   // 3. A vector if.
-  prog_run_t p3("(fn [b:i32.v] (if.i32.v (cmp.eq.i32.v b (splat.i32 0))\n"
-                "  (splat.i32 -1) (div.i32.v (splat.i32 100) b)))");
+  prog_run_t p3("(fn [b:i32.v] (if.i32.v (cmp.eq.i32.vv b (splat.i32 0))\n"
+                "  (splat.i32 -1) (div.i32.vv (splat.i32 100) b)))");
   CHECK(run<int32_t>(p3, 5, {{b, nullptr}}) ==
         "0 25\n1 -1\n2 0\n3 -1\n4 100\n");
   // 4. A row not valid.
-  prog_run_t p4("(fn [b:i32.v] (div.i32.v (splat.i32 100) b))");
+  prog_run_t p4("(fn [b:i32.v] (div.i32.vv (splat.i32 100) b))");
   const uint8_t fb[] = {0, TY_VEC_NOTVALID, 0, TY_VEC_NOTVALID, 0};
   CHECK(run<int32_t>(p4, 5, {{b, fb}}) ==
         "0 25\n1 notvalid\n2 0\n3 notvalid\n4 100\n");
@@ -202,7 +202,7 @@ TEST_CASE("a scalar run jumps, and gives SQL's answers") {
 // 5. More rows than the run was made for: TY_ERR_INVALID.
 TEST_CASE("a run takes let, casts and cond, and is used again") {
   // 1. let.
-  prog_run_t p1("(fn [x:i64.v] (let [y (mul.i64.v x x)] (add.i64.v y y)))");
+  prog_run_t p1("(fn [x:i64.v] (let [y (mul.i64.vv x x)] (add.i64.vv y y)))");
   const int64_t x[] = {3, -4};
   CHECK(run<int64_t>(p1, 2, {{x, nullptr}}) == "0 18\n1 32\n");
   // 2. Casts.
@@ -217,8 +217,8 @@ TEST_CASE("a run takes let, casts and cond, and is used again") {
   const uint8_t bv[] = {1, 0};
   CHECK(run<int32_t>(p4, 2, {{bv, nullptr}}) == "0 1\n1 0\n");
   // 3. cond, IS TRUE.
-  prog_run_t p5("(fn [x:i32.v] (cond.i32.v (cmp.lt.i32.v x (splat.i32 0)) "
-                "(splat.i32 -1) (cmp.gt.i32.v x (splat.i32 0)) (splat.i32 1) "
+  prog_run_t p5("(fn [x:i32.v] (cond.i32.v (cmp.lt.i32.vv x (splat.i32 0)) "
+                "(splat.i32 -1) (cmp.gt.i32.vv x (splat.i32 0)) (splat.i32 1) "
                 "(splat.i32 0)))");
   const int32_t s[] = {-5, 0, 9, 3};
   const uint8_t fs[] = {0, 0, 0, TY_VEC_NULL};
@@ -227,13 +227,13 @@ TEST_CASE("a run takes let, casts and cond, and is used again") {
   const uint8_t fb[] = {0, TY_VEC_NULL};
   CHECK(run<uint8_t>(p6, 2, {{bv, fb}}) == "0 t\n1 f\n");
   // 4. A run again.
-  prog_run_t p7("(fn [b:i32.v] (div.i32.v (splat.i32 10) b))");
+  prog_run_t p7("(fn [b:i32.v] (div.i32.vv (splat.i32 10) b))");
   const int32_t z[] = {0, 5}, five[] = {5, 2};
   CHECK(run<int32_t>(p7, 2, {{z, nullptr}}) ==
         "ERR TY_ERR_DIVZERO row 0: division by zero");
   CHECK(run<int32_t>(p7, 2, {{five, nullptr}}) == "0 2\n1 5\n");
   // A run with nulls, then one given no flags: no null is left of the first.
-  prog_run_t p8("(fn [x:i32.v] (add.i32.v x x))");
+  prog_run_t p8("(fn [x:i32.v] (add.i32.vv x x))");
   const uint8_t nulls[] = {TY_VEC_NULL, TY_VEC_NULL};
   CHECK(run<int32_t>(p8, 2, {{five, nulls}}) == "0 null\n1 null\n");
   CHECK(run<int32_t>(p8, 2, {{five, nullptr}}) == "0 10\n1 4\n");
@@ -259,12 +259,12 @@ TEST_CASE("a run takes let, casts and cond, and is used again") {
 //    error.
 TEST_CASE("a run raises the error of each path") {
   // 1. The right side.
-  prog_run_t p1("(fn [x:i32.v y:i32.v] (add.i32.v x (div.i32.v x y)))");
+  prog_run_t p1("(fn [x:i32.v y:i32.v] (add.i32.vv x (div.i32.vv x y)))");
   const int32_t x[] = {1, 2, 3}, y[] = {1, 0, 1};
   CHECK(run<int32_t>(p1, 3, {{x, nullptr}, {y, nullptr}}) ==
         "ERR TY_ERR_DIVZERO row 1: division by zero");
   // 2. A vector if's test.
-  prog_run_t p2("(fn [x:i32.v y:i32.v] (if.i32.v (cmp.gt.i32.v (div.i32.v x "
+  prog_run_t p2("(fn [x:i32.v y:i32.v] (if.i32.v (cmp.gt.i32.vv (div.i32.vv x "
                 "y) (splat.i32 0)) x y))");
   CHECK(run<int32_t>(p2, 3, {{x, nullptr}, {y, nullptr}}) ==
         "ERR TY_ERR_DIVZERO row 1: division by zero");
@@ -282,7 +282,7 @@ TEST_CASE("a run raises the error of each path") {
   CHECK(run<int32_t>(p4, 1, {{&zero, nullptr}}, false) ==
         "ERR TY_ERR_DIVZERO row 0: division by zero");
   // 5. splat of a failed scalar.
-  prog_run_t p5("(fn [b:i32 x:i32.v] (add.i32.v x (splat.i32 (div.i32 1 "
+  prog_run_t p5("(fn [b:i32 x:i32.v] (add.i32.vv x (splat.i32 (div.i32 1 "
                 "b))))");
   CHECK(run<int32_t>(p5, 3, {{&zero, nullptr}, {x, nullptr}}) ==
         "ERR TY_ERR_DIVZERO row 0: division by zero");
@@ -322,9 +322,9 @@ const ty_result_t *run_raw(prog_run_t &p, uint32_t n,
 // 3. Each row is the product in 128 bits; a null row is null.
 TEST_CASE("a run computes decimal expressions in 128 bits, exactly") {
   prog_run_t p("(fn [price:d64.v disc:d64.v tax:d64.v]\n"
-               "  (mul.d128.v\n"
-               "    (widemul.d64.v price (sub.d64.v (splat.d64 100) disc))\n"
-               "    (cast.d64.d128.v (add.d64.v (splat.d64 100) tax))))");
+               "  (mul.d128.vv\n"
+               "    (widemul.d64.vv price (sub.d64.vv (splat.d64 100) disc))\n"
+               "    (cast.d64.d128.v (add.d64.vv (splat.d64 100) tax))))");
   CHECK(TY_EVAL_D64 == ty_prog_param(p.prog, 0).type);
   CHECK(TY_EVAL_D128 == ty_prog_result(p.prog).type);
   // 1. and 2. The rows.
@@ -364,13 +364,13 @@ TEST_CASE("a run computes decimal expressions in 128 bits, exactly") {
 // 1. d64: x < 5 and x = -7, on rows at the edges.
 // 2. d128: x > 10^20, and x >= -(10^30), on rows across the 64-bit halves.
 TEST_CASE("a run compares decimals and takes 128-bit constants") {
-  prog_run_t a("(fn [x:d64.v] (cmp.lt.d64.v x (splat.d64 5)))");
+  prog_run_t a("(fn [x:d64.v] (cmp.lt.d64.vv x (splat.d64 5)))");
   const int64_t x[] = {4, 5, -7, 99999999999999999LL, -99999999999999999LL};
   CHECK(run<uint8_t>(a, 5, {{x, nullptr}}) == "0 t\n1 f\n2 t\n3 f\n4 t\n");
   prog_run_t b(
       "(fn [x:d128.v]\n"
-      "  (and.bool.v (cmp.gt.d128.v x (splat.d128 100000000000000000000))\n"
-      "              (cmp.ge.d128.v x (splat.d128 "
+      "  (and.bool.vv (cmp.gt.d128.vv x (splat.d128 100000000000000000000))\n"
+      "              (cmp.ge.d128.vv x (splat.d128 "
       "-1000000000000000000000000000000))))");
   const ty_int128_t big = (ty_int128_t)1000000000000000000LL * 100;
   const ty_int128_t y[] = {big, big + 1, -big, big * 1000000000000LL, 0};
@@ -383,26 +383,26 @@ TEST_CASE("a run compares decimals and takes 128-bit constants") {
 // 2. d64 times d64 past 17 digits fails; widemul does not.
 // 3. d128: past 36 digits fails.
 TEST_CASE("a run raises a decimal's range error where a row needs it") {
-  prog_run_t a("(fn [x:d64.v y:d64.v] (add.d64.v x y))");
+  prog_run_t a("(fn [x:d64.v y:d64.v] (add.d64.vv x y))");
   int64_t x[] = {1, 2, 3, 99999999999999999LL, 5}, y[] = {1, 1, 1, 1, 1};
   CHECK(run<int64_t>(a, 5, {{x, nullptr}, {y, nullptr}})
             .starts_with("ERR TY_ERR_RANGE row 3"));
   const uint8_t nul[] = {0, 0, 0, TY_VEC_NULL, 0};
   CHECK(run<int64_t>(a, 5, {{x, nul}, {y, nullptr}}) ==
         "0 2\n1 3\n2 4\n3 null\n4 6\n");
-  prog_run_t m("(fn [x:d64.v y:d64.v] (mul.d64.v x y))");
+  prog_run_t m("(fn [x:d64.v y:d64.v] (mul.d64.vv x y))");
   // 10^8 * 10^8 has 17 digits and fits; 10^9 * 10^8 has 18 and does not.
   int64_t big[] = {100000000, 100000000}, bigger[] = {1000000000, 100000000};
   CHECK(run<int64_t>(m, 2, {{big, nullptr}, {big, nullptr}}) ==
         "0 10000000000000000\n1 10000000000000000\n");
   CHECK(run<int64_t>(m, 2, {{bigger, nullptr}, {big, nullptr}})
             .starts_with("ERR TY_ERR_RANGE row 0"));
-  prog_run_t w("(fn [x:d64.v y:d64.v] (widemul.d64.v x y))");
+  prog_run_t w("(fn [x:d64.v y:d64.v] (widemul.d64.vv x y))");
   ty_result_t r;
   REQUIRE(nullptr != run_raw(w, 2, {{big, nullptr}, {big, nullptr}}, r));
   CHECK(static_cast<const ty_int128_t *>(r.values)[1] ==
         (ty_int128_t)10000000000000000LL);
-  prog_run_t d("(fn [x:d128.v] (add.d128.v x x))");
+  prog_run_t d("(fn [x:d128.v] (add.d128.vv x x))");
   const ty_int128_t top = TY_DEC128_MAX_VALUE;
   CHECK(run<int64_t>(d, 1, {{&top, nullptr}})
             .starts_with("ERR TY_ERR_RANGE row 0"));
@@ -440,4 +440,71 @@ TEST_CASE("a run takes scalar decimals, if and IS NULL") {
   const int64_t v[] = {1, 2};
   const uint8_t nf[] = {0, TY_VEC_NULL};
   CHECK(run<uint8_t>(n, 2, {{v, nf}}) == "0 f\n1 t\n");
+}
+
+// Verify a scalar operand, on either side, of the values that the random
+// programs do not take, and its errors and nulls row by row.
+// 1. x - 10 and 100 / x: the order of the operands is kept; a row that
+//    divides by 0 fails alone.
+// 2. A null scalar: every row is null, and a row that failed still fails.
+// 3. A failed scalar: the lowest valid row has its error, and not a's own
+//    if the scalar is the left operand; a's own first if it is the right.
+// 4. Decimals: 1 - d and p * (1 - d) at their scales, a product that has 18
+//    digits, and one in 128 bits.
+// 5. d128: k - x, x * k and a compare turned around.
+TEST_CASE("a run takes a scalar operand on either side") {
+  const int32_t x[] = {4, 0, 200}, k0 = 0, k1 = 1;
+  const uint8_t null = TY_VEC_NULL;
+  // 1. The order.
+  prog_run_t sub("(fn [x:i32.v] (sub.i32.vs x 10))");
+  CHECK(run<int32_t>(sub, 3, {{x, nullptr}}) == "0 -6\n1 -10\n2 190\n");
+  prog_run_t div("(fn [x:i32.v] (div.i32.sv 100 x))");
+  CHECK(run<int32_t>(div, 3, {{x, nullptr}}) ==
+        "ERR TY_ERR_DIVZERO row 1: division by zero");
+  const uint8_t fx[] = {0, TY_VEC_NOTVALID, 0};
+  CHECK(run<int32_t>(div, 3, {{x, fx}}) == "0 25\n1 notvalid\n2 0\n");
+  // 2. A null scalar.
+  prog_run_t nul("(fn [x:i32.v k:i32] (add.i32.vs x k))");
+  CHECK(run<int32_t>(nul, 3, {{x, fx}, {&k1, &null}}) ==
+        "0 null\n1 notvalid\n2 null\n");
+  prog_run_t both("(fn [x:i32.v k:i32] (add.i32.sv k (div.i32.sv 1 x)))");
+  CHECK(run<int32_t>(both, 3, {{x, nullptr}, {&k1, &null}}) ==
+        "ERR TY_ERR_DIVZERO row 1: division by zero");
+  // 3. A failed scalar: 1 / 0, and rows that overflow.
+  const int32_t big[] = {INT32_MAX, INT32_MAX, 1};
+  const uint8_t fb[] = {TY_VEC_NOTVALID, 0, 0};
+  prog_run_t left("(fn [x:i32.v k:i32] (add.i32.sv (div.i32 1 k) "
+                  "(add.i32.vs x 1)))");
+  CHECK(run<int32_t>(left, 3, {{big, fb}, {&k0, nullptr}}) ==
+        "ERR TY_ERR_DIVZERO row 1: division by zero");
+  prog_run_t right("(fn [x:i32.v k:i32] (cmp.lt.i32.vs (add.i32.vs x 1) "
+                   "(div.i32 1 k)))");
+  CHECK(run<uint8_t>(right, 3, {{big, fb}, {&k0, nullptr}}) ==
+        "ERR TY_ERR_RANGE row 1: result out of range");
+  // 4. Decimals of 64 bits.
+  const int64_t p[] = {1000, 250, -99999999999999999LL}, d[] = {10, 0, 99};
+  prog_run_t disc("(fn [p:d64.v d:d64.v] (mul.d64.vv p (sub.d64.sv 100 d)))");
+  CHECK(run<int64_t>(disc, 3, {{p, nullptr}, {d, nullptr}}) ==
+        "0 90000\n1 25000\n2 -99999999999999999\n");
+  prog_run_t past("(fn [p:d64.v] (mul.d64.sv 10 p))");
+  CHECK(run<int64_t>(past, 3, {{p, nullptr}}) ==
+        "ERR TY_ERR_RANGE row 2: result out of range");
+  prog_run_t wide("(fn [p:d64.v] (widemul.d64.sv 10 p))");
+  ty_result_t r;
+  REQUIRE(nullptr != run_raw(wide, 3, {{p, nullptr}}, r));
+  CHECK(static_cast<const ty_int128_t *>(r.values)[2] ==
+        (ty_int128_t)p[2] * 10);
+  prog_run_t wide_null("(fn [p:d64.v k:d64] (widemul.d64.vs p k))");
+  REQUIRE(nullptr != run_raw(wide_null, 3, {{p, nullptr}, {&p[0], &null}}, r));
+  CHECK(TY_VEC_NULL == r.flags[2]);
+  // 5. Decimals of 128 bits.
+  const ty_int128_t top = TY_DEC128_MAX_VALUE, w[] = {top, 0, -5};
+  prog_run_t from("(fn [x:d128.v k:d128] (sub.d128.sv k x))");
+  REQUIRE(nullptr != run_raw(from, 2, {{w, nullptr}, {&top, nullptr}}, r));
+  CHECK(static_cast<const ty_int128_t *>(r.values)[0] == 0);
+  CHECK(static_cast<const ty_int128_t *>(r.values)[1] == top);
+  CHECK(run<int64_t>(from, 3, {{w, nullptr}, {&top, nullptr}})
+            .starts_with("ERR TY_ERR_RANGE row 2"));
+  prog_run_t cmp("(fn [x:d128.v] (cmp.lt.d128.sv -5 (mul.d128.vs x 1)))");
+  CHECK(run<uint8_t>(cmp, 3, {{w, nullptr}}) == "0 t\n1 t\n2 f\n");
 }

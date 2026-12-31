@@ -47,11 +47,12 @@ struct gen_t {
 
   uint32_t pick(uint32_t n) { return uint32_t(rng() % n); }
 
-  /* Two forms of op over the parts, a vector's and a scalar's. */
+  /* Two forms of op over the parts, a vector's, of shape, and a scalar's. */
   static twin_t form(const std::string &op, ty_t t,
                      std::initializer_list<twin_t> parts,
-                     const std::string &suffix = "") {
-    twin_t r{"(" + op + "." + tname[t] + suffix + ".v",
+                     const std::string &suffix = "",
+                     const std::string &shape = ".v") {
+    twin_t r{"(" + op + "." + tname[t] + suffix + shape,
              "(" + op + "." + tname[t] + suffix};
     for (const twin_t &p : parts) {
       r.vec += " " + p.vec;
@@ -118,6 +119,37 @@ struct gen_t {
   }
 
   /*
+   * A scalar of t, the same in both programs: a constant, or an expression
+   * of k, which may be null, and which fails where it divides by 0.
+   */
+  twin_t scalar(ty_t t) {
+    if (0 == pick(2)) {
+      const std::string c = constant(t);
+      return {c, c};
+    }
+    std::string s = "k";
+    if (0 == pick(3)) {
+      static const char *const op[] = {"add", "mul", "div"};
+      s = "(" + std::string(op[pick(3)]) + ".i32 " + constant(I32) + " k)";
+    }
+    if (I32 != t) {
+      s = "(cast.i32." + std::string(tname[t]) + " " + s + ")";
+    }
+    return {s, s};
+  }
+
+  /*
+   * op of two operands of t, each a vector, or one of them, on either side,
+   * a scalar.
+   */
+  twin_t pair(const std::string &op, ty_t t, int depth) {
+    const uint32_t k = pick(4);
+    const twin_t a = 0 == k ? scalar(t) : expr(t, depth);
+    const twin_t b = 1 == k ? scalar(t) : expr(t, depth);
+    return form(op, t, {a, b}, "", 0 == k ? ".sv" : 1 == k ? ".vs" : ".vv");
+  }
+
+  /*
    * A random expression of t, of at most depth more levels; typed as leaf
    * takes it.
    */
@@ -161,12 +193,11 @@ struct gen_t {
       if (0 == b) {
         static const char *const rel[] = {"eq", "ne", "lt", "le", "gt", "ge"};
         const ty_t f = ty_t(pick(NTYPES));
-        return form(std::string("cmp.") + rel[pick(6)], f,
-                    {expr(f, depth - 1), expr(f, depth - 1)});
+        return pair(std::string("cmp.") + rel[pick(6)], f, depth - 1);
       }
       if (1 == b || 2 == b) {
         return form(1 == b ? "and" : "or", BOOL,
-                    {expr(BOOL, depth - 1), expr(BOOL, depth - 1)});
+                    {expr(BOOL, depth - 1), expr(BOOL, depth - 1)}, "", ".vv");
       }
       if (3 == b) {
         return form("not", BOOL, {expr(BOOL, depth - 1)});
@@ -180,8 +211,7 @@ struct gen_t {
     }
     static const char *const arith[] = {"add", "sub", "mul", "div", "mod"};
     const bool is_int = I16 == t || I32 == t || I64 == t;
-    return form(arith[pick(is_int ? 5 : 4)], t,
-                {expr(t, depth - 1), expr(t, depth - 1)});
+    return pair(arith[pick(is_int ? 5 : 4)], t, depth - 1);
   }
 };
 
@@ -363,7 +393,8 @@ bool check_twin(uint64_t seed, std::string &why, bool &failed) {
 // Verify that a random program of vectors gives, in each valid row, what its
 // scalar twin gives on that row alone.
 // 1. For each of 3,000 seeds, a program of every operator, of depth 4 at
-//    most, and its twin.
+//    most, and its twin. An operand of two is a scalar in half the cases,
+//    on either side; it may be null, or fail.
 // 2. Rows of small values and edges, and a null in each tenth; a third of
 //    the parameters have no null, and are given no flags.
 // 3. Some programs fail, and some do not; no program differs.

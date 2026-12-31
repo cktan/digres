@@ -117,6 +117,18 @@ template <typename T, typename U, typename W> struct mul_op_t : lanes_t<T, U> {
       *bad = (vec_t)veorq_s32(vuzp2q_s32(lo, hi), vshrq_n_s32(r, 31));
       return (vec_t)r;
     }
+    // It widens a scalar of int16 before the loop, and then multiplies 32
+    // bits by 32: smull takes the 16 bits as they are.
+    if constexpr (2 == sizeof(T)) {
+      int16x8_t x = vreinterpretq_s16_u16((uint16x8_t)a);
+      int16x8_t y = vreinterpretq_s16_u16((uint16x8_t)b);
+      int16x8_t lo =
+          vreinterpretq_s16_s32(vmull_s16(vget_low_s16(x), vget_low_s16(y)));
+      int16x8_t hi = vreinterpretq_s16_s32(vmull_high_s16(x, y));
+      int16x8_t r = vuzp1q_s16(lo, hi);
+      *bad = (vec_t)veorq_s16(vuzp2q_s16(lo, hi), vshrq_n_s16(r, 15));
+      return (vec_t)r;
+    }
 #elif defined(__SSE4_1__)
     // Without AVX2, GCC makes the loop below's int32 of 52 instructions.
     // 1. Multiply the even lanes, then the odd ones, to 64 bits.
@@ -432,6 +444,50 @@ struct dec64_mul_op_t : lanes_t<int64_t, uint64_t> {
   }
 };
 
+/*
+ * a * b of 64 bits, as OP, mul64_op_t or dec64_mul_op_t, of a scalar b. The
+ * products from -MAX - EXTRA to MAX fit; the rows that fit are then those
+ * whose a is in one range, which b gives before the loop. So a row takes one
+ * multiplication and a vector's compare, where OP::vec() takes two: neither
+ * NEON nor SSE multiplies 64 bits by 64 bits.
+ */
+template <typename OP, int64_t MAX, int64_t EXTRA> struct mul64_by_op_t : OP {
+  typedef typename OP::vec_t vec_t;
+  static constexpr uint64_t bad_bits = uint64_t(-1);
+  uint64_t low = uint64_t(INT64_MIN); /* the least a that fits */
+  uint64_t width = UINT64_MAX;        /* the greatest, less the least */
+
+  /*
+   * The range of a: MAX / b and the least product / b, cut to zero, are its
+   * ends, and a b below 0 turns them around. Every a fits a b of 0, and
+   * -MAX - 1 / -1 is past the greatest a there is.
+   */
+  explicit mul64_by_op_t(int64_t b) {
+    constexpr int64_t least = -MAX - EXTRA;
+    if (0 != b) {
+      const int64_t x = MAX / b;
+      const int64_t y = -1 == b ? MAX : least / b;
+      low = uint64_t(b > 0 ? y : x);
+      width = uint64_t(b > 0 ? x : y) - low;
+    }
+  }
+  /*
+   * The products of the two rows at a, as vec() gives them. The rows are
+   * read one by one, and then as a vector: at -O2, GCC moves the lanes of a
+   * vector out to multiply them, which costs more than the range saves.
+   */
+  vec_t vec_at(const int64_t *a, int64_t b, vec_t *bad) const {
+    const uint64_t r0 = uint64_t(a[0]) * uint64_t(b);
+    const uint64_t r1 = uint64_t(a[1]) * uint64_t(b);
+    vec_t x;
+    memcpy(&x, a, 16);
+    *bad = (vec_t)((x - low) > width);
+    return (vec_t){r0, r1};
+  }
+};
+typedef mul64_by_op_t<mul64_op_t, INT64_MAX, 1> mul64_by_t;
+typedef mul64_by_op_t<dec64_mul_op_t, dec64_max, 0> dec64_mul_by_t;
+
 /* 16 rows' bytes in a vector. */
 typedef uint8_t bytes_t __attribute__((vector_size(16)));
 
@@ -456,6 +512,42 @@ inline void for_lanes(bytes_t m, size_t row, FN &&fn) {
   }
 }
 
+/*
+ * An operand of a loop, an array or a scalar. Each gives row i's value by
+ * [i], a vector of the rows from row on by load(), and whether out is over
+ * it. A loop takes the kind of each operand as a type, so that no test is
+ * left in it.
+ */
+
+/* An operand that is an array, a value a row. */
+template <typename T> struct array_in_t {
+  const T *v;
+  T operator[](size_t i) const { return v[i]; }
+  template <typename V> V load(size_t row) const {
+    V x;
+    memcpy(&x, v + row, 16);
+    return x;
+  }
+  bool is(const T *out) const { return out == v; }
+};
+
+/*
+ * An operand that is a scalar, one value for every row: all has a copy in
+ * each lane, made once, which the loop keeps in a register.
+ */
+template <typename T> struct scalar_in_t {
+  T v;
+  bytes_t all;
+  explicit scalar_in_t(T x) : v(x) {
+    for (size_t at = 0; at < 16; at += sizeof(T)) {
+      memcpy(reinterpret_cast<char *>(&all) + at, &x, sizeof(T));
+    }
+  }
+  T operator[](size_t) const { return v; }
+  template <typename V> V load(size_t) const { return (V)all; }
+  bool is(const T *) const { return false; }
+};
+
 /* The message of a row's error, as the scalar operations word it. */
 const char *row_error_msg(ty_errnum_t why) {
   return TY_ERR_DIVZERO == why     ? "division by zero"
@@ -464,7 +556,10 @@ const char *row_error_msg(ty_errnum_t why) {
 }
 
 /*
- * An operation OP on two vectors of numbers, which may fail.
+ * An operation OP on two vectors of numbers, or on a vector and a scalar,
+ * which may fail. A and B are the kinds of the operands; flag is the flags
+ * of a vector, and flag_b those of a second one, or NULL. op is an OP that
+ * keeps a state, such as mul64_by_op_t; the others have none.
  * 1. For each block of rows, 16 rows at a time: merge flag_b into flag_a,
  *    if there is a flag_b. Then, 16 bytes at a time: compute, store the
  *    results, and gather into bad the failures of the rows computed: valid,
@@ -479,14 +574,14 @@ const char *row_error_msg(ty_errnum_t why) {
  * The flags of a row not marked stay as they are: its result is valid if
  * its inputs are, and null if one of them is.
  */
-template <typename OP>
-int arith_vec(uint32_t n, uint8_t *flag, const typename OP::elem_t *a,
-              const uint8_t *flag_b, const typename OP::elem_t *b,
-              typename OP::elem_t *out, std::vector<ty_rowerr_t> &err) {
+template <typename OP, typename A, typename B>
+int arith_loop(uint32_t n, uint8_t *flag, const A a, const uint8_t *flag_b,
+               const B b, typename OP::elem_t *out,
+               std::vector<ty_rowerr_t> &err, const OP op = OP()) {
   typedef typename OP::elem_t T;
   typedef typename OP::vec_t vec_t;
   typedef uint64_t words_t __attribute__((vector_size(16)));
-  const bool in_place = out == a || out == b;
+  const bool in_place = a.is(out) || b.is(out);
   T saved[OP::undoes ? 1 : block_rows];
   int marked = 0;
   // Mark row i as failed, for why.
@@ -503,11 +598,11 @@ int arith_vec(uint32_t n, uint8_t *flag, const typename OP::elem_t *a,
     for (size_t i = from; i < to; i++) {
       T x = a[i], y = b[i], r;
       if constexpr (OP::undoes) {
-        x = out == a ? OP::undo_a(out[i], b[i]) : x;
-        y = out == b ? OP::undo_b(out[i], a[i]) : y;
+        x = a.is(out) ? OP::undo_a(out[i], b[i]) : x;
+        y = b.is(out) ? OP::undo_b(out[i], a[i]) : y;
       } else {
-        x = out == a ? saved[i - from] : x;
-        y = out == b ? saved[i - from] : y;
+        x = a.is(out) ? saved[i - from] : x;
+        y = b.is(out) ? saved[i - from] : y;
       }
       const ty_errnum_t why = OP::one(x, y, &r);
       if (is_computed(i) && TY_OK != why) {
@@ -539,16 +634,20 @@ int arith_vec(uint32_t n, uint8_t *flag, const typename OP::elem_t *a,
       }
       // All ones in the byte of a row computed, zero in another.
       const bytes_t computed = (bytes_t)((f & uint8_t(TY_VEC_SKIP)) == 0);
-      for_lanes<sizeof(T)>(computed, i,
-                           [&](bytes_t mask, size_t row)
-                               __attribute__((always_inline)) {
-                                 vec_t va, vb, o;
-                                 memcpy(&va, a + row, 16);
-                                 memcpy(&vb, b + row, 16);
-                                 vec_t vr = OP::vec(va, vb, &o);
-                                 memcpy(out + row, &vr, 16);
-                                 bad |= o & (vec_t)mask;
-                               });
+      for_lanes<sizeof(T)>(
+          computed, i,
+          [&](bytes_t mask, size_t row) __attribute__((always_inline)) {
+            vec_t o;
+            vec_t vr;
+            if constexpr (requires { &OP::vec_at; }) {
+              vr = op.vec_at(a.v + row, b.v, &o);
+            } else {
+              vr = OP::vec(a.template load<vec_t>(row),
+                           b.template load<vec_t>(row), &o);
+            }
+            memcpy(out + row, &vr, 16);
+            bad |= o & (vec_t)mask;
+          });
     }
     const words_t any = (words_t)(bad & OP::bad_bits);
     if (TY_UNLIKELY(any[0] | any[1])) {
@@ -568,6 +667,35 @@ int arith_vec(uint32_t n, uint8_t *flag, const typename OP::elem_t *a,
     out[i] = r;
   }
   return marked;
+}
+
+/* An operation OP on two vectors; see arith_loop(). */
+template <typename OP>
+int arith_vv(uint32_t n, uint8_t *flag_a, const typename OP::elem_t *a,
+             const uint8_t *flag_b, const typename OP::elem_t *b,
+             typename OP::elem_t *out, std::vector<ty_rowerr_t> &err) {
+  typedef array_in_t<typename OP::elem_t> array_t;
+  return arith_loop<OP>(n, flag_a, array_t{a}, flag_b, array_t{b}, out, err);
+}
+
+/* An operation OP on a vector and a scalar; see arith_loop(). */
+template <typename OP>
+int arith_vs(uint32_t n, uint8_t *flag, const typename OP::elem_t *a,
+             typename OP::elem_t b, typename OP::elem_t *out,
+             std::vector<ty_rowerr_t> &err) {
+  typedef typename OP::elem_t T;
+  return arith_loop<OP>(n, flag, array_in_t<T>{a}, nullptr, scalar_in_t<T>(b),
+                        out, err);
+}
+
+/* An operation OP on a scalar and a vector; see arith_loop(). */
+template <typename OP>
+int arith_sv(uint32_t n, uint8_t *flag, typename OP::elem_t a,
+             const typename OP::elem_t *b, typename OP::elem_t *out,
+             std::vector<ty_rowerr_t> &err) {
+  typedef typename OP::elem_t T;
+  return arith_loop<OP>(n, flag, scalar_in_t<T>(a), nullptr, array_in_t<T>{b},
+                        out, err);
 }
 
 /*
@@ -591,26 +719,26 @@ inline bytes_t narrow_masks(size_t row, FN &&fn) {
 }
 
 /*
- * A compare of two vectors of T: out = op(a, b), a bool, in every row, valid
- * or not. op is called with a vector of each, for its masks, and with one
- * value of each.
+ * A compare of a vector of T and b, a vector or a scalar by its kind B:
+ * out = op(a, b), a bool, in every row, valid or not. op is called with a
+ * vector of each, for its masks, and with one value of each.
  * 1. 16 rows at a time.
  * 2. The rows past the last 16, one at a time, by the same rule.
  */
-template <typename T, typename OP>
-int cmp_vec(uint32_t n, const T *a, const T *b, uint8_t *out, OP op) {
+template <typename T, typename B, typename OP>
+int cmp_vec(uint32_t n, const T *a, const B b, uint8_t *out, OP op) {
   typedef T vec_t __attribute__((vector_size(16)));
   size_t i = 0;
   const size_t whole = n - n % 16;
   // 1. 16 rows at a time.
   for (; i < whole; i += 16) {
-    bytes_t r = narrow_masks<sizeof(T)>(i, [&](size_t row)
-                                               __attribute__((always_inline)) {
-                                                 vec_t x, y;
-                                                 memcpy(&x, a + row, 16);
-                                                 memcpy(&y, b + row, 16);
-                                                 return (bytes_t)op(x, y);
-                                               });
+    bytes_t r = narrow_masks<sizeof(T)>(
+        i, [&](size_t row) __attribute__((always_inline)) {
+          vec_t x;
+          memcpy(&x, a + row, 16);
+          const vec_t y = b.template load<vec_t>(row);
+          return (bytes_t)op(x, y);
+        });
     r &= 1;
     memcpy(out + i, &r, 16);
   }
@@ -739,208 +867,260 @@ int and_or_vec(uint32_t n, uint8_t *flag_a, const uint8_t *a,
 } // namespace
 
 /* out = a + b of each row computed; see ty_vec.h. */
-int tyvec_int16_add(uint32_t n, uint8_t *flag_a, const int16_t *a,
-                    const uint8_t *flag_b, const int16_t *b, int16_t *out,
-                    std::vector<ty_rowerr_t> &err) {
-  return arith_vec<add_op_t<int16_t, uint16_t>>(n, flag_a, a, flag_b, b, out,
-                                                err);
+int tyvec_int16_add_vv(uint32_t n, uint8_t *flag_a, const int16_t *a,
+                       const uint8_t *flag_b, const int16_t *b, int16_t *out,
+                       std::vector<ty_rowerr_t> &err) {
+  return arith_vv<add_op_t<int16_t, uint16_t>>(n, flag_a, a, flag_b, b, out,
+                                               err);
 }
 
 /* out = a + b of each row computed; see ty_vec.h. */
-int tyvec_int32_add(uint32_t n, uint8_t *flag_a, const int32_t *a,
-                    const uint8_t *flag_b, const int32_t *b, int32_t *out,
-                    std::vector<ty_rowerr_t> &err) {
-  return arith_vec<add_op_t<int32_t, uint32_t>>(n, flag_a, a, flag_b, b, out,
-                                                err);
+int tyvec_int32_add_vv(uint32_t n, uint8_t *flag_a, const int32_t *a,
+                       const uint8_t *flag_b, const int32_t *b, int32_t *out,
+                       std::vector<ty_rowerr_t> &err) {
+  return arith_vv<add_op_t<int32_t, uint32_t>>(n, flag_a, a, flag_b, b, out,
+                                               err);
 }
 
 /* out = a + b of each row computed; see ty_vec.h. */
-int tyvec_int64_add(uint32_t n, uint8_t *flag_a, const int64_t *a,
-                    const uint8_t *flag_b, const int64_t *b, int64_t *out,
-                    std::vector<ty_rowerr_t> &err) {
-  return arith_vec<add_op_t<int64_t, uint64_t>>(n, flag_a, a, flag_b, b, out,
-                                                err);
+int tyvec_int64_add_vv(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                       const uint8_t *flag_b, const int64_t *b, int64_t *out,
+                       std::vector<ty_rowerr_t> &err) {
+  return arith_vv<add_op_t<int64_t, uint64_t>>(n, flag_a, a, flag_b, b, out,
+                                               err);
 }
 
 /* out = a - b of each row computed; see ty_vec.h. */
-int tyvec_int16_sub(uint32_t n, uint8_t *flag_a, const int16_t *a,
-                    const uint8_t *flag_b, const int16_t *b, int16_t *out,
-                    std::vector<ty_rowerr_t> &err) {
-  return arith_vec<sub_op_t<int16_t, uint16_t>>(n, flag_a, a, flag_b, b, out,
-                                                err);
+int tyvec_int16_sub_vv(uint32_t n, uint8_t *flag_a, const int16_t *a,
+                       const uint8_t *flag_b, const int16_t *b, int16_t *out,
+                       std::vector<ty_rowerr_t> &err) {
+  return arith_vv<sub_op_t<int16_t, uint16_t>>(n, flag_a, a, flag_b, b, out,
+                                               err);
 }
 
 /* out = a - b of each row computed; see ty_vec.h. */
-int tyvec_int32_sub(uint32_t n, uint8_t *flag_a, const int32_t *a,
-                    const uint8_t *flag_b, const int32_t *b, int32_t *out,
-                    std::vector<ty_rowerr_t> &err) {
-  return arith_vec<sub_op_t<int32_t, uint32_t>>(n, flag_a, a, flag_b, b, out,
-                                                err);
+int tyvec_int32_sub_vv(uint32_t n, uint8_t *flag_a, const int32_t *a,
+                       const uint8_t *flag_b, const int32_t *b, int32_t *out,
+                       std::vector<ty_rowerr_t> &err) {
+  return arith_vv<sub_op_t<int32_t, uint32_t>>(n, flag_a, a, flag_b, b, out,
+                                               err);
 }
 
 /* out = a - b of each row computed; see ty_vec.h. */
-int tyvec_int64_sub(uint32_t n, uint8_t *flag_a, const int64_t *a,
-                    const uint8_t *flag_b, const int64_t *b, int64_t *out,
-                    std::vector<ty_rowerr_t> &err) {
-  return arith_vec<sub_op_t<int64_t, uint64_t>>(n, flag_a, a, flag_b, b, out,
-                                                err);
+int tyvec_int64_sub_vv(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                       const uint8_t *flag_b, const int64_t *b, int64_t *out,
+                       std::vector<ty_rowerr_t> &err) {
+  return arith_vv<sub_op_t<int64_t, uint64_t>>(n, flag_a, a, flag_b, b, out,
+                                               err);
 }
 
 /* out = a * b of each row computed; see ty_vec.h. */
-int tyvec_int16_mul(uint32_t n, uint8_t *flag_a, const int16_t *a,
-                    const uint8_t *flag_b, const int16_t *b, int16_t *out,
-                    std::vector<ty_rowerr_t> &err) {
-  return arith_vec<mul_op_t<int16_t, uint16_t, int32_t>>(n, flag_a, a, flag_b,
-                                                         b, out, err);
-}
-
-/* out = a * b of each row computed; see ty_vec.h. */
-int tyvec_int32_mul(uint32_t n, uint8_t *flag_a, const int32_t *a,
-                    const uint8_t *flag_b, const int32_t *b, int32_t *out,
-                    std::vector<ty_rowerr_t> &err) {
-  return arith_vec<mul_op_t<int32_t, uint32_t, int64_t>>(n, flag_a, a, flag_b,
-                                                         b, out, err);
-}
-
-/* out = a * b of each row computed; see ty_vec.h. */
-int tyvec_int64_mul(uint32_t n, uint8_t *flag_a, const int64_t *a,
-                    const uint8_t *flag_b, const int64_t *b, int64_t *out,
-                    std::vector<ty_rowerr_t> &err) {
-  return arith_vec<mul64_op_t>(n, flag_a, a, flag_b, b, out, err);
-}
-
-/* out = a / b of each row computed; see ty_vec.h. */
-int tyvec_int16_div(uint32_t n, uint8_t *flag_a, const int16_t *a,
-                    const uint8_t *flag_b, const int16_t *b, int16_t *out,
-                    std::vector<ty_rowerr_t> &err) {
-  return arith_vec<div_op_t<int16_t, uint16_t>>(n, flag_a, a, flag_b, b, out,
-                                                err);
-}
-
-/* out = a / b of each row computed; see ty_vec.h. */
-int tyvec_int32_div(uint32_t n, uint8_t *flag_a, const int32_t *a,
-                    const uint8_t *flag_b, const int32_t *b, int32_t *out,
-                    std::vector<ty_rowerr_t> &err) {
-  return arith_vec<div_op_t<int32_t, uint32_t>>(n, flag_a, a, flag_b, b, out,
-                                                err);
-}
-
-/* out = a / b of each row computed; see ty_vec.h. */
-int tyvec_int64_div(uint32_t n, uint8_t *flag_a, const int64_t *a,
-                    const uint8_t *flag_b, const int64_t *b, int64_t *out,
-                    std::vector<ty_rowerr_t> &err) {
-  return arith_vec<div_op_t<int64_t, uint64_t>>(n, flag_a, a, flag_b, b, out,
-                                                err);
-}
-
-/* out = a % b of each row computed; see ty_vec.h. */
-int tyvec_int16_mod(uint32_t n, uint8_t *flag_a, const int16_t *a,
-                    const uint8_t *flag_b, const int16_t *b, int16_t *out,
-                    std::vector<ty_rowerr_t> &err) {
-  return arith_vec<mod_op_t<int16_t, uint16_t>>(n, flag_a, a, flag_b, b, out,
-                                                err);
-}
-
-/* out = a % b of each row computed; see ty_vec.h. */
-int tyvec_int32_mod(uint32_t n, uint8_t *flag_a, const int32_t *a,
-                    const uint8_t *flag_b, const int32_t *b, int32_t *out,
-                    std::vector<ty_rowerr_t> &err) {
-  return arith_vec<mod_op_t<int32_t, uint32_t>>(n, flag_a, a, flag_b, b, out,
-                                                err);
-}
-
-/* out = a % b of each row computed; see ty_vec.h. */
-int tyvec_int64_mod(uint32_t n, uint8_t *flag_a, const int64_t *a,
-                    const uint8_t *flag_b, const int64_t *b, int64_t *out,
-                    std::vector<ty_rowerr_t> &err) {
-  return arith_vec<mod_op_t<int64_t, uint64_t>>(n, flag_a, a, flag_b, b, out,
-                                                err);
-}
-
-/* out = a + b of each row computed; see ty_vec.h. */
-int tyvec_fp32_add(uint32_t n, uint8_t *flag_a, const float *a,
-                   const uint8_t *flag_b, const float *b, float *out,
-                   std::vector<ty_rowerr_t> &err) {
-  return arith_vec<fp_add_op_t<float, uint32_t, false>>(n, flag_a, a, flag_b, b,
+int tyvec_int16_mul_vv(uint32_t n, uint8_t *flag_a, const int16_t *a,
+                       const uint8_t *flag_b, const int16_t *b, int16_t *out,
+                       std::vector<ty_rowerr_t> &err) {
+  return arith_vv<mul_op_t<int16_t, uint16_t, int32_t>>(n, flag_a, a, flag_b, b,
                                                         out, err);
 }
 
-/* out = a + b of each row computed; see ty_vec.h. */
-int tyvec_fp64_add(uint32_t n, uint8_t *flag_a, const double *a,
-                   const uint8_t *flag_b, const double *b, double *out,
-                   std::vector<ty_rowerr_t> &err) {
-  return arith_vec<fp_add_op_t<double, uint64_t, false>>(n, flag_a, a, flag_b,
-                                                         b, out, err);
+/* out = a * b of each row computed; see ty_vec.h. */
+int tyvec_int32_mul_vv(uint32_t n, uint8_t *flag_a, const int32_t *a,
+                       const uint8_t *flag_b, const int32_t *b, int32_t *out,
+                       std::vector<ty_rowerr_t> &err) {
+  return arith_vv<mul_op_t<int32_t, uint32_t, int64_t>>(n, flag_a, a, flag_b, b,
+                                                        out, err);
 }
 
-/* out = a - b of each row computed; see ty_vec.h. */
-int tyvec_fp32_sub(uint32_t n, uint8_t *flag_a, const float *a,
-                   const uint8_t *flag_b, const float *b, float *out,
-                   std::vector<ty_rowerr_t> &err) {
-  return arith_vec<fp_add_op_t<float, uint32_t, true>>(n, flag_a, a, flag_b, b,
+/* out = a * b of each row computed; see ty_vec.h. */
+int tyvec_int64_mul_vv(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                       const uint8_t *flag_b, const int64_t *b, int64_t *out,
+                       std::vector<ty_rowerr_t> &err) {
+  return arith_vv<mul64_op_t>(n, flag_a, a, flag_b, b, out, err);
+}
+
+/* out = a / b of each row computed; see ty_vec.h. */
+int tyvec_int16_div_vv(uint32_t n, uint8_t *flag_a, const int16_t *a,
+                       const uint8_t *flag_b, const int16_t *b, int16_t *out,
+                       std::vector<ty_rowerr_t> &err) {
+  return arith_vv<div_op_t<int16_t, uint16_t>>(n, flag_a, a, flag_b, b, out,
+                                               err);
+}
+
+/* out = a / b of each row computed; see ty_vec.h. */
+int tyvec_int32_div_vv(uint32_t n, uint8_t *flag_a, const int32_t *a,
+                       const uint8_t *flag_b, const int32_t *b, int32_t *out,
+                       std::vector<ty_rowerr_t> &err) {
+  return arith_vv<div_op_t<int32_t, uint32_t>>(n, flag_a, a, flag_b, b, out,
+                                               err);
+}
+
+/* out = a / b of each row computed; see ty_vec.h. */
+int tyvec_int64_div_vv(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                       const uint8_t *flag_b, const int64_t *b, int64_t *out,
+                       std::vector<ty_rowerr_t> &err) {
+  return arith_vv<div_op_t<int64_t, uint64_t>>(n, flag_a, a, flag_b, b, out,
+                                               err);
+}
+
+/* out = a % b of each row computed; see ty_vec.h. */
+int tyvec_int16_mod_vv(uint32_t n, uint8_t *flag_a, const int16_t *a,
+                       const uint8_t *flag_b, const int16_t *b, int16_t *out,
+                       std::vector<ty_rowerr_t> &err) {
+  return arith_vv<mod_op_t<int16_t, uint16_t>>(n, flag_a, a, flag_b, b, out,
+                                               err);
+}
+
+/* out = a % b of each row computed; see ty_vec.h. */
+int tyvec_int32_mod_vv(uint32_t n, uint8_t *flag_a, const int32_t *a,
+                       const uint8_t *flag_b, const int32_t *b, int32_t *out,
+                       std::vector<ty_rowerr_t> &err) {
+  return arith_vv<mod_op_t<int32_t, uint32_t>>(n, flag_a, a, flag_b, b, out,
+                                               err);
+}
+
+/* out = a % b of each row computed; see ty_vec.h. */
+int tyvec_int64_mod_vv(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                       const uint8_t *flag_b, const int64_t *b, int64_t *out,
+                       std::vector<ty_rowerr_t> &err) {
+  return arith_vv<mod_op_t<int64_t, uint64_t>>(n, flag_a, a, flag_b, b, out,
+                                               err);
+}
+
+/* out = a + b of each row computed; see ty_vec.h. */
+int tyvec_fp32_add_vv(uint32_t n, uint8_t *flag_a, const float *a,
+                      const uint8_t *flag_b, const float *b, float *out,
+                      std::vector<ty_rowerr_t> &err) {
+  return arith_vv<fp_add_op_t<float, uint32_t, false>>(n, flag_a, a, flag_b, b,
                                                        out, err);
 }
 
-/* out = a - b of each row computed; see ty_vec.h. */
-int tyvec_fp64_sub(uint32_t n, uint8_t *flag_a, const double *a,
-                   const uint8_t *flag_b, const double *b, double *out,
-                   std::vector<ty_rowerr_t> &err) {
-  return arith_vec<fp_add_op_t<double, uint64_t, true>>(n, flag_a, a, flag_b, b,
+/* out = a + b of each row computed; see ty_vec.h. */
+int tyvec_fp64_add_vv(uint32_t n, uint8_t *flag_a, const double *a,
+                      const uint8_t *flag_b, const double *b, double *out,
+                      std::vector<ty_rowerr_t> &err) {
+  return arith_vv<fp_add_op_t<double, uint64_t, false>>(n, flag_a, a, flag_b, b,
                                                         out, err);
 }
 
-/* out = a * b of each row computed; see ty_vec.h. */
-int tyvec_fp32_mul(uint32_t n, uint8_t *flag_a, const float *a,
-                   const uint8_t *flag_b, const float *b, float *out,
-                   std::vector<ty_rowerr_t> &err) {
-  return arith_vec<fp_mul_op_t<float, uint32_t>>(n, flag_a, a, flag_b, b, out,
-                                                 err);
+/* out = a - b of each row computed; see ty_vec.h. */
+int tyvec_fp32_sub_vv(uint32_t n, uint8_t *flag_a, const float *a,
+                      const uint8_t *flag_b, const float *b, float *out,
+                      std::vector<ty_rowerr_t> &err) {
+  return arith_vv<fp_add_op_t<float, uint32_t, true>>(n, flag_a, a, flag_b, b,
+                                                      out, err);
+}
+
+/* out = a - b of each row computed; see ty_vec.h. */
+int tyvec_fp64_sub_vv(uint32_t n, uint8_t *flag_a, const double *a,
+                      const uint8_t *flag_b, const double *b, double *out,
+                      std::vector<ty_rowerr_t> &err) {
+  return arith_vv<fp_add_op_t<double, uint64_t, true>>(n, flag_a, a, flag_b, b,
+                                                       out, err);
 }
 
 /* out = a * b of each row computed; see ty_vec.h. */
-int tyvec_fp64_mul(uint32_t n, uint8_t *flag_a, const double *a,
-                   const uint8_t *flag_b, const double *b, double *out,
-                   std::vector<ty_rowerr_t> &err) {
-  return arith_vec<fp_mul_op_t<double, uint64_t>>(n, flag_a, a, flag_b, b, out,
-                                                  err);
+int tyvec_fp32_mul_vv(uint32_t n, uint8_t *flag_a, const float *a,
+                      const uint8_t *flag_b, const float *b, float *out,
+                      std::vector<ty_rowerr_t> &err) {
+  return arith_vv<fp_mul_op_t<float, uint32_t>>(n, flag_a, a, flag_b, b, out,
+                                                err);
 }
 
-/* out = a / b of each row computed; see ty_vec.h. */
-int tyvec_fp32_div(uint32_t n, uint8_t *flag_a, const float *a,
-                   const uint8_t *flag_b, const float *b, float *out,
-                   std::vector<ty_rowerr_t> &err) {
-  return arith_vec<fp_div_op_t<float, uint32_t>>(n, flag_a, a, flag_b, b, out,
+/* out = a * b of each row computed; see ty_vec.h. */
+int tyvec_fp64_mul_vv(uint32_t n, uint8_t *flag_a, const double *a,
+                      const uint8_t *flag_b, const double *b, double *out,
+                      std::vector<ty_rowerr_t> &err) {
+  return arith_vv<fp_mul_op_t<double, uint64_t>>(n, flag_a, a, flag_b, b, out,
                                                  err);
 }
 
 /* out = a / b of each row computed; see ty_vec.h. */
-int tyvec_fp64_div(uint32_t n, uint8_t *flag_a, const double *a,
-                   const uint8_t *flag_b, const double *b, double *out,
-                   std::vector<ty_rowerr_t> &err) {
-  return arith_vec<fp_div_op_t<double, uint64_t>>(n, flag_a, a, flag_b, b, out,
-                                                  err);
+int tyvec_fp32_div_vv(uint32_t n, uint8_t *flag_a, const float *a,
+                      const uint8_t *flag_b, const float *b, float *out,
+                      std::vector<ty_rowerr_t> &err) {
+  return arith_vv<fp_div_op_t<float, uint32_t>>(n, flag_a, a, flag_b, b, out,
+                                                err);
+}
+
+/* out = a / b of each row computed; see ty_vec.h. */
+int tyvec_fp64_div_vv(uint32_t n, uint8_t *flag_a, const double *a,
+                      const uint8_t *flag_b, const double *b, double *out,
+                      std::vector<ty_rowerr_t> &err) {
+  return arith_vv<fp_div_op_t<double, uint64_t>>(n, flag_a, a, flag_b, b, out,
+                                                 err);
 }
 
 /* out = a + b of each row computed, of decimal64 of one scale; see ty_vec.h. */
-int tyvec_dec64_add(uint32_t n, uint8_t *flag_a, const int64_t *a,
-                    const uint8_t *flag_b, const int64_t *b, int64_t *out,
-                    std::vector<ty_rowerr_t> &err) {
-  return arith_vec<dec64_add_op_t>(n, flag_a, a, flag_b, b, out, err);
+int tyvec_dec64_add_vv(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                       const uint8_t *flag_b, const int64_t *b, int64_t *out,
+                       std::vector<ty_rowerr_t> &err) {
+  return arith_vv<dec64_add_op_t>(n, flag_a, a, flag_b, b, out, err);
 }
 
 /* out = a - b of each row computed, of decimal64 of one scale. */
-int tyvec_dec64_sub(uint32_t n, uint8_t *flag_a, const int64_t *a,
-                    const uint8_t *flag_b, const int64_t *b, int64_t *out,
-                    std::vector<ty_rowerr_t> &err) {
-  return arith_vec<dec64_sub_op_t>(n, flag_a, a, flag_b, b, out, err);
+int tyvec_dec64_sub_vv(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                       const uint8_t *flag_b, const int64_t *b, int64_t *out,
+                       std::vector<ty_rowerr_t> &err) {
+  return arith_vv<dec64_sub_op_t>(n, flag_a, a, flag_b, b, out, err);
 }
 
 /* out = a * b of each row computed, a decimal64 of at most 17 digits. */
-int tyvec_dec64_mul(uint32_t n, uint8_t *flag_a, const int64_t *a,
-                    const uint8_t *flag_b, const int64_t *b, int64_t *out,
-                    std::vector<ty_rowerr_t> &err) {
-  return arith_vec<dec64_mul_op_t>(n, flag_a, a, flag_b, b, out, err);
+int tyvec_dec64_mul_vv(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                       const uint8_t *flag_b, const int64_t *b, int64_t *out,
+                       std::vector<ty_rowerr_t> &err) {
+  return arith_vv<dec64_mul_op_t>(n, flag_a, a, flag_b, b, out, err);
 }
+
+/*
+ * The forms of an operation OP with a scalar: a vector and a scalar, and a
+ * scalar and a vector; see ty_vec.h.
+ */
+#define ARITH_VS(TYPE, T, NAME, ...)                                           \
+  int tyvec_##TYPE##_##NAME##_vs(uint32_t n, uint8_t *flag, const T *a, T b,   \
+                                 T *out, std::vector<ty_rowerr_t> &err) {      \
+    return arith_vs<__VA_ARGS__>(n, flag, a, b, out, err);                     \
+  }
+/* A product of 64 bits: BY is the operation with its state, of b. */
+#define MUL64_VS(TYPE, BY)                                                     \
+  int tyvec_##TYPE##_mul_vs(uint32_t n, uint8_t *flag, const int64_t *a,       \
+                            int64_t b, int64_t *out,                           \
+                            std::vector<ty_rowerr_t> &err) {                   \
+    return arith_loop<BY>(n, flag, array_in_t<int64_t>{a}, nullptr,            \
+                          scalar_in_t<int64_t>(b), out, err, BY(b));           \
+  }
+#define ARITH_SV(TYPE, T, NAME, ...)                                           \
+  int tyvec_##TYPE##_##NAME##_sv(uint32_t n, uint8_t *flag, T a, const T *b,   \
+                                 T *out, std::vector<ty_rowerr_t> &err) {      \
+    return arith_sv<__VA_ARGS__>(n, flag, a, b, out, err);                     \
+  }
+/* add and mul need no form for a scalar on the left: it is the same sum. */
+#define ARITH_INT(TYPE, T, U)                                                  \
+  ARITH_VS(TYPE, T, add, add_op_t<T, U>)                                       \
+  ARITH_VS(TYPE, T, sub, sub_op_t<T, U>)                                       \
+  ARITH_SV(TYPE, T, sub, sub_op_t<T, U>)                                       \
+  ARITH_VS(TYPE, T, div, div_op_t<T, U>)                                       \
+  ARITH_SV(TYPE, T, div, div_op_t<T, U>)                                       \
+  ARITH_VS(TYPE, T, mod, mod_op_t<T, U>)                                       \
+  ARITH_SV(TYPE, T, mod, mod_op_t<T, U>)
+#define ARITH_FP(TYPE, T, U)                                                   \
+  ARITH_VS(TYPE, T, add, fp_add_op_t<T, U, false>)                             \
+  ARITH_VS(TYPE, T, sub, fp_add_op_t<T, U, true>)                              \
+  ARITH_SV(TYPE, T, sub, fp_add_op_t<T, U, true>)                              \
+  ARITH_VS(TYPE, T, mul, fp_mul_op_t<T, U>)                                    \
+  ARITH_VS(TYPE, T, div, fp_div_op_t<T, U>)                                    \
+  ARITH_SV(TYPE, T, div, fp_div_op_t<T, U>)
+
+ARITH_INT(int16, int16_t, uint16_t)
+ARITH_INT(int32, int32_t, uint32_t)
+ARITH_INT(int64, int64_t, uint64_t)
+ARITH_VS(int16, int16_t, mul, mul_op_t<int16_t, uint16_t, int32_t>)
+ARITH_VS(int32, int32_t, mul, mul_op_t<int32_t, uint32_t, int64_t>)
+MUL64_VS(int64, mul64_by_t)
+ARITH_FP(fp32, float, uint32_t)
+ARITH_FP(fp64, double, uint64_t)
+ARITH_VS(dec64, int64_t, add, dec64_add_op_t)
+ARITH_VS(dec64, int64_t, sub, dec64_sub_op_t)
+ARITH_SV(dec64, int64_t, sub, dec64_sub_op_t)
+MUL64_VS(dec64, dec64_mul_by_t)
 
 /*
  * out = a * b of each row, exact, in 128 bits: two decimal64 of 17 digits
@@ -948,14 +1128,23 @@ int tyvec_dec64_mul(uint32_t n, uint8_t *flag_a, const int64_t *a,
  * 1. Merge flag_b into flag_a, 16 rows at a time.
  * 2. Multiply each pair to 128 bits: on aarch64, one mul and one smulh.
  */
-int tyvec_dec64_widemul(uint32_t n, uint8_t *flag_a, const int64_t *a,
-                        const uint8_t *flag_b, const int64_t *b,
-                        ty_int128_t *out) {
+int tyvec_dec64_widemul_vv(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                           const uint8_t *flag_b, const int64_t *b,
+                           ty_int128_t *out) {
   if (nullptr != flag_b) {
     ty_bitor_vec(n, flag_a, flag_b, nullptr);
   }
   for (uint32_t i = 0; i < n; i++) {
     out[i] = (ty_int128_t)a[i] * b[i];
+  }
+  return 0;
+}
+
+/* out = a * b of each row, exact, in 128 bits, of a scalar b. */
+int tyvec_dec64_widemul_vs(uint32_t n, uint8_t * /* flag */, const int64_t *a,
+                           int64_t b, ty_int128_t *out) {
+  for (uint32_t i = 0; i < n; i++) {
+    out[i] = (ty_int128_t)a[i] * b;
   }
   return 0;
 }
@@ -971,15 +1160,15 @@ int tyvec_dec64_to_dec128(uint32_t n, const int64_t *a, ty_int128_t *out) {
 namespace {
 
 /*
- * An operation OP on two vectors of decimal128, one row at a time: 128 bits
- * have no vector instruction. OP::one() gives a row's result and whether it
- * fails. A row is computed whatever its flags: it cannot trap. A failing row
- * is marked if it is computed, which a branch no row takes finds.
+ * An operation OP on two operands of decimal128, of the kinds A and B, one
+ * row at a time: 128 bits have no vector instruction. OP::one() gives a row's
+ * result and whether it fails. A row is computed whatever its flags: it cannot
+ * trap. A failing row is marked if it is computed, which a branch no row takes
+ * finds.
  */
-template <typename OP>
-int wide_vec(uint32_t n, uint8_t *flag, const ty_int128_t *a,
-             const uint8_t *flag_b, const ty_int128_t *b, ty_int128_t *out,
-             std::vector<ty_rowerr_t> &err) {
+template <typename OP, typename A, typename B>
+int wide_loop(uint32_t n, uint8_t *flag, const A a, const uint8_t *flag_b,
+              const B b, ty_int128_t *out, std::vector<ty_rowerr_t> &err) {
   int marked = 0;
   for (uint32_t i = 0; i < n; i++) {
     if (nullptr != flag_b) {
@@ -996,6 +1185,10 @@ int wide_vec(uint32_t n, uint8_t *flag, const ty_int128_t *a,
   }
   return marked;
 }
+
+/* The kinds of a decimal128's operand. */
+typedef array_in_t<ty_int128_t> array128_t;
+typedef scalar_in_t<ty_int128_t> scalar128_t;
 
 /* Whether v has more than 36 digits. */
 inline bool dec128_out(ty_int128_t v) {
@@ -1021,33 +1214,68 @@ struct dec128_mul_op_t {
 } // namespace
 
 /* out = a + b of each row computed, of decimal128 of one scale. */
-int tyvec_dec128_add(uint32_t n, uint8_t *flag_a, const ty_int128_t *a,
-                     const uint8_t *flag_b, const ty_int128_t *b,
-                     ty_int128_t *out, std::vector<ty_rowerr_t> &err) {
-  return wide_vec<dec128_add_op_t>(n, flag_a, a, flag_b, b, out, err);
+int tyvec_dec128_add_vv(uint32_t n, uint8_t *flag_a, const ty_int128_t *a,
+                        const uint8_t *flag_b, const ty_int128_t *b,
+                        ty_int128_t *out, std::vector<ty_rowerr_t> &err) {
+  return wide_loop<dec128_add_op_t>(n, flag_a, array128_t{a}, flag_b,
+                                    array128_t{b}, out, err);
 }
 
 /* out = a - b of each row computed, of decimal128 of one scale. */
-int tyvec_dec128_sub(uint32_t n, uint8_t *flag_a, const ty_int128_t *a,
-                     const uint8_t *flag_b, const ty_int128_t *b,
-                     ty_int128_t *out, std::vector<ty_rowerr_t> &err) {
-  return wide_vec<dec128_sub_op_t>(n, flag_a, a, flag_b, b, out, err);
+int tyvec_dec128_sub_vv(uint32_t n, uint8_t *flag_a, const ty_int128_t *a,
+                        const uint8_t *flag_b, const ty_int128_t *b,
+                        ty_int128_t *out, std::vector<ty_rowerr_t> &err) {
+  return wide_loop<dec128_sub_op_t>(n, flag_a, array128_t{a}, flag_b,
+                                    array128_t{b}, out, err);
 }
 
 /* out = a * b of each row computed, a decimal128 of at most 36 digits. */
-int tyvec_dec128_mul(uint32_t n, uint8_t *flag_a, const ty_int128_t *a,
-                     const uint8_t *flag_b, const ty_int128_t *b,
-                     ty_int128_t *out, std::vector<ty_rowerr_t> &err) {
-  return wide_vec<dec128_mul_op_t>(n, flag_a, a, flag_b, b, out, err);
+int tyvec_dec128_mul_vv(uint32_t n, uint8_t *flag_a, const ty_int128_t *a,
+                        const uint8_t *flag_b, const ty_int128_t *b,
+                        ty_int128_t *out, std::vector<ty_rowerr_t> &err) {
+  return wide_loop<dec128_mul_op_t>(n, flag_a, array128_t{a}, flag_b,
+                                    array128_t{b}, out, err);
 }
 
-/* out = a op b, a bool, of decimal128 of one scale, in every row. */
+/* The same with a scalar b. */
+#define WIDE_VS(NAME)                                                          \
+  int tyvec_dec128_##NAME##_vs(uint32_t n, uint8_t *flag,                      \
+                               const ty_int128_t *a, ty_int128_t b,            \
+                               ty_int128_t *out,                               \
+                               std::vector<ty_rowerr_t> &err) {                \
+    return wide_loop<dec128_##NAME##_op_t>(n, flag, array128_t{a}, nullptr,    \
+                                           scalar128_t(b), out, err);          \
+  }
+WIDE_VS(add)
+WIDE_VS(sub)
+WIDE_VS(mul)
+
+/* out = a - b of each row computed, of a scalar a. */
+int tyvec_dec128_sub_sv(uint32_t n, uint8_t *flag, ty_int128_t a,
+                        const ty_int128_t *b, ty_int128_t *out,
+                        std::vector<ty_rowerr_t> &err) {
+  return wide_loop<dec128_sub_op_t>(n, flag, scalar128_t(a), nullptr,
+                                    array128_t{b}, out, err);
+}
+
+/*
+ * out = a op b, a bool, of decimal128 of one scale, in every row: of a
+ * vector b, and of a scalar b.
+ */
 #define CMP128_FN(NAME, OP)                                                    \
-  int tyvec_dec128_##NAME(uint32_t n, uint8_t * /* flag */,                    \
-                          const ty_int128_t *a, const ty_int128_t *b,          \
-                          uint8_t *out) {                                      \
+  int tyvec_dec128_##NAME##_vv(uint32_t n, uint8_t * /* flag */,               \
+                               const ty_int128_t *a, const ty_int128_t *b,     \
+                               uint8_t *out) {                                 \
     for (uint32_t i = 0; i < n; i++) {                                         \
       out[i] = a[i] OP b[i];                                                   \
+    }                                                                          \
+    return 0;                                                                  \
+  }                                                                            \
+  int tyvec_dec128_##NAME##_vs(uint32_t n, uint8_t * /* flag */,               \
+                               const ty_int128_t *a, ty_int128_t b,            \
+                               uint8_t *out) {                                 \
+    for (uint32_t i = 0; i < n; i++) {                                         \
+      out[i] = a[i] OP b;                                                      \
     }                                                                          \
     return 0;                                                                  \
   }
@@ -1185,16 +1413,16 @@ int tyvec_bool_not(uint32_t n, uint8_t *flag, const uint8_t *vec,
 }
 
 /* out = a AND b, by SQL's three values; see ty_vec.h. */
-int tyvec_bool_and(uint32_t n, uint8_t *flag_a, const uint8_t *a,
-                   const uint8_t *flag_b, const uint8_t *b, uint8_t *out,
-                   std::vector<ty_rowerr_t> & /* err */) {
+int tyvec_bool_and_vv(uint32_t n, uint8_t *flag_a, const uint8_t *a,
+                      const uint8_t *flag_b, const uint8_t *b, uint8_t *out,
+                      std::vector<ty_rowerr_t> & /* err */) {
   return and_or_vec<false>(n, flag_a, a, flag_b, b, out);
 }
 
 /* out = a OR b, by SQL's three values; see ty_vec.h. */
-int tyvec_bool_or(uint32_t n, uint8_t *flag_a, const uint8_t *a,
-                  const uint8_t *flag_b, const uint8_t *b, uint8_t *out,
-                  std::vector<ty_rowerr_t> & /* err */) {
+int tyvec_bool_or_vv(uint32_t n, uint8_t *flag_a, const uint8_t *a,
+                     const uint8_t *flag_b, const uint8_t *b, uint8_t *out,
+                     std::vector<ty_rowerr_t> & /* err */) {
   return and_or_vec<true>(n, flag_a, a, flag_b, b, out);
 }
 
@@ -1272,13 +1500,20 @@ int tyvec_err_merge(uint32_t n, const uint8_t *flag,
 }
 
 /*
- * The six compares of a type, out = a op b of each row; see ty_vec.h. Each
- * OP is an expression of x and y, which are two vectors or two values.
+ * The six compares of a type, out = a op b of each row, of a vector b and of
+ * a scalar b; see ty_vec.h. Each OP is an expression of x and y, which are
+ * two vectors or two values.
  */
 #define CMP_FN(TYPE, T, NAME, OP)                                              \
-  int tyvec_##TYPE##_##NAME(uint32_t n, uint8_t * /* flag */, const T *a,      \
-                            const T *b, uint8_t *out) {                        \
-    return cmp_vec<T>(n, a, b, out, [](auto x, auto y) { return OP; });        \
+  int tyvec_##TYPE##_##NAME##_vv(uint32_t n, uint8_t * /* flag */, const T *a, \
+                                 const T *b, uint8_t *out) {                   \
+    return cmp_vec<T>(n, a, array_in_t<T>{b}, out,                             \
+                      [](auto x, auto y) { return OP; });                      \
+  }                                                                            \
+  int tyvec_##TYPE##_##NAME##_vs(uint32_t n, uint8_t * /* flag */, const T *a, \
+                                 T b, uint8_t *out) {                          \
+    return cmp_vec<T>(n, a, scalar_in_t<T>(b), out,                            \
+                      [](auto x, auto y) { return OP; });                      \
   }
 #define CMP_FNS(TYPE, T)                                                       \
   CMP_FN(TYPE, T, eq, x == y)                                                  \

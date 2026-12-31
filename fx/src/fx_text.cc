@@ -305,8 +305,7 @@ int read_calc(const node_t &n, columns_t &cols, fx_plan_t &plan) {
     text += cols.names[c] + ":" + type_name(cols.types[c]) + ".v";
     calc.cols.push_back(static_cast<int32_t>(c));
   }
-  if (first)
-    return fail_at(n, "a calc reads no column");
+  // It may read none: a constant, the same in each row.
   text += "] ";
   emit(n.kids[2], text);
   text += ')';

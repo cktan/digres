@@ -1473,8 +1473,7 @@ SELECT count(*) FROM t WHERE t.x = 10;
 ```
 
 The program is
-`(fn [x:i32.v] (cmp.eq.i32.v x (splat.i32 10)))`, on the column
-`x`, with the bound `x = 10`. A test of a text column, such as
+`(fn [x:i32.v] (cmp.eq.i32.vs x 10))`, on the column `x`, with the bound `x = 10`. A test of a text column, such as
 `t = 'abc'`, goes as a keyed bound with no program.
 
 1. Compile the program, and check its parameters against the

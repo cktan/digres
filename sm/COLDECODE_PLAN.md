@@ -69,7 +69,7 @@ Then `amount > 5` is one call, on a copy of the flags and a
 vector of fives:
 
 ```c
-tyvec_int32_gt(4, flag, amount.values, fives, out);
+tyvec_int32_gt_vv(4, flag, amount.values, fives, out);
 ```
 
 `out` is `{ 0, -, 1, 1 }`: row 1 is null, so its `out` means
@@ -190,7 +190,7 @@ So an operation that computes every row reads no bad address.
 **Values are sm2's datums, unchanged.** A date is an `int32` of
 days since 2000-01-01, and a `decimal64` is an `int64`, its value
 shifted left by 5 with the scale in the low 5 bits. A column's
-values have one scale, so `tyvec_int64_lt` compares two values of
+values have one scale, so `tyvec_int64_lt_vv` compares two values of
 a `decimal64` column, as it does timestamps. Its arithmetic needs
 an operation of its own.
 

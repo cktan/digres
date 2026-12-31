@@ -1179,9 +1179,8 @@ static bool int_qual(OpExpr *op, Index relid, plan_text_t &p,
     return false;
   const std::string col =
       "c" + std::to_string(p.use_index(attnum, type, false));
-  const std::string tn = type_name(type);
-  clause = "(cmp." + std::string(name) + "." + tn + ".v " + col + " (splat." +
-           tn + " " + std::to_string(v) + "))";
+  clause = "(cmp." + std::string(name) + "." + type_name(type) + ".vs " + col +
+           " " + std::to_string(v) + ")";
   add_bound(p, attnum, strategy, int8_const(v));
   return true;
 }
@@ -1255,10 +1254,10 @@ static int64 pow10_of(int k) {
   return v;
 }
 
-/* The constant v at scale, as an expression. */
+/* The constant v at scale, as an expression: a scalar of ty's. */
 static xe_t const_xe(int64 v, int scale) {
   xe_t x;
-  x.text = "(splat.d64 " + std::to_string(v) + ")";
+  x.text = std::to_string(v);
   x.scale = scale;
   x.digits = digits_of(v);
   x.is_const = true;
@@ -1337,8 +1336,7 @@ static bool rescale(xe_t &x, int to) {
   }
   if (x.digits + k > DEC64_DIGITS)
     return false;
-  x.text = "(mul.d64.v " + x.text + " (splat.d64 " +
-           std::to_string(pow10_of(k)) + "))";
+  x.text = "(mul.d64.vs " + x.text + " " + std::to_string(pow10_of(k)) + ")";
   x.digits += k;
   x.scale = to;
   x.is_column = false;
@@ -1400,7 +1398,10 @@ static bool decimal_xe(Node *e, plan_text_t &p, bool arith, xe_t &out) {
     digits = std::min(DEC64_DIGITS, std::max(a.digits, b.digits) + 1);
   }
   out = xe_t{};
-  out.text = "(" + std::string(name) + ".d64.v " + a.text + " " + b.text + ")";
+  // The shape: a constant is a scalar, on either side.
+  const char *shape = a.is_const ? "sv" : b.is_const ? "vs" : "vv";
+  out.text = "(" + std::string(name) + ".d64." + shape + " " + a.text + " " +
+             b.text + ")";
   out.scale = scale;
   out.digits = digits;
   return true;
@@ -1480,7 +1481,7 @@ static bool decimal_qual(OpExpr *op, plan_text_t &p, std::string &clause) {
   if (!rescale(l, scale) || !rescale(rhs, scale))
     return false;
   clause =
-      "(cmp." + std::string(name) + ".d64.v " + l.text + " " + rhs.text + ")";
+      "(cmp." + std::string(name) + ".d64.vs " + l.text + " " + rhs.text + ")";
   // The constant as it is: the scan moves it to the column's scale.
   add_bound(p, castNode(Var, linitial(op->args))->varattno, strategy,
             castNode(Const, lsecond(op->args)));
@@ -1548,8 +1549,8 @@ static bool date_qual(OpExpr *op, plan_text_t &p, std::string &clause) {
   const char *name = compare_text(cmp, strategy);
   if (NULL == name || day < PG_INT32_MIN || day > PG_INT32_MAX)
     return false;
-  clause = "(cmp." + std::string(name) + ".i32.v " + l.text + " (splat.i32 " +
-           std::to_string(day) + "))";
+  clause = "(cmp." + std::string(name) + ".i32.vs " + l.text + " " +
+           std::to_string(day) + ")";
   add_bound(p, var->varattno, strategy, int8_const(day));
   return true;
 }
@@ -1578,7 +1579,7 @@ static bool where_text(RelOptInfo *input, PlannerInfo *root, plan_text_t &p,
     if (!int_qual(op, input->relid, p, clause) && !date_qual(op, p, clause) &&
         !decimal_qual(op, p, clause))
       return false;
-    all = all.empty() ? clause : "(and.bool.v " + all + " " + clause + ")";
+    all = all.empty() ? clause : "(and.bool.vv " + all + " " + clause + ")";
   }
   text += " (filter " + all + ")";
   return true;
@@ -2192,10 +2193,12 @@ void dg_add_fx_path(PlannerInfo *root, RelOptInfo *input, RelOptInfo *grouped,
     if (IsA(e, Var)) {
       if (!column_xe(e, p, x))
         return false;
-    } else if (!decimal_xe(e, p, true, x) || x.is_const) {
-      // fx has no calc that reads no column: a constant alone is not one.
+    } else if (!decimal_xe(e, p, true, x)) {
       return false;
     }
+    // A constant alone is a scalar, and a calc is a vector.
+    if (x.is_const)
+      x.text = "(splat.d64 " + x.text + ")";
     type = x.type;
     scale = x.scale;
     name = x.is_column ? x.text : p.use_calc(x.text);

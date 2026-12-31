@@ -186,10 +186,11 @@ typedef struct fx_agg_t {
 /*
  * A computed column: a ty program of columns, whose result is a vector. Its
  * parameters are vectors of the types of cols, each a source column or an
- * earlier calc. A calc is column columns.size() + its place in calcs, and
- * a key, aggregate or out column may name it. The filter may not: it runs
- * first. A calc is computed for the rows that pass the filter alone, so a
- * row that fails the filter, or is dead, gives no error.
+ * earlier calc; cols is empty for a constant. A calc is column
+ * columns.size() + its place in calcs, and a key, aggregate or out column
+ * may name it. The filter may not: it runs first. A calc is computed for
+ * the rows that pass the filter alone, so a row that fails the filter, or
+ * is dead, gives no error.
  */
 typedef struct fx_calc_t {
   std::string program;
@@ -241,7 +242,7 @@ typedef struct fx_plan_t {
  * Compile the text of a plan into out (FX_DESIGN.md section 8):
  *
  *   (plan [x:i32 z:f64]                   the source's columns
- *     (filter (cmp.lt.i32.v x (splat.i32 20000)))
+ *     (filter (cmp.lt.i32.vs x 20000))
  *     (agg (count) (sum x) (min z)))      or: (out z x)
  *
  * The filter is a ty expression of the columns' names; fx gives ty the

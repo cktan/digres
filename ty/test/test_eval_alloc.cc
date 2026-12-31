@@ -80,8 +80,8 @@ void operator delete[](void *p, size_t) noexcept { counted_delete(p); }
 // 3. Both succeed after some, and are freed whole.
 TEST_CASE("the engine frees what it made when memory runs out") {
   const std::string text =
-      "(fn [x:i32.v k:i32] (let [y (add.i32.v x (splat.i32 k))]\n"
-      "  (cmp.gt.i32.v y (splat.i32 (mul.i32 k 2)))))";
+      "(fn [x:i32.v k:i32] (let [y (add.i32.vv x (splat.i32 k))]\n"
+      "  (cmp.gt.i32.vv y (splat.i32 (mul.i32 k 2)))))";
   // 1. and 2. The compile.
   ty_prog_t *p = nullptr;
   long k = 0;

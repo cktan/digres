@@ -15327,3 +15327,25 @@ measures of the moves into ty, steps 458 to 464.
   `aa_object_settled()` and reports its error. `aa_failed()`
   raises what a cancel or a timeout calls for.
 - **Test**: `test/drop_savepoint.sh`, in group 4 of `server.sh`.
+
+## 568. A constant is a scalar operand of fx's programs
+
+- **Was**: a qual such as `x < 5` went to fx as `(cmp.lt.i32.v x
+  (splat.i32 5))`: a vector of copies of 5, and a compare that
+  reads it.
+- **Now**: ty has operations of a vector and a scalar
+  ([`../ty/EVAL_PLAN.md`](../ty/EVAL_PLAN.md) §4), and `fx_scan.c`
+  writes `(cmp.lt.i32.vs x 5)`. An operation of two vectors is
+  `.vv`, no longer `.v`.
+- A decimal constant is an operand on either side, as in
+  `(sub.d64.sv 100 d)` of `1 - d`.
+
+## 569. fx runs an aggregate of a decimal constant
+
+- **Was**: `resolve()` declined it (step 565), so one `sum(1.5)`
+  took the whole query off fx (issue 1.89 in ISSUE.md).
+- **Now**: fx takes a calc that reads no column, and `resolve()`
+  makes the constant one, `(splat.d64 15)`. ty fills its vector
+  once, not each batch.
+- **Not this**: `SELECT sum(1.5) FROM t`. It names no column, so
+  fx has nothing to scan.

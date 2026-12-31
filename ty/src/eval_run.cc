@@ -157,13 +157,13 @@ template <typename T> void put(slot_t &s, T v) {
                 std::vector<ty_rowerr_t> &err) {                               \
     switch (op) {                                                              \
     case op_t::add:                                                            \
-      return tyvec_##TY##_add(n, fa, a, fb, b, out, err);                      \
+      return tyvec_##TY##_add_vv(n, fa, a, fb, b, out, err);                      \
     case op_t::sub:                                                            \
-      return tyvec_##TY##_sub(n, fa, a, fb, b, out, err);                      \
+      return tyvec_##TY##_sub_vv(n, fa, a, fb, b, out, err);                      \
     case op_t::mul:                                                            \
-      return tyvec_##TY##_mul(n, fa, a, fb, b, out, err);                      \
+      return tyvec_##TY##_mul_vv(n, fa, a, fb, b, out, err);                      \
     case op_t::div:                                                            \
-      return tyvec_##TY##_div(n, fa, a, fb, b, out, err);                      \
+      return tyvec_##TY##_div_vv(n, fa, a, fb, b, out, err);                      \
     default:                                                                   \
       return vec_mod(n, fa, a, fb, b, out, err);                               \
     }                                                                          \
@@ -171,7 +171,7 @@ template <typename T> void put(slot_t &s, T v) {
 #define VEC_MOD(T, TY)                                                         \
   int vec_mod(uint32_t n, uint8_t *fa, const T *a, const uint8_t *fb,          \
               const T *b, T *out, std::vector<ty_rowerr_t> &err) {             \
-    return tyvec_##TY##_mod(n, fa, a, fb, b, out, err);                        \
+    return tyvec_##TY##_mod_vv(n, fa, a, fb, b, out, err);                        \
   }
 VEC_MOD(int16_t, int16)
 VEC_MOD(int32_t, int32)
@@ -202,18 +202,18 @@ int vec_arith(op_t op, uint32_t n, uint8_t *fa, const d64_v *a,
               std::vector<ty_rowerr_t> &err) {
   const int64_t *x = &a->v, *y = &b->v;
   int64_t *o = &out->v;
-  return op_t::add == op   ? tyvec_dec64_add(n, fa, x, fb, y, o, err)
-         : op_t::sub == op ? tyvec_dec64_sub(n, fa, x, fb, y, o, err)
-                           : tyvec_dec64_mul(n, fa, x, fb, y, o, err);
+  return op_t::add == op   ? tyvec_dec64_add_vv(n, fa, x, fb, y, o, err)
+         : op_t::sub == op ? tyvec_dec64_sub_vv(n, fa, x, fb, y, o, err)
+                           : tyvec_dec64_mul_vv(n, fa, x, fb, y, o, err);
 }
 int vec_arith(op_t op, uint32_t n, uint8_t *fa, const d128_v *a,
               const uint8_t *fb, const d128_v *b, d128_v *out,
               std::vector<ty_rowerr_t> &err) {
   const ty_int128_t *x = &a->v, *y = &b->v;
   ty_int128_t *o = &out->v;
-  return op_t::add == op   ? tyvec_dec128_add(n, fa, x, fb, y, o, err)
-         : op_t::sub == op ? tyvec_dec128_sub(n, fa, x, fb, y, o, err)
-                           : tyvec_dec128_mul(n, fa, x, fb, y, o, err);
+  return op_t::add == op   ? tyvec_dec128_add_vv(n, fa, x, fb, y, o, err)
+         : op_t::sub == op ? tyvec_dec128_sub_vv(n, fa, x, fb, y, o, err)
+                           : tyvec_dec128_mul_vv(n, fa, x, fb, y, o, err);
 }
 
 /* The vector compares, by op: ty_vec.h's. */
@@ -222,22 +222,22 @@ int vec_arith(op_t op, uint32_t n, uint8_t *fa, const d128_v *a,
                uint8_t *out) {                                                 \
     switch (op) {                                                              \
     case op_t::eq:                                                             \
-      tyvec_##TY##_eq(n, f, a, b, out);                                        \
+      tyvec_##TY##_eq_vv(n, f, a, b, out);                                        \
       break;                                                                   \
     case op_t::ne:                                                             \
-      tyvec_##TY##_ne(n, f, a, b, out);                                        \
+      tyvec_##TY##_ne_vv(n, f, a, b, out);                                        \
       break;                                                                   \
     case op_t::lt:                                                             \
-      tyvec_##TY##_lt(n, f, a, b, out);                                        \
+      tyvec_##TY##_lt_vv(n, f, a, b, out);                                        \
       break;                                                                   \
     case op_t::le:                                                             \
-      tyvec_##TY##_le(n, f, a, b, out);                                        \
+      tyvec_##TY##_le_vv(n, f, a, b, out);                                        \
       break;                                                                   \
     case op_t::gt:                                                             \
-      tyvec_##TY##_gt(n, f, a, b, out);                                        \
+      tyvec_##TY##_gt_vv(n, f, a, b, out);                                        \
       break;                                                                   \
     default:                                                                   \
-      tyvec_##TY##_ge(n, f, a, b, out);                                        \
+      tyvec_##TY##_ge_vv(n, f, a, b, out);                                        \
       break;                                                                   \
     }                                                                          \
   }
@@ -257,24 +257,150 @@ void vec_cmp(op_t op, uint32_t n, uint8_t *f, const d128_v *a, const d128_v *b,
   const ty_int128_t *x = &a->v, *y = &b->v;
   switch (op) {
   case op_t::eq:
-    tyvec_dec128_eq(n, f, x, y, out);
+    tyvec_dec128_eq_vv(n, f, x, y, out);
     break;
   case op_t::ne:
-    tyvec_dec128_ne(n, f, x, y, out);
+    tyvec_dec128_ne_vv(n, f, x, y, out);
     break;
   case op_t::lt:
-    tyvec_dec128_lt(n, f, x, y, out);
+    tyvec_dec128_lt_vv(n, f, x, y, out);
     break;
   case op_t::le:
-    tyvec_dec128_le(n, f, x, y, out);
+    tyvec_dec128_le_vv(n, f, x, y, out);
     break;
   case op_t::gt:
-    tyvec_dec128_gt(n, f, x, y, out);
+    tyvec_dec128_gt_vv(n, f, x, y, out);
     break;
   default:
-    tyvec_dec128_ge(n, f, x, y, out);
+    tyvec_dec128_ge_vv(n, f, x, y, out);
     break;
   }
+}
+
+/*
+ * The vector operations of a vector a and a scalar k, by op, or of k and a
+ * if left: ty_vec.h's _vs and _sv. A sum and a product are the same from
+ * either side.
+ */
+#define VEC_ARITH_S(T, TY)                                                     \
+  int vec_arith_s(op_t op, bool left, uint32_t n, uint8_t *f, const T *a, T k, \
+                  T *out, std::vector<ty_rowerr_t> &err) {                     \
+    switch (op) {                                                              \
+    case op_t::add:                                                            \
+      return tyvec_##TY##_add_vs(n, f, a, k, out, err);                        \
+    case op_t::sub:                                                            \
+      return left ? tyvec_##TY##_sub_sv(n, f, k, a, out, err)                  \
+                  : tyvec_##TY##_sub_vs(n, f, a, k, out, err);                 \
+    case op_t::mul:                                                            \
+      return tyvec_##TY##_mul_vs(n, f, a, k, out, err);                        \
+    case op_t::div:                                                            \
+      return left ? tyvec_##TY##_div_sv(n, f, k, a, out, err)                  \
+                  : tyvec_##TY##_div_vs(n, f, a, k, out, err);                 \
+    default:                                                                   \
+      return vec_mod_s(left, n, f, a, k, out, err);                            \
+    }                                                                          \
+  }
+#define VEC_MOD_S(T, TY)                                                       \
+  int vec_mod_s(bool left, uint32_t n, uint8_t *f, const T *a, T k, T *out,    \
+                std::vector<ty_rowerr_t> &err) {                               \
+    return left ? tyvec_##TY##_mod_sv(n, f, k, a, out, err)                    \
+                : tyvec_##TY##_mod_vs(n, f, a, k, out, err);                   \
+  }
+VEC_MOD_S(int16_t, int16)
+VEC_MOD_S(int32_t, int32)
+VEC_MOD_S(int64_t, int64)
+/* Floats have no mod: the compiler takes none. */
+template <typename T>
+int vec_mod_s(bool, uint32_t, uint8_t *, const T *, T, T *,
+              std::vector<ty_rowerr_t> &) {
+  return 0;
+}
+VEC_ARITH_S(int16_t, int16)
+VEC_ARITH_S(int32_t, int32)
+VEC_ARITH_S(int64_t, int64)
+VEC_ARITH_S(float, fp32)
+VEC_ARITH_S(double, fp64)
+/* bool has no arithmetic: the compiler takes none. */
+int vec_arith_s(op_t, bool, uint32_t, uint8_t *, const uint8_t *, uint8_t,
+                uint8_t *, std::vector<ty_rowerr_t> &) {
+  return 0;
+}
+/* The decimals' add, sub and mul. */
+int vec_arith_s(op_t op, bool left, uint32_t n, uint8_t *f, const d64_v *a,
+                d64_v k, d64_v *out, std::vector<ty_rowerr_t> &err) {
+  const int64_t *x = &a->v;
+  int64_t *o = &out->v;
+  return op_t::add == op   ? tyvec_dec64_add_vs(n, f, x, k.v, o, err)
+         : op_t::mul == op ? tyvec_dec64_mul_vs(n, f, x, k.v, o, err)
+         : left            ? tyvec_dec64_sub_sv(n, f, k.v, x, o, err)
+                           : tyvec_dec64_sub_vs(n, f, x, k.v, o, err);
+}
+int vec_arith_s(op_t op, bool left, uint32_t n, uint8_t *f, const d128_v *a,
+                d128_v k, d128_v *out, std::vector<ty_rowerr_t> &err) {
+  const ty_int128_t *x = &a->v;
+  ty_int128_t *o = &out->v;
+  return op_t::add == op   ? tyvec_dec128_add_vs(n, f, x, k.v, o, err)
+         : op_t::mul == op ? tyvec_dec128_mul_vs(n, f, x, k.v, o, err)
+         : left            ? tyvec_dec128_sub_sv(n, f, k.v, x, o, err)
+                           : tyvec_dec128_sub_vs(n, f, x, k.v, o, err);
+}
+
+/* The compare that gives of (b, a) what op gives of (a, b). */
+op_t turned(op_t op) {
+  switch (op) {
+  case op_t::lt:
+    return op_t::gt;
+  case op_t::le:
+    return op_t::ge;
+  case op_t::gt:
+    return op_t::lt;
+  case op_t::ge:
+    return op_t::le;
+  default:
+    return op;
+  }
+}
+
+/* The compares of a vector and a scalar, by op: ty_vec.h's _vs. */
+#define VEC_CMP_S(T, TY)                                                       \
+  void vec_cmp_s(op_t op, uint32_t n, uint8_t *f, const T *a, T k,             \
+                 uint8_t *out) {                                               \
+    switch (op) {                                                              \
+    case op_t::eq:                                                             \
+      tyvec_##TY##_eq_vs(n, f, a, k, out);                                     \
+      break;                                                                   \
+    case op_t::ne:                                                             \
+      tyvec_##TY##_ne_vs(n, f, a, k, out);                                     \
+      break;                                                                   \
+    case op_t::lt:                                                             \
+      tyvec_##TY##_lt_vs(n, f, a, k, out);                                     \
+      break;                                                                   \
+    case op_t::le:                                                             \
+      tyvec_##TY##_le_vs(n, f, a, k, out);                                     \
+      break;                                                                   \
+    case op_t::gt:                                                             \
+      tyvec_##TY##_gt_vs(n, f, a, k, out);                                     \
+      break;                                                                   \
+    default:                                                                   \
+      tyvec_##TY##_ge_vs(n, f, a, k, out);                                     \
+      break;                                                                   \
+    }                                                                          \
+  }
+VEC_CMP_S(int16_t, int16)
+VEC_CMP_S(int32_t, int32)
+VEC_CMP_S(int64_t, int64)
+VEC_CMP_S(float, fp32)
+VEC_CMP_S(double, fp64)
+VEC_CMP_S(uint8_t, bool)
+VEC_CMP_S(ty_int128_t, dec128)
+/* A decimal's values order as the integers do. */
+void vec_cmp_s(op_t op, uint32_t n, uint8_t *f, const d64_v *a, d64_v k,
+               uint8_t *out) {
+  vec_cmp_s(op, n, f, &a->v, k.v, out);
+}
+void vec_cmp_s(op_t op, uint32_t n, uint8_t *f, const d128_v *a, d128_v k,
+               uint8_t *out) {
+  vec_cmp_s(op, n, f, &a->v, k.v, out);
 }
 
 /* The scalar operations of two numbers, by op: the error, or TY_OK. */
@@ -603,6 +729,53 @@ bool scalar_skip(slot_t &a, const slot_t &b) {
   return false;
 }
 
+/*
+ * Whether k, the scalar of an operation of a vector and a scalar, settles
+ * every row of the vector a, whose flags and errors are then the result's:
+ * the operation has nothing to compute.
+ * 1. k failed: every row has failed. A row that failed in a too has the
+ *    error of the left operand, k's if k is it (left).
+ * 2. k is null: every row is null. A row that failed in a stays failed.
+ */
+bool scalar_settles(slot_t &a, const slot_t &k, bool left, uint32_t n) {
+  const uint8_t f = k.sflag & (TY_VEC_NULL | TY_VEC_ERROR);
+  if (0 == f) {
+    return false;
+  }
+  // 1. k's error in every row, after a's or in its place.
+  if (f & TY_VEC_ERROR) {
+    std::vector<uint8_t> named = codes_of(n, a.err);
+    if (left) {
+      a.err.clear();
+      named.clear();
+    }
+    for (uint32_t i = 0; i < n; i++) {
+      if (named.empty() || 0 == named[i]) {
+        a.err.push_back({i, k.scode});
+      }
+    }
+  }
+  // 1. and 2. The flags.
+  uint8_t *flags = flags_of(a, n);
+  for (uint32_t i = 0; i < n; i++) {
+    flags[i] |= f;
+  }
+  return true;
+}
+
+/*
+ * The operands of an operation of a vector and a scalar, at a and b on the
+ * stack: put the vector at a, where the result goes, and the scalar at b.
+ * Returns whether the scalar is the left operand.
+ */
+bool vector_first(const instr_t &in, slot_t &a, slot_t &b) {
+  const bool left = scalar_t::left == in.scalar;
+  if (left) {
+    std::swap(a, b);
+  }
+  return left;
+}
+
 /* Fail with a scalar's error. */
 int raise_scalar(const slot_t &s) {
   const uint8_t f = TY_VEC_ERROR;
@@ -707,7 +880,18 @@ int run(ty_run_t *r, uint32_t n, const ty_arg_t *args, ty_result_t *result) {
       slot_t &a = st[sp - 2], &b = st[sp - 1];
       by_type(in.type, [&](auto t) {
         using T = typename decltype(t)::type;
-        if (in.vec) {
+        if (in.vec && scalar_t::none != in.scalar) {
+          const bool left = vector_first(in, a, b);
+          if (!scalar_settles(a, b, left, n)) {
+            const bool clear = a.clear;
+            const int marked =
+                vec_arith_s(in.op, left, n, flags_of(a, n),
+                            static_cast<const T *>(a.values), get<T>(b),
+                            reinterpret_cast<T *>(r->spare.data()), a.err);
+            a.clear = clear && 0 == marked;
+          }
+          take_spare(r, a);
+        } else if (in.vec) {
           const bool clear = a.clear && b.clear;
           const int marked = vec_arith(
               in.op, n, flags_of(a, n), static_cast<const T *>(a.values),
@@ -734,12 +918,21 @@ int run(ty_run_t *r, uint32_t n, const ty_arg_t *args, ty_result_t *result) {
     case op_t::widemul: {
       // Two d64 to their exact product, a d128: it cannot fail.
       slot_t &a = st[sp - 2], &b = st[sp - 1];
-      if (in.vec) {
+      if (in.vec && scalar_t::none != in.scalar) {
+        const bool left = vector_first(in, a, b);
+        if (!scalar_settles(a, b, left, n)) {
+          tyvec_dec64_widemul_vs(
+              n, a.flags.data(), static_cast<const int64_t *>(a.values),
+              get<int64_t>(b),
+              reinterpret_cast<ty_int128_t *>(r->spare.data()));
+        }
+        take_spare(r, a);
+      } else if (in.vec) {
         const bool clear = a.clear && b.clear;
-        tyvec_dec64_widemul(n, flags_of(a, n),
-                            static_cast<const int64_t *>(a.values), flags_b(b),
-                            static_cast<const int64_t *>(b.values),
-                            reinterpret_cast<ty_int128_t *>(r->spare.data()));
+        tyvec_dec64_widemul_vv(
+            n, flags_of(a, n), static_cast<const int64_t *>(a.values),
+            flags_b(b), static_cast<const int64_t *>(b.values),
+            reinterpret_cast<ty_int128_t *>(r->spare.data()));
         tyvec_err_merge(n, a.flags.data(), a.err, b.err);
         take_spare(r, a);
         a.clear = clear;
@@ -758,7 +951,16 @@ int run(ty_run_t *r, uint32_t n, const ty_arg_t *args, ty_result_t *result) {
       slot_t &a = st[sp - 2], &b = st[sp - 1];
       by_type(in.type, [&](auto t) {
         using T = typename decltype(t)::type;
-        if (in.vec) {
+        if (in.vec && scalar_t::none != in.scalar) {
+          const bool left = vector_first(in, a, b);
+          if (!scalar_settles(a, b, left, n)) {
+            // It reads no flag, as below.
+            vec_cmp_s(left ? turned(in.op) : in.op, n, a.flags.data(),
+                      static_cast<const T *>(a.values), get<T>(b),
+                      reinterpret_cast<uint8_t *>(r->spare.data()));
+          }
+          take_spare(r, a);
+        } else if (in.vec) {
           if (!b.clear) {
             ty_bitor_vec(n, flags_of(a, n), b.flags.data(), nullptr);
           }
@@ -798,9 +1000,9 @@ int run(ty_run_t *r, uint32_t n, const ty_arg_t *args, ty_result_t *result) {
         const bool clear = a.clear && b.clear;
         uint8_t *fa = flags_of(a, n);
         if (is_and) {
-          tyvec_bool_and(n, fa, x, flags_b(b), y, out, a.err);
+          tyvec_bool_and_vv(n, fa, x, flags_b(b), y, out, a.err);
         } else {
-          tyvec_bool_or(n, fa, x, flags_b(b), y, out, a.err);
+          tyvec_bool_or_vv(n, fa, x, flags_b(b), y, out, a.err);
         }
         tyvec_err_merge(n, a.flags.data(), a.err, b.err);
         take_spare(r, a);

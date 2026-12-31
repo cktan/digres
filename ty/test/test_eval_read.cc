@@ -71,13 +71,13 @@ std::string read(const std::string &text) {
 TEST_CASE("the reader reads a program into forms, with their places") {
   // 1. The program.
   const std::string text = "(fn [x:i32.v lim:i32]\n"
-                           "  (cmp.gt.i32.v x\n"
+                           "  (cmp.gt.i32.vv x\n"
                            "     (splat.i32 (add.i32 lim 1))))";
   std::vector<form_t> forms;
   REQUIRE(0 == ty_internal::read_forms(text, forms));
   // 2. Its forms.
   REQUIRE(1 == forms.size());
-  CHECK(show(forms[0]) == "(fn [x:i32.v lim:i32] (cmp.gt.i32.v x (splat.i32 "
+  CHECK(show(forms[0]) == "(fn [x:i32.v lim:i32] (cmp.gt.i32.vv x (splat.i32 "
                           "(add.i32 lim #1))))");
   // 3. The places.
   const form_t &fn = forms[0];
@@ -85,7 +85,7 @@ TEST_CASE("the reader reads a program into forms, with their places") {
   CHECK((1 == fn.items[1].line && 5 == fn.items[1].col));
   const form_t &cmp = fn.items[2];
   CHECK((2 == cmp.line && 3 == cmp.col));
-  CHECK((2 == cmp.items[1].line && 17 == cmp.items[1].col));
+  CHECK((2 == cmp.items[1].line && 18 == cmp.items[1].col));
   const form_t &one = cmp.items[2].items[1].items[2];
   CHECK((3 == one.line && 30 == one.col));
   CHECK(form_kind_t::integer == one.kind);

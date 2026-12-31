@@ -2977,7 +2977,7 @@ stamped copy, costs 8 bytes a version. Add an mvcc scenario.
 ### 1.89 An aggregate of a decimal constant fails on a columnar table
 
 **Fixed 2026-12-31 (was P1)**, [`dg/WORKNOTE.md`](dg/WORKNOTE.md)
-step 565. Found by a comparison of the row store, the column
+steps 565 and 569. Found by a comparison of the row store, the column
 store and PostgreSQL at `aa62cf48`, and reproduced in SQL at
 `994463a0`.
 
@@ -2999,13 +2999,16 @@ any decimal expression, a constant too. `read_calc()` in
 [`fx_text.cc`](fx/src/fx_text.cc) refuses a calc that reads no
 column. The plan was chosen by then, so the query failed.
 
-**The fix.** `resolve()` declines a constant, so PostgreSQL's
-executor runs the query, as for a `float8` constant.
+**The fix.** `read_calc()` takes a calc that reads no column, and
+`resolve()` writes the constant as one: `(splat.d64 15)`. So fx
+runs the query. At first (step 565), `resolve()` declined a
+constant, and PostgreSQL's executor ran the query. `sum(1.5)`
+alone still stays off fx: the statement names no column to scan.
 
-**Tests.** `dg/test/fx_decimal.sh` runs six queries over both
-kinds of table, and checks that three stay off fx. It failed
-before the fix. ty, sm and fx cannot express it: the fault was
-in the planner's choice.
+**Tests.** `dg/test/fx_decimal.sh` runs eight queries over both
+kinds of table, and checks that three take fx. It failed before
+the fix. `fx/test/test_dec.cc` runs a calc of a constant. ty and
+sm cannot express it.
 
 ### 1.90 A catalog value over 64 KB is refused
 

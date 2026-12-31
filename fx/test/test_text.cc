@@ -30,14 +30,14 @@ TEST_CASE("fx text: an aggregate plan") {
   // 1.
   fx_plan_t plan =
       compile_ok("(plan [x:i32 z:f64]  ; the source's columns\n"
-                 "  (filter (cmp.lt.i32.v x (splat.i32 20000)))\n"
+                 "  (filter (cmp.lt.i32.vv x (splat.i32 20000)))\n"
                  "  (agg (count) (count z) (sum x) (min z) (max x)))");
 
   // 2.
   REQUIRE(2 == plan.columns.size());
   CHECK(TY_EVAL_I32 == plan.columns[0]);
   CHECK(TY_EVAL_F64 == plan.columns[1]);
-  CHECK("(fn [x:i32.v] (cmp.lt.i32.v x (splat.i32 20000)))" == plan.filter);
+  CHECK("(fn [x:i32.v] (cmp.lt.i32.vv x (splat.i32 20000)))" == plan.filter);
   CHECK(std::vector<int32_t>{0} == plan.filter_cols);
   REQUIRE(5 == plan.aggs.size());
   CHECK(FX_AGG_COUNT_STAR == plan.aggs[0].kind);
@@ -75,11 +75,11 @@ TEST_CASE("fx text: an aggregate plan") {
 TEST_CASE("fx text: an out plan") {
   // 1.
   fx_plan_t plan = compile_ok("(plan [x:i32 y:i64 z:i32]"
-                              " (filter (cmp.lt.i32.v z x))"
+                              " (filter (cmp.lt.i32.vv z x))"
                               " (out z x))");
 
   // 2.
-  CHECK("(fn [x:i32.v z:i32.v] (cmp.lt.i32.v z x))" == plan.filter);
+  CHECK("(fn [x:i32.v z:i32.v] (cmp.lt.i32.vv z x))" == plan.filter);
   CHECK(std::vector<int32_t>{0, 2} == plan.filter_cols);
   CHECK(std::vector<int32_t>{2, 0} == plan.out_cols);
   CHECK(plan.aggs.empty());
@@ -100,7 +100,7 @@ TEST_CASE("fx text: an out plan") {
 TEST_CASE("fx text: a group plan") {
   // 1.
   fx_plan_t plan = compile_ok("(plan [k:i16 b:bool v:i32]"
-                              " (filter (cmp.lt.i32.v v (splat.i32 5)))"
+                              " (filter (cmp.lt.i32.vv v (splat.i32 5)))"
                               " (group [k b] (count) (sum v)))");
 
   // 2.
@@ -143,7 +143,7 @@ TEST_CASE("fx text: errors") {
     const char *msg;
   };
   const bad_t bad[] = {
-      {"(plan [x:i32] (filter (cmp.lt.i32.v x (splat.i32 1))))",
+      {"(plan [x:i32] (filter (cmp.lt.i32.vv x (splat.i32 1))))",
        "1:1: a plan ends with (agg ...), (group ...) or (out ...)"},
       {"(plan [x:i33] (agg (count)))",
        "1:8: a column's type is i16, i32, i64, f32, f64, bool, d64 or d128"},

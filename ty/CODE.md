@@ -22,11 +22,20 @@ nor `TY_VEC_NULL`.
 ### 1.1 The call
 
 - **The name is `tyvec_<type>_<operation>`**, such as
-  `tyvec_int32_add` and `tyvec_bool_not`. A float's type is
+  `tyvec_int32_add_vv` and `tyvec_bool_not`. A float's type is
   `fp32` or `fp64`, as in the scalar `ty_fp32_add`. The type is
   `flag` if the operation reads only the flags:
   `tyvec_flag_isnull`. The prefix keeps it apart from the scalar
   `ty_int32_add`.
+- **An operation of two operands ends with its shape**, a letter
+  for each: `_vv` of two vectors, `_vs` of a vector and a scalar,
+  `_sv` of a scalar and a vector. Write a `_sv` only where the
+  operands cannot change places: sub, div and mod.
+- **A scalar operand goes by value**, with no flag: `(n, flag, a,
+  b, out, err)`. It is neither null nor failed. The caller
+  settles both, as each row then has the same answer.
+- **A `_vs` or a `_sv` is never slower than its `_vv`.** Measure
+  it at `-O2` and `-O3`.
 - **The return is `int`**: 0, or 1 if a row failed and is marked.
   An operation that cannot fail also returns `int`, always 0, so
   that all operations have one shape.
