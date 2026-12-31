@@ -601,13 +601,33 @@ PREPARED record.
 
 1. Record `W0`, the watermark. Then run a full compaction pass
    over every store CF, memtables first.
-2. Every committed version with `commit_ts <= W0` was already in
-   RocksDB when the pass began. The filter visited it with a
+2. Every committed version with `commit_ts <= W0` was first
+   written before the pass began. The filter visited it with a
    watermark at or above `W0`. So it was dropped or stamped.
-3. Once the pass completes, and every iterator created before it
+3. A copy of such a version may go in after the pass, where no
+   filter is sure to visit it. So whoever makes a copy stamps it
+   (the rule below).
+4. Once the pass completes, and every iterator created before it
    began has been released, drop the COMMITTED records with
    `commit_ts <= W0`. An older iterator can still read unstamped
    copies from before the pass.
+
+**A copy carries its stamp.** A chained store copies a version
+that is there already: an update moves CURR to OLD, a rollback
+puts OLD back in CURR, and the row reaper writes CURR again. The
+rule has two parts:
+
+- The copy of a committed version is stamped with its writer's
+  `commit_ts`.
+- That `commit_ts` comes from a status found in the read epoch in
+  which the version was read. After the epoch, the status record
+  may be gone, and the same question gets the answer "dead". So
+  `chain_write()` keeps what `chain_latest()` found, and
+  `chain_restore()` and the row reaper hold an epoch.
+
+Only its own writer copies a version not yet committed. That
+writer then commits above `W0`, so its record stays. A versioned
+store writes each version once, and copies none.
 
 **The watermark at the pass's start matters.** A version with
 `W0 < commit_ts <= gc_watermark_now` may have been kept
@@ -640,8 +660,8 @@ sweep, and nothing else, as the records stay.
 
 ### 8.3 Read epochs
 
-Step 3 of §8.1 uses two read-epoch counters, `db_t::readers[2]`,
-chosen by the low bit of `db_t::read_epoch`.
+Step 4 of §8.1, the delete, uses two read-epoch counters,
+`db_t::readers[2]`, chosen by the low bit of `db_t::read_epoch`.
 
 A reader enters before it opens an iterator (`db_read_enter()`):
 
@@ -651,7 +671,8 @@ A reader enters before it opens an iterator (`db_read_enter()`):
    step 1.
 
 It leaves once it is done resolving what it read
-(`db_read_leave()`). The readers are a point read, a write's
+(`db_read_leave()`). A status must not be asked for again after
+that: keep the answer. The readers are a point read, a write's
 existence check, a chained or batch read, and a cursor for its
 whole life.
 
@@ -872,7 +893,10 @@ Paths are relative to `sm1/`.
   cursor each queue a dead version they pass, and GC puts it
   back with no compaction. GC harvests what no snapshot of a
   chained store needs. GC drops unlinked OLD entries, and the
-  sweep keeps chained reads right.
+  sweep keeps chained reads right. A sweep between a write's read
+  and its copy loses no row, whether the write commits, aborts or
+  is rolled back. A rollback stamps both copies of the version it
+  puts back, or fails if it cannot read the status.
 - **`test/test_2pc.cc`.** A prepared drop commits by gid after a
   restart, and its CF goes once the watermark passes.
 - **`test/test_temp.cc`.** With a commit cache of one entry, the

@@ -35,6 +35,11 @@ using namespace sm1_internal;
 
 namespace sm1_internal {
 
+#ifndef NDEBUG
+/* The test hook of a copy; see chain.h. */
+std::atomic<copy_hook_fn> g_copy_hook{nullptr};
+#endif
+
 /*
  * Queue storeid's chained key for the row reaper, if v, its CURR
  * version that a reader sees, has a prev and is settled: committed at
@@ -377,19 +382,16 @@ void pin_checked(checked_t &c, sm1::rawpin_t *pin) {
 }
 
 /*
- * Stamp v, a version a write copies, with its own writer's commit_ts if
- * that writer has committed. The copy goes into the memtable now, and a
- * CF:txn sweep may have stamped the original already, to delete the
- * writer's status record next (../GC.md §1): unstamped, the copy
- * would then read as aborted. A writer in flight, aborted, or of unknown
- * fate leaves the copy as it was.
+ * Stamp v, a version a write or a rollback copies, with commit_ts, its own
+ * writer's, or leave it as it is if that is 0: its writer has not
+ * committed. The copy goes into the memtable now, and a CF:txn sweep may
+ * have stamped the original already, to delete the writer's status record
+ * next: unstamped, the copy would then read as aborted. So commit_ts must
+ * come from a status found in the read epoch in which v was read. Asked
+ * for again after it, the record may be gone (../GC.md §8.3).
  */
-static void stamp_copy(db_t *db, chain_version_t *v) {
-  if (v->flags & version_stamped) {
-    return;
-  }
-  uint64_t commit_ts;
-  if (XCT_COMMITTED == xct_status(db, v->xid, &commit_ts)) {
+static void stamp_copy(chain_version_t *v, uint64_t commit_ts) {
+  if (commit_ts != 0 && !(v->flags & version_stamped)) {
     v->flags |= version_stamped;
     v->commit_ts = commit_ts;
   }
@@ -562,14 +564,15 @@ int chain_write(sm1::session_t *s, uint64_t storeid, write_op_t op,
   // A move of sm's own changed no row: first-committer-wins judges
   // the version under it (../COLSTORE.md §10.2). A moved-in version
   // the snapshot does not see is told to the caller, once the write
-  // is done.
+  // is done. c.commit_ts stays the version's own: it stamps the copy.
   const bool over_moved_in = c.moved_in && c.commit_ts > s->snapshot_ts;
+  uint64_t conflict_ts = c.commit_ts;
   if (c.sealed &&
-      0 != chain_under_commit_ts(s, st, c.sealed_prev, &c.commit_ts)) {
+      0 != chain_under_commit_ts(s, st, c.sealed_prev, &conflict_ts)) {
     return -1;
   }
   // Something committed after we began (../ROWSTORE.md §4.4).
-  if (c.commit_ts > s->snapshot_ts) {
+  if (conflict_ts > s->snapshot_ts) {
     if (s->level == sm1::xctlevel_t::read_committed) {
       if (!inserting && !lock_has_latest(s, storeid, key)) {
         // Keep the key locked until the re-read and the repeated
@@ -635,6 +638,12 @@ int chain_write(sm1::session_t *s, uint64_t storeid, write_op_t op,
   nv.wts = wts;
   nv.seq = seq;
   nv.payload = erasing ? rocksdb::Slice() : data;
+#ifndef NDEBUG
+  // A test's stand-in for what may run between the read and the copy.
+  if (copy_hook_fn hook = g_copy_hook.load()) {
+    hook(s->db);
+  }
+#endif
   rocksdb::WriteBatch batch;
   uint64_t bytes = 0;
   if (c.have_head && !c.head_dead) {
@@ -644,7 +653,9 @@ int chain_write(sm1::session_t *s, uint64_t storeid, write_op_t op,
     // deletes what it names (../ROWSTORE.md §3.5).
     const uint64_t id = wts;
     chain_version_t moved = c.head;
-    stamp_copy(s->db, &moved);
+    stamp_copy(&moved, c.commit_ts);
+    // No sweep's pass is sure to visit the copy: another's has its stamp.
+    assert((moved.flags & version_stamped) || moved.xid == s->xid);
     moved.displaced = s->xid;
     batch_put(batch, st, old_key(id), chain_value(moved, true), bytes);
     nv.prev = id;
@@ -672,7 +683,8 @@ int chain_write(sm1::session_t *s, uint64_t storeid, write_op_t op,
     }
     if (c.found && c.at != 0) {
       chain_version_t hid = c.version;
-      stamp_copy(s->db, &hid);
+      stamp_copy(&hid, c.commit_ts);
+      assert((hid.flags & version_stamped) || hid.xid == s->xid);
       hid.flags &= ~chain_displaced_stamped;
       hid.displaced = s->xid;
       batch_put(batch, st, old_key(c.at), chain_value(hid, true), bytes);
@@ -1447,6 +1459,10 @@ int chain_restore(db_t *db, const store_t &st, rocksdb::Slice key, uint64_t xid,
   auto undone = [&](const chain_version_t &v) {
     return !(v.flags & version_stamped) && v.xid == xid && v.seq > seq_above;
   };
+  // Hold a read epoch until the kept version's status is resolved: the
+  // CF:txn sweep waits for it.
+  uint64_t epoch = db_read_enter(db);
+  defer { db_read_leave(db, epoch); };
   chain_version_t v;
   rocksdb::PinnableSlice buf;
   int r = get_curr(st, key, &buf, &v);
@@ -1477,13 +1493,32 @@ int chain_restore(db_t *db, const store_t &st, rocksdb::Slice key, uint64_t xid,
     }
     id = keep.prev;
   }
+  // The kept version's commit_ts, for its copies; 0 if it has its stamp, or
+  // its writer has not committed. In doubt, put nothing back.
+  uint64_t keep_ts = 0;
+  if (found && !(keep.flags & version_stamped)) {
+#ifndef NDEBUG
+    // Let a test start a sweep after the OLD read but before the lookup.
+    if (copy_hook_fn hook = g_copy_hook.load()) {
+      hook(db);
+    }
+#endif
+    uint64_t ts;
+    xct_state_t state = xct_status(db, keep.xid, &ts);
+    if (XCT_ERROR == state) {
+      return -1;
+    }
+    if (XCT_COMMITTED == state) {
+      keep_ts = ts;
+    }
+  }
   rocksdb::WriteBatch batch;
   uint64_t bytes = 0;
   if (found) {
     // The version kept goes back to CURR, its own prev unchanged, as
     // CURR holds it: none of OLD's flags.
     chain_version_t back = keep;
-    stamp_copy(db, &back);
+    stamp_copy(&back, keep_ts);
     back.flags &= ~(chain_unlinked | chain_displaced_stamped);
     back.displaced = 0;
     batch_put(batch, st, curr_key(key), chain_value(back, false), bytes);
@@ -1508,6 +1543,11 @@ int chain_restore(db_t *db, const store_t &st, rocksdb::Slice key, uint64_t xid,
         return -1;
       }
       if (r == 0) {
+        // The last one passed is the kept version's: a reader on its way
+        // to it needs the stamp too.
+        if (found && id == passed.back()) {
+          stamp_copy(&gone, keep_ts);
+        }
         gone.flags |= chain_unlinked;
         gone.displaced = now;
         batch_put(batch, st, old_key(id), chain_value(gone, true), bytes);

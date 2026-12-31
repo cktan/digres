@@ -517,8 +517,9 @@ Given a version's `xid`, a reader determines the writer's fate in
 this order:
 
 0. If the version's header carries a stamped `commit_ts`, it
-   committed then. Only the compaction filter writes a stamp, and
-   only for committed versions (GC.md). A stamp is authoritative.
+   committed then. The compaction filter writes a stamp, and so
+   does whoever copies a chained version (GC.md §8.1), and only
+   for committed versions. A stamp is authoritative.
    It must be checked first: once the `CF:txn` record is swept,
    it is the only evidence of the commit. The caller checks it,
    and its own xid, before `xct_status()`.

@@ -86,6 +86,14 @@ std::string old_key(uint64_t id);
 struct db_t;
 using reap_hook_fn = void (*)(db_t *db);
 extern std::atomic<reap_hook_fn> g_reap_hook;
+
+/*
+ * In debug builds, chain_write() calls this hook before copying to OLD.
+ * chain_restore() calls it before resolving an unstamped OLD version.
+ * Both hold the key's latch (ISSUE.md 1.91). nullptr calls none.
+ */
+using copy_hook_fn = void (*)(db_t *db);
+extern std::atomic<copy_hook_fn> g_copy_hook;
 #endif
 
 } // namespace sm1_internal

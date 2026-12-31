@@ -3040,21 +3040,43 @@ PostgreSQL stores such a value out of line.
 
 ### 1.91 A committed row can read as aborted
 
-**In progress (P2), found 2026-12-31 by reading `sm/` at
-`aa62cf48`, not reproduced.** The damage is a wrong result, but the window is
-very small. `chain_restore()`, called from `rollback()` in
-[`xct.cc`](sm/sm1/src/xct.cc), and `stamp_copy()`, called from
-`chain_write()` in [`chain.cc`](sm/sm1/src/chain.cc), ask for the
-status of a version's writer outside a read epoch.
+**Fixed 2026-12-31 (was P2), found by reading `sm/` at
+`aa62cf48`, then reproduced in a unit test, and by threads with
+no hook.** [`MVCC_BUG.md`](MVCC_BUG.md) is the full report. An
+update or a delete of a committed row could make that row's old
+version read as aborted:
 
-The `CF:txn` sweep can delete that status between the read of the
-version and the question. The copy is then written with no stamp,
-and with an xid that has no record. Such a version reads as
-aborted.
+- If the write committed, an older snapshot did not see the row.
+- If it aborted, or a savepoint undid it, the committed row was
+  lost to every reader. A GC run then deleted it.
 
-**What closes it.** Hold `db_read_enter` around both.
-`chain_write()` is a hot path, so measure it first. Add a unit
-test with a hook that sweeps in the window.
+**Cause.** `chain_write()` copies the old version to an OLD key,
+and must stamp the copy, as the `CF:txn` sweep's pass may be over
+([`GC.md`](sm/GC.md#81-the-argument) §8.1). It asked for the
+writer's status a second time, after its read epoch had ended. A
+sweep could delete the status record in between, and the writer
+could leave the commit cache. The answer was then "dead", and the
+copy was written unstamped.
+
+**Fix.** The copy is stamped with the `commit_ts` that
+`chain_latest()` found inside its epoch. The hot path has one
+status lookup less. The conflict check of a sealed version uses a
+timestamp of its own. `chain_restore()` holds a read epoch, fails
+if it cannot read the status, and stamps the unlinked OLD entry
+too. An assertion checks each copy a write makes.
+
+**A row already lost stays lost.** Nothing finds out if a
+database lost one.
+
+**Tests.** `sm/sm1/test/test_chain.cc`: a sweep that overlaps an
+update or a delete (the debug build's `g_copy_hook`), a rollback
+that puts an unstamped version back, and a write over a moved-in
+version. Each fails with its part of the fix removed. With no
+hook, 200 writers, sweeps without a pause, a commit cache of 2
+entries and a lease of 7 timestamps lost 523 rows in 50,434 tries
+before the fix, and none in 39,603 after it. mvcc, rel and
+`dg/test` cannot place a sweep inside a write, so they cannot
+express it.
 
 ### 1.92 `finish_drops()` can drop a column family without its lock
 
@@ -8360,6 +8382,34 @@ failed then, and the checks saw no failure.
 
 **Fix.** The test puts its library in front of the preload that
 `DIGRES` names, if it names one.
+
+### dg issue 145: a `statement_timeout` did not stop an fx spill, once
+
+**Open, found 2026-12-31 while testing issue 1.91. Seen once, and
+not reproduced; the cause is not known.** The step of
+[fx_scan.sh](dg/test/fx_scan.sh) that cancels a spill with a
+timeout failed with "no timeout of 500ms", in a run of every
+part's suite at once.
+
+- **What happened.** `SELECT x, count(*), ... FROM fx_spill GROUP
+  BY x` ran to its end under a `statement_timeout` of 500 ms. Its
+  spill files span 3.3 s in the server's log, so the query was
+  not too fast for the timeout.
+- **What it normally does.** With no timeout it takes 1.9 s. The
+  timeout fired in 516 of 516 runs on the same data, six at a
+  time. `fx_scan` alone passed, and so did a second run of the
+  whole dg suite.
+- **Issue 1.91's fix is not known to be the cause.** The query
+  only reads a columnar table, and the fix changes writes and
+  rollbacks of chained rows. `main` was not tested for it.
+- **Why it matters.** A timeout or a cancel that is lost leaves a
+  statement running that the user meant to stop.
+
+**What closes it.** Run the check in a loop beside the other
+suites until it fails again, with a log line where the timer
+fires and where the backend's thread takes the interrupt. That
+tells a timer that did not fire from an interrupt that was
+dropped on the way through fx. Then fix the one at fault.
 
 ## 4. RocksDB: known issues
 

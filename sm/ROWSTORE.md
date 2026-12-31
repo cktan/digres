@@ -526,7 +526,9 @@ A write that copies a version also stamps the copy if its writer
 committed (`stamp_copy`). The copy goes into the memtable now,
 and a sweep may have stamped the original and may delete the
 status record next. Unstamped, the copy would then read as
-aborted.
+aborted. The stamp is the `commit_ts` that the check found in its
+read epoch (`checked_t::commit_ts`). The write does not ask for
+the status again, as the record may be gone by then (GC.md §8.1).
 
 ### 3.8 Bulk load
 
