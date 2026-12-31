@@ -7741,13 +7741,13 @@ and mvcc cannot express it: the entry is dg's to forget.
 
 **What remains.**
 
-- An entry that an older build left stays. Its role can be
-  dropped only in that entry's database, if no other database has
-  one.
+- An entry that an older build left stays until `DROP OWNED BY`
+  its role runs in that database (dg issue 142).
 - A `REPEATABLE READ` or `SERIALIZABLE` drop misses a sequence
   that `ALTER SEQUENCE ... OWNED BY` gave to the table after its
   snapshot. `sm` drops it after the commit
-  ([`sm/SEQUENCE.md`](sm/SEQUENCE.md) §3.5), and its entry stays.
+  ([`sm/SEQUENCE.md`](sm/SEQUENCE.md) §3.5), and its entry stays
+  in the same way.
 
 ### dg issue 141: `GRANT ... ON ALL TABLES IN SCHEMA` fails
 
@@ -7780,16 +7780,36 @@ layers have no SQL.
 
 ### dg issue 142: `DROP OWNED BY` leaves an entry whose object is gone
 
-**Open (P3), in progress since 2026-12-31. Found during the fix
-of dg issue 140.** An entry of `pg_object` can name an object
-that no longer exists: an older build left it (dg issue 140), or
-a crash between the two commits of a `DROP` did
-([`aa/ROLE.md`](aa/ROLE.md) §3). `DROP OWNED BY` passes over such
-an entry. `DROP ROLE` in another database counts it, and refuses.
-With one in each of two databases, no command can drop the role.
+**Fixed 2026-12-31 (was P3). Found during the fix of dg issue
+140.** An entry of `pg_object` can name an object that no longer
+exists: an older build left it (dg issue 140), or a crash between
+the two commits of a `DROP` did ([`aa/ROLE.md`](aa/ROLE.md) §3).
+`DROP OWNED BY` passed over such an entry. `DROP ROLE` in another
+database counted it, and refused. With one in each of two
+databases, no command could drop the role.
 
-**What closes it.** `DROP OWNED BY` removes the entries of its
-database that name the role and whose object is gone.
+**Fix.** `DROP OWNED BY` removes the entries of its database that
+name the role and whose object is gone, as `entry_is_dead()` says.
+It waits out a commit in flight first. An entry is written after
+its object is committed, and an oid is never reused, so an object
+not found is gone for good.
+
+**To drop a role that is stuck**, in each database that the
+`DETAIL` of `DROP ROLE` names:
+
+```sql
+reassign owned by r to other;   -- to keep its objects
+drop owned by r;
+```
+
+Then `drop role r` works in any database.
+
+**Test.** `dg/test/drop_owned_dead.sh`, in `server.sh`. sm, aa and
+mvcc cannot express it: whether the object is gone is dg's to ask.
+
+**What remains.** Nothing looks for dead entries unless a role is
+dropped. Each is a row in `pg_global` that does no harm until
+then.
 
 ## 4. RocksDB: known issues
 

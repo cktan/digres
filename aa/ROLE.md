@@ -167,8 +167,8 @@ database, which comes from the sequence `sm3.oid`
 ([`../sm/CATALOG.md`](../sm/CATALOG.md)). So an entry left behind
 for a
 dropped object or database, by a crash between its two
-commits, names nothing and can never name a new one; it is
-swept, not trusted.
+commits, names nothing and can never name a new one.
+`DROP OWNED BY` the role that it names removes it.
 
 **An object with no entry is its database's owner's**, with
 PostgreSQL's default privileges, and a database with no owner
@@ -220,8 +220,9 @@ the two, so they are written at the database's commit
   the object falls to its database's owner, which fails
   closed for its creator, not open for anyone else.
 - **A dropped object's entries are removed after its drop
-  commits**; a crash leaves them, naming nothing, to be
-  swept. `DROP DATABASE` removes its `dbid`'s.
+  commits**; a crash leaves them, naming nothing, until
+  `DROP OWNED BY` removes them. `DROP DATABASE` removes its
+  `dbid`'s.
 - **`GRANT`, `REVOKE` and `ALTER ... OWNER TO` on an object**
   run in a transaction block, as a migration script asks, and
   are written at the database's commit as the owner is: a

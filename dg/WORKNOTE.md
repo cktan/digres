@@ -15261,3 +15261,16 @@ measures of the moves into ty, steps 458 to 464.
 - **PostgreSQL** tries again too, but not if the process was out
   of descriptors. digres does in that case also.
 - **Test**: `test/log_rotate.sh`.
+
+## 562. DROP OWNED BY removes an entry whose object is gone
+
+- **Was**: `drop_owned()` passed over an entry of `pg_global` whose
+  object is gone. `DROP ROLE` in another database counted it, and
+  refused (dg issue 142 in ISSUE.md).
+- **Now**: `entry_is_dead()` finds it, and `pg_global_forget()`
+  removes it. `pg_global_settle()` first waits out a commit in
+  flight.
+- **Only user objects**, of oid `FirstNormalObjectId` or more: sm
+  says whether one is there, in its catalog as it is now.
+- **Test**: `test/drop_owned_dead.sh`. It leaves a dead entry by a
+  `REPEATABLE READ` drop that misses a sequence (step 560).

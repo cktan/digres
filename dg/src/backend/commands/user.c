@@ -1433,17 +1433,36 @@ static void refuse_pinned(Oid roleid, const char *message) {
 }
 
 /*
+ * Whether the object that the entry o, of this database, names is gone: a
+ * crash between the two commits of its drop left the entry, or an older
+ * build did (aa/ROLE.md section 3).  An entry is written after its object
+ * is committed, an oid is never reused, and a user object is looked up in
+ * sm's catalog as it is now, so one not found is gone for good.
+ */
+static bool entry_is_dead(const pg_global_object_t &o) {
+  if (o.objid < FirstNormalObjectId)
+    return false;
+  if (RelationRelationId == o.classid)
+    return '\0' == get_rel_relkind(o.objid);
+  return NamespaceRelationId == o.classid &&
+         NULL == get_namespace_name(o.objid);
+}
+
+/*
  * DROP OWNED's, as PostgreSQL's shdepDropOwned() does from pg_shdepend,
  * from pg_global's entries (aa/ROLE.md section 4): of each role of
  * roleids, revoke what an ACL grants it, in this database and on the
  * databases; delete the memberships it granted; and drop what it owns in
  * this database, its relations, the newest first, then its schemas.  A
  * temporary object's owner is the session's alone, and none is dropped.
+ * An entry of this database whose object is gone is removed.
  */
 static void drop_owned(List *roleids, DropBehavior behavior) {
   uint64_t dbid = pg_global_dbid(MyDatabaseId);
   std::vector<Oid> relations, schemas;
 
+  /* Wait out a commit in flight: its entries come after its objects. */
+  pg_global_settle();
   foreach_oid(roleid, roleids) {
     std::vector<pg_global_object_t> owned, granted;
     std::shared_ptr<const pg_global_roles_t> all = pg_global_roles();
@@ -1457,6 +1476,8 @@ static void drop_owned(List *roleids, DropBehavior behavior) {
 
         if (NULL != get_database_name(dboid))
           RemoveRoleFromObjectACL(roleid, DatabaseRelationId, dboid);
+      } else if (dbid == o.dbid && entry_is_dead(o)) {
+        pg_global_forget(dbid, o.objid);
       } else if (dbid == o.dbid &&
                  (RelationRelationId == o.classid
                       ? '\0' != get_rel_relkind(o.objid)
@@ -1466,10 +1487,15 @@ static void drop_owned(List *roleids, DropBehavior behavior) {
     for (const pg_global_member_t &m : all->members)
       if (m.grantor == roleid)
         pg_global_delete_member(m.oid);
-    for (const pg_global_object_t &o : owned)
-      if (dbid == o.dbid && InvalidOid != o.objid)
+    for (const pg_global_object_t &o : owned) {
+      if (dbid != o.dbid || InvalidOid == o.objid)
+        continue;
+      if (entry_is_dead(o))
+        pg_global_forget(dbid, o.objid);
+      else
         (NamespaceRelationId == o.classid ? schemas : relations)
             .push_back(o.objid);
+    }
   }
   CommandCounterIncrement();
 

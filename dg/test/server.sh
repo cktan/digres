@@ -7227,6 +7227,8 @@ source test/drop_role_race.sh
 source test/grant_all.sh
 # A sequence dropped with its table leaves no entry in pg_global.
 source test/owned_sequence.sh
+# DROP OWNED BY removes an entry whose object is gone.
+source test/drop_owned_dead.sh
 # Check a check constraint against rows committed after the snapshot.
 source test/check_rr_validate.sh
 # Check a foreign key's rows while other sessions write both tables.
