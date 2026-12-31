@@ -3058,17 +3058,22 @@ test with a hook that sweeps in the window.
 
 ### 1.92 `finish_drops()` can drop a column family without its lock
 
-**In progress (P2), found 2026-12-31 by reading `sm/` at
-`aa62cf48`, not reproduced.** `finish_drops()` in
-[`catalog.cc`](sm/sm1/src/catalog.cc) ignores the results of
-`begin()` and of `lock_store(X)`. A cancel that is pending while
-a GC run holds IX ends the wait for X, and the column family is
-dropped anyway. Its own comment says the harm: a write to a
-dropped column family fails the whole RocksDB write group, with
-another session's commit record in it.
+**Fixed 2026-12-31 (was P2), found by reading `sm/` at
+`aa62cf48`, then reproduced in a unit test.** `finish_drops()` in
+[`catalog.cc`](sm/sm1/src/catalog.cc) ignored the results of
+`begin()` and of `lock_store(X)`. A cancel that came while a GC
+run held IX ended the wait for X, and the column family was
+dropped anyway. The run's next write to it then failed the whole
+RocksDB write group, with another session's commit record in it.
 
-**What closes it.** If the lock fails, leave the store on the
-queue for GC, which takes what is left there already.
+**Fix.** A store whose X is not had is left on the GC's queue,
+where its commit put it. The GC worker drops it in its next run,
+once no snapshot is older than the drop. The call returns 0, as
+the drop is committed.
+
+**Tests.** `sm/sm1/test/test_gc.cc`: an interrupt during a GC
+run's IX. It fails on the old code. mvcc, rel and `dg/test`
+cannot hold a GC run open, so they cannot express it.
 
 ### 1.93 A seek of a tree index cursor can miss rows
 

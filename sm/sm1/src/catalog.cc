@@ -317,7 +317,10 @@ int sm1::rmstore(sm1::session_t *session, uint64_t storeid, bool locked) {
  *    finds the store gone. A write to a dropped column family fails, and
  *    RocksDB fails the whole write group with it, a commit record's too.
  *    The X is taken in a transaction of the session's own for the
- *    locks, as a session's close does for its temporary stores.
+ *    locks, as a session's close does for its temporary stores. A store
+ *    whose X is not had, as an interrupt ended the wait for it, stays on
+ *    the GC's queue, where its commit put it: the GC worker drops it
+ *    between its own writes.
  * 2. Erase the session's own cached handles of them.
  * 3. Wait until each handle's last copy is destroyed: RocksDB deletes
  *    a dropped column family's files then, in that thread. Go on without
@@ -338,8 +341,9 @@ int sm1::finish_drops(sm1::session_t *session) {
   std::vector<std::pair<uint64_t, std::shared_ptr<std::atomic<bool>>>> waits;
   for (auto &[storeid, flag] : due) {
     std::shared_ptr<std::atomic<bool>> gone;
-    if (session->active) {
-      lock_store(session, storeid, sm1::SM_LOCKMODE_EX, false);
+    if (!session->active ||
+        lock_store(session, storeid, sm1::SM_LOCKMODE_EX, false) != 0) {
+      continue; // the GC's to drop
     }
     if (db_drop_store_cf(session->db, storeid, &gone) != 0) {
       rc = -1;
