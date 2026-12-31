@@ -3046,8 +3046,8 @@ test with a hook that sweeps in the window.
 
 ### 1.92 `finish_drops()` can drop a column family without its lock
 
-**Open (P2), found 2026-12-31 by reading `sm/` at `aa62cf48`, not
-reproduced.** `finish_drops()` in
+**In progress (P2), found 2026-12-31 by reading `sm/` at
+`aa62cf48`, not reproduced.** `finish_drops()` in
 [`catalog.cc`](sm/sm1/src/catalog.cc) ignores the results of
 `begin()` and of `lock_store(X)`. A cancel that is pending while
 a GC run holds IX ends the wait for X, and the column family is
