@@ -95,3 +95,31 @@ Check the plans after a change to the planner.
   writes most changed pages at a checkpoint, so a run of 60 s
   can miss them.
 - Compare runs of one machine only.
+
+## 6. Memory over time
+
+[`memory/`](memory/) looks for leaks of memory, file descriptors
+and threads. It does not compare with PostgreSQL.
+
+```
+make -C dg release -j4
+bench/rowstore/memory/run.sh tpcb
+bench/rowstore/memory/run.sh select1
+bench/rowstore/memory/run.sh read-pk
+bench/rowstore/memory/floors.sh
+```
+
+- `run.sh` samples the server each second for 10 minutes, and
+  draws two graphs. `tpcb` keeps 8 clients connected. The other
+  two connect, run one query and disconnect, in a loop.
+- `run.sh` adds a line to
+  [`memory/history.tsv`](memory/history.tsv). Compare the lines
+  of one machine only.
+- A curve of `tpcb` that rises is not proof of a leak: memtables
+  fill, and `malloc` keeps free pages.
+- `floors.sh` gives the proof. It prints the memory in use after
+  each of 12 rounds, with the memtables flushed. It takes 40
+  minutes.
+
+The last results are in
+[`20261231-rowstore-memory.md`](../results/20261231-rowstore-memory.md).

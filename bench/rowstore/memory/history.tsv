@@ -1,0 +1,5 @@
+date	commit	machine	mode	secs	scale	shared_buffers	tps	start_mb	middle_mb	end_mb	kb_per_min	fds_first	fds_last	threads_first	threads_last
+2026-12-31	17095d46	aarch64-4cpu	tpcb	600	10	256MB	1645	76.5	491.0	571.7	13367.5	54	40	18	17
+2026-12-31	17095d46	aarch64-4cpu	select1	600	10	256MB	2961	76.5	78.6	78.6	0.0	39	39	17	17
+2026-12-31	17095d46	aarch64-4cpu	read-pk	600	10	256MB	2274	74.5	222.0	222.0	0.0	39	39	18	17
+2026-12-31	17095d46	aarch64-4cpu	tpcb	2400	10	256MB	1779	74.8	559.7	626.4	1638.9	54	42	18	17

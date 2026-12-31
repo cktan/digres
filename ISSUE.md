@@ -2850,6 +2850,33 @@ concerned: it links `libty-release.a`.
 either: ty's plain library would then be built under the
 sanitizer.
 
+### 1.85 `malloc` keeps free pages, and the server grows
+
+**Open (P3), found 2026-12-31 by `bench/rowstore/memory/`.**
+Under `tpcb-like` with 8 clients the server's memory grows, but
+the memory in use does not. It is not a leak.
+
+| At rest, after 3.1 million transactions | In use | PSS |
+|---|--:|--:|
+| glibc's default | 287 MB | 423 MB |
+| `MALLOC_ARENA_MAX=2` | 291 MB | 290 MB |
+
+- The difference is free pages in `malloc`'s arenas, which
+  `malloc_trim()` does not give back. It grew by steps, and no
+  ceiling was seen.
+- glibc makes up to 8 arenas for each core, 32 here. The likely
+  cause is that memtables and other long-lived blocks lie among
+  short-lived ones in many arenas. This is not proved.
+
+**Fix, not decided.** Limit the arenas at the start of the
+server, with `mallopt(M_ARENA_MAX, n)`. The speed was the same
+with 8 clients. More sessions wait more for an arena's lock, so
+measure 64 clients first. Until then, `MALLOC_ARENA_MAX=2` in the
+server's environment does the same.
+
+Figures:
+[`20261231-rowstore-memory.md`](bench/results/20261231-rowstore-memory.md).
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.

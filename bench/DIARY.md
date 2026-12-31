@@ -25,6 +25,26 @@ figures are in the results file that the entry links.
 
 - Find why the p99 of `update` at 64 clients rose.
 
+## 2026-12-31: the row store's memory over time
+
+- **Code:** `main` at `17095d46`.
+- **Figures:**
+  [`results/20261231-rowstore-memory.md`](results/20261231-rowstore-memory.md).
+
+### What we learned
+
+- No leak was found: not in 1.8 million connections, and not in
+  3.1 million `tpcb-like` transactions. Descriptors and threads
+  do not grow.
+- Under `tpcb-like` the process still grows, because `malloc`
+  keeps free pages in its arenas. After 3.1 million transactions
+  the PSS at rest is 423 MB, of which 287 MB is in use.
+- With `MALLOC_ARENA_MAX=2` it is 290 MB, at the same speed.
+
+### Next
+
+- Measure two and four arenas with 64 clients (issue 1.85).
+
 ## 2026-12-30: CREATE TABLE as tables accumulate
 
 - **Code:** `main` at `827568de`, `sm/rel` alone.
