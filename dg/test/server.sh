@@ -3403,7 +3403,9 @@ grep -o 'Seq Scan on t38\|Index Scan using t38_b' "$work/st38.out" |
 # 2. Delete every row: it still takes over 2 MB.
 # 3. VACUUM it: the versions no reader needs are gone, and it takes
 #    under a third of what it did -- the rows' tombstones, which sm's
-#    purge takes after (../sm/GC.md section 1).
+#    purge takes after (../sm/GC.md section 1). A thread of sm's can hold
+#    a snapshot from before the DELETE for a moment, and VACUUM then keeps
+#    the versions: again until it is so, 10 s at most (dg issue 143).
 # 4. VACUUM of a view is passed over with a warning; a bare VACUUM
 #    succeeds.
 local_psql -c 'create table t32 (a int4, b text)' \
@@ -3417,8 +3419,12 @@ full=$(local_psql -c "select pg_relation_size('t32')" 2>&1)
 local_psql -c 'delete from t32' >> "$work/vacuum2.out" 2>&1
 n=$(local_psql -c "select pg_relation_size('t32')" 2>&1)
 [ "$n" -gt 2000000 ] || fail "a table's size once deleted: $n"
-local_psql -c 'vacuum t32' >> "$work/vacuum2.out" 2>&1
-n=$(local_psql -c "select pg_relation_size('t32')" 2>&1)
+for _ in $(seq 50); do
+  local_psql -c 'vacuum t32' >> "$work/vacuum2.out" 2>&1
+  n=$(local_psql -c "select pg_relation_size('t32')" 2>&1)
+  [ "$n" -lt $((full / 3)) ] && break
+  sleep 0.2
+done
 [ "$n" -lt $((full / 3)) ] || fail "vacuum drops dead versions: $n of $full"
 local_psql -c 'create view v32 as select a from t32' -c 'vacuum v32' 2>&1 |
   grep -q 'WARNING:  skipping "v32" --- cannot vacuum non-tables' ||

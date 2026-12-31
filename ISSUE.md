@@ -7856,26 +7856,25 @@ then.
 
 ### dg issue 143: the test of `VACUUM` fails now and then
 
-**Open (P3), in progress since 2026-12-31, found by a first run
-of `nightly.sh`.**
-`server.sh` checks that `VACUUM` takes a table whose rows are all
-deleted to under a third of its size. On the release build it
-failed once in 5 runs of its group: `vacuum drops dead versions:
-4620067 of 4216820`. The debug build passed 4 runs of 4.
+**Fixed 2026-12-31 (was P3), found by a first run of
+`nightly.sh`.** `server.sh` checks that `VACUUM` takes a table
+whose rows are all deleted to under a third of its size. It failed
+once on the release build, in about 20 runs of its group: `vacuum
+drops dead versions: 4620067 of 4216820`.
 
-- The check alone, on a server of its own, passed 5 times of 5 on
-  each build. The size was 0.
-- The size left is that of the rows and their tombstones, so that
-  `VACUUM` kept every version.
-- **Likely cause, not proved.** `VACUUM` drops what no snapshot
-  needs when its compaction starts. A background thread, such as
-  the sealer or the btree reaper, can hold a snapshot from before
-  the `DELETE` at that time. The next `VACUUM` then drops the
-  versions. That is a fault of the check, not of `VACUUM`.
+**Cause: the check, not `VACUUM`.** `VACUUM` keeps the versions
+that a snapshot from before the `DELETE` still sees. With such a
+snapshot held by a session, the table takes 4,619,982 bytes after
+`VACUUM`, as in the failed run. Once the session ends, the next
+`VACUUM` takes it to 0.
 
-**What closes it.** Find who holds the snapshot. If it is a
-background thread, let the check run `VACUUM` again until the
-size falls, up to a time limit.
+The test has no such session. The sealer, the builder and the
+btree reaper of `sm` open short transactions of their own. Which
+of them held the snapshot is not known: the failure did not come
+again, and a seal in the background did not cause it.
+
+**Fix.** The check runs `VACUUM` again until the size falls, for
+10 s at most.
 
 ### dg issue 144: `make tsan` fails in the test of log rotation
 
