@@ -1857,9 +1857,8 @@ bool g_copy_evicts = false;
 std::atomic<int64_t> g_copy_sweep{-2};
 
 /*
- * A copy hook that runs once what a race would put there: a CF:txn sweep
- * from start to end, and lookups by others that push the version's writer
- * out of the commit cache.
+ * Simulate a sweep and cache eviction at a copy. The sweep can stay
+ * pending while a rollback holds its read epoch.
  */
 void sweep_in_copy(db_t *db) {
   g_copy_hook = nullptr;
@@ -1984,6 +1983,29 @@ TEST_CASE("a rollback stamps both copies of the version it puts back, or "
     put(record);
     REQUIRE(sm1::abort(f.s) == 0);
     CHECK(read_one(f.s, c, "k") == "v1");
+  }
+  SUBCASE("a sweep waits for rollback to resolve the OLD version") {
+    // Verify that rollback keeps the writer's status until it stamps v1.
+    // 1. Start a sweep after rollback reads OLD.
+    // 2. Evict the writer before rollback checks its status.
+    // 3. Check that the sweep waits for the read epoch to end.
+    // 4. Finish the sweep after rollback returns.
+    // 5. Evict the writer again.
+    // 6. Read v1 without the writer's status record or cache entry.
+    g_copy_sweeps = true;
+    g_copy_evicts = true;
+    g_copy_sweep = -2;
+    g_copy_hook = sweep_in_copy;
+    const int rc = sm1::rollback(f.s, depth);
+    g_copy_hook = nullptr;
+    REQUIRE_MESSAGE(0 == rc, sm1::errmsg());
+    CHECK(0 == g_copy_sweep.load());
+    CHECK(0 < gc_sweep_txn(f.s->db, false));
+    evict_commit_cache(f.s->db);
+    uint64_t ts;
+    CHECK(XCT_DEAD == xct_status(f.s->db, writer, &ts));
+    commit_xct(f.s);
+    CHECK("v1" == read_one(f.s, c, "k"));
   }
 }
 

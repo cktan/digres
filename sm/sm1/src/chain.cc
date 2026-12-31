@@ -1497,6 +1497,12 @@ int chain_restore(db_t *db, const store_t &st, rocksdb::Slice key, uint64_t xid,
   // its writer has not committed. In doubt, put nothing back.
   uint64_t keep_ts = 0;
   if (found && !(keep.flags & version_stamped)) {
+#ifndef NDEBUG
+    // Let a test start a sweep after the OLD read but before the lookup.
+    if (copy_hook_fn hook = g_copy_hook.load()) {
+      hook(db);
+    }
+#endif
     uint64_t ts;
     xct_state_t state = xct_status(db, keep.xid, &ts);
     if (XCT_ERROR == state) {
