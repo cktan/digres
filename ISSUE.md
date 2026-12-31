@@ -7550,7 +7550,8 @@ of PostgreSQL 18.6.
 
 ### dg issue 134: a reload skips a repaired log directory
 
-**Open. Reproduced 2026-12-30.** A second reload leaves
+**Open, in progress since 2026-12-31. Reproduced
+2026-12-30.** A second reload leaves
 the server writing to the old file indefinitely when both
 automatic rotation limits are zero.
 
