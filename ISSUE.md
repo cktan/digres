@@ -4484,7 +4484,14 @@ one call, and mvcc has no column store.
 
 ### 2.27 A join with an empty build side reads the whole probe side
 
-**In progress (P2), found 2026-12-31 by a review of `fx/` at `aa62cf48`,
+**Fixed 2026-12-31.** An inner, a right and a semi join with no
+build row kept now end after the build. In digres, on the debug
+build, a join of 2,000,000 rows and an empty table takes 0.15 ms.
+Test: "join: a build side that keeps no row" in `test_join.cc`.
+No digres test can see that the probe side is not read.
+`fx_scan.sh` covers the result of an empty join.
+
+**Found 2026-12-31 by a review of `fx/` at `aa62cf48`,
 reproduced in SQL.** On the debug build, a `count(*)` of a join
 of 2,000,000 rows and an empty table takes 56 ms by fx, which
 reads every batch. PostgreSQL's hash join over the row store
