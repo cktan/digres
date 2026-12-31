@@ -4025,7 +4025,8 @@ covers a version retired behind a snapshot.
 
 ### 2.26 A selective scan copies all row group metadata before pruning
 
-**Open. Found by inspection at `815e29cc`.**
+**Open, in progress since 2026-12-31. Found by inspection at
+`815e29cc`.**
 [col_scan_open()](sm/sm3/src/colstore/colstore.cc) calls
 [`fileset_list()`](sm/sm1/src/fileset.cc) before the first
 row. The scan retains all visible payloads. Only then does
