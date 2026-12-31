@@ -821,6 +821,10 @@ T_reader reads k   ->  if it steps past a version of a concurrent
                            edge  T_reader --rw--> T_writer
 ```
 
+- A stamped version carries no xid. The reader finds its writer
+  by `commit_ts`, in `ssi_by_commit_ts`. A write stamps each
+  committed version that it moves or restores, so such a version
+  can be newer than the reader's snapshot (`c38`, `c39`).
 - `ssi_on_write` runs after the put. A reader that arrives later
   steps past the version instead.
 - A reader is concurrent if it is still running, or ended after
@@ -1597,7 +1601,7 @@ each `PREPARED` record:
 | `commit_mu` | the commit queue and `commit_leading`; a commit's claim of `commit_ts` and SSI check; `visible_ts`'s raise, with `txn_mu` taken inside it |
 | `snap_mu` | `snapshots`, the registered begin snapshots |
 | `txn_mu` | `active`, `xid_owner`, the commit cache |
-| `ssi_mu` | `ssi_nodes`, `ssi_points`, `ssi_ranges`, `ssi_by_xid`, `ssi_restored` |
+| `ssi_mu` | `ssi_nodes`, `ssi_points`, `ssi_ranges`, `ssi_by_xid`, `ssi_by_commit_ts`, `ssi_restored` |
 | `prepared_mu` | `prepared`, by gid; a null value holds a gid in a prepare or a resolution |
 
 `global_ts`, `ts_limit`, `visible_ts` and `last_ddl_ts` are

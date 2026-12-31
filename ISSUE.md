@@ -2938,7 +2938,16 @@ return an `int`. Add a unit test that cancels the wait.
 
 ### 1.88 SERIALIZABLE commits a write skew when a third write moves the version
 
-**In progress (P1), found 2026-12-31 by a review of `sm/` at `aa62cf48`,
+**Fixed 2026-12-31.** `ssi_on_skip()` now takes the `commit_ts`
+of a stamped version, and finds its writer in `ssi_by_commit_ts`,
+or in `ssi_restored`. A SERIALIZABLE writer's commit adds one
+entry to that map. Tests: the mvcc scenarios `c38` and `c39`,
+"a restored transaction is still caught past a stamped version"
+in `test_2pc.cc`, `sm/rel/test/test_stamped_ssi.rel`, and
+`dg/test/stamped_ssi.sh`. No test is in `aa/` or `sq/`: they do
+not reach SSI.
+
+**Found 2026-12-31 by a review of `sm/` at `aa62cf48`,
 reproduced in SQL and in rel.** With `x = 0` and `y = 0` in a row
 store table, all SERIALIZABLE:
 

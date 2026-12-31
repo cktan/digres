@@ -657,6 +657,9 @@ struct db_t {
   std::unordered_map<uint64_t, std::list<ssi_range_t>>
       ssi_ranges; /* by storeid */
   std::unordered_map<uint64_t, ssi_node_t *> ssi_by_xid;
+  /* A committed writer's node by its commit_ts, for a reader that
+     steps past a stamped version, which carries no xid. */
+  std::unordered_map<uint64_t, ssi_node_t *> ssi_by_commit_ts;
 
   /*
    * Restored prepared transactions, xid -> commit_ts (0 while

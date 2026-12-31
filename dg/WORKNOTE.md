@@ -15307,3 +15307,9 @@ measures of the moves into ty, steps 458 to 464.
 - **Now**: `resolve()` in `fx_scan.c` declines a decimal constant,
   as it does a `float8` one. PostgreSQL's executor runs the query.
 - **Test**: `test/fx_decimal.sh`, over both kinds of table.
+
+## 566. A test of a write skew past a stamped version
+
+- `test/stamped_ssi.sh`, sourced by `server.sh`, runs the
+  schedule of the mvcc scenario `c38` in SQL (issue 1.88 in
+  ISSUE.md). The fix is in sm1.

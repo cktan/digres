@@ -7199,6 +7199,7 @@ source test/tree_load_ssi.sh
 source test/seat_ssi.sh
 # An anomaly fails although an unrelated transaction ends inside it.
 source test/freed_pivot_ssi.sh
+source test/stamped_ssi.sh
 # Two sessions' string settings stay their own.
 source test/guc_local.sh
 # A stale timer ends no bulk load.
