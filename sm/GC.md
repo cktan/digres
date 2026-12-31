@@ -451,6 +451,9 @@ store (CATALOG.md §2.2). Then:
    finds the store gone. Without it, the run's write met a dropped
    CF, and RocksDB failed the whole write group, a commit
    record's with it, which aborts the process.
+   If an interrupt ends the wait for X, `finish_drops` leaves the
+   store to the queue: the GC worker drops it in its next run,
+   before that run writes to any store.
 4. `finish_drops` lets go of X, and waits until the handle's last
    copy is destroyed: RocksDB has then deleted its files. The wait
    has a limit (below).

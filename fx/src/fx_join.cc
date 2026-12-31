@@ -941,7 +941,12 @@ int join_next(fx_join_t &j, fx_result_t &r) {
         give(j, r);
         return 0;
       }
-      j.phase = fx_join_t::PROBE;
+      // With no build row kept, an inner, a right and a semi join have no
+      // row left to give: the probe side is not read.
+      j.phase =
+          0 == j.build_rows && !j.outer_probe && FX_JOIN_ANTI != j.plan.kind
+              ? fx_join_t::CHILDREN
+              : fx_join_t::PROBE;
       break;
     }
     case fx_join_t::PROBE: {

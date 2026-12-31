@@ -1225,7 +1225,8 @@ int rmstore(session_t* session, uint64_t storeid, bool locked = false);
  * the caller's work (sm_should_stop()) ends the wait: the stores are
  * dropped then, and their files go with the last copies. A store not
  * dropped by it goes as an unlocked drop's does, by the GC worker, or
- * at the next open.
+ * at the next open: one that background work held when the interrupt
+ * came is such a store, and no error.
  * Returns 0, or -1 if a drop failed; the failed store goes at the
  * next open.
  */

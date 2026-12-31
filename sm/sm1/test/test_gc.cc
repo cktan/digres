@@ -1068,6 +1068,67 @@ TEST_CASE("a drop under the caller's lock waits for the GC's work on the "
   sm1::closedb(s);
 }
 
+TEST_CASE("a drop whose wait for the store's lock ends early is the GC's") {
+  // Verify finish_drops drops no store without its X (../GC.md §6): an
+  // interrupt that ended the wait for X let it drop the column family
+  // under a GC run's IX, and the run's write then failed RocksDB's whole
+  // write group.
+  // 1. Make stores U and W; drop both with locked, and commit. The test is
+  //    the GC's run from here, as in the case above, and takes IX on U.
+  // 2. A thread calls finish_drops, which waits for X on U. An interrupt
+  //    ends the wait, and the call returns 0.
+  // 3. U's CF is still there, and takes the run's write. W is gone.
+  // 4. The run ends. The GC worker's next run drops U, and its files go.
+  gc_fixture_t f;
+  sm1::session_t *s = f.open();
+
+  // 1. Two stores, dropped and committed, and the GC's IX on U.
+  uint64_t ustoreid = flushed_store(f, s);
+  uint64_t wstoreid = flushed_store(f, s);
+  std::vector<std::string> files = sst_files(f.db(), ustoreid);
+  std::unique_lock<std::mutex> run(f.db()->gc_run_mu);
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::repeatable_read) == 0);
+  REQUIRE(sm1::rmstore(s, ustoreid, true) == 0);
+  REQUIRE(sm1::rmstore(s, wstoreid, true) == 0);
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(nullptr != f.db()->gc_locker);
+  REQUIRE(0 == gc_store_try(f.db(), ustoreid));
+
+  // 2. The interrupt ends the wait for X.
+  std::promise<sm_thread_ref_t> self;
+  std::future<int> done = std::async(std::launch::async, [&] {
+    self.set_value(sm_thread_self());
+    return sm1::finish_drops(s);
+  });
+  sm_thread_ref_t waiter = self.get_future().get();
+  CHECK(done.wait_for(std::chrono::milliseconds(300)) ==
+        std::future_status::timeout);
+  sm_interrupt(waiter, 1);
+  CHECK(done.get() == 0);
+
+  // 3. U is there for the run's write; W, which no one held, is gone.
+  {
+    store_t u = db_store(f.db(), ustoreid);
+    CHECK(u.cf != nullptr);
+    if (u.cf) {
+      CHECK(u.rdb->Delete(rocksdb::WriteOptions(), u.cf, "k").ok());
+    }
+  }
+  CHECK(db_store(f.db(), wstoreid).cf == nullptr);
+
+  // 4. The GC worker drops U in its next run.
+  lock_release_all(f.db()->gc_locker);
+  run.unlock();
+  for (int i = 0; i < 1000 && db_store(f.db(), ustoreid).cf; i++) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  CHECK(db_store(f.db(), ustoreid).cf == nullptr);
+  CHECK_FALSE(any_exists(files));
+  // The database still takes writes.
+  commit_put(s, "k", "v");
+  sm1::closedb(s);
+}
+
 TEST_CASE("a drop under the caller's lock rolled back to a savepoint stays") {
   // Verify finish_drops drops only what the commit dropped.
   // 1. Make store U.

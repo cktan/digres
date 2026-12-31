@@ -465,6 +465,36 @@ TEST_CASE("join: an empty side") {
   }
 }
 
+// Verify a build side that keeps no row leaves the probe side unread,
+// where the kind gives nothing then (ISSUE 2.27).
+// 1. Make a probe side of 500 rows, and two build sides: one with no row,
+//    and one whose every key is null.
+// 2. Run each kind against each.
+// 3. Confirm the rows are those of the loop.
+// 4. Confirm an inner, a right and a semi join read no probe batch, and
+//    the others read all of them.
+TEST_CASE("join: a build side that keeps no row") {
+  const data_t p = make_data(500, 100, 3);
+  data_t nulls = make_data(300, 100, 5);
+  nulls.knull.clear();
+  for (uint32_t r = 0; r < nulls.k.size(); ++r)
+    nulls.knull.push_back(r);
+  const data_t none;
+  for (fx_join_kind_t kind : KINDS) {
+    for (const data_t *b : {&none, const_cast<const data_t *>(&nulls)}) {
+      INFO("kind ", kind, ", build rows ", b->k.size());
+      mem_source_t sp = source_of(p, 200), sb = source_of(*b, 100);
+      std::vector<std::string> got;
+      REQUIRE(0 == run(plan_of(kind, 1), sb, sp, got));
+      CHECK(expect(p, *b, kind, 1) == got);
+      const bool unread = FX_JOIN_INNER == kind || FX_JOIN_RIGHT == kind ||
+                          FX_JOIN_SEMI == kind;
+      CHECK(sp.pos == (unread ? 0 : sp.batches.size()));
+      CHECK(1 == sp.closed);
+    }
+  }
+}
+
 // Verify a spilled partition with nothing to join deletes its files when it
 // is skipped, and not when the join closes (ISSUE 1.20).
 // 1. Make 3,000 build rows of 900 keys, and 20 probe rows of one key.

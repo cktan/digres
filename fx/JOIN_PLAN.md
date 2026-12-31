@@ -26,6 +26,10 @@ From hop:
   semi (IN) and anti. A hit bit on a build row finds the rows of
   a right or full join that nothing matched.
 
+**An empty build side ends the join.** If the build keeps no row,
+in memory or in a file, an inner, a right and a semi join have no
+row left to give. They do not read the probe side.
+
 From DuckDB:
 
 - **The table is sized after the build side is in**, to the rows
