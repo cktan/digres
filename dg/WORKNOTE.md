@@ -15235,3 +15235,16 @@ measures of the moves into ty, steps 458 to 464.
   a start is refused. The new file stays, empty if it is new.
 - **Test**: `test/log_rotate.sh`, with a small library loaded
   before libc that makes `dup2()` fail.
+
+## 560. A sequence dropped with its table leaves no entry
+
+- **Was**: `sm` drops the sequences that a table or a column owns.
+  dg did not forget their entries in `pg_global`. `DROP ROLE` in
+  another database counted them, and refused (dg issue 140 in
+  ISSUE.md).
+- **Now**: `owned_sequences()` lists them before the drop.
+  `forget_dropped_sequences()` forgets each that is gone after it.
+  `ALTER TABLE ... OWNER TO` uses the same list.
+- **Not covered**: a sequence that `sm` sweeps after the commit
+  (../sm/SEQUENCE.md §3.5), and entries from older builds.
+- **Test**: `test/owned_sequence.sh`.

@@ -1725,6 +1725,41 @@ static std::vector<std::string> namespace_views(Oid nspoid) {
   return names;
 }
 
+/*
+ * The sequences that the columns of the table relid own, or its column
+ * attnum (0-based) alone if that is not -1.  They are in its schema, as
+ * OWNED BY requires; a temporary table owns none.
+ */
+static std::vector<Oid> owned_sequences(Oid relid, int32_t attnum) {
+  sm_session_t *s = xact_session();
+  Oid nspoid = get_rel_namespace(relid);
+  std::vector<Oid> out;
+
+  if (PG_TEMP_NAMESPACE == nspoid)
+    return out;
+  for (const std::string &name : namespace_sequences(nspoid)) {
+    Oid oid = sequence_oid(name.c_str(), nspoid);
+    sm_sequence_def_t seq;
+
+    if (OidIsValid(oid) && read_sequence_def(s, oid, &seq) &&
+        seq.owner == relid && (attnum < 0 || seq.owner_attnum == attnum))
+      out.push_back(oid);
+  }
+  return out;
+}
+
+/*
+ * After sm dropped a table or a column: forget the entry in pg_global of
+ * each of the sequences seqs, its own, that went with it (ROLE.md).  sm
+ * reads a sequence's owner again under its lock, and leaves one that another
+ * session took from its table meanwhile, which keeps its entry.
+ */
+static void forget_dropped_sequences(const std::vector<Oid> &seqs) {
+  for (Oid seq : seqs)
+    if (!smstore_sequence_exists(seq))
+      pg_global_forget(pg_global_dbid(MyDatabaseId), seq);
+}
+
 static void drop_readers(Oid oid, int32_t attnum, const std::string &what,
                          bool cascade, const std::vector<Oid> &dropping,
                          std::vector<Oid> *dropped);
@@ -4906,8 +4941,11 @@ void smstore_drop_table(Oid oid) {
 
   /* Its owner's entry goes with it, after the commit (ROLE.md). */
   pg_global_forget(pg_global_dbid(MyDatabaseId), oid);
+  std::vector<Oid> seqs = owned_sequences(oid, -1);
+
   if (waiting([&] { return sm_cat_drop_table(s, oid); }) != 0)
     sm_error("drop a table");
+  forget_dropped_sequences(seqs);
   forget_table(oid);
 }
 
@@ -5645,10 +5683,12 @@ static void drop_column(Oid relid, const char *relname, const char *name,
                         bool missing_ok, bool cascade) {
   sm_session_t *s = xact_session();
   sm_table_def_t def;
+  std::vector<Oid> seqs;
 
   if (table_def_now(relid, def))
     for (size_t i = 0; i < def.columns.size(); i++)
       if (!def.columns[i].dropped && def.columns[i].name == name) {
+        seqs = owned_sequences(relid, (int32_t)i);
         drop_readers(relid, (int32_t)i,
                      std::string("column ") + name + " of table " + relname,
                      cascade, {}, nullptr);
@@ -5664,8 +5704,10 @@ static void drop_column(Oid relid, const char *relname, const char *name,
         }
       }
 
-  if (waiting([&] { return sm_cat_drop_column(s, relid, name); }) == 0)
+  if (waiting([&] { return sm_cat_drop_column(s, relid, name); }) == 0) {
+    forget_dropped_sequences(seqs);
     return;
+  }
   if (sm_errnum() == SM_ERR_NOTFOUND) {
     if (!missing_ok)
       ereport(ERROR, (errcode(ERRCODE_UNDEFINED_COLUMN),
@@ -7944,17 +7986,8 @@ static void change_owner_to(Oid relid, const char *relname, Oid owner,
                          RELPERSISTENCE_TEMP == get_rel_persistence(relid));
   if (RELKIND_RELATION != kind || PG_TEMP_NAMESPACE == nspoid)
     return;
-  /* Its sequences, which are in its schema, as OWNED BY requires. */
-  std::vector<std::string> names;
-
-  if (sm_cat_list_sequences(xact_session(), sm_nspoid(nspoid), names) != 0)
-    sm_error("list a schema's sequences");
-  for (const std::string &name : names) {
-    Oid seq = sequence_oid(name.c_str(), nspoid);
-
-    if (OidIsValid(seq) && sequence_owner_table(seq) == relid)
-      pg_global_change_owner(dbid, RelationRelationId, seq, owner, false);
-  }
+  for (Oid seq : owned_sequences(relid, -1))
+    pg_global_change_owner(dbid, RelationRelationId, seq, owner, false);
 }
 
 /*

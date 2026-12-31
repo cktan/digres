@@ -7714,25 +7714,47 @@ driver with the wrong result fails.
 
 ### dg issue 140: `DROP TABLE` keeps the entry of its own sequence
 
-**Open (P3), in progress since 2026-12-30. Found during the fix
-of issue 1.71.** A table with a serial column has a sequence of
-its own. `DROP TABLE` drops the
-sequence, but `pg_global` keeps the sequence's row in
-`pg_object`. `DROP ROLE` passes over it, as the object is gone.
+**Fixed 2026-12-31 (was P3). Found during the fix of issue
+1.71.** A table with a serial column has a sequence of its own.
+`DROP TABLE` dropped the sequence, but `pg_global` kept the
+sequence's row in `pg_object`. `DROP COLUMN` did the same.
 
 ```sql
 create table o (a serial);
 alter table o owner to r;
-drop table o;   -- the sequence's entry still names r
-drop role r;    -- succeeds
+drop table o;   -- the sequence's entry still named r
+drop role r;    -- worked here, but in no other database
 ```
 
-**Effect.** `pg_global` grows by a row for each such table. Its
-owner can name a dropped role.
+**Effect.** It was worse than a row that stays. In the table's
+own database, `DROP ROLE` passed over the entry, as the object is
+gone. In any other database it counted the entry: `1 object in
+database postgres`. It then refused to drop the role. With such
+an entry in two databases, no database could drop the role.
+`DROP OWNED` and `REASSIGN OWNED` did not help.
 
-**What closes it.** The path that drops a table's own sequence
-calls `pg_global_forget()`, with a test that counts the
-entries.
+**Cause.** `sm` drops the sequences that a table or a column
+owns, and does not say which. `dg` forgot the table's entry alone.
+
+**Fix.** `owned_sequences()` lists them before the drop, and
+`forget_dropped_sequences()` forgets the entry of each that is
+gone after it. A sequence that another session took from the
+table meanwhile stays, with its entry. A drop costs about 1 µs
+more for each sequence in the schema, on the debug build.
+
+**Test.** `dg/test/owned_sequence.sh`, in `server.sh`. It counts
+the entries by a `DROP ROLE` that another database refuses. sm, aa
+and mvcc cannot express it: the entry is dg's to forget.
+
+**What remains.**
+
+- An entry that an older build left stays. Its role can be
+  dropped only in that entry's database, if no other database has
+  one.
+- A `REPEATABLE READ` or `SERIALIZABLE` drop misses a sequence
+  that `ALTER SEQUENCE ... OWNED BY` gave to the table after its
+  snapshot. `sm` drops it after the commit
+  ([`sm/SEQUENCE.md`](sm/SEQUENCE.md) §3.5), and its entry stays.
 
 ### dg issue 141: `GRANT ... ON ALL TABLES IN SCHEMA` fails
 
