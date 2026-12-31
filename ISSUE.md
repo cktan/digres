@@ -2879,8 +2879,8 @@ Figures:
 
 ### 1.86 `DROP TABLE` waits for a session that holds no lock, and can hang all DDL
 
-**Open (P1), found 2026-12-31 by a review of `sm/` at `aa62cf48`,
-reproduced in SQL.** `finish_drops()` in
+**In progress (P1), found 2026-12-31 by a review of `sm/` at
+`aa62cf48`, reproduced in SQL.** `finish_drops()` in
 [`catalog.cc`](sm/sm1/src/catalog.cc) waits until the last copy
 of the store's handle is gone. A session keeps its copies in
 `store_handles` to the end of its transaction. A rollback to a
@@ -2910,8 +2910,8 @@ Add the steps above to rel and to `dg/test/server.sh`.
 
 ### 1.87 The wait for aa's commit order has no end
 
-**Open (P1), found 2026-12-31 by a review of `aa/` at `aa62cf48`,
-reproduced in SQL by the steps of issue 1.86.**
+**In progress (P1), found 2026-12-31 by a review of `aa/` at
+`aa62cf48`, reproduced in SQL by the steps of issue 1.86.**
 `commit_changes()` in [`aa.cc`](aa/src/aa.cc) locks
 `objects_commit_mutex`, and `aa_post_commit()` or `aa_abort()`
 unlocks it. The whole commit of the database is between them.
