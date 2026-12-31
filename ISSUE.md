@@ -7856,7 +7856,8 @@ then.
 
 ### dg issue 143: the test of `VACUUM` fails now and then
 
-**Open (P3), found 2026-12-31 by a first run of `nightly.sh`.**
+**Open (P3), in progress since 2026-12-31, found by a first run
+of `nightly.sh`.**
 `server.sh` checks that `VACUUM` takes a table whose rows are all
 deleted to under a third of its size. On the release build it
 failed once in 5 runs of its group: `vacuum drops dead versions:
@@ -7878,7 +7879,8 @@ size falls, up to a time limit.
 
 ### dg issue 144: `make tsan` fails in the test of log rotation
 
-**Open (P3), found 2026-12-31 by a first run of `nightly.sh`.**
+**Open (P3), in progress since 2026-12-31, found by a first run
+of `nightly.sh`.**
 Eight checks of [`log_rotate.sh`](dg/test/log_rotate.sh) fail
 under the thread sanitizer, each time. The sanitizer itself
 reports nothing.
