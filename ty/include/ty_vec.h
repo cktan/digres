@@ -37,11 +37,26 @@
  *
  * The operations run on the machine's vector instructions (src/vec.cc).
  *
- *   tyvec_intN_add(n, flag_a, a, flag_b, b, out, err)
- *   tyvec_intN_sub(n, flag_a, a, flag_b, b, out, err)
- *   tyvec_intN_mul(n, flag_a, a, flag_b, b, out, err)
- *   tyvec_intN_div(n, flag_a, a, flag_b, b, out, err)
- *   tyvec_intN_mod(n, flag_a, a, flag_b, b, out, err)
+ * The name of an operation of two inputs ends in its shape, a letter an
+ * input: _vv takes two vectors, _vs a vector and a scalar, and _sv a scalar
+ * and a vector. The shapes with a scalar are, for the operations below:
+ *
+ *   tyvec_T_OP_vs(n, flag, a, b, out, err)     of add, sub, mul, div, mod
+ *   tyvec_T_OP_sv(n, flag, a, b, out, err)     of sub, div and mod
+ *   tyvec_T_OP_vs(n, flag, a, b, out)          of the compares and widemul
+ *       What _vv gives with the scalar in every row. The scalar comes by
+ *       value, and is in range, not null and not failed: a caller settles
+ *       those without a call, as every row is then null, or failed. flag is
+ *       the vector's flags, and then the result's. out may be the vector,
+ *       where it may be an input of _vv. An operation with no _sv is
+ *       written with _vs: a + b is b + a, a * b is b * a, and a < b is
+ *       b > a.
+ *
+ *   tyvec_intN_add_vv(n, flag_a, a, flag_b, b, out, err)
+ *   tyvec_intN_sub_vv(n, flag_a, a, flag_b, b, out, err)
+ *   tyvec_intN_mul_vv(n, flag_a, a, flag_b, b, out, err)
+ *   tyvec_intN_div_vv(n, flag_a, a, flag_b, b, out, err)
+ *   tyvec_intN_mod_vv(n, flag_a, a, flag_b, b, out, err)
  *       out[i] = a[i] + b[i], a[i] - b[i], a[i] * b[i], a[i] / b[i], to
  *       zero, or a[i] % b[i], with the sign of a[i]; MIN % -1 is 0. RANGE
  *       on a row computed that overflows, as MIN / -1 does, and DIVZERO on
@@ -49,7 +64,7 @@
  *       a or b, as a row's inputs are read before its result is written;
  *       add does not allow that it is both.
  *
- *   tyvec_fpN_add(n, flag_a, a, flag_b, b, out, err), and _sub, _mul, _div
+ *   tyvec_fpN_add_vv(n, flag_a, a, flag_b, b, out, err), _sub, _mul, _div
  *       The same of float (fp32) and double (fp64). RANGE on a row computed
  *       whose result is infinite when no input is; UNDERFLOW on a product
  *       that is 0 when neither factor is, or a quotient that is 0 when the
@@ -64,25 +79,25 @@
  * fits (17 for a decimal64, 36 for a decimal128). A computed row holds at
  * most 17 digits (decimal64) or 36 (decimal128).
  *
- *   tyvec_dec64_add(n, flag_a, a, flag_b, b, out, err), and _sub, _mul
+ *   tyvec_dec64_add_vv(n, flag_a, a, flag_b, b, out, err), and _sub, _mul
  *       out[i] = a[i] + b[i], a[i] - b[i] or a[i] * b[i] of two decimal64 of
  *       one scale (a product has the sum of the scales): RANGE on a row
  *       whose result has more than 17 digits, as ty_dec64_add() and
  *       ty_dec64_mul() fail. Add and sub run on vector instructions; mul
  *       multiplies in 128 bits, a row at a time. out may be a or b.
- *   tyvec_dec64_widemul(n, flag_a, a, flag_b, b, out)
+ *   tyvec_dec64_widemul_vv(n, flag_a, a, flag_b, b, out)
  *       out[i] = a[i] * b[i] as a decimal128 value: exact, as two values of
  *       17 digits have a product of 34. It cannot fail, computes every row,
  *       and returns 0. The scale of the result is the sum of the scales.
  *   tyvec_dec64_to_dec128(n, a, out)
  *       out[i] = a[i]: the same value and scale, widened. Returns 0.
- *   tyvec_dec128_add(n, flag_a, a, flag_b, b, out, err), and _sub, _mul
+ *   tyvec_dec128_add_vv(n, flag_a, a, flag_b, b, out, err), and _sub, _mul
  *       The same of decimal128: RANGE on a row whose result has more than 36
  *       digits, as ty_dec128_add() and ty_dec128_mul() fail. A row at a
  *       time: neither NEON nor SSE has 128-bit integers.
- *   tyvec_dec128_eq(n, flag, a, b, out), and _ne, _lt, _le, _gt, _ge
+ *   tyvec_dec128_eq_vv(n, flag, a, b, out), and _ne, _lt, _le, _gt, _ge
  *       As the compares of the integers, of decimal128 of one scale. Those
- *       of decimal64 are tyvec_int64_eq and the others: the values order as
+ *       of decimal64 are tyvec_int64_eq_vv and the others: the values order as
  *       the decimals do.
  *   tyvec_dec64_sum(n, flag, a, sum, count)
  *   tyvec_dec128_sum(n, flag, a, sum, carry, count)
@@ -108,7 +123,7 @@
  *       AND or an OR that dropped b's error left no mark there, so its entry
  *       is not taken. err_b may be err.
  *
- *   tyvec_T_eq(n, flag, a, b, out), and _ne, _lt, _le, _gt, _ge
+ *   tyvec_T_eq_vv(n, flag, a, b, out), and _ne, _lt, _le, _gt, _ge
  *       out[i] = a[i] = b[i], <>, <, <=, > or >=, a bool. T is int16, int32,
  *       int64, fp32, fp64 or bool. All NaNs are equal, and above every
  *       number; false is below true. They cannot fail: they return 0. flag
@@ -131,8 +146,8 @@
  *       SQL's NOT: out[i] = 1 if vec[i] is 0, and 0 if it is 1. NOT of a
  *       null is null: flag stays as it is.
  *
- *   tyvec_bool_and(n, flag_a, a, flag_b, b, out, err)
- *   tyvec_bool_or(n, flag_a, a, flag_b, b, out, err)
+ *   tyvec_bool_and_vv(n, flag_a, a, flag_b, b, out, err)
+ *   tyvec_bool_or_vv(n, flag_a, a, flag_b, b, out, err)
  *       SQL's AND and OR of bools that are 0 or 1 in each row computed:
  *       out[i] = a[i] AND b[i], or OR. flag_a is a's, and then the
  *       result's; flag_b is b's, and stays. A row is null if an input is,
@@ -219,97 +234,97 @@ typedef struct ty_rowerr_t {
   uint8_t code; /* a ty_errnum_t */
 } ty_rowerr_t;
 
-int tyvec_int16_add(uint32_t n, uint8_t *flag_a, const int16_t *a,
-                    const uint8_t *flag_b, const int16_t *b, int16_t *out,
-                    std::vector<ty_rowerr_t> &err);
-int tyvec_int32_add(uint32_t n, uint8_t *flag_a, const int32_t *a,
-                    const uint8_t *flag_b, const int32_t *b, int32_t *out,
-                    std::vector<ty_rowerr_t> &err);
-int tyvec_int64_add(uint32_t n, uint8_t *flag_a, const int64_t *a,
-                    const uint8_t *flag_b, const int64_t *b, int64_t *out,
-                    std::vector<ty_rowerr_t> &err);
-int tyvec_int16_sub(uint32_t n, uint8_t *flag_a, const int16_t *a,
-                    const uint8_t *flag_b, const int16_t *b, int16_t *out,
-                    std::vector<ty_rowerr_t> &err);
-int tyvec_int32_sub(uint32_t n, uint8_t *flag_a, const int32_t *a,
-                    const uint8_t *flag_b, const int32_t *b, int32_t *out,
-                    std::vector<ty_rowerr_t> &err);
-int tyvec_int64_sub(uint32_t n, uint8_t *flag_a, const int64_t *a,
-                    const uint8_t *flag_b, const int64_t *b, int64_t *out,
-                    std::vector<ty_rowerr_t> &err);
-int tyvec_int16_mul(uint32_t n, uint8_t *flag_a, const int16_t *a,
-                    const uint8_t *flag_b, const int16_t *b, int16_t *out,
-                    std::vector<ty_rowerr_t> &err);
-int tyvec_int32_mul(uint32_t n, uint8_t *flag_a, const int32_t *a,
-                    const uint8_t *flag_b, const int32_t *b, int32_t *out,
-                    std::vector<ty_rowerr_t> &err);
-int tyvec_int64_mul(uint32_t n, uint8_t *flag_a, const int64_t *a,
-                    const uint8_t *flag_b, const int64_t *b, int64_t *out,
-                    std::vector<ty_rowerr_t> &err);
-int tyvec_int16_div(uint32_t n, uint8_t *flag_a, const int16_t *a,
-                    const uint8_t *flag_b, const int16_t *b, int16_t *out,
-                    std::vector<ty_rowerr_t> &err);
-int tyvec_int32_div(uint32_t n, uint8_t *flag_a, const int32_t *a,
-                    const uint8_t *flag_b, const int32_t *b, int32_t *out,
-                    std::vector<ty_rowerr_t> &err);
-int tyvec_int64_div(uint32_t n, uint8_t *flag_a, const int64_t *a,
-                    const uint8_t *flag_b, const int64_t *b, int64_t *out,
-                    std::vector<ty_rowerr_t> &err);
-int tyvec_int16_mod(uint32_t n, uint8_t *flag_a, const int16_t *a,
-                    const uint8_t *flag_b, const int16_t *b, int16_t *out,
-                    std::vector<ty_rowerr_t> &err);
-int tyvec_int32_mod(uint32_t n, uint8_t *flag_a, const int32_t *a,
-                    const uint8_t *flag_b, const int32_t *b, int32_t *out,
-                    std::vector<ty_rowerr_t> &err);
-int tyvec_int64_mod(uint32_t n, uint8_t *flag_a, const int64_t *a,
-                    const uint8_t *flag_b, const int64_t *b, int64_t *out,
-                    std::vector<ty_rowerr_t> &err);
-int tyvec_fp32_add(uint32_t n, uint8_t *flag_a, const float *a,
-                   const uint8_t *flag_b, const float *b, float *out,
-                   std::vector<ty_rowerr_t> &err);
-int tyvec_fp64_add(uint32_t n, uint8_t *flag_a, const double *a,
-                   const uint8_t *flag_b, const double *b, double *out,
-                   std::vector<ty_rowerr_t> &err);
-int tyvec_fp32_sub(uint32_t n, uint8_t *flag_a, const float *a,
-                   const uint8_t *flag_b, const float *b, float *out,
-                   std::vector<ty_rowerr_t> &err);
-int tyvec_fp64_sub(uint32_t n, uint8_t *flag_a, const double *a,
-                   const uint8_t *flag_b, const double *b, double *out,
-                   std::vector<ty_rowerr_t> &err);
-int tyvec_fp32_mul(uint32_t n, uint8_t *flag_a, const float *a,
-                   const uint8_t *flag_b, const float *b, float *out,
-                   std::vector<ty_rowerr_t> &err);
-int tyvec_fp64_mul(uint32_t n, uint8_t *flag_a, const double *a,
-                   const uint8_t *flag_b, const double *b, double *out,
-                   std::vector<ty_rowerr_t> &err);
-int tyvec_fp32_div(uint32_t n, uint8_t *flag_a, const float *a,
-                   const uint8_t *flag_b, const float *b, float *out,
-                   std::vector<ty_rowerr_t> &err);
-int tyvec_fp64_div(uint32_t n, uint8_t *flag_a, const double *a,
-                   const uint8_t *flag_b, const double *b, double *out,
-                   std::vector<ty_rowerr_t> &err);
-int tyvec_dec64_add(uint32_t n, uint8_t *flag_a, const int64_t *a,
-                    const uint8_t *flag_b, const int64_t *b, int64_t *out,
-                    std::vector<ty_rowerr_t> &err);
-int tyvec_dec64_sub(uint32_t n, uint8_t *flag_a, const int64_t *a,
-                    const uint8_t *flag_b, const int64_t *b, int64_t *out,
-                    std::vector<ty_rowerr_t> &err);
-int tyvec_dec64_mul(uint32_t n, uint8_t *flag_a, const int64_t *a,
-                    const uint8_t *flag_b, const int64_t *b, int64_t *out,
-                    std::vector<ty_rowerr_t> &err);
-int tyvec_dec64_widemul(uint32_t n, uint8_t *flag_a, const int64_t *a,
-                        const uint8_t *flag_b, const int64_t *b,
-                        ty_int128_t *out);
+int tyvec_int16_add_vv(uint32_t n, uint8_t *flag_a, const int16_t *a,
+                       const uint8_t *flag_b, const int16_t *b, int16_t *out,
+                       std::vector<ty_rowerr_t> &err);
+int tyvec_int32_add_vv(uint32_t n, uint8_t *flag_a, const int32_t *a,
+                       const uint8_t *flag_b, const int32_t *b, int32_t *out,
+                       std::vector<ty_rowerr_t> &err);
+int tyvec_int64_add_vv(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                       const uint8_t *flag_b, const int64_t *b, int64_t *out,
+                       std::vector<ty_rowerr_t> &err);
+int tyvec_int16_sub_vv(uint32_t n, uint8_t *flag_a, const int16_t *a,
+                       const uint8_t *flag_b, const int16_t *b, int16_t *out,
+                       std::vector<ty_rowerr_t> &err);
+int tyvec_int32_sub_vv(uint32_t n, uint8_t *flag_a, const int32_t *a,
+                       const uint8_t *flag_b, const int32_t *b, int32_t *out,
+                       std::vector<ty_rowerr_t> &err);
+int tyvec_int64_sub_vv(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                       const uint8_t *flag_b, const int64_t *b, int64_t *out,
+                       std::vector<ty_rowerr_t> &err);
+int tyvec_int16_mul_vv(uint32_t n, uint8_t *flag_a, const int16_t *a,
+                       const uint8_t *flag_b, const int16_t *b, int16_t *out,
+                       std::vector<ty_rowerr_t> &err);
+int tyvec_int32_mul_vv(uint32_t n, uint8_t *flag_a, const int32_t *a,
+                       const uint8_t *flag_b, const int32_t *b, int32_t *out,
+                       std::vector<ty_rowerr_t> &err);
+int tyvec_int64_mul_vv(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                       const uint8_t *flag_b, const int64_t *b, int64_t *out,
+                       std::vector<ty_rowerr_t> &err);
+int tyvec_int16_div_vv(uint32_t n, uint8_t *flag_a, const int16_t *a,
+                       const uint8_t *flag_b, const int16_t *b, int16_t *out,
+                       std::vector<ty_rowerr_t> &err);
+int tyvec_int32_div_vv(uint32_t n, uint8_t *flag_a, const int32_t *a,
+                       const uint8_t *flag_b, const int32_t *b, int32_t *out,
+                       std::vector<ty_rowerr_t> &err);
+int tyvec_int64_div_vv(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                       const uint8_t *flag_b, const int64_t *b, int64_t *out,
+                       std::vector<ty_rowerr_t> &err);
+int tyvec_int16_mod_vv(uint32_t n, uint8_t *flag_a, const int16_t *a,
+                       const uint8_t *flag_b, const int16_t *b, int16_t *out,
+                       std::vector<ty_rowerr_t> &err);
+int tyvec_int32_mod_vv(uint32_t n, uint8_t *flag_a, const int32_t *a,
+                       const uint8_t *flag_b, const int32_t *b, int32_t *out,
+                       std::vector<ty_rowerr_t> &err);
+int tyvec_int64_mod_vv(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                       const uint8_t *flag_b, const int64_t *b, int64_t *out,
+                       std::vector<ty_rowerr_t> &err);
+int tyvec_fp32_add_vv(uint32_t n, uint8_t *flag_a, const float *a,
+                      const uint8_t *flag_b, const float *b, float *out,
+                      std::vector<ty_rowerr_t> &err);
+int tyvec_fp64_add_vv(uint32_t n, uint8_t *flag_a, const double *a,
+                      const uint8_t *flag_b, const double *b, double *out,
+                      std::vector<ty_rowerr_t> &err);
+int tyvec_fp32_sub_vv(uint32_t n, uint8_t *flag_a, const float *a,
+                      const uint8_t *flag_b, const float *b, float *out,
+                      std::vector<ty_rowerr_t> &err);
+int tyvec_fp64_sub_vv(uint32_t n, uint8_t *flag_a, const double *a,
+                      const uint8_t *flag_b, const double *b, double *out,
+                      std::vector<ty_rowerr_t> &err);
+int tyvec_fp32_mul_vv(uint32_t n, uint8_t *flag_a, const float *a,
+                      const uint8_t *flag_b, const float *b, float *out,
+                      std::vector<ty_rowerr_t> &err);
+int tyvec_fp64_mul_vv(uint32_t n, uint8_t *flag_a, const double *a,
+                      const uint8_t *flag_b, const double *b, double *out,
+                      std::vector<ty_rowerr_t> &err);
+int tyvec_fp32_div_vv(uint32_t n, uint8_t *flag_a, const float *a,
+                      const uint8_t *flag_b, const float *b, float *out,
+                      std::vector<ty_rowerr_t> &err);
+int tyvec_fp64_div_vv(uint32_t n, uint8_t *flag_a, const double *a,
+                      const uint8_t *flag_b, const double *b, double *out,
+                      std::vector<ty_rowerr_t> &err);
+int tyvec_dec64_add_vv(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                       const uint8_t *flag_b, const int64_t *b, int64_t *out,
+                       std::vector<ty_rowerr_t> &err);
+int tyvec_dec64_sub_vv(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                       const uint8_t *flag_b, const int64_t *b, int64_t *out,
+                       std::vector<ty_rowerr_t> &err);
+int tyvec_dec64_mul_vv(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                       const uint8_t *flag_b, const int64_t *b, int64_t *out,
+                       std::vector<ty_rowerr_t> &err);
+int tyvec_dec64_widemul_vv(uint32_t n, uint8_t *flag_a, const int64_t *a,
+                           const uint8_t *flag_b, const int64_t *b,
+                           ty_int128_t *out);
 int tyvec_dec64_to_dec128(uint32_t n, const int64_t *a, ty_int128_t *out);
-int tyvec_dec128_add(uint32_t n, uint8_t *flag_a, const ty_int128_t *a,
-                     const uint8_t *flag_b, const ty_int128_t *b,
-                     ty_int128_t *out, std::vector<ty_rowerr_t> &err);
-int tyvec_dec128_sub(uint32_t n, uint8_t *flag_a, const ty_int128_t *a,
-                     const uint8_t *flag_b, const ty_int128_t *b,
-                     ty_int128_t *out, std::vector<ty_rowerr_t> &err);
-int tyvec_dec128_mul(uint32_t n, uint8_t *flag_a, const ty_int128_t *a,
-                     const uint8_t *flag_b, const ty_int128_t *b,
-                     ty_int128_t *out, std::vector<ty_rowerr_t> &err);
+int tyvec_dec128_add_vv(uint32_t n, uint8_t *flag_a, const ty_int128_t *a,
+                        const uint8_t *flag_b, const ty_int128_t *b,
+                        ty_int128_t *out, std::vector<ty_rowerr_t> &err);
+int tyvec_dec128_sub_vv(uint32_t n, uint8_t *flag_a, const ty_int128_t *a,
+                        const uint8_t *flag_b, const ty_int128_t *b,
+                        ty_int128_t *out, std::vector<ty_rowerr_t> &err);
+int tyvec_dec128_mul_vv(uint32_t n, uint8_t *flag_a, const ty_int128_t *a,
+                        const uint8_t *flag_b, const ty_int128_t *b,
+                        ty_int128_t *out, std::vector<ty_rowerr_t> &err);
 int tyvec_dec64_sum(uint32_t n, const uint8_t *flag, const int64_t *a,
                     ty_int128_t *sum, uint64_t *count);
 void tyvec_dec128_sum(uint32_t n, const uint8_t *flag, const ty_int128_t *a,
@@ -321,12 +336,12 @@ int tyvec_bool_istrue(uint32_t n, uint8_t *flag, const uint8_t *vec,
 int tyvec_bool_isfalse(uint32_t n, uint8_t *flag, const uint8_t *vec,
                        uint8_t *out);
 int tyvec_bool_not(uint32_t n, uint8_t *flag, const uint8_t *vec, uint8_t *out);
-int tyvec_bool_and(uint32_t n, uint8_t *flag_a, const uint8_t *a,
-                   const uint8_t *flag_b, const uint8_t *b, uint8_t *out,
-                   std::vector<ty_rowerr_t> &err);
-int tyvec_bool_or(uint32_t n, uint8_t *flag_a, const uint8_t *a,
-                  const uint8_t *flag_b, const uint8_t *b, uint8_t *out,
-                  std::vector<ty_rowerr_t> &err);
+int tyvec_bool_and_vv(uint32_t n, uint8_t *flag_a, const uint8_t *a,
+                      const uint8_t *flag_b, const uint8_t *b, uint8_t *out,
+                      std::vector<ty_rowerr_t> &err);
+int tyvec_bool_or_vv(uint32_t n, uint8_t *flag_a, const uint8_t *a,
+                     const uint8_t *flag_b, const uint8_t *b, uint8_t *out,
+                     std::vector<ty_rowerr_t> &err);
 void ty_bitor_vec(uint32_t n, uint8_t *a, const uint8_t *b, const uint8_t *c);
 
 int tyvec_squeeze(uint32_t n, uint8_t *flag, int16_t *vec);
@@ -363,10 +378,55 @@ int tyvec_err_merge(uint32_t n, const uint8_t *flag,
                     std::vector<ty_rowerr_t> &err,
                     const std::vector<ty_rowerr_t> &err_b);
 
-/* The six compares of a type. */
+/* The operations of a vector and a scalar, and of a scalar and a vector. */
+#define TYVEC_VS_FN(TYPE, T, NAME)                                             \
+  int tyvec_##TYPE##_##NAME##_vs(uint32_t n, uint8_t *flag, const T *a, T b,   \
+                                 T *out, std::vector<ty_rowerr_t> &err);
+#define TYVEC_SV_FN(TYPE, T, NAME)                                             \
+  int tyvec_##TYPE##_##NAME##_sv(uint32_t n, uint8_t *flag, T a, const T *b,   \
+                                 T *out, std::vector<ty_rowerr_t> &err);
+#define TYVEC_ADD_SUB_MUL_FNS(TYPE, T)                                         \
+  TYVEC_VS_FN(TYPE, T, add)                                                    \
+  TYVEC_VS_FN(TYPE, T, sub)                                                    \
+  TYVEC_SV_FN(TYPE, T, sub)                                                    \
+  TYVEC_VS_FN(TYPE, T, mul)
+#define TYVEC_DIV_FNS(TYPE, T)                                                 \
+  TYVEC_VS_FN(TYPE, T, div)                                                    \
+  TYVEC_SV_FN(TYPE, T, div)
+#define TYVEC_MOD_FNS(TYPE, T)                                                 \
+  TYVEC_VS_FN(TYPE, T, mod)                                                    \
+  TYVEC_SV_FN(TYPE, T, mod)
+
+TYVEC_ADD_SUB_MUL_FNS(int16, int16_t)
+TYVEC_ADD_SUB_MUL_FNS(int32, int32_t)
+TYVEC_ADD_SUB_MUL_FNS(int64, int64_t)
+TYVEC_ADD_SUB_MUL_FNS(fp32, float)
+TYVEC_ADD_SUB_MUL_FNS(fp64, double)
+TYVEC_ADD_SUB_MUL_FNS(dec64, int64_t)
+TYVEC_ADD_SUB_MUL_FNS(dec128, ty_int128_t)
+TYVEC_DIV_FNS(int16, int16_t)
+TYVEC_DIV_FNS(int32, int32_t)
+TYVEC_DIV_FNS(int64, int64_t)
+TYVEC_DIV_FNS(fp32, float)
+TYVEC_DIV_FNS(fp64, double)
+TYVEC_MOD_FNS(int16, int16_t)
+TYVEC_MOD_FNS(int32, int32_t)
+TYVEC_MOD_FNS(int64, int64_t)
+int tyvec_dec64_widemul_vs(uint32_t n, uint8_t *flag, const int64_t *a,
+                           int64_t b, ty_int128_t *out);
+
+#undef TYVEC_MOD_FNS
+#undef TYVEC_DIV_FNS
+#undef TYVEC_ADD_SUB_MUL_FNS
+#undef TYVEC_SV_FN
+#undef TYVEC_VS_FN
+
+/* The six compares of a type, of two vectors, and of a vector and a scalar. */
 #define TYVEC_CMP_FN(TYPE, T, NAME)                                            \
-  int tyvec_##TYPE##_##NAME(uint32_t n, uint8_t *flag, const T *a, const T *b, \
-                            uint8_t *out);
+  int tyvec_##TYPE##_##NAME##_vv(uint32_t n, uint8_t *flag, const T *a,        \
+                                 const T *b, uint8_t *out);                    \
+  int tyvec_##TYPE##_##NAME##_vs(uint32_t n, uint8_t *flag, const T *a, T b,   \
+                                 uint8_t *out);
 #define TYVEC_CMP_FNS(TYPE, T)                                                 \
   TYVEC_CMP_FN(TYPE, T, eq)                                                    \
   TYVEC_CMP_FN(TYPE, T, ne)                                                    \
@@ -387,8 +447,12 @@ TYVEC_CMP_FNS(bool, uint8_t)
 
 /* The six compares of decimal128 of one scale: an int128 has no SIMD form. */
 #define TYVEC_CMP128_FN(NAME)                                                  \
-  int tyvec_dec128_##NAME(uint32_t n, uint8_t *flag, const ty_int128_t *a,     \
-                          const ty_int128_t *b, uint8_t *out);
+  int tyvec_dec128_##NAME##_vv(uint32_t n, uint8_t *flag,                      \
+                               const ty_int128_t *a, const ty_int128_t *b,     \
+                               uint8_t *out);                                  \
+  int tyvec_dec128_##NAME##_vs(uint32_t n, uint8_t *flag,                      \
+                               const ty_int128_t *a, ty_int128_t b,            \
+                               uint8_t *out);
 TYVEC_CMP128_FN(eq)
 TYVEC_CMP128_FN(ne)
 TYVEC_CMP128_FN(lt)

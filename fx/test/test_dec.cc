@@ -189,7 +189,7 @@ TEST_CASE("fx decimal: ungrouped aggregates are exact") {
     plan.aggs = aggs_pq();
     if (filtered) {
       plan.filter =
-          "(fn [p:d64.v] (cmp.lt.d64.v p (splat.d64 100000000000000)))";
+          "(fn [p:d64.v] (cmp.lt.d64.vv p (splat.d64 100000000000000)))";
       plan.filter_cols = {1};
     }
     mem_source_t s = source_of(d);
@@ -267,7 +267,7 @@ TEST_CASE("fx decimal: rows that pass a filter on a d128") {
   const data_t d = make_data(20000, 10);
   fx_plan_t plan;
   plan.columns = {TY_EVAL_I32, TY_EVAL_D64, TY_EVAL_D128};
-  plan.filter = "(fn [q:d128.v] (cmp.gt.d128.v q (splat.d128 0)))";
+  plan.filter = "(fn [q:d128.v] (cmp.gt.d128.vv q (splat.d128 0)))";
   plan.filter_cols = {2};
   plan.out_cols = {1, 2};
   std::vector<size_t> want;
@@ -477,7 +477,7 @@ TEST_CASE("fx decimal: range, keys and the plan's text") {
   {
     fx_plan_t plan;
     const std::string text = "(plan [p:d64 q:d128]\n"
-                             "  (filter (cmp.ge.d64.v p (splat.d64 0)))\n"
+                             "  (filter (cmp.ge.d64.vv p (splat.d64 0)))\n"
                              "  (agg (sum p) (max q)))";
     REQUIRE(0 == fx_plan_compile(text.data(), text.size(), plan));
     CHECK(TY_EVAL_D64 == plan.columns[0]);
@@ -510,8 +510,8 @@ TEST_CASE("fx calc: a column a program computes") {
   {
     fx_plan_t plan;
     plan.columns = {TY_EVAL_I32, TY_EVAL_D64, TY_EVAL_D128};
-    plan.calcs = {{"(fn [a:d64.v b:d64.v] (widemul.d64.v a b))", {1, 1}}};
-    plan.filter = "(fn [k:i32.v] (cmp.lt.i32.v k (splat.i32 25)))";
+    plan.calcs = {{"(fn [a:d64.v b:d64.v] (widemul.d64.vv a b))", {1, 1}}};
+    plan.filter = "(fn [k:i32.v] (cmp.lt.i32.vv k (splat.i32 25)))";
     plan.filter_cols = {0};
     plan.group_cols = {0};
     plan.aggs = {{FX_AGG_SUM, 3}, {FX_AGG_COUNT, 3}};
@@ -546,8 +546,8 @@ TEST_CASE("fx calc: a column a program computes") {
               col_of<int64_t>({5, 1000000000, 7, 1000000000})};
     fx_plan_t plan;
     plan.columns = {TY_EVAL_I32, TY_EVAL_D64};
-    plan.calcs = {{"(fn [a:d64.v] (mul.d64.v a a))", {1}}};
-    plan.filter = "(fn [k:i32.v] (cmp.eq.i32.v k (splat.i32 0)))";
+    plan.calcs = {{"(fn [a:d64.v] (mul.d64.vv a a))", {1}}};
+    plan.filter = "(fn [k:i32.v] (cmp.eq.i32.vv k (splat.i32 0)))";
     plan.filter_cols = {0};
     plan.aggs = {{FX_AGG_SUM, 2}};
     mem_source_t s;
@@ -557,7 +557,7 @@ TEST_CASE("fx calc: a column a program computes") {
     CHECK(25 + 49 == result_at<ty_int128_t>(r.cols[0], 0));
     fx_close(x);
 
-    plan.filter = "(fn [k:i32.v] (cmp.ge.i32.v k (splat.i32 0)))";
+    plan.filter = "(fn [k:i32.v] (cmp.ge.i32.vv k (splat.i32 0)))";
     mem_source_t s2;
     s2.batches.push_back(b);
     REQUIRE(0 == fx_open(plan, mem_src(s2), x));
@@ -569,9 +569,9 @@ TEST_CASE("fx calc: a column a program computes") {
   {
     fx_plan_t plan;
     const std::string text = "(plan [k:i32 p:d64]\n"
-                             "  (calc sq (mul.d64.v p p))\n"
-                             "  (calc sq2 (add.d64.v sq sq))\n"
-                             "  (filter (cmp.gt.i32.v k (splat.i32 0)))\n"
+                             "  (calc sq (mul.d64.vv p p))\n"
+                             "  (calc sq2 (add.d64.vv sq sq))\n"
+                             "  (filter (cmp.gt.i32.vv k (splat.i32 0)))\n"
                              "  (out sq2 k))";
     REQUIRE(0 == fx_plan_compile(text.data(), text.size(), plan));
     CHECK(2 == plan.calcs.size());
@@ -588,10 +588,10 @@ TEST_CASE("fx calc: a column a program computes") {
     CHECK(50 == result_at<int64_t>(r.cols[0], 1));
     CHECK(2 == result_at<int32_t>(r.cols[1], 1));
     fx_close(x);
-    const std::string bad = "(plan [k:i32] (calc k (add.i32.v k k)) (out k))";
+    const std::string bad = "(plan [k:i32] (calc k (add.i32.vv k k)) (out k))";
     CHECK(-1 == fx_plan_compile(bad.data(), bad.size(), plan));
     const std::string late =
-        "(plan [k:i32] (calc c (add.i32.v k k)) (filter (cmp.gt.i32.v c "
+        "(plan [k:i32] (calc c (add.i32.vv k k)) (filter (cmp.gt.i32.vv c "
         "(splat.i32 0))) (out k))";
     // The filter runs before the calcs: it reads the source alone.
     CHECK(-1 == fx_plan_compile(late.data(), late.size(), plan));

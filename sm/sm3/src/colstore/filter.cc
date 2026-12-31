@@ -89,8 +89,8 @@ static_assert(TY_CHUNK_READ_MAX <= INT16_MAX, "a code is read as an i16");
 
 /* The test of a run of codes: lo <= code < hi. */
 constexpr std::string_view code_program =
-    "(fn [c:i16.v lo:i16 hi:i16] (and.bool.v "
-    "(cmp.ge.i16.v c (splat.i16 lo)) (cmp.lt.i16.v c (splat.i16 hi))))";
+    "(fn [c:i16.v lo:i16 hi:i16] (and.bool.vv "
+    "(cmp.ge.i16.vs c lo) (cmp.lt.i16.vs c hi)))";
 
 /* Record ty's error as sm's; returns -1. */
 int ty_failed() {
@@ -1085,10 +1085,10 @@ int open_by_filters(table_t *table, const col_filters_t &filters,
         slots.push_back(slot);
         stypes.push_back(t);
         sdecl += " " + k + ":" + tn;
-        return "(splat." + tn + " " + k + ")";
+        return k;
       };
       auto cmp = [&](const char *op, sm2::datum_t d) {
-        return "(cmp." + std::string(op) + "." + tn + ".v " + col + " " +
+        return "(cmp." + std::string(op) + "." + tn + ".vs " + col + " " +
                konst(d) + ")";
       };
       std::string e;
@@ -1113,13 +1113,13 @@ int open_by_filters(table_t *table, const col_filters_t &filters,
         break;
       case col_op_t::in:
         // An empty set is false for every row.
-        e = "(cmp.ne." + tn + ".v " + col + " " + col + ")";
+        e = "(cmp.ne." + tn + ".vv " + col + " " + col + ")";
         if (!p.in.empty()) {
           std::vector<std::string> terms;
           for (size_t i = 0; i < p.in.size(); i++) {
             terms.push_back(cmp("eq", p.in[i]));
           }
-          e = join_balanced("or.bool.v", std::move(terms));
+          e = join_balanced("or.bool.vv", std::move(terms));
         }
         break;
       case col_op_t::is_null:
@@ -1150,7 +1150,7 @@ int open_by_filters(table_t *table, const col_filters_t &filters,
   // A long conjunction is a balanced tree too, not a chain.
   const std::string body = conj.empty()
                                ? std::string()
-                               : join_balanced("and.bool.v", std::move(conj));
+                               : join_balanced("and.bool.vv", std::move(conj));
   const std::string program = body.empty() ? std::string()
                                            : "(fn [" + vdecl.substr(1) +
                                                  (sdecl.empty() ? "" : sdecl) +

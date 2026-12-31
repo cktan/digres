@@ -20,7 +20,7 @@
 #include "mem_source.h"
 
 static const char *LT_20000 =
-    "(fn [x:i32.v] (cmp.lt.i32.v x (splat.i32 20000)))";
+    "(fn [x:i32.v] (cmp.lt.i32.vv x (splat.i32 20000)))";
 
 /* A batch of the columns given, n rows, no dead row. */
 static mem_batch_t batch_of(std::vector<mem_col_t> cols,
@@ -179,7 +179,7 @@ TEST_CASE("fx: rows that pass") {
   s.batches.push_back(batch_of({col_of<int32_t>({50}), col_of<double>({9})}));
   fx_plan_t plan;
   plan.columns = {TY_EVAL_I32, TY_EVAL_F64};
-  plan.filter = "(fn [x:i32.v] (cmp.lt.i32.v x (splat.i32 4)))";
+  plan.filter = "(fn [x:i32.v] (cmp.lt.i32.vv x (splat.i32 4)))";
   plan.filter_cols = {0};
   plan.out_cols = {1, 0};
 
@@ -308,7 +308,7 @@ TEST_CASE("fx: a dictionary code of a dead row") {
 TEST_CASE("fx: a failing row") {
   fx_plan_t plan = agg_plan({TY_EVAL_I32, TY_EVAL_I32}, {{FX_AGG_COUNT_STAR}});
   plan.filter =
-      "(fn [x:i32.v y:i32.v] (cmp.gt.i32.v (div.i32.v x y) (splat.i32 0)))";
+      "(fn [x:i32.v y:i32.v] (cmp.gt.i32.vv (div.i32.vv x y) (splat.i32 0)))";
   plan.filter_cols = {0, 1};
 
   // 1.
@@ -355,7 +355,7 @@ TEST_CASE("fx: bad plans") {
   bad.push_back({agg_plan({}, {{FX_AGG_COUNT_STAR}}), FX_ERR_INVALID});
   bad.push_back({agg_plan({TY_EVAL_I32}, {{FX_AGG_MIN, 3}}), FX_ERR_INVALID});
   fx_plan_t wrong = base;
-  wrong.filter = "(fn [x:i64.v] (cmp.lt.i64.v x (splat.i64 1)))";
+  wrong.filter = "(fn [x:i64.v] (cmp.lt.i64.vv x (splat.i64 1)))";
   wrong.filter_cols = {0};
   bad.push_back({wrong, FX_ERR_INVALID});
   fx_plan_t scalar = base;
@@ -438,7 +438,7 @@ TEST_CASE("fx: a constant error and dead rows") {
   // 1.
   fx_plan_t plan = agg_plan({TY_EVAL_I32}, {{FX_AGG_COUNT_STAR}});
   plan.filter = "(fn [x:i32.v] (let [x (splat.i32 1)]"
-                " (cmp.gt.i32.v (div.i32.v x (splat.i32 0)) (splat.i32 0))))";
+                " (cmp.gt.i32.vv (div.i32.vv x (splat.i32 0)) (splat.i32 0))))";
   plan.filter_cols = {0};
 
   // 2.
@@ -708,7 +708,7 @@ TEST_CASE("fx: group by one key") {
                                               {FX_AGG_MAX, 1}});
     plan.group_cols = {0};
     if (limit != INT32_MIN) {
-      plan.filter = "(fn [v:i32.v] (cmp.lt.i32.v v (splat.i32 300)))";
+      plan.filter = "(fn [v:i32.v] (cmp.lt.i32.vv v (splat.i32 300)))";
       plan.filter_cols = {1};
     }
     fx_exec_t *x;
@@ -875,7 +875,7 @@ TEST_CASE("fx: no group, and the memory limit") {
 
   mem_source_t s1;
   s1.batches.push_back(batch_of({col_of<int32_t>({1, 2, 3})}));
-  plan.filter = "(fn [k:i32.v] (cmp.lt.i32.v k (splat.i32 0)))";
+  plan.filter = "(fn [k:i32.v] (cmp.lt.i32.vv k (splat.i32 0)))";
   plan.filter_cols = {0};
   REQUIRE(0 == fx_open(plan, mem_src(s1), x));
   CHECK(1 == fx_next(x, r));

@@ -9387,7 +9387,7 @@ TEST_CASE("a filter marks the rows a program is true on") {
   // 1. The rows.
   const int n = 2 * rg_n + rg_n / 2;
   load_rows(db, c, n);
-  const std::string eq10 = "(fn [a:i32.v] (cmp.eq.i32.v a (splat.i32 10)))";
+  const std::string eq10 = "(fn [a:i32.v] (cmp.eq.i32.vv a (splat.i32 10)))";
   // 2. With the bound.
   filtered_t f = run_filter(db, c, eq10, {0}, {a_equals(10)});
   REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
@@ -9402,7 +9402,7 @@ TEST_CASE("a filter marks the rows a program is true on") {
   CHECK(size_t(n) == f.rows);
   // 4. A program the bound cannot help.
   f = run_filter(db, c,
-                 "(fn [a:i32.v] (cmp.eq.i32.v (mod.i32.v a (splat.i32 3)) "
+                 "(fn [a:i32.v] (cmp.eq.i32.vv (mod.i32.vv a (splat.i32 3)) "
                  "(splat.i32 0)))",
                  {0});
   REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
@@ -9424,7 +9424,7 @@ TEST_CASE("a filter skips deleted rows and rows out of the _id range") {
   // 1. The failing row.
   load_rows(db, c, rg_n);
   const std::string prog =
-      "(fn [a:i32.v] (cmp.eq.i32.v (div.i32.v (splat.i32 100) a) "
+      "(fn [a:i32.v] (cmp.eq.i32.vv (div.i32.vv (splat.i32 100) a) "
       "(splat.i32 1)))";
   filtered_t f = run_filter(db, c, prog, {0});
   CHECK(-1 == f.rc);
@@ -9484,14 +9484,14 @@ TEST_CASE("a filter does not mark a null, and reads two columns") {
   db.commit();
   // 2. One column.
   filtered_t f =
-      run_filter(db, c, "(fn [x:i32.v] (cmp.lt.i32.v x (splat.i32 10)))", {0});
+      run_filter(db, c, "(fn [x:i32.v] (cmp.lt.i32.vv x (splat.i32 10)))", {0});
   REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
   CHECK(8 == f.matched);
   // 3. Two columns.
   f = run_filter(db, c,
-                 "(fn [x:i32.v y:i64.v] (and.bool.v "
-                 "(cmp.lt.i32.v x (splat.i32 10)) "
-                 "(cmp.eq.i64.v y (splat.i64 3))))",
+                 "(fn [x:i32.v y:i64.v] (and.bool.vv "
+                 "(cmp.lt.i32.vv x (splat.i32 10)) "
+                 "(cmp.eq.i64.vv y (splat.i64 3))))",
                  {0, 1});
   REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
   CHECK(both == f.matched);
@@ -9513,27 +9513,27 @@ TEST_CASE("a filter refuses a program that does not fit its columns") {
   load_rows(db, c, 10);
   // 1. i64 against int4.
   filtered_t f =
-      run_filter(db, c, "(fn [a:i64.v] (cmp.eq.i64.v a (splat.i64 1)))", {0});
+      run_filter(db, c, "(fn [a:i64.v] (cmp.eq.i64.vv a (splat.i64 1)))", {0});
   CHECK(-1 == f.rc);
   CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
   // 2. Two parameters.
-  f = run_filter(db, c, "(fn [a:i32.v b:i32.v] (cmp.eq.i32.v a b))", {0});
+  f = run_filter(db, c, "(fn [a:i32.v b:i32.v] (cmp.eq.i32.vv a b))", {0});
   CHECK(-1 == f.rc);
   CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
   // 3. The text column.
-  f = run_filter(db, c, "(fn [b:i32.v] (cmp.eq.i32.v b b))", {1});
+  f = run_filter(db, c, "(fn [b:i32.v] (cmp.eq.i32.vv b b))", {1});
   CHECK(-1 == f.rc);
   CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
   // 4. An i32 result.
-  f = run_filter(db, c, "(fn [a:i32.v] (add.i32.v a a))", {0});
+  f = run_filter(db, c, "(fn [a:i32.v] (add.i32.vv a a))", {0});
   CHECK(-1 == f.rc);
   CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
   // 5. No program.
-  f = run_filter(db, c, "(fn [a:i32.v] (cmp.eq.i32.v a", {0});
+  f = run_filter(db, c, "(fn [a:i32.v] (cmp.eq.i32.vv a", {0});
   CHECK(-1 == f.rc);
   CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
   // 6. A row store table.
-  f = run_filter(db, r, "(fn [a:i32.v] (cmp.eq.i32.v a a))", {0});
+  f = run_filter(db, r, "(fn [a:i32.v] (cmp.eq.i32.vv a a))", {0});
   CHECK(-1 == f.rc);
   CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
 }
@@ -9567,7 +9567,7 @@ TEST_CASE("a filter reads only the row groups whose zonemap and filter allow") {
   sm3::tbl_close(t);
   db.commit();
   auto prog = [](int v) {
-    return "(fn [x:i32.v] (cmp.eq.i32.v x (splat.i32 " + std::to_string(v) +
+    return "(fn [x:i32.v] (cmp.eq.i32.vv x (splat.i32 " + std::to_string(v) +
            ")))";
   };
   // 2. Inside the range, not in the filter.
@@ -9657,7 +9657,7 @@ TEST_CASE("a filter tests a text equality on a dictionary's codes") {
   REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
   CHECK(in_rg([](int i) { return i % 7 >= 5; }) == f.matched);
   // 6. With a program on the other column.
-  f = run_filter(db, c, "(fn [a:i32.v] (cmp.lt.i32.v a (splat.i32 100)))", {0},
+  f = run_filter(db, c, "(fn [a:i32.v] (cmp.lt.i32.vv a (splat.i32 100)))", {0},
                  {}, 0, UINT64_MAX, {b_in({"n3"})});
   REQUIRE_MESSAGE(0 == f.rc, sm1::errmsg());
   CHECK(in_rg([](int i) { return i < 100 && 3 == i % 7; }) == f.matched);
@@ -10303,7 +10303,7 @@ TEST_CASE("a filter does not run a program of no columns on a deleted row") {
   delete_rows(db, c, 1, 2);
   // 2. The program.
   const std::string prog =
-      "(fn [] (cmp.eq.i32.v (div.i32.v (splat.i32 1) (splat.i32 0)) "
+      "(fn [] (cmp.eq.i32.vv (div.i32.vv (splat.i32 1) (splat.i32 0)) "
       "(splat.i32 1)))";
   // 3. The deleted row.
   filtered_t f = run_filter(db, c, prog, {}, {}, 2, 2);

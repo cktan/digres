@@ -109,14 +109,18 @@ std::string slot_text(slot_type_t s) {
 }
 
 /*
- * An operator's name, read: op.type[.v], cmp.rel.type[.v],
- * cast.from.to[.v]. base is op, or cmp.rel.
+ * An operator's name, read: op.type, cmp.rel.type or cast.from.to, and its
+ * shape. base is op, or cmp.rel. The shape is none for scalars; .v for a
+ * vector; and for an operator of two operands, a letter each: .vv, .vs or
+ * .sv, v a vector and s a scalar.
  */
 struct op_name_t {
   std::string base;
   vtype_t type = vtype_t::i32;
   vtype_t to = vtype_t::i32;
-  bool vec = false;
+  bool vec = false;  /* its result is a vector */
+  bool pair = false; /* the shape has two letters */
+  scalar_t scalar = scalar_t::none;
 };
 
 /* Read an operator's name; false if it is none. */
@@ -131,9 +135,16 @@ bool read_op_name(const std::string &text, op_name_t &n) {
     }
     from = dot + 1;
   }
-  if (part.size() > 1 && "v" == part.back()) {
-    n.vec = true;
-    part.pop_back();
+  if (part.size() > 1) {
+    const std::string &shape = part.back();
+    n.pair = "vv" == shape || "vs" == shape || "sv" == shape;
+    n.vec = n.pair || "v" == shape;
+    n.scalar = "sv" == shape   ? scalar_t::left
+               : "vs" == shape ? scalar_t::right
+                               : scalar_t::none;
+    if (n.vec) {
+      part.pop_back();
+    }
   }
   if (3 == part.size() && "cmp" == part[0]) {
     n.base = "cmp." + part[1];
@@ -470,7 +481,21 @@ struct compiler_t {
     instr_t in;
     in.type = t;
     in.vec = n.vec;
+    in.scalar = n.scalar;
     op_t op;
+    const bool logic = "and" == n.base || "or" == n.base;
+    const bool two = logic || "widemul" == n.base || binary_op(n.base, op);
+    // The shape has a letter an operand, and AND and OR take no scalar.
+    if (n.pair && (!two || (logic && scalar_t::none != n.scalar))) {
+      fail(f.items[0], head + " is not an operator");
+    }
+    if (two && n.vec && !n.pair) {
+      fail(f.items[0], head + " takes two operands: write " + head + "v" +
+                           (logic ? "" : ", or .vs or .sv for a scalar"));
+    }
+    // The operands of an operator of two.
+    const slot_type_t left = {t, n.vec && scalar_t::left != n.scalar},
+                      right = {t, n.vec && scalar_t::right != n.scalar};
     // Add to compare: two operands of t.
     if (binary_op(n.base, op)) {
       const bool arith = !n.base.starts_with("cmp.");
@@ -479,8 +504,8 @@ struct compiler_t {
         fail(f.items[0], head + " is not an operator");
       }
       arity(f, 2);
-      expr(f.items[1], &s);
-      expr(f.items[2], &s);
+      expr(f.items[1], &left);
+      expr(f.items[2], &right);
       in.op = op;
       emit(f, in);
       pop();
@@ -491,8 +516,8 @@ struct compiler_t {
         fail(f.items[0], head + " is not an operator");
       }
       arity(f, 2);
-      expr(f.items[1], &s);
-      expr(f.items[2], &s);
+      expr(f.items[1], &left);
+      expr(f.items[2], &right);
       in.op = op_t::widemul;
       emit(f, in);
       pop();
@@ -767,6 +792,25 @@ std::string instr_name(const ty_prog_t *p, const instr_t &in) {
            (in.vec ? ".v" : "");
   case op_t::splat:
     return s + "." + vtype_name(in.type);
+  case op_t::add:
+  case op_t::sub:
+  case op_t::mul:
+  case op_t::div:
+  case op_t::mod:
+  case op_t::eq:
+  case op_t::ne:
+  case op_t::lt:
+  case op_t::le:
+  case op_t::gt:
+  case op_t::ge:
+  case op_t::band:
+  case op_t::bor:
+  case op_t::widemul:
+    s = s + "." + vtype_name(in.type);
+    return !in.vec                        ? s
+           : scalar_t::left == in.scalar  ? s + ".sv"
+           : scalar_t::right == in.scalar ? s + ".vs"
+                                          : s + ".vv";
   default:
     return s + "." + vtype_name(in.type) + (in.vec ? ".v" : "");
   }

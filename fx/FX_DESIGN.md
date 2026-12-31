@@ -243,7 +243,7 @@ text is what dg's translator writes, and what a worker reads.
 
 ```janet
 (plan [x:i32 z:f64]
-  (filter (cmp.lt.i32.v x (splat.i32 20000)))
+  (filter (cmp.lt.i32.vs x 20000))
   (agg (count) (sum x) (min z)))
 ```
 

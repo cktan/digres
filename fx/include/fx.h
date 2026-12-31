@@ -241,7 +241,7 @@ typedef struct fx_plan_t {
  * Compile the text of a plan into out (FX_DESIGN.md section 8):
  *
  *   (plan [x:i32 z:f64]                   the source's columns
- *     (filter (cmp.lt.i32.v x (splat.i32 20000)))
+ *     (filter (cmp.lt.i32.vs x 20000))
  *     (agg (count) (sum x) (min z)))      or: (out z x)
  *
  * The filter is a ty expression of the columns' names; fx gives ty the

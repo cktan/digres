@@ -11,7 +11,7 @@ ty gets an engine that evaluates an expression. Its text has
 Janet's syntax. The engine compiles the text into bytecode, and
 a stack machine runs the bytecode, on one value or on a batch of
 rows. Each instruction is one call of ty: a scalar operation
-(`ty_int32_add`) or a vector operation (`tyvec_int32_add`).
+(`ty_int32_add`) or a vector operation (`tyvec_int32_add_vv`).
 
 ---
 
@@ -22,17 +22,19 @@ are columns and `lim` is a parameter of the statement.
 
 ```janet
 (fn [x:i32.v y:i32.v lim:i32]
-  (and.bool.v
-    (cmp.gt.i32.v x (splat.i32 (add.i32 lim 1)))
-    (cmp.lt.i32.v y (splat.i32 10))))
+  (and.bool.vv
+    (cmp.gt.i32.vs x (add.i32 lim 1))
+    (cmp.lt.i32.vs y 10)))
 ```
 
-- **A name says everything**: `cmp.gt.i32.v` is a compare of two
-  vectors of `int32`. Without `.v` it is of two scalars. Nothing
-  is inferred, and nothing is cast that the text does not cast.
+- **A name says everything**: `cmp.gt.i32.vs` is a compare of a
+  vector of `int32` and a scalar. With `.vv` it is of two
+  vectors, and with no `v` of two scalars. Nothing is inferred,
+  and nothing is cast that the text does not cast.
 - **The parameters say their types**, and which are vectors.
-- **Scalar parts run once a batch**: `(add.i32 lim 1)`. `splat`
-  makes a vector of a scalar, for the vector compare.
+- **Scalar parts run once a batch**: `(add.i32 lim 1)`. The
+  compare puts the scalar in each lane of a register, so no
+  vector of `n` copies is made.
 
 The bytecode, a stack machine's:
 
@@ -41,14 +43,12 @@ The bytecode, a stack machine's:
  1  load      lim          ; a scalar
  2  const     1
  3  add.i32                ; ty_int32_add, once
- 4  splat.i32
- 5  cmp.gt.i32.v           ; tyvec_int32_gt, on n rows
- 6  load      y
- 7  const     10
- 8  splat.i32
- 9  cmp.lt.i32.v
-10  and.bool.v             ; tyvec_bool_and
-11  ret
+ 4  cmp.gt.i32.vs          ; tyvec_int32_gt_vs, on n rows
+ 5  load      y
+ 6  const     10
+ 7  cmp.lt.i32.vs
+ 8  and.bool.vv            ; tyvec_bool_and_vv
+ 9  ret
 ```
 
 The host runs it on each batch:
@@ -99,7 +99,7 @@ typedef struct {
 } ty_rowerr_t;
 
 /* 0 if no row failed; 1 if some did, marked in flag_a and err */
-int tyvec_int32_div(uint32_t n, uint8_t *flag_a, const int32_t *a,
+int tyvec_int32_div_vv(uint32_t n, uint8_t *flag_a, const int32_t *a,
                     const uint8_t *flag_b, const int32_t *b,
                     int32_t *out, std::vector<ty_rowerr_t> &err);
 ```
@@ -139,6 +139,7 @@ left to right:
 | `or` | `true` if `a` is `true`, whatever `b` is; else marked if `a` or `b` is |
 | `if`, `cond` | the chosen arm's row; marked if the condition is |
 | `splat` of a marked scalar | every row marked, with the scalar's code |
+| a marked scalar operand, `.vs` or `.sv` | every row marked; with the left operand's error if both are |
 
 - **Only the left side of `and` and `or` drops an error.**
   `false AND <error>` is `false`, but `<error> AND false` is an
@@ -171,12 +172,33 @@ is one `fn` form. The reader is ty's own, a few hundred lines.
 | `123`, `-4`, `1.5`, `true`, `false`, `nil` | a constant; its type is the operator's operand |
 | `x` | a parameter, or a name `let` gave |
 | `(let [n e ...] e)` | names for values, each computed once |
-| `(op.t a b)`, `(op.t.v a b)` | an operation of type `t`, on scalars or on vectors |
+| `(op.t a b)`, `(op.t.vv a b)` | an operation of type `t`, on scalars or on vectors |
+| `(op.t.vs a b)`, `(op.t.sv a b)` | the same, of a vector and a scalar, or a scalar and a vector |
 | `(cast.from.to e)`, `.v` | a cast |
 | `(splat.t e)` | a vector of `n` rows, each the scalar `e` |
 | `(if.t c a b)`, `.v` | `a` where `c` is true, else `b` |
 | `(cond.t c1 a1 c2 a2 ... e)`, `.v` | the first `a` whose `c` is true, else `e` |
-| `(and.bool a b)`, `(or.bool a b)`, `.v` | SQL's three values, with §3's errors |
+| `(and.bool a b)`, `(or.bool a b)`, `.vv` | SQL's three values, with §3's errors |
+
+**The shape** is the last part of a name, and says which operands
+are vectors:
+
+- **An operator of two operands has a letter for each**: `v` a
+  vector, `s` a scalar. `sub.i32.sv` takes a scalar from the
+  left, and a vector from the right. These are `add`, `sub`,
+  `mul`, `div`, `mod`, `widemul` and the compares.
+- **Two scalars have no shape**: `add.i32`, not `add.i32.ss`.
+- **`and` and `or` have `.vv` alone.** Where one side is a scalar
+  test, the caller decides before the run.
+- **All else has `.v`**: an operator of one operand, a cast,
+  `if`, `cond`, and a parameter's type.
+- **`.v` on an operator of two is an error**, which says what to
+  write.
+- **Take `.vs` or `.sv` for a constant, and not `splat`**: it
+  reads one array where `.vv` reads two. A `splat` in a `.vv` is
+  still computed as the text says, from a vector of `n` copies.
+- **A null scalar makes each row null**, and a failed one each row
+  failed, as a `splat` of it does.
 
 **The types** are LLVM's short names: `i16`, `i32`, `i64`, `f32`,
 `f64`, `bool`, and `d64` and `d128`, the values of decimals.
@@ -195,23 +217,30 @@ is one `fn` form. The reader is ty's own, a few hundred lines.
   `ty_decimal.h` do; the six compares; `isnull` and
   `isnotnull`; `if`, `cond` and `splat`. There is no `div` or
   `mod`: a quotient's scale is a rule of the caller's.
-- **`widemul.d64[.v]` is the exact product of two `d64`, a
+- **`widemul.d64` is the exact product of two `d64`, a
   `d128`.** It cannot fail. `cast.d64.d128[.v]` widens a value.
   No other cast has a decimal in it yet.
 
-**The operations**, each `.t` and `.t.v`:
+**The operations**, each `.t`, and `.t` with a shape:
 
 | Name | C function | Types |
 | --- | --- | --- |
-| `add`, `sub`, `mul`, `div` | `ty_int32_add`, `tyvec_int32_add`, ... | the integers, the floats |
+| `add`, `sub`, `mul`, `div` | `ty_int32_add`, `tyvec_int32_add_vv`, ... | the integers, the floats |
 | `mod` | `ty_int32_mod`, ... | the integers |
-| `cmp.eq`, `cmp.ne`, `cmp.lt`, `cmp.le`, `cmp.gt`, `cmp.ge` | `ty_int32_eq`, `tyvec_int32_eq`, ... | all |
+| `cmp.eq`, `cmp.ne`, `cmp.lt`, `cmp.le`, `cmp.gt`, `cmp.ge` | `ty_int32_eq`, `tyvec_int32_eq_vv`, ... | all |
 | `not`, `and`, `or` | `ty_bool_not`, `tyvec_bool_not`, ... | `bool` |
 | `isnull`, `isnotnull`, `istrue`, `isfalse` | `tyvec_flag_isnull`, ... | all; `istrue` and `isfalse` of `bool` |
 | `cast.from.to` | `ty_int32_to_int16`, ... | between the six |
 
 - **A name maps to one C function**, letter for letter but the
-  type: `i32` is `int32`, `f64` is `fp64`.
+  type: `i32` is `int32`, `f64` is `fp64`. `add.i32.vs` is
+  `tyvec_int32_add_vs`.
+- **The one exception is `.sv` where the sides can change
+  places**: it calls the `_vs` function with the operands turned
+  around. `add`, `mul` and `widemul` keep their name, and a
+  compare takes its mirror: `cmp.lt.i32.sv` is
+  `tyvec_int32_gt_vs`. `sub`, `div` and `mod` have a `_sv` of
+  their own.
 - **The compiler checks every operand** against its operator:
   its type, and whether it is a vector. A mismatch is a compile
   error, with its line and column.
@@ -319,7 +348,7 @@ int  ty_run(ty_run_t *run, uint32_t n, const ty_arg_t *args,
 | `(or (= b 0) (> (/ a b) 1))`, vector | the division marks the rows where `b` is 0; the `or` drops their marks, as its left side is true there |
 | the same, scalar | `br.if` jumps past the division when `b` is 0 |
 | `(and (> (/ a b) 1) (= b 0))` | an error where `b` is 0, as in PostgreSQL: the left side's error is not dropped |
-| `(if.i32.v (cmp.eq.i32.v b z) z (div.i32.v a b))` | the division marks the rows where `b` is 0; the select takes the other arm there |
+| `(if.i32.v (cmp.eq.i32.vv b z) z (div.i32.vv a b))` | the division marks the rows where `b` is 0; the select takes the other arm there |
 | a null and an error in one row | the error |
 | a row not valid on input | never computed, never marked, never raised |
 | every row of a batch fails | `err` takes `n` entries; the run raises the lowest valid one |
@@ -367,7 +396,8 @@ int  ty_run(ty_run_t *run, uint32_t n, const ty_arg_t *args,
    with the scalar casts; vector operations of their own may
    replace them.
 5. **Random programs.** A generator writes a program of vectors
-   and its twin with each `.v` taken out. The vector program on a
+   and its twin with each shape taken out. An operand of two may
+   be a scalar, on either side, and it may be null or fail. The vector program on a
    batch must give, in each row, what the scalar one gives on
    that row: its value, its null, and its error. → verify: some
    millions of rows, with nulls and with values that fail. Built:
@@ -395,7 +425,7 @@ int  ty_run(ty_run_t *run, uint32_t n, const ty_arg_t *args,
 | --- | --- |
 | dates, text | they have no vector operations yet; text needs memory for its results |
 | decimal casts, `div` and `mod`, rounding | a quotient's scale and a cast's rounding are the host's rules (§4) |
-| vector-with-constant operations | `splat` serves; one costs a copy of `n` values |
+| `and` and `or` of a vector and a scalar | no caller needs one |
 | aggregates | a program is an expression; an aggregate keeps a state across batches |
 | a caller in sm or in digres | the step after; this plan makes the engine and its tests |
 | the bytecode on disk | §5: the text is kept |
@@ -413,7 +443,8 @@ By the user, on 2026-11-25.
 | the language | expressions | aggregates; a programming language |
 | types | explicit in every name, and nothing inferred | inferred from the inputs, with or without SQL's casts |
 | vector and scalar in one text | named in the text, and they mix; `splat` | one text, compiled two ways |
-| names | `op.type[.v]`, LLVM's short types: `add.i32.v` | ty's type names; LLVM's own opcodes |
+| names | `op.type`, then a shape, LLVM's short types: `add.i32.vv` | ty's type names; LLVM's own opcodes |
+| a scalar operand (2026-12-31) | a letter an operand: `.vv`, `.vs`, `.sv` | `.v` as another name of `.vv`; `.ss`; a `splat` that the compiler turns into a scalar |
 | the control forms | typed, as the operators: `if.i32.v` | inferred from the arms |
 | the first caller | none: ty's tests | sm; a columnar executor |
 | what is kept | the text; bytecode in memory only | versioned bytecode |

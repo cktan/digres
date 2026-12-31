@@ -46,7 +46,7 @@ ty_prog_t *compile(const std::string &text) {
 TEST_CASE("a program says what it declared") {
   // 1. The program.
   ty_prog_t *p =
-      compile("(fn [x:i32.v k:f64] (cmp.eq.i32.v x (splat.i32 10)))");
+      compile("(fn [x:i32.v k:f64] (cmp.eq.i32.vv x (splat.i32 10)))");
   // 2. Its parameters.
   REQUIRE(2 == ty_prog_nparams(p));
   CHECK(TY_EVAL_I32 == ty_prog_param(p, 0).type);
@@ -67,21 +67,21 @@ TEST_CASE("a program says what it declared") {
 TEST_CASE("the compiler makes the bytecode of the plan's example") {
   // 1. The program.
   const std::string text = "(fn [x:i32.v y:i32.v lim:i32]\n"
-                           "  (and.bool.v\n"
-                           "    (cmp.gt.i32.v x (splat.i32 (add.i32 lim 1)))\n"
-                           "    (cmp.lt.i32.v y (splat.i32 10))))";
+                           "  (and.bool.vv\n"
+                           "    (cmp.gt.i32.vv x (splat.i32 (add.i32 lim 1)))\n"
+                           "    (cmp.lt.i32.vv y (splat.i32 10))))";
   // 2. Its dump.
   CHECK(dump(text) == "  0  load x\n"
                       "  1  load lim\n"
                       "  2  const.i32 1\n"
                       "  3  add.i32\n"
                       "  4  splat.i32\n"
-                      "  5  cmp.gt.i32.v\n"
+                      "  5  cmp.gt.i32.vv\n"
                       "  6  load y\n"
                       "  7  const.i32 10\n"
                       "  8  splat.i32\n"
-                      "  9  cmp.lt.i32.v\n"
-                      " 10  and.bool.v\n"
+                      "  9  cmp.lt.i32.vv\n"
+                      " 10  and.bool.vv\n"
                       " 11  ret\n");
   // 3. Its parameters, result and depth.
   ty_prog_t *p = compile(text);
@@ -151,8 +151,8 @@ TEST_CASE("the compiler jumps in scalar control, and selects in vector") {
   // that of a value.
   {
     ty_prog_t *p = compile(
-        "(fn [a:bool.v x:i64.v z:i64.v w:i64.v] (add.i64.v (cond.i64.v a x z) "
-        "(add.i64.v w (add.i64.v w w))))");
+        "(fn [a:bool.v x:i64.v z:i64.v w:i64.v] (add.i64.vv (cond.i64.v a x z) "
+        "(add.i64.vv w (add.i64.vv w w))))");
     CHECK(4 == p->max_depth);
     ty_prog_free(p);
   }
@@ -193,18 +193,18 @@ TEST_CASE("the compiler takes constants, let, casts and IS tests") {
   CHECK(dump("(fn [] (mul.i64 -9223372036854775808 1e0))")
             .starts_with("ERR 1:38: 1e0 is not i64"));
   // 2. let.
-  CHECK(dump("(fn [x:i32.v] (let [y (add.i32.v x x) x (splat.i32 2)]\n"
-             "  (mul.i32.v y x)))") == "  0  load x\n"
-                                       "  1  load x\n"
-                                       "  2  add.i32.v\n"
-                                       "  3  local.set y\n"
-                                       "  4  const.i32 2\n"
-                                       "  5  splat.i32\n"
-                                       "  6  local.set x\n"
-                                       "  7  local.get y\n"
-                                       "  8  local.get x\n"
-                                       "  9  mul.i32.v\n"
-                                       " 10  ret\n");
+  CHECK(dump("(fn [x:i32.v] (let [y (add.i32.vv x x) x (splat.i32 2)]\n"
+             "  (mul.i32.vv y x)))") == "  0  load x\n"
+                                        "  1  load x\n"
+                                        "  2  add.i32.vv\n"
+                                        "  3  local.set y\n"
+                                        "  4  const.i32 2\n"
+                                        "  5  splat.i32\n"
+                                        "  6  local.set x\n"
+                                        "  7  local.get y\n"
+                                        "  8  local.get x\n"
+                                        "  9  mul.i32.vv\n"
+                                        " 10  ret\n");
   CHECK(dump("(fn [a:f64] (let [b (mul.f64 a a)] (let [c (add.f64 b 1)] "
              "(sub.f64 c b))))") == "  0  load a\n"
                                     "  1  load a\n"
@@ -296,10 +296,10 @@ TEST_CASE("the compiler names each error's line and column") {
         "ERR 1:13: not.bool takes 1 operand");
   CHECK(dump("(fn [x:i32 y:i64] (add.i32 x y))") ==
         "ERR 1:30: this is i64, where i32 is wanted");
-  CHECK(dump("(fn [x:i32.v y:i32] (add.i32.v x y))") ==
-        "ERR 1:34: this is i32, where i32.v is wanted");
-  CHECK(dump("(fn [x:i32.v] (add.i32.v x 1))")
-            .starts_with("ERR 1:28: a constant is a scalar: (splat.i32 ...)"));
+  CHECK(dump("(fn [x:i32.v y:i32] (add.i32.vv x y))") ==
+        "ERR 1:35: this is i32, where i32.v is wanted");
+  CHECK(dump("(fn [x:i32.v] (add.i32.vv x 1))")
+            .starts_with("ERR 1:29: a constant is a scalar: (splat.i32 ...)"));
   CHECK(dump("(fn [] (let [a 1] a))") ==
         "ERR 1:16: the type of 1 is not known here");
   CHECK(dump("(fn [] nil)") == "ERR 1:8: the type of nil is not known here");
@@ -326,6 +326,61 @@ TEST_CASE("the compiler names each error's line and column") {
   CHECK(TY_ERR_INVALID == ty_errnum());
 }
 
+// Verify the shapes of an operator of two operands: a letter each, v for a
+// vector and s for a scalar.
+// 1. A scalar on the right, a constant and an expression; and on the left.
+//    Neither is made a vector.
+// 2. The result of each is a vector: of bool for a compare, and of d128 for
+//    widemul.
+// 3. An operand that is not what the shape says is an error, at its place.
+// 4. Two operands and one letter: the error says what to write. A shape of
+//    two letters on an operator of one, or on if, is no operator; nor is
+//    AND or OR of a scalar.
+TEST_CASE("the compiler takes a scalar operand where the shape says so") {
+  // 1. Either side.
+  CHECK(dump("(fn [x:i32.v k:i32] (add.i32.vs x (mul.i32 k 2)))") ==
+        "  0  load x\n"
+        "  1  load k\n"
+        "  2  const.i32 2\n"
+        "  3  mul.i32\n"
+        "  4  add.i32.vs\n"
+        "  5  ret\n");
+  CHECK(dump("(fn [x:f64.v] (sub.f64.sv 1 x))") == "  0  const.f64 1\n"
+                                                   "  1  load x\n"
+                                                   "  2  sub.f64.sv\n"
+                                                   "  3  ret\n");
+  // 2. The results.
+  ty_prog_t *p = compile("(fn [x:i16.v] (cmp.lt.i16.sv 3 x))");
+  CHECK(TY_EVAL_BOOL == ty_prog_result(p).type);
+  CHECK(ty_prog_result(p).vec);
+  ty_prog_free(p);
+  p = compile("(fn [x:d64.v] (widemul.d64.vs x 3))");
+  CHECK(TY_EVAL_D128 == ty_prog_result(p).type);
+  CHECK(ty_prog_result(p).vec);
+  ty_prog_free(p);
+  // 3. The wrong operand.
+  CHECK(dump("(fn [x:i32.v] (add.i32.vs x x))") ==
+        "ERR 1:29: this is i32.v, where i32 is wanted");
+  CHECK(dump("(fn [x:i32.v] (add.i32.sv x 1))") ==
+        "ERR 1:27: this is i32.v, where i32 is wanted");
+  CHECK(dump("(fn [x:i32.v] (add.i32.vs 1 x))")
+            .starts_with("ERR 1:27: a constant is a scalar"));
+  // 4. The wrong shape.
+  CHECK(dump("(fn [x:i32.v] (add.i32.v x x))") ==
+        "ERR 1:16: add.i32.v takes two operands: write add.i32.vv, or .vs or "
+        ".sv for a scalar");
+  CHECK(dump("(fn [x:bool.v] (and.bool.v x x))") ==
+        "ERR 1:17: and.bool.v takes two operands: write and.bool.vv");
+  CHECK(dump("(fn [x:bool.v] (or.bool.vs x true))") ==
+        "ERR 1:17: or.bool.vs is not an operator");
+  CHECK(dump("(fn [x:bool.v] (not.bool.vv x))") ==
+        "ERR 1:17: not.bool.vv is not an operator");
+  CHECK(dump("(fn [x:i32.v] (cast.i32.i64.vs x))") ==
+        "ERR 1:16: cast.i32.i64.vs is not an operator");
+  CHECK(dump("(fn [c:bool.v x:i32.v] (if.i32.vv c x x))") ==
+        "ERR 1:25: if.i32.vv is not an operator");
+}
+
 // Verify the decimal types: their names, constants, and what the compiler
 // refuses.
 // 1. A program says d64 and d128 for its parameters and its result.
@@ -335,7 +390,7 @@ TEST_CASE("the compiler names each error's line and column") {
 //    number that fits 17 or 36 digits.
 TEST_CASE(
     "the compiler takes decimals as values, and refuses what is not one") {
-  ty_prog_t *p = compile("(fn [a:d64.v b:d128] (widemul.d64.v a a))");
+  ty_prog_t *p = compile("(fn [a:d64.v b:d128] (widemul.d64.vv a a))");
   CHECK(TY_EVAL_D64 == ty_prog_param(p, 0).type);
   CHECK(TY_EVAL_D128 == ty_prog_param(p, 1).type);
   CHECK(TY_EVAL_D128 == ty_prog_result(p).type);

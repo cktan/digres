@@ -982,7 +982,7 @@ compares, and the flag and bool operations are built.
   not valid, such as a row a filter dropped; bit 1,
   `TY_VEC_NULL`, is 1 for a null; bit 2, `TY_VEC_ERROR`, is 1 for
   a row that failed. The other bits are 0 for now.
-- **The call**: `tyvec_intN_add(n, flag_a, a, flag_b, b, out,
+- **The call**: `tyvec_intN_add_vv(n, flag_a, a, flag_b, b, out,
   err)`, and the same for `_sub`, `_mul`, `_div` and `_mod`. Each
   input comes with its flags. `out` gets the results, and
   `flag_a` their flags: the two inputs' ORed, in the loop that
@@ -1010,6 +1010,24 @@ compares, and the flag and bool operations are built.
   and the list does not name: when both fail, the left one's
   error is raised, as PostgreSQL computes it first
   ([`EVAL_PLAN.md`](EVAL_PLAN.md) §3).
+- **A scalar operand has functions of its own**: `_vs(n, flag, a,
+  b, out, err)` of a vector and a scalar, and `_sv` of a scalar
+  and a vector. The scalar goes by value, and is neither null nor
+  failed: a caller settles those with no call. `_sv` is there for
+  sub, div and mod alone. For add and mul, a caller turns the
+  operands around; for a compare, it takes the mirror, `_gt_vs`
+  for `_lt`.
+	- The loops of the shapes are one template. Its operand is an
+	  array, or a scalar in each lane of a register, so a `_vs`
+	  reads one array where `_vv` reads two.
+	- A product of 64 bits by a scalar needs no 128 bits. The
+	  scalar gives the range of `a` whose product fits, before the
+	  loop, by one or two divisions. A row then takes one
+	  multiplication and one compare.
+	- On Neoverse-N3, `_vs` against `_vv`: a product of int64 0.86
+	  and of decimal64 0.68 of the time, compares 0.71 to 1.00,
+	  floats 0.80 to 0.91, int32's mod 0.7. The sums of integers,
+	  and the products of int16 and int32, take the same time.
 - **They run on vector instructions** (`src/vec.cc`): GCC's
   vector types of 16 bytes, which the compiler turns into NEON on
   aarch64 and SSE on x86-64. A loop computes with wrap-around and
@@ -1033,13 +1051,13 @@ compares, and the flag and bool operations are built.
   less the quotient times the divisor. A divisor of 0 or -1 is
   taken as 1, as the machine may trap on it, and any `a % -1` is
   0.
-- **The floats' are `tyvec_fp32_add` and `tyvec_fp64_add`**, and
+- **The floats' are `tyvec_fp32_add_vv` and `tyvec_fp64_add_vv`**, and
   the same for `_sub`, `_mul` and `_div`, with the call of the
   integers'. Their errors are PostgreSQL's, as in §11's scalars:
   a result that is infinite when no input is, RANGE; one that is
   0 when no input is, `TY_ERR_UNDERFLOW`; and a divisor of 0.
   Their `out` may be `a`, `b` or both, and is saved as mul's.
-- **The compares are `tyvec_int32_eq`**, and `_ne`, `_lt`, `_le`,
+- **The compares are `tyvec_int32_eq_vv`**, and `_ne`, `_lt`, `_le`,
   `_gt` and `_ge`, `(n, flag, a, b, out)`, for int16, int32,
   int64, fp32, fp64 and bool. `out` is a vector of bool, and
   `flag` stays as it is. The masks of 16 rows are narrowed to
@@ -1078,7 +1096,7 @@ compares, and the flag and bool operations are built.
   way.
 - **`NOT` is `tyvec_bool_not(n, flag, vec, out)`**. `NOT` of a
   null is null, so `flag` stays as it is.
-- **`AND` and `OR` are `tyvec_bool_and` and `tyvec_bool_or`**,
+- **`AND` and `OR` are `tyvec_bool_and_vv` and `tyvec_bool_or_vv`**,
   `(n, flag_a, a, flag_b, b, out, err)`, with SQL's three values. A
   row with a null input is null, but `false AND null` is false,
   and `true OR null` is true. So which input is null matters, and
@@ -1136,22 +1154,22 @@ compares, and the flag and bool operations are built.
   codes do not change, so the dictionary keeps its order, and
   the CG's dictionary is not written.
 
-- **The decimals are on the values alone**: `tyvec_dec64_add`,
-  `_sub` and `_mul`, and `tyvec_dec128_add`, `_sub` and `_mul`.
+- **The decimals are on the values alone**: `tyvec_dec64_add_vv`,
+  `_sub` and `_mul`, and `tyvec_dec128_add_vv`, `_sub` and `_mul`.
   A decimal's vector is its integers, as a column's scale is
   static. The caller puts both operands to one scale for add and
   sub, and adds the scales for mul. A result with more digits
   than the type holds, 17 or 36, is RANGE, as the scalars of §6
   and the decimal header fail. The compares of a decimal64 are
   the int64's, as the values order as the decimals do;
-  `tyvec_dec128_eq` and the others are for a decimal128.
+  `tyvec_dec128_eq_vv` and the others are for a decimal128.
 - **Add and sub of a decimal64 run on vector instructions.** The
   sum of two values of 17 digits cannot wrap, so one unsigned
   compare of `r + MAX` against `2 * MAX` finds both ends. A
   product is one row at a time, in 128 bits, as the int64's is.
   Everything of 128 bits is one row at a time: neither NEON nor
   SSE has 128-bit integers.
-- **`tyvec_dec64_widemul` is the exact product in 128 bits**: two
+- **`tyvec_dec64_widemul_vv` is the exact product in 128 bits**: two
   values of 17 digits have a product of at most 34. It cannot
   fail, so a plan that must not fail on a product multiplies in
   128 bits, as DuckDB does. `tyvec_dec64_to_dec128` widens.
@@ -1166,8 +1184,8 @@ compares, and the flag and bool operations are built.
   fail: its caller tests the 36 digits on the final sum.
 
 - **The engine's `d64` and `d128` call these** (`EVAL_PLAN.md`
-  §4): `add.d64.v` is `tyvec_dec64_add`, `widemul.d64.v` is
-  `tyvec_dec64_widemul`, `mul.d128.v` is `tyvec_dec128_mul`, and
+  §4): `add.d64.vv` is `tyvec_dec64_add_vv`, `widemul.d64.vv` is
+  `tyvec_dec64_widemul_vv`, `mul.d128.vv` is `tyvec_dec128_mul_vv`, and
   the compares of `d64` are the int64's. A program holds a decimal's
   value alone, and its scale stays with its caller.
 

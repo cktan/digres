@@ -55,19 +55,19 @@ template <typename FN> int at_once(uint32_t n, uint8_t *f, FN &&fn) {
 int vec_add(uint32_t n, uint8_t *f, const int16_t *a, const int16_t *b,
             int16_t *out) {
   return at_once(n, f, [&](auto &err) {
-    return tyvec_int16_add(n, f, a, nullptr, b, out, err);
+    return tyvec_int16_add_vv(n, f, a, nullptr, b, out, err);
   });
 }
 int vec_add(uint32_t n, uint8_t *f, const int32_t *a, const int32_t *b,
             int32_t *out) {
   return at_once(n, f, [&](auto &err) {
-    return tyvec_int32_add(n, f, a, nullptr, b, out, err);
+    return tyvec_int32_add_vv(n, f, a, nullptr, b, out, err);
   });
 }
 int vec_add(uint32_t n, uint8_t *f, const int64_t *a, const int64_t *b,
             int64_t *out) {
   return at_once(n, f, [&](auto &err) {
-    return tyvec_int64_add(n, f, a, nullptr, b, out, err);
+    return tyvec_int64_add_vv(n, f, a, nullptr, b, out, err);
   });
 }
 
@@ -239,7 +239,7 @@ template <typename T> void check_overflow_in_place() {
 #define INT_OP_W(NAME, T, TYPE)                                                \
   static int mark(uint32_t n, uint8_t *f, const T *a, const uint8_t *g,        \
                   const T *b, T *out, std::vector<ty_rowerr_t> &err) {         \
-    return tyvec_##TYPE##_##NAME(n, f, a, g, b, out, err);                     \
+    return tyvec_##TYPE##_##NAME##_vv(n, f, a, g, b, out, err);                \
   }                                                                            \
   static int vec(uint32_t n, uint8_t *f, const T *a, const T *b, T *out) {     \
     return at_once(n, f, [&](auto &err) {                                      \
@@ -664,7 +664,7 @@ template <typename T> struct cmp_fns_t {
   int (*one)(T a, T b);
 };
 #define CMP_ROW(TYPE, T, NAME)                                                 \
-  {#TYPE "_" #NAME, tyvec_##TYPE##_##NAME,                                     \
+  {#TYPE "_" #NAME, tyvec_##TYPE##_##NAME##_vv,                                \
    [](T a, T b) { return (int)ty_##TYPE##_##NAME(a, b); }}
 #define CMP_ROWS(TYPE, T)                                                      \
   {                                                                            \
@@ -935,10 +935,10 @@ TEST_CASE("AND and OR of two vectors are SQL's") {
                        : INTO_B == place ? b.data()
                                          : a.data();
         // 2. The operation.
-        REQUIRE(0 ==
-                (is_and
-                     ? tyvec_bool_and(n, fa.data(), a.data(), g, y, out, ea)
-                     : tyvec_bool_or(n, fa.data(), a.data(), g, y, out, ea)));
+        REQUIRE(
+            0 ==
+            (is_and ? tyvec_bool_and_vv(n, fa.data(), a.data(), g, y, out, ea)
+                    : tyvec_bool_or_vv(n, fa.data(), a.data(), g, y, out, ea)));
         // They cannot fail: nothing is appended.
         CHECK(ea.size() == wea.size());
         // b's entries that the result keeps.
@@ -1082,13 +1082,13 @@ TEST_CASE("x IS NULL OR x > 3, and x IS NOT NULL AND x > 3") {
                         : tyvec_flag_isnotnull(n, fa.data(), a.data())));
     // 2. b is x > 3.
     REQUIRE(0 ==
-            tyvec_int32_gt(n, fb.data(), x.data(), three.data(), b.data()));
+            tyvec_int32_gt_vv(n, fb.data(), x.data(), three.data(), b.data()));
     // 3, 4. No row is null, and each is SQL's answer.
     std::vector<ty_rowerr_t> ea, eb;
-    REQUIRE(0 == (is_or ? tyvec_bool_or(n, fa.data(), a.data(), fb.data(),
-                                        b.data(), a.data(), ea)
-                        : tyvec_bool_and(n, fa.data(), a.data(), fb.data(),
-                                         b.data(), a.data(), ea)));
+    REQUIRE(0 == (is_or ? tyvec_bool_or_vv(n, fa.data(), a.data(), fb.data(),
+                                           b.data(), a.data(), ea)
+                        : tyvec_bool_and_vv(n, fa.data(), a.data(), fb.data(),
+                                            b.data(), a.data(), ea)));
     for (uint32_t i = 0; i < n; i++) {
       CHECK(0 == fa[i]);
       CHECK(a[i] == (0 == i % 3 ? 0 : 1 == i % 3 ? 1 : is_or));
@@ -1580,7 +1580,7 @@ const ty_int128_t dec128_max = TY_DEC128_MAX_VALUE;
   struct TYPE##_##NAME##_op {                                                  \
     static int mark(uint32_t n, uint8_t *f, const T *a, const uint8_t *g,      \
                     const T *b, T *out, std::vector<ty_rowerr_t> &err) {       \
-      return tyvec_##TYPE##_##NAME(n, f, a, g, b, out, err);                   \
+      return tyvec_##TYPE##_##NAME##_vv(n, f, a, g, b, out, err);              \
     }                                                                          \
     static int one(T a, T b, T *r) {                                           \
       DT x{a, 2}, y{b, 2}, z{0, 0};                                            \
@@ -1732,8 +1732,8 @@ TEST_CASE("decimal64 widens, and its product in 128 bits is exact") {
       want[i] |= g[i];
     }
     // 1. and 2.
-    REQUIRE(0 == tyvec_dec64_widemul(n + 1, f.data(), a.data(), g.data(),
-                                     b.data(), out.data()));
+    REQUIRE(0 == tyvec_dec64_widemul_vv(n + 1, f.data(), a.data(), g.data(),
+                                        b.data(), out.data()));
     CHECK(f == want);
     CHECK(g == g_was);
     for (uint32_t i = 0; i < n + 1; i++) {
@@ -1752,7 +1752,7 @@ TEST_CASE("decimal64 widens, and its product in 128 bits is exact") {
   int64_t x[2] = {-dec64_max, 3}, y[2] = {dec64_max, -4};
   uint8_t fl[2] = {0, 0};
   ty_int128_t r[2];
-  REQUIRE(0 == tyvec_dec64_widemul(2, fl, x, nullptr, y, r));
+  REQUIRE(0 == tyvec_dec64_widemul_vv(2, fl, x, nullptr, y, r));
   CHECK(r[0] == -(ty_int128_t)dec64_max * dec64_max);
   CHECK(r[1] == -12);
 }
@@ -1787,12 +1787,12 @@ TEST_CASE("a vector compare of decimal128 is the order of the values") {
     bool (*one)(ty_int128_t, ty_int128_t);
   };
   const fn_t fns[] = {
-      {tyvec_dec128_eq, [](ty_int128_t x, ty_int128_t y) { return x == y; }},
-      {tyvec_dec128_ne, [](ty_int128_t x, ty_int128_t y) { return x != y; }},
-      {tyvec_dec128_lt, [](ty_int128_t x, ty_int128_t y) { return x < y; }},
-      {tyvec_dec128_le, [](ty_int128_t x, ty_int128_t y) { return x <= y; }},
-      {tyvec_dec128_gt, [](ty_int128_t x, ty_int128_t y) { return x > y; }},
-      {tyvec_dec128_ge, [](ty_int128_t x, ty_int128_t y) { return x >= y; }},
+      {tyvec_dec128_eq_vv, [](ty_int128_t x, ty_int128_t y) { return x == y; }},
+      {tyvec_dec128_ne_vv, [](ty_int128_t x, ty_int128_t y) { return x != y; }},
+      {tyvec_dec128_lt_vv, [](ty_int128_t x, ty_int128_t y) { return x < y; }},
+      {tyvec_dec128_le_vv, [](ty_int128_t x, ty_int128_t y) { return x <= y; }},
+      {tyvec_dec128_gt_vv, [](ty_int128_t x, ty_int128_t y) { return x > y; }},
+      {tyvec_dec128_ge_vv, [](ty_int128_t x, ty_int128_t y) { return x >= y; }},
   };
   for (const fn_t &fn : fns) {
     REQUIRE(0 == fn.vec(n, flag.data(), a.data(), b.data(), out.data()));
@@ -1882,4 +1882,249 @@ TEST_CASE("the sum of a decimal vector is exact in 128 bits") {
   tyvec_dec128_sum(2, f4.data(), two.data(), &s2, &k2, &c2);
   CHECK(s2 == 9);
   CHECK(c2 == 4);
+}
+
+namespace {
+
+typedef std::vector<ty_rowerr_t> errs_t;
+
+/*
+ * An operation of T by its shapes: of two vectors, of a vector and a scalar,
+ * and of a scalar and a vector, NULL if there is none.
+ */
+template <typename T> struct shapes_t {
+  const char *name;
+  int (*vv)(uint32_t, uint8_t *, const T *, const uint8_t *, const T *, T *,
+            errs_t &);
+  int (*vs)(uint32_t, uint8_t *, const T *, T, T *, errs_t &);
+  int (*sv)(uint32_t, uint8_t *, T, const T *, T *, errs_t &);
+};
+#define SHAPES_VS(TYPE, NAME)                                                  \
+  {#TYPE "_" #NAME, tyvec_##TYPE##_##NAME##_vv, tyvec_##TYPE##_##NAME##_vs,    \
+   nullptr}
+#define SHAPES(TYPE, NAME)                                                     \
+  {#TYPE "_" #NAME, tyvec_##TYPE##_##NAME##_vv, tyvec_##TYPE##_##NAME##_vs,    \
+   tyvec_##TYPE##_##NAME##_sv}
+
+/* A compare of T of two vectors, and of a vector and a scalar. */
+template <typename T> struct cmp_shapes_t {
+  const char *name;
+  int (*vv)(uint32_t, uint8_t *, const T *, const T *, uint8_t *);
+  int (*vs)(uint32_t, uint8_t *, const T *, T, uint8_t *);
+};
+#define CMP_SHAPE(TYPE, NAME)                                                  \
+  {#TYPE "_" #NAME, tyvec_##TYPE##_##NAME##_vv, tyvec_##TYPE##_##NAME##_vs}
+#define CMP_SHAPES(TYPE)                                                       \
+  {                                                                            \
+    CMP_SHAPE(TYPE, eq), CMP_SHAPE(TYPE, ne), CMP_SHAPE(TYPE, lt),             \
+        CMP_SHAPE(TYPE, le), CMP_SHAPE(TYPE, gt), CMP_SHAPE(TYPE, ge)          \
+  }
+
+/* n random flags: three in eight rows are not computed. */
+std::vector<uint8_t> random_flags(std::mt19937_64 &rng, uint32_t n) {
+  std::vector<uint8_t> f(n);
+  for (uint8_t &x : f) {
+    x = uint8_t(rng() % 8 < 3 ? 1 + rng() % 7 : 0);
+  }
+  return f;
+}
+
+/*
+ * n values from list, and one in four, of an integer, at the edge of what
+ * fits a product by k: the largest or the smallest of list over k, or a
+ * value one or two from it. list has the type's largest value first, and
+ * then its smallest.
+ */
+template <typename T>
+std::vector<T> values_by(std::mt19937_64 &rng, uint32_t n,
+                         const std::vector<T> &list, T k) {
+  std::vector<T> v(n);
+  for (T &x : v) {
+    x = list[rng() % list.size()];
+    if constexpr (!std::is_floating_point_v<T>) {
+      if (0 != k && 0 == rng() % 4) {
+        const ty_int128_t q = ty_int128_t(list[rng() % 2]) / k;
+        const ty_int128_t near = q + int(rng() % 5) - 2;
+        // One past the ends, as MIN / -1, is not a value of the type.
+        x = near <= list[0] && near >= list[1] ? T(near) : x;
+      }
+    }
+  }
+  return v;
+}
+
+/*
+ * Each shape with a scalar gives what the shape of two vectors gives with
+ * the scalar in every row; that one is tested against the scalar operation.
+ * 1. For each operation, each value of list as the scalar, and sizes around
+ *    16 rows and the blocks of 256: rows and flags at random.
+ * 2. The two vectors' results, flags and errors.
+ * 3. The same of _vs, and of _sv against the operands turned around, with
+ *    the results in an array of their own, and over the vector.
+ * 4. The return, the flags and the errors are the same, and the value of
+ *    each row that is computed and did not fail. Nothing is written past
+ *    the rows.
+ * 5. Some runs failed, and some did not.
+ */
+template <typename T>
+void check_shapes(const std::vector<shapes_t<T>> &fns,
+                  const std::vector<T> &list) {
+  std::mt19937_64 rng(43);
+  int failed = 0, passed = 0;
+  for (const shapes_t<T> &fn : fns) {
+    INFO(fn.name);
+    int wrong = 0;
+    for (T k : list) {
+      for (uint32_t n : {0u, 1u, 15u, 16u, 17u, 257u, 600u}) {
+        // 1. The rows.
+        const std::vector<T> x = values_by(rng, n, list, k), ks(n + 1, k);
+        const std::vector<uint8_t> flag = random_flags(rng, n);
+        for (bool left : {false, true}) {
+          if (left && nullptr == fn.sv) {
+            continue;
+          }
+          // 2. Two vectors.
+          std::vector<T> want(n + 1);
+          std::vector<uint8_t> want_f = flag;
+          want_f.push_back(0xff);
+          errs_t want_err;
+          const int want_rc =
+              fn.vv(n, want_f.data(), left ? ks.data() : x.data(), nullptr,
+                    left ? x.data() : ks.data(), want.data(), want_err);
+          (0 == want_rc ? passed : failed)++;
+          for (bool over : {false, true}) {
+            // 3. The scalar's shape.
+            std::vector<T> v = x, own(n + 1, T(77));
+            v.push_back(T(77));
+            std::vector<uint8_t> f = flag;
+            f.push_back(0xff);
+            errs_t err;
+            T *out = over ? v.data() : own.data();
+            const int rc = left ? fn.sv(n, f.data(), k, v.data(), out, err)
+                                : fn.vs(n, f.data(), v.data(), k, out, err);
+            // 4. The same.
+            wrong += rc != want_rc || f != want_f || out[n] != T(77) ||
+                     err.size() != want_err.size();
+            for (size_t e = 0; e < err.size() && e < want_err.size(); e++) {
+              wrong += err[e].row != want_err[e].row ||
+                       err[e].code != want_err[e].code;
+            }
+            for (uint32_t i = 0; i < n; i++) {
+              wrong += 0 == (f[i] & TY_VEC_SKIP) && !same(out[i], want[i]);
+            }
+          }
+        }
+      }
+    }
+    CHECK(0 == wrong);
+  }
+  // 5. Both happened.
+  CHECK(passed > 10);
+  CHECK(failed > 10);
+}
+
+/* Each compare with a scalar gives what the compare of two vectors gives
+   with the scalar in every row, and changes no flag; as check_shapes. */
+template <typename T>
+void check_cmp_shapes(const std::vector<cmp_shapes_t<T>> &fns,
+                      const std::vector<T> &list) {
+  std::mt19937_64 rng(47);
+  for (const cmp_shapes_t<T> &fn : fns) {
+    INFO(fn.name);
+    int wrong = 0;
+    for (T k : list) {
+      for (uint32_t n : {0u, 1u, 15u, 16u, 17u, 257u}) {
+        const std::vector<T> x = values_by(rng, n, list, T(0)), ks(n + 1, k);
+        const std::vector<uint8_t> flag = random_flags(rng, n);
+        std::vector<uint8_t> f = flag, want(n + 1, 0xaa), out(n + 1, 0xaa);
+        REQUIRE(0 == fn.vv(n, f.data(), x.data(), ks.data(), want.data()));
+        REQUIRE(0 == fn.vs(n, f.data(), x.data(), k, out.data()));
+        wrong += out != want || f != flag;
+      }
+    }
+    CHECK(0 == wrong);
+  }
+}
+
+/* The values of an integer's shapes: its ends first, as values_by takes. */
+template <typename T> std::vector<T> shape_list() {
+  std::vector<T> v = {std::numeric_limits<T>::max(),
+                      std::numeric_limits<T>::min()};
+  for (T x : int_list<T>()) {
+    v.push_back(x);
+  }
+  for (int x : {3, -3, 7, 10, 100, -100}) {
+    v.push_back(T(x));
+  }
+  return v;
+}
+
+/* The values of a decimal's shapes, of at most max in magnitude. */
+template <typename T> std::vector<T> dec_list(T max) {
+  std::vector<T> v = {max, T(-max), 0, 1, -1, 2, -3, 10, 100, -1000};
+  for (T x = 100000; x < max / 1000; x *= 1000) {
+    v.push_back(x), v.push_back(-x - 1);
+  }
+  return v;
+}
+
+} // namespace
+
+// Verify that an operation of a vector and a scalar, on either side, is the
+// operation of two vectors with the scalar in every row: its results, its
+// flags and its errors.
+// 1. The integers: add, sub, mul, div and mod, by a scalar of 0, -1, the
+//    type's ends and others, on rows at the edge of what a product fits.
+// 2. The floats: NaN, infinities, denormals and -0 among them.
+// 3. The decimals, and decimal64's product in 128 bits.
+TEST_CASE("an operation with a scalar is that with a vector of it") {
+  // 1. The integers.
+#define INT_SHAPES(TYPE, T)                                                    \
+  check_shapes<T>({SHAPES_VS(TYPE, add), SHAPES(TYPE, sub),                    \
+                   SHAPES_VS(TYPE, mul), SHAPES(TYPE, div),                    \
+                   SHAPES(TYPE, mod)},                                         \
+                  shape_list<T>())
+  INT_SHAPES(int16, int16_t);
+  INT_SHAPES(int32, int32_t);
+  INT_SHAPES(int64, int64_t);
+  // 2. The floats.
+#define FP_SHAPES(TYPE, T)                                                     \
+  check_shapes<T>({SHAPES_VS(TYPE, add), SHAPES(TYPE, sub),                    \
+                   SHAPES_VS(TYPE, mul), SHAPES(TYPE, div)},                   \
+                  fp_list<T>())
+  FP_SHAPES(fp32, float);
+  FP_SHAPES(fp64, double);
+  // 3. The decimals.
+#define DEC_SHAPES(TYPE, T, MAX)                                               \
+  check_shapes<T>(                                                             \
+      {SHAPES_VS(TYPE, add), SHAPES(TYPE, sub), SHAPES_VS(TYPE, mul)},         \
+      dec_list<T>(MAX))
+  DEC_SHAPES(dec64, int64_t, dec64_max);
+  DEC_SHAPES(dec128, ty_int128_t, dec128_max);
+  std::vector<uint8_t> f(100, 0);
+  std::mt19937_64 rng(53);
+  for (int64_t k : dec_list<int64_t>(dec64_max)) {
+    const std::vector<int64_t> x =
+        values_by(rng, 100, dec_list<int64_t>(dec64_max), k);
+    std::vector<ty_int128_t> out(100);
+    REQUIRE(0 ==
+            tyvec_dec64_widemul_vs(100, f.data(), x.data(), k, out.data()));
+    for (uint32_t i = 0; i < 100; i++) {
+      CHECK(out[i] == (ty_int128_t)x[i] * k);
+    }
+  }
+}
+
+// Verify that a compare of a vector and a scalar is the compare of two
+// vectors with the scalar in every row, of each type.
+// 1. The six compares, by each value of the type's list.
+TEST_CASE("a compare with a scalar is that with a vector of it") {
+  check_cmp_shapes<int16_t>(CMP_SHAPES(int16), int_list<int16_t>());
+  check_cmp_shapes<int32_t>(CMP_SHAPES(int32), int_list<int32_t>());
+  check_cmp_shapes<int64_t>(CMP_SHAPES(int64), int_list<int64_t>());
+  check_cmp_shapes<float>(CMP_SHAPES(fp32), fp_list<float>());
+  check_cmp_shapes<double>(CMP_SHAPES(fp64), fp_list<double>());
+  check_cmp_shapes<uint8_t>(CMP_SHAPES(bool), {0, 1});
+  check_cmp_shapes<ty_int128_t>(CMP_SHAPES(dec128),
+                                dec_list<ty_int128_t>(dec128_max));
 }

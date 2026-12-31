@@ -84,13 +84,20 @@ enum class op_t : uint8_t {
   ret,    /* the value on top is the result */
 };
 
+/*
+ * Which operand of an operation of two is a scalar, where the other is a
+ * vector: none, the left (.sv) or the right (.vs).
+ */
+enum class scalar_t : uint8_t { none, left, right };
+
 /* One instruction. */
 struct instr_t {
   op_t op = op_t::ret;
-  vtype_t type = vtype_t::i32; /* of its operands, or of what it pushes */
-  vtype_t to = vtype_t::i32;   /* a cast's */
-  bool vec = false;            /* on vectors */
-  uint16_t a = 0, b = 0;       /* an index, or targets */
+  vtype_t type = vtype_t::i32;      /* of its operands, or of what it pushes */
+  vtype_t to = vtype_t::i32;        /* a cast's */
+  bool vec = false;                 /* on vectors, or a vector and a scalar */
+  scalar_t scalar = scalar_t::none; /* the operand that is one, with vec */
+  uint16_t a = 0, b = 0;            /* an index, or targets */
 };
 
 /* A constant: a value of its type, or nil, a null. */

@@ -24,7 +24,7 @@ namespace ty_internal {
 enum class form_kind_t : uint8_t {
   list,    /* (a b) */
   bracket, /* [a b] */
-  symbol,  /* add.i32.v, x:i32.v, -, + */
+  symbol,  /* add.i32.vv, x:i32.v, -, + */
   integer, /* 123, -4: digits, no point and no exponent */
   real,    /* 1.5, 1e10, -0.25 */
   boolean, /* true, false */

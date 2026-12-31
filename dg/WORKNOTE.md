@@ -15307,3 +15307,15 @@ measures of the moves into ty, steps 458 to 464.
 - **Now**: `resolve()` in `fx_scan.c` declines a decimal constant,
   as it does a `float8` one. PostgreSQL's executor runs the query.
 - **Test**: `test/fx_decimal.sh`, over both kinds of table.
+
+## 566. A constant is a scalar operand of fx's programs
+
+- **Was**: a qual such as `x < 5` went to fx as `(cmp.lt.i32.v x
+  (splat.i32 5))`: a vector of copies of 5, and a compare that
+  reads it.
+- **Now**: ty has operations of a vector and a scalar
+  ([`../ty/EVAL_PLAN.md`](../ty/EVAL_PLAN.md) §4), and `fx_scan.c`
+  writes `(cmp.lt.i32.vs x 5)`. An operation of two vectors is
+  `.vv`, no longer `.v`.
+- A decimal constant is an operand on either side, as in
+  `(sub.d64.sv 100 d)` of `1 - d`.
