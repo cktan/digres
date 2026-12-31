@@ -15349,3 +15349,13 @@ measures of the moves into ty, steps 458 to 464.
   once, not each batch.
 - **Not this**: `SELECT sum(1.5) FROM t`. It names no column, so
   fx has nothing to scan.
+
+## 570. A catalog value longer than a tuple
+
+- **Was**: a CHECK, a default or an index expression whose node
+  text passed 65535 bytes was refused (issue 1.90 in ISSUE.md).
+- **Now**: sm3 keeps a long field outside the part's tuple. digres
+  needs no change. The catalog format version is 6: run `initdb`
+  again.
+- **Test**: `test/long_value.sh`, sourced by `server.sh`, with a
+  restart.

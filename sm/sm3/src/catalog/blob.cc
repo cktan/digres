@@ -6,7 +6,7 @@
 /*
  * blob.cc -- the catalog's values (../CATALOG.md §3.5). A value is a
  * sequence of parts, each an sm2 tuple under a schema this file
- * fixes, framed by its length as a varint. A part evolves as any
+ * fixes, with its long fields in front of it. A part evolves as any
  * tuple does: an attribute appended to its schema reads as its
  * missing value in a part written before it.
  */
@@ -21,6 +21,13 @@
 namespace {
 
 using sm2::attribute_t;
+
+/*
+ * The longest text or bytea field a part's tuple holds. A longer one
+ * goes in front of the tuple, so that the tuple, at most 65535 bytes,
+ * holds a part of any length: no part has 8 such fields.
+ */
+constexpr size_t long_field = 8192;
 
 /* A live attribute of type, null when missing. */
 attribute_t att(const sm2::type_t &type) {
@@ -77,6 +84,10 @@ public:
   }
   void b(size_t i, bool v) { set(i, sm2::datum_from_bool(v)); }
   void bytes(size_t i, std::string_view v) {
+    if (v.size() > long_field) {
+      set_long(i, v);
+      return;
+    }
     m_own.push_back(sm2::make_varlena(v));
     set(i, sm2::datum_from_ptr(m_own.back().data()));
   }
@@ -100,19 +111,34 @@ public:
    */
   void value(size_t i, const sm2::type_t *type, std::string_view v) {
     if (!type->byval) {
+      if (v.size() > long_field) {
+        set_long(i, v);
+        return;
+      }
       m_own.emplace_back(v);
       v = m_own.back();
     }
     set(i, sm3::datum_of_bytes(type, v));
   }
 
-  /* Encode the part under desc and append it, framed, to blob. */
+  /*
+   * Encode the part under desc and append it to blob:
+   * 1. The count of long fields, a varint.
+   * 2. Each long field: its attribute, its length, and its bytes.
+   * 3. The tuple's length, and the tuple, with those attributes null.
+   */
   int append(const sm2::tup_desc_t &desc, std::string &blob) const {
     std::string tuple;
     if (sm2::tup_encode(desc, m_values,
                         std::span<const bool>(m_isnull.get(), m_n),
                         tuple) != 0) {
       return -1;
+    }
+    put_varint(m_long.size(), blob);
+    for (const auto &[i, v] : m_long) {
+      put_varint(i, blob);
+      put_varint(v.size(), blob);
+      blob += v;
     }
     put_varint(tuple.size(), blob);
     blob += tuple;
@@ -126,6 +152,10 @@ private:
     m_isnull[i] = false;
   }
 
+  /* Keep attribute i out of the tuple, where it stays null. */
+  void set_long(size_t i, std::string_view v) { m_long.emplace_back(i, v); }
+
+  std::vector<std::pair<size_t, std::string>> m_long;
   std::vector<sm2::datum_t> m_values;
   std::unique_ptr<bool[]> m_isnull;
   size_t m_n;
@@ -157,6 +187,9 @@ public:
   }
   bool b(size_t i) { return sm2::datum_to_bool(get(i)); }
   std::string bytes(size_t i) {
+    if (const std::string_view *v = long_of(i)) {
+      return std::string(*v);
+    }
     const attribute_t &a = sm3::part_schema(m_part)[i];
     std::string_view v;
     if (m_row.isnull[i] ||
@@ -167,7 +200,7 @@ public:
     return std::string(sm2::varlena_payload(v));
   }
   std::optional<std::string> opt_bytes(size_t i) {
-    if (m_row.isnull[i]) {
+    if (m_row.isnull[i] && !long_of(i)) {
       return std::nullopt;
     }
     return bytes(i);
@@ -207,6 +240,9 @@ public:
 
   /* Attribute i, of type a, as its bytes; ok false if null. */
   std::string value(size_t i, const attribute_t &a) {
+    if (const std::string_view *l = long_of(i)) {
+      return std::string(*l);
+    }
     std::string_view v;
     if (m_row.isnull[i] ||
         sm2::datum_bytes(a.type, a.typmod, m_row.values[i], v) != 0) {
@@ -220,6 +256,16 @@ public:
   bool ok = true;
 
 private:
+  /* Attribute i's bytes, if it was written as a long field. */
+  const std::string_view *long_of(size_t i) const {
+    for (const auto &[at, v] : m_row.longs) {
+      if (at == i) {
+        return &v;
+      }
+    }
+    return nullptr;
+  }
+
   /* Attribute i's value; a null one clears ok. */
   sm2::datum_t get(size_t i) {
     if (m_row.isnull[i]) {
@@ -283,9 +329,8 @@ const std::vector<attribute_t> &schema_of(sm3::part_t part) {
       /* fkey_pair */ {att(type_int4), att(type_int4)},
       /* view */
       {att(type_int8), att(type_text), att(type_bytea), att(type_int4),
-       att(type_int4)},
+       att(type_bytea)},
       /* view_read */ {att(type_int8), att(type_int4)},
-      /* view_query */ {att(type_bytea)},
       /* check */ {att(type_int4)},
       /* check_read */ {att(type_int4)},
   };
@@ -318,16 +363,29 @@ const sm2::tup_desc_t &part_desc(part_t part) {
       schema_of(part_t::stats_index), schema_of(part_t::statistic),
       schema_of(part_t::constraint),  schema_of(part_t::fkey),
       schema_of(part_t::fkey_pair),   schema_of(part_t::view),
-      schema_of(part_t::view_read),   schema_of(part_t::view_query),
-      schema_of(part_t::check),       schema_of(part_t::check_read),
+      schema_of(part_t::view_read),   schema_of(part_t::check),
+      schema_of(part_t::check_read),
   };
   return descs[static_cast<size_t>(part)];
 }
 
-/* Read one framed part; see catalog.h. */
+/* Read one part; see catalog.h. */
 int read_part(std::string_view blob, size_t &pos, const sm2::tup_desc_t &desc,
               row_t &row) {
-  uint64_t len;
+  uint64_t nlong, len;
+  row.longs.clear();
+  if (!get_varint(blob, pos, nlong)) {
+    return corrupt("a part cut short");
+  }
+  for (uint64_t k = 0; k < nlong; k++) {
+    uint64_t at;
+    if (!get_varint(blob, pos, at) || !get_varint(blob, pos, len) ||
+        len > blob.size() - pos) {
+      return corrupt("a long field cut short");
+    }
+    row.longs.emplace_back(at, blob.substr(pos, len));
+    pos += len;
+  }
   if (!get_varint(blob, pos, len) || len > blob.size() - pos) {
     return corrupt("a part cut short");
   }
@@ -915,17 +973,10 @@ int constraint_kind(std::string_view blob, char &kind) {
 }
 
 /*
- * The most of a view's query one part holds: a part is an sm2 tuple, at
- * most 65535 bytes, and a query may be longer (../CATALOG.md §3.5).
- */
-constexpr size_t view_query_piece = 60000;
-
-/*
- * A view's value: the view, a part for each relation it reads, then its
- * query in pieces, a part each.
+ * A view's value: the view and its query, then a part for each relation
+ * it reads.
  */
 int encode_view(const view_def_t &rec, std::string &blob) {
-  size_t npiece = (rec.query.size() + view_query_piece - 1) / view_query_piece;
   blob.clear();
   writer_t v(5);
   v.i8(0, rec.nspoid);
@@ -934,7 +985,7 @@ int encode_view(const view_def_t &rec, std::string &blob) {
     v.bytes(2, rec.options);
   }
   v.i4(3, static_cast<int32_t>(rec.reads.size()));
-  v.i4(4, static_cast<int32_t>(npiece));
+  v.bytes(4, rec.query);
   if (v.append(part_desc(part_t::view), blob) != 0) {
     return -1;
   }
@@ -943,14 +994,6 @@ int encode_view(const view_def_t &rec, std::string &blob) {
     p.i8(0, r.relation);
     p.i4(1, r.attnum);
     if (p.append(part_desc(part_t::view_read), blob) != 0) {
-      return -1;
-    }
-  }
-  for (size_t i = 0; i < npiece; i++) {
-    writer_t q(1);
-    q.bytes(0, std::string_view(rec.query).substr(i * view_query_piece,
-                                                  view_query_piece));
-    if (q.append(part_desc(part_t::view_query), blob) != 0) {
       return -1;
     }
   }
@@ -969,8 +1012,8 @@ int decode_view(std::string_view blob, view_def_t &rec) {
   rec.name = v.bytes(1);
   rec.options = v.opt_bytes(2).value_or("");
   int32_t nread = v.i4(3);
-  int32_t npiece = v.i4(4);
-  if (!v.ok || nread < 0 || npiece < 0) {
+  rec.query = v.bytes(4);
+  if (!v.ok || nread < 0) {
     return corrupt("a view part cut short");
   }
   for (int32_t i = 0; i < nread; i++) {
@@ -981,16 +1024,6 @@ int decode_view(std::string_view blob, view_def_t &rec) {
     rec.reads.push_back({p.i8(0), p.i4(1)});
     if (!p.ok) {
       return corrupt("a view's read cut short");
-    }
-  }
-  for (int32_t i = 0; i < npiece; i++) {
-    reader_t q;
-    if (q.read(blob, pos, part_t::view_query) != 0) {
-      return -1;
-    }
-    rec.query += q.bytes(0);
-    if (!q.ok) {
-      return corrupt("a piece of a view's query cut short");
     }
   }
   return at_end(blob, pos);

@@ -222,6 +222,73 @@ TEST_CASE("every catalog entity round trips through its value") {
   CHECK(sm1::errnum() == sm1::SM_ERR_CORRUPT);
 }
 
+TEST_CASE("a field longer than a tuple is kept, in every kind of value") {
+  // Verify that no part of a value is held to 64 KB (ISSUE 1.90).
+  // 1. Encode a column, an index, its state, a check and a foreign key
+  //    with a field of 100,000 bytes in each long place.
+  // 2. Each decodes to what was encoded.
+  // 3. A value cut inside a long field is SM_ERR_CORRUPT.
+  // 4. A field at the threshold, and one a byte past it, both decode.
+  const std::string big(100000, 'x'), big2(70000, 'y');
+  std::string v;
+
+  sm3::column_rec_t c{};
+  c.name = "c";
+  c.missing = sm2::make_varlena(big);
+  c.default_expr = big;
+  c.on_update_expr = big2;
+  sm3::column_rec_t cb{};
+  REQUIRE(sm3::encode_column(c, v) == 0);
+  REQUIRE(sm3::decode_column(v, cb) == 0);
+  CHECK(cb == c);
+  CHECK(sm3::decode_column(std::string_view(v).substr(0, 50000), cb) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_CORRUPT);
+
+  sm3::index_rec_t x{};
+  x.oid = 7;
+  x.name = "x";
+  x.eval = big;
+  x.keys = {{0, false, false, std::nullopt}};
+  sm3::index_rec_t xb{};
+  REQUIRE(sm3::encode_index(x, v) == 0);
+  REQUIRE(sm3::decode_index(v, xb) == 0);
+  CHECK(xb.eval == big);
+  CHECK(xb.keys == x.keys);
+
+  sm3::index_status_t st, stb;
+  st.state = sm3::index_state_t::failed;
+  st.error = sm1::SM_ERR_DUPKEY;
+  st.reason = big;
+  st.dup.row = big2;
+  REQUIRE(sm3::encode_index_state(st, v) == 0);
+  REQUIRE(sm3::decode_index_state(v, stb) == 0);
+  CHECK(stb.reason == big);
+  CHECK(stb.dup.row == big2);
+
+  sm3::check_rec_t ck{9, "ck", {0, 1}, true, big}, ckb{};
+  REQUIRE(sm3::encode_check(ck, v) == 0);
+  REQUIRE(sm3::decode_check(v, ckb) == 0);
+  CHECK(ckb == ck);
+
+  sm3::fkey_rec_t fk{};
+  fk.oid = 11;
+  fk.name = "fk";
+  fk.attnums = {0};
+  fk.ref_attnums = {1};
+  fk.host = big;
+  sm3::fkey_rec_t fkb{};
+  REQUIRE(sm3::encode_constraint(fk, v) == 0);
+  REQUIRE(sm3::decode_constraint(v, fkb) == 0);
+  CHECK(fkb == fk);
+
+  for (size_t n : {8192u, 8193u}) {
+    c.default_expr = std::string(n, 'z');
+    REQUIRE(sm3::encode_column(c, v) == 0);
+    REQUIRE(sm3::decode_column(v, cb) == 0);
+    CHECK(cb == c);
+  }
+}
+
 TEST_CASE("a part written before a field was appended reads it as missing") {
   // Verify that a part evolves as a tuple does (../CATALOG.md §3.5).
   // 1. Write a collation part under its schema.

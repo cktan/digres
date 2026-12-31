@@ -155,10 +155,9 @@ TEST_CASE("a view is kept, and loads back") {
 }
 
 TEST_CASE("a view's query longer than a tuple is kept whole") {
-  // Verify a query past a part's 65535 bytes is kept in pieces
+  // Verify a query past a tuple's 65535 bytes is kept
   // (../CATALOG.md §3.5).
-  // 1. Make v with a query of 200,000 bytes, and one of 60,000, a
-  //    piece's length exactly.
+  // 1. Make v with a query of 200,000 bytes, and w with one of 60,000.
   // 2. Restart: both load back byte for byte.
   views_t f;
   std::string longq(200000, 'q'), exact(60000, 'e');

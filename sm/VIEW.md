@@ -87,14 +87,13 @@ in §3:
 | `VIEW` | 13 | oid `int8` | a view: its namespace, name, query, options, and what it reads |
 
 ```
-VIEW value = view | read × nread | query × npiece
+VIEW value = view | read × nread
 ```
 
 | Part | Fields |
 | --- | --- |
-| view | namespace `int8`, name `text`, options `bytea` or null, nread `int4`, npiece `int4` |
+| view | namespace `int8`, name `text`, options `bytea` or null, nread `int4`, query `bytea` |
 | view read | relation `int8`, attnum `int4` |
-| view query | a piece of the query, `bytea`, at most 60,000 bytes |
 
 - **A read is a relation and a column**: a table's column,
   0-based as sm's attnums are, or -1 for the relation as a
@@ -105,9 +104,9 @@ VIEW value = view | read × nread | query × npiece
 - **Its name is a relation's**: a `NAME` key in its namespace,
   kind `VIEW`, shared with the namespace's tables, indexes and
   sequences, so a name taken fails with `SM_ERR_DUPKEY`.
-- **The query is in pieces**, in order. A part is an sm2
-  tuple, at most 65,535 bytes, and a query is not bounded:
-  one of SQLite's corpus serializes to 100 KB.
+- **A query is not bounded**: one of SQLite's corpus serializes
+  to 100 KB. It is a long field, outside the view part's tuple
+  ([`CATALOG.md`](CATALOG.md) §3.5).
 - **The query and the options are opaque**: kept and handed
   back, never run, never parsed. Options are the host's
   `reloptions`: `check_option`, `security_barrier`,

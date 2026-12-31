@@ -48,7 +48,7 @@ enum class kind_t : int16_t {
 };
 
 /* The catalog's format version, which META holds. */
-constexpr int32_t format_version = 5;
+constexpr int32_t format_version = 6;
 
 /* ---- keys (../CATALOG.md §3.3) ---- */
 
@@ -166,8 +166,8 @@ int decode_check(std::string_view blob, check_rec_t &rec);
 /* A constraint value's kind, its type: 'f' or 'c'. */
 int constraint_kind(std::string_view blob, char &kind);
 /*
- * A view's value: the view, each relation it reads, then its query in
- * pieces (VIEW.md §3).
+ * A view's value: the view and its query, then each relation it reads
+ * (VIEW.md §3).
  */
 int encode_view(const view_def_t &rec, std::string &blob);
 int decode_view(std::string_view blob, view_def_t &rec);
@@ -212,7 +212,6 @@ enum class part_t {
   fkey_pair,
   view,
   view_read,
-  view_query,
   check,
   check_read,
 };
@@ -228,12 +227,14 @@ const sm2::tup_desc_t &part_desc(part_t part);
 struct row_t {
   std::vector<sm2::datum_t> values;
   std::unique_ptr<bool[]> isnull;
+  /* The long fields, by attribute, which values leaves null. */
+  std::vector<std::pair<size_t, std::string_view>> longs;
 };
 
 /*
  * Read the part at pos in blob under desc, and move pos past it:
- * a varint length, then an sm2 tuple of that length. A part
- * written under an older schema -- fewer attributes -- reads the
+ * its long fields, then a varint length and an sm2 tuple of that
+ * length. A part written under an older schema -- fewer attributes -- reads the
  * rest as their missing values. Fails with SM_ERR_CORRUPT.
  */
 int read_part(std::string_view blob, size_t &pos, const sm2::tup_desc_t &desc,

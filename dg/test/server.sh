@@ -7244,6 +7244,8 @@ source test/check_rr_validate.sh
 source test/fkey_validate_writes.sh
 # ALTER COLUMN at REPEATABLE READ, and of an identity column.
 source test/alter_column.sh
+# A catalog value longer than a tuple is kept, across a restart.
+source test/long_value.sh
 # TLS: a server of its own, with ssl on.
 source test/tls.sh
 

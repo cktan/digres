@@ -3012,7 +3012,16 @@ sm cannot express it.
 
 ### 1.90 A catalog value over 64 KB is refused
 
-**In progress (P2), found 2026-12-31 by a review of `sm/` at `aa62cf48`,
+**Fixed 2026-12-31.** A part of a value now keeps each `text` or
+`bytea` field over 8,192 bytes in front of its tuple, for every
+kind ([`CATALOG.md`](sm/CATALOG.md) §3.5). The catalog format
+version is 6, so a database of format 5 is refused: make it
+again. Tests: "a field longer than a tuple is kept, in every kind
+of value" in `test_layout.cc`, `sm/rel/test/test_long_catalog.rel`
+and `dg/test/long_value.sh`. No mvcc, aa or sq test: they do not
+reach the catalog's encoding.
+
+**Found 2026-12-31 by a review of `sm/` at `aa62cf48`,
 reproduced in SQL.** A part of a definition is one sm2 tuple of
 at most 65,535 bytes ([`blob.cc`](sm/sm3/src/catalog/blob.cc)).
 Only a view's query is cut into pieces.

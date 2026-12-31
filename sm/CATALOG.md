@@ -397,9 +397,6 @@ frozen.
 - **A table has two sequences.** `sm3.id.<oid>` hands out its
   `_id`s, and `sm3.toast.<oid>` its TOAST ids. Both are made with
   its store ([`SEQUENCE.md`](SEQUENCE.md)).
-- **A view's query is in pieces**, its parts in order. A part is
-  an sm2 tuple, at most 65,535 bytes, and a query may be longer:
-  SQLite's corpus has one of 100 KB.
 - **A view is one entry**, its reads in its value, and its name a
   `NAME` key in its namespace, shared with the relations there.
   What reads a relation is found by a pass over the views in
@@ -408,8 +405,20 @@ frozen.
 ### 3.5 Values
 
 A value is a sequence of **parts**, each an sm2 tuple under a
-schema sm3 fixes for it, preceded by its length as a varint
-(`sm3/src/catalog/blob.cc`):
+schema sm3 fixes for it (`sm3/src/catalog/blob.cc`). A tuple is
+at most 65,535 bytes, and an expression or a query can be longer.
+So a part keeps its long fields in front of the tuple:
+
+```
+part = nlong | (attribute | length | bytes) × nlong
+     | tuple length | tuple
+```
+
+Each number is a varint. A `text` or `bytea` field of more than
+8,192 bytes is a long field. The tuple holds a null in its place.
+A part has fewer than 8 such fields, so its tuple always fits.
+
+The parts of each value:
 
 ```
 TABLE value       = table
@@ -419,7 +428,7 @@ INDEX_STATE value = index state
 SEQUENCE value    = sequence
 CONSTRAINT value  = constraint | fkey | fkey pair × npairs
                   | constraint | check | check read × nread
-VIEW value        = view | view read × nread | view query × npiece
+VIEW value        = view | view read × nread
 STATS value       = table stats | index stats × nindex
                   | statistic | mcv × nmcv | bound × nbound
 ```
@@ -448,19 +457,18 @@ under "What is recorded".
 | fkey pair | child attnum `int4`, parent attnum `int4` |
 | check | nread `int4`: the columns its expression reads ([`CHECK.md`](CHECK.md)) |
 | check read | attnum `int4` |
-| view | namespace `int8`, name `text`, options `bytea` or null: the host's; nread `int4`, npiece `int4` |
+| view | namespace `int8`, name `text`, options `bytea` or null: the host's; nread `int4`, query `bytea`: the host's, opaque |
 | view read | relation `int8`, attnum `int4`: a table's column, 0-based, or -1 for the relation whole |
-| view query | a piece of the host's query, opaque, `bytea` of at most 60,000 bytes |
 
 ### 3.6 What the values mean
 
-- **The format version is 5** (`format_version`). `META`'s
+- **The format version is 6** (`format_version`). `META`'s
   version changes only if a key's layout, the framing or the
   tuple's layout does. It was 2 when a table's columns and
   indexes left its blob for keys of their own, 3 when an index's
   state left the index part, 4 when the built-in namespaces took
-  PostgreSQL's oids, and is 5 since a null keeps its place in a
-  tuple.
+  PostgreSQL's oids, 5 when a null kept its place in a tuple,
+  and is 6 since a part keeps its long fields apart.
 - **A part evolves as a tuple does.** A field appended to a
   part's schema reads as its missing value in a value written
   before it ([`sm2/TUPLE.md`](sm2/TUPLE.md)), so a value needs no
@@ -482,10 +490,8 @@ under "What is recorded".
   in memory.
 - **A missing value is its bytes**, a varlena for a
   variable-width type, as sm2's `attribute_t` holds it.
-- **Each part is held to 64 KB**
-  ([`sm2/TUPLE.md`](sm2/TUPLE.md)). An index's
-  value, a sequence of parts, is not, and is an sm1 value of up
-  to 64 MB.
+- **No part is held to 64 KB**: its long fields are outside its
+  tuple. A whole value is an sm1 value of up to 64 MB.
 - **Corruption fails.** A value cut short, with bytes past its
   last part, or with a required field null, is `SM_ERR_CORRUPT`.
 

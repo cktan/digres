@@ -1,0 +1,32 @@
+# Verify that a column's default longer than a tuple is kept (ISSUE 1.90).
+# 1. Make a table with a default of 100,000 bytes and an update default of
+#    70,000.
+# 2. Require describe-table to give both back.
+# 3. Detach, attach and open, which loads the catalog from the store.
+# 4. Require describe-table to give both back again.
+(def test-dir (string (os/getenv "REL_TMP") "/long_catalog"))
+(env-init test-dir)
+(env-attach test-dir)
+(db-create "db")
+(db-open "db")
+
+(def d (string/repeat "x" 100000))
+(def u (string/repeat "y" 70000))
+(def want [['k :int8 :not-null] ['v :text :default d :on-update u]])
+
+# table-create quotes its clauses: eval puts the two strings in them.
+(begin :rc)
+    (eval ~(table-create t
+             (columns (k :int8 :not-null) (v :text :default ,d :on-update ,u))
+             (primary-key k)))
+    (assert-eq ((describe-table t) :columns) want)
+(commit)
+
+(db-close)
+(env-detach)
+(env-attach test-dir)
+(db-open "db")
+(begin :rc)
+    (assert-eq ((describe-table t) :columns) want)
+(commit)
+(db-close)
