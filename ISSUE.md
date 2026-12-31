@@ -7659,7 +7659,8 @@ first. It was tested on 3,571 stale rows in each store.
 
 ### dg issue 138: FX cancellation tests can pass without a timeout
 
-**Open. Reproduced 2026-12-30** with the checks from
+**Open, in progress since 2026-12-31. Reproduced
+2026-12-30** with the checks from
 [fx_scan.sh](dg/test/fx_scan.sh) in isolation. This is a
 test defect. It does not show that cancellation fails.
 
