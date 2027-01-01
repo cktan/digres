@@ -3495,6 +3495,28 @@ without the fix on a glibc before 2.41 only. The fix was checked
 on glibc 2.39, and by running ty's tests with a `strtod_l()` that
 sets `ERANGE` as the old one does.
 
+### 1.109 A valid float is refused when threads read their first one at once
+
+**Fixed 2027-01-01 (P2), found and reproduced 2027-01-01 at
+`26f0ebba`, caused by the fix of 1.106.** A session got `invalid
+input syntax for type double precision: "1e9"`. It can happen
+once after a server starts, and only to threads that read the
+first `float8` or `float4` of the process at the same time. In a
+program of 16 threads, 55 of 1,500 processes refused a valid
+number, and none did before the fix of 1.106.
+
+**Cause.** `read_fp()` in [`fptext.cc`](ty/src/fptext.cc) made
+the C locale in a static of the function. C++ makes the other
+threads wait for it, and the wait can set `errno`.
+`parse_float()` clears `errno` before the read, and refuses the
+text if it is set after.
+
+**Fix.** The C locale is made before `main()`.
+
+**Tests.** `test_fptext.cc` in ty runs 300 processes, each of 16
+threads that read their first float at once. sm, aa and dg cannot
+express it: each server has one first read.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.

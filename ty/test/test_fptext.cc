@@ -13,9 +13,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
+#include <atomic>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "doctest.h"
@@ -328,6 +331,56 @@ TEST_CASE("a NaN's payload that is too large is read alike with any sign") {
       }
     }
   }
+}
+
+// The child of the next test: 16 threads read the first float of a process
+// at once, and none is refused. It is skipped unless that test runs it.
+// 1. Start the threads, which wait for a flag.
+// 2. Set the flag, and count the reads that fail.
+TEST_CASE("child: the first float of a process, by threads" * doctest::skip()) {
+  std::atomic<bool> go{false};
+  std::atomic<int> bad{0};
+  std::vector<std::thread> threads;
+
+  // 1. Start the threads, which wait for a flag.
+  for (int i = 0; i < 16; i++) {
+    threads.emplace_back([&] {
+      double d = 0;
+
+      while (!go) {
+      }
+      if (0 != ty_fp64_parse("1e9", &d, nullptr, nullptr) || 1e9 != d) {
+        bad++;
+      }
+    });
+  }
+  // 2. Set the flag, and count the reads that fail.
+  go = true;
+  for (std::thread &t : threads) {
+    t.join();
+  }
+  CHECK(0 == bad);
+}
+
+// Verify that threads can read the first float of a process at once: what
+// the reader makes on its first use must not leave errno set (ISSUE.md 1.109).
+// 1. Run the test above in 300 processes, as each has one first read. About
+//    1 in 27 failed when the C locale was made at the first read.
+// 2. Check that each passed.
+TEST_CASE("threads read the first float of a process at once") {
+  char self[4096];
+  ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+  int failed = 0;
+
+  REQUIRE(0 < n);
+  self[n] = '\0';
+  std::string cmd = "'" + std::string(self) +
+                    "' --no-skip --test-case='child: the first float*' "
+                    "> /dev/null 2>&1";
+  for (int i = 0; i < 300; i++) {
+    failed += 0 != system(cmd.c_str());
+  }
+  CHECK(0 == failed);
 }
 
 // Verify that a number is read without looking at the rest of the text, so

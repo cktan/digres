@@ -18,6 +18,13 @@
 
 namespace {
 
+/*
+ * The C locale. It is built into glibc: this allocates nothing, and cannot
+ * fail. It is made before main(), not at the first read: the threads that
+ * wait for a static of a function can find errno set after it.
+ */
+const locale_t c_locale = newlocale(LC_ALL_MASK, "C", (locale_t)0);
+
 /* The end of the decimal number at p, which has no sign; p if there is none. */
 const char *decimal_end(const char *p) {
   auto skip_digits = [&p] {
@@ -55,8 +62,6 @@ const char *decimal_end(const char *p) {
  */
 template <typename T, T (*STRTO_L)(const char *, char **, locale_t)>
 T read_fp(const char *s, char **end) {
-  // The C locale is built into glibc: this allocates nothing, and cannot fail.
-  static const locale_t c_locale = newlocale(LC_ALL_MASK, "C", (locale_t)0);
   bool neg = '-' == *s;
   const char *p = neg || '+' == *s ? s + 1 : s;
 
