@@ -3941,7 +3941,7 @@ reopen.
 
 ### 1.120 sm1: `prepare()` reads a transaction after it is published
 
-**Open (P1), found 2027-01-01 by the nightly's `tsan-sm3` at
+**In progress (P1), found 2027-01-01 by the nightly's `tsan-sm3` at
 `ec67be9f`.** `prepare()` in
 [`xct.cc`](sm/sm1/src/xct.cc) calls `register_prepared(db, g,
 key)` and then sets `s->prepared_xid = g->xid`. From the call
