@@ -3567,7 +3567,7 @@ code and on a limit of 16 KB. mvcc, rel and dg see only the time.
 
 ### 1.111 `rel_keys_at()` stops early on compressed or prefixed keys
 
-**Open (P3), found 2027-01-01 by code review of `04107816`
+**In progress (P3), found 2027-01-01 by review of `04107816`
 (issue 1.110), from reading alone: not reproduced.**
 `bisect_t::find()` in [`rel.cc`](sm/sm2/src/rel/rel.cc) stops
 when `(0 == left || 0 == right) && left + right <= 20 KB`
