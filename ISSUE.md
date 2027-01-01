@@ -3199,7 +3199,7 @@ its table. Give a fault that proves larger an issue of its own.
 
 ### 1.97 `ty_dch_parse()` can read past the end of its text
 
-**Open (P3), found 2026-12-31 under the address sanitizer at
+**In progress (P3), found 2026-12-31 under the address sanitizer at
 `aa62cf48`, reproduced.** No way from digres is known, as it
 checks UTF-8 when a text comes in. `from_char()` in
 [`fromchar.cc`](ty/src/fromchar.cc) steps over a character by the
