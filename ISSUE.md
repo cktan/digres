@@ -9843,7 +9843,7 @@ update. Test a table with several required columns.
 
 ### 7.8 sm cannot interrupt a long checkpoint or compaction
 
-**Open proposal.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 `sm_checkpoint()` and `sm_tbl_compact()` can run to completion
 after cancellation. The transaction status sweep cannot stop a
