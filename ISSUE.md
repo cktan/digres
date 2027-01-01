@@ -6367,6 +6367,35 @@ type, and 960 of them on fx too.
 the time zone, and the local time goes back once a year. No time
 was measured.
 
+### 2.52 ty's text search is slow on a repeated pattern
+
+**Open (P3), found 2027-01-01 in the work on issue 2.48. Measured
+on a copy of the algorithm, not on SQL.** PostgreSQL's search has
+the same worst case.
+
+`tyr_text_find_next()` in [`text.cc`](ty/src/text.cc) compares a
+pattern from its last byte back, and then skips by a table. If
+the pattern's end repeats one byte, and the text does too, each
+place costs the length of the pattern, and the skip is 1. SQL's
+`position`, `replace` and `split_part` use it.
+
+A search of 100 kB of zero bytes, in µs:
+
+| Pattern | Skip table | `memmem()` |
+| --- | ---: | ---: |
+| a 1, then 1,000 zeros | 33,633 | 39 |
+| 1,000 zeros, a 1, 1,000 zeros | 31,060 | 97 |
+| 31 zeros, then a 1 | 325 | 416 |
+
+A text cannot hold a zero byte: a repeated letter is the same
+case.
+
+**What closes it.** Measure the three functions on texts, with a
+pattern such as `b` and 1,000 `a`. Compare `memmem()`, which
+`tyr_bytea_position()` calls. It has no state to keep between
+copies, so also measure `replace` with many copies of a short
+pattern, where the table is made once.
+
 ## 3. digres: known issues
 
 Moved here from `dg/ISSUE.md`. The numbers are digres's own, and
