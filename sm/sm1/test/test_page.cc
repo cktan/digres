@@ -1036,6 +1036,64 @@ TEST_CASE("a drop by prefix passes over a store that is being dropped") {
   REQUIRE(0 == sm1::closedb(s));
 }
 
+TEST_CASE("a drop by prefix after a commit keeps the caller's cursors") {
+  // Verify sm1::page_drop and sm1::keys_drop, run by a commit, free no
+  // cursor the caller has yet to end (ISSUE.md 1.127).
+  // For each of the two calls:
+  // 1. Commit a store with a key and a page under "i", and a second store
+  //    with a row.
+  // 2. Open a cursor on the second store, register the call on the first
+  //    with sm1::on_commit, and commit. The call succeeds.
+  // 3. The session still lists the cursor, and a read of it fails with
+  //    SM_ERR_SCANCLOSED. End it: the session lists none.
+  // 4. Do step 2 again, and do not end the cursor: the next begin frees it.
+  for (bool keys : {false, true}) {
+    CAPTURE(keys);
+    home_t home;
+    REQUIRE(0 == sm1::mkdb(home.env(), "db", nullptr));
+    sm1::session_t *s = opendb(home.env(), "db");
+    REQUIRE(s);
+    REQUIRE(0 == sm1::begin(s, sm1::xctlevel_t::read_committed));
+    const uint64_t store = mkstore(s), other = mkstore(s);
+    put(s, store, "i1", "one");
+    write_page(s, store, "i1", "page");
+    put(s, other, "k", "v");
+    REQUIRE(0 == sm1::commit(s));
+
+    std::string_view k, d;
+    for (bool end_it : {true, false}) {
+      CAPTURE(end_it);
+      // 2.
+      REQUIRE(0 == sm1::begin(s, sm1::xctlevel_t::read_committed));
+      sm1::scan_t *c = scan(s, other, nullptr, 0, 0, nullptr, 0, 0);
+      REQUIRE_MESSAGE(c, sm1::errmsg());
+      REQUIRE(0 == sm1::scannxt(c, k, d));
+      int rc = -1;
+      REQUIRE(0 == sm1::on_commit(s, [&] {
+                rc = keys ? sm1::keys_drop(s, store, "i")
+                          : sm1::page_drop(s, store, "i");
+              }));
+      REQUIRE(0 == sm1::commit(s));
+      CHECK(0 == rc);
+
+      // 3. The list is read first: a cursor it lost is freed memory.
+      REQUIRE(1 == s->scans.count(c));
+      if (end_it) {
+        CHECK(-1 == sm1::scannxt(c, k, d));
+        CHECK(sm1::SM_ERR_SCANCLOSED == sm1::errnum());
+        sm1::scanend(c);
+        CHECK(s->scans.empty());
+      }
+    }
+
+    // 4.
+    REQUIRE(0 == sm1::begin(s, sm1::xctlevel_t::read_committed));
+    CHECK(s->scans.empty());
+    REQUIRE(0 == sm1::commit(s));
+    REQUIRE(0 == sm1::closedb(s));
+  }
+}
+
 TEST_CASE("page: a store's checks made once, for many pins") {
   // Verify page_enter checks a call on a store, and a pin by its handle
   // makes none of its own.

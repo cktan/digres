@@ -656,7 +656,8 @@ worker, once no snapshot sees the store ([`GC.md`](GC.md) §1).
 So the work does not trust its IX alone:
 
 1. Begin a read-only transaction at READ COMMITTED, unless one is
-   active.
+   active. This begin keeps the closed cursors of the session: a
+   caller may end them until its own next begin.
 2. Take IX on the store, if it can be had at once. A drop or a
    create holds X: pass over the store.
 3. Check the store is live: its catalog row at the newest

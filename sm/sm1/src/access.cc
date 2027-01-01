@@ -1355,10 +1355,17 @@ int sm1::store_work_begin(sm1::session_t *session, uint64_t storeid) {
   }
   // 1. A transaction of its own, unless one is active.
   session->work_began = !session->active;
-  if (session->work_began &&
-      sm1::begin(session, sm1::xctlevel_t::read_committed, true) != 0) {
-    session->work_began = false;
-    return -1;
+  if (session->work_began) {
+    // A begin frees the cursors that the last transaction closed. This one
+    // is not the caller's, who may still end them: set them aside over it.
+    std::unordered_set<sm1::scan_t *> closed;
+    closed.swap(session->scans);
+    int r = sm1::begin(session, sm1::xctlevel_t::read_committed, true);
+    closed.swap(session->scans);
+    if (0 != r) {
+      session->work_began = false;
+      return -1;
+    }
   }
   // Nothing held, and the transaction begun ended.
   auto skip = [&](int rc) {

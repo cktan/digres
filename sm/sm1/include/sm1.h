@@ -759,7 +759,8 @@ int trylock_oid(session_t* session, uint64_t oid, lockmode_t mode);
  * (../LOCKMGR.md section 2.3). The transaction that makes or drops a
  * store holds X on it; the work holds IX.
  * 1. With no transaction active, begin one at READ COMMITTED,
- *    read-only; a transaction already active is used as it is.
+ *    read-only; a transaction already active is used as it is. This
+ *    begin frees no cursor that the caller's last transaction closed.
  * 2. Take IX on the store if it can be had at once.
  * 3. Check the store is live: its catalog row at the newest
  *    committed state, or a temporary store's handle.

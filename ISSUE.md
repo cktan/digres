@@ -4165,24 +4165,21 @@ rounded once. The sm layers do not divide decimals.
 
 ### 1.127 sm1: DROP INDEX frees unrelated cursors too early
 
-**In progress (P2), reproduced 2027-01-01 at `48c44d0e`.** Since
-`69b42bef`, [`page_drop()` and `keys_drop()`](sm/sm1/src/page.cc)
-call `store_work_begin()` on the caller's session at commit.
-Its internal [`begin()`](sm/sm1/src/xct.cc#L766) frees all
-closed cursors. [`sm.h`](sm/include/sm.h#L873) lets callers
-close them after commit, before their next begin.
+**Fixed 2027-01-01 (was P2), introduced by `69b42bef`.** At a
+commit, [`page_drop()` and `keys_drop()`](sm/sm1/src/page.cc)
+call `store_work_begin()` on the caller's session. Its internal
+[`begin()`](sm/sm1/src/xct.cc#L766) freed all closed cursors.
+[`sm.h`](sm/include/sm.h#L873) lets callers close them after the
+commit, before their next begin. Such a close, or a read, then
+used freed memory: the new sm3 test crashed.
 
-1. Open a scan on one store.
-2. Register `page_drop()` or `keys_drop()` on another store
-   with `on_commit()`.
-3. Commit and check `session->scans.size()`. Both calls leave
-   zero cursors. A plain commit leaves one. Both calls leave
-   one with `page.cc` from `fdd0fcf9`.
+**Fix.** `store_work_begin()` sets the session's closed cursors
+aside over its own begin. The lock on the store is as before.
 
-**What closes it.** Keep the store lock and preserve the
-caller's closed cursors. Test that a read after commit returns
-`SM_ERR_SCANCLOSED` and the caller can then close the cursor
-for both tree and LSM index drops.
+**Tests.** `sm/sm1/test/test_page.cc` has a commit that runs each
+call with a cursor open. `sm/sm3/test/test_table.cc` drops an LSM
+index and a tree with a cursor open. An mvcc scenario, rel and
+`dg/test` cannot express it: none holds a cursor past a commit.
 
 ### 1.128 sm1: the new prepare test can wait forever
 

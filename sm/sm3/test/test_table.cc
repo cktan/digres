@@ -1382,6 +1382,50 @@ TEST_CASE("a cursor left open at the end of its transaction is ended safely") {
   }
 }
 
+TEST_CASE("a cursor outlives the commit of a dropped index") {
+  // Verify the commit of drop_index, which removes the index's entries or
+  // pages, frees no cursor the caller has yet to end (ISSUE.md 1.127).
+  // For an LSM index and for a tree:
+  // 1. Commit a row, and a new index on a second table.
+  // 2. Open a heap cursor on the first table, read the row, drop the
+  //    index, and commit.
+  // 3. The cursor fails with SM_ERR_SCANCLOSED, and ending it is safe.
+  for (bool tree : {false, true}) {
+    CAPTURE(tree);
+    jobs_t f;
+    start(f.a);
+    sm3::table_t *t = f.write(f.a);
+    put(t, 1, "free", "a");
+    sm3::tbl_close(t);
+    uint64_t other = 0, ix = 0;
+    std::vector<sm3::index_key_spec_t> keys = {{0, false, false, std::nullopt}};
+    std::vector<sm3::column_spec_t> cols = {
+        {"k", sm2::type_int4.code, -1, true}};
+    REQUIRE(0 == sm3::create_table(f.a, sm3::nsp_public, "other", cols, other));
+    REQUIRE_MESSAGE(0 == sm3::create_index(f.a, other, "other_ix", keys, {},
+                                           false, ix, false, false, tree),
+                    sm1::errmsg());
+    REQUIRE(0 == sm3::commit(f.a));
+
+    // 2.
+    start(f.a);
+    t = f.write(f.a);
+    sm3::scan_t *heap = nullptr;
+    REQUIRE(0 == sm3::tbl_scan(t, 0, UINT64_MAX, heap));
+    uint64_t rowno = 0;
+    std::string_view row;
+    REQUIRE(0 == sm3::tbl_scannxt(heap, rowno, row));
+    sm3::tbl_close(t);
+    REQUIRE_MESSAGE(0 == sm3::drop_index(f.a, other, ix), sm1::errmsg());
+    REQUIRE(0 == sm3::commit(f.a));
+
+    // 3.
+    CHECK(-1 == sm3::tbl_scannxt(heap, rowno, row));
+    CHECK(sm1::SM_ERR_SCANCLOSED == sm1::errnum());
+    sm3::tbl_scanend(heap);
+  }
+}
+
 TEST_CASE("an index cursor begun after a savepoint fails once rolled back "
           "to it") {
   // Verify a cursor a rollback closed fails with SM_ERR_SCANCLOSED,
