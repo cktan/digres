@@ -5489,7 +5489,7 @@ values and columns added after sealing.
 
 ### 2.40 sm3 looks through whole catalog maps for single entries
 
-**Open for profiling.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**In progress.**[SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 `cat_get_namespace()` scans names. `cat_get_fkey()` searches
 table definitions for a foreign key.
