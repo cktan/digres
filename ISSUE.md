@@ -3939,6 +3939,69 @@ reads and writes through affected indexes until a rebuild
 restores the order. Test a changed version, a rebuild and a
 reopen.
 
+### 1.120 sm1: `prepare()` reads a transaction after it is published
+
+**Open (P1), found 2027-01-01 by the nightly's `tsan-sm3` at
+`ec67be9f`.** `prepare()` in
+[`xct.cc`](sm/sm1/src/xct.cc) calls `register_prepared(db, g,
+key)` and then sets `s->prepared_xid = g->xid`. From the call
+on, another session can run `commit_prepared()` or
+`abort_prepared()` on `g`. That call resets `g` and then frees
+it. So `prepare()` can read freed memory, and keep a wrong xid
+in the session. `706e04c0` (issue 1.94) added the line.
+
+ThreadSanitizer reports the write in `reset()` from
+`commit_prepared_txn()` against the read in `prepare()`, in the
+`test_colstore.cc` case that resolves from a second thread.
+
+**What closes it.** Read `g->xid` before
+`register_prepared()`. `DEBUG=1 ./nightly.sh tsan-sm3` then
+reports no race.
+
+### 1.121 sm1: `page_drop()` can write to a dropped column family
+
+**Open (P2), found 2027-01-01 by the nightly's `tsan-sm1` at
+`ec67be9f`.** Outside a transaction,
+[`page_drop()`](sm/sm1/src/page.cc) takes no lock on the store.
+It looks the store up, then writes a `DeleteRange`. The GC
+worker can drop the column family between the two. The write
+then fails with `Invalid column family specified in write
+batch`.
+
+- The test case `page: dropped outside a transaction, after a
+  commit` fails at `test_page.cc:781`. It passed 100 plain runs.
+  It fails each time under `gdb` with a stop of 1 s before the
+  write.
+- `DROP INDEX` of a tree index calls `page_drop()` from
+  `on_commit`, after the commit released its locks. A `DROP
+  TABLE` of the same table can run at that time.
+- A comment at `finish_drops()` in
+  [`catalog.cc`](sm/sm1/src/catalog.cc) says that RocksDB fails
+  the whole write group of such a write, commit records too.
+  This was not tested.
+
+**What closes it.** Outside a transaction, hold the store
+against a drop for the lookup and the write, as `gc_store_try()`
+does. Treat a store that is gone as success. A test forces the
+drop between the two.
+
+### 1.122 sm1: a test hook takes two mutexes in the reverse order
+
+**Open (P3), found 2027-01-01 by the nightly's `tsan-sm1` at
+`ec67be9f`.** `sweep_in_copy()` in
+[`test_chain.cc`](sm/sm1/test/test_chain.cc) calls
+`gc_sweep_txn()` while its thread holds a key's latch. So it
+takes `gc_run_mu` under the latch. A GC run takes the latch
+under `gc_run_mu` in `chain_repair()`. ThreadSanitizer reports
+two lock-order inversions, and `tsan-sm1` fails.
+
+Only the hook takes this order, and no other build has the
+hook. So no server can deadlock on it.
+
+**What closes it.** The hook runs the sweep on a thread of its
+own and joins it. `DEBUG=1 ./nightly.sh tsan-sm1` then reports
+no inversion.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
