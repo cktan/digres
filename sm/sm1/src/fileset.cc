@@ -287,7 +287,9 @@ bool fileset_unlink(const rocksdb::DB *rdb, uint64_t storeid, uint64_t rg_id,
     return ec == std::errc::no_such_file_or_directory;
   }
   bool ok = true;
-  for (const fs::directory_entry &e : it) {
+  // increment(), as ++ throws, and a commit calls this.
+  for (; !ec && it != fs::directory_iterator(); it.increment(ec)) {
+    const fs::directory_entry &e = *it;
     std::string n = e.path().filename().string();
     if (n.compare(0, prefix.size(), prefix) == 0) {
       std::error_code rc;
@@ -295,7 +297,7 @@ bool fileset_unlink(const rocksdb::DB *rdb, uint64_t storeid, uint64_t rg_id,
       ok = ok && !rc;
     }
   }
-  return ok;
+  return ok && !ec;
 }
 
 /* The file set a userkey names; see session.h. */
@@ -424,7 +426,9 @@ void fileset_recover(db_t *db) {
       }
     }
   }
-  for (const fs::directory_entry &sd : fs::directory_iterator(root, ec)) {
+  for (fs::directory_iterator dirs(root, ec);
+       !ec && dirs != fs::directory_iterator(); dirs.increment(ec)) {
+    const fs::directory_entry &sd = *dirs;
     uint64_t storeid = strtoull(sd.path().filename().c_str(), nullptr, 10);
     store_t st = db_store(db, storeid);
     // 1. A store that is gone: its directory goes with it.

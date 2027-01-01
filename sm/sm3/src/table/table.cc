@@ -646,6 +646,28 @@ void close_rels(table_t *table) {
 }
 
 /*
+ * Open the rel of def in place of table's, and close the old one.
+ * On a failure the handle keeps the old rel and definition, and is
+ * never left with none.
+ */
+int swap_rels(table_t *table, std::shared_ptr<const table_def_t> def) {
+  table_t old = {};
+  old.rel = std::exchange(table->rel, nullptr);
+  old.indexes = std::exchange(table->indexes, {});
+  old.def = std::exchange(table->def, std::move(def));
+  load_states(table);
+  if (open_rels(table) != 0) {
+    table->rel = old.rel;
+    table->indexes = std::move(old.indexes);
+    table->def = std::move(old.def);
+    load_states(table);
+    return -1;
+  }
+  close_rels(&old);
+  return 0;
+}
+
+/*
  * Refuse a column store table to a SERIALIZABLE transaction
  * (../COLSTORE.md §9.1): it takes no SIREAD lock, so it cannot be
  * part of one. Returns 0 or -1.
@@ -763,10 +785,7 @@ int tbl_reopen(table_t *table, sm1::lockmode_t mode, bool wait) {
   table->exclusive = mode == sm1::SM_LOCKMODE_EX;
   table->fresh = fresh;
   if (def != table->def) {
-    close_rels(table);
-    table->def = std::move(def);
-    load_states(table);
-    return open_rels(table);
+    return swap_rels(table, std::move(def));
   }
   uint64_t epoch = cat_epoch(session);
   if (epoch_own == epoch || epoch != table->states_epoch) {
@@ -2866,10 +2885,7 @@ int tbl_truncate(table_t *table) {
     return -1;
   }
   // The handle's heap and indexes are on the old store.
-  close_rels(table);
-  table->def = std::move(def);
-  load_states(table);
-  return open_rels(table);
+  return swap_rels(table, std::move(def));
 }
 
 /*

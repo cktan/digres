@@ -117,8 +117,7 @@ struct sm1::session_t {
   std::vector<uint64_t> dropped; /* storeids removed by sm1::rmstore */
   /*
    * Those of dropped removed with locked (sm1::rmstore): a commit
-   * hands the ones still in dropped to finish_drops. A rollback to a
-   * savepoint leaves an entry here that dropped no longer has.
+   * hands the ones still in dropped to finish_drops.
    */
   std::vector<uint64_t> dropped_locked;
   /*
@@ -283,6 +282,7 @@ struct sm1::session_t {
     sm1_internal::lock_mark_t locks; /* the lock list at the mark */
     size_t created = 0;              /* created.size() at the mark */
     size_t dropped = 0;              /* dropped.size() at the mark */
+    size_t dropped_locked = 0;       /* dropped_locked.size() at the mark */
     size_t dropped_seqs = 0;         /* dropped_seqs.size() at the mark */
     size_t temp_seqs_made = 0;       /* temp_seqs_made.size() at the mark */
     size_t temp_seqs_dropped = 0;    /* temp_seqs_dropped.size() at the mark */
@@ -442,6 +442,7 @@ struct sm1::scan_t {
    * (../ROWSTORE.md §5.6).
    */
   std::string lower;
+  bool lower_open = false;  /* the start key itself is excluded */
   uint64_t snapshot_ts = 0; /* the logical view, fixed at open */
   uint64_t xid = 0;
   uint32_t seq_hwm = 0;

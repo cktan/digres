@@ -1385,6 +1385,7 @@ sm1::scan_t *scan_chained(sm1::session_t *s, uint64_t storeid,
   c->it.reset(st.rdb->NewIterator(ro, st.cf));
   if (has_skey) {
     c->lower.assign(skey.data(), skey.size());
+    c->lower_open = !skey_inclusive;
   }
   // From skey, or from the first current key.
   chain_scan_seek(c.get(), rocksdb::Slice(c->lower),

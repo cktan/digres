@@ -1733,3 +1733,21 @@ TEST_CASE("an identity column owns its sequence from its CREATE TABLE") {
   CHECK(sm3::cat_get_sequence(db.ss, sm3::nsp_public, "q2", oid) == 0);
   db.commit();
 }
+
+TEST_CASE("a dropped column keeps no default") {
+  // Verify drop_column leaves no default in the column's record.
+  // 1. Create a table whose first column has a default.
+  // 2. Drop that column, and read the record.
+  cat_db_t db;
+  std::vector<sm3::column_spec_t> cols = {
+      {"a", sm2::type_int4.code, -1, false, std::string("1")},
+      {"b", sm2::type_int4.code, -1, false}};
+  uint64_t t = 0;
+  db.begin();
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "t", cols, t) == 0);
+  REQUIRE(sm3::drop_column(db.ss, t, "a") == 0);
+  sm3::table_rec_t rec;
+  REQUIRE(sm3::cat_get_table_rec(db.ss, t, rec) == 0);
+  CHECK_FALSE(rec.columns[0].default_expr);
+  db.commit();
+}

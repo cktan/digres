@@ -122,6 +122,31 @@ TEST_CASE("sm1_init runs once per home directory") {
   CHECK(sm1::errnum() == sm1::SM_ERR_EXISTS);
 }
 
+TEST_CASE("sm1_init finishes an init that a crash cut short") {
+  // Verify init takes a home left half made, which attach refuses.
+  // 1. Make global/ alone, as a crash after it leaves; init and attach.
+  // 2. Make a home, remove the version from its root db, and do the same.
+  tmpdir_t tmp;
+  REQUIRE(
+      std::filesystem::create_directory(std::string(tmp.path()) + "/global"));
+  REQUIRE(sm1::init(tmp.path()) == 0);
+  sm1::env_t *env = attach(tmp.path());
+  REQUIRE(env);
+  CHECK(sm1::detach(env, 0) == 0);
+
+  // 2.
+  {
+    std::unique_ptr<rocksdb::DB> root;
+    std::string rootpath = std::string(tmp.path()) + "/global/root";
+    REQUIRE(rocksdb::DB::Open(rocksdb::Options(), rootpath, &root).ok());
+    REQUIRE(root->Delete(rocksdb::WriteOptions(), SM1_ROOT_VERSION).ok());
+  }
+  REQUIRE(sm1::init(tmp.path()) == 0);
+  env = attach(tmp.path());
+  REQUIRE(env);
+  CHECK(sm1::detach(env, 0) == 0);
+}
+
 TEST_CASE("sm1_attach requires an initialized home directory") {
   // Verify attach creates nothing on an uninitialized directory.
   // 1. Attach to an empty directory; expect SM_ERR_NOTFOUND.

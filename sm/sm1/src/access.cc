@@ -795,6 +795,7 @@ sm1::scan_t *access_scan(sm1::session_t *s, uint64_t storeid,
     // Build the start bound; sm1::scan_seek compares against it.
     c->lower = version_bound(rocksdb::Slice(skey, sklen),
                              skey_inclusive ? '\x00' : '\xff');
+    c->lower_open = !skey_inclusive;
     // Seek to skey, past it if exclusive.
     c->it->Seek(c->lower);
   } else {
@@ -853,6 +854,10 @@ int scan_seek(sm1::scan_t *c, const char *key, size_t klen, int inclusive) {
       return set_error(sm1::SM_ERR_INVALID,
                        "sm1_scan_seek target is below the scan's start key");
     }
+    // A seek to an excluded start key stays past it.
+    if (c->lower_open && target == rocksdb::Slice(c->lower)) {
+      inclusive = 0;
+    }
     if (c->state != 1) {
       chain_scan_seek(c, target, inclusive);
     }
@@ -860,6 +865,10 @@ int scan_seek(sm1::scan_t *c, const char *key, size_t klen, int inclusive) {
   }
   // Build the seek bound, past the target if exclusive.
   std::string bound = version_bound(target, inclusive ? '\x00' : '\xff');
+  // A seek to an excluded start key stays past it.
+  if (c->lower_open && c->lower == version_bound(target, '\xff')) {
+    bound = c->lower;
+  }
   // Refuse a target below the range the cursor registered.
   if (bound < c->lower) {
     return set_error(sm1::SM_ERR_INVALID,

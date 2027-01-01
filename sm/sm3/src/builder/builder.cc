@@ -18,6 +18,7 @@
 #include "sm_sys.h"
 #include "ty.h"
 
+#include <algorithm>
 #include <condition_variable>
 #include <deque>
 #include <map>
@@ -89,6 +90,17 @@ bool stopping(const catalog_t *cat) {
 }
 
 /*
+ * Wait for us microseconds, or until an interrupt, which a detach
+ * raises, ends the wait.
+ */
+void back_off(int64_t us) {
+  builder_t &b = g_builder;
+  std::unique_lock lock(b.mu);
+  auto never = [](void *) { return false; };
+  sm_wait_work(&lock, &b.cv, never, nullptr, sm_now_us() + us);
+}
+
+/*
  * Set the index's state in a transaction of ws's own. A failed index
  * is given why: the error its build met, that error's message, and
  * the rows of a duplicate key.
@@ -128,14 +140,19 @@ void set_state(catalog_t *cat, session_t *ws, uint64_t table, uint64_t index,
  * 3. Commit the batch.
  * 4. If the batch meets an error that is not retryable -- two rows
  *    with one key, a key too long -- mark the index failed, with the
- *    error kept, and end. After a retryable one, take the batch again.
+ *    error kept, and end. After a retryable one, take the batch again,
+ *    after a pause that doubles from 1 ms to 1 s.
  * 5. Go on from step 1 with the next batch until the rows end.
  * 6. Mark the index valid.
  */
 void build_one(catalog_t *cat, session_t *ws, uint64_t table, uint64_t index,
                size_t batch_rows) {
   std::string from;
+  int64_t pause_us = 0; /* before a batch that is taken again */
   for (;;) {
+    if (pause_us > 0) {
+      back_off(pause_us);
+    }
     if (stopping(cat) || sm3::begin(ws, sm1::xctlevel_t::read_committed) != 0) {
       return;
     }
@@ -173,6 +190,9 @@ void build_one(catalog_t *cat, session_t *ws, uint64_t table, uint64_t index,
       sm1::dupkey_t dup = sm1::errdup();
       sm3::abort(ws);
       if (again) {
+        // Not at once: what it lost to is likely still there. No limit:
+        // the error says the batch can succeed.
+        pause_us = std::clamp<int64_t>(pause_us * 2, 1000, 1000000);
         continue;
       }
       // Cut short by a detach, which interrupts a build's wait: the
@@ -189,6 +209,7 @@ void build_one(catalog_t *cat, session_t *ws, uint64_t table, uint64_t index,
       return;
     }
     from = next;
+    pause_us = 0;
     if (done) {
       break;
     }
@@ -399,7 +420,8 @@ void builder_enqueue(catalog_t *cat, uint64_t table, uint64_t index) {
 /* Set the most builds at a time; see sm3.h. */
 void builder_set_max_workers(size_t max_workers) {
   std::lock_guard lock(g_builder.mu);
-  g_builder.max_workers = max_workers;
+  // With none, a queued build would never run, and its wait never end.
+  g_builder.max_workers = std::max<size_t>(max_workers, 1);
 }
 
 /* Whether an index is being built now; see sm3.h. */

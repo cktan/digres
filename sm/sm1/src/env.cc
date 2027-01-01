@@ -29,8 +29,11 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <filesystem>
@@ -676,28 +679,64 @@ int sm1::init(std::string_view homedir_arg) {
   }
   std::string global = global_dir(homedir);
   std::string base = base_dir(homedir);
+  std::string rootpath = root_path(homedir);
 
-  // Create global/ first: this mkdir settles a race between
-  // two sm1::init calls, since the loser sees EEXIST.
-  if (mkdir(global.c_str(), 0700) != 0) {
-    // global/ already exists: this is already a home directory.
-    if (errno == EEXIST) {
+  // A global/ with no version in its root db is an init that a crash
+  // cut short: finish it.
+  if (mkdir(global.c_str(), 0700) != 0 && errno != EEXIST) {
+    return set_errno_error(errno, global.c_str());
+  }
+  int lockfd = open(global.c_str(), O_RDONLY | O_DIRECTORY);
+  if (lockfd < 0) {
+    return set_errno_error(errno, global.c_str());
+  }
+  // Closing it releases the lock.
+  defer { close(lockfd); };
+  // Lock global/, so that two sm1::init calls do not both make the
+  // home; the loser does not wait.
+  if (flock(lockfd, LOCK_EX | LOCK_NB) != 0) {
+    return set_error(sm1::SM_ERR_EXISTS, "{}: another init is at work on it",
+                     homedir);
+  }
+  // A root db with a CURRENT file was opened once: see whether it has
+  // the version, which the last step of an init writes.
+  if (access((rootpath + "/CURRENT").c_str(), F_OK) == 0) {
+    std::unique_ptr<rocksdb::DB> old;
+    rocksdb::Status st =
+        rocksdb::DB::OpenForReadOnly(rocksdb::Options(), rootpath, &old);
+    std::string had;
+    if (st.ok()) {
+      st = old->Get(rocksdb::ReadOptions(), SM1_ROOT_VERSION, &had);
+    }
+    if (st.ok()) {
       return set_error(sm1::SM_ERR_EXISTS, "{}: already an sm home directory",
                        homedir);
     }
-    return set_errno_error(errno, global.c_str());
+    if (!st.IsNotFound()) {
+      return set_status_error(st, rootpath.c_str());
+    }
   }
   // Create base/, for the database directories.
-  if (mkdir(base.c_str(), 0700) != 0) {
+  if (mkdir(base.c_str(), 0700) != 0 && errno != EEXIST) {
     return set_errno_error(errno, base.c_str());
+  }
+  // Make both entries durable before the version says the home is whole.
+  for (const std::string &dir : {std::string(homedir), global}) {
+    int fd = open(dir.c_str(), O_RDONLY | O_DIRECTORY);
+    if (fd < 0) {
+      return set_errno_error(errno, dir.c_str());
+    }
+    int synced = fsync(fd);
+    int e = errno;
+    close(fd);
+    if (synced != 0) {
+      return set_errno_error(e, dir.c_str());
+    }
   }
 
   // Create the root db and record the format version.
-  std::string rootpath = root_path(homedir);
-  // Create the root db, failing if one is already there.
   rocksdb::Options opt;
   opt.create_if_missing = true;
-  opt.error_if_exists = true;
   // Open it, creating it.
   std::unique_ptr<rocksdb::DB> opened;
   rocksdb::Status s = rocksdb::DB::Open(opt, rootpath, &opened);
@@ -711,6 +750,13 @@ int sm1::init(std::string_view homedir_arg) {
     root->Close();
     delete root;
   };
+  // The root db's own directory entry, in global/.
+  {
+    int synced = fsync(lockfd);
+    if (synced != 0) {
+      return set_errno_error(errno, global.c_str());
+    }
+  }
   // Encode the format version and the first dbid.
   std::string version, next_dbid;
   sm0::put_be64(version, SM1_HOME_VERSION);

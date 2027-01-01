@@ -611,7 +611,10 @@ int update_row(sm2::rel_t *rel, std::string_view key, uint64_t id,
     sm1::unpin(p);
   }
   if (0 != rc) {
-    rel->held.resize(held);
+    // Only cut: settle_old() without hold may have left fewer.
+    if (rel->held.size() > held) {
+      rel->held.resize(held);
+    }
     return -1;
   }
   if (nullptr != old) {

@@ -3626,6 +3626,17 @@ and undo them in `aa_subabort()`, as the objects' changes are.
 To refuse such a change is not enough: `DROP OWNED` must work in a
 savepoint.
 
+### 1.111 sm1: SERIALIZABLE reads take memory with no limit
+
+**Open (P3), found 2026-12-31 at `aa62cf48`, by reading.** The
+option `ssi_max_entries` does nothing. sm1 keeps an entry for each
+row and range that a SERIALIZABLE transaction reads, and for those
+that commit while an older one still runs. Nothing bounds them.
+
+**What closes it.** The summary of `sm/XCTMGR.md` §7.5: merge the
+entries of old transactions, past the limit, into coarse ones. It
+can only add serialization failures. It is a design of its own.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
