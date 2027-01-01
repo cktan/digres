@@ -28,6 +28,7 @@
 #include <string.h>
 
 #include "error.h"
+#include "fptext.h"
 
 namespace {
 
@@ -568,7 +569,7 @@ static int ParseFraction(char *cp, double *frac) {
       return DTERR_BAD_FORMAT;
 
     errno = 0;
-    *frac = strtod(cp, &cp);
+    *frac = ty_internal::read_fp64(cp, &cp);
     /* check for parse failure (probably redundant given prior check) */
     if (*cp != '\0' || errno != 0)
       return DTERR_BAD_FORMAT;
@@ -1305,7 +1306,7 @@ static int ParseISO8601Number(char *str, char **endptr, int64 *ipart,
   if (!(isdigit((unsigned char)*str) || *str == '-' || *str == '.'))
     return DTERR_BAD_FORMAT;
   errno = 0;
-  val = strtod(str, endptr);
+  val = ty_internal::read_fp64(str, endptr);
   /* did we not see anything that looks like a double? */
   if (*endptr == str || errno != 0)
     return DTERR_BAD_FORMAT;

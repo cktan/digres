@@ -16,6 +16,7 @@
 #include <utility>
 
 #include "error.h"
+#include "fptext.h"
 
 namespace {
 
@@ -30,6 +31,15 @@ int ts_range() {
 /* The error for an interval that does not fit. */
 int iv_range() {
   return ty_internal::set_error(TY_ERR_RANGE, "interval out of range");
+}
+
+/* The seconds of a message, as printf's %02g writes them, into buf. */
+const char *sec_text(double sec, char buf[32]) {
+  buf[0] = '0';
+  return 1 == ty_internal::write_fp64(buf + 1, 31, sec,
+                                      std::chars_format::general, 6)
+             ? buf
+             : buf + 1;
 }
 
 /* Whether a year, a month and a day are in the range PostgreSQL accepts. */
@@ -187,10 +197,10 @@ int ty_timestamp_make(int32_t year, int32_t mon, int32_t mday, int32_t hour,
       __builtin_add_overflow(result, time, &result) ||
       !ty_timestamp_valid(result)) {
     char msg[128];
+    char num[32];
 
-    snprintf(msg, sizeof msg,
-             "timestamp out of range: %d-%02d-%02d %d:%02d:%02g", year, mon,
-             mday, hour, min, sec);
+    snprintf(msg, sizeof msg, "timestamp out of range: %d-%02d-%02d %d:%02d:%s",
+             year, mon, mday, hour, min, sec_text(sec, num));
     return ty_internal::set_error(TY_ERR_RANGE, msg);
   }
   *out = result;
@@ -245,8 +255,10 @@ int ty_time_make(int32_t hour, int32_t min, double sec, int64_t *out) {
                "time field value out of range: %d:%02d:%sInfinity", hour, min,
                sec < 0 ? "-" : "");
     } else {
-      snprintf(msg, sizeof msg, "time field value out of range: %d:%02d:%02g",
-               hour, min, sec);
+      char num[32];
+
+      snprintf(msg, sizeof msg, "time field value out of range: %d:%02d:%s",
+               hour, min, sec_text(sec, num));
     }
     return ty_internal::set_error(TY_ERR_INVALID, msg);
   }
@@ -1127,10 +1139,13 @@ int ty_interval_to_time_error(void) {
 /* The error of to_timestamp: a NaN, or a number out of range. */
 int ty_timestamptz_from_epoch_error(double seconds) {
   char msg[64];
+  char num[32];
 
   if (__builtin_isnan(seconds)) {
     return ty_err_invalid("timestamp cannot be NaN");
   }
-  snprintf(msg, sizeof msg, "timestamp out of range: \"%g\"", seconds);
+  ty_internal::write_fp64(num, sizeof num, seconds, std::chars_format::general,
+                          6);
+  snprintf(msg, sizeof msg, "timestamp out of range: \"%s\"", num);
   return ty_internal::set_error(TY_ERR_RANGE, msg);
 }

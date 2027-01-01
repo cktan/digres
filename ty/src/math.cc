@@ -20,6 +20,7 @@
 #include <stdlib.h>
 
 #include "error.h"
+#include "fptext.h"
 #include "ty_decimal.h"
 
 namespace {
@@ -133,7 +134,9 @@ double ty_dec128_to_double(const ty_dec128_t *a) {
     }
   }
   buf[pos] = '\0';
-  return strtod(buf, nullptr);
+  char *end;
+
+  return ty_internal::read_fp64(buf, &end);
 }
 
 /*
@@ -156,7 +159,8 @@ int ty_dec128_from_double(double x, int rscale, ty_dec128_t *result) {
     return range_error();
   }
   for (;;) {
-    snprintf(buf, sizeof(buf), "%.*f", scale, fabs(x));
+    ty_internal::write_fp64(buf, sizeof(buf), fabs(x), std::chars_format::fixed,
+                            scale);
     int len = 0;
     int point = -1;
     for (; buf[len] != '\0'; len++) {

@@ -3248,15 +3248,32 @@ no make target builds ty with it. mvcc and rel have no
 
 ### 1.99 ty reads and writes decimals by the locale of the process
 
-**In progress (P3), found 2026-12-31 by a review of `ty/` at
-`aa62cf48`, reproduced with a program.** digres keeps `LC_NUMERIC` at `C`, so
-another host of sm would meet this. With `de_DE.utf8`,
-`ty_fp64_parse("1.5")` gives 1, and `ty_dec128_from_double(2.5,
-1)` gives 166, both with no error. The cause is `strtod()`,
-`strtof()` and `snprintf()`.
+**Fixed 2027-01-01 (was P3), found 2026-12-31 by a review of `ty/`
+at `aa62cf48`, reproduced with a program.** digres keeps
+`LC_NUMERIC` at `C`, so only another host of sm would meet this.
+With `de_DE.utf8`, `ty_fp64_parse("1.5")` failed, or gave 1 if the
+caller asked where the number ends. `ty_dec128_from_double(2.5,
+1)` gave 166, with no error. The cause was `strtod()`, `strtof()`
+and `snprintf()`. `to_char()` of a float, the fractions of an
+interval, and three error messages used them too.
 
-**What closes it.** State the rule for the host in `ty.h`, or use
-`std::from_chars()` and `std::to_chars()`, which read no locale.
+**Fix.** [`fptext.h`](ty/src/fptext.h) reads and writes a float's
+text by `std::from_chars()` and `std::to_chars()`, which read no
+locale. It keeps what `strtod()` adds: a `+`, `0x`, and `ERANGE`.
+
+**Speed.** On the optimized library, a read of a float takes 20 to
+46 ns, and took 53 to 184. A float to a `decimal128` takes 70 to
+93 ns, and took 302 to 433.
+
+**What stays.** `isalpha()` in `eval_compile.cc` follows
+`LC_CTYPE`, so that locale can change which names a program may
+use ([`TY_REPORT.md`](TY_REPORT.md) 4.4).
+
+**Tests.** `ty/test/test_fptext.cc`: 400,000 texts read as glibc
+reads them, 300,000 written as it writes them, and ty's results
+under a German locale, which fail on the old code. That last part
+is skipped on a machine with no `de_DE.UTF-8`. sm's, aa's and
+digres's tests run in the C locale, so they cannot express it.
 
 ### 1.100 A scenario with no expected transcript passes
 
@@ -3377,6 +3394,55 @@ that the hook uses outlive the guard.
 [`gc.cc`](sm/sm1/src/gc.cc), the old test hangs. The new one
 reports the failure and exits. It still fails on the code before
 issue 1.101. Only the test changed.
+
+### 1.105 Parsing an interval takes quadratic time in the number of fields
+
+**Open (P2), reproduced 2027-01-01 at `48d0443a`.** Give
+`ty_interval_parse()` a `P` followed by 4,000 copies of `1D`.
+Both versions return 4,000 days. Mean CPU time per parse over
+ten calls rose from 0.077 ms to 15.344 ms with `-O2`.
+
+`read_fp()` in [`fptext.cc`](ty/src/fptext.cc#L61) scans ahead
+to find the end of the number. It accepts every letter, so
+each call scans all remaining fields, including each `D`.
+
+**What closes it.** Pass the end of the text to the reader
+once per interval. Check that the time grows linearly as the
+number of fields doubles.
+
+### 1.106 The interval parser changes which tiny numbers it accepts
+
+**Open (P3), reproduced 2027-01-01 at `48d0443a`.**
+`ty_interval_parse()` rejects a number if the reader sets
+`ERANGE`. The new reader disagrees with glibc's `strtod()` in
+the C locale in both directions.
+
+| Input | Before | After |
+| --- | --- | --- |
+| `PT0x1p-1023S` | 0 seconds | Invalid interval |
+| `PT2.2250738585072012e-308S` | Invalid interval | 0 seconds |
+
+[`fptext.cc`](ty/src/fptext.cc#L80) sets `ERANGE` for every
+subnormal result, even when the value is exact. It misses
+underflow when the value rounds to the smallest normal double.
+
+**What closes it.** Match the C locale's range errors for
+both inputs. Add both cases to the interval tests.
+
+### 1.107 The float reader loses numeric NaN payloads
+
+**Open (P3), reproduced 2027-01-01 at `48d0443a`.** A NaN
+payload is the data in the low bits of a NaN. For `nan(12)`,
+`ty_fp64_parse()` consumes all seven bytes but returns
+`0x7ff8000000000000`. It returned `0x7ff800000000000c` before.
+
+`std::from_chars()` in [`fptext.cc`](ty/src/fptext.cc#L69)
+discards the payload on this platform. The comparison in
+[`test_fptext.cc`](ty/test/test_fptext.cc#L42) treats all
+NaNs alike, so it misses the change.
+
+**What closes it.** Preserve the payload as glibc does in the
+C locale. Compare the bits for `nan(12)` and `-nan(0x42)`.
 
 ## 2. Costs to profile
 
@@ -8623,6 +8689,25 @@ same slow log, 0 of 16 timeouts were lost.
 **Test.** [fx_log_cancel.sh](dg/test/fx_log_cancel.sh) cancels a
 spill three times, and lets one time out, with a slow log. It
 fails on the old code.
+
+### dg issue 146: the `vacuum_timeout` test fails now and then
+
+**Open (P3), found 2027-01-01 while fixing issue 1.99, reproduced.**
+`dg/test/vacuum_timeout.sql` sets a `statement_timeout` of 1 ms,
+and expects each `VACUUM` of its 20,000 rows to fail. Under load,
+one sometimes succeeds, and the error is missing from the output.
+
+**Cause.** Not known. Either the `VACUUM` ends before the timer
+fires, which is a fault of the test, or the timeout is lost,
+which is a fault of digres.
+
+**Measured** on the debug build, 8 sessions at a time, with the
+machine busy: 30 of 528 runs fail. With ty as it was before the
+fix of issue 1.99, and with ty after it, 15 of 264 fail. In one
+full run of the suite, one session of `run` failed so.
+
+**What closes it.** Find which of the two it is. For the first,
+make the timeout certain to come first, as by more rows.
 
 ## 4. RocksDB: known issues
 
