@@ -3345,7 +3345,7 @@ text.
 
 ### 1.104 The store drop test can hang if the sweep starts late
 
-**Open (P3), reproduced twice on 2026-12-31 at `f864203c`.**
+**In progress (P3), reproduced twice on 2026-12-31 at `f864203c`.**
 The test for the drop delay in issue 1.101 can hang after
 `REQUIRE` fails in [`test_gc.cc`](sm/sm1/test/test_gc.cc#L1166).
 
