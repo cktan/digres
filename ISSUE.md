@@ -3389,6 +3389,55 @@ that the hook uses outlive the guard.
 reports the failure and exits. It still fails on the code before
 issue 1.101. Only the test changed.
 
+### 1.105 Parsing an interval takes quadratic time in the number of fields
+
+**Open (P2), reproduced 2027-01-01 at `48d0443a`.** Give
+`ty_interval_parse()` a `P` followed by 4,000 copies of `1D`.
+Both versions return 4,000 days. Mean CPU time per parse over
+ten calls rose from 0.077 ms to 15.344 ms with `-O2`.
+
+`read_fp()` in [`fptext.cc`](ty/src/fptext.cc#L61) scans ahead
+to find the end of the number. It accepts every letter, so
+each call scans all remaining fields, including each `D`.
+
+**What closes it.** Pass the end of the text to the reader
+once per interval. Check that the time grows linearly as the
+number of fields doubles.
+
+### 1.106 The interval parser changes which tiny numbers it accepts
+
+**Open (P3), reproduced 2027-01-01 at `48d0443a`.**
+`ty_interval_parse()` rejects a number if the reader sets
+`ERANGE`. The new reader disagrees with glibc's `strtod()` in
+the C locale in both directions.
+
+| Input | Before | After |
+| --- | --- | --- |
+| `PT0x1p-1023S` | 0 seconds | Invalid interval |
+| `PT2.2250738585072012e-308S` | Invalid interval | 0 seconds |
+
+[`fptext.cc`](ty/src/fptext.cc#L80) sets `ERANGE` for every
+subnormal result, even when the value is exact. It misses
+underflow when the value rounds to the smallest normal double.
+
+**What closes it.** Match the C locale's range errors for
+both inputs. Add both cases to the interval tests.
+
+### 1.107 The float reader loses numeric NaN payloads
+
+**Open (P3), reproduced 2027-01-01 at `48d0443a`.** A NaN
+payload is the data in the low bits of a NaN. For `nan(12)`,
+`ty_fp64_parse()` consumes all seven bytes but returns
+`0x7ff8000000000000`. It returned `0x7ff800000000000c` before.
+
+`std::from_chars()` in [`fptext.cc`](ty/src/fptext.cc#L69)
+discards the payload on this platform. The comparison in
+[`test_fptext.cc`](ty/test/test_fptext.cc#L42) treats all
+NaNs alike, so it misses the change.
+
+**What closes it.** Preserve the payload as glibc does in the
+C locale. Compare the bits for `nan(12)` and `-nan(0x42)`.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
