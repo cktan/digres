@@ -1341,10 +1341,10 @@ All access is by scan. A scan takes three things from digres:
 | --- | --- |
 | a snapshot | as every scan takes |
 | the projection | the set of columns that the plan needs; the scan reads only their CGs, and the `_id` CG if it gives rows (a batch scan does not) |
-| the bounds | a conjunction of bounds, one or more for each column: a range (`lo` and `hi`, each inclusive, exclusive or open), an `IN` set, `IS NULL` or `IS NOT NULL` |
+| the bounds | a conjunction of predicates (`sm_pred_t`), one or more for each column: a comparison with a value, an `IN` set, `IS NULL` or `IS NOT NULL` |
 
 - **digres derives the bounds when the scan begins**
-  (`qual_bounds()` in `dg/src/backend/access/sm/smstore.c`),
+  (`qual_preds()` in `dg/src/backend/access/sm/smstore.c`),
   from the scan's quals of the forms `Var op Const`, `Const op
   Var`, `Var = ANY (array)`, `IS NULL` and `IS NOT NULL`. `op` is
   `<`, `<=`, `=`, `>=` or `>` of the default btree operator
@@ -1358,7 +1358,7 @@ All access is by scan. A scan takes three things from digres:
   equality, at or above it for an upper bound, within the
   column's precision (`numeric_bound()`), so a bound takes in
   every row the qual would. An inclusive end on an `interval` is
-  an exclusive one a microsecond past it (`interval_bound()`),
+  an exclusive one a microsecond past it (`interval_preds()`),
   as intervals that PostgreSQL calls equal have different keys
   ([`TYPE.md`](sm2/TYPE.md#310-interval) §3.10); `= ANY` on an
   `interval` gives no bound. sm encodes the values to key bytes
@@ -1484,8 +1484,11 @@ table, and give a byte for each row: 1 where the program is true.
 The caller decides what to do with the bytes, such as to count
 them. sm3 does not know the query. `tbl_filter_open` takes a
 program, or predicates from which sm3 makes it; `sm_filter_open`
-takes predicates alone. A scan of rows with bounds
-(`sm_row_scanopen_columns`) drops rows by the same filter.
+takes predicates alone. A scan of rows with predicates
+(`sm_row_scanopen_columns`) drops rows by the same filter, and
+the batch scan (§12.4) takes the same predicates to prune.
+[`SM_API.md`](SM_API.md#sm_row_scanopen_columns) lists what the
+caller of each scan must test again.
 
 ```sql
 SELECT count(*) FROM t WHERE t.x = 10;

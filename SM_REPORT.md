@@ -40,7 +40,7 @@ These costs need measurement before a change to a hot path.
 
 - Move test calls out of `sm.h`. Group the settings for opening
   a database. Remove the unused `group_commit_us` option.
-- Unify column scans, row identifiers and return codes.
+- Unify row identifiers and return codes.
 - Let an index key name a collation. Expose the column in a
   `NOT NULL` error separately from the message.
 

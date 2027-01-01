@@ -1023,12 +1023,11 @@ alone. The old bench `relq6` used it for that:
 ### `(scan-columns table [col ...] [[col op value] ...])`
 The rows of a scan of a column store table that reads of its row
 groups only the columns named, every one with none, and skips
-the row groups the bounds rule out (`sm_row_scanopen_columns`),
-as `scan` gives them. `op` is `:<`, `:<=`, `:=`, `:>=`, `:>`,
-`:null`, `:not-null`, or `:in` with a tuple of values. A bound
+the row groups the tests rule out (`sm_row_scanopen_columns`),
+as `scan` gives them. `op` is as `scan-filter`'s. A test
 prunes row groups, and drops the rows of the others that fail
 it, where the scan can tell from a number or a dictionary. A
-row that meets none may come: a text with no dictionary.
+row that fails a test may come: a text with no dictionary.
 
 ```janet
 (scan-columns ev [:a] [[:a :>= 15000]])
@@ -1046,6 +1045,16 @@ with a tuple of values.
 
 ```janet
 (scan-filter ev [[:a := 10] [:kind :in ["click" "view"]]])
+```
+
+### `(scan-vec table [col ...] [[col op value] ...])`
+The batches of a batch scan of the columns named
+(`sm_vec_scanopen`). Each is the rows of the batch that are not
+deleted, and a row is a tuple of the columns' values. The tests,
+as `scan-filter`'s, skip row groups, and drop no row of a batch.
+
+```janet
+(scan-vec ev [:a :b] [[:a :< 100]])
 ```
 
 ### `(idx-scan index [:ge lo] [:gt lo] [:le hi] [:lt hi])`

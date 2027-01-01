@@ -684,30 +684,48 @@ struct sm_tbl_t;
  */
 int sm_row_scanopen(sm_tbl_t* tbl, sm_row_scan_t** out);
 
+/* What a predicate tests of its column's value. */
+enum sm_op_t : uint8_t {
+    SM_OP_EQ,       /* = value */
+    SM_OP_NE,       /* <> value */
+    SM_OP_LT,       /* < value */
+    SM_OP_LE,       /* <= value */
+    SM_OP_GT,       /* > value */
+    SM_OP_GE,       /* >= value */
+    SM_OP_IN,       /* = ANY (in[0..n_in)) */
+    SM_OP_IS_NULL,  /* IS NULL */
+    SM_OP_NOT_NULL, /* IS NOT NULL */
+};
+
 /*
- * A bound on one column of a scan of a column store table
- * (../COLSTORE.md section 12): the rows' values of column attnum,
- * from 0, meet it. Each value is a datum of the column's type, and
- * a bound compares keys: two datums that a SQL type calls equal but
+ * A predicate on the column attnum, from 0, for the three scans of a
+ * column store table: sm_row_scanopen_columns, sm_vec_scanopen and
+ * sm_filter_open. Its datums are of the column's type, as a row's are:
+ * value for EQ to GE, in for IN. An IN of no values is false for every
+ * row. A comparison with a null is false for every row, so only IS NULL
+ * is true of a null. A row meets a list of predicates if it meets each.
+ *
+ * A predicate compares keys: two datums that a SQL type calls equal but
  * that have two keys, as the intervals '1 mon' and '30 days', are two
- * values here (../sm2/TYPE.md section 3.10). A
- * bound prunes row groups, and the scan does not hand out a row that
- * fails it, if it can tell: in a row group, from the column's
- * dictionary or its number, and a delta row by its value. It is a
- * filter of rows that may be wider than the caller's test, which the
- * caller makes of each row.
+ * values here (../sm2/TYPE.md section 3.10).
+ *
+ * Each scan skips a row group whose zonemaps and filters show that no
+ * row meets the predicates; NE skips none. No scan leaves out a row that
+ * meets them. The scans differ in the rows that fail, and so in what the
+ * caller must test again:
+ *
+ *   sm_row_scanopen_columns  drops a row that fails, if it can tell
+ *                            cheaply. Test every predicate on each row.
+ *   sm_vec_scanopen          drops no row of a batch. Test every
+ *                            predicate on each row, and skip the deleted.
+ *   sm_filter_open           marks each row 1 or 0. Test nothing again if
+ *                            the batch is exact; else test every
+ *                            predicate on each row marked 1.
  */
-struct sm_col_bound_t {
+struct sm_pred_t {
     int32_t           attnum;
-    bool              is_null = false;  /* IS NULL */
-    bool              not_null = false; /* any other test */
-    bool              has_lo = false;
-    bool              lo_incl = true;
-    sm_datum_t        lo = 0;
-    bool              has_hi = false;
-    bool              hi_incl = true;
-    sm_datum_t        hi = 0;
-    bool              has_in = false; /* = or IN: in[0..n_in) */
+    sm_op_t           op;
+    sm_datum_t        value = 0;
     const sm_datum_t* in = nullptr;
     size_t            n_in = 0;
 };
@@ -715,15 +733,16 @@ struct sm_col_bound_t {
 /*
  * Open a cursor over every row of a column store table, as
  * sm_row_scanopen does, reading of its row groups only the columns
- * that cols marks, ncols of them (every one with ncols 0), and only
- * the row groups that may hold a row meeting every bound. A column
- * not read is null in a row group's row, and a row meeting no bound
- * may come: the caller tests each row. A column of a bound is read. On any other table,
- * sm_row_scanopen: every column, every row. A bound on no live
+ * that cols marks, ncols of them (every one with ncols 0), and the
+ * columns of preds, and only the row groups that may hold a row meeting
+ * every predicate of preds, npreds of them. A column not read is null in
+ * a row group's row. A row that fails a predicate may come: the caller
+ * tests each row (see sm_pred_t). On any other table,
+ * sm_row_scanopen: every column, every row. A predicate on no live
  * column is SM_ERR_INVALID.
  */
 int sm_row_scanopen_columns(sm_tbl_t* tbl, const bool* cols, size_t ncols,
-                            const sm_col_bound_t* bounds, size_t nbounds,
+                            const sm_pred_t* preds, size_t npreds,
                             sm_row_scan_t** out);
 
 struct ty_chunk_vec_t;
@@ -735,13 +754,14 @@ struct sm_vec_scan_t;
  * type the scan knows: bool, int2, int4, int8, float4, float8, date,
  * decimal64 (its vector is the datums, (value << 5) | scale), or bpchar,
  * varchar or text (its vector is a pointer to a varlena a row, a TOAST
- * pointer for a value out of line), and none is twice. Each bound, nbounds of them (see sm_col_bound_t), prunes the
- * row groups whose zonemaps hold no row that meets it, and drops no row:
- * the caller tests each row of the batches. A column that is not as above
- * or a bound on no live column is SM_ERR_INVALID.
+ * pointer for a value out of line), and none is twice. The predicates
+ * preds, npreds of them, prune the row groups that hold no row that meets
+ * them, and drop no row: the caller tests each row of the batches (see
+ * sm_pred_t). A column that is not as above, or a predicate on no live
+ * column, is SM_ERR_INVALID.
  */
 int sm_vec_scanopen(sm_tbl_t* tbl, const int32_t* attnums, size_t nattnums,
-                    const sm_col_bound_t* bounds, size_t nbounds,
+                    const sm_pred_t* preds, size_t npreds,
                     sm_vec_scan_t** out);
 
 /*
@@ -886,33 +906,6 @@ void sm_row_scanclose(sm_row_scan_t* scan);
  * decides what to do with the bytes, such as to count them.
  */
 typedef struct sm_filter_t sm_filter_t;
-
-/* What a predicate tests of its column's value. */
-enum sm_op_t : uint8_t {
-    SM_OP_EQ,       /* = value */
-    SM_OP_NE,       /* <> value */
-    SM_OP_LT,       /* < value */
-    SM_OP_LE,       /* <= value */
-    SM_OP_GT,       /* > value */
-    SM_OP_GE,       /* >= value */
-    SM_OP_IN,       /* = ANY (in[0..n_in)) */
-    SM_OP_IS_NULL,  /* IS NULL */
-    SM_OP_NOT_NULL, /* IS NOT NULL */
-};
-
-/*
- * A predicate on the column attnum, from 0. Its datums are of the
- * column's type, as a row's are: value for EQ to GE, in for IN. A
- * comparison with a null is false for every row, so only IS NULL is
- * true of a null.
- */
-struct sm_pred_t {
-    int32_t           attnum;
-    sm_op_t           op;
-    sm_datum_t        value = 0;
-    const sm_datum_t* in = nullptr;
-    size_t            n_in = 0;
-};
 
 /*
  * A batch of rows of a filter. Row i has _id ids[i] and match[i] is

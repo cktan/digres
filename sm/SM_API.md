@@ -1379,55 +1379,72 @@ sequential scan reads this.
 ### `sm_row_scanopen_columns`
 
 ```cpp
-struct sm_col_bound_t {
+enum sm_op_t : uint8_t {
+    SM_OP_EQ, SM_OP_NE, SM_OP_LT, SM_OP_LE, SM_OP_GT, SM_OP_GE,
+    SM_OP_IN, SM_OP_IS_NULL, SM_OP_NOT_NULL,
+};
+
+struct sm_pred_t {
     int32_t           attnum;
-    bool              is_null = false;  /* IS NULL */
-    bool              not_null = false; /* any other test */
-    bool              has_lo = false;
-    bool              lo_incl = true;
-    sm_datum_t        lo = 0;
-    bool              has_hi = false;
-    bool              hi_incl = true;
-    sm_datum_t        hi = 0;
-    bool              has_in = false; /* = or IN: in[0..n_in) */
-    const sm_datum_t* in = nullptr;
+    sm_op_t           op;
+    sm_datum_t        value = 0;      /* EQ to GE */
+    const sm_datum_t* in = nullptr;   /* IN: in[0..n_in) */
     size_t            n_in = 0;
 };
 
 int sm_row_scanopen_columns(sm_tbl_t* tbl, const bool* cols, size_t ncols,
-                            const sm_col_bound_t* bounds, size_t nbounds,
+                            const sm_pred_t* preds, size_t npreds,
                             sm_row_scan_t** out);
 ```
 
-Opens a cursor over each row of a column store table, as
-`sm_row_scanopen` does ([`COLSTORE.md`](COLSTORE.md#12-scans)
-§12):
+`sm_pred_t` is a predicate on one column. The three scans of a
+column store table take a list of them: this one,
+`sm_vec_scanopen` and `sm_filter_open`. A row meets the list if
+it meets each predicate. A comparison with a null is false, and
+an `SM_OP_IN` of no values is false for every row.
+
+No scan leaves out a row that meets the predicates. They differ
+in the rows that fail, so in what the caller must test again:
+
+| Scan | A row that fails | The caller tests again |
+| --- | --- | --- |
+| `sm_row_scanopen_columns` | may come | every predicate, on each row |
+| `sm_vec_scanopen` | comes, if its row group is read | every predicate, on each row that is not deleted |
+| `sm_filter_open`, batch `exact` | is marked 0 | nothing |
+| `sm_filter_open`, batch not `exact` | may be marked 1 | every predicate, on each row marked 1 |
+
+`SM_OP_NE` skips no row group in any of them.
+
+`sm_row_scanopen_columns` opens a cursor over each row of a
+column store table, as `sm_row_scanopen` does
+([`COLSTORE.md`](COLSTORE.md#12-scans) §12):
 
 - **Of the row groups, it reads only the columns `cols` marks**,
   `ncols` of them; with `ncols` 0, every column. A column not
   read is null in a row group's row. The delta store's rows are
   whole.
 - **It skips each row group whose zonemaps and filters cannot
-  hold a row that meets every bound.** A bound's values are
-  datums of its column's type, from 0, as a row's are.
+  hold a row that meets every predicate.** A predicate's values
+  are datums of its column's type, as a row's are.
 - **It drops the rows of the other row groups that fail a
-  bound**, by the filter of
+  predicate**, by the filter of
   [`COLSTORE.md`](COLSTORE.md#122-the-filter) §12.2, on a
-  number or on the codes of a dictionary. A bound
-  may be wider than the caller's test, so the caller tests each
-  row. A column of a bound is read too. A row of the delta store
-  is tested by its values, as it is read.
+  number or on the codes of a dictionary. It hands out a row it
+  cannot test cheaply, such as a text with no dictionary. A
+  column of a predicate is read too. A row of the delta store is
+  tested by its values, as it is read.
 
 On any other table it is `sm_row_scanopen`: every column, every
 row.
 
-Errors: `SM_ERR_INVALID` (a bound on no live column).
+Errors: `SM_ERR_INVALID` (a predicate on no live column, of no
+op, or an IN list with a positive count and a null pointer).
 
 ### `sm_vec_scanopen`, `sm_vec_scannxt`, `sm_vec_scanclose`
 
 ```cpp
 int sm_vec_scanopen(sm_tbl_t* tbl, const int32_t* attnums, size_t nattnums,
-                    const sm_col_bound_t* bounds, size_t nbounds,
+                    const sm_pred_t* preds, size_t npreds,
                     sm_vec_scan_t** out);
 int sm_vec_scannxt(sm_vec_scan_t* scan, uint32_t max_delta,
                    ty_chunk_vec_t* vecs, std::shared_ptr<const void>* owners,
@@ -1460,33 +1477,21 @@ after a row group was sealed gives its missing value, or
 null, in each row of the group. The cursor follows the same
 transaction rules as a row scan.
 
-`sm_vec_scanopen` takes bounds, as `sm_row_scanopen_columns`
+`sm_vec_scanopen` takes predicates, as `sm_row_scanopen_columns`
 does, and uses them to prune row groups by their zonemaps. A
-bound drops no row: a batch of a row group it reads has every
-row of the group, and a batch of delta rows is not tested. The
-caller tests each row. A "not equal" bound prunes nothing. Pass
-no bound for every row group.
+predicate drops no row: a batch of a row group it reads has
+every row of the group, and a batch of delta rows is not tested.
+The caller tests each row. Pass no predicate for every row
+group.
 
-Errors: `SM_ERR_INVALID` (a bound on no live column, or a column
+Errors: `SM_ERR_INVALID` (a predicate that
+`sm_row_scanopen_columns` refuses, or a column
 that is dropped, twice in the list, or of a type the cursor does
 not know).
 
 ### `sm_filter_open`, `sm_filter_next`, `sm_filter_close`
 
 ```cpp
-enum sm_op_t : uint8_t {
-    SM_OP_EQ, SM_OP_NE, SM_OP_LT, SM_OP_LE, SM_OP_GT, SM_OP_GE,
-    SM_OP_IN, SM_OP_IS_NULL, SM_OP_NOT_NULL,
-};
-
-struct sm_pred_t {
-    int32_t           attnum;
-    sm_op_t           op;
-    sm_datum_t        value = 0;      /* EQ to GE */
-    const sm_datum_t* in = nullptr;   /* IN: in[0..n_in) */
-    size_t            n_in = 0;
-};
-
 struct sm_batch_t {
     uint32_t        n = 0;
     uint64_t        rg_id = 0;

@@ -18,6 +18,7 @@ CXXFLAGS += $(ARCH_FLAGS) -std=c++20 -fno-rtti -Wall -Wextra -I../include -I/usr
 include ../../ext/ext.mk
 # ty, which sm1's threads call; this level's tests link it.
 include ../../ty/ty.mk
+CXXFLAGS += -I$(TY_INC)
 LDLIBS   += -L/usr/local/lib -ljanet $(ROCKSDB_REL) $(ROCKSDB_DEPS) -licui18n -licuuc -licudata $(TY_LIB) -lpthread -ldl -lm
 
 BUILD    ?= ../build
