@@ -5985,14 +5985,43 @@ suites of `rel` and dg need no new case. mvcc has no catalog.
 
 ### 2.41 sm1 tracks repeated reads of the same key range
 
-**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** Found by [SM_REPORT.md](SM_REPORT.md) at
+`485813cb`. A SERIALIZABLE transaction kept an entry for each
+range it read, though it read the same one before. A concurrent
+SERIALIZABLE write looks at every range of its store, with the
+tracker's lock held.
 
-`ssi_read_range()` appends a range for each tracked read. The
-soft limit in issue 1.113 still permits duplicates.
+**Fix.** A range that begins where one read before does is merged
+into it (`sm/XCTMGR.md` §7.2). The merged range covers what the
+two did and no key more, so it adds no serialization failure. The
+table that finds the range takes at most 384 kB a transaction.
 
-**What closes it.** Measure the range count and writer cost for
-repeated scans. Check that combining ranges preserves
-serialization failures.
+**Measured** on the optimized build, Neoverse-V2. At sm1's API, a
+transaction reads ranges 50,000 times, and another then writes:
+
+| Distinct ranges | Entries | ns a read | ns a write |
+| --- | --: | --: | --: |
+| 1 | 50,000 to 1 | 180 to 147 | 202,000 to 109 |
+| 100 | 50,000 to 100 | 180 to 154 | 203,000 to 480 |
+| 5,000 | 50,000 to 5,000 | 180 to 168 | 203,000 to 19,000 |
+| 50,000 | 50,000 | 180 to 209 | no change |
+
+In SQL, a nested loop probes a btree index 50,000 times, with 50
+distinct ranges. An insert of 2,000 rows by another transaction
+then takes 21 ms, and took 1,040 ms.
+
+**Cost.** Where each of the 50,000 ranges is distinct, the nested
+loop is 5% slower: 108 ms to 114 ms. Only SERIALIZABLE pays it.
+
+**Not changed.** A write still looks at each distinct range of
+its store. Ranges that overlap but begin at different places stay
+apart.
+
+**Tests.** `sm/sm1/test/test_ssi.cc`: a range read again is kept
+once; random ranges are compared with a list of every read; more
+ranges than the table holds. The scenario `c40` checks that a
+merged range still fails a write skew. dg has no new test, as SQL
+cannot show the number of entries.
 
 ### 2.42 sm1 scans the buffer pool to drop pages
 

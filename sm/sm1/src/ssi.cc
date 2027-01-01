@@ -85,6 +85,60 @@ bool covers(const ssi_range_t &r, rocksdb::Slice key) {
   return true;
 }
 
+/* Widen hull h to cover range r too. */
+void widen(ssi_range_t &h, const ssi_range_t &r) {
+  if (!r.has_lo) {
+    h.has_lo = false;
+  } else if (h.has_lo) {
+    int c = r.lo.compare(h.lo);
+    if (c < 0) {
+      h.lo = r.lo;
+      h.lo_incl = r.lo_incl;
+    } else if (c == 0) {
+      h.lo_incl = h.lo_incl || r.lo_incl;
+    }
+  }
+  if (!r.has_hi) {
+    h.has_hi = false;
+  } else if (h.has_hi) {
+    int c = r.hi.compare(h.hi);
+    if (c > 0) {
+      h.hi = r.hi;
+      h.hi_incl = r.hi_incl;
+    } else if (c == 0) {
+      h.hi_incl = h.hi_incl || r.hi_incl;
+    }
+  }
+}
+
+/*
+ * Merge r into the closed range of n's that begins where r does; false if
+ * there is none. The one range covers what the two did, and no key more, so
+ * it adds no failure. A transaction that reads a range again then keeps one
+ * entry for it.
+ */
+bool merge_range(ssi_node_t *n, uint64_t storeid, const ssi_range_t &r) {
+  ssi_range_t *had = n->closed.find(storeid, r);
+  if (!had) {
+    return false;
+  }
+  widen(*had, r);
+  return true;
+}
+
+/* Whether the closed range of n's that begins where r does covers r. */
+bool covered(const ssi_node_t *n, uint64_t storeid, const ssi_range_t &r) {
+  const ssi_range_t *had = n->closed.find(storeid, r);
+  if (!had) {
+    return false;
+  }
+  if (!had->has_hi || !r.has_hi) {
+    return !had->has_hi;
+  }
+  int c = had->hi.compare(r.hi);
+  return c > 0 || (c == 0 && (had->hi_incl || !r.hi_incl));
+}
+
 /*
  * Whether reader r and writer w overlap, so an rw-edge between
  * them matters: r is still running, or ended after w's snapshot.
@@ -212,6 +266,7 @@ void drop_point(db_t *db, ssi_node_t *n, const std::string &k) {
 /* Remove n's SIREAD entries from the indexes, with ssi_mu held. */
 void drop_reads(db_t *db, ssi_node_t *n) {
   db->ssi_entries -= n->points.size() + n->ranges.size();
+  n->closed.clear();
   // Remove the node from each of its point entries.
   for (const std::string &k : n->points) {
     drop_point(db, n, k);
@@ -426,32 +481,6 @@ group_t group_of(const std::string &point) {
           key_prefix(std::string_view(point).substr(8))};
 }
 
-/* Widen hull h to cover range r too. */
-void widen(ssi_range_t &h, const ssi_range_t &r) {
-  if (!r.has_lo) {
-    h.has_lo = false;
-  } else if (h.has_lo) {
-    int c = r.lo.compare(h.lo);
-    if (c < 0) {
-      h.lo = r.lo;
-      h.lo_incl = r.lo_incl;
-    } else if (c == 0) {
-      h.lo_incl = h.lo_incl || r.lo_incl;
-    }
-  }
-  if (!r.has_hi) {
-    h.has_hi = false;
-  } else if (h.has_hi) {
-    int c = r.hi.compare(h.hi);
-    if (c > 0) {
-      h.hi = r.hi;
-      h.hi_incl = r.hi_incl;
-    } else if (c == 0) {
-      h.hi_incl = h.hi_incl || r.hi_incl;
-    }
-  }
-}
-
 /* The range that holds a point key alone. */
 ssi_range_t range_of(ssi_node_t *n, const std::string &point) {
   std::string key = point.substr(8);
@@ -465,6 +494,7 @@ ssi_range_t range_of(ssi_node_t *n, const std::string &point) {
  * 1. Find each group's hull, and count its entries.
  * 2. Take out the entries of each group that has two or more.
  * 3. Put in the hull of each such group.
+ * 4. If the transaction still reads, list where its ranges begin again.
  */
 void coarsen(db_t *db, ssi_node_t *n) {
   struct hull_t {
@@ -490,6 +520,7 @@ void coarsen(db_t *db, ssi_node_t *n) {
     }
   }
   // 2. Take out what they cover.
+  n->closed.clear();
   std::vector<std::string> points;
   for (std::string &k : n->points) {
     if (hulls[group_of(k)].count < 2) {
@@ -519,6 +550,14 @@ void coarsen(db_t *db, ssi_node_t *n) {
     }
   }
   n->ranges.swap(ranges);
+  // 4. List them, for the reads to come.
+  if (!n->committed) {
+    for (const auto &r : n->ranges) {
+      if (!r.second->open) {
+        n->closed.add(r.first, &*r.second);
+      }
+    }
+  }
 }
 
 /*
@@ -637,6 +676,72 @@ void limit(db_t *db) {
 } // namespace
 
 namespace sm1_internal {
+
+namespace {
+
+/* Whether r leaves out its lower bound. */
+bool lo_excluded(const ssi_range_t &r) { return r.has_lo && !r.lo_incl; }
+
+/* The hash of where r, of storeid, begins; no bound is as "", included. */
+size_t start_hash(uint64_t storeid, const ssi_range_t &r) {
+  return std::hash<std::string>()(r.lo) ^ (storeid << 1) ^ lo_excluded(r);
+}
+
+} // namespace
+
+/* The slot of a range that begins where r does, or a free one; see db.h. */
+size_t ssi_starts_t::probe(size_t hash, uint64_t storeid,
+                           const ssi_range_t &r) const {
+  const size_t mask = m_slots.size() - 1;
+  size_t i = hash & mask;
+  for (; m_slots[i].range; i = (i + 1) & mask) {
+    const slot_t &slot = m_slots[i];
+    if (slot.hash == hash && slot.storeid == storeid &&
+        slot.range->lo == r.lo && lo_excluded(*slot.range) == lo_excluded(r)) {
+      break;
+    }
+  }
+  return i;
+}
+
+/* The range that begins where r does, or nullptr; see db.h. */
+ssi_range_t *ssi_starts_t::find(uint64_t storeid, const ssi_range_t &r) const {
+  if (m_slots.empty()) {
+    return nullptr;
+  }
+  return m_slots[probe(start_hash(storeid, r), storeid, r)].range;
+}
+
+/*
+ * Put in r; see db.h. If the table is 3/4 full:
+ * 1. At its largest, forget all that is in it.
+ * 2. Else move what is in it to a table of twice the size.
+ */
+void ssi_starts_t::add(uint64_t storeid, ssi_range_t *r) {
+  if (4 * (m_used + 1) > 3 * m_slots.size()) {
+    if (m_slots.size() == max_slots) {
+      std::fill(m_slots.begin(), m_slots.end(), slot_t{});
+      m_used = 0;
+    } else {
+      std::vector<slot_t> old(std::max<size_t>(8, 2 * m_slots.size()));
+      old.swap(m_slots);
+      const size_t mask = m_slots.size() - 1;
+      for (const slot_t &slot : old) {
+        if (slot.range) {
+          // No two begin at one place: any free slot will do.
+          size_t i = slot.hash & mask;
+          while (m_slots[i].range) {
+            i = (i + 1) & mask;
+          }
+          m_slots[i] = slot;
+        }
+      }
+    }
+  }
+  const size_t hash = start_hash(storeid, *r);
+  m_slots[probe(hash, storeid, *r)] = {hash, storeid, r};
+  m_used++;
+}
 
 /* Give a SERIALIZABLE transaction its node. */
 void ssi_begin(sm1::session_t *s) {
@@ -852,6 +957,11 @@ void ssi_range_open(sm1::scan_t *c, uint64_t storeid, const char *skey,
   if (s->ssi->safe) {
     return;
   }
+  // The transaction read all of it before: that entry stays, whatever this
+  // scan reads, so it needs none.
+  if (covered(s->ssi, storeid, r)) {
+    return;
+  }
   // Find or create the store's range list.
   std::list<ssi_range_t> &list = s->db->ssi_ranges[storeid];
   // Append the range; the cursor keeps its position.
@@ -897,10 +1007,15 @@ int sm1::ssi_read_range(sm1::session_t *s, uint64_t storeid, const char *lo,
   if (s->ssi->safe) {
     return 0;
   }
+  // One that begins where a range read before does goes into it.
+  if (merge_range(s->ssi, storeid, r)) {
+    return 0;
+  }
   std::list<ssi_range_t> &list = s->db->ssi_ranges[storeid];
   auto it = list.insert(list.end(), std::move(r));
   // Remember the range on the node, for freeing.
   s->ssi->ranges.emplace_back(storeid, it);
+  s->ssi->closed.add(storeid, &*it);
   s->db->ssi_entries++;
   limit(s->db);
   return 0;
@@ -920,8 +1035,13 @@ namespace sm1_internal {
 
 /*
  * Narrow a closing scan's range to what it actually traversed
- * (../XCTMGR.md §7.2): through the last key it examined, all of it if it
- * reached the end, nothing if it examined no key.
+ * (../XCTMGR.md §7.2).
+ * 1. If the scan reached the end, keep all of the range.
+ * 2. Else, if it examined a key, end the range at the last such key.
+ * 3. Else drop the range: nothing was read.
+ * 4. Merge a range that stays into the one that begins at the same place, if
+ *    the transaction read one before, and drop it then. Else list it, for
+ *    the reads to come.
  */
 void ssi_range_close(sm1::scan_t *c) {
   // A cursor without a range has nothing to narrow.
@@ -941,25 +1061,22 @@ void ssi_range_close(sm1::scan_t *c) {
   // The cursor lets go of it: coarsen() may take it from now on.
   r.open = false;
   c->has_ssi_range = false;
-  // A scan that reached the end read the whole range.
-  if (c->state == 1) {
-    return; // reached the end: the whole range was read
-  }
-  // A scan that examined keys read through the last of them.
-  if (c->examined) {
+  const bool whole = c->state == 1;
+  if (!whole && c->examined) {
     // Cap the range at the last key examined, inclusive.
     r.has_hi = true;
     r.hi = c->last_examined;
     r.hi_incl = true;
+  }
+  if ((whole || c->examined) && !merge_range(s->ssi, c->ssi_storeid, r)) {
+    s->ssi->closed.add(c->ssi_storeid, &r);
     return;
   }
-  // Read nothing: drop the range from the node and the index.
+  // Drop the range from the node: it is among the last, as a rule.
   auto &owned = s->ssi->ranges;
-  // Remove it from the node's list.
-  for (auto it = owned.begin(); it != owned.end(); ++it) {
-    // This is the cursor's range.
+  for (auto it = owned.end(); it != owned.begin();) {
+    --it;
     if (it->second == c->ssi_range) {
-      // Drop it from the node.
       owned.erase(it);
       break;
     }
@@ -1005,6 +1122,8 @@ int ssi_precommit(sm1::session_t *s, uint64_t end_ts) {
   }
   // Mark the node committed; the rules can no longer fail it.
   n->committed = true;
+  // It reads no more: where its ranges begin is of no use now.
+  n->closed.clear();
   // Record when it ended.
   n->end_ts = end_ts;
   // A reader of a stamped version finds a writer by it.

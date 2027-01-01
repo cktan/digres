@@ -29,6 +29,7 @@
 #include <set>
 #include <shared_mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -154,6 +155,43 @@ inline rocksdb::WriteOptions store_write_options(const store_t &store) {
   return wo;
 }
 
+struct ssi_range_t;
+
+/*
+ * The ranges that a transaction read lately, by where they begin: a storeid,
+ * a lower bound and whether it is in the range. One range begins at a place.
+ * It is a hash table of pointers with linear probing, at most 3/4 full, as
+ * nothing is taken out but all at once. It is small enough for a processor's
+ * cache, and forgets all when it is full: that loses no conflict, as a range
+ * it forgot is still tracked, and one read again is tracked twice.
+ */
+class ssi_starts_t {
+public:
+  /* The most slots, a power of 2: 384 kB of them. */
+  static constexpr size_t max_slots = 16384;
+  /* The range that begins where r, of storeid, does, or nullptr. */
+  ssi_range_t *find(uint64_t storeid, const ssi_range_t &r) const;
+  /* Put in r, which find() does not find, and which stays where it is. */
+  void add(uint64_t storeid, ssi_range_t *r);
+  /* Take out all, and free the memory. */
+  void clear() {
+    m_slots = {};
+    m_used = 0;
+  }
+
+private:
+  struct slot_t {
+    size_t hash;
+    uint64_t storeid;
+    ssi_range_t *range; /* nullptr: the slot is free */
+  };
+  /* The slot of a range that begins so, or the free one it would take. */
+  size_t probe(size_t hash, uint64_t storeid, const ssi_range_t &r) const;
+
+  std::vector<slot_t> m_slots; /* a power of 2 of them, or none */
+  size_t m_used = 0;
+};
+
 /*
  * A SERIALIZABLE transaction in the SSI tracker (§7, Cahill et
  * al. 2008). It outlives its transaction's commit, as its SIREAD
@@ -187,6 +225,10 @@ struct ssi_node_t {
   std::vector<std::string> points; /* its SIREAD point keys */
   std::vector<std::pair<uint64_t, std::list<ssi_range_t>::iterator>>
       ranges; /* its SIREAD ranges, by storeid */
+  /* While it runs, those of them that no cursor will narrow: a new range is
+     merged into the one that begins where it does (merge_range() in
+     ssi.cc). */
+  ssi_starts_t closed;
 };
 
 /* A range SIREAD entry: [lo, hi] with inclusive flags; empty = open. */

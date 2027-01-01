@@ -33,9 +33,8 @@ These costs need measurement before a change to a hot path.
 - **Scans.** `rg_read_next()` visits every column for each row.
   `may_hold()` searches the column metadata twice per bound.
   Some catalog lookups still scan or copy a whole map.
-- **Repeated work.** `ssi_read_range()` records duplicate ranges.
-  `page_drop()` scans the buffer pool. The sealer keeps entries
-  for dropped tables until it detaches.
+- **Repeated work.** `page_drop()` scans the buffer pool. The
+  sealer keeps entries for dropped tables until it detaches.
 
 ## API
 

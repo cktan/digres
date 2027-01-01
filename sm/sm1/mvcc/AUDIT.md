@@ -24,7 +24,7 @@ later figures, and §4a the three scenarios that arrived with
 it.
 
 The counts below are as of those dates, 109 scripts. There are
-154 now (`a18`, `a19`, `c35`–`c39`, `f11`, `g01`–`g04`,
+155 now (`a18`, `a19`, `c35`–`c40`, `f11`, `g01`–`g04`,
 `h01`–`h08`, `k01`–`k12` and `s01`–`s13` arrived since), and
 this audit has not re-derived them.
 

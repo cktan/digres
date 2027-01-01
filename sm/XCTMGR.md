@@ -785,6 +785,27 @@ skipped inside the range (`c30`). This over-approximates what was
 read. It can only cost an unnecessary failure, and never misses
 one.
 
+**A range read again** is kept once. The entries of a transaction
+are in lists that each writer walks, so a nested loop that read
+one range 50,000 times made each write of others slow
+([`ISSUE.md`](../ISSUE.md) 2.41).
+
+1. A scan whose whole range is covered by one range that the
+   transaction read, and that begins at the same place, registers
+   nothing.
+2. A range from `sm1::ssi_read_range`, or of a cursor that
+   closes, is merged into the range that begins at the same place,
+   if there is one. That range then ends where the longer one
+   does.
+3. A range that an open cursor holds is merged with none, as its
+   close narrows it.
+
+The merged range covers what the two did and no key more, so it
+adds no failure (`c40`). `ssi_starts_t` finds the range by its
+store and lower bound. It holds the last 12,000 or so, and
+forgets all when it is full. Then a range read again has two
+entries.
+
 **Other sources.**
 
 - A store lookup is a point read of the catalog key `"R" |

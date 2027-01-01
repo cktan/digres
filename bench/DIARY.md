@@ -4,6 +4,28 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2027-01-01: SERIALIZABLE reads of one range, again and again
+
+- **Code:** `main` at `e4166dc8`, with and without the fix of
+  issue 2.41. A program on sm1's API, and a nested loop in SQL.
+- **Machine:** GCP, Neoverse-V2, 4 CPUs.
+- **Figures:** [`ISSUE.md`](../ISSUE.md) 2.41.
+
+### What we learned
+
+- 50,000 reads of one range made each concurrent write take 0.2
+  ms. With the fix it takes 0.1 µs.
+- An insert of 2,000 rows beside such a reader went from 1,040 ms
+  to 21 ms.
+- A reader of 50,000 distinct ranges is 5% slower.
+- An ordered tree of the ranges doubled the time of a distinct
+  read. A flat hash table, capped to fit the cache, added 30 ns.
+
+### Next
+
+- A write beside 50,000 distinct ranges still takes 0.2 ms. An
+  ordered list of each store's ranges would make it fast.
+
 ## 2027-01-01: a covering index for a secondary range
 
 - **Code:** `main` at `196a9418`.

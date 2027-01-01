@@ -738,6 +738,30 @@ TEST_CASE("past the limit finished writers are merged, and still count") {
 
 namespace {
 
+/* Scan store from lo up to, not with, hi, for at most steps rows. */
+void scan_some(sm1::session_t *s, uint64_t store, const char *lo,
+               const char *hi, int steps) {
+  sm1::scan_t *cur = nullptr;
+  REQUIRE(sm1::scan(s, store, lo, 1, 1, hi, 1, 0, cur) == 0);
+  std::string_view k, v;
+  while (steps-- > 0 && sm1::scannxt(cur, k, v) == 0) {
+  }
+  sm1::scanend(cur);
+}
+
+/* Whether a SIREAD range of store holds key. */
+bool range_holds(sm1_internal::db_t *db, uint64_t store,
+                 const std::string &key) {
+  std::lock_guard<std::mutex> guard(db->ssi_mu);
+  for (const auto &r : db->ssi_ranges[store]) {
+    if ((!r.has_lo || r.lo < key || (r.lo_incl && r.lo == key)) &&
+        (!r.has_hi || key < r.hi || (r.hi_incl && r.hi == key))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /* A transaction of the random history below. */
 struct random_xct_t {
   int id = 0;
@@ -784,6 +808,150 @@ bool has_cycle(const std::map<int, std::set<int>> &edges) {
 }
 
 } // namespace
+
+TEST_CASE("a range that a transaction reads again is kept once") {
+  // Verify that reading a range again adds no entry, and covers what the
+  // reads did and no more (ISSUE.md 2.41).
+  // 1. Read a range of keys not stored 100 times: one entry. A longer one
+  //    that begins at the same place makes it longer, a shorter one not.
+  // 2. Scan to the end 100 times: one entry more. The store's x and y are
+  //    in it.
+  // 3. Scan again and stop at once: the entry keeps its end.
+  // 4. Scan from another key for 1 row, then for 2, then for 1: one entry
+  //    more, to the second row.
+  // 5. Another transaction's read of the same range is its own.
+  // 6. After its entries are made coarser, a read again adds none.
+  // 7. Once it aborts, nothing is left.
+  ssi_fixture_t f;
+  sm1_internal::db_t *db = f.a->db;
+  REQUIRE(sm1::begin(f.a, SER) == 0);
+  // The store's catalog key is a point entry from the first scan on.
+  scan_some(f.a, f.store, "z", "z", 1);
+  const size_t none = entries(db);
+  const uint64_t tree = f.store + 1000;
+  // 1.
+  for (int i = 0; i < 100; i++) {
+    REQUIRE(sm1::ssi_read_range(f.a, tree, "c", 1, 1, "f", 1, 0) == 0);
+  }
+  CHECK(none + 1 == entries(db));
+  CHECK(!range_holds(db, tree, "f"));
+  REQUIRE(sm1::ssi_read_range(f.a, tree, "c", 1, 1, "h", 1, 1) == 0);
+  REQUIRE(sm1::ssi_read_range(f.a, tree, "c", 1, 1, "d", 1, 1) == 0);
+  CHECK(none + 1 == entries(db));
+  CHECK(range_holds(db, tree, "h"));
+  CHECK(!range_holds(db, tree, "ha"));
+  CHECK(!range_holds(db, tree, "b"));
+  // 2.
+  for (int i = 0; i < 100; i++) {
+    scan_some(f.a, f.store, "w", "zz", 10);
+  }
+  CHECK(none + 2 == entries(db));
+  CHECK(range_holds(db, f.store, "x"));
+  CHECK(range_holds(db, f.store, "yy"));
+  // 3.
+  scan_some(f.a, f.store, "w", "zz", 1);
+  CHECK(none + 2 == entries(db));
+  CHECK(range_holds(db, f.store, "yy"));
+  REQUIRE(sm1::abort(f.a) == 0);
+  // 4.
+  REQUIRE(sm1::begin(f.a, SER) == 0);
+  for (int steps : {1, 2, 1}) {
+    scan_some(f.a, f.store, "a", "z", steps);
+  }
+  const size_t one = entries(db);
+  CHECK(range_holds(db, f.store, "y"));
+  CHECK(!range_holds(db, f.store, "ya"));
+  // 5.
+  REQUIRE(sm1::begin(f.b, SER) == 0);
+  REQUIRE(sm1::ssi_read_range(f.a, tree, "c", 1, 1, "f", 1, 0) == 0);
+  REQUIRE(sm1::ssi_read_range(f.b, tree, "c", 1, 1, "f", 1, 0) == 0);
+  CHECK(one + 2 == entries(db));
+  // 6.
+  set_limit(db, 1);
+  REQUIRE(sm1::ssi_read_range(f.a, tree, "j", 1, 1, "k", 1, 0) == 0);
+  const size_t coarse = entries(db);
+  set_limit(db, 100000);
+  for (int i = 0; i < 10; i++) {
+    REQUIRE(sm1::ssi_read_range(f.a, tree, "c", 1, 1, "f", 1, 0) == 0);
+  }
+  CHECK(coarse == entries(db));
+  CHECK(range_holds(db, tree, "j"));
+  // 7.
+  REQUIRE(sm1::abort(f.a) == 0);
+  REQUIRE(sm1::abort(f.b) == 0);
+  CHECK(0 == entries(db));
+}
+
+TEST_CASE("the ranges kept cover the keys that were read, and no others") {
+  // Verify the merge of ranges against a list of every range read.
+  // 1. Read random ranges of three stores, with each kind of bound, and
+  //    some of no key at all.
+  // 2. After each, every key is held by a range kept if one read holds it,
+  //    and only then.
+  // 3. No two ranges kept begin at one place: there are at most as many as
+  //    there are places to begin.
+  ssi_fixture_t f;
+  sm1_internal::db_t *db = f.a->db;
+  std::mt19937 rng(7);
+  const auto name = [](int k) { return std::string(1, char('a' + k)); };
+  const int nkeys = 10;
+  for (int round = 0; round < 20; round++) {
+    REQUIRE(sm1::begin(f.a, SER) == 0);
+    bool held[3][2 * nkeys + 1] = {}; /* keys a, aa, b, ba, ... */
+    for (int i = 0; i < 100; i++) {
+      const int st = static_cast<int>(rng() % 3);
+      const int lo = static_cast<int>(rng() % nkeys);
+      const int hi = static_cast<int>(rng() % nkeys);
+      const bool has_lo = rng() % 10 != 0, has_hi = rng() % 10 != 0;
+      const int lo_incl = rng() % 2, hi_incl = rng() % 2;
+      REQUIRE(sm1::ssi_read_range(f.a, 5000 + st,
+                                  has_lo ? name(lo).c_str() : nullptr, has_lo,
+                                  lo_incl, has_hi ? name(hi).c_str() : nullptr,
+                                  has_hi, hi_incl) == 0);
+      bool same = true;
+      for (int k = 0; k < 2 * nkeys; k++) {
+        // Key 2j is name(j), and 2j+1 is just past it.
+        held[st][k] |= (!has_lo || k > 2 * lo || (lo_incl && k == 2 * lo)) &&
+                       (!has_hi || k < 2 * hi || (hi_incl && k == 2 * hi));
+        const std::string key = name(k / 2) + (k % 2 ? "a" : "");
+        same = same && held[st][k] == range_holds(db, 5000 + st, key);
+      }
+      CHECK(same);
+    }
+    CHECK(entries(db) <= 3 * (2 * nkeys + 2));
+    REQUIRE(sm1::abort(f.a) == 0);
+  }
+}
+
+TEST_CASE("more ranges than the table of them holds are all tracked") {
+  // Verify that the table that finds a range read before forgets safely.
+  // 1. Read more ranges than it has slots: each has its entry.
+  // 2. Read the last one again: no entry more. Read the first again: it may
+  //    have one more.
+  // 3. Each range still holds its key, and not the one after it.
+  ssi_fixture_t f;
+  sm1_internal::db_t *db = f.a->db;
+  const size_t n = sm1_internal::ssi_starts_t::max_slots + 100;
+  const auto read = [&](size_t i) {
+    const std::string lo = std::to_string(1000000 + 2 * i);
+    REQUIRE(sm1::ssi_read_range(f.a, 5000, lo.data(), lo.size(), 1, lo.data(),
+                                lo.size(), 1) == 0);
+  };
+  REQUIRE(sm1::begin(f.a, SER) == 0);
+  for (size_t i = 0; i < n; i++) {
+    read(i);
+  }
+  CHECK(n == entries(db));
+  read(n - 1);
+  CHECK(n == entries(db));
+  read(0);
+  CHECK(n + 1 >= entries(db));
+  for (size_t i = 0; i < n; i += 1000) {
+    CHECK(range_holds(db, 5000, std::to_string(1000000 + 2 * i)));
+    CHECK(!range_holds(db, 5000, std::to_string(1000001 + 2 * i)));
+  }
+  REQUIRE(sm1::abort(f.a) == 0);
+}
 
 TEST_CASE("a random history is serializable, whatever the limit") {
   // Verify that making entries coarser and merging transactions loses no

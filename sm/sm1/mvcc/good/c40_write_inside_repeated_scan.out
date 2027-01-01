@@ -1,0 +1,85 @@
+# c40 -- a write inside a part that one of three scans read.
+#
+# T1 scans the range three times from the same key: one row, two
+# rows, and one row again. The three are tracked as one range. It
+# must reach R2, which only the second scan read: the first must
+# not hide the second, nor the third cut it. T1 --rw--> T2 stands
+# by T2's write of R2, and T2 --rw--> T1 by T1's write of R6.
+
+
+== pairing RR/RR == T1=RR T2=RR
+@1 T1 begin -> ok
+@1 T2 begin -> ok
+@2 T1 open C R1 R5 -> ok
+@3 T1 next C -> R1=0
+@4 T1 close C -> ok
+@5 T1 open C R1 R5 -> ok
+@6 T1 next C -> R1=0
+@7 T1 next C -> R2=0
+@8 T1 close C -> ok
+@9 T1 open C R1 R5 -> ok
+@10 T1 next C -> R1=0
+@11 T1 close C -> ok
+@12 T2 write R2 t2 -> ok
+@13 T2 read R6 -> 0
+@14 T1 write R6 t1 -> ok
+@15 T1 commit? -> recorded
+@16 T2 commit? -> recorded
+@17 check committed T1 T2 -> satisfied
+== pairing RR/S == T1=RR T2=SER
+@1 T1 begin -> ok
+@1 T2 begin -> ok
+@2 T1 open C R1 R5 -> ok
+@3 T1 next C -> R1=0
+@4 T1 close C -> ok
+@5 T1 open C R1 R5 -> ok
+@6 T1 next C -> R1=0
+@7 T1 next C -> R2=0
+@8 T1 close C -> ok
+@9 T1 open C R1 R5 -> ok
+@10 T1 next C -> R1=0
+@11 T1 close C -> ok
+@12 T2 write R2 t2 -> ok
+@13 T2 read R6 -> 0
+@14 T1 write R6 t1 -> ok
+@15 T1 commit? -> recorded
+@16 T2 commit? -> recorded
+@17 check committed T1 T2 -> satisfied
+== pairing S/RR == T1=SER T2=RR
+@1 T1 begin -> ok
+@1 T2 begin -> ok
+@2 T1 open C R1 R5 -> ok
+@3 T1 next C -> R1=0
+@4 T1 close C -> ok
+@5 T1 open C R1 R5 -> ok
+@6 T1 next C -> R1=0
+@7 T1 next C -> R2=0
+@8 T1 close C -> ok
+@9 T1 open C R1 R5 -> ok
+@10 T1 next C -> R1=0
+@11 T1 close C -> ok
+@12 T2 write R2 t2 -> ok
+@13 T2 read R6 -> 0
+@14 T1 write R6 t1 -> ok
+@15 T1 commit? -> recorded
+@16 T2 commit? -> recorded
+@17 check committed T1 T2 -> satisfied
+== pairing S/S == T1=SER T2=SER
+@1 T1 begin -> ok
+@1 T2 begin -> ok
+@2 T1 open C R1 R5 -> ok
+@3 T1 next C -> R1=0
+@4 T1 close C -> ok
+@5 T1 open C R1 R5 -> ok
+@6 T1 next C -> R1=0
+@7 T1 next C -> R2=0
+@8 T1 close C -> ok
+@9 T1 open C R1 R5 -> ok
+@10 T1 next C -> R1=0
+@11 T1 close C -> ok
+@12 T2 write R2 t2 -> ok
+@13 T2 read R6 -> 0
+@14 T1 write R6 t1 -> ok
+@15 T1 commit? -> recorded
+@16 T2 commit? -> recorded
+@17 check at-most-one-committed T1 T2 -> satisfied

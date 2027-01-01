@@ -76,7 +76,7 @@ two differ, [`CLAUDE.md`](../CLAUDE.md) wins.
   in order, then the `rel` suite, on the debug build (`-O1 -g`,
   with `assert()`), as [`CLAUDE.md`](../CLAUDE.md) requires. It
   passes when every doctest line reads `0 failed`, sm1's line
-  reads `scenarios: 154 scripts match, versioned and chained` (or
+  reads `scenarios: 155 scripts match, versioned and chained` (or
   however many there are), and the last line is `All rel tests
   passed.`
 - **Run the full suite before every commit** that touches
