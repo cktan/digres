@@ -947,7 +947,7 @@ size_t ty_text_length_bytes(const char *s, size_t len) {
 }
 
 int ty_text_substr(const ty_varlena_t *s, int32_t start, int32_t count,
-                   int has_count, ty_varlena_t **out) {
+                   bool has_count, ty_varlena_t **out) {
   bytes_t a(s);
   size_t off, n;
 
@@ -1096,8 +1096,8 @@ int ty_text_rpad(const ty_varlena_t *s, int32_t n, const ty_varlena_t *fill,
   return pad(s, n, fill, 0, out);
 }
 
-int ty_text_trim(const ty_varlena_t *s, const ty_varlena_t *set, int left,
-                 int right, ty_varlena_t **out) {
+int ty_text_trim(const ty_varlena_t *s, const ty_varlena_t *set, bool left,
+                 bool right, ty_varlena_t **out) {
   bytes_t a(s), b(set);
   size_t off, len;
 
@@ -1166,12 +1166,12 @@ static int bpchar_make(const char *s, size_t len, size_t maxchars, int force,
   return 0;
 }
 
-int ty_bpchar_in(const char *s, size_t len, size_t maxchars, int force, int pad,
-                 ty_varlena_t **out) {
+int ty_bpchar_in(const char *s, size_t len, size_t maxchars, bool force,
+                 bool pad, ty_varlena_t **out) {
   return bpchar_make(s, len, maxchars, force, pad, nullptr, out);
 }
 
-int ty_bpchar_fit(const ty_varlena_t *s, size_t maxchars, int force, int pad,
+int ty_bpchar_fit(const ty_varlena_t *s, size_t maxchars, bool force, bool pad,
                   ty_varlena_t **out) {
   bytes_t a(s);
 
@@ -1203,7 +1203,7 @@ uint64_t ty_bpchar_hash_extended(const ty_varlena_t *s, uint64_t seed) {
   return tyr_bpchar_hash_extended(a.p, a.n, seed);
 }
 
-void ty_name_from_text(const ty_varlena_t *s, int trim, char *out) {
+void ty_name_from_text(const ty_varlena_t *s, bool trim, char *out) {
   bytes_t a(s);
   size_t n = a.n;
 
@@ -1221,19 +1221,19 @@ void ty_name_parse(const char *s, size_t len, char *out) {
   tyr_name_parse(s, len, out);
 }
 
-int ty_text_like(const ty_varlena_t *t, const ty_varlena_t *p, int utf8) {
+int ty_text_like(const ty_varlena_t *t, const ty_varlena_t *p, bool utf8) {
   bytes_t a(t), b(p);
 
   return tyr_text_like(a.p, a.n, b.p, b.n, utf8);
 }
 
 int ty_text_like_bytes(const char *t, size_t tlen, const char *p, size_t plen,
-                       int utf8) {
+                       bool utf8) {
   return tyr_text_like(t, tlen, p, plen, utf8);
 }
 
 int ty_text_like_escape(const ty_varlena_t *pat, const ty_varlena_t *esc,
-                        int utf8, ty_varlena_t **out) {
+                        bool utf8, ty_varlena_t **out) {
   bytes_t a(pat), e(esc);
   ty_varlena_t *r;
   size_t outlen;

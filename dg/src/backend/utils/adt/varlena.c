@@ -2530,7 +2530,7 @@ Datum text_name(PG_FUNCTION_ARGS) {
   /* We use palloc0 here to ensure result is zero-padded */
   result = (Name)palloc0(NAMEDATALEN);
   /* ty cuts oversize input at a character */
-  ty_name_from_text(TYV(s), 0, NameStr(*result));
+  ty_name_from_text(TYV(s), false, NameStr(*result));
 
   PG_RETURN_NAME(result);
 }

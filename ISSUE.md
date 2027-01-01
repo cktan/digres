@@ -10558,14 +10558,20 @@ hooks across a daylight saving change.
 
 ### 7.18 ty accepts integers for units, styles and flags
 
-**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** Units, date styles, interval styles and
+field orders have an enum type each: `ty_unit_t`,
+`ty_datestyle_t`, `ty_intstyle_t` and `ty_dateorder_t`. Each flag
+that a call in ty's headers takes is a `bool`. A result that is 0
+or 1, such as `*overflow` or `*isdst`, stays an `int`.
 
-`ty_date_format()` takes integer style and order arguments.
-`ty_bpchar_fit()` takes two integer flags.
+The values did not change. digres casts its settings at the call,
+and asserts that PostgreSQL's constants are ty's. No call site had
+its arguments swapped.
 
-**What closes it.** Give units, styles and field order distinct
-enum types. Use Boolean flags and check the call sites for
-swapped arguments.
+**Test.** `ty/test/test_datetime.cc` checks, as it compiles, that
+a swapped style and order, and an integer for a unit, are refused.
+Two flags next to each other are still both `bool`, so the
+compiler cannot see a swap of those.
 
 ### 7.19 ty mixes public operations and implementation helpers
 

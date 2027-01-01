@@ -270,7 +270,7 @@ int ty_time_make(int32_t hour, int32_t min, double sec, int64_t *out) {
 namespace {} // namespace
 
 /* The error of time + or - an infinite interval. */
-int ty_time_interval_error(int sub) {
+int ty_time_interval_error(bool sub) {
   return ty_internal::set_error(
       TY_ERR_RANGE, sub ? "cannot subtract infinite interval from time"
                         : "cannot add infinite interval to time");
@@ -544,40 +544,25 @@ int ty_date2isoyearday(int year, int mon, int mday) {
  * date_trunc: break the timestamp down, cut the fields at the unit by falling
  * through the cases from the largest, and put it together again.
  */
-int ty_timestamp_trunc(int code, int64_t timestamp, int64_t *out) {
-  enum {
-    WEEK = 22,
-    MONTH = 23,
-    QUARTER = 24,
-    YEAR = 25,
-    DECADE = 26,
-    CENTURY = 27,
-    MILLENNIUM = 28,
-    MILLISEC = 29,
-    MICROSEC = 30,
-    SECOND = 18,
-    MINUTE = 19,
-    HOUR = 20,
-    DAY = 21
-  };
+int ty_timestamp_trunc(ty_unit_t code, int64_t timestamp, int64_t *out) {
   ty_tm_t tm;
   int32_t fsec;
 
   if (!ty_timestamp_finite(timestamp)) {
     switch (code) {
-    case WEEK:
-    case MILLENNIUM:
-    case CENTURY:
-    case DECADE:
-    case YEAR:
-    case QUARTER:
-    case MONTH:
-    case DAY:
-    case HOUR:
-    case MINUTE:
-    case SECOND:
-    case MILLISEC:
-    case MICROSEC:
+    case TY_UNIT_WEEK:
+    case TY_UNIT_MILLENNIUM:
+    case TY_UNIT_CENTURY:
+    case TY_UNIT_DECADE:
+    case TY_UNIT_YEAR:
+    case TY_UNIT_QUARTER:
+    case TY_UNIT_MONTH:
+    case TY_UNIT_DAY:
+    case TY_UNIT_HOUR:
+    case TY_UNIT_MINUTE:
+    case TY_UNIT_SECOND:
+    case TY_UNIT_MILLISEC:
+    case TY_UNIT_MICROSEC:
       *out = timestamp;
       return 0;
     default:
@@ -600,27 +585,12 @@ int ty_timestamp_trunc(int code, int64_t timestamp, int64_t *out) {
  * The cut of broken-down time at a unit: what ty_timestamp_trunc does to the
  * fields. An unsupported unit is TY_ERR_INVALID.
  */
-int ty_tm_trunc(int code, ty_tm_t *ptm, int32_t *pfsec) {
-  enum {
-    WEEK = 22,
-    MONTH = 23,
-    QUARTER = 24,
-    YEAR = 25,
-    DECADE = 26,
-    CENTURY = 27,
-    MILLENNIUM = 28,
-    MILLISEC = 29,
-    MICROSEC = 30,
-    SECOND = 18,
-    MINUTE = 19,
-    HOUR = 20,
-    DAY = 21
-  };
+int ty_tm_trunc(ty_unit_t code, ty_tm_t *ptm, int32_t *pfsec) {
   ty_tm_t &tm = *ptm;
   int32_t &fsec = *pfsec;
 
   switch (code) {
-  case WEEK: {
+  case TY_UNIT_WEEK: {
     int woy = ty_date2isoweek(tm.year, tm.mon, tm.mday);
 
     /* week 52 or 53 of January is of the year before, week 1 of December of the
@@ -641,56 +611,59 @@ int ty_tm_trunc(int code, ty_tm_t *ptm, int32_t *pfsec) {
     fsec = 0;
     break;
   }
-  case MILLENNIUM:
-  case CENTURY:
-  case DECADE:
-  case YEAR:
-  case QUARTER:
-  case MONTH:
-  case DAY:
-  case HOUR:
-  case MINUTE:
-  case SECOND:
+  case TY_UNIT_MILLENNIUM:
+  case TY_UNIT_CENTURY:
+  case TY_UNIT_DECADE:
+  case TY_UNIT_YEAR:
+  case TY_UNIT_QUARTER:
+  case TY_UNIT_MONTH:
+  case TY_UNIT_DAY:
+  case TY_UNIT_HOUR:
+  case TY_UNIT_MINUTE:
+  case TY_UNIT_SECOND:
     /* each case cuts its field, and goes on to the smaller ones */
-    if (code == MILLENNIUM) {
+    if (code == TY_UNIT_MILLENNIUM) {
       tm.year = tm.year > 0 ? ((tm.year + 999) / 1000) * 1000 - 999
                             : -((999 - (tm.year - 1)) / 1000) * 1000 + 1;
     }
-    if (code == MILLENNIUM || code == CENTURY) {
+    if (code == TY_UNIT_MILLENNIUM || code == TY_UNIT_CENTURY) {
       tm.year = tm.year > 0 ? ((tm.year + 99) / 100) * 100 - 99
                             : -((99 - (tm.year - 1)) / 100) * 100 + 1;
     }
-    if (code == DECADE) {
+    if (code == TY_UNIT_DECADE) {
       tm.year =
           tm.year > 0 ? (tm.year / 10) * 10 : -((8 - (tm.year - 1)) / 10) * 10;
     }
-    if (code == MILLENNIUM || code == CENTURY || code == DECADE ||
-        code == YEAR) {
+    if (code == TY_UNIT_MILLENNIUM || code == TY_UNIT_CENTURY ||
+        code == TY_UNIT_DECADE || code == TY_UNIT_YEAR) {
       tm.mon = 1;
     }
-    if (code == MILLENNIUM || code == CENTURY || code == DECADE ||
-        code == YEAR || code == QUARTER) {
+    if (code == TY_UNIT_MILLENNIUM || code == TY_UNIT_CENTURY ||
+        code == TY_UNIT_DECADE || code == TY_UNIT_YEAR ||
+        code == TY_UNIT_QUARTER) {
       tm.mon = (3 * ((tm.mon - 1) / 3)) + 1;
     }
-    if (code == MILLENNIUM || code == CENTURY || code == DECADE ||
-        code == YEAR || code == QUARTER || code == MONTH) {
+    if (code == TY_UNIT_MILLENNIUM || code == TY_UNIT_CENTURY ||
+        code == TY_UNIT_DECADE || code == TY_UNIT_YEAR ||
+        code == TY_UNIT_QUARTER || code == TY_UNIT_MONTH) {
       tm.mday = 1;
     }
-    if (code != HOUR && code != MINUTE && code != SECOND) {
+    if (code != TY_UNIT_HOUR && code != TY_UNIT_MINUTE &&
+        code != TY_UNIT_SECOND) {
       tm.hour = 0;
     }
-    if (code != MINUTE && code != SECOND) {
+    if (code != TY_UNIT_MINUTE && code != TY_UNIT_SECOND) {
       tm.min = 0;
     }
-    if (code != SECOND) {
+    if (code != TY_UNIT_SECOND) {
       tm.sec = 0;
     }
     fsec = 0;
     break;
-  case MILLISEC:
+  case TY_UNIT_MILLISEC:
     fsec = (fsec / 1000) * 1000;
     break;
-  case MICROSEC:
+  case TY_UNIT_MICROSEC:
     break;
   default:
     return ty_internal::set_error(TY_ERR_INVALID, "unit not supported");
@@ -796,13 +769,13 @@ int ty_timestamp_age(int64_t dt1, int64_t dt2, ty_interval_t *result) {
  * the earlier, which the caller knows from the instants.
  */
 int ty_age_of_fields(const ty_tm_t *ptm1, int32_t fsec1, const ty_tm_t *ptm2,
-                     int32_t fsec2, int neg_in, ty_interval_t *result) {
+                     int32_t fsec2, bool neg_in, ty_interval_t *result) {
   const ty_tm_t &tm1 = *ptm1, &tm2 = *ptm2;
   int64_t usec = fsec1 - fsec2, hour = tm1.hour - tm2.hour;
   int sec = tm1.sec - tm2.sec, min = tm1.min - tm2.min;
   int mday = tm1.mday - tm2.mday, mon = tm1.mon - tm2.mon,
       year = tm1.year - tm2.year;
-  bool neg = neg_in != 0;
+  bool neg = neg_in;
 
   if (neg) {
     usec = -usec;
@@ -860,13 +833,14 @@ uint64_t ty_timetz_hash(const ty_timetz_t *a, uint64_t seed) {
 
 /* RANGE offsets of a time. */
 int ty_time_in_range(int64_t val, int64_t base, const ty_interval_t *offset,
-                     int sub, int less, int *r) {
+                     bool sub, bool less, int *r) {
   return ty_int_in_range(val, base, offset->time, sub, less, r);
 }
 
 /* RANGE offsets of a timetz: the sum has the zone of base. */
 int ty_timetz_in_range(const ty_timetz_t *val, const ty_timetz_t *base,
-                       const ty_interval_t *offset, int sub, int less, int *r) {
+                       const ty_interval_t *offset, bool sub, bool less,
+                       int *r) {
   ty_timetz_t sum;
 
   if (offset->time < 0) {
@@ -898,38 +872,24 @@ int ty_timetz_in_range(const ty_timetz_t *val, const ty_timetz_t *base,
  * the cases from the largest. A week is no unit of an interval, since months
  * usually have fractional weeks.
  */
-int ty_interval_trunc(int code, const ty_interval_t *iv, ty_interval_t *out) {
-  enum {
-    WEEK = 22,
-    MONTH = 23,
-    QUARTER = 24,
-    YEAR = 25,
-    DECADE = 26,
-    CENTURY = 27,
-    MILLENNIUM = 28,
-    MILLISEC = 29,
-    MICROSEC = 30,
-    SECOND = 18,
-    MINUTE = 19,
-    HOUR = 20,
-    DAY = 21
-  };
+int ty_interval_trunc(ty_unit_t code, const ty_interval_t *iv,
+                      ty_interval_t *out) {
   ty_itm_t tm;
 
   if (ty_interval_not_finite(iv)) {
     switch (code) {
-    case MILLENNIUM:
-    case CENTURY:
-    case DECADE:
-    case YEAR:
-    case QUARTER:
-    case MONTH:
-    case DAY:
-    case HOUR:
-    case MINUTE:
-    case SECOND:
-    case MILLISEC:
-    case MICROSEC:
+    case TY_UNIT_MILLENNIUM:
+    case TY_UNIT_CENTURY:
+    case TY_UNIT_DECADE:
+    case TY_UNIT_YEAR:
+    case TY_UNIT_QUARTER:
+    case TY_UNIT_MONTH:
+    case TY_UNIT_DAY:
+    case TY_UNIT_HOUR:
+    case TY_UNIT_MINUTE:
+    case TY_UNIT_SECOND:
+    case TY_UNIT_MILLISEC:
+    case TY_UNIT_MICROSEC:
       *out = *iv;
       return 0;
     default:
@@ -942,40 +902,40 @@ int ty_interval_trunc(int code, const ty_interval_t *iv, ty_interval_t *out) {
 
   switch (code) {
   /* each case cuts its field, and falls through to the smaller ones */
-  case MILLENNIUM:
+  case TY_UNIT_MILLENNIUM:
     year = (year / 1000) * 1000;
     [[fallthrough]];
-  case CENTURY:
+  case TY_UNIT_CENTURY:
     year = (year / 100) * 100;
     [[fallthrough]];
-  case DECADE:
+  case TY_UNIT_DECADE:
     year = (year / 10) * 10;
     [[fallthrough]];
-  case YEAR:
+  case TY_UNIT_YEAR:
     mon = 0;
     [[fallthrough]];
-  case QUARTER:
+  case TY_UNIT_QUARTER:
     mon = 3 * (mon / 3);
     [[fallthrough]];
-  case MONTH:
+  case TY_UNIT_MONTH:
     mday = 0;
     [[fallthrough]];
-  case DAY:
+  case TY_UNIT_DAY:
     hour = 0;
     [[fallthrough]];
-  case HOUR:
+  case TY_UNIT_HOUR:
     min = 0;
     [[fallthrough]];
-  case MINUTE:
+  case TY_UNIT_MINUTE:
     sec = 0;
     [[fallthrough]];
-  case SECOND:
+  case TY_UNIT_SECOND:
     usec = 0;
     break;
-  case MILLISEC:
+  case TY_UNIT_MILLISEC:
     usec = (usec / 1000) * 1000;
     break;
-  case MICROSEC:
+  case TY_UNIT_MICROSEC:
     break;
   default:
     return ty_internal::set_error(TY_ERR_INVALID, "unit not supported");

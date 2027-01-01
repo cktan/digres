@@ -11,10 +11,38 @@
 
 #include <memory>
 #include <string>
+#include <type_traits>
 
 #include "doctest.h"
 #include "ty_datetime.h"
 #include "ty_timezone.h"
+
+TEST_CASE("the types of a style, an order, a unit and a flag are distinct") {
+  // Verify a caller that swaps a style and an order, or gives an integer
+  // for a unit, does not compile.
+  // 1. ty_date_format takes a style and then an order, not the reverse, and
+  //    no integer for either.
+  // 2. A unit is not a date style, nor an integer.
+  // 3. The style of an interval is not one of a date.
+  // 4. A flag is a bool.
+  using date_fn = decltype(ty_date_format);
+  using trunc_fn = decltype(ty_timestamp_trunc);
+  using interval_fn = decltype(ty_interval_format);
+  static_assert(std::is_invocable_v<date_fn, const ty_tm_t *, ty_datestyle_t,
+                                    ty_dateorder_t, char *>);
+  static_assert(!std::is_invocable_v<date_fn, const ty_tm_t *, ty_dateorder_t,
+                                     ty_datestyle_t, char *>);
+  static_assert(
+      !std::is_invocable_v<date_fn, const ty_tm_t *, int, int, char *>);
+  static_assert(std::is_invocable_v<trunc_fn, ty_unit_t, int64_t, int64_t *>);
+  static_assert(!std::is_invocable_v<trunc_fn, int, int64_t, int64_t *>);
+  static_assert(
+      !std::is_invocable_v<trunc_fn, ty_datestyle_t, int64_t, int64_t *>);
+  static_assert(!std::is_invocable_v<interval_fn, const ty_itm_t *,
+                                     ty_datestyle_t, char *>);
+  static_assert(std::is_same_v<decltype(ty_datetime_part_unit),
+                               int(const char *, bool, ty_unit_t *)>);
+}
 
 // Verify the calendar at the epochs.
 // 1. 2000-01-01 is Julian day 2451545, a Saturday (6).
@@ -120,7 +148,7 @@ TEST_CASE("the common words of extract agree with the tables") {
 
   for (const char *w : words) {
     for (int epoch_only = 0; epoch_only < 2; epoch_only++) {
-      int c1 = -1, c2 = -1;
+      ty_unit_t c1 = TY_UNIT_TZ, c2 = TY_UNIT_TZ;
       int r1 = ty_datetime_part_unit(w, epoch_only, &c1);
       int r2 = ty_datetime_part_unit_slow(w, epoch_only, &c2);
 

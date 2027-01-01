@@ -2750,7 +2750,7 @@ int ty_timestamptz_sub_interval(const ty_tz_t *tz, int64_t ts,
  * 3. A unit of a day or longer (codes 21 to 28) finds the offset again at the
  *    new local time; a shorter one keeps the offset of the instant.
  */
-int ty_timestamptz_trunc(const ty_tz_t *tz, int code, int64_t ts,
+int ty_timestamptz_trunc(const ty_tz_t *tz, ty_unit_t code, int64_t ts,
                          int64_t *out) {
   ty_tm_t tm;
   int32_t fsec;
@@ -2764,15 +2764,15 @@ int ty_timestamptz_trunc(const ty_tz_t *tz, int code, int64_t ts,
       ty_tm_trunc(code, &tm, &fsec) != 0) {
     return -1;
   }
-  if (code >= 21 && code <= 28) {
+  if (code >= TY_UNIT_DAY && code <= TY_UNIT_MILLENNIUM) {
     west = ty_tz_offset_for_local(tz, &tm, &isdst, nullptr);
   }
   return tm2ts_tz(&tm, fsec, west, out);
 }
 
 /* timestamptz_part: see ty_timezone.h. */
-int ty_timestamptz_part(const ty_tz_t *tz, int reserved, int code, int64_t ts,
-                        ty_part_t *out) {
+int ty_timestamptz_part(const ty_tz_t *tz, bool reserved, ty_unit_t code,
+                        int64_t ts, ty_part_t *out) {
   enum { TZ = 4, TZ_HOUR = 34, TZ_MINUTE = 35 };
   ty_tm_t tm;
   int32_t fsec;

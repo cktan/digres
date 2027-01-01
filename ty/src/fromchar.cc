@@ -1100,7 +1100,7 @@ unsigned ty_dch_flags(const ty_dch_format_t *f) {
  * The reverse parse: an empty format reads nothing, and gives January 1 of
  * year 0; else the fields read, made a date and time.
  */
-int ty_dch_parse(const ty_dch_format_t *f, const char *in, int std,
+int ty_dch_parse(const ty_dch_format_t *f, const char *in, bool std,
                  const ty_dch_parse_host_t *host, ty_dch_parsed_t *out,
                  ty_dch_error_t *err) {
   parse_t p;

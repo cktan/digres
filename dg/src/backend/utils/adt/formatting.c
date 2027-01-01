@@ -824,7 +824,7 @@ static void *tochar_format(FunctionCallInfo fcinfo, text *fmt,
 
 /* ty_dch_compile, as tochar_format calls it. */
 static int dch_compile(const char *fmt, size_t len, void **out) {
-  return ty_dch_compile(fmt, len, 0, (ty_dch_format_t **)out);
+  return ty_dch_compile(fmt, len, false, (ty_dch_format_t **)out);
 }
 
 /* The compiled date format of the call site; it fails only for memory. */

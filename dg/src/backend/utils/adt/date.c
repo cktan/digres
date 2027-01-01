@@ -111,7 +111,8 @@ Datum date_in(PG_FUNCTION_ARGS) {
   ty_dtin_extra_t extra;
 
   /* ty reads the text; the zone words and the clock are the hooks' */
-  if (ty_date_parse(str, DateOrder, &ty_dtzone_hooks, &date, &dterr, &extra)) {
+  if (ty_date_parse(str, (ty_dateorder_t)DateOrder, &ty_dtzone_hooks, &date,
+                    &dterr, &extra)) {
     if (dterr != 0) {
       TyDateTimeParseError(dterr, &extra, str, "date", escontext);
       PG_RETURN_NULL();
@@ -760,14 +761,15 @@ Datum in_range_date_interval(PG_FUNCTION_ARGS) {
 Datum extract_date(PG_FUNCTION_ARGS) {
   text *units = PG_GETARG_TEXT_PP(0);
   DateADT date = PG_GETARG_DATEADT(1);
-  int type, val;
+  int type;
+  ty_unit_t val;
   char *lowunits;
   ty_part_t part;
 
   lowunits = downcase_truncate_identifier(VARDATA_ANY(units),
                                           VARSIZE_ANY_EXHDR(units), false);
 
-  type = ty_datetime_part_unit(lowunits, 0, &val);
+  type = ty_datetime_part_unit(lowunits, false, &val);
 
   if (DATE_NOT_FINITE(date) && type != 0) {
     /*
@@ -921,8 +923,8 @@ Datum time_in(PG_FUNCTION_ARGS) {
   ty_dtin_extra_t extra;
 
   /* ty reads the text; the zone words and the clock are the hooks' */
-  if (ty_time_parse(str, DateOrder, &ty_dtzone_hooks, &result, &dterr,
-                    &extra)) {
+  if (ty_time_parse(str, (ty_dateorder_t)DateOrder, &ty_dtzone_hooks, &result,
+                    &dterr, &extra)) {
     TyDateTimeParseError(dterr, &extra, str, "time", escontext);
     PG_RETURN_NULL();
   }
@@ -1326,7 +1328,8 @@ Datum in_range_time_interval(PG_FUNCTION_ARGS) {
 static Datum time_part_common(PG_FUNCTION_ARGS, bool retnumeric) {
   text *units = PG_GETARG_TEXT_PP(0);
   TimeADT time = PG_GETARG_TIMEADT(1);
-  int type, val;
+  int type;
+  ty_unit_t val;
   char *lowunits;
   ty_part_t part;
 
@@ -1334,7 +1337,7 @@ static Datum time_part_common(PG_FUNCTION_ARGS, bool retnumeric) {
                                           VARSIZE_ANY_EXHDR(units), false);
 
   /* only epoch is a reserved word a time has a part for */
-  type = ty_datetime_part_unit(lowunits, 1, &val);
+  type = ty_datetime_part_unit(lowunits, true, &val);
 
   if (type == 0)
     ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
@@ -1384,7 +1387,7 @@ Datum timetz_in(PG_FUNCTION_ARGS) {
 
   result = (TimeTzADT *)palloc(sizeof(TimeTzADT));
   /* ty reads the text; the zones, with their offsets, are the hooks' */
-  if (ty_timetz_parse(str, DateOrder, &ty_dtzone_hooks_tz,
+  if (ty_timetz_parse(str, (ty_dateorder_t)DateOrder, &ty_dtzone_hooks_tz,
                       (ty_timetz_t *)result, &dterr, &extra)) {
     TyDateTimeParseError(dterr, &extra, str, "time with time zone", escontext);
     PG_RETURN_NULL();
@@ -1732,7 +1735,8 @@ Datum datetimetz_timestamptz(PG_FUNCTION_ARGS) {
 static Datum timetz_part_common(PG_FUNCTION_ARGS, bool retnumeric) {
   text *units = PG_GETARG_TEXT_PP(0);
   TimeTzADT *time = PG_GETARG_TIMETZADT_P(1);
-  int type, val;
+  int type;
+  ty_unit_t val;
   char *lowunits;
   ty_part_t part;
 
@@ -1740,7 +1744,7 @@ static Datum timetz_part_common(PG_FUNCTION_ARGS, bool retnumeric) {
                                           VARSIZE_ANY_EXHDR(units), false);
 
   /* only epoch is a reserved word a time has a part for */
-  type = ty_datetime_part_unit(lowunits, 1, &val);
+  type = ty_datetime_part_unit(lowunits, true, &val);
 
   if (type == 0)
     ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE),

@@ -230,9 +230,7 @@ static int64 strtoi64(const char *str, char **endptr, int base) {
 }
 
 /* The settings the host passes in: the interval style of the session. */
-thread_local int g_intervalstyle = 0;
-
-#define INTSTYLE_SQL_STANDARD 2
+thread_local ty_intstyle_t g_intervalstyle = TY_INTSTYLE_POSTGRES;
 
 int DecodeUnits(int field, const char *lowtoken, int *val);
 int DecodeSpecial(int field, const char *lowtoken, int *val);
@@ -951,7 +949,8 @@ int DecodeInterval(char **field, int *ftype, int nf, int range, int *dtype,
    * to dump in postgres style, not SQL style.)
    *----------
    */
-  if (g_intervalstyle == INTSTYLE_SQL_STANDARD && nf > 0 && *field[0] == '-') {
+  if (g_intervalstyle == TY_INTSTYLE_SQL_STANDARD && nf > 0 &&
+      *field[0] == '-') {
     force_negative = true;
     /* Check for additional explicit signs */
     for (i = 1; i < nf; i++) {
@@ -1676,7 +1675,7 @@ static const int day_tab[2][13] = {
 
 /* The settings of the call in progress: the date order, and the host's hooks.
  */
-thread_local int g_dateorder = 0;
+thread_local ty_dateorder_t g_dateorder = TY_DATEORDER_YMD;
 thread_local const ty_dtzone_t *g_zone = nullptr;
 
 /* The fields of a time in microseconds (dt2time of timestamp.c). */
@@ -3375,7 +3374,7 @@ int DecodeTimeOnly(char **field, int *ftype, int nf, int *dtype,
  * 3. A field overflow is an interval overflow.
  * 4. The months of the years must fit an int32.
  */
-int ty_interval_parse(const char *str, int range, int intervalstyle,
+int ty_interval_parse(const char *str, int range, ty_intstyle_t intervalstyle,
                       ty_interval_t *out, int *dterr) {
   char workbuf[256];
   char *field[MAXDATEFIELDS];
@@ -3482,23 +3481,24 @@ static int common_unit(const char *w, int *code) {
 }
 
 /* The code of a unit word, if it is one: see ty_datetime.h. */
-int ty_datetime_unit(const char *lowtoken, int *code) {
+int ty_datetime_unit(const char *lowtoken, ty_unit_t *code) {
   int val = 0;
 
   if (DecodeUnits(0, lowtoken, &val) != UNITS) {
     return 0;
   }
-  *code = val;
+  *code = static_cast<ty_unit_t>(val);
   return 1;
 }
 
 /* The kind of a word for extract: see ty_datetime.h. */
-int ty_datetime_part_unit(const char *lowtoken, int epoch_only, int *code) {
+int ty_datetime_part_unit(const char *lowtoken, bool epoch_only,
+                          ty_unit_t *code) {
   int val = 0;
   int fast = common_unit(lowtoken, &val);
 
   if (fast != 0) {
-    *code = val;
+    *code = static_cast<ty_unit_t>(val);
     return fast;
   }
   int type = DecodeUnits(0, lowtoken, &val);
@@ -3506,7 +3506,7 @@ int ty_datetime_part_unit(const char *lowtoken, int epoch_only, int *code) {
   if (type == UNKNOWN_FIELD) {
     type = DecodeSpecial(0, lowtoken, &val);
   }
-  *code = val;
+  *code = static_cast<ty_unit_t>(val);
   if (type == UNITS) {
     return 1;
   }
@@ -3517,15 +3517,15 @@ int ty_datetime_part_unit(const char *lowtoken, int epoch_only, int *code) {
 }
 
 /* The slow path alone, for the tests to check the common words against. */
-int ty_datetime_part_unit_slow(const char *lowtoken, int epoch_only,
-                               int *code) {
+int ty_datetime_part_unit_slow(const char *lowtoken, bool epoch_only,
+                               ty_unit_t *code) {
   int val = 0;
   int type = DecodeUnits(0, lowtoken, &val);
 
   if (type == UNKNOWN_FIELD) {
     type = DecodeSpecial(0, lowtoken, &val);
   }
-  *code = val;
+  *code = static_cast<ty_unit_t>(val);
   if (type == UNITS) {
     return 1;
   }
@@ -3545,9 +3545,9 @@ int ty_datetime_part_unit_slow(const char *lowtoken, int epoch_only,
  * 4. A result that is a time of day only is a bad format.
  */
 static int dt_decode(const char *str, int timeonly, size_t buflen,
-                     int dateorder, const ty_dtzone_t *zone, int *dtype,
-                     struct pg_tm *tm, fsec_t *fsec, ty_dtin_extra_t *extra,
-                     int *tzp) {
+                     ty_dateorder_t dateorder, const ty_dtzone_t *zone,
+                     int *dtype, struct pg_tm *tm, fsec_t *fsec,
+                     ty_dtin_extra_t *extra, int *tzp) {
   char workbuf[MAXDATELEN + MAXDATEFIELDS];
   char *field[MAXDATEFIELDS];
   int ftype[MAXDATEFIELDS];
@@ -3578,8 +3578,9 @@ static int dt_bad(int d, int *dterr) {
 }
 
 /* date_in: see ty_datetime.h. */
-int ty_date_parse(const char *str, int dateorder, const ty_dtzone_t *zone,
-                  int32_t *out, int *dterr, ty_dtin_extra_t *extra) {
+int ty_date_parse(const char *str, ty_dateorder_t dateorder,
+                  const ty_dtzone_t *zone, int32_t *out, int *dterr,
+                  ty_dtin_extra_t *extra) {
   struct pg_tm tt, *tm = &tt;
   fsec_t fsec;
   int dtype, tz0 = 0;
@@ -3623,8 +3624,9 @@ int ty_date_parse(const char *str, int dateorder, const ty_dtzone_t *zone,
 }
 
 /* time_in, up to the typmod: see ty_datetime.h. */
-int ty_time_parse(const char *str, int dateorder, const ty_dtzone_t *zone,
-                  int64_t *out, int *dterr, ty_dtin_extra_t *extra) {
+int ty_time_parse(const char *str, ty_dateorder_t dateorder,
+                  const ty_dtzone_t *zone, int64_t *out, int *dterr,
+                  ty_dtin_extra_t *extra) {
   struct pg_tm tt, *tm = &tt;
   fsec_t fsec;
   int dtype, tz0 = 0;
@@ -3644,8 +3646,9 @@ int ty_time_parse(const char *str, int dateorder, const ty_dtzone_t *zone,
 }
 
 /* timestamp_in, up to the typmod: see ty_datetime.h. */
-int ty_timestamp_parse(const char *str, int dateorder, const ty_dtzone_t *zone,
-                       int64_t *out, int *dterr, ty_dtin_extra_t *extra) {
+int ty_timestamp_parse(const char *str, ty_dateorder_t dateorder,
+                       const ty_dtzone_t *zone, int64_t *out, int *dterr,
+                       ty_dtin_extra_t *extra) {
   struct pg_tm tt, *tm = &tt;
   fsec_t fsec;
   int dtype, tz0 = 0;
@@ -3687,7 +3690,7 @@ int ty_timestamp_parse(const char *str, int dateorder, const ty_dtzone_t *zone,
  * 1. Decode the text into fields, and the zone's offset.
  * 2. Make the instant: the local time plus the offset, in range.
  */
-int ty_timestamptz_parse(const char *str, int dateorder,
+int ty_timestamptz_parse(const char *str, ty_dateorder_t dateorder,
                          const ty_dtzone_t *zone, int64_t *out, int *dterr,
                          ty_dtin_extra_t *extra) {
   struct pg_tm tt, *tm = &tt;
@@ -3742,8 +3745,9 @@ int ty_timestamptz_parse(const char *str, int dateorder,
 }
 
 /* timetz_in, up to the typmod: see ty_datetime.h. */
-int ty_timetz_parse(const char *str, int dateorder, const ty_dtzone_t *zone,
-                    ty_timetz_t *out, int *dterr, ty_dtin_extra_t *extra) {
+int ty_timetz_parse(const char *str, ty_dateorder_t dateorder,
+                    const ty_dtzone_t *zone, ty_timetz_t *out, int *dterr,
+                    ty_dtin_extra_t *extra) {
   struct pg_tm tt, *tm = &tt;
   fsec_t fsec;
   int dtype, tz = 0;

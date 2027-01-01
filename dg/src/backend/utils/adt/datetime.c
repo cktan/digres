@@ -741,6 +741,23 @@ static const datetkn *datebsearch(const char *key, const datetkn *base,
  * there; callers are responsible for NUL terminating str themselves.
  */
 
+StaticAssertDecl(USE_POSTGRES_DATES == (int)TY_DATES_POSTGRES &&
+                     USE_ISO_DATES == (int)TY_DATES_ISO &&
+                     USE_SQL_DATES == (int)TY_DATES_SQL &&
+                     USE_GERMAN_DATES == (int)TY_DATES_GERMAN &&
+                     USE_XSD_DATES == (int)TY_DATES_XSD,
+                 "ty's date styles are PostgreSQL's");
+StaticAssertDecl(DATEORDER_YMD == (int)TY_DATEORDER_YMD &&
+                     DATEORDER_DMY == (int)TY_DATEORDER_DMY &&
+                     DATEORDER_MDY == (int)TY_DATEORDER_MDY,
+                 "ty's date orders are PostgreSQL's");
+StaticAssertDecl(INTSTYLE_POSTGRES == (int)TY_INTSTYLE_POSTGRES &&
+                     INTSTYLE_POSTGRES_VERBOSE ==
+                         (int)TY_INTSTYLE_POSTGRES_VERBOSE &&
+                     INTSTYLE_SQL_STANDARD == (int)TY_INTSTYLE_SQL_STANDARD &&
+                     INTSTYLE_ISO_8601 == (int)TY_INTSTYLE_ISO_8601,
+                 "ty's interval styles are PostgreSQL's");
+
 /* EncodeDateOnly()
  * Encode date as local time.
  */
@@ -748,7 +765,7 @@ void EncodeDateOnly(struct pg_tm *tm, int style, char *str) {
   ty_tm_t t = {tm->tm_year, tm->tm_mon, tm->tm_mday, 0, 0, 0};
 
   /* ty writes the date, by the style and the date order */
-  ty_date_format(&t, style, DateOrder, str);
+  ty_date_format(&t, (ty_datestyle_t)style, (ty_dateorder_t)DateOrder, str);
 }
 
 /* EncodeTimeOnly()
@@ -764,7 +781,7 @@ void EncodeTimeOnly(struct pg_tm *tm, fsec_t fsec, bool print_tz, int tz,
   ty_tm_t t = {tm->tm_year, tm->tm_mon, tm->tm_mday,
                tm->tm_hour, tm->tm_min, tm->tm_sec};
 
-  ty_time_format(&t, fsec, print_tz, tz, style, str);
+  ty_time_format(&t, fsec, print_tz, tz, (ty_datestyle_t)style, str);
 }
 
 /* EncodeDateTime()
@@ -788,8 +805,8 @@ void EncodeDateTime(struct pg_tm *tm, fsec_t fsec, bool print_tz, int tz,
   ty_tm_t t = {tm->tm_year, tm->tm_mon, tm->tm_mday,
                tm->tm_hour, tm->tm_min, tm->tm_sec};
 
-  ty_timestamp_format(&t, fsec, print_tz, tz, tzn, tm->tm_isdst, style,
-                      DateOrder, str);
+  ty_timestamp_format(&t, fsec, print_tz, tz, tzn, tm->tm_isdst,
+                      (ty_datestyle_t)style, (ty_dateorder_t)DateOrder, str);
 }
 
 /*
@@ -825,7 +842,7 @@ void EncodeInterval(struct pg_itm *itm, int style, char *str) {
   ty_itm_t t = {itm->tm_hour, itm->tm_mday, itm->tm_mon, itm->tm_year,
                 itm->tm_min,  itm->tm_sec,  itm->tm_usec};
 
-  ty_interval_format(&t, style, str);
+  ty_interval_format(&t, (ty_intstyle_t)style, str);
 }
 
 /*

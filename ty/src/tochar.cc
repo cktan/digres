@@ -244,7 +244,7 @@ inline size_t char_at(const char *p, const char *end) {
  * 4. Else a "quoted" string: each character of it, \ quoting the next.
  * 5. Else a character, a separator or a space; \ before " drops the \.
  */
-int ty_dch_compile(const char *fmt, size_t len, int std,
+int ty_dch_compile(const char *fmt, size_t len, bool std,
                    ty_dch_format_t **out) {
   ty_dch_format_t *f = (ty_dch_format_t *)ty_alloc(
       sizeof(ty_dch_format_t) + (len ? len - 1 : 0) * sizeof(node_t));

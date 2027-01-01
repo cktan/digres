@@ -570,7 +570,7 @@ int ty_fp64_width_bucket(double operand, double bound1, double bound2,
  * NaN offset is TY_ERR_INVALID. The float32 values are widened to float64.
  */
 static inline int ty_fp64_in_range(double val, double base, double offset,
-                                   int sub, int less, int *r) {
+                                   bool sub, bool less, int *r) {
   double sum;
 
   if (TY_UNLIKELY(!(offset >= 0))) {

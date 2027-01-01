@@ -362,7 +362,7 @@ int ty_format_next(ty_format_t *f, ty_format_spec_t *spec) {
  * 5. Add the text and the spaces: the spaces after the text on the left,
  *    before it on the right.
  */
-int ty_format_put_full(ty_format_t *f, const char *s, size_t len, int minus,
+int ty_format_put_full(ty_format_t *f, const char *s, size_t len, bool minus,
                        int32_t width) {
   if (0 == width) {
     return 0 == add(f, s, len) ? 0 : fail(f);

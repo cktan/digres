@@ -178,15 +178,16 @@ int ty_timestamptz_sub_interval(const ty_tz_t *tz, int64_t ts,
  * local time is cut at the unit (a code of ty_datetime_unit), and for a day
  * or a longer unit the offset is found again for the new local time.
  */
-int ty_timestamptz_trunc(const ty_tz_t *tz, int code, int64_t ts, int64_t *out);
+int ty_timestamptz_trunc(const ty_tz_t *tz, ty_unit_t code, int64_t ts,
+                         int64_t *out);
 
 /*
  * extract and date_part of a finite timestamptz in the zone: the units of
  * the local time, the zone's own (timezone, timezone_hour, timezone_minute),
  * and epoch, which is the instant. reserved is as for ty_timestamp_part.
  */
-int ty_timestamptz_part(const ty_tz_t *tz, int reserved, int code, int64_t ts,
-                        ty_part_t *out);
+int ty_timestamptz_part(const ty_tz_t *tz, bool reserved, ty_unit_t code,
+                        int64_t ts, ty_part_t *out);
 
 /*
  * age of two timestamptz in the zone (timestamptz_age): the symbolic

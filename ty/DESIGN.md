@@ -43,6 +43,11 @@ The interface is C in style and compiled as C++, as `sm.h` is.
 - A call returns 0 on success and -1 on failure. A call that
   yields a value gives it through its last parameter, set only on
   success.
+- A unit of time, a date style, an interval style and a field
+  order have an enum type each (`ty_unit_t`, `ty_datestyle_t`,
+  `ty_intstyle_t`, `ty_dateorder_t`), with PostgreSQL's values. A
+  flag that a call takes is a `bool`. So the compiler refuses an
+  integer, or two arguments in the wrong order, for an enum.
 - A call that cannot fail returns its result, and may be an
   inline function in the header, so that a host's wrapper costs
   no call: `ty_dec64_neg`, `_abs` and `_sign` are. So are the

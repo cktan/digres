@@ -380,7 +380,7 @@ Datum like_escape(PG_FUNCTION_ARGS) {
   text *result;
 
   /* ty makes the pattern of the default escape */
-  if (ty_text_like_escape(TYV(pat), TYV(esc), 1, TYVO(&result))) {
+  if (ty_text_like_escape(TYV(pat), TYV(esc), true, TYVO(&result))) {
     if (ty_errnum() != TY_ERR_INVALID)
       ty_raise_alloc();
     ereport(ERROR, (errcode(ERRCODE_INVALID_ESCAPE_SEQUENCE),
@@ -401,7 +401,7 @@ Datum like_escape_bytea(PG_FUNCTION_ARGS) {
   bytea *result;
 
   /* ty makes the pattern of the default escape */
-  if (ty_text_like_escape(TYV(pat), TYV(esc), 0, TYVO(&result))) {
+  if (ty_text_like_escape(TYV(pat), TYV(esc), false, TYVO(&result))) {
     if (ty_errnum() != TY_ERR_INVALID)
       ty_raise_alloc();
     ereport(ERROR, (errcode(ERRCODE_INVALID_ESCAPE_SEQUENCE),

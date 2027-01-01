@@ -130,7 +130,7 @@ static inline int ty_text_concat(const ty_varlena_t *a, const ty_varlena_t *b,
  * allowed").
  */
 int ty_text_substr(const ty_varlena_t *s, int32_t start, int32_t count,
-                   int has_count, ty_varlena_t **out);
+                   bool has_count, ty_varlena_t **out);
 
 /*
  * left(s, n) and right(s, n), by the rules of PostgreSQL: a negative n is
@@ -193,8 +193,8 @@ int ty_text_rpad(const ty_varlena_t *s, int32_t n, const ty_varlena_t *fill,
  * btrim, ltrim and rtrim: the characters that are in set taken from the
  * ends.
  */
-int ty_text_trim(const ty_varlena_t *s, const ty_varlena_t *set, int left,
-                 int right, ty_varlena_t **out);
+int ty_text_trim(const ty_varlena_t *s, const ty_varlena_t *set, bool left,
+                 bool right, ty_varlena_t **out);
 
 /*
  * translate(s, from, to): each character of s that is in from becomes the
@@ -222,18 +222,18 @@ int ty_text_chr(int32_t n, ty_varlena_t **out);
  * character(n) and character varying(n). Fit s to maxchars characters: if it
  * has more, the part kept is cut off, and a character cut off that is not
  * a space is TY_ERR_RANGE ("value too long") unless force. If s has fewer
- * characters, character(n) (pad is 1) has spaces added to make n of them. If
+ * characters, character(n) (pad) has spaces added to make n of them. If
  * s is as it should be, *out is s itself.
  */
-int ty_bpchar_fit(const ty_varlena_t *s, size_t maxchars, int force, int pad,
+int ty_bpchar_fit(const ty_varlena_t *s, size_t maxchars, bool force, bool pad,
                   ty_varlena_t **out);
 
 /*
  * The same for a value that comes in as a C string of len bytes, which is
  * not a varlena: *out is always a new value.
  */
-int ty_bpchar_in(const char *s, size_t len, size_t maxchars, int force, int pad,
-                 ty_varlena_t **out);
+int ty_bpchar_in(const char *s, size_t len, size_t maxchars, bool force,
+                 bool pad, ty_varlena_t **out);
 
 /*
  * The length of a character(n) value without its trailing spaces; the _bytes
@@ -268,7 +268,7 @@ uint64_t ty_bpchar_hash_extended(const ty_varlena_t *s, uint64_t seed);
  * bytes up to the NUL.
  */
 #define TY_NAMEDATALEN 64
-void ty_name_from_text(const ty_varlena_t *s, int trim, char *out);
+void ty_name_from_text(const ty_varlena_t *s, bool trim, char *out);
 void ty_name_parse(const char *s, size_t len, char *out);
 static inline int ty_name_cmp(const char *a, const char *b) {
   return strncmp(a, b, TY_NAMEDATALEN);
@@ -281,13 +281,13 @@ static inline int ty_name_cmp(const char *a, const char *b) {
  * TY_ERR_INVALID ("LIKE pattern must not end with escape character"), as
  * in PostgreSQL, which finds it only if it gets there; a pattern with so many
  * % that the nesting passes 5000 is TY_ERR_RANGE ("stack depth limit
- * exceeded"). utf8 is 1 for text, where _ and % step over a whole character,
+ * exceeded"). utf8 is true for text, where _ and % step over a whole character,
  * and 0 for bytea, where they step over a byte. A match with the bytes of a
  * text that is not a varlena is ty_text_like_bytes.
  */
-int ty_text_like(const ty_varlena_t *t, const ty_varlena_t *p, int utf8);
+int ty_text_like(const ty_varlena_t *t, const ty_varlena_t *p, bool utf8);
 int ty_text_like_bytes(const char *t, size_t tlen, const char *p, size_t plen,
-                       int utf8);
+                       bool utf8);
 
 /*
  * The pattern of LIKE ... ESCAPE esc, made into the pattern of the default
@@ -297,7 +297,7 @@ int ty_text_like_bytes(const char *t, size_t tlen, const char *p, size_t plen,
  * character, or a byte.
  */
 int ty_text_like_escape(const ty_varlena_t *pat, const ty_varlena_t *esc,
-                        int utf8, ty_varlena_t **out);
+                        bool utf8, ty_varlena_t **out);
 
 /*
  * format(fmt, args...), as PostgreSQL's. Only the host has the arguments and
@@ -350,7 +350,7 @@ int ty_format_next(ty_format_t *f, ty_format_spec_t *spec);
 
 /*
  * Add s, of len bytes, padded with spaces to width characters: on the left,
- * or on the right if minus is 1 or width is negative. A width of INT32_MIN
+ * or on the right if minus is true or width is negative. A width of INT32_MIN
  * is TY_ERR_RANGE ("number is out of range"); a result past 1073741822
  * bytes is TY_ERR_RANGE ("string buffer exceeds maximum allowed length
  * (1073741823 bytes)"), with f->had and f->need set; one past
@@ -358,10 +358,10 @@ int ty_format_next(ty_format_t *f, ty_format_spec_t *spec);
  * The case of no width and room for the text is in line; ty_format_put_full
  * is the whole of it.
  */
-int ty_format_put_full(ty_format_t *f, const char *s, size_t len, int minus,
+int ty_format_put_full(ty_format_t *f, const char *s, size_t len, bool minus,
                        int32_t width);
 static inline int ty_format_put(ty_format_t *f, const char *s, size_t len,
-                                int minus, int32_t width) {
+                                bool minus, int32_t width) {
   if (0 == width && f->buf != NULL && f->cap - f->len >= len) {
     memcpy(f->buf + 4 + f->len, s, len);
     f->len += len;

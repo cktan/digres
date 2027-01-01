@@ -222,7 +222,7 @@ void strip(ty_dec_digits_t *d, int floor) {
  * d with its last drop places taken off: rounded half away from zero by
  * the first of them, or cut. A carry out of the top adds a digit.
  */
-void ty_dec_digits_drop(ty_dec_digits_t *d, int drop, int cut) {
+void ty_dec_digits_drop(ty_dec_digits_t *d, int drop, bool cut) {
   bool up = false;
 
   if (drop <= 0) {
@@ -287,7 +287,7 @@ int ty_dec_digits_typmod(ty_dec_digits_t *d, int precision, int scale) {
 
   // 1. Round the places past scale away, or pad to scale.
   if (d->scale > scale) {
-    ty_dec_digits_drop(d, d->scale - scale, 0);
+    ty_dec_digits_drop(d, d->scale - scale, false);
     padded = 0;
   } else {
     padded = ty_dec_digits_pad(d, scale);
@@ -307,12 +307,12 @@ int ty_dec_digits_typmod(ty_dec_digits_t *d, int precision, int scale) {
  *    may add one, which goes too.
  * 3. -1 if the integer part has more than 36 digits.
  */
-int ty_dec_digits_pack(ty_dec_digits_t *d, int neg, ty_dec128_t *out) {
+int ty_dec_digits_pack(ty_dec_digits_t *d, bool neg, ty_dec128_t *out) {
   u128 u = 0;
 
   // 1. Round away places past 36.
   if (d->scale > TY_DEC128_MAX_SCALE) {
-    ty_dec_digits_drop(d, d->scale - TY_DEC128_MAX_SCALE, 0);
+    ty_dec_digits_drop(d, d->scale - TY_DEC128_MAX_SCALE, false);
   }
 
   // 2. Push digits past 36 out of the places.
@@ -323,13 +323,13 @@ int ty_dec_digits_pack(ty_dec_digits_t *d, int neg, ty_dec128_t *out) {
     if (drop > d->scale) {
       return ty_err_range();
     }
-    ty_dec_digits_drop(d, drop, 0);
+    ty_dec_digits_drop(d, drop, false);
     /* Rounding up may add a digit: 99.95 to 100.0. */
     if (d->nd > TY_DEC128_MAX_DIGITS) {
       if (0 == d->scale) {
         return ty_err_range();
       }
-      ty_dec_digits_drop(d, 1, 0);
+      ty_dec_digits_drop(d, 1, false);
     }
   }
   for (int i = 0; i < d->nd; i++) {

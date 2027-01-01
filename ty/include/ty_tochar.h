@@ -37,7 +37,8 @@ typedef struct ty_dch_format_t ty_dch_format_t;
  * ("invalid datetime format separator: "c""). Else it fails only with
  * TY_ERR_NOMEM.
  */
-int ty_dch_compile(const char *fmt, size_t len, int std, ty_dch_format_t **out);
+int ty_dch_compile(const char *fmt, size_t len, bool std,
+                   ty_dch_format_t **out);
 
 /* The names TM asks for. */
 enum {
@@ -133,7 +134,7 @@ typedef struct ty_dch_error_t {
  * Read the NUL-terminated text in by the format f, in the standard mode if
  * std: 0 and the fields, or -1 with ty's error and *err.
  */
-int ty_dch_parse(const ty_dch_format_t *f, const char *in, int std,
+int ty_dch_parse(const ty_dch_format_t *f, const char *in, bool std,
                  const ty_dch_parse_host_t *host, ty_dch_parsed_t *out,
                  ty_dch_error_t *err);
 
