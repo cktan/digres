@@ -3,6 +3,22 @@
 **Postgres reimagined, with a different process model, a
 key-value storage engine and a column store.**
 
+> [!WARNING]
+> **digres is not ready for production. Do not keep data in it
+> that you cannot afford to lose.** It is a work in progress,
+> for development, tests and benchmarks only.
+>
+> - **It has no backup tool.** `pg_dump` does not run on it, and
+>   it has no base backup, no point-in-time recovery and no
+>   replication.
+> - **One crash ends every session.** All sessions are threads
+>   of one process, and the server does not restart by itself.
+> - **Much of PostgreSQL is missing**: PL/pgSQL, triggers and
+>   partitioning among others.
+>   [`dg/UNSUPPORTED.md`](dg/UNSUPPORTED.md) has the list.
+> - **Bugs are still found often**, wrong results among them.
+>   [`ISSUE.md`](ISSUE.md) has the known ones.
+
 digres runs PostgreSQL 18's planner and executor on sm, its
 own storage engine, which keeps its data in RocksDB for now. It
 speaks PostgreSQL's wire protocol, so `psql`, `pgbench` and any
@@ -16,19 +32,14 @@ in immutable files. PostgreSQL has no column store. Simple
 aggregates of a column store table run on fx, a columnar
 executor. Other queries on it run on PostgreSQL's executor.
 
-**digres is a work in progress, and much remains to be done.**
-It is not ready for production. It has no PL/pgSQL, no
-triggers, no partitioning, no replication and no base backup
-yet. [`dg/UNSUPPORTED.md`](dg/UNSUPPORTED.md) lists errors,
-warnings and differences from PostgreSQL. In the 2026-12-31
-row store suite on 10 million rows, digres was ahead or even
-on all 21 write cases (0.99 to 3.26 times PostgreSQL's
-throughput). It was ahead on primary-key reads at 16 and 64
-clients (1.09 to 1.31 times), and behind at 1 client (0.85 to
-0.91). It was behind on range reads (0.45 to 0.66),
-secondary-index reads (0.60 to 0.91), and count-only range
-reads at 1 and 16 clients (0.71 and 0.92), but not at 64 (1.06)
-([row store report](bench/results/20261231-rowstore.md)).
+In the 2026-12-31 row store suite on 10 million rows, digres was
+ahead or even on all 21 write cases (0.99 to 3.26 times
+PostgreSQL's throughput). It was ahead on primary-key reads at 16
+and 64 clients (1.09 to 1.31 times), and behind at 1 client (0.85
+to 0.91). It was behind on range reads (0.45 to 0.66),
+secondary-index reads (0.60 to 0.91), and count-only range reads
+at 1 and 16 clients (0.71 and 0.92), but not at 64 (1.06) ([row
+store report](bench/results/20261231-rowstore.md)).
 [`sm/NEXT.md`](sm/NEXT.md) lists what comes next.
 
 ## What is new
