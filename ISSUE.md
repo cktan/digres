@@ -4267,7 +4267,7 @@ even without a put, and that the caller can still abort.
 
 ### 1.132 sm1: a writer can miss the rollback that frees its row
 
-**Open (P3), found 2027-01-01 by reading, in the work on issue
+**In progress (P3), found 2027-01-01 by reading, in the work on issue
 2.37. Not reproduced.** A writer sees an uncommitted version
 under the key's latch. It lets the latch go, and then calls
 `lock_wait_xact()` in
