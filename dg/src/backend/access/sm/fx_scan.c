@@ -178,27 +178,15 @@ namespace {
   };
 
   /*
-   * What the host gives fx's spill (fx/SPILL_PLAN.md): the directory of its
-   * files, which are sm0's row files, and hooks that keep temp_file_limit
-   * and log_temp_files, as for a temporary file of fd.c, and that look for
-   * a cancel. An error of a hook is held, as a source's is.
-   */
-  struct spill_host_t {
-    source_error_t *error; /* the execution's, which outlives the files */
-    std::string dir;       /* where the files go */
-  };
-
-  /*
-   * What one execution of the scan holds: fx's execution, the source's
-   * error and the spill's host. A local owns it, so that fx closes, and
-   * deletes the spill's files, as an error unwinds: a failed portal never
+   * What one execution of the scan holds: fx's execution and the error of
+   * the source or of a hook of the spill. A local owns it, so that fx closes,
+   * and deletes the spill's files, as an error unwinds: a failed portal never
    * calls ExecutorEnd.
    */
   struct fx_run_t {
     fx_exec_t *exec = nullptr;
     sm_source_t *source = nullptr; /* fx owns it, until fx_close */
-    source_error_t error;
-    spill_host_t spill{&error, {}};
+    source_error_t error; /* outlives the spill's files */
 
     /* Close fx, and with it the sm scan, whichever way the run ends. */
     ~fx_run_t() { fx_close(exec); }
@@ -299,7 +287,7 @@ template<class F> static int hold_error(source_error_t *error, F f) {
 
 /* The spill's grow: a file is to take bytes; temp_file_limit may refuse. */
 static int fx_spill_grow(void *ctx, uint64_t bytes) {
-  return hold_error(static_cast<spill_host_t *>(ctx)->error,
+  return hold_error(static_cast<source_error_t *>(ctx),
                     [bytes] { temp_files_grow(bytes); });
 }
 
@@ -322,7 +310,7 @@ static void fx_spill_gone(void *, const char *path, uint64_t bytes) {
 
 /* The spill's check: a cancel or a timeout may stop the plan. */
 static int fx_spill_check_interrupts(void *ctx) {
-  return hold_error(static_cast<spill_host_t *>(ctx)->error,
+  return hold_error(static_cast<source_error_t *>(ctx),
                     [] { CHECK_FOR_INTERRUPTS(); });
 }
 
@@ -417,15 +405,16 @@ static uint64_t scan_memory() {
   return static_cast<uint64_t>(bytes);
 }
 
-/* The spill fx is given: the groups, and the join's rows, that do not fit
- * memory go to files in the temporary directory, named as PostgreSQL's, so
- * that a restart removes any left. */
+/* The spill fx is given (fx/SPILL_PLAN.md): the groups, and the join's rows,
+ * that do not fit memory go to files in the temporary directory, named as
+ * PostgreSQL's, so that a restart removes any left. The hooks keep
+ * temp_file_limit and log_temp_files, as for a temporary file of fd.c, and
+ * look for a cancel. An error of a hook is held, as a source's is. */
 static fx_spill_t open_spill(fx_run_t *run) {
   char tmp_dir[MAXPGPATH];
   TempTablespacePath(tmp_dir, InvalidOid);
-  run->spill.dir = tmp_dir;
-  return {run->spill.dir.c_str(), PG_TEMP_FILE_PREFIX,       fx_spill_grow,
-          fx_spill_gone,          fx_spill_check_interrupts, &run->spill};
+  return {tmp_dir,       PG_TEMP_FILE_PREFIX,       fx_spill_grow,
+          fx_spill_gone, fx_spill_check_interrupts, &run->error};
 }
 
 /* Open fx over an sm scan of the plan's columns, for this statement's

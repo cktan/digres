@@ -99,6 +99,11 @@ int fx_set_error(fx_errnum_t code, const char *msg);
  * or a d128 is a decimal's integer value, int64_t or ty_int128_t (16-byte
  * aligned, or fx copies the column); its scale is the caller's, so a sum of
  * a column has the column's scale. A decimal is no key.
+ *
+ * A bool is one byte, 0 for false or 1 for true, in a source's batch and in a
+ * result. Any other byte is not valid, and fx does not look for it: two keys
+ * are equal if their bytes are, so a 2 would be a group of its own. The byte
+ * of a null or a dead row may be anything.
  */
 typedef ty_eval_type_t fx_type_t;
 
@@ -142,12 +147,11 @@ typedef struct fx_source_t {
  * Where a grouped aggregation writes the rows of the groups that do not fit
  * in memory (SPILL_PLAN.md). The files are sm0's row files (sm/RFILE.md),
  * made by fx in dir, and deleted by fx when the execution ends, as an error
- * unwinds too. With dir null the plan has no spill, and groups past the
+ * unwinds too. With dir empty the plan has no spill, and groups past the
  * memory limit fail with FX_ERR_LIMIT.
  *
- * dir     the directory of the files, which fx makes if it is not there. It
- *         and prefix must stay valid until fx_close.
- * prefix  a name the files start with, "fx_spill" if null.
+ * dir     the directory of the files, which fx makes if it is not there.
+ * prefix  a name the files start with, "fx_spill" if empty.
  * grow    optional: called before a file grows by bytes. A nonzero return
  *         refuses, and fx fails with FX_ERR_SPILL, as for a limit on
  *         temporary files. The caller keeps its own message.
@@ -158,11 +162,13 @@ typedef struct fx_source_t {
  *         return fails fx with FX_ERR_SPILL.
  * ctx     the argument of the three.
  *
- * fx calls them on the thread that calls fx_next and fx_close.
+ * fx calls them on the thread that calls fx_next and fx_close. An execution
+ * has copies of dir and prefix; what ctx points to must stay valid until
+ * fx_close, or fx_join_close.
  */
 typedef struct fx_spill_t {
-  const char *dir = nullptr;
-  const char *prefix = nullptr;
+  std::string dir;
+  std::string prefix;
   int (*grow)(void *ctx, uint64_t bytes) = nullptr;
   void (*gone)(void *ctx, const char *path, uint64_t bytes) = nullptr;
   int (*check)(void *ctx) = nullptr;
@@ -228,7 +234,7 @@ typedef struct fx_calc_t {
  *           count the buffers of the spill's files, 1 MB a side, nor the
  *           10,000 rows of buffers for each result column and level. A
  *           plan with keys needs more than 0.
- * spill     where the spill's files go, or dir nullptr for none.
+ * spill     where the spill's files go, or dir empty for none.
  */
 typedef struct fx_plan_t {
   std::vector<fx_type_t> columns;

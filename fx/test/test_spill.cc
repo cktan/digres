@@ -1041,9 +1041,9 @@ TEST_CASE("spill: no file unless the table is full") {
   CHECK(FX_ERR_LIMIT == fx_errnum());
 }
 
-// Verify a spill that names hooks and no directory, or an empty one, is
-// not valid.
-// 1. Set grow only, and then an empty directory.
+// Verify a spill that has a hook or a prefix, and no directory, is not
+// valid.
+// 1. Set grow only, and then a prefix only.
 // 2. Confirm fx_open fails with FX_ERR_INVALID, and closes the source.
 TEST_CASE("spill: a plan with hooks and no directory") {
   fx_plan_t plan = group_plan();
@@ -1054,9 +1054,115 @@ TEST_CASE("spill: a plan with hooks and no directory") {
   CHECK(FX_ERR_INVALID == fx_errnum());
   CHECK(1 == s.closed);
   plan.spill = {};
-  plan.spill.dir = "";
+  plan.spill.prefix = "p";
   mem_source_t s2 = source_of(make_data(10, 3));
   CHECK(-1 == fx_open(plan, mem_src(s2), x));
   CHECK(FX_ERR_INVALID == fx_errnum());
   CHECK(1 == s2.closed);
+}
+
+// Verify groups of a bool key and an int4 key are the same in memory and
+// through the files, whatever the byte under a null bool (ISSUE.md 7.14).
+// 1. Make 60,000 rows of a bool, a third of them null over odd bytes, and an
+//    int4 of 5,000 values, and count each pair by hand.
+// 2. Group by both with no limit, and with one that spills.
+// 3. Confirm both give the counts made by hand, and that the second spilled
+//    and left no file.
+TEST_CASE("spill: a bool key") {
+  // 1.
+  rng_t rng;
+  mem_source_t s0, s1;
+  groups_t want;
+  std::map<std::string, int64_t> count;
+  for (int b = 0; b < 6; ++b) {
+    std::vector<uint8_t> flag_key;
+    std::vector<uint32_t> nulls;
+    std::vector<int32_t> k;
+    for (uint32_t r = 0; r < 10000; ++r) {
+      const bool null = 0 == rng.next() % 3;
+      if (null)
+        nulls.push_back(r);
+      flag_key.push_back(static_cast<uint8_t>(rng.next() % (null ? 256 : 2)));
+      k.push_back(static_cast<int32_t>(rng.next() % 5000));
+      // As collect writes a key: its flag and its bytes, zero for a null.
+      std::string key;
+      key.push_back(static_cast<char>(null ? TY_VEC_NULL : 0));
+      key.push_back(static_cast<char>(null ? 0 : flag_key.back()));
+      key.push_back(0);
+      key.append(reinterpret_cast<const char *>(&k.back()), 4);
+      ++count[key];
+    }
+    s0.batches.push_back(mk_batch({col_of(flag_key, nulls), col_of(k)}));
+  }
+  s1.batches = s0.batches;
+  for (const auto &[key, n] : count) {
+    std::string val(1, '\0');
+    val.append(reinterpret_cast<const char *>(&n), 8);
+    want.emplace(key, val);
+  }
+
+  // 2.
+  fx_plan_t plan;
+  plan.columns = {TY_EVAL_BOOL, TY_EVAL_I32};
+  plan.group_cols = {0, 1};
+  plan.aggs = {{FX_AGG_COUNT_STAR, -1}};
+  groups_t in_memory, spilled;
+  REQUIRE(0 == collect(plan, s0, in_memory));
+  fake_spill_t fake;
+  plan.memory_limit = 300 * 1024;
+  plan.spill = spill_of(fake);
+  REQUIRE(0 == collect(plan, s1, spilled));
+
+  // 3.
+  CHECK(want.size() > 14000);
+  CHECK(want == in_memory);
+  CHECK(want == spilled);
+  CHECK(fake.gone.size() >= 16);
+  CHECK(0 == fake.live());
+}
+
+// Verify an execution owns its spill's directory and prefix: the host may
+// free its plan and both strings at once (ISSUE.md 7.13).
+// 1. Make a plan that spills, with the strings in buffers of the test.
+// 2. Open it, free the plan, and blank the buffers.
+// 3. Run it to its end: the groups are those of a plan with no limit, on two
+//    levels, and each file was in the directory with the prefix.
+TEST_CASE("spill: the host frees its strings") {
+  // 1.
+  const data_t d = make_data(100000, 30000);
+  fake_spill_t fake;
+  std::vector<char> dir(fake.dir.c_str(),
+                        fake.dir.c_str() + fake.dir.size() + 1);
+  char prefix[] = "a_prefix_longer_than_a_short_string";
+  const std::string start = fake.dir + "/" + prefix + "-";
+  auto plan = std::make_unique<fx_plan_t>(group_plan());
+  plan->memory_limit = 300 * 1024;
+  plan->spill = spill_of(fake);
+  plan->spill.dir = dir.data();
+  plan->spill.prefix = prefix;
+  mem_source_t s = source_of(d);
+
+  // 2.
+  fx_exec_t *x;
+  REQUIRE(0 == fx_open(*plan, mem_src(s), x));
+  plan.reset();
+  std::fill(dir.begin(), dir.end(), '\0');
+  memset(prefix, 0, sizeof(prefix));
+
+  // 3.
+  fx_result_t r;
+  int rc;
+  size_t groups = 0;
+  while (0 == (rc = fx_next(x, r)))
+    groups += r.n;
+  fx_close(x);
+  CHECK(1 == rc);
+  groups_t want;
+  mem_source_t s0 = source_of(d);
+  REQUIRE(0 == collect(group_plan(), s0, want));
+  CHECK(want.size() == groups);
+  CHECK(fake.gone.size() > 32);
+  for (const auto &[path, bytes] : fake.gone)
+    CHECK(0 == path.compare(0, start.size(), start));
+  CHECK(0 == fake.live());
 }

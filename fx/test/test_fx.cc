@@ -956,6 +956,66 @@ TEST_CASE("fx: two keys, a dictionary key, keys alone") {
   CHECK(nullptr != find_group(rows, {1}));
 }
 
+// Verify bool keys group by value: false, true and null, whatever the byte
+// under a null or a dead row, from a flat column, a dictionary or a calc
+// (ISSUE.md 7.14).
+// 1. Make three batches of a bool and an int4: flat with nulls and a dead
+//    row over odd bytes, a dictionary with a null, and flat with no flags.
+// 2. Group by the bool: three groups, with the count and the sum of each,
+//    and the bytes 0 and 1 for false and true.
+// 3. Group by the calc x < 5: the groups are those of the same test done by
+//    hand, and its bytes are 0 and 1 too.
+TEST_CASE("fx: bool keys") {
+  // 1.
+  auto make = [] {
+    mem_source_t s;
+    s.batches.push_back(
+        batch_of({col_of<uint8_t>({0, 1, 1, 0, 1, 90, 77}, {3, 4, 5}),
+                  col_of<int32_t>({1, 2, 3, 4, 5, 6, 7})},
+                 {0, 0, 0, 0, 0, 0, TY_VEC_NOTVALID}));
+    mem_col_t dict = dict_of<uint8_t>({1, 0}, {0, 1, 1, 0});
+    dict.flags = {0, 0, TY_VEC_NULL, 0};
+    s.batches.push_back(batch_of({dict, col_of<int32_t>({10, 20, 30, 40})}));
+    s.batches.push_back(
+        batch_of({col_of<uint8_t>({1, 0}), col_of<int32_t>({100, 200})}));
+    return s;
+  };
+  const std::optional<double> nul;
+  fx_plan_t plan = agg_plan({TY_EVAL_BOOL, TY_EVAL_I32},
+                            {{FX_AGG_COUNT_STAR, -1}, {FX_AGG_SUM, 1}});
+  plan.calcs = {{"(fn [x:i32.v] (cmp.lt.i32.vv x (splat.i32 5)))", {1}}};
+  fx_exec_t *x;
+
+  // 2.
+  plan.group_cols = {0};
+  mem_source_t s = make();
+  REQUIRE(0 == fx_open(plan, mem_src(s), x));
+  rows_t rows;
+  CHECK(1 == collect(x, rows));
+  fx_close(x);
+  CHECK(3 == rows.size());
+  auto check = [&](std::optional<double> key, double count, double sum) {
+    const auto *row = find_group(rows, {key});
+    REQUIRE(nullptr != row);
+    CHECK(count == (*row)[1]);
+    CHECK(sum == (*row)[2]);
+  };
+  check(0, 3, 1 + 20 + 200);
+  check(1, 5, 2 + 3 + 10 + 40 + 100);
+  check(nul, 4, 4 + 5 + 6 + 30);
+
+  // 3.
+  plan.group_cols = {2};
+  mem_source_t s2 = make();
+  REQUIRE(0 == fx_open(plan, mem_src(s2), x));
+  rows.clear();
+  CHECK(1 == collect(x, rows));
+  fx_close(x);
+  CHECK(2 == rows.size());
+  check(1, 4, 1 + 2 + 3 + 4);
+  check(0, 8, 5 + 6 + 10 + 20 + 30 + 40 + 100 + 200);
+}
+
 // Verify many groups come out in batches, and that a key that is the same
 // across batches is one group.
 // 1. Make three batches of 10,000 rows: 25,000 distinct keys, and then the

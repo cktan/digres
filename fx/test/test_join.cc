@@ -13,8 +13,11 @@
 #include <string.h>
 
 #include <algorithm>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "doctest.h"
@@ -1006,4 +1009,199 @@ TEST_CASE("join: random plans against the loop") {
   }
   CHECK(ran > 60);
   CHECK(limited < 40);
+}
+
+namespace {
+
+/* A row of the bool join test: a bool key or none, a second key, an id. */
+struct bool_row_t {
+  std::optional<bool> key;
+  int32_t k2;
+  int64_t id;
+};
+
+/* n rows of ids 0 to n - 1, a fifth with a null bool, and k2 under range. */
+std::vector<bool_row_t> bool_rows(uint32_t n, uint32_t range, uint64_t seed) {
+  rng_t rng(seed);
+  std::vector<bool_row_t> rows;
+  for (uint32_t r = 0; r < n; ++r) {
+    const uint64_t x = rng.next() % 5;
+    rows.push_back({0 == x ? std::nullopt : std::optional<bool>(x % 2),
+                    static_cast<int32_t>(rng.next() % range), r});
+  }
+  return rows;
+}
+
+/* A source of the rows, 300 a batch. Odd bytes are under the nulls. With
+ * dict, the bool is a dictionary of true and false. */
+mem_source_t source_of(const std::vector<bool_row_t> &rows, bool dict) {
+  mem_source_t s;
+  for (size_t from = 0; from < rows.size(); from += 300) {
+    const size_t to = std::min(rows.size(), from + 300);
+    std::vector<uint8_t> key;
+    std::vector<uint16_t> codes;
+    std::vector<uint32_t> nulls;
+    std::vector<int32_t> k2;
+    std::vector<int64_t> id;
+    for (size_t r = from; r < to; ++r) {
+      const bool_row_t &row = rows[r];
+      const uint32_t i = static_cast<uint32_t>(r - from);
+      if (!row.key)
+        nulls.push_back(i);
+      key.push_back(static_cast<uint8_t>(row.key ? *row.key : i));
+      codes.push_back(row.key ? !*row.key : i % 2);
+      k2.push_back(row.k2);
+      id.push_back(row.id);
+    }
+    mem_col_t k = col_of(key, nulls);
+    if (dict) {
+      const std::vector<uint8_t> flags = k.flags;
+      k = dict_of<uint8_t>({1, 0}, codes);
+      k.flags = flags;
+    }
+    mem_batch_t b;
+    b.n = static_cast<uint32_t>(to - from);
+    b.cols = {k, col_of(k2), col_of(id)};
+    s.batches.push_back(std::move(b));
+  }
+  return s;
+}
+
+/* A pair of a result: the ids of its probe and build rows, -1 for none. */
+using pair_t = std::pair<int64_t, int64_t>;
+
+} // namespace
+
+// Verify a join on a bool key matches false with false and true with true,
+// and a null with nothing, whatever the byte under it (ISSUE.md 7.14).
+// 1. Make two sides with both values and nulls: the probe's bool is flat, and
+//    the build's is a dictionary.
+// 2. For each kind, join on the bool alone in memory, and on the bool and an
+//    int4 in memory and past the limit, through files.
+// 3. Confirm the pairs of ids are those of a plain loop, and each bool given
+//    is the row's own: null, or the byte 0 or 1.
+TEST_CASE("join: a bool key") {
+  for (int nkeys : {1, 2}) {
+    // 1.
+    const uint32_t n = 1 == nkeys ? 200 : 3000;
+    const auto p = bool_rows(n, 1000, 7), b = bool_rows(n, 1000, 31);
+    for (uint64_t limit : {uint64_t{1} << 30, uint64_t{25000}}) {
+      if (1 == nkeys && 25000 == limit)
+        continue; // two keys do not split: nothing would spill
+      for (fx_join_kind_t kind : KINDS) {
+        INFO("keys ", nkeys, ", limit ", limit, ", kind ", kind);
+        // The loop.
+        const bool semi_anti = FX_JOIN_SEMI == kind || FX_JOIN_ANTI == kind;
+        std::vector<pair_t> want, got;
+        std::vector<uint8_t> hit(b.size(), 0);
+        for (const bool_row_t &x : p) {
+          bool matched = false;
+          for (const bool_row_t &y : b) {
+            if (!x.key || !y.key || *x.key != *y.key ||
+                (2 == nkeys && x.k2 != y.k2))
+              continue;
+            matched = true;
+            hit[y.id] = 1;
+            if (!semi_anti)
+              want.push_back({x.id, y.id});
+          }
+          if (matched ? FX_JOIN_SEMI == kind
+                      : FX_JOIN_ANTI == kind || FX_JOIN_LEFT == kind ||
+                            FX_JOIN_FULL == kind)
+            want.push_back({x.id, -1});
+        }
+        for (const bool_row_t &y : b) {
+          if (!hit[y.id] && (FX_JOIN_RIGHT == kind || FX_JOIN_FULL == kind))
+            want.push_back({-1, y.id});
+        }
+
+        // 2.
+        fake_spill_t fake;
+        fx_join_plan_t plan;
+        plan.kind = kind;
+        plan.probe_columns = {TY_EVAL_BOOL, TY_EVAL_I32, TY_EVAL_I64};
+        plan.build_columns = plan.probe_columns;
+        plan.probe_keys = {0};
+        if (2 == nkeys)
+          plan.probe_keys.push_back(1);
+        plan.build_keys = plan.probe_keys;
+        plan.memory_limit = limit;
+        plan.spill = spill_of(fake);
+        mem_source_t sp = source_of(p, false), sb = source_of(b, true);
+        fx_join_t *j = nullptr;
+        REQUIRE(0 == fx_join_open(plan, mem_src(sb), mem_src(sp), j));
+        fx_result_t r;
+        int rc, wrong = 0;
+        // The id of a side in row i, whose columns start at c; -1 if none.
+        auto side = [&](size_t c, uint32_t i, const auto &rows) -> int64_t {
+          if (c >= r.cols.size() || r.cols[c + 2].flags[i])
+            return -1;
+          const int64_t id = result_at<int64_t>(r.cols[c + 2], i);
+          const bool null = 0 != r.cols[c].flags[i];
+          if (null != !rows[id].key ||
+              (!null && result_at<uint8_t>(r.cols[c], i) != *rows[id].key))
+            ++wrong;
+          return id;
+        };
+        while (0 == (rc = fx_join_next(j, r))) {
+          for (uint32_t i = 0; i < r.n; ++i)
+            got.push_back({side(0, i, p), side(3, i, b)});
+        }
+        fx_join_close(j);
+
+        // 3.
+        CHECK(1 == rc);
+        CHECK(0 == wrong);
+        std::sort(want.begin(), want.end());
+        std::sort(got.begin(), got.end());
+        CHECK(want.size() > 20);
+        CHECK(want == got);
+        CHECK((25000 == limit) == (fake.grows > 0));
+        CHECK(0 == fake.live());
+      }
+    }
+  }
+}
+
+// Verify a join owns its spill's directory and prefix: the host may free its
+// plan and both strings at once (ISSUE.md 7.13).
+// 1. Make a plan that spills, with the strings in buffers of the test.
+// 2. Open it, free the plan, and blank the buffers.
+// 3. Run it to its end: it gives as many rows as the loop, and each file was
+//    in the directory with the prefix.
+TEST_CASE("join: the host frees its strings") {
+  // 1.
+  const data_t p = make_data(3000, 1500, 11), b = make_data(2000, 2000, 29);
+  fake_spill_t fake;
+  std::vector<char> dir(fake.dir.c_str(),
+                        fake.dir.c_str() + fake.dir.size() + 1);
+  char prefix[] = "a_prefix_longer_than_a_short_string";
+  const std::string start = fake.dir + "/" + prefix + "-";
+  auto plan = std::make_unique<fx_join_plan_t>(plan_of(FX_JOIN_FULL, 1));
+  plan->memory_limit = 9000;
+  plan->spill = spill_of(fake);
+  plan->spill.dir = dir.data();
+  plan->spill.prefix = prefix;
+  mem_source_t sp = source_of(p, 700), sb = source_of(b, 311);
+
+  // 2.
+  fx_join_t *j = nullptr;
+  REQUIRE(0 == fx_join_open(*plan, mem_src(sb), mem_src(sp), j));
+  plan.reset();
+  std::fill(dir.begin(), dir.end(), '\0');
+  memset(prefix, 0, sizeof(prefix));
+
+  // 3.
+  fx_result_t r;
+  int rc;
+  size_t rows = 0;
+  while (0 == (rc = fx_join_next(j, r)))
+    rows += r.n;
+  fx_join_close(j);
+  CHECK(1 == rc);
+  CHECK(expect(p, b, FX_JOIN_FULL, 1).size() == rows);
+  CHECK(fake.gone.size() > 16);
+  for (const auto &[path, bytes] : fake.gone)
+    CHECK(0 == path.compare(0, start.size(), start));
+  CHECK(0 == fake.live());
 }

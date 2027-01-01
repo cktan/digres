@@ -621,7 +621,7 @@ int accumulate_group_type(const fx_exec_t &x, size_t k, uint32_t m) {
  * -1 with the error set: FX_ERR_LIMIT if the plan has no spill, or no level
  * is left. */
 int spill_misses(fx_exec_t &x, uint32_t nmiss) {
-  if (nullptr == x.plan.spill.dir)
+  if (x.plan.spill.dir.empty())
     return fx_set_error(FX_ERR_LIMIT, "the groups outgrew the memory limit");
   if (x.level >= FX_SPILL_MAX_LEVEL)
     return fx_set_error(FX_ERR_LIMIT,
@@ -1113,7 +1113,7 @@ int setup(fx_exec_t &x) {
     x.addr.resize(FX_BATCH_MAX);
     x.miss.resize(FX_BATCH_MAX);
     x.key_cols.resize(key_types.size());
-    if (plan.spill.dir) {
+    if (!plan.spill.dir.empty()) {
       // A spilled row has the keys and the aggregates' columns, each once.
       x.sp_pos.assign(x.types.size(), -1);
       std::vector<fx_type_t> types;

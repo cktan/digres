@@ -115,10 +115,7 @@ int fx_spill_registry_open(const fx_spill_t &cfg,
   r->cfg = cfg;
   sm0::rfile_options_t opt;
   opt.dir = cfg.dir;
-  if (nullptr != cfg.prefix)
-    opt.prefix = cfg.prefix;
-  else
-    opt.prefix = "fx_spill";
+  opt.prefix = cfg.prefix.empty() ? "fx_spill" : cfg.prefix;
   opt.buffer_bytes = buffer_bytes;
   // Raw mode: the rows are fixed-width, and fx frames them.
   opt.raw = true;

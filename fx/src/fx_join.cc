@@ -322,11 +322,9 @@ int check_join_plan(const fx_join_plan_t &p) {
       return fx_set_error(FX_ERR_UNSUPPORTED, "a join key of a decimal");
   }
   const fx_spill_t &sp = p.spill;
-  if (nullptr == sp.dir && (nullptr != sp.prefix || nullptr != sp.grow ||
-                            nullptr != sp.gone || nullptr != sp.check))
+  if (sp.dir.empty() && (!sp.prefix.empty() || nullptr != sp.grow ||
+                         nullptr != sp.gone || nullptr != sp.check))
     return fx_set_error(FX_ERR_INVALID, "a spill has hooks and no directory");
-  if (nullptr != sp.dir && '\0' == sp.dir[0])
-    return fx_set_error(FX_ERR_INVALID, "a spill has an empty directory");
   return 0;
 }
 
@@ -376,7 +374,7 @@ void prepare(fx_join_t &j, const side_t &s, const std::vector<int32_t> &keys) {
 int ensure_spill(fx_join_t &j) {
   if (j.sp_started)
     return 0;
-  if (nullptr == j.plan.spill.dir)
+  if (j.plan.spill.dir.empty())
     return fx_set_error(FX_ERR_LIMIT, "the join outgrew the memory limit");
   if (j.level >= FX_SPILL_MAX_LEVEL)
     return fx_set_error(FX_ERR_LIMIT,

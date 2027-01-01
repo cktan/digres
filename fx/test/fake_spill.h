@@ -85,7 +85,7 @@ inline void f_gone(void *ctx, const char *path, uint64_t bytes) {
 /* The fx_spill_t of a fake. */
 inline fx_spill_t spill_of(fake_spill_t &f) {
   fx_spill_t sp;
-  sp.dir = f.dir.c_str();
+  sp.dir = f.dir;
   sp.grow = f_grow;
   sp.gone = f_gone;
   sp.check = f_check;

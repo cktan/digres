@@ -122,7 +122,7 @@ plan gets an optional `fx_spill_t`, which says where they go:
 
 | Field | What it is |
 | --- | --- |
-| `dir` | the directory of the files; fx makes it if it is not there; null for no spill |
+| `dir` | the directory of the files; fx makes it if it is not there; empty for no spill |
 | `prefix` | a name the files start with |
 | `grow(ctx, bytes)` | optional: called before a file grows; nonzero refuses |
 | `gone(ctx, path, bytes)` | optional: a file was deleted, with its size, for a log |

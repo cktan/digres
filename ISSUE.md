@@ -10135,23 +10135,41 @@ cancellation.
 
 ### 7.13 fx borrows spill path strings for the execution
 
-**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** `dir` and `prefix` of `fx_spill_t` are
+strings, not pointers. Each copy of a plan owns them, so a caller
+can free its own when `fx_open()` or `fx_join_open()` returns.
 
-The caller must keep `fx_spill_t::dir` and `prefix` valid until
-close.
+**It was.** fx kept the caller's two pointers, and read them at
+the first spill. A caller that had freed them could get an error,
+or files in the wrong directory. digres kept its directory until
+the end, and was right.
 
-**What closes it.** Let the plan own both strings. Check that the
-caller can release its copies before a join or aggregate spills.
+- An empty `dir` now means no spill, as null did. It was an error
+  before. A hook or a prefix with no `dir` is an error still.
+- digres keeps no directory of its own now.
+- `ctx` must stay valid until the close, as `fx.h` now says.
+
+Tests: "the host frees its strings" in `test_spill.cc` and
+`test_join.cc`. Each frees the plan and blanks both strings
+before the run. Both failed on the old code. SQL cannot express
+the case.
 
 ### 7.14 fx does not state how to encode Boolean values
 
-**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** [`fx.h`](fx/include/fx.h) states it: a
+Boolean is one byte, 0 or 1, in a batch and in a result. The byte
+of a null or a dead row may be anything. fx does not look for
+another byte, as this would cost each batch. The code did not
+change: digres gives 0 and 1 already.
 
-The batch contract describes flags but omits the representation
-of Boolean keys. Key equality depends on the bytes.
+Tests, each with both values and with nulls over odd bytes:
 
-**What closes it.** Specify 0 and 1 in `fx/include/fx.h`. Verify
-grouping and joins with both values and nulls.
+- `test_fx.cc`: groups of a flat column, a dictionary and a calc.
+- `test_spill.cc`: groups of two keys, in memory and in files.
+- `test_join.cc`: each kind of join, in memory and in files.
+
+`dg/test/fx_scan.sh` groups by a Boolean already. digres sends no
+join on a Boolean to fx.
 
 ### 7.15 fx supplies too few execution statistics
 
@@ -10344,12 +10362,13 @@ if evaluated.
 
 **Open.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
 
-The join tests cover integer keys and reject a float key. The
-outer join also needs a full batch of misses.
+The join tests cover integer and Boolean keys (issue 7.14), and
+reject a float key. The outer join also needs a full batch of
+misses.
 
-**What closes it.** Check both Boolean keys and rejection of
-decimal keys. Return exactly `FX_BATCH_MAX` unmatched build rows
-and verify the next call reports the end.
+**What closes it.** Check the rejection of decimal keys. Return
+exactly `FX_BATCH_MAX` unmatched build rows and verify the next
+call reports the end.
 
 ### 8.8 fx needs tests of source and plan diagnostics
 
