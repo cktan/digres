@@ -198,20 +198,7 @@ rollback, old snapshots and a seal during the count.
 
 ## Maintenance and planning
 
-### Base compaction on the actual group size
-
-[sealer_count_deletes()](sm3/src/colstore/sealer.cc)
-queues work at one fifth of the configured row limit.
-The worker and scan use the actual version's row count.
-With the release default of 10,000, a 400-row group needs
-80 deletes to qualify. It cannot reach the commit trigger
-of 2,000. A later scan can discover it.
-
-Carry the version's row count from the delete path if
-available. Avoid another metadata read per delete. Retire
-counters with their versions. Test byte-limited groups,
-bulk-load tails, rollback and restart. See
-[the existing sealer issue][sealer].
+### Measure the sealer's backlog
 
 One worker per catalog handles seals, rewrites and cleanup.
 Measure the age of the oldest job of each kind and the
@@ -297,4 +284,3 @@ choose the next investment.
 [generated]: ../ISSUE.md#dg-issue-137-on-update-leaves-a-stored-generated-column-stale
 [compact]: ../ISSUE.md#225-compaction-lists-every-row-group-twice-for-one-target
 [scan]: ../ISSUE.md#226-a-selective-scan-copies-all-row-group-metadata-before-pruning
-[sealer]: ../ISSUE.md#29-sealer-misses-wide-row-rgs-on-commit-and-retains-retired-entries

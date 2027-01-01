@@ -883,6 +883,7 @@ int col_hold_deletes(table_t *table, uint64_t rg_id, uint32_t ver,
   }
   if (0 == r) {
     d.base.assign(bits.begin(), bits.end());
+    d.before = n;
     d.written = true;
   }
   // 3. The one seen.
@@ -902,6 +903,27 @@ int col_hold_deletes(table_t *table, uint64_t rg_id, uint32_t ver,
     }
   }
   out = &ss->deletes.emplace(name, std::move(d)).first->second;
+  return 0;
+}
+
+/* The rows of a version of a row group; see colstore.h. */
+int col_rows(table_t *table, uint64_t rg_id, uint32_t ver, uint32_t &rows) {
+  sm1::session_t *s = tbl_session(table)->sm1;
+  bool was = false;
+  if (0 != sm1::view_latest(s, true, &was)) {
+    return -1;
+  }
+  std::string payload;
+  int r = sm1::fileset_get(s, tbl_def(table).storeid, rg_id, ver, payload);
+  sm1::view_latest(s, was);
+  if (r < 0) {
+    return -1;
+  }
+  if (0 == r || payload.size() < 8) {
+    return corrupt(rg_ver_name(rg_id, ver) + " has no metadata");
+  }
+  // The rows alone: a wide table's metadata takes long to decode.
+  rows = sm0::get_be32(payload.data() + 4);
   return 0;
 }
 
@@ -1274,8 +1296,8 @@ int advance_rgs(col_scan_t *c, bool with_ids) {
       return -1;
     }
     c->open = true;
-    // A row group a fifth dead is queued for its compaction: a restart
-    // loses the counts of its commits (../COLSTORE.md §10.4).
+    // A row group a fifth dead is queued for its compaction: the job its
+    // commit queued gave up, or a restart lost it (../COLSTORE.md §11.5).
     if (static_cast<uint64_t>(c->rg.ndeleted) * 5 >= c->rg.meta.rows) {
       sealer_enqueue_rg(tbl_session(c->table)->cat, tbl_def(c->table).oid,
                         f.rg_id, f.ver);

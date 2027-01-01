@@ -4761,30 +4761,39 @@ lists, so only sm3 tests it.
 
 ### 2.9 Sealer misses wide-row RGs on commit and retains retired entries
 
-**In progress (P3), found by inspection of `12acd6db`.** Deleting rows
-from a wide-row RG never triggers commit-time compaction, and the
-sealer's in-memory maps grow without bound over server uptime.
+**Fixed 2027-01-01 (was P3), found by inspection of `12acd6db`.**
+A commit that deleted rows from a wide-row RG never queued its
+compaction, and the sealer's maps in memory grew until the
+database closed.
 
-**Cause.** [`sealer_count_deletes()`][sealer-marks] compares the
-rows deleted against `rg_rows(cat) / 5` (2,000), not the RG's
-actual row count. A
-wide-row RG capped by `rg_bytes` or `rg_total_bytes` holds only
-tens or hundreds of rows and never crosses the threshold on
-commit. In addition, [`sealer_t`'s maps][sealer-maps]
-(`counts`, `cut`, `fruitless`, `marks`) are never
-pruned when a table is dropped or an RG version is retired.
+**Cause.** `sealer_count_deletes()` compared the rows deleted
+with a fifth of a full RG's rows (2,000), not of the RG's own. An
+RG that its bytes closed can have tens of rows. And the sealer
+kept its counts of a table after the table's drop, and its counts
+of an RG's version after the version was gone.
 
-**What closes it.** Trigger compaction against each
-RG's actual row count (or byte share) and evict map entries on
-table drop and RG retirement.
+**Fix.**
 
-**Regression from [SM_REPORT.md](SM_REPORT.md).** Close a row
-group at its byte limit with fewer than 2,000 rows. Delete a
-fifth of its rows and commit. Check that the sealer queues
-compaction before a scan can queue it.
+- A commit compares the version's dead rows with the version's
+  rows, and queues the compaction at a fifth
+  ([`COLSTORE.md`](sm/COLSTORE.md#115-when-the-jobs-run) §11.5).
+  The dead rows are exact: the deletes entry has those of others,
+  and X on the RG keeps them as they are. So the sealer keeps no
+  count of deletes, and a restart loses none.
+- The sealer keeps one entry for a table, in place of three maps.
+  The commit of a drop takes it out (`sealer_forget()`). A count
+  that comes later finds no table in the catalog, and makes none.
 
-[sealer-marks]: sm/sm3/src/colstore/sealer.cc#L582
-[sealer-maps]: sm/sm3/src/colstore/sealer.cc#L65
+**Cost.** A transaction's first delete from a version reads the
+version's rows: about 12,000 instructions, 11% of a transaction
+that deletes one row. It is not read again for more rows.
+
+**Tests.** Three cases in `sm/sm3/test/test_colstore.cc`: an RG of
+50 wide rows, over commits, a savepoint and a new sealer; an RG of
+one row; and dropped tables. `sm/rel/test/test_colstore_bytes.rel`
+compacts an RG of 100 rows at its 20th delete. No isolation
+scenario can express it, as sm1 knows no RG. digres has no setting
+for an RG's bytes, and a test there would need 128 MB of rows.
 
 ### 2.10 Pruning reads filter keys before zonemaps, and plain fixed chunks prefix each value
 
@@ -10335,6 +10344,30 @@ number can still take it. Two users have a file each, and can get
 the same port.
 
 **Test.** `dg/test/free_port.sh`, a stage of `make test`.
+
+### dg issue 149: a test can read the output of an earlier session
+
+**In progress 2027-01-01 (P3), found at `b8c66988`** by a run of
+the full suite. `dg/test/toast_latest.sh` failed: `toast, key
+share: B has not read the row`, and then `got '2|f'`. Only the
+test is wrong.
+
+**Cause.** `held_start()` of `dg/test/server.sh` starts a psql in
+the background, and the shell there empties the session's output
+file. The test uses the names `tl_h1` and `tl_h2` in two rounds.
+
+1. The second round starts `tl_h1`. Its output file still has the
+   line `held` of the first round.
+2. `held_wait()` finds that line, and returns at once.
+3. B starts before `tl_h1` and `tl_h2` have their advisory locks,
+   and does not wait for them.
+
+In the failed run, B's session had a lower pid than both. In a
+run that passes, B's is the highest.
+
+**Reproduction.** A script with the same redirections, on the
+disk of the tests, while 8 processes write and sync: 2 of 400
+rounds read the old line. With no load on the disk, none did.
 
 ## 4. RocksDB: known issues
 
