@@ -320,6 +320,20 @@ void index_commit_ts(db_t *db, ssi_node_t *n) {
   }
 }
 
+/*
+ * Whether committed node n can matter to no transaction now or later, where
+ * no live snapshot is older than watermark.
+ * 1. One that ended at or below the watermark overlaps none.
+ * 2. One that wrote nothing can only be a T1, whose T3 committed at or
+ *    before its snapshot. The T2 between them overlaps that T3, so its
+ *    snapshot is older still: below the watermark there is none. Its end,
+ *    visible_ts + 1, would wait for the next write (ISSUE.md 1.113).
+ */
+bool past(const ssi_node_t *n, uint64_t watermark) {
+  return n->end_ts <= watermark ||
+         (n->read_only && n->snapshot_ts <= watermark);
+}
+
 /* Unlink node from every index and free it, with ssi_mu held. */
 void free_node(db_t *db, ssi_node_t *n) {
   // Remove its SIREAD entries.
@@ -758,8 +772,8 @@ void ssi_restore(db_t *db, uint64_t xid) {
 }
 
 /*
- * Free committed nodes no active transaction overlaps any more. A node
- * that stays remembers that it had an edge out to one that goes: it is a
+ * Free committed nodes that no active transaction needs any more (past()). A
+ * node that stays remembers that it had an edge out to one that goes: it is a
  * committed pivot, and a reader may still make it the middle of a
  * dangerous structure (../XCTMGR.md §7.7).
  */
@@ -780,7 +794,7 @@ void ssi_cleanup(db_t *db) {
   // Collect committed nodes the watermark has passed.
   std::vector<ssi_node_t *> done;
   for (ssi_node_t *n : db->ssi_nodes) {
-    if (n->committed && n->end_ts <= watermark) {
+    if (n->committed && past(n, watermark)) {
       done.push_back(n);
     }
   }

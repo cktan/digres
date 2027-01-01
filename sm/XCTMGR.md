@@ -973,8 +973,15 @@ many live ranges on one store, and it is not built.
 
 A committed node goes once the GC watermark passes its `end_ts`
 (`ssi_cleanup`). No transaction concurrent with it is then left.
-But a pivot that had an edge out to it may still be there, and a
-running reader may still make that pivot dangerous. So
+One that wrote nothing goes sooner, once the watermark reaches
+its snapshot. It can only be a T1, whose T3 committed before its
+snapshot. The T2 of that structure overlaps T3, so its snapshot
+is older still, and no live one is. Its `end_ts`, `visible_ts +
+1`, would wait for the next write, and readers alone would pile
+up.
+
+A pivot that had an edge out to a freed node may still be there,
+and a running reader may still make that pivot dangerous. So
 `ssi_cleanup` sets `out_freed` on each node that has an edge out
 to one it frees (`c37`). A flag is enough. The freed node
 committed before the pivot, or the pivot would go too, and before

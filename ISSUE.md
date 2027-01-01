@@ -3679,14 +3679,47 @@ sm cannot express it: it has no roles.
 
 ### 1.113 sm1: SERIALIZABLE reads take memory with no limit
 
-**In progress (P3), found 2026-12-31 at `aa62cf48`, by
-reading.** The option `ssi_max_entries` does nothing. sm1 keeps an entry for each
-row and range that a SERIALIZABLE transaction reads, and for those
-that commit while an older one still runs. Nothing bounds them.
+**Open (P3) for the limit, found 2026-12-31 at `aa62cf48`, by
+reading, and measured 2027-01-01. A leak of finished readers is
+fixed on 2027-01-01.** The option `ssi_max_entries` does nothing.
+sm1 keeps an entry for each row and range that a SERIALIZABLE
+transaction reads, and for those that commit while an older one
+still runs. Nothing bounds them.
 
-**What closes it.** The summary of `sm/XCTMGR.md` §7.5: merge the
-entries of old transactions, past the limit, into coarse ones. It
-can only add serialization failures. It is a design of its own.
+**Fixed: readers piled up where none wrote.** A transaction that
+wrote nothing was taken to end at `visible_ts + 1`. Its node went
+once the watermark passed that, which waits for the next write.
+Each transaction's end also walks every node. Now such a node goes
+once the watermark reaches its snapshot: it can only be the T1 of
+a structure whose T2 has an older snapshot (`sm/XCTMGR.md` §7.7).
+It adds no serialization failure.
+
+On the optimized build, 15,000 selects of one row, each a
+SERIALIZABLE transaction, in one session:
+
+| Batch | Before | After |
+| --- | --: | --: |
+| first | 1.4 s | 0.6 s |
+| second | 3.2 s | 0.6 s |
+| third | 5.1 s | 0.6 s |
+
+`sm/sm1/test/test_ssi.cc` counts the nodes, and fails on the old
+code. The scenarios of `sm/sm1/mvcc` fail if every reader goes at
+its end. rel and dg see only the time and the memory.
+
+**What is left.**
+
+- A transaction that reads rows by key keeps some 170 bytes a row:
+  1,000,000 rows took 172 MB.
+- A transaction that writes, and commits while an older
+  SERIALIZABLE one is open, keeps some 1 KB. With 15,000 of them
+  held, the selects above took 3.5 s.
+
+**What closes it.** For the first, past the limit, turn the row
+entries of a transaction in a store into one range. For the
+second, the summary of `sm/XCTMGR.md` §7.7: merge the entries of
+old transactions, past the limit, into coarse ones. Both can only
+add serialization failures. The summary is a design of its own.
 
 ### 1.114 Retrying sm_init with a missing root can destroy databases
 

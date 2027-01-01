@@ -447,6 +447,60 @@ TEST_CASE("an SIREAD on keys not stored makes edges as a scan's range") {
   }
 }
 
+TEST_CASE("read-only transactions leave nothing where none writes") {
+  // Verify that a transaction that wrote nothing goes with its SIREAD
+  // entries though no later commit moves the watermark (ISSUE.md 1.113):
+  // it is a T1 only for a T2 whose snapshot is older than its own.
+  // 1. Commit 5 transactions that read a row and scan. Each, at its end,
+  //    leaves the tracker empty.
+  // 2. Begin A, which writes nothing. Commit 5 more at A's snapshot: only
+  //    A is left.
+  // 3. Commit a write, B's, and then a read, C's, at a newer snapshot than
+  //    A's: C's node stays, as A may still be its T2.
+  // 4. Commit A. Nothing is left once GC has run.
+  ssi_fixture_t f;
+  const auto nodes = [&] {
+    std::lock_guard<std::mutex> guard(f.a->db->ssi_mu);
+    return f.a->db->ssi_nodes.size();
+  };
+  const auto read_all = [&](sm1::session_t *s) {
+    REQUIRE(sm1::begin(s, SER) == 0);
+    CHECK(f.read(s, "x") == "0");
+    sm1::scan_t *cur = nullptr;
+    REQUIRE(sm1::scan(s, f.store, nullptr, 0, 1, nullptr, 0, 1, cur) == 0);
+    std::string_view k, v;
+    while (sm1::scannxt(cur, k, v) == 0) {
+    }
+    sm1::scanend(cur);
+    CHECK(finish(s) == 0);
+  };
+  for (int i = 0; i < 5; i++) {
+    read_all(f.c);
+    CHECK(nodes() == 0);
+  }
+  {
+    std::lock_guard<std::mutex> guard(f.a->db->ssi_mu);
+    CHECK(f.a->db->ssi_points.empty());
+    for (const auto &kv : f.a->db->ssi_ranges) {
+      CHECK(kv.second.empty());
+    }
+  }
+  REQUIRE(sm1::begin(f.a, SER) == 0);
+  CHECK(f.read(f.a, "y") == "0");
+  for (int i = 0; i < 5; i++) {
+    read_all(f.c);
+    CHECK(nodes() == 1);
+  }
+  REQUIRE(sm1::begin(f.b, SER) == 0);
+  f.write(f.b, "y", "b");
+  CHECK(finish(f.b) == 0);
+  read_all(f.c);
+  CHECK(nodes() == 3);
+  CHECK(finish(f.a) == 0);
+  sm1_internal::gc_run_once(f.a->db);
+  CHECK(nodes() == 0);
+}
+
 TEST_CASE("a failed prepare leaves no SSI node behind") {
   // Verify a prepare that fails once the SSI check could pass frees
   // the node: a leaked, committed node never ends (ISSUE.md).
