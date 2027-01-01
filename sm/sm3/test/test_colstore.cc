@@ -11270,7 +11270,8 @@ TEST_CASE("the sealer forgets a dropped table") {
   const std::vector<sm3::column_spec_t> cols = {
       {"a", sm2::type_int4.code, -1, true},
       {"b", sm2::type_text.code, -1, false}};
-  REQUIRE(sm3::create_temp_table(db.ss, "t", cols, temp, true) == 0);
+  REQUIRE(sm3::create_temp_table(db.ss, "t", cols, temp,
+                                 {.column_store = true}) == 0);
   db.commit();
   insert_rows(db, temp, 0, 60);
   delete_rows(db, temp, 0, 30);
