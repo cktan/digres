@@ -4134,6 +4134,44 @@ on which side of a half the value is. Change the rule of
 `d64.div` in `ty/test/gen_vectors.py` with it, and the comment of
 `ty_dec64_div()`.
 
+### 1.127 sm1: DROP INDEX frees unrelated cursors too early
+
+**Open (P2), reproduced 2027-01-01 at `48c44d0e`.** Since
+`69b42bef`, [`page_drop()` and `keys_drop()`](sm/sm1/src/page.cc)
+call `store_work_begin()` on the caller's session at commit.
+Its internal [`begin()`](sm/sm1/src/xct.cc#L766) frees all
+closed cursors. [`sm.h`](sm/include/sm.h#L873) lets callers
+close them after commit, before their next begin.
+
+1. Open a scan on one store.
+2. Register `page_drop()` or `keys_drop()` on another store
+   with `on_commit()`.
+3. Commit and check `session->scans.size()`. Both calls leave
+   zero cursors. A plain commit leaves one. Both calls leave
+   one with `page.cc` from `fdd0fcf9`.
+
+**What closes it.** Keep the store lock and preserve the
+caller's closed cursors. Test that a read after commit returns
+`SM_ERR_SCANCLOSED` and the caller can then close the cursor
+for both tree and LSM index drops.
+
+### 1.128 sm1: the new prepare test can wait forever
+
+**Open (P3), reproduced 2027-01-01 at `476e0a01`.** The test
+for issue 1.120 in [`test_2pc.cc`](sm/sm1/test/test_2pc.cc#L481)
+ignores errors from `list_prepared()` and `commit_prepared()`.
+The main thread waits for a successful commit with no timeout.
+
+1. After the first update, set `ts_limit` to zero.
+2. Use `test_before_lease` to fail the timestamp lease write.
+3. Fail once and the test passes. Fail every write and the
+   resolver retries over 1,000 times. An external timeout
+   stopped the test after 5 s.
+
+**What closes it.** Report the first resolver error to the
+main thread and fail the test. Bound the wait for each commit
+so a missing transaction also fails the test.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
