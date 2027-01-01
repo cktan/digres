@@ -576,11 +576,15 @@ Each put's page is pinned EX by the caller. Its bytes may not lie
 in a frame being written.
 
 **`sm1::page_drop`** removes a prefix's pages with one
-`DeleteRange`, then purges their frames. It is how a tree goes. A
-rollback must keep a dropped tree's pages, so `DROP INDEX` calls
-it at commit, from an `sm1::on_commit` function. So this one call
-may run with no transaction active: the store is taken as the
-database has it, and a store gone is no error.
+`DeleteRange`, then purges their frames. It is how a tree goes.
+If a seek finds no page under the prefix, it does neither: a
+frame holds only a page that RocksDB has. So making a tree in a
+new store looks through no frame. A purge looks at every frame of
+the pool, 64 bytes each. A rollback must keep a dropped tree's
+pages, so `DROP INDEX` calls it at commit, from an
+`sm1::on_commit` function. So this one call may run with no
+transaction active: the store is taken as the database has it,
+and a store gone is no error.
 
 **`sm1::keep_page_copy` and `sm1::page_copy`** hold a session's
 copies. `page_copy` compares the copy's version with the frame's,

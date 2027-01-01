@@ -23,6 +23,7 @@
 #include "sm0_codec.h"
 
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -300,6 +301,25 @@ int sm1::page_approxsize(sm1::session_t *session, uint64_t storeid,
   return 0;
 }
 
+/*
+ * Whether st holds a page with a key in [lo, hi): 1 or 0, or -1 with the
+ * error set.
+ */
+static int any_page(const store_t &st, const std::string &lo,
+                    const std::string &hi) {
+  rocksdb::ReadOptions ro;
+  // The store's prefix extractor is a row key's: a seek by it could miss.
+  ro.total_order_seek = true;
+  rocksdb::Slice end(hi);
+  ro.iterate_upper_bound = &end;
+  std::unique_ptr<rocksdb::Iterator> it(st.rdb->NewIterator(ro, st.cf));
+  it->Seek(lo);
+  if (!it->status().ok()) {
+    return set_status_error(it->status(), "look for pages");
+  }
+  return it->Valid() ? 1 : 0;
+}
+
 /* Remove every page under a prefix; see sm1.h. */
 int sm1::page_drop(sm1::session_t *session, uint64_t storeid,
                    std::string_view prefix) {
@@ -331,6 +351,13 @@ int sm1::page_drop(sm1::session_t *session, uint64_t storeid,
     hi.pop_back();
   }
   hi.back() = static_cast<char>(static_cast<unsigned char>(hi.back()) + 1);
+  // A new tree finds none, most often: then there is no range to delete,
+  // and no frame to look for through the whole pool, as a frame holds only
+  // a page that RocksDB has.
+  int any = any_page(*st, lo, hi);
+  if (any <= 0) {
+    return any;
+  }
   rocksdb::WriteBatch batch;
   batch.DeleteRange(st->cf, lo, hi);
   // Unsynced, as sm1::page_write: a later commit's sync covers it.

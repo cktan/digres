@@ -5461,14 +5461,45 @@ serialization failures.
 
 ### 2.42 sm1 scans the buffer pool to drop pages
 
-**In progress, for profiling.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-01 where there is no page; the scan stays for
+`DROP INDEX` and a bulk load.** Found by
+[SM_REPORT.md](SM_REPORT.md) at `485813cb`. `page_drop()`
+([`page.cc`](sm/sm1/src/page.cc)) deletes the pages under a
+prefix, and then `bufpool_t::purge()` looks at every frame of the
+pool, 64 bytes each.
 
-`page_drop()` calls `bufpool_t::purge()` on a key prefix. The
-loop visits every frame even for a single page.
+**Measured** in digres, with a count of the pages that each call
+found. Only btree indexes call it:
 
-**What closes it.** Measure purge time against pool size and
-matching page count. Check single pages, shared prefixes and
-reuse after a drop.
+| Statement | Calls | Pages found |
+| --- | --: | --: |
+| `CREATE INDEX` | 1 | 0 |
+| `TRUNCATE`, or a column's type changed | 1 | 0 |
+| Each commit, a `SELECT`'s too, in a session with an `ON COMMIT DELETE ROWS` temporary table | 1 | 0 |
+| `INSERT` of 20,000 rows into an empty table, a bulk load | 1 | 1 |
+| `DROP INDEX`, 20,000 rows | 1 | 715 |
+| `REINDEX`, `DROP TABLE` | 0 | |
+
+Making a tree first drops what an older tree left under its id.
+Here none had left any. Each such call also wrote a range
+tombstone.
+
+**Fix.** `page_drop()` seeks the first page under the prefix. If
+there is none, it returns. A frame holds only a page that RocksDB
+has, so no frame is missed.
+
+**What is left.** `DROP INDEX` of a btree, and a bulk load into
+an empty table that has one, look at each frame once. That is
+512 KB for the default `shared_buffers` of 128 MB, whose pool has
+8,192 frames, and 32 MB for 8 GB. Both do far more work than
+that, and are rare. An index of the frames by tree would cost
+each page miss. No time was measured.
+
+**Tests.** `sm/sm1/test/test_page.cc` checks that a drop with no
+page writes nothing, and that one with a page in memory, or in a
+file alone, removes it. It fails on the old code. The pool's own
+tests cover shared prefixes and a page made again. mvcc has no
+pages, and rel and dg see only the time.
 
 ### 2.43 fx copies spill data one field at a time
 

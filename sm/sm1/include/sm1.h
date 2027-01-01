@@ -2414,6 +2414,9 @@ int page_approxsize(session_t* session, uint64_t storeid,
  * sm1::on_commit function: the store is then taken as the database
  * has it, and a store gone is no error.
  *
+ * With no such page it writes nothing and looks at no frame; else it
+ * looks at every frame of the pool.
+ *
  * Errors: as sm1::page_write.
  */
 int page_drop(session_t* session, uint64_t storeid, std::string_view prefix);

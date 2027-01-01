@@ -365,6 +365,58 @@ TEST_CASE("page: dropped by prefix, with their frames") {
   REQUIRE(sm1::closedb(s) == 0);
 }
 
+TEST_CASE("page: a drop that finds no page does nothing") {
+  // Verify sm1::page_drop writes nothing where no page is, as when a tree is
+  // made in a new store, and so looks through no frame (ISSUE.md 2.42); and
+  // that it misses no page, in memory or in files.
+  // 1. Write a page under "i2", and a row. Drop "i1", which has no page:
+  //    RocksDB's sequence number stays, and "i2"'s page is still there.
+  // 2. Write a page under "i1", and drop it: the number moves, and the page
+  //    is gone. Drop it again: the number stays.
+  // 3. Write it again, and compact the store, so that it is in a file
+  //    alone. Drop it: it is gone.
+  // 4. Write it again: it reads as the new one.
+  home_t home;
+  REQUIRE(sm1::mkdb(home.env(), "db", nullptr) == 0);
+  sm1::session_t *s = opendb(home.env(), "db");
+  REQUIRE(s);
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  uint64_t store = mkstore(s);
+  put(s, store, "i1row", "r");
+  write_page(s, store, "i2/0", "two");
+  const auto seqno = [&] {
+    return sm1_internal::db_store(s->db, store).rdb->GetLatestSequenceNumber();
+  };
+  // 1.
+  uint64_t before = seqno();
+  REQUIRE(sm1::page_drop(s, store, "i1") == 0);
+  CHECK(seqno() == before);
+  CHECK("two" == read_page(s, store, "i2/0"));
+  // 2.
+  write_page(s, store, "i1/0", "one");
+  before = seqno();
+  REQUIRE(sm1::page_drop(s, store, "i1") == 0);
+  CHECK(seqno() > before);
+  CHECK("<none>" == read_page(s, store, "i1/0"));
+  before = seqno();
+  REQUIRE(sm1::page_drop(s, store, "i1") == 0);
+  CHECK(seqno() == before);
+  // 3.
+  write_page(s, store, "i1/0", "file");
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(sm1::compact(s, store) == 0);
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  CHECK("file" == read_page(s, store, "i1/0"));
+  REQUIRE(sm1::page_drop(s, store, "i1") == 0);
+  CHECK("<none>" == read_page(s, store, "i1/0"));
+  CHECK("two" == read_page(s, store, "i2/0"));
+  // 4.
+  write_page(s, store, "i1/0", "again");
+  CHECK("again" == read_page(s, store, "i1/0"));
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(sm1::closedb(s) == 0);
+}
+
 TEST_CASE("page: a session's copy is good until its page changes") {
   // Verify a copy of a page reads as it was until the page is changed
   // or dropped, and is the session's own.
