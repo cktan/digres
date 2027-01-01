@@ -5528,7 +5528,7 @@ pages, and rel and dg see only the time.
 
 ### 2.43 fx copies spill data one field at a time
 
-**Open for profiling.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**In progress, for profiling.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
 
 `fx_spill_layout_t::pack()` and `reader_next()` in
 `fx/src/fx_spill.cc` copy fields inside a row loop.
