@@ -424,7 +424,8 @@ A session waits on a lock, or on a transaction.
   or aborts, or when a rollback to a savepoint runs, which may
   have deleted the version. So a rollback that removes the
   version lets the writer through with no wait for the whole
-  transaction.
+  transaction. One that runs after the writer read the version,
+  and before it waits, is not missed (§3.6).
 
 **Every wait can be cut short.** sm1 waits through
 `sm_wait_work()` ([`sm0/INTERRUPT.md`](sm0/INTERRUPT.md) §5.1). A
@@ -876,6 +877,23 @@ persisted, so a process's hash serves.
 `xact_cv`, and lists the session by the `xid` it waits for in
 `xact_waiters`. Each sleeps by `wait_once`, one `sm_wait()` to a
 deadline.
+
+**A rollback before the writer is listed** wakes no one. So
+`lock_wake` counts each rollback to a savepoint in `rollbacks`,
+under `xact_mu`, after the deletes. The session keeps the count
+as of its last `lock_wait_xact`, in `rollbacks_seen`.
+
+1. The writer reads the key, and finds a version in flight.
+2. `lock_wait_xact` takes `xact_mu` and compares the two counts.
+3. If they differ, a rollback may have deleted the version after
+   the read. It keeps the new count and returns 0 with no wait.
+   The writer reads the key again.
+4. If they are equal, it lists the session. A later rollback
+   finds it there.
+
+The count is the database's, so another transaction's rollback
+costs the writer one more read. A write with no conflict does
+none of this.
 
 | Event | Wakes |
 | --- | --- |

@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <future>
 #include <mutex>
 #include <string>
@@ -2106,4 +2107,146 @@ TEST_CASE("a victim waiting for a transaction wakes when it is doomed") {
   REQUIRE(sm1::commit(a) == 0);
   sm1::closedb(a);
   sm1::closedb(b);
+}
+
+TEST_CASE("a rollback between a writer's read and its wait is not missed") {
+  // Verify a writer that read a version does not wait for its transaction
+  // if a rollback to a savepoint deleted the version before the wait began
+  // (ISSUE.md 1.132). For each call that waits so:
+  // 1. A sets a savepoint, and writes the key.
+  // 2. B makes the call on a thread, and finds A's version. As its wait
+  //    begins, A rolls back to the savepoint.
+  // 3. B's call returns 0, A still active.
+  home_t home;
+  REQUIRE(sm1::mkdb(home.env(), "db", nullptr) == 0);
+  sm1::session_t *a = opendb(home.env(), "db");
+  sm1::session_t *b = opendb(home.env(), "db");
+  REQUIRE((a && b));
+  REQUIRE(sm1::begin(a, sm1::xctlevel_t::read_committed) == 0);
+  const uint64_t plain = mkstore(a);
+  uint64_t chained = 0;
+  REQUIRE(sm1::mkstore(a, chained, false, true) == 0);
+  REQUIRE(sm1::insert(a, plain, "x", "0") == 0);
+  REQUIRE(sm1::chain_insert(a, chained, "x", "0") == 0);
+  REQUIRE(sm1::fileset_write(a, plain, 1, 0, "1", "one") == 0);
+  REQUIRE(sm1::fileset_put(a, plain, 1, 0, "set") == 0);
+  REQUIRE(sm1::commit(a) == 0);
+
+  using call_fn = std::function<int(sm1::session_t *)>;
+  const call_fn write_plain = [&](sm1::session_t *s) {
+    return sm1::update(s, plain, "x", "1");
+  };
+  const call_fn write_chained = [&](sm1::session_t *s) {
+    return sm1::chain_update(s, chained, "x", "1");
+  };
+  const call_fn erase_set = [&](sm1::session_t *s) {
+    return sm1::fileset_erase(s, plain, 1, 0);
+  };
+  struct case_t {
+    std::string name;
+    call_fn write; /* A's */
+    call_fn call;  /* B's */
+  };
+  const std::vector<case_t> cases = {
+      {"update", write_plain, write_plain},
+      {"chain_update", write_chained, write_chained},
+      {"lock_row", write_plain,
+       [&](sm1::session_t *s) {
+         return sm1::lock_row(s, plain, "x", sm1::SM_LOCKMODE_EX);
+       }},
+      {"chain_lock_row", write_chained,
+       [&](sm1::session_t *s) {
+         return sm1::chain_lock_row(s, chained, "x", sm1::SM_LOCKMODE_EX);
+       }},
+      {"fileset_erase", erase_set, erase_set},
+      {"wait_writer", write_plain, [&](sm1::session_t *s) {
+         sm1::rawpin_t *pin = sm1::rawpin_new();
+         defer { sm1::rawpin_free(pin); };
+         std::string_view data;
+         uint64_t writer = 0;
+         int rc;
+         while (2 ==
+                (rc = sm1::read_newest(s, plain, "x", pin, data, writer))) {
+           if (sm1::wait_writer(s, writer) != 0) {
+             return -1;
+           }
+         }
+         sm1::unpin(pin);
+         return rc;
+       }}};
+  for (const case_t &c : cases) {
+    CAPTURE(c.name);
+    // 1.
+    REQUIRE(sm1::begin(a, sm1::xctlevel_t::read_committed) == 0);
+    const int depth = sm1::savepoint(a);
+    REQUIRE(depth > 0);
+    REQUIRE(c.write(a) == 0);
+    // 2. The hook runs on B's thread, where A's session is used by no
+    //    other.
+    REQUIRE(sm1::begin(b, sm1::xctlevel_t::read_committed) == 0);
+    std::atomic<int> waits{0};
+    int rolled_back = -1;
+    a->db->test_before_xact_wait = [&] {
+      if (0 == waits.fetch_add(1)) {
+        rolled_back = sm1::rollback(a, depth);
+      }
+    };
+    std::future<int> rc =
+        std::async(std::launch::async, [&] { return c.call(b); });
+    // 3.
+    CHECK(std::future_status::ready == rc.wait_for(std::chrono::seconds(5)));
+    // Ends B's wait if it missed the rollback.
+    REQUIRE(sm1::abort(a) == 0);
+    CHECK(rc.get() == 0);
+    CHECK(rolled_back == 0);
+    CHECK(waits.load() >= 1);
+    a->db->test_before_xact_wait = nullptr;
+    REQUIRE(sm1::abort(b) == 0);
+  }
+  REQUIRE(sm1::closedb(a) == 0);
+  REQUIRE(sm1::closedb(b) == 0);
+}
+
+TEST_CASE("a rollback elsewhere as a wait begins does not end the wait") {
+  // Verify a writer waits for its row's writer though another transaction
+  // rolled back to a savepoint as the wait began: it looks at the row once
+  // more, and sleeps.
+  // 1. A updates "x". E sets a savepoint, and writes a key of its own.
+  // 2. B updates "x". As its wait begins, E rolls back to the savepoint.
+  // 3. B waits still, after at most one more look.
+  // 4. A commits: B wakes, and fails with SM_ERR_CONFLICT.
+  lock_fixture_t f;
+  sm1::session_t *a = f.open();
+  sm1::session_t *e = f.open();
+  // 1.
+  REQUIRE(sm1::begin(a, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(set(a, "x", "a") == 0);
+  REQUIRE(sm1::begin(e, sm1::xctlevel_t::read_committed) == 0);
+  const int depth = sm1::savepoint(e);
+  REQUIRE(depth > 0);
+  put(e, g_store, "e", "1");
+  // 2.
+  std::atomic<int> waits{0};
+  int rolled_back = -1;
+  a->db->test_before_xact_wait = [&] {
+    if (0 == waits.fetch_add(1)) {
+      rolled_back = sm1::rollback(e, depth);
+    }
+  };
+  blocked_writer_t b(f.open(), "x");
+  settle();
+  // 3.
+  CHECK(b.waits());
+  CHECK(waits.load() <= 2);
+  CHECK(rolled_back == 0);
+  // 4.
+  REQUIRE(sm1::commit(a) == 0);
+  CHECK_FALSE(b.waits(10000));
+  CHECK(b.result() == -1);
+  CHECK(b.errnum() == sm1::SM_ERR_CONFLICT);
+  a->db->test_before_xact_wait = nullptr;
+  b.close();
+  REQUIRE(sm1::abort(e) == 0);
+  sm1::closedb(a);
+  sm1::closedb(e);
 }

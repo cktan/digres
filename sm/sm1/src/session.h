@@ -366,6 +366,11 @@ struct sm1::session_t {
   uint64_t waiting_xid = 0;
   bool waiting_undone = false;
   std::condition_variable xact_cv;
+  /*
+   * The database's rollbacks as our last lock_wait_xact returned. What we
+   * read since was read past them; one counted since may have deleted it.
+   */
+  uint64_t rollbacks_seen = 0;
 
   sm1_internal::ssi_node_t *ssi =
       nullptr; /* SERIALIZABLE only (../XCTMGR.md §7) */
@@ -676,7 +681,10 @@ int lock_wait(sm1::session_t *session, const lockid_t &id, sm1::lockmode_t mode,
 /*
  * Block until the transaction xid ends, or rolls back to a
  * savepoint, which may delete the version waited on (../LOCKMGR.md
- * ../LOCKMGR.md §1.11). Returns as lock_wait does.
+ * §1.11). Returns as lock_wait does. On 0 the caller must read the key
+ * again: it may return so with no wait, if a transaction rolled back to a
+ * savepoint since the session's last call, as that may be xid, and the
+ * version the caller read gone.
  */
 int lock_wait_xact(sm1::session_t *session, uint64_t xid);
 
