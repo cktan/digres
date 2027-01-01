@@ -2304,8 +2304,8 @@ each.
 
 ### 1.58 A failed start of a database's threads leaves it open
 
-**Open (P3), found by reading `40acb604`, not reproduced.** The
-first session on a database starts the threads of its catalog, in
+**In progress (P3), found by reading `40acb604`, not
+reproduced.** The first session on a database starts the threads of its catalog, in
 [`start_builder()`][start-builder]. `std::thread` throws if the
 system has no thread to give. The exception passes through
 [`sm_opendb()`][sm-opendb], which cleans up only after an error
