@@ -565,6 +565,66 @@ TEST_CASE("to_timestamp and to_date give what PostgreSQL gave") {
   CHECK(n > 7000);
 }
 
+// Verify the reverse parse stops at the NUL of a text that ends inside a
+// UTF-8 character (ISSUE.md 1.97).
+// 1. Put the year 1999 after the NUL, where a step of three bytes over the
+//    cut character lands.
+// 2. Step over the cut character at each place that steps: a character, a
+//    character and a separator under FX, and both characters of a TH suffix.
+//    The year after the NUL is not read.
+// 3. In the standard mode, the cut character does not match the whole one
+//    in the format.
+// 4. A whole character is stepped over as before, and the year is read.
+TEST_CASE("the reverse parse stops at a NUL inside a character") {
+  ty_dch_parsed_t p;
+  ty_dch_error_t err;
+  auto parse = [&](const char *fmt, const std::string &in, int std_mode) {
+    ty_dch_format_t *f;
+
+    REQUIRE(0 == ty_dch_compile(fmt, strlen(fmt), std_mode, &f));
+    int rc = ty_dch_parse(f, in.c_str(), std_mode, nullptr, &p, &err);
+
+    ty_free(f);
+    return rc;
+  };
+
+  // 1. Put the year 1999 after the NUL.
+  const std::string cut("\xe6\0z1999", 7);
+
+  // 2. Step over the cut character at each place that steps.
+  for (const char *fmt : {"x-YYYY", "FXxYYYY", "FX-YYYY"}) {
+    INFO(std::string(fmt));
+    REQUIRE(0 == parse(fmt, cut, 0));
+    CHECK(0 == p.tm.year);
+  }
+  for (const char *day : {"07", "07t"}) {
+    INFO(std::string(day));
+    REQUIRE(0 == parse("DDthYYYY", day + cut, 0));
+    CHECK(7 == p.tm.mday);
+    CHECK(0 == p.tm.year);
+  }
+
+  // 3. In the standard mode, the cut character does not match.
+  CHECK(-1 == parse("\"\xe6\x97\xa5\"", cut, 1));
+  CHECK(std::string(ty_errmsg()) ==
+        "unmatched format character \"\xe6\x97\xa5\"");
+
+  // 4. A whole character is stepped over as before.
+  for (const char *fmt : {"x-YYYY", "FXxYYYY", "FX-YYYY"}) {
+    INFO(std::string(fmt));
+    REQUIRE(0 == parse(fmt,
+                       "\xe6\x97\xa5"
+                       "1999",
+                       0));
+    CHECK(1999 == p.tm.year);
+  }
+  REQUIRE(0 == parse("\"\xe6\x97\xa5\"YYYY",
+                     "\xe6\x97\xa5"
+                     "1999",
+                     1));
+  CHECK(1999 == p.tm.year);
+}
+
 // Verify the standard mode of jsonpath's datetime(), and what a format
 // holds.
 // 1. A character not quoted must be one of "-./,':; " in the format.

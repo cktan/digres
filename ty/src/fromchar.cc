@@ -63,11 +63,18 @@ const char *const k_rm_lower[] = {"xii", "xi", "x",    "ix", "viii",
                                   "vii", "vi", "v",    "iv", "iii",
                                   "ii",  "i",  nullptr};
 
-/* The bytes of the UTF-8 character at s, 1 at the end. */
+/* The bytes of the UTF-8 character at s, 1 at the end; fewer than its first
+ * byte says if the text ends inside it. */
 inline int mblen_at(const char *s) {
   unsigned char b = (unsigned char)*s;
+  int len = b < 0x80 ? 1 : (b & 0xe0) == 0xc0 ? 2 : (b & 0xf0) == 0xe0 ? 3 : 4;
 
-  return b < 0x80 ? 1 : (b & 0xe0) == 0xc0 ? 2 : (b & 0xf0) == 0xe0 ? 3 : 4;
+  for (int i = 1; i < len; i++) {
+    if ('\0' == s[i]) {
+      return i;
+    }
+  }
+  return len;
 }
 
 /* PostgreSQL's scanner_isspace: the spaces of SQL. */
@@ -424,7 +431,9 @@ int from_char(parse_t *p, const char *in, bool std, tmfc_t *t) {
       } else {
         int chlen = mblen_at(s);
 
-        if (std && T_CHAR == n->type && 0 != strncmp(s, n->ch, (size_t)chlen)) {
+        // The lengths too: a character cut short is not the format's.
+        if (std && T_CHAR == n->type &&
+            (chlen != n->len || 0 != memcmp(s, n->ch, (size_t)chlen))) {
           return fail(p, TY_DCH_E_FORMAT, nullptr, nullptr,
                       "unmatched format character \"%.*s\"", (int)n->len,
                       n->ch);

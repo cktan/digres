@@ -3199,16 +3199,26 @@ its table. Give a fault that proves larger an issue of its own.
 
 ### 1.97 `ty_dch_parse()` can read past the end of its text
 
-**In progress (P3), found 2026-12-31 under the address sanitizer at
-`aa62cf48`, reproduced.** No way from digres is known, as it
-checks UTF-8 when a text comes in. `from_char()` in
-[`fromchar.cc`](ty/src/fromchar.cc) steps over a character by the
-length that its first byte says, and does not look for the NUL.
-The format `x-YYYY` and a text of the one byte `E6` step over the
-NUL.
+**Fixed 2027-01-01 (was P3), found 2026-12-31 under the address
+sanitizer at `aa62cf48`, reproduced.** No way from digres is
+known, as it checks UTF-8 when a text comes in. `from_char()` in
+[`fromchar.cc`](ty/src/fromchar.cc) stepped over a character by
+the length that its first byte says, and did not look for the
+NUL. The format `x-YYYY` and a text of the one byte `E6` stepped
+over the NUL. A character or a separator under `FX`, and a `TH`
+suffix, did the same.
 
-**What closes it.** Stop at a NUL inside the character. Add this
-case to the unit tests.
+**Fix.** `mblen_at()` stops at a NUL inside the character. In the
+standard mode, a character cut short does not match the whole one
+in the format, as before. A whole character is read as before.
+
+**Checked** with a program, not in the tree: 1.8 million random
+damaged texts, each in a buffer of its exact size, give no report
+of the address sanitizer. The old code fails at once.
+
+**Tests.** `ty/test/test_tochar.cc`, which fails on the old code
+with no sanitizer. mvcc and rel have no `to_timestamp()`, and
+`dg/test` cannot pass a text that is not UTF-8.
 
 ### 1.98 `to_char()` of a very long interval overflows an `int`
 
