@@ -661,9 +661,10 @@ size_t ty_interval_format(const ty_itm_t *itm, ty_intstyle_t style, char *out);
  * ty_timestamp_adjust_typmod do that). dateorder is the session's
  * (TY_DATEORDER_*). The words of time zones are the host's: zone gives its
  * hooks, and may be NULL, for a host that has none. Then no abbreviation and
- * no zone name is known. The clock is not the host's hook: "now", "today",
- * "tomorrow" and "yesterday" read the thread's transaction time in its
- * session zone (ty_xact_now), and are bad if the thread has none.
+ * no zone name is known. ty_dtzone_default (ty_timezone.h) has ty's zones. The
+ * clock is not the host's hook: "now", "today", "tomorrow" and "yesterday" read
+ * the thread's transaction time in its session zone (ty_xact_now), and are bad
+ * if the thread has none.
  *
  * On an error the result is -1. If the text is bad, the error is
  * TY_ERR_INVALID, and *dterr is PostgreSQL's code for it (TY_DTERR_*), with

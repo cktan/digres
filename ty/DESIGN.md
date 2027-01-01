@@ -843,6 +843,15 @@ known answers (the zones with a fixed offset), hand tests of the
 hooks, and `dg/test/select_datetimetz_in.sql`, which runs on the
 zones of the database.
 
+`ty_dtzone_default` (`src/dtzone.cc`) is a ready table of these
+hooks, for a host that uses ty's zones and has no abbreviations
+of its own. It knows the zones of ty's database, the
+abbreviations of the session's zone, and `Z`. digres does not use
+it: its abbreviations are a setting. The locale hooks of section
+22 need no such table, as a NULL there means English names and the
+C locale's symbols. `test/test_dtzone.cc` compares it with a
+host's own hooks across the changes of daylight time.
+
 The tests: 4,383 known answers from the old digres, for the three
 types in the three date orders (`gen_known.py --dtin`), with a
 host of a few abbreviations and zones; hand tests of the hooks

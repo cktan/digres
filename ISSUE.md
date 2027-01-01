@@ -10547,14 +10547,22 @@ errors retain the row number.
 
 ### 7.17 ty requires host hooks for common date conversions
 
-**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** `ty_dtzone_default` in
+[`ty_timezone.h`](ty/include/ty_timezone.h) is a table of zone
+hooks for a host that uses ty's zones and has no abbreviations of
+its own. It reads the thread's session zone. It knows each zone of
+ty's database, the abbreviations of the session's zone, and `Z`.
 
-A host must supply zone and formatting callbacks even when it
-wants the library's defaults.
+- A NULL table still means a host with no zones.
+- The formatting hooks needed no change: a NULL locale already
+  gives English names and the C locale's symbols.
+- digres keeps its own hooks, as its table of abbreviations is a
+  setting.
 
-**What closes it.** Provide defaults for hosts that use ty's time
-zones and no custom abbreviations. Compare explicit and default
-hooks across a daylight saving change.
+**Tests.** `ty/test/test_dtzone.cc` reads the same texts by
+explicit hooks and by the default ones, across both changes of
+daylight time in New York, and compares them with the known UTC
+times.
 
 ### 7.18 ty accepts integers for units, styles and flags
 
