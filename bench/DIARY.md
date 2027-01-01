@@ -4,6 +4,24 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2027-01-01: the row reaper under tpcb-like
+
+- **Code:** `main` at `8929618f`, with and without row hints.
+- **Figures:**
+  [`results/20270101-reaper-tpcb.md`](results/20270101-reaper-tpcb.md).
+
+### What we learned
+
+- The reaper does not help `tpcb-like`. Without its hints, tps
+  rose 2.5% at 64 clients and CPU a transaction fell 2.5%.
+- Device bytes a transaction did not change.
+- Over 5 minutes the database did not grow faster without it.
+
+### Next
+
+- Decide whether the reads inside an `UPDATE` should queue a
+  row hint. Measure a read workload first.
+
 ## 2026-12-31: row store, the full suite
 
 - **Code:** `main` at `aa62cf48`.

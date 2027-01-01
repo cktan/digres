@@ -4,11 +4,74 @@
 write with 80% reads and 20% writes. Include the cost of
 background work and its effect on later reads.
 
-**Status.** Keep the current design as the baseline. The next
-decision is where to store `prev`. Clearing obsolete links
-during compaction is a [future enhancement][issue] pending
-that decision. We can decide separately whether to keep the
-row reaper. The alternatives below have no benchmark results.
+**Status.** Deferred for `tpcb-like` (2027-01-01): read the
+findings below first. The plan's 80/20 mix is not measured.
+The alternatives below have no benchmark results.
+
+## Findings, 2027-01-01
+
+These come from one experiment and from reading the code at
+`8929618f`. Each point says which.
+
+### The reaper does not help `tpcb-like` (measured)
+
+Readers were stopped from queuing row hints, so no row pass
+ran. Medians of three 60 s runs, with the full figures in
+[the results][reaper-run].
+
+| clients | tps, reaper on | tps, hints off | CPU a transaction |
+| --: | --: | --: | --- |
+| 16 | 7,736 | 7,849 | 3% less with hints off |
+| 64 | 10,387 | 10,642 | 2.5% less with hints off |
+
+- Device bytes a transaction were 1.29 KB on both at 64
+  clients.
+- The database after 300 s was about the same size (930 MB
+  without the reaper, 913 MB with it).
+- The reaper rewrote 0.07 rows a transaction at 64 clients.
+- So no change to the reaper can gain much here. Hint
+  suppression (`min_old_wts`, the cache) removes only a part of
+  what "hints off" removes.
+
+### Where hints come from (from the code)
+
+- A read of a version that the reader wrote queues nothing. So
+  the `select` of `tpcb-like` never queues.
+- The hints therefore come from the reads inside `UPDATE`. The
+  writer replaces the row, so the rewrite has no reader. This
+  was not traced hint by hint.
+- A possible small fix: the reads of `UPDATE` and `DELETE`
+  queue no hint. It is not built and not measured. Its gain on
+  `tpcb-like` is at most the "hints off" gain.
+
+### `prev` and the second write (from the code)
+
+- An updated row is written twice: the new version to `CURR`,
+  and the old version to `OLD`. The cause is that `CURR` has
+  one fixed key for each row, so an update overwrites it.
+- Moving `prev` out of `CURR` does not remove the copy. A
+  separate record adds a third write.
+- On a normal update `prev` equals the `wts` of `CURR`, as the
+  `OLD` id is the `wts` of the write. So `prev` need not be
+  stored. That saves 8 bytes a version, under 4% of the bytes
+  of `tpcb-like` (estimate). A write over a dead version is the
+  exception, and must copy the older entry to the new id.
+- [Versioned keys](sm/ROWSTORE.md#34-a-versioned-key)
+  (`key ‖ ~wts`) remove the second write: a version never
+  moves. The cost is a seek in place of a `Get`, slower scans
+  and a 12-byte tail on each key. The effect on `tpcb-like` is
+  not measured. This is the next question to study if the goal
+  is less write amplification.
+
+### An 80% read mix (expectation, not measured)
+
+- Keep the chained layout. Versioned keys would put a seek on
+  the 80% to save a copy on the 20%.
+- The reaper can pay there, if a rewritten version is read
+  again before its next update. Reads of a hot set may do so.
+  Uniform reads of 10 million rows likely do not.
+- First compare the reaper on and off, with uniform and with
+  hot access.
 
 ## What the current reaper buys
 
@@ -262,6 +325,7 @@ backlog of OLD data.
    drops. Run the debug sm, aa and dg suites. Preserve the
    isolation scenarios and their expected results.
 
+[reaper-run]: bench/results/20270101-reaper-tpcb.md
 [issue]: ISSUE.md#232-clear-obsolete-prev-links-during-compaction
 [rowstore]: sm/ROWSTORE.md
 [reaper]: sm/GC.md#135-reaping-by-the-reapers-threads
