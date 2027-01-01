@@ -3639,8 +3639,7 @@ On the optimized build, 600,000 rows, target 100, the median of
 **What is left.** Where all the keys share their first 32 bytes
 or so, the search ends at its limit of 256 halvings, and every
 key is the table's start. It was so before 1.110 too.
-For a shared prefix after the first split, see the composite
-key regression in issue 1.116.
+Issue 1.116 fixed the shared prefix after the first split.
 
 **Tests.** `sm/sm2/test/test_cluster.cc` checks the keys and
 counts the estimates: small tables, a text key, a key of two
@@ -3773,41 +3772,55 @@ put back. sm, aa and dg cannot express either fault.
 
 ### 1.116 Composite keys collapse sample boundaries after the first split
 
-**In progress (P3), reproduced 2027-01-01 at `76b1df49`.**
-The fix for issue 1.111 skips the common prefix of the table.
-After the first split, [the search](sm/sm2/src/rel/rel.cc#L1403)
-can still mistake a group of compressed blocks for one block.
-The small `bigint` values within each tenant share more than
-24 leading bits.
+**Fixed 2027-01-01 (was P3), reproduced, caused by the fix of
+1.110, and left by that of 1.111.** `TABLESAMPLE SYSTEM` of a
+small table with the key `(tenant, id)` gave all the rows of a
+tenant, or none. `ANALYZE` read its rows in the same slots.
 
-1. Load two tenants with 600 rows each.
-2. Compact the table.
-3. Count the sample sizes for 100 seeds.
+**Cause.** `rel_keys_at()` ([`rel.cc`](sm/sm2/src/rel/rel.cc))
+took a range of 20 KB or less for one block after 24 halvings in
+a row that left all its bytes in one half. The `bigint` keys of
+one tenant share some 54 bits, so the search stopped before it
+told their blocks apart.
 
-```sql
-CREATE TABLE comp (tenant int, id bigint, b text,
-                   PRIMARY KEY (tenant, id));
-INSERT INTO comp
-SELECT g, i, repeat('x', 100)
-FROM generate_series(1, 2) g, generate_series(1, 600) i;
-VACUUM comp;
-SELECT n, count(*)
-FROM generate_series(1, 100) s,
-LATERAL (SELECT count(*) n FROM comp
-         TABLESAMPLE SYSTEM (50) REPEATABLE (s)) t
-GROUP BY n ORDER BY n;
-```
+**Fix.** The limit of 24 is gone.
 
-The samples had 0, 600 or 1,200 rows. The search at `00013c08`
-gave eight sample sizes on the same data.
+- The search takes a range for a block only at its limit of 256
+  halvings. It keeps that block's bytes, as before, and stops at
+  once at the blocks after it. So it pays for the long descent
+  once or a few times a table, and not once a key.
+- In files, the bytes of two halves add up to the whole. One
+  size estimate now gives both, where there were two.
 
-In sm2, 99 percentiles gave only two distinct row counts below
-the keys, 0 and 600. The largest error rose from 8 to 49
-percentage points.
+**Measured** in sm2, 99 keys, rows of 100 bytes that compress,
+compacted. The error is the worst of a key's share of the rows:
 
-**What closes it.** Check that `rel_keys_at()` resolves blocks
-within each tenant. Keep the bound on size estimates from the
-tests for issues 1.110 and 1.111.
+| Table | Error before | Error after | Estimates a key, before | After |
+| --- | --: | --: | --: | --: |
+| 2 tenants of 600, `(int4, int8)` | 49% | 8% | 1.3 | 1.9 |
+| 30 tenants of 600, `(int4, int8)` | 3.0% | 0.5% | 2.4 | 21.9 |
+| 2 tenants of 600, `(int4, text)` | 49% | 14% | 1.3 | 4.5 |
+| 30 tenants of 600, `(int4, text)` | 3.0% | 0.8% | 2.4 | 59.9 |
+| 20,000 rows, `int8` | 0.8% | 0.8% | 7.9 | 3.9 |
+| 20,000 rows, `int8`, do not compress | 0.5% | 0.5% | 8.3 | 5.5 |
+| 30 tenants of 600, do not compress | 0.5% | 0.5% | 44.3 | 23.6 |
+
+A table of many small tenants takes more estimates than before:
+each tenant's prefix is a descent of its own, which the old
+search left out. Rows in memtables take as many as before. No
+time was measured.
+
+**What is left.** The limit of 256 halvings is 32 bytes of the
+key. Where the keys of the table, or of a tenant, share more, the
+search does not tell their blocks apart. It was so before 1.110
+too.
+
+**Tests.** `sm/sm2/test/test_cluster.cc` checks the keys and
+counts the estimates, for 2 and 30 tenants, with an `int8` and a
+text. All four fail on the old code. The bounds on estimates of
+1.110 and 1.111 hold unchanged. `dg/test/tablesample_system.sql`
+samples two tables of two tenants. mvcc has no such search, and
+rel's `sm_tbl_keys_at` makes the same call.
 
 ### 1.117 sm_init succeeds when base is a regular file
 
