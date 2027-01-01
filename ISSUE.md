@@ -4179,20 +4179,15 @@ for both tree and LSM index drops.
 
 ### 1.128 sm1: the new prepare test can wait forever
 
-**In progress (P3), reproduced 2027-01-01 at `476e0a01`.** The test
-for issue 1.120 in [`test_2pc.cc`](sm/sm1/test/test_2pc.cc#L481)
-ignores errors from `list_prepared()` and `commit_prepared()`.
-The main thread waits for a successful commit with no timeout.
+**Fixed 2027-01-01.** Reproduced at `476e0a01`. The test for
+issue 1.120 in [`test_2pc.cc`](sm/sm1/test/test_2pc.cc) ignored
+errors from `list_prepared()` and `commit_prepared()`, and
+waited for each commit with no limit. With each timestamp lease
+write failing, it never ended.
 
-1. After the first update, set `ts_limit` to zero.
-2. Use `test_before_lease` to fail the timestamp lease write.
-3. Fail once and the test passes. Fail every write and the
-   resolver retries over 1,000 times. An external timeout
-   stopped the test after 5 s.
-
-**What closes it.** Report the first resolver error to the
-main thread and fail the test. Bound the wait for each commit
-so a missing transaction also fails the test.
+**Fix.** The resolver stops at its first error, and the test
+fails with the message of that error. The test waits 30 s at most
+for each commit.
 
 ## 2. Costs to profile
 

@@ -467,8 +467,10 @@ TEST_CASE("prepare() leaves a transaction alone once another can take it") {
   // Verify prepare() reads nothing of the prepared transaction after
   // its gid is registered, when a resolver can free it; under tsan a
   // read is a race (ISSUE.md 1.120).
-  // 1. A second thread commits, by gid, every transaction listed.
-  // 2. Prepare 100 updates of "a", waiting for each one's commit.
+  // 1. A second thread commits, by gid, every transaction listed. It
+  //    stops at the first error, which fails the test.
+  // 2. Prepare 100 updates of "a", waiting 30 s at most for each one's
+  //    commit.
   // 3. "a" holds the last value.
   tpc_fixture_t f;
   sm1::session_t *s = f.open();
@@ -476,17 +478,22 @@ TEST_CASE("prepare() leaves a transaction alone once another can take it") {
 
   // 1.
   std::atomic<int> resolved{0};
-  std::atomic<bool> stop{false};
+  std::atomic<bool> stop{false}, failed{false};
+  std::string error; // the resolver's, set before failed
   std::thread resolver([&] {
     while (!stop.load()) {
       std::vector<sm1::prepared_t> list;
-      if (sm1::list_prepared(r, list) != 0) {
-        continue;
-      }
-      for (const sm1::prepared_t &p : list) {
-        if (sm1::commit_prepared(r, p.gid) == 0) {
+      int rc = sm1::list_prepared(r, list);
+      for (size_t i = 0; 0 == rc && i < list.size(); i++) {
+        rc = sm1::commit_prepared(r, list[i].gid);
+        if (0 == rc) {
           resolved++;
         }
+      }
+      if (0 != rc) {
+        error = sm1::errmsg();
+        failed = true;
+        return;
       }
     }
   });
@@ -503,9 +510,14 @@ TEST_CASE("prepare() leaves a transaction alone once another can take it") {
     REQUIRE(set(s, "a", std::to_string(k)) == 0);
     REQUIRE_MESSAGE(sm1::prepare(s, ("p" + std::to_string(k)).c_str()) == 0,
                     sm1::errmsg());
-    while (resolved.load() <= k) {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (resolved.load() <= k && !failed.load() &&
+           std::chrono::steady_clock::now() < deadline) {
       std::this_thread::yield();
     }
+    REQUIRE_MESSAGE(!failed.load(), error);
+    REQUIRE(resolved.load() > k);
   }
 
   // 3.
