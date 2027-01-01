@@ -4199,10 +4199,10 @@ for each commit.
 
 ### 1.129 sm1: a test of sequences fails about one run in five
 
-**In progress (P3), found 2027-01-01 at `cafe4482` by a run of
-the sm1 suite.** The test case `sequences that renew at once
-repeat no value after a kill` in
-[`test_seq.cc`](sm/sm1/test/test_seq.cc) fails now and then:
+**Fixed 2027-01-01 (was P3), found at `cafe4482` by a run of the
+sm1 suite.** The test case `sequences that renew at once repeat
+no value after a kill` in
+[`test_seq.cc`](sm/sm1/test/test_seq.cc) failed now and then:
 
 ```
 test_seq.cc:871: ERROR: CHECK( highest[i] > 0 ) is NOT correct!
@@ -4212,13 +4212,19 @@ It failed 4 of 20 runs at `936607d0`, on a debug build. Issue
 2.35 added the test.
 
 **Cause.** A child process draws from four sequences, with a
-thread for each. The test kills it after 2,000 values in total.
-The first threads can draw them all before the last ones report a
-value. The checks for a repeated value passed in each failed run,
-so this is a fault of the test, not of sm1.
+thread for each. The test killed it after 2,000 values in total.
+The first threads can draw them in a few ms, and a thread can
+start up to 20 ms after the first. Then its sequence had no value
+yet. The checks for a repeated value passed in each failed run,
+so this was a fault of the test, not of sm1.
 
-**What closes it.** Kill the child only once each sequence has
-reported values.
+**Fix.** The test kills the child once each sequence has reported
+500 values. So each one has also renewed its lease many times. A
+sequence that is stuck fails the test after a million values in
+total.
+
+**Checked.** No failure in 600 runs, 400 of them with 16 side by
+side.
 
 ## 2. Costs to profile
 

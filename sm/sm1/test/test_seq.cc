@@ -825,7 +825,9 @@ TEST_CASE("sequences that renew at once repeat no value after a kill") {
   // Verify persistence against SIGKILL while four sequences renew their
   // leases side by side (issue 2.35).
   // 1. A child draws from four sequences, a thread each, with a lease of 3
-  //    values, and reports each value; kill it after 2000.
+  //    values, and reports each value. Kill it once each sequence has
+  //    reported 500: one thread can report thousands before the next one
+  //    starts. Give up at a million in all, if a sequence is stuck.
   // 2. Reattach: each sequence's next value is above every one reported.
   sm1::options_t opt = small_lease();
   seq_fixture_t f(&opt);
@@ -849,26 +851,27 @@ TEST_CASE("sequences that renew at once repeat no value after a kill") {
   }
   close(fds[1]);
   uint64_t highest[MANY] = {};
-  int got = 0, repeated = 0;
+  int drawn[MANY] = {};
+  int got = 0, full = 0, repeated = 0;
   drawn_t d;
   while (read(fds[0], &d, sizeof(d)) == sizeof(d)) {
     REQUIRE(d.seq < MANY);
     repeated += d.value <= highest[d.seq];
     highest[d.seq] = d.value;
-    if (++got == 2000) {
+    full += ++drawn[d.seq] == 500;
+    if (++got == 1000000 || (full == MANY && drawn[d.seq] == 500)) {
       kill(pid, SIGKILL);
     }
   }
   close(fds[0]);
   int status;
   REQUIRE(waitpid(pid, &status, 0) == pid);
-  CHECK(got >= 2000);
+  CHECK(full == MANY);
   CHECK(repeated == 0);
 
   f.home().attach();
   sm1::session_t *s = f.open();
   for (int i = 0; i < MANY; i++) {
-    CHECK(highest[i] > 0);
     CHECK(next(s, ("m" + std::to_string(i)).c_str()) > highest[i]);
   }
   sm1::closedb(s);
