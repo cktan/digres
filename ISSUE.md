@@ -3998,7 +3998,7 @@ aborts. No SQL test can force the race.
 
 ### 1.122 sm1: a test hook takes two mutexes in the reverse order
 
-**Open (P3), found 2027-01-01 by the nightly's `tsan-sm1` at
+**In progress (P3), found 2027-01-01 by the nightly's `tsan-sm1` at
 `ec67be9f`.** `sweep_in_copy()` in
 [`test_chain.cc`](sm/sm1/test/test_chain.cc) calls
 `gc_sweep_txn()` while its thread holds a key's latch. So it
@@ -4170,7 +4170,7 @@ for both tree and LSM index drops.
 
 ### 1.128 sm1: the new prepare test can wait forever
 
-**Open (P3), reproduced 2027-01-01 at `476e0a01`.** The test
+**In progress (P3), reproduced 2027-01-01 at `476e0a01`.** The test
 for issue 1.120 in [`test_2pc.cc`](sm/sm1/test/test_2pc.cc#L481)
 ignores errors from `list_prepared()` and `commit_prepared()`.
 The main thread waits for a successful commit with no timeout.
