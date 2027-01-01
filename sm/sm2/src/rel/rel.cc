@@ -1312,6 +1312,14 @@ constexpr uint64_t leaf_bytes = 4096;
  */
 constexpr uint64_t one_end_bytes = 20 << 10;
 
+/*
+ * The halvings in a row that leave all of at most one_end_bytes in one
+ * half, past which the range is taken for one end of a block. Such a range
+ * can also hold many blocks that compress well, whose keys share their next
+ * bytes: an int4's first 3 bytes, if it counts from 1, are 24 bits.
+ */
+constexpr int max_one_sided = 24;
+
 /* The most halvings of a key range, past which a range is a leaf. */
 constexpr int max_depth = 256;
 
@@ -1360,6 +1368,7 @@ struct bisect_t {
   sm2::rel_t *rel;
   std::string prefix; /* the relid, every row key's first bytes */
   std::string limit;  /* the next relid, or empty for none */
+  uint64_t block = 0; /* the last block's bytes at_block_end() found, or 0 */
 
   /* The bytes of the rel's keys from a up to b, or to its end. */
   int size(std::string_view a, std::string_view b, bool end, uint64_t &out) {
@@ -1380,12 +1389,35 @@ struct bisect_t {
   }
 
   /*
+   * Whether a range of bytes, which a halving left all in one half, is one
+   * end of a block: halving it again finds no better key. run is the
+   * halvings before it that did the same, in a row, or -1 if none has split
+   * the rel's bytes yet: those go down the prefix that all its keys share.
+   * 1. It is, if it is no more than one and a half of the last block found:
+   *    two blocks are more.
+   * 2. Else it can be a block, or several whose keys share a prefix. Take it
+   *    for a block after max_one_sided halvings, and keep its bytes, so that
+   *    the keys after it stop at step 1. The store's average would not do:
+   *    the blocks of its indexes and TOAST data compress unlike the rows'.
+   */
+  bool at_block_end(uint64_t bytes, int run) {
+    if (run >= 0 && bytes <= block + block / 2) {
+      return true;
+    }
+    if (bytes > one_end_bytes || run < max_one_sided) {
+      return false;
+    }
+    block = bytes;
+    return true;
+  }
+
+  /*
    * Put into keys[at..] the keys at fractions fs of the range a to
-   * b (or its end), each in [0, 1) of it.
+   * b (or its end), each in [0, 1) of it. run is at_block_end()'s.
    */
   int find(std::string_view a, std::string_view b, bool end,
            std::span<const double> fs, size_t at,
-           std::vector<std::string> &keys, int depth) {
+           std::vector<std::string> &keys, int depth, int run) {
     if (fs.empty()) {
       return 0;
     }
@@ -1397,9 +1429,9 @@ struct bisect_t {
     }
     // Too few bytes to tell apart, or one end of a block: every fraction
     // is at its start.
-    const bool one_end =
-        (0 == left || 0 == right) && left + right <= one_end_bytes;
-    if (depth >= max_depth || left + right <= leaf_bytes || one_end) {
+    const bool one_sided = 0 == left || 0 == right;
+    if (depth >= max_depth || left + right <= leaf_bytes ||
+        (one_sided && at_block_end(left + right, run))) {
       for (size_t i = 0; i < fs.size(); i++) {
         keys[at + i].assign(a);
       }
@@ -1414,8 +1446,13 @@ struct bisect_t {
     for (size_t i = k; i < fs.size(); i++) {
       hi[i - k] = (fs[i] - p) / (1 - p);
     }
-    return 0 != find(a, m, false, lo, at, keys, depth + 1) ||
-                   0 != find(m, b, end, hi, at + k, keys, depth + 1)
+    if (!one_sided) {
+      run = 0;
+    } else if (run >= 0) {
+      run++;
+    }
+    return 0 != find(a, m, false, lo, at, keys, depth + 1, run) ||
+                   0 != find(m, b, end, hi, at + k, keys, depth + 1, run)
                ? -1
                : 0;
   }
@@ -1440,7 +1477,7 @@ int rel_keys_at(rel_t *rel, std::span<const double> fs,
     put_be(static_cast<uint16_t>(rel->relid + 1), b.limit);
   }
   keys.assign(fs.size(), std::string());
-  if (0 != b.find({}, {}, true, fs, 0, keys, 0)) {
+  if (0 != b.find({}, {}, true, fs, 0, keys, 0, -1)) {
     return -1;
   }
   // A start estimated empty sends 0 past a block it cannot see:

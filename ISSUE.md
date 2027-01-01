@@ -3583,40 +3583,70 @@ code and on a limit of 16 KB. mvcc, rel and dg see only the time.
 
 ### 1.111 `rel_keys_at()` stops early on compressed or prefixed keys
 
-**In progress (P3), found 2027-01-01 by review of `04107816`
-(issue 1.110), from reading alone: not reproduced.**
-`bisect_t::find()` in [`rel.cc`](sm/sm2/src/rel/rel.cc) stops
-when `(0 == left || 0 == right) && left + right <= 20 KB`
-(`one_end_bytes`), assuming the range holds one data block.
+**Fixed 2027-01-01 (was P3), reproduced, found 2027-01-01 by
+review of `04107816` (issue 1.110).** The search for the key at a
+fraction of a table's bytes ([`rel.cc`](sm/sm2/src/rel/rel.cc))
+stopped at a range of 20 KB or less with all its bytes in one
+half. It took such a range for one end of a data block.
 
-**Cause.** `left` and `right` are compressed SST bytes
-(`sm1::approxsize()`), and `0 == left || 0 == right` also holds
-whenever all keys in a range share a leading bit or prefix:
+**Cause.** The 20 KB are compressed, and can hold many blocks.
+All the bytes are also in one half where the keys share their
+next bits, as positive integers and ASCII text do.
 
-- On a table whose compressed size is 20 KB or less (which can
-  hold many LZ4-compressed 16 KB blocks) with positive `int4` or
-  `int8` keys (all `>= 0x80`) or ASCII text keys (all `< 0x80`),
-  the very first split at `m = "\x80"` puts all bytes in one
-  half. `one_end` fires at `depth = 0`, collapsing every
-  fraction to `""`. Every `TABLESAMPLE SYSTEM` slot except the
-  last then scans `["" , "")` (0 rows), and the last slot scans
-  the whole table.
-- On a larger compressed table with ASCII text keys or sparse
-  prefixed keys, once a sub-range drops to 20 KB or less on disk
-  (still spanning multiple 8 KB sample slots and many compressed
-  blocks), the next midpoint on a new byte (e.g.,
-  `midpoint("00", "01") == "00\x80"`) leaves `right == 0` and
-  fires `one_end` prematurely, collapsing all fractions in that
-  sub-range to `a` instead of bisecting down to `leaf_bytes`
-  (4 KB).
+- In a table of 20 KB or less, every key was the table's start.
+  `TABLESAMPLE SYSTEM` then gave no row, or all of them.
+- In a larger table that compresses well, a text key or a key of
+  two columns was less exact.
 
-**What closes it.** Gate `one_end` on uncompressed bytes
-(`raw <= one_end_bytes` via `sm1::approxsize()`'s `raw` output,
-since compressed single blocks already stop at `leaf_bytes`),
-or confirm the range spans at most one block before stopping.
-Add a `test_cluster.cc` case with compressible rows (`<= 20 KB`
-on disk and larger tables with ASCII text keys) checking that
-each fraction's key stays within 1% of its target row count.
+**Fix.** The search takes a range of 20 KB or less for a block's
+end only after 24 halvings in a row that leave all its bytes in
+one half. It keeps that block's bytes. From then on it stops at
+once at a range of up to one and a half times as many. The
+halvings before the first that splits the table do not count:
+they go down the prefix that all its keys share.
+
+Two other signals were tried:
+
+- **The uncompressed bytes**, as the review proposed. Where some
+  rows compress and others do not, the search took up to 660
+  estimates a key.
+- **The average block of the store.** A store also holds the
+  table's TOAST data. Its large blocks raise the average, and the
+  fault came back.
+
+**Measured** in sm2, rows of 100 bytes that compress, 99 keys.
+The error is the worst of a key's share of the rows:
+
+| Table | Error before | Error after | Estimates a key, after |
+| --- | --: | --: | --: |
+| 600 rows, `int4` key | 99% | 17% | 0.9 |
+| 600 rows, text key | 99% | 17% | 1.6 |
+| 4,000 rows, text key | 23% | 2.0% | 3.3 |
+| 20,000 rows, text key | 4.0% | 0.5% | 9.6 |
+| 20,000 rows, key of two `int4` | 3.0% | 0.7% | 21.8 |
+
+600 rows take 6 blocks or so, so 17% is the least error there.
+
+On the optimized build, 600,000 rows, target 100, the median of
+15 runs, 9 for `TABLESAMPLE`:
+
+| Statement | Before 1.110 | 1.110 | Now |
+| --- | --: | --: | --: |
+| `ANALYZE`, integer key, narrow rows | 259 ms | 38 ms | 38 ms |
+| `ANALYZE`, integer key, 64 more bytes of text | 702 ms | 62 ms | 62 ms |
+| `TABLESAMPLE SYSTEM (1)`, 64 more bytes | 44 ms | 3.3 ms | 4.9 ms |
+
+**What is left.** Where all the keys share their first 32 bytes
+or so, the search ends at its limit of 256 halvings, and every
+key is the table's start. It was so before 1.110 too.
+
+**Tests.** `sm/sm2/test/test_cluster.cc` checks the keys and
+counts the estimates: small tables, a text key, a key of two
+columns, and rows that compress among rows that do not. It fails
+on the old code, on the code before 1.110, and without either
+half of the new rule. `dg/test/tablesample_system.sql` samples
+small tables. mvcc has no such search, and rel's `sm_tbl_keys_at`
+only passes it on.
 
 ### 1.112 aa: a savepoint's rollback keeps a dropped membership
 

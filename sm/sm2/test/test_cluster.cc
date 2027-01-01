@@ -504,9 +504,9 @@ TEST_CASE("the search for a key at a fraction stops at a block's end") {
   //    20,000 of 100 bytes, or 8,000 of 2,030, which take a block past
   //    16 KB.
   // 2. Find the keys at 99 fractions.
-  // 3. It takes at most 64 size estimates a key, two for each halving
-  //    of an int4's 32 bits. A search that goes on to its limit of 256
-  //    halvings takes about 450.
+  // 3. It takes at most 32 size estimates a key. A search that goes on to
+  //    its limit of 256 halvings takes about 450, and one that knows a
+  //    block only by its limit of 24 (max_one_sided) about 54.
   // 4. Each key has its share of the rows below it, to 1% of the rows.
   int32_t n = 0;
   size_t width = 0;
@@ -542,12 +542,109 @@ TEST_CASE("the search for a key at a fraction stops at a block's end") {
   std::vector<std::string> keys;
   REQUIRE_MESSAGE(sm2::rel_keys_at(rel, fs, keys) == 0, sm1::errmsg());
   REQUIRE(keys.size() == fs.size());
-  CHECK(rel->size_calls <= 64 * fs.size());
+  CHECK(rel->size_calls <= 32 * fs.size());
   for (size_t i = 0; i < keys.size(); i++) {
     CAPTURE(fs[i]);
     const auto below =
         std::lower_bound(rows.begin(), rows.end(), keys[i]) - rows.begin();
     CHECK(std::abs(below - fs[i] * n) <= 0.01 * n);
   }
+  sm2::rel_close(rel);
+}
+
+TEST_CASE("the key at a fraction is exact where rows compress well") {
+  // Verify rel_keys_at does not take a range of many small blocks for one
+  // end of a block (ISSUE.md 1.111), and that its search stays short where
+  // blocks compress unlike each other.
+  // 1. Rows of 100 bytes go in, and are compacted into files. Their text is
+  //    one letter, which compresses, or in every other 1,000 rows random.
+  // 2. The keys share bytes, which halvings go down with all the bytes in
+  //    one half: int8 from 1, two int4 in one int8, or ten digits.
+  // 3. Find the keys at 99 fractions. It takes at most 64 size estimates a
+  //    key, where one with no end but 256 halvings takes 300 and more.
+  // 4. Each key has its share of the rows below it, to a share that is some
+  //    4 KB of the files, the least the search splits.
+  int n = 0;
+  int group = 0;      /* rows to each first int4, 0 for one int8 */
+  bool text = false;  /* a text key */
+  bool mixed = false; /* every other 1,000 rows do not compress */
+  double most = 0;    /* the share a key may be off */
+  SUBCASE("a small table of an integer key") {
+    n = 600;
+    most = 0.2;
+  }
+  SUBCASE("a small table of a text key") {
+    n = 600;
+    text = true;
+    most = 0.2;
+  }
+  SUBCASE("a table of a text key") {
+    n = 4000;
+    text = true;
+    most = 0.03;
+  }
+  SUBCASE("a key of two columns") {
+    n = 20000;
+    group = 600;
+    most = 0.01;
+  }
+  SUBCASE("rows that compress among rows that do not") {
+    n = 20000;
+    mixed = true;
+    most = 0.05;
+  }
+  db_t db;
+  sm1::session_t *s = db.open();
+  const auto *type = text ? &sm2::type_text : &sm2::type_int8;
+  std::vector<sm2::attribute_t> schema = {
+      {type, -1, false, std::nullopt},
+      {&sm2::type_text, -1, false, std::nullopt}};
+  std::vector<sm2::key_column_t> key = {{type, -1, nullptr, false, false}};
+  std::vector<int32_t> atts = {0};
+  sm2::rel_t *rel = nullptr;
+  REQUIRE_MESSAGE(sm2::rel_open(s, db.store(), 1, schema, {key, atts}, "rowno",
+                                "", rel) == 0,
+                  sm1::errmsg());
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::repeatable_read) == 0);
+  std::mt19937_64 rng(7);
+  std::vector<std::string> rows;
+  for (int a = 1; a <= n; a++) {
+    std::string b(100, 'x');
+    if (mixed && a % 2000 < 1000) {
+      for (char &c : b) {
+        c = static_cast<char>(rng());
+      }
+    }
+    const std::string digits = std::to_string(1000000000 + a);
+    const std::string kb = sm2::make_varlena(digits);
+    const std::string vb = sm2::make_varlena(b);
+    const int64_t k =
+        0 == group ? a : (static_cast<int64_t>(a / group) << 32) | (a % group);
+    sm2::datum_t d[2] = {text ? sm2::datum_from_ptr(kb.data())
+                              : sm2::datum_from_int64(k),
+                         sm2::datum_from_ptr(vb.data())};
+    bool null[2] = {false, false};
+    uint64_t id = 0;
+    std::string at;
+    REQUIRE_MESSAGE(sm2::rel_insert(rel, d, null, id, &at) == 0, sm1::errmsg());
+    rows.push_back(at);
+  }
+  REQUIRE(std::is_sorted(rows.begin(), rows.end()));
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(sm1::compact(s, db.store()) == 0);
+  std::vector<double> fs;
+  for (int i = 1; i < 100; i++) {
+    fs.push_back(i / 100.0);
+  }
+  std::vector<std::string> keys;
+  REQUIRE_MESSAGE(sm2::rel_keys_at(rel, fs, keys) == 0, sm1::errmsg());
+  CHECK(rel->size_calls <= 64 * fs.size());
+  double worst = 0;
+  for (size_t i = 0; i < keys.size(); i++) {
+    const auto below =
+        std::lower_bound(rows.begin(), rows.end(), keys[i]) - rows.begin();
+    worst = std::max(worst, std::abs(static_cast<double>(below) / n - fs[i]));
+  }
+  CHECK(worst <= most);
   sm2::rel_close(rel);
 }
