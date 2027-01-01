@@ -3145,7 +3145,7 @@ both.
 
 ### 1.95 One ICU upgrade makes a database impossible to open
 
-**Open (P3), found 2026-12-31 by reading `sm/` at `aa62cf48`, not
+**In progress (P3), found 2026-12-31 by reading `sm/` at `aa62cf48`, not
 reproduced.** `cat_open()` opens each collation at the ICU
 version it recorded, and one that differs fails the whole open.
 [`CATALOG.md`](sm/CATALOG.md) §6.1 documents this. The tables
