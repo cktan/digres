@@ -95,11 +95,27 @@ pipeline, `TY_VEC_NOTVALID` out of it.
    computed. A calc is run only if something reads it.
 7. For aggregates, add each live row to each aggregate. With
    keys, first find the group of each live row (see below).
-   For columns, copy the columns and `tyvec_squeeze` the
-   dropped rows out.
+   For columns, see "The rows that pass" below.
 
 An error in step 4 or 6 ends the execution with ty's error of the
 lowest failing row, as PostgreSQL raises the first.
+
+### The rows that pass
+
+A plan of columns counts the live rows of a batch, and then does
+the first of these that fits:
+
+1. No row is live: go to the next batch.
+2. Every row is live: give the batch's own vectors, with no copy.
+   They are valid until the source's next call, as a result is.
+3. At most one row in 16 is live: list the live rows once, and
+   copy those rows of each column.
+4. Else copy each column, and `tyvec_squeeze` the dropped rows
+   out.
+
+The squeeze looks at each block of 16 rows, whatever it keeps.
+That is why the limit of the list is one row in 16. It was not
+measured.
 
 ### Groups
 

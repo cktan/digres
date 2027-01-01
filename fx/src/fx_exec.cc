@@ -375,6 +375,17 @@ uint32_t count_live(const uint8_t *live, uint32_t n) {
   return k;
 }
 
+/* List the live rows of the batch in x.sel, in their order. Return their
+ * number. */
+uint32_t list_live(fx_exec_t &x) {
+  uint32_t m = 0;
+  for (uint32_t r = 0; r < x.batch.n; ++r) {
+    if (0 == x.live[r])
+      x.sel[m++] = r;
+  }
+  return m;
+}
+
 /* Take column c of the batch: read its flat values, gathering a
  * dictionary's, and its flags. */
 int load_column(fx_exec_t &x, int32_t c) {
@@ -632,11 +643,7 @@ int spill_misses(fx_exec_t &x, uint32_t nmiss) {
 /* Put each live row of the batch in its group, and add it to the group's
  * aggregates. */
 int aggregate_groups(fx_exec_t &x) {
-  uint32_t m = 0;
-  for (uint32_t r = 0; r < x.batch.n; ++r) {
-    if (0 == x.live[r])
-      x.sel[m++] = r;
-  }
+  uint32_t m = list_live(x);
   if (0 == m)
     return 0;
   for (size_t k = 0; k < x.plan.group_cols.size(); ++k) {
@@ -783,19 +790,81 @@ int emit_groups(fx_exec_t &x) {
   return static_cast<int>(to - from);
 }
 
-/* Copy the rows that pass into the output buffers, one column a plan's
- * out_cols entry. Return their number. */
-uint32_t gather_rows(fx_exec_t &x) {
-  uint32_t kept = 0;
+/* Copy the values of width W of the rows sel[0..m) to the front of out. */
+template <uint32_t W>
+void pick(const void *values, const uint32_t *sel, uint32_t m, uint8_t *out) {
+  const uint8_t *v = static_cast<const uint8_t *>(values);
+  for (uint32_t i = 0; i < m; ++i)
+    memcpy(out + static_cast<size_t>(i) * W,
+           v + static_cast<size_t>(sel[i]) * W, W);
+}
+
+/* pick() for the width of a type. */
+void pick_type(fx_type_t type, const void *values, const uint32_t *sel,
+               uint32_t m, uint8_t *out) {
+  switch (fx_type_width(type)) {
+  case 1:
+    return pick<1>(values, sel, m, out);
+  case 2:
+    return pick<2>(values, sel, m, out);
+  case 4:
+    return pick<4>(values, sel, m, out);
+  case 8:
+    return pick<8>(values, sel, m, out);
+  case 16:
+    return pick<16>(values, sel, m, out);
+  }
+}
+
+/* The squeeze reads a batch in blocks of this many rows (tyvec_squeeze). */
+constexpr uint32_t SQUEEZE_BLOCK = 16;
+
+/* Give the rows that pass in r, one column for each of the plan's out_cols.
+ * Return their number; with none, r is as it was.
+ * 1. No row passes: copy nothing.
+ * 2. Every row passes: give the batch's own vectors, with no copy. They live
+ *    until the source's next call, as the result does.
+ * 3. At most one row for each block of the squeeze passes: list those rows
+ *    once, and copy them alone.
+ * 4. Else copy each column, and squeeze out the rows that are dropped. */
+uint32_t gather_rows(fx_exec_t &x, fx_result_t &r) {
+  const uint32_t n = x.batch.n;
+  const uint32_t kept = count_live(x.live.data(), n);
+  // 1.
+  if (0 == kept)
+    return 0;
+  const bool all = kept == n;
+  const bool few = !all && kept <= n / SQUEEZE_BLOCK;
+  if (few)
+    list_live(x);
+  r.n = kept;
+  r.cols.clear();
   for (size_t k = 0; k < x.plan.out_cols.size(); ++k) {
     const int32_t c = x.plan.out_cols[k];
-    const uint32_t w = fx_type_width(x.out_types[k]);
-    memcpy(x.out_values[k].data(), x.cols[c].values,
-           static_cast<size_t>(w) * x.batch.n);
+    const column_t &col = x.cols[c];
+    const fx_type_t type = x.out_types[k];
+    uint8_t *values = x.out_values[k].data();
     uint8_t *flags = x.out_flags[k].data();
-    memcpy(flags, merge_flags(x, c), x.batch.n);
-    kept =
-        squeeze_type(x.out_types[k], x.batch.n, flags, x.out_values[k].data());
+    if (all) {
+      // 2. With every row live, live has a zero byte a row: no null.
+      r.cols.push_back(
+          {type, col.values, col.flags ? col.flags : x.live.data()});
+      continue;
+    }
+    if (few) {
+      // 3.
+      pick_type(type, col.values, x.sel.data(), kept, values);
+      if (col.flags)
+        pick<1>(col.flags, x.sel.data(), kept, flags);
+      else
+        memset(flags, 0, kept);
+    } else {
+      // 4.
+      memcpy(values, col.values, static_cast<size_t>(fx_type_width(type)) * n);
+      memcpy(flags, merge_flags(x, c), n);
+      squeeze_type(type, n, flags, values);
+    }
+    r.cols.push_back({type, values, flags});
   }
   return kept;
 }
@@ -931,11 +1000,8 @@ int next_rows(fx_exec_t &x, fx_result_t &r) {
     }
     if (0 != prepare_batch(x))
       return -1;
-    const uint32_t kept = gather_rows(x);
-    if (0 == kept)
-      continue;
-    fill_result(x, kept, r);
-    return 0;
+    if (0 != gather_rows(x, r))
+      return 0;
   }
   return 1;
 }
@@ -1011,6 +1077,8 @@ int setup(fx_exec_t &x) {
     x.calc_run.push_back(run);
   }
   x.live.resize(FX_BATCH_MAX);
+  if (plan.aggs.empty() || !plan.group_cols.empty())
+    x.sel.resize(FX_BATCH_MAX);
   if (0 != fx_result_types(plan, x.out_types))
     return -1;
   for (const fx_agg_t &agg : plan.aggs) {
@@ -1028,7 +1096,6 @@ int setup(fx_exec_t &x) {
     x.groups.init(key_types, x.aggs.size(), plan.memory_limit);
     // Each level hashes with a seed of its own.
     x.groups.set_seed(fx_spill_seed(x.level));
-    x.sel.resize(FX_BATCH_MAX);
     x.addr.resize(FX_BATCH_MAX);
     x.miss.resize(FX_BATCH_MAX);
     x.key_cols.resize(key_types.size());

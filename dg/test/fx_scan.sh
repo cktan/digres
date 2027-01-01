@@ -477,6 +477,7 @@ pg_bits=$(q -c "COPY (SELECT min(x), max(x) FROM fx_float HAVING count(*) > 0) T
 #    keys of two widths, and their row store twins.
 # 2. Run a battery of joins on both stores: filters on either table, keys
 #    of either, two keys, USING, a self join, the tables in either order.
+#    A filter passes some rows of a batch, or one, all or none of them.
 # 3. Check a few answers by hand, so that two wrong paths cannot agree.
 # 4. Confirm the joins are on fx, with the bigger table as the probe side,
 #    and that the joins fx does not run stay on PostgreSQL's executor.
@@ -540,6 +541,8 @@ SELECT count(*), count(v), sum(v), min(w), max(w), count(w) FROM fx_jb JOIN fx_j
 SELECT g, count(*), sum(v), max(w) FROM fx_jb, fx_ja WHERE fx_ja.k = fx_jb.k GROUP BY g ORDER BY g;
 SELECT fx_ja.k, count(*), min(v) FROM fx_jb JOIN fx_ja ON fx_ja.k = fx_jb.k WHERE fx_jb.w > 100 GROUP BY fx_ja.k ORDER BY 1;
 SELECT count(*), sum(v) FROM fx_jb JOIN fx_ja ON fx_ja.k = fx_jb.k AND fx_ja.k8 = fx_jb.k8 WHERE fx_ja.v < 10;
+SELECT count(*), sum(a.v2), max(b.v2) FROM fx_jd a JOIN fx_jd b ON a.k = b.k WHERE a.v2 > 0 AND b.v2 > 0;
+SELECT count(*), sum(v) FROM fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k WHERE fx_jb.w = 7;
 SELECT count(*) FROM fx_ja LEFT JOIN fx_jb ON fx_ja.k = fx_jb.k;
 SELECT count(*) FROM fx_ja FULL JOIN fx_jb ON fx_ja.k = fx_jb.k;
 SELECT count(*) FROM fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k JOIN fx_jd ON fx_jd.k = fx_jb.k;
@@ -577,7 +580,7 @@ for stmt in \
 done
 while IFS= read -r stmt; do
   [[ $(joined "$stmt") == 0 ]] || { echo "on fx's join, and must not be: $stmt"; exit 1; }
-done < <(sed -n '24,$p' "$work/join_battery.sql")
+done < <(sed -n '26,$p' "$work/join_battery.sql")
 [[ $(joined "SELECT count(*) FROM fx_ja JOIN rs_jb ON fx_ja.k = rs_jb.k") == 0 ]]
 # The bigger table is the probe side, whichever way the join is written.
 for stmt in "fx_ja JOIN fx_jb ON fx_ja.k = fx_jb.k" "fx_jb JOIN fx_ja ON fx_ja.k = fx_jb.k"; do

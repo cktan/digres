@@ -11,12 +11,15 @@
 
 #include <algorithm>
 #include <map>
+#include <numeric>
 #include <optional>
+#include <random>
 #include <tuple>
 
 #include "doctest.h"
 
 #include "fx.h"
+#include "fx_internal.h"
 #include "mem_source.h"
 
 static const char *LT_20000 =
@@ -202,6 +205,126 @@ TEST_CASE("fx: rows that pass") {
   CHECK(3 == result_at<int32_t>(r.cols[1], 0));
   CHECK(-5 == result_at<int32_t>(r.cols[1], 1));
   CHECK(3 == result_at<int32_t>(r.cols[1], 2));
+  CHECK(1 == fx_next(x, r));
+  fx_close(x);
+}
+
+/* A column of n rows of random values of a type, flat or a dictionary, with
+ * nulls or none. */
+static mem_col_t random_col(std::mt19937 &rng, fx_type_t type, uint32_t n,
+                            bool dict, bool nulls) {
+  const uint32_t w = fx_type_width(type);
+  mem_col_t c;
+  c.n = n;
+  c.dict_n = dict ? 1 + rng() % 50 : 0;
+  c.values.resize(static_cast<size_t>(w) * (dict ? c.dict_n : n));
+  for (uint8_t &b : c.values)
+    b = static_cast<uint8_t>(rng());
+  for (uint32_t r = 0; dict && r < n; ++r)
+    c.codes.push_back(static_cast<uint16_t>(rng() % c.dict_n));
+  for (uint32_t r = 0; nulls && r < n; ++r)
+    c.flags.push_back(0 == rng() % 5 ? TY_VEC_NULL : 0);
+  return c;
+}
+
+// Verify the rows given are the rows that pass, whatever their share of a
+// batch: fx has a way of its own for none, for all, for few and for the rest.
+// 1. For batches of several sizes, and for each of several numbers of rows
+//    that pass, put the rows that pass in random places. The others are dead
+//    or fail the filter.
+// 2. Add a column of each type, flat or a dictionary, with nulls or none.
+// 3. Run one plan over all the batches, which gives every column, one of them
+//    twice, and a calc.
+// 4. Compare each result with a plain loop over the batch. A batch with no
+//    row that passes gives no result.
+// 5. If every row passes, the values of a flat column are the source's own.
+TEST_CASE("fx: any share of the rows passes") {
+  const std::vector<fx_type_t> types = {
+      TY_EVAL_I32, TY_EVAL_I16,  TY_EVAL_I32, TY_EVAL_I64, TY_EVAL_F32,
+      TY_EVAL_F64, TY_EVAL_BOOL, TY_EVAL_D64, TY_EVAL_D128};
+  std::mt19937 rng(228);
+  mem_source_t s;
+  std::vector<std::vector<uint32_t>> pass; /* the rows that pass, a batch */
+  for (uint32_t n : {1u, 15u, 16u, 17u, 320u, 1000u, FX_BATCH_MAX}) {
+    for (uint32_t kept :
+         {0u, 1u, n / 16, n / 16 + 1, n / 2, n - 1, n, n, n, n}) {
+      // 1.
+      std::vector<uint32_t> rows(n);
+      std::iota(rows.begin(), rows.end(), 0);
+      std::shuffle(rows.begin(), rows.end(), rng);
+      std::vector<int32_t> x(n);
+      std::vector<uint8_t> dead;
+      if (rng() % 2)
+        dead.assign(n, 0);
+      for (uint32_t i = 0; i < n; ++i) {
+        const bool kill = !dead.empty() && rng() % 2;
+        x[rows[i]] = static_cast<int32_t>(rng() % 100);
+        if (i >= kept && kill)
+          dead[rows[i]] = TY_VEC_NOTVALID;
+        else if (i >= kept)
+          x[rows[i]] += 100;
+      }
+      rows.resize(kept);
+      std::sort(rows.begin(), rows.end());
+      pass.push_back(rows);
+
+      // 2.
+      std::vector<mem_col_t> cols = {col_of(x)};
+      for (size_t c = 1; c < types.size(); ++c)
+        cols.push_back(random_col(rng, types[c], n, 0 == rng() % 3, rng() % 2));
+      s.batches.push_back(batch_of(std::move(cols), std::move(dead)));
+    }
+  }
+
+  // 3.
+  fx_plan_t plan;
+  plan.columns = types;
+  plan.filter = "(fn [x:i32.v] (cmp.lt.i32.vv x (splat.i32 100)))";
+  plan.filter_cols = {0};
+  plan.calcs = {{"(fn [x:i32.v] (cmp.lt.i32.vv x (splat.i32 50)))", {0}}};
+  plan.out_cols = {8, 1, 2, 3, 4, 5, 6, 7, 1, 0, 9};
+  fx_exec_t *x;
+  fx_result_t r;
+  REQUIRE(0 == fx_open(plan, mem_src(s), x));
+
+  // 4.
+  for (size_t b = 0; b < pass.size(); ++b) {
+    const std::vector<uint32_t> &rows = pass[b];
+    if (rows.empty())
+      continue;
+    REQUIRE(0 == fx_next(x, r));
+    REQUIRE(rows.size() == r.n);
+    REQUIRE(plan.out_cols.size() == r.cols.size());
+    const mem_batch_t &batch = s.batches[b];
+    for (size_t k = 0; k < r.cols.size(); ++k) {
+      const size_t c = plan.out_cols[k];
+      const auto *got = static_cast<const uint8_t *>(r.cols[k].values);
+      uint32_t wrong = 0;
+      if (types.size() == c) {
+        // The calc, of the column x.
+        CHECK(TY_EVAL_BOOL == r.cols[k].type);
+        const auto *v =
+            reinterpret_cast<const int32_t *>(batch.cols[0].values.data());
+        for (uint32_t i = 0; i < r.n; ++i)
+          wrong += (v[rows[i]] < 50) != (0 != got[i]) || r.cols[k].flags[i];
+        CHECK(0 == wrong);
+        continue;
+      }
+      CHECK(types[c] == r.cols[k].type);
+      const mem_col_t &col = batch.cols[c];
+      const size_t w = fx_type_width(types[c]);
+      for (uint32_t i = 0; i < r.n; ++i) {
+        const uint32_t at = col.dict_n ? col.codes[rows[i]] : rows[i];
+        wrong += 0 != memcmp(got + i * w, col.values.data() + at * w, w);
+        wrong +=
+            r.cols[k].flags[i] != (col.flags.empty() ? 0 : col.flags[rows[i]]);
+      }
+      CHECK(0 == wrong);
+      // 5. A d128 that is not on 16 bytes is copied.
+      if (r.n == batch.n && 0 == col.dict_n && TY_EVAL_D128 != types[c])
+        CHECK(got == col.values.data());
+    }
+  }
   CHECK(1 == fx_next(x, r));
   fx_close(x);
 }

@@ -263,7 +263,8 @@ typedef struct fx_out_col_t {
   const uint8_t *flags;
 } fx_out_col_t;
 
-/* A batch of results, valid until the next fx_next or fx_close. */
+/* A batch of results, valid until the next fx_next or fx_close. Its arrays
+ * may be the source's own, when every row of a batch passes. */
 typedef struct fx_result_t {
   uint32_t n = 0;
   std::vector<fx_out_col_t> cols;

@@ -4540,17 +4540,32 @@ in a file.
 
 ### 2.28 A filter in fx copies every row, also where none passes
 
-**In progress (P3), measured 2026-12-31 at `aa62cf48`.** For 50
-million rows of ten `int8` columns, a filter with all columns out takes
-0.19 to 0.22 s, whether 0 or 10,000 rows of a batch pass. The
-filter alone takes 0.05 s. digres runs such a plan on each side
-of a join that has a qual. The cause is `gather_rows()` in
-[`fx_exec.cc`](fx/src/fx_exec.cc), which copies each column and
-then squeezes it.
+**Fixed 2027-01-01 (was P3).** `gather_rows()` in
+[`fx_exec.cc`](fx/src/fx_exec.cc) copied each column of a batch,
+and then squeezed it. It now counts the rows that pass, and does
+the first of these that fits:
 
-**What closes it.** Skip a batch with no live row. Gather by a
-list of the live rows if they are few. Give the source's vectors
-if all are live.
+1. No row passes: it copies nothing.
+2. Every row passes: it gives the source's vectors, with no copy.
+3. At most one row in 16 passes: it lists those rows once, and
+   copies only them.
+4. Else it copies and squeezes, as before.
+
+The squeeze looks at each block of 16 rows, so the list is used
+up to one row in 16. That limit was not measured.
+
+**Measured before the fix**, 2026-12-31 at `aa62cf48`. For 50
+million rows of ten `int8` columns, a filter with all columns out
+took 0.19 to 0.22 s, whether 0 or 10,000 rows of a batch passed.
+The filter alone took 0.05 s. digres runs such a plan on each
+side of a join that has a qual. The speed after the fix is not
+measured.
+
+**What stays.** A dictionary column is made flat before the
+filter runs, for every row of the batch.
+
+Tests: "fx: any share of the rows passes" in `test_fx.cc`, and
+two joins in `fx_scan.sh`. mvcc and `rel` do not reach fx.
 
 ### 2.29 A semi or an anti join keeps every copy of a hot key
 
