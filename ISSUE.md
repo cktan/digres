@@ -10124,7 +10124,7 @@ invalid expression reports its location in the caller's text.
 
 ### 7.12 fx ties cancellation checks to spill settings
 
-**Open proposal.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
 
 `fx_spill_t` owns the check hook. digres checks for interrupts in
 its feed, as recorded in dg issue 38.
@@ -10360,7 +10360,7 @@ if evaluated.
 
 ### 8.7 fx lacks join key and unmatched row boundary cases
 
-**Open.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
 
 The join tests cover integer and Boolean keys (issue 7.14), and
 reject a float key. The outer join also needs a full batch of
