@@ -2824,7 +2824,7 @@ first one had only read.
 
 ### 1.84 The sanitizer builds link an old `ty`, or none
 
-**Open (P3), found 2026-12-31 by a first run of `nightly.sh`.**
+**In progress (P3), found 2026-12-31 by a first run of `nightly.sh`.**
 `make asan`, `make tsan` and any make with `BUILD=` set, in
 `sm/`, `aa/` and `fx/`, do not bring `ty/build/libty.a` up to
 date:
