@@ -9977,7 +9977,7 @@ grouping and joins with both values and nulls.
 
 ### 7.15 fx supplies too few execution statistics
 
-**Open proposal.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
 
 digres counts batches in the source. `EXPLAIN ANALYZE` lacks the
 operator's input and output counts, group count, spill bytes and
