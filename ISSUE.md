@@ -10101,6 +10101,23 @@ error each time. Another tool that reads it may not go on.
 **What closes it.** Give digres the catalog, empty while it has
 no partitioned table.
 
+### dg issue 148: a test's server can lose its port before it starts
+
+**In progress (P3), found 2027-01-01 on `d0036fd7`** by a run of
+the full suite. Group 3 of `server.sh` failed, and its checks did
+not run: `could not bind IPv4 address "127.0.0.1": Address
+already in use`.
+
+**Cause.** With no `DG_TEST_PORT`, a script of `dg/test` binds
+port 0, takes the port the kernel gives, and releases it. Its
+server binds the port after `initdb`. The kernel gives ports of
+the same range, 32768 to 60999, to each client connection and to
+the other suites meanwhile.
+
+**What closes it.** Take the port from below that range, and give
+no port to two scripts at once. dg issue 76 fixed only the runs
+with `DG_TEST_PORT` set.
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
