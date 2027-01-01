@@ -1079,6 +1079,7 @@ TEST_CASE("a drop whose wait for the store's lock ends early is the GC's") {
   //    ends the wait, and the call returns 0.
   // 3. U's CF is still there, and takes the run's write. W is gone.
   // 4. The run ends. The GC worker's next run drops U, and its files go.
+  //    The CF leaves the map before they do, so wait for both.
   gc_fixture_t f;
   sm1::session_t *s = f.open();
 
@@ -1119,7 +1120,8 @@ TEST_CASE("a drop whose wait for the store's lock ends early is the GC's") {
   // 4. The GC worker drops U in its next run.
   lock_release_all(f.db()->gc_locker);
   run.unlock();
-  for (int i = 0; i < 1000 && db_store(f.db(), ustoreid).cf; i++) {
+  for (int i = 0;
+       i < 1000 && (db_store(f.db(), ustoreid).cf || any_exists(files)); i++) {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   CHECK(db_store(f.db(), ustoreid).cf == nullptr);
