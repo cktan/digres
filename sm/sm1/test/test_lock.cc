@@ -92,6 +92,55 @@ size_t table_size(sm1::session_t *s) {
 /* Give a blocking call time to reach its wait. */
 void settle() { std::this_thread::sleep_for(std::chrono::milliseconds(150)); }
 
+/* How many sleeps of writers waiting for a transaction have ended. */
+uint64_t xact_wakeups(sm1::session_t *s) {
+  // Hold xact_mu, as the waiters count under it.
+  std::lock_guard<std::mutex> guard(s->db->xact_mu);
+  return s->db->xact_wakeups;
+}
+
+/* A session whose update of one key runs on a thread, to wait there. */
+class blocked_writer_t {
+public:
+  /*
+   * Begin in s and update key on a thread. At REPEATABLE READ, a writer
+   * that loses to a commit ends, and keeps no lock the next waits for.
+   */
+  blocked_writer_t(sm1::session_t *s, std::string key) : m_s(s) {
+    // No search for a cycle, which ends a sleep, while a test counts.
+    REQUIRE(sm1::set_deadlock_ms(s, 60000) == 0);
+    REQUIRE(sm1::begin(s, sm1::xctlevel_t::repeatable_read) == 0);
+    m_rc = std::async(std::launch::async, [this, key = std::move(key)] {
+      int rc = set(m_s, key, "waiter");
+      m_errnum = sm1::errnum();
+      return rc;
+    });
+  }
+
+  /* Whether the update has not returned within ms. */
+  bool waits(int ms = 0) {
+    return std::future_status::ready !=
+           m_rc.wait_for(std::chrono::milliseconds(ms));
+  }
+
+  /* The update's result, once it returns. */
+  int result() { return m_rc.get(); }
+
+  /* The update's error number; after result(). */
+  int errnum() const { return m_errnum; }
+
+  /* End the transaction, if its update has not, and the session. */
+  void close() {
+    sm1::abort(m_s);
+    REQUIRE(sm1::closedb(m_s) == 0);
+  }
+
+private:
+  sm1::session_t *m_s;
+  int m_errnum = 0;
+  std::future<int> m_rc;
+};
+
 /* The notifications observed by a host that interrupts each wait. */
 struct wait_notice_test_t {
   int starts = 0;
@@ -1876,4 +1925,185 @@ TEST_CASE("host notifications cover lock and transaction waits only") {
   REQUIRE(sm1::abort(a) == 0);
   REQUIRE(sm1::closedb(b) == 0);
   REQUIRE(sm1::closedb(a) == 0);
+}
+
+TEST_CASE("a transaction's end wakes only the writers that wait for it") {
+  // Verify a commit, an abort and a rollback to a savepoint each wake the
+  // writers behind their own transaction, and no other (ISSUE.md 2.37).
+  // 1. A updates "x"; D sets a savepoint and updates "y". Two writers
+  //    wait behind A, and one behind D.
+  // 2. E, whose keys no one waits for, commits, aborts, and rolls back to
+  //    a savepoint, 20 times each: no sleep ends.
+  // 3. D rolls back to its savepoint: its writer alone wakes, and its
+  //    update goes through, D still active.
+  // 4. A commits: its two writers wake, and fail with SM_ERR_CONFLICT.
+  lock_fixture_t f;
+  sm1::session_t *a = f.open();
+  sm1::session_t *d = f.open();
+  sm1::session_t *e = f.open();
+  // 1.
+  REQUIRE(sm1::begin(a, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(set(a, "x", "a") == 0);
+  REQUIRE(sm1::begin(d, sm1::xctlevel_t::read_committed) == 0);
+  const int depth = sm1::savepoint(d);
+  REQUIRE(depth > 0);
+  REQUIRE(set(d, "y", "d") == 0);
+  blocked_writer_t a1(f.open(), "x"), a2(f.open(), "x"), d1(f.open(), "y");
+  settle();
+  REQUIRE(a1.waits());
+  REQUIRE(a2.waits());
+  REQUIRE(d1.waits());
+  CHECK(xact_wakeups(a) == 0);
+  // 2.
+  uint64_t before = xact_wakeups(a);
+  for (int i = 0; i < 20; i++) {
+    REQUIRE(sm1::begin(e, sm1::xctlevel_t::read_committed) == 0);
+    put(e, g_store, "e" + std::to_string(i), "1");
+    REQUIRE(sm1::commit(e) == 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  settle();
+  CHECK(xact_wakeups(a) - before == 0); // by commits
+  before = xact_wakeups(a);
+  for (int i = 0; i < 20; i++) {
+    REQUIRE(sm1::begin(e, sm1::xctlevel_t::read_committed) == 0);
+    put(e, g_store, "f", "1");
+    REQUIRE(sm1::abort(e) == 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  settle();
+  CHECK(xact_wakeups(a) - before == 0); // by aborts
+  before = xact_wakeups(a);
+  REQUIRE(sm1::begin(e, sm1::xctlevel_t::read_committed) == 0);
+  const int mark = sm1::savepoint(e);
+  REQUIRE(mark > 0);
+  for (int i = 0; i < 20; i++) {
+    put(e, g_store, "f", "1");
+    REQUIRE(sm1::rollback(e, mark) == 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  settle();
+  CHECK(xact_wakeups(a) - before == 0); // by rollbacks to a savepoint
+  REQUIRE(sm1::abort(e) == 0);
+  // 3.
+  before = xact_wakeups(a);
+  REQUIRE(sm1::rollback(d, depth) == 0);
+  CHECK_FALSE(d1.waits(10000));
+  CHECK(d1.result() == 0);
+  settle();
+  CHECK(xact_wakeups(a) - before == 1);
+  CHECK(a1.waits());
+  CHECK(a2.waits());
+  // 4.
+  before = xact_wakeups(a);
+  REQUIRE(sm1::commit(a) == 0);
+  for (blocked_writer_t *w : {&a1, &a2}) {
+    CHECK_FALSE(w->waits(10000));
+    CHECK(w->result() == -1);
+    CHECK(w->errnum() == sm1::SM_ERR_CONFLICT);
+  }
+  CHECK(xact_wakeups(a) - before == 2);
+  REQUIRE(sm1::abort(d) == 0);
+  a1.close();
+  a2.close();
+  d1.close();
+  sm1::closedb(a);
+  sm1::closedb(d);
+  sm1::closedb(e);
+}
+
+TEST_CASE("one batch of commits wakes the writers behind each") {
+  // Verify a leader that publishes several commits at once wakes the
+  // writers waiting for every one of them.
+  // 1. A updates "x" and B updates "y"; a writer waits behind each.
+  // 2. L commits, and its batch stalls before its record. A and B commit
+  //    on threads, and join the queue behind it.
+  // 3. Let L go: the next batch carries A and B, as the count of syncs
+  //    shows. Both writers wake, and fail with SM_ERR_CONFLICT.
+  lock_fixture_t f;
+  sm1::session_t *a = f.open();
+  sm1::session_t *b = f.open();
+  sm1::session_t *l = f.open();
+  // 1.
+  REQUIRE(sm1::begin(a, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(set(a, "x", "a") == 0);
+  REQUIRE(sm1::begin(b, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(set(b, "y", "b") == 0);
+  blocked_writer_t wa(f.open(), "x"), wb(f.open(), "y");
+  settle();
+  REQUIRE(wa.waits());
+  REQUIRE(wb.waits());
+  // 2.
+  REQUIRE(sm1::begin(l, sm1::xctlevel_t::read_committed) == 0);
+  put(l, g_store, "l", "1");
+  std::promise<void> go;
+  std::shared_future<void> gone = go.get_future().share();
+  std::atomic<int> syncs{0};
+  a->db->test_before_sync = [&, gone] {
+    if (0 == syncs.fetch_add(1)) {
+      gone.wait();
+    }
+    return rocksdb::Status::OK();
+  };
+  auto commit_of = [](sm1::session_t *s) {
+    return std::async(std::launch::async, [s] { return sm1::commit(s); });
+  };
+  std::future<int> cl = commit_of(l);
+  settle();
+  std::future<int> ca = commit_of(a), cb = commit_of(b);
+  settle();
+  // 3.
+  go.set_value();
+  CHECK(cl.get() == 0);
+  CHECK(ca.get() == 0);
+  CHECK(cb.get() == 0);
+  CHECK(syncs.load() == 2);
+  for (blocked_writer_t *w : {&wa, &wb}) {
+    CHECK_FALSE(w->waits(10000));
+    CHECK(w->result() == -1);
+    CHECK(w->errnum() == sm1::SM_ERR_CONFLICT);
+  }
+  a->db->test_before_sync = nullptr;
+  wa.close();
+  wb.close();
+  sm1::closedb(a);
+  sm1::closedb(b);
+  sm1::closedb(l);
+}
+
+TEST_CASE("a victim waiting for a transaction wakes when it is doomed") {
+  // Verify the search that dooms another session's transaction wakes it
+  // from its wait for a transaction, long before its own search is due.
+  // 1. A updates "x"; B, the younger, updates "y".
+  // 2. B updates "x", and waits for A. It searches after a minute.
+  // 3. A updates "y", waits for B, and searches after 100 ms. B, the
+  //    victim, fails with a deadlock at once; A's update goes through.
+  lock_fixture_t f;
+  sm1::session_t *a = f.open();
+  sm1::session_t *b = f.open();
+  REQUIRE(sm1::set_deadlock_ms(a, 100) == 0);
+  REQUIRE(sm1::set_deadlock_ms(b, 60000) == 0);
+  REQUIRE(sm1::begin(a, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::begin(b, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(set(a, "x", "a") == 0);
+  REQUIRE(set(b, "y", "b") == 0);
+  // 2.
+  int err_b = 0;
+  std::future<int> rb = std::async(std::launch::async, [&] {
+    int rc = set(b, "x", "b");
+    err_b = sm1::errnum();
+    sm1::abort(b);
+    return rc;
+  });
+  settle();
+  // 3.
+  std::future<int> ra =
+      std::async(std::launch::async, [&] { return set(a, "y", "a"); });
+  CHECK(std::future_status::ready == rb.wait_for(std::chrono::seconds(10)));
+  CHECK(rb.get() == -1);
+  CHECK(err_b == sm1::SM_ERR_DEADLOCK);
+  CHECK(ra.get() == 0);
+  REQUIRE(sm1::commit(a) == 0);
+  sm1::closedb(a);
+  sm1::closedb(b);
 }

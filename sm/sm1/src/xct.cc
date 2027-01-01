@@ -173,7 +173,7 @@ void leave_active(db_t *db, uint64_t xid) {
     db->xid_owner.erase(xid);
   }
   // Writers waiting for it look again (../LOCKMGR.md §1.11).
-  lock_wake(db, false);
+  lock_wake(db, xid, false);
 }
 
 /* The first of the two slots of xid's set in the commit cache. */
@@ -719,7 +719,7 @@ int rollback(sm1::session_t *s, int depth) {
   lock_release_from(s, m.locks);
   // Writers waiting for this transaction look again: the
   // versions they waited on may be gone (../LOCKMGR.md §1.10).
-  lock_wake(db, true);
+  lock_wake(db, s->xid, true);
   // The mark survives, so it can be rolled back to again; the
   // marks set inside it are gone with the work they covered.
   s->savepoints.resize(static_cast<size_t>(depth));
@@ -1073,7 +1073,7 @@ void lead_batch(db_t *db, commit_entry_t *self) {
     next_lead->wake.release();
   }
   // Writers waiting for the batch's xids look again (../LOCKMGR.md §1.11).
-  lock_wake(db, false);
+  lock_wake_batch(db, batch);
   // Each publisher sleeps until it is woken below, its session still.
   if (shared.owns_lock()) {
     for (commit_entry_t *e = batch; nullptr != e; e = e->next) {

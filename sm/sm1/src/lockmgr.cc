@@ -22,8 +22,8 @@
  * and a condition of its own: a lock call takes its partition's
  * mutex alone, and a release wakes the waiters of the partitions
  * it released in. A wait for a transaction takes xact_mu and
- * sleeps on xact_cv, which the transaction's end and every
- * rollback to a savepoint notify.
+ * sleeps on the session's own xact_cv, which that transaction's end
+ * and its rollbacks to a savepoint notify.
  *
  * Deadlocks are found as PostgreSQL finds them: a waiter that has
  * slept deadlock_ms, PostgreSQL's deadlock_timeout, searches the
@@ -167,7 +167,7 @@ bool find_cycle(sm1::session_t *s, sm1::session_t *cur,
  *    s's to resolve: the members of that other cycle run their own
  *    check.
  * 3. Doom the youngest transaction on the cycle.
- * 4. Wake everyone, so the victim sees it.
+ * 4. Wake the victim: every waiter for a lock, and its own xact_cv.
  */
 void check_deadlock(db_t *db, sm1::session_t *s) {
   // Hold every partition and xact_mu: the graph stays still.
@@ -188,11 +188,11 @@ void check_deadlock(db_t *db, sm1::session_t *s) {
   }
   // Doom it.
   victim->doomed = sm1::SM_ERR_DEADLOCK;
-  // Wake every waiter so the victim sees its doom, wherever it waits.
+  // Wake the victim, wherever it waits, to see its doom.
   for (std::condition_variable &cv : db->lock_cv) {
     cv.notify_all();
   }
-  db->xact_cv.notify_all();
+  victim->xact_cv.notify_one();
 }
 
 /*
@@ -269,6 +269,16 @@ bool wait_once(db_t *db, sm1::session_t *s, std::unique_lock<std::mutex> &guard,
     return true;
   }
   return true;
+}
+
+/* Wake the sessions waiting for xid, with xact_mu held; see lock_wake. */
+void wake_waiters(db_t *db, uint64_t xid, bool rollback) {
+  auto [it, end] = db->xact_waiters.equal_range(xid);
+  for (; it != end; ++it) {
+    sm1::session_t *s = it->second;
+    s->waiting_undone = s->waiting_undone || rollback;
+    s->xact_cv.notify_one();
+  }
 }
 
 /* Whether an OID lock in mode may take the fast path: IS or IX. */
@@ -680,7 +690,7 @@ void lock_blockers(db_t *db, sm1::session_t *s,
     return;
   }
   // A transaction, still running and not rolled back since: its owner.
-  if (0 != s->waiting_xid && db->rollback_epoch == s->waiting_epoch) {
+  if (0 != s->waiting_xid && !s->waiting_undone) {
     // Hold txn_mu while reading the active table.
     std::lock_guard<std::mutex> t(db->txn_mu);
     auto it = db->xid_owner.find(s->waiting_xid);
@@ -697,13 +707,16 @@ int lock_wait_xact(sm1::session_t *s, uint64_t xid) {
   lock_wait_notice_t notice(s);
   // Hold xact_mu for our wait; every wake-up takes it.
   std::unique_lock<std::mutex> guard(db->xact_mu);
-  // A rollback from now on may delete what we wait for.
-  uint64_t epoch = db->rollback_epoch;
-  // What we wait for, for the cycle search; however it returns,
-  // still under xact_mu, we no longer do.
+  // What we wait for, for the cycle search and for what wakes us: a
+  // rollback from now on may delete it. However it returns, still under
+  // xact_mu, we no longer do.
   s->waiting_xid = xid;
-  s->waiting_epoch = epoch;
-  defer { s->waiting_xid = 0; };
+  s->waiting_undone = false;
+  auto me = db->xact_waiters.emplace(xid, s);
+  defer {
+    s->waiting_xid = 0;
+    db->xact_waiters.erase(me);
+  };
   // Look for a cycle once we have slept deadlock_ms.
   int64_t deadline = sm_now_us() + int64_t(deadlock_wait_ms(s)) * 1000;
   for (;;) {
@@ -724,7 +737,7 @@ int lock_wait_xact(sm1::session_t *s, uint64_t xid) {
       }
     }
     // Ended, or rolled back: the caller looks again.
-    if (!running || db->rollback_epoch != epoch) {
+    if (!running || s->waiting_undone) {
       s->waiting_for.clear();
       return 0;
     }
@@ -746,7 +759,9 @@ int lock_wait_xact(sm1::session_t *s, uint64_t xid) {
       s->waiting_for.push_back(owner);
     }
     // Interrupted, before the wait or during it: stop waiting.
-    if (!wait_once(db, s, guard, &db->xact_cv, &deadline)) {
+    bool go_on = wait_once(db, s, guard, &s->xact_cv, &deadline);
+    db->xact_wakeups++;
+    if (!go_on) {
       s->waiting_for.clear();
       return 2;
     }
@@ -774,14 +789,20 @@ int lock_wait_error(sm1::session_t *s, int waited) {
                             "chosen as a deadlock victim");
 }
 
-/* Wake every waiter for a transaction: one ended, or rolled back. */
-void lock_wake(db_t *db, bool rollback) {
-  // Hold xact_mu: a waiter reads the epoch and sleeps under it.
+/* Wake the waiters for xid: it ended, or rolled back; see session.h. */
+void lock_wake(db_t *db, uint64_t xid, bool rollback) {
+  // Hold xact_mu: a waiter looks at xid and sleeps under it.
   std::lock_guard<std::mutex> guard(db->xact_mu);
-  if (rollback) {
-    db->rollback_epoch++;
+  wake_waiters(db, xid, rollback);
+}
+
+/* Wake the waiters for each commit of a batch; see session.h. */
+void lock_wake_batch(db_t *db, const commit_entry_t *batch) {
+  // Hold xact_mu once for the batch, as lock_wake does for one.
+  std::lock_guard<std::mutex> guard(db->xact_mu);
+  for (const commit_entry_t *e = batch; nullptr != e; e = e->next) {
+    wake_waiters(db, e->xid, false);
   }
-  db->xact_cv.notify_all();
 }
 
 /* Move every lock s holds, and its list, to g, which takes its place. */

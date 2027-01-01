@@ -504,12 +504,16 @@ struct db_t {
   locktab_t lock_table;
   std::condition_variable lock_cv[locktab_t::parts];
   /*
-   * A wait for a transaction (lock_wait_xact) sleeps on xact_cv
-   * under xact_mu, which a transaction's end and every rollback
-   * to a savepoint notify, and every doom.
+   * The sessions in a wait for a transaction (lock_wait_xact), by its
+   * xid, under xact_mu. Each sleeps on its own xact_cv, which the end of
+   * that transaction, its rollback to a savepoint, and a doom of the
+   * session notify. A waiter keeps its iterator, so the map must leave
+   * it valid as others come and go.
    */
   std::mutex xact_mu;
-  std::condition_variable xact_cv;
+  std::multimap<uint64_t, sm1::session_t *> xact_waiters;
+  /* Sleeps of lock_wait_xact that ended, under xact_mu. For tests. */
+  uint64_t xact_wakeups = 0;
   int deadlock_ms = 50;
   /*
    * The directories of file sets whose entries are durable in their
@@ -537,12 +541,6 @@ struct db_t {
   std::atomic<uint32_t> fp_strong[fp_strong_slots] = {};
   std::mutex fp_reg_mu;
   std::vector<sm1::session_t *> fp_sessions;
-  /*
-   * Bumped, under xact_mu, by every rollback to a savepoint: it
-   * deletes versions, so a writer waiting for the transaction
-   * looks again (../LOCKMGR.md §1.11).
-   */
-  uint64_t rollback_epoch = 0;
 
   /*
    * Write latches (../LOCKMGR.md §3.5): a write holds the one its

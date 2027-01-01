@@ -48,10 +48,10 @@ T2: wakes, takes the latch, finds no lock and no version in
 
 T3: UPDATE t SET n = 2 WHERE id = 7
     takes the latch, finds T2's version in flight, lets it go
-    lock_wait_xact sleeps on xact_cv
+    lock_wait_xact sleeps on T3's xact_cv
 
 T2: COMMIT
-  lock_wake notifies xact_cv
+  lock_wake notifies the xact_cv of each waiter for T2
 
 T3: wakes, takes the latch, finds a commit after its begin
     the write fails with SM_ERR_UPDATED; T3 now holds k X
@@ -872,21 +872,23 @@ persisted, so a process's hash serves.
 ### 3.6 Waits and wake-ups
 
 `lock_wait` sleeps under the partition's mutex on `lock_cv[i]`.
-`lock_wait_xact` sleeps under `xact_mu` on `xact_cv`. Each sleeps
-by `wait_once`, one `sm_wait()` to a deadline.
+`lock_wait_xact` sleeps under `xact_mu` on the session's own
+`xact_cv`, and lists the session by the `xid` it waits for in
+`xact_waiters`. Each sleeps by `wait_once`, one `sm_wait()` to a
+deadline.
 
 | Event | Wakes |
 | --- | --- |
 | a release in partition `i` | `lock_cv[i]` |
-| a transaction's end, past the active table | `xact_cv` (`lock_wake`) |
-| a rollback to a savepoint | `xact_cv`, with `rollback_epoch` raised under `xact_mu` |
+| a transaction's end, past the active table | the `xact_cv` of each waiter for it (`lock_wake`) |
+| a rollback to a savepoint | the same, with each waiter's `waiting_undone` set under `xact_mu` |
 | a prepare's move of the holders | every `lock_cv` |
-| a doom | every `lock_cv` and `xact_cv` |
+| a doom | every `lock_cv`, and the victim's `xact_cv` |
 
 `lock_wait` returns 0 when no holder conflicts, -1 if doomed, 1
 under `qa_nowait`, and 2 if interrupted. `lock_wait_xact` returns
 the same, with 0 when the transaction is gone from the active
-table or `rollback_epoch` moved. `lock_wait_error` turns these
+table or `waiting_undone` is set. `lock_wait_error` turns these
 into `SM_ERR_DEADLOCK`, which aborts, `SM_ERR_BLOCKED` and
 `SM_ERR_INTERRUPTED`.
 
@@ -908,7 +910,7 @@ go first, as the mutexes are taken in order.
    for its own members to find.
 4. Choose the member with the largest `begin_seq` as the victim.
 5. Store `SM_ERR_DEADLOCK` in the victim's `doomed`.
-6. Notify every `lock_cv` and `xact_cv`.
+6. Notify every `lock_cv`, and the victim's `xact_cv`.
 
 The search holds up every locker while it runs, which is why a
 wait searches only after it has slept.
@@ -917,8 +919,8 @@ wait searches only after it has slept.
 (`lock_blockers`), as PostgreSQL's detector reads its table. A
 waiter on a lock waits on the holders that hold, now, a mode
 conflicting with the one it asks. A waiter on a transaction waits
-on its owner, while the transaction runs and `rollback_epoch` has
-not moved. Every lock a waiter can wait on is in the table. A
+on its owner, while the transaction runs and `waiting_undone` is
+not set. Every lock a waiter can wait on is in the table. A
 strong lock moves the weak ones from their slots before it waits,
 and a weak lock waits only on strong ones.
 
@@ -1298,7 +1300,8 @@ that mutex, and sees the new definition
   that keeps one, keys that hash alike
   (`lock_test_rows_collide`), the fixed row hash, the fast path,
   the deadlock timer, cycles across partitions and through a wait
-  on a transaction.
+  on a transaction, and which waiters a transaction's end wakes
+  (`xact_wakeups`).
 - `sm1/test/test_2pc.cc`: a prepared transaction's locks and
   writes across a restart.
 - `sm1/test/test_read_latest.cc`: the rules of §1.9.

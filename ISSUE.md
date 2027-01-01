@@ -5818,14 +5818,37 @@ the lifetime of cached handles if the lock scope changes.
 
 ### 2.37 sm1 wakes all waiting writers on one transaction's end
 
-**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
-`lock_wake()` in `sm/sm1/src/lockmgr.cc` uses one condition
-variable for the database.
+One condition variable served every writer that waits for a
+transaction. Three writers waited for two transactions. A third
+transaction, whose keys no one waited for, then ended 20 times
+in each way. The sleeps that ended, and that granted nothing:
 
-**What closes it.** Count wakeups per successful lock grant on
-unrelated keys. Compare a narrower wakeup with the current one.
-Check both commit and rollback.
+| 20 of | Before | Now |
+| --- | --: | --: |
+| commits | 60 | 0 |
+| aborts | 60 | 0 |
+| rollbacks to a savepoint | 60 | 0 |
+
+These are counts. No time was measured.
+
+**Fix.** Each session sleeps on its own condition variable, and
+`xact_waiters` lists the sessions by the transaction they wait
+for ([`LOCKMGR.md`](sm/LOCKMGR.md) §3.6). `lock_wake()` wakes
+those of its transaction. A batch of commits wakes those of each
+of its transactions, and a doom wakes its victim. With no waiter,
+the end of a transaction takes the same mutex as before, and
+looks in an empty map.
+
+**What stays.** All the writers that wait for one transaction
+wake when it ends, as they can wait for different rows of it. A
+release of an explicit lock still wakes every waiter in its
+partition, one of 16.
+
+Three cases in [`test_lock.cc`](sm/sm1/test/test_lock.cc) count
+the sleeps, commit two transactions in one batch, and doom a
+victim that waits for a transaction.
 
 ### 2.38 sm3 starts a transaction for each old row group version
 

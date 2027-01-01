@@ -18,6 +18,7 @@
 #include <stdint.h>
 
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <list>
 #include <memory>
@@ -357,11 +358,14 @@ struct sm1::session_t {
   uint16_t waiting_kind = 0;
   sm1::lockmode_t waiting_mode = sm1::SM_LOCKMODE_SH;
   /*
-   * The transaction we wait for in lock_wait_xact, or 0, and the
-   * database's rollback_epoch as the wait began. Under xact_mu.
+   * The transaction we wait for in lock_wait_xact, or 0; whether it
+   * rolled back to a savepoint since the wait began, which may have
+   * deleted the version waited on (../LOCKMGR.md §1.11); and what we
+   * sleep on. Under xact_mu.
    */
   uint64_t waiting_xid = 0;
-  uint64_t waiting_epoch = 0;
+  bool waiting_undone = false;
+  std::condition_variable xact_cv;
 
   sm1_internal::ssi_node_t *ssi =
       nullptr; /* SERIALIZABLE only (../XCTMGR.md §7) */
@@ -677,10 +681,14 @@ int lock_wait(sm1::session_t *session, const lockid_t &id, sm1::lockmode_t mode,
 int lock_wait_xact(sm1::session_t *session, uint64_t xid);
 
 /*
- * Wake every waiter, after a transaction ended, or after it rolled
- * back to a savepoint when rollback is true.
+ * Wake the sessions waiting for the transaction xid, after it ended, or
+ * after it rolled back to a savepoint when rollback is true. Call it past
+ * the change they wait for: each looks again as it wakes.
  */
-void lock_wake(db_t *db, bool rollback);
+void lock_wake(db_t *db, uint64_t xid, bool rollback);
+
+/* lock_wake for each transaction of a batch of commits, published. */
+void lock_wake_batch(db_t *db, const commit_entry_t *batch);
 
 /*
  * Whether the session holds (storeid, key), and if so in which

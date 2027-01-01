@@ -611,7 +611,7 @@ that depth it fails with `SM_ERR_NOSAVEPOINT`.
     taken since the mark. Another session may drop a store whose
     lock goes here, while this transaction goes on.
 13. Wake the writers that wait for this transaction, as a version
-    they wait on may be gone (`rollback_epoch`).
+    they wait on may be gone (`lock_wake()`).
 14. Drop the marks inside this one. This mark stays, so it can be
     rolled back to again.
 
