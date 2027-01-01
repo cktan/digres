@@ -57,12 +57,20 @@ SELECT to_char(i, 'FMYYYY "years" FMMM "months"') FROM (VALUES (interval '12 mon
  178000000 years 0 months
 (3 rows)
 
+SELECT i, to_char(i, 'IYYY IW IDDD DDD WW W J') FROM (VALUES (interval '2147483647 days'), (interval '-2147483648 days'), (interval '2147483647 mons 2147483647 days')) v(i);
+                   i                    |                                   to_char                                   
+----------------------------------------+-----------------------------------------------------------------------------
+ 2147483647 days                        | -001 -306783330 -2147483318 2147483647 306783379 306783379 -2145762621
+ -2147483648 days                       | -001 -306783330 -2147483317 -2147483648 306783379 306783379 -2145762620
+ 178956970 years 7 mons 2147483647 days | 178956969 -306783299 -2147483101 2147483617 306783374 306783379 -1207580733
+(3 rows)
+
 SELECT to_char(interval '1 day', 'Day');
-psql:test/select_tochar_ops.sql:17: ERROR:  invalid format specification for an interval value
-HINT:  Intervals are not tied to specific calendar dates.
-SELECT to_char(interval '1 day', 'TZ');
 psql:test/select_tochar_ops.sql:18: ERROR:  invalid format specification for an interval value
 HINT:  Intervals are not tied to specific calendar dates.
-SELECT to_char(interval '1 day', 'YYYY AD');
+SELECT to_char(interval '1 day', 'TZ');
 psql:test/select_tochar_ops.sql:19: ERROR:  invalid format specification for an interval value
+HINT:  Intervals are not tied to specific calendar dates.
+SELECT to_char(interval '1 day', 'YYYY AD');
+psql:test/select_tochar_ops.sql:20: ERROR:  invalid format specification for an interval value
 HINT:  Intervals are not tied to specific calendar dates.

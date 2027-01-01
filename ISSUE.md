@@ -3203,17 +3203,29 @@ case to the unit tests.
 
 ### 1.98 `to_char()` of a very long interval overflows an `int`
 
-**In progress (P3), found 2026-12-31 under the undefined behavior
+**Fixed 2026-12-31 (was P3), found under the undefined behavior
 sanitizer at `aa62cf48`, reproduced.** `to_char(interval
-'2147483647 days', 'IYYY')` overflows in `ty_date2j()`, and other
-intervals do in the ISO week functions of
-[`datetime.cc`](ty/src/datetime.cc). The answer is PostgreSQL's
-today. PostgreSQL and `dg/Makefile` compile with `-fwrapv`, and
-[`ty/Makefile`](ty/Makefile) does not, so a new compiler may
+'2147483647 days', 'IYYY')` overflowed in `ty_date2j()`. Other
+intervals did in the ISO week functions of
+[`datetime.cc`](ty/src/datetime.cc), and in `WW` and `W` of
+[`tochar.cc`](ty/src/tochar.cc). `to_date()` of a huge ISO week
+did in `ty_isoweek2j()`. The answer was PostgreSQL's, which
+compiles with `-fwrapv`, but ty does not, so a new compiler could
 change it.
 
-**What closes it.** Add `-fwrapv` to ty's flags, after a
-benchmark of its loops, or compute in `int64_t`.
+**Fix.** These sites compute in `int64_t` and cut the result to
+an `int`, which wraps as PostgreSQL's does. ty's flags are as
+they were, so no loop changes.
+
+**Checked** with a program, not in the tree: 8,000 intervals by
+29 formats print what PostgreSQL 18.6 prints. 200,000 intervals,
+and ty's tests, run with no report of the sanitizer.
+
+**Tests.** `ty/test/test_tochar.cc` and
+`dg/test/select_tochar_ops.sql`, with PostgreSQL's text. They
+pass on the old code too: only the sanitizer sees the fault, and
+no make target builds ty with it. mvcc and rel have no
+`to_char()`.
 
 ### 1.99 ty reads and writes decimals by the locale of the process
 

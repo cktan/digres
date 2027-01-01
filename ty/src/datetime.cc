@@ -59,7 +59,8 @@ int ty_date2j(int year, int month, int day) {
   century = y / 100;
   julian = y * 365 - 32167;
   julian += y / 4 - century + century / 4;
-  julian += 7834 * month / 256 + day;
+  julian += 7834 * month / 256;
+  julian += day;
   return (int)julian;
 }
 
@@ -464,12 +465,18 @@ int ty_timestamp_typmod_error(int32_t typmod) {
   return ty_internal::set_error(TY_ERR_INVALID, msg);
 }
 
-/* The Julian day of the Monday of the first ISO week of a year. */
+/*
+ * a - b, cut to an int: the days of a long interval wrap in to_char as
+ * PostgreSQL's do under -fwrapv, and are not an overflow of int.
+ */
+static int wrap_sub(int a, int b) { return (int)((int64_t)a - b); }
+
+/* The Julian day of the Monday of an ISO week of a year, cut to an int. */
 int ty_isoweek2j(int year, int week) {
   int day4 = ty_date2j(year, 1, 4);
-  int day0 = ty_j2day(day4 - 1);
+  int day0 = ty_j2day(wrap_sub(day4, 1));
 
-  return ((week - 1) * 7) + (day4 - day0);
+  return (int)(((int64_t)week - 1) * 7 + day4 - day0);
 }
 
 /* The date of the Monday of a week of a year (year is given and set). */
@@ -479,57 +486,46 @@ void ty_isoweek2date(int woy, int *year, int *mon, int *mday) {
 
 /* The ISO week of a date. */
 int ty_date2isoweek(int year, int mon, int mday) {
-  double result;
-  int day0, day4, dayn;
+  int dayn = ty_date2j(year, mon, mday);
+  int week1 = ty_isoweek2j(year, 1);
 
-  dayn = ty_date2j(year, mon, mday);
-  day4 = ty_date2j(year, 1, 4);
-  day0 = ty_j2day(day4 - 1);
   /* the first week has a Thursday, or the day is in the last year's */
-  if (dayn < day4 - day0) {
-    day4 = ty_date2j(year - 1, 1, 4);
-    day0 = ty_j2day(day4 - 1);
+  if (dayn < week1) {
+    week1 = ty_isoweek2j(year - 1, 1);
   }
-  result = (dayn - (day4 - day0)) / 7 + 1;
+  int week = wrap_sub(dayn, week1) / 7 + 1;
+
   /* the last days of a year may be in the first week of the next */
-  if (result >= 52) {
-    day4 = ty_date2j(year + 1, 1, 4);
-    day0 = ty_j2day(day4 - 1);
-    if (dayn >= day4 - day0) {
-      result = (dayn - (day4 - day0)) / 7 + 1;
+  if (week >= 52) {
+    week1 = ty_isoweek2j(year + 1, 1);
+    if (dayn >= week1) {
+      week = wrap_sub(dayn, week1) / 7 + 1;
     }
   }
-  return (int)result;
+  return week;
 }
 
 /* The year of the ISO week of a date. */
 int ty_date2isoyear(int year, int mon, int mday) {
-  double result;
-  int day0, day4, dayn;
+  int dayn = ty_date2j(year, mon, mday);
+  int week1 = ty_isoweek2j(year, 1);
 
-  dayn = ty_date2j(year, mon, mday);
-  day4 = ty_date2j(year, 1, 4);
-  day0 = ty_j2day(day4 - 1);
-  if (dayn < day4 - day0) {
-    day4 = ty_date2j(year - 1, 1, 4);
-    day0 = ty_j2day(day4 - 1);
+  if (dayn < week1) {
     year--;
+    week1 = ty_isoweek2j(year, 1);
   }
-  result = (dayn - (day4 - day0)) / 7 + 1;
-  if (result >= 52) {
-    day4 = ty_date2j(year + 1, 1, 4);
-    day0 = ty_j2day(day4 - 1);
-    if (dayn >= day4 - day0) {
-      year++;
-    }
+  if (wrap_sub(dayn, week1) / 7 + 1 >= 52 &&
+      dayn >= ty_isoweek2j(year + 1, 1)) {
+    year++;
   }
   return year;
 }
 
-/* The day of the ISO year of a date. */
+/* The day of the ISO year of a date, cut to an int. */
 int ty_date2isoyearday(int year, int mon, int mday) {
-  return ty_date2j(year, mon, mday) -
-         ty_isoweek2j(ty_date2isoyear(year, mon, mday), 1) + 1;
+  int64_t dayn = ty_date2j(year, mon, mday);
+
+  return (int)(dayn - ty_isoweek2j(ty_date2isoyear(year, mon, mday), 1) + 1);
 }
 
 /*

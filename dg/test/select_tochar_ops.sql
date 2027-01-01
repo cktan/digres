@@ -14,6 +14,7 @@ SELECT to_char(timestamptz '2024-07-01 12:00:00+00', 'HH12:MI AM TZ OF FMOF') AS
 RESET timezone;
 SELECT to_char(interval '1 year 2 mons 3 days 04:05:06.789', 'YYYY MM DD HH24 MI SS MS US DDD WW J RM') AS iv, to_char(interval '-25 hours', 'HH HH12 HH24 SSSS AM') AS neg;
 SELECT to_char(i, 'FMYYYY "years" FMMM "months"') FROM (VALUES (interval '12 mons'), (interval '-12 mons'), (interval '178000000 years')) v(i);
+SELECT i, to_char(i, 'IYYY IW IDDD DDD WW W J') FROM (VALUES (interval '2147483647 days'), (interval '-2147483648 days'), (interval '2147483647 mons 2147483647 days')) v(i);
 SELECT to_char(interval '1 day', 'Day');
 SELECT to_char(interval '1 day', 'TZ');
 SELECT to_char(interval '1 day', 'YYYY AD');

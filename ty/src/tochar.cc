@@ -733,7 +733,8 @@ int write_fields(const ty_dch_format_t *f, const fields_t *t, bool is_interval,
       put_num(o, n, 0 == t->wday ? 7 : t->wday, 0);
       break;
     case K_WW:
-      put_num(o, n, (t->yday - 1) / 7 + 1, 2);
+      /* an interval's day may be INT_MIN: it wraps, as PostgreSQL's does */
+      put_num(o, n, (int)((int64_t)t->yday - 1) / 7 + 1, 2);
       break;
     case K_IW:
       put_num(o, n, ty_date2isoweek(t->year, t->mon, t->mday), 2);
@@ -804,7 +805,8 @@ int write_fields(const ty_dch_format_t *f, const fields_t *t, bool is_interval,
       break;
     }
     case K_W:
-      put_num(o, n, (t->mday - 1) / 7 + 1, 0);
+      /* an interval's day may be INT_MIN: it wraps, as PostgreSQL's does */
+      put_num(o, n, (int)((int64_t)t->mday - 1) / 7 + 1, 0);
       break;
     case K_J:
       put_num(o, n, ty_date2j(t->year, t->mon, t->mday), 0);

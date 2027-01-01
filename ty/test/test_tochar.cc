@@ -166,6 +166,47 @@ TEST_CASE("to_char prints what PostgreSQL printed") {
   CHECK(n > 18000);
 }
 
+// Verify that the day fields of an interval of extreme parts wrap in an int,
+// as PostgreSQL 18.6's do (ISSUE.md 1.98). The expected text is its own. Before
+// the fix, the undefined behavior sanitizer reported each of these fields but
+// DDD.
+// 1. The most and the fewest days.
+// 2. The most and the fewest months.
+// 3. Both, of one sign and of two.
+// 4. A day and its year's first week more than an int apart.
+TEST_CASE("to_char of an interval of extreme parts wraps as PostgreSQL's") {
+  const char *f = "IYYY IW IDDD DDD WW W J";
+
+  // 1. The most and the fewest days.
+  CHECK(
+      iv_char("2147483647 days", f) ==
+      "-001 -306783330 -2147483318 2147483647 306783379 306783379 -2145762621");
+  CHECK(iv_char("-2147483648 days", f) ==
+        "-001 -306783330 -2147483317 -2147483648 306783379 306783379 "
+        "-2145762620");
+  // 2. The most and the fewest months.
+  CHECK(iv_char("2147483647 mons", f) == "178956970 27 184 -30 -3 1 939902916");
+  CHECK(iv_char("-2147483648 mons", f) ==
+        "-178956971 13 091 000 01 1 -936460890");
+  // 3. Both, of one sign and of two.
+  CHECK(iv_char("2147483647 mons 2147483647 days", f) ==
+        "178956969 -306783299 -2147483101 2147483617 306783374 306783379 "
+        "-1207580733");
+  CHECK(iv_char("-2147483647 mons -2147483648 days", f) ==
+        "-178956969 306783292 2147483041 -2147483618 -306783373 306783379 "
+        "1211022788");
+  CHECK(iv_char("2147483647 mons -2147483648 days", f) ==
+        "178956969 -306783299 -2147483100 2147483618 306783374 306783379 "
+        "-1207580732");
+  CHECK(iv_char("-2147483648 mons 2147483647 days", f) ==
+        "-178956969 306783288 2147483010 2147483647 306783379 306783379 "
+        "1211022757");
+  // 4. A day and its year's first week more than an int apart.
+  CHECK(iv_char("-2147483648 mons -2147450880 days", f) ==
+        "-178956970 -306778735 -2147451153 -2147450880 -306778696 -306778696 "
+        "1211055526");
+}
+
 // Verify the errors, the empty results, and what the vectors cannot show.
 // 1. A calendar field of an interval is an error; its clock fields are not.
 // 2. An empty format and an infinite value have no result.
