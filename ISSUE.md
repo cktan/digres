@@ -5863,13 +5863,32 @@ scenarios, `rel` and dg cannot hold a lease write back.
 
 ### 2.36 sm1 holds the store map lock during a column family drop
 
-**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
-`db_drop_store_cf()` calls RocksDB under `store_mu`. Lookups of
-unrelated stores can wait.
+`db_drop_store_cf()` in [`db.cc`](sm/sm1/src/db.cc) held
+`store_mu` while RocksDB dropped the column family, which writes
+and syncs the manifest. A test that stalls a drop shows the cost:
+a session that reads another store and makes a new one waited
+until the drop ended. So did each session's first lookup of a
+store, and its next lookup after any store was made or dropped.
+No time was measured.
 
-**What closes it.** Measure lookup latency during drops. Check
-the lifetime of cached handles if the lock scope changes.
+**Fix.** The store leaves the map first, under `store_mu`. Then
+RocksDB drops the column family with no lock held
+([`DBMGR.md`](sm/DBMGR.md) §7.6). Making a store already worked
+so.
+
+- **The order matters.** A store in the map always has its
+  column family. In the other order, a sweep could find a store
+  that RocksDB had dropped.
+- **Cached handles are safe.** Each copy of a handle keeps it
+  good, and the last copy destroys it, as before.
+- **Two threads can drop one store.** The second finds no store.
+  `finish_drops` still returns only after the files are gone.
+
+Three cases in [`test_gc.cc`](sm/sm1/test/test_gc.cc) stall a
+drop while others work, stall the GC's drop under
+`finish_drops`, and fail a drop.
 
 ### 2.37 sm1 wakes all waiting writers on one transaction's end
 
