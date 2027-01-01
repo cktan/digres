@@ -4002,6 +4002,33 @@ hook. So no server can deadlock on it.
 own and joins it. `DEBUG=1 ./nightly.sh tsan-sm1` then reports
 no inversion.
 
+### 1.123 sm1: `keys_drop()` can write to a dropped column family
+
+**Open (P2), found 2027-01-01 at `2a4033c5`, by reading.**
+[keys_drop()](sm/sm1/src/page.cc#L394-L414) has the same
+unlocked write race as issue 1.121 (`page_drop()`), which was
+filed before `2a4033c5` added `keys_drop()`.
+
+`DROP INDEX` of an LSM index calls `keys_drop()` from
+`sm1::on_commit()`, after the commit has released the table
+lock. `keys_drop()` looks up `storeid` with `db_store()` and
+calls `drop_range()` (`st.rdb->Write()` with `DeleteRange`)
+without holding a lock on the store:
+
+1. Session 1 commits `DROP INDEX` on an LSM index and enters
+   `keys_drop()`, which reads `st` from `db_store()`.
+2. Session 2 runs `DROP TABLE` on the same table (or GC runs)
+   and `finish_drops()` drops the column family under store X.
+3. Session 1 writes `DeleteRange` to the dropped column family
+   in `drop_range()`. RocksDB fails the write group, which can
+   abort the process when commit records share the group.
+
+**What closes it.** Guard `keys_drop()` against a concurrent
+store drop the same way issue 1.121 guards `page_drop()`
+outside a transaction (hold store IX across the lookup and the
+`DeleteRange`, or treat a store being dropped as success), and
+add a test forcing the drop between lookup and write.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
