@@ -3343,6 +3343,25 @@ no make target builds ty with it. By hand, it reports the old
 code and not the new. mvcc, sm and `rel` do not parse such a
 text.
 
+### 1.104 The store drop test can hang if the sweep starts late
+
+**Open (P3), reproduced twice on 2026-12-31 at `f864203c`.**
+The test for the drop delay in issue 1.101 can hang after
+`REQUIRE` fails in [`test_gc.cc`](sm/sm1/test/test_gc.cc#L1166).
+
+1. Delay the GC worker for 11 s just before it calls
+   `test_gc_in_sweep()` in [`gc.cc`](sm/sm1/src/gc.cc#L483).
+2. Run the debug test `a drop waits for no CF:txn sweep`.
+
+The test waits 10 s for `in_sweep`. On timeout, `REQUIRE` ends
+the test before it signals `go_on` or joins the worker. The
+test destroys both promises and `fired` while the hook still
+holds references to them. An external timeout stopped both runs.
+
+**What closes it.** Use a scope guard to signal `go_on` and
+join the worker before the captured variables go out of scope.
+With the delay, the test must report the failure and exit.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
