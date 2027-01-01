@@ -16,6 +16,7 @@
 #include "ty_datetime.h"
 #include "ty_tochar.h"
 #include "dch.h"
+#include "utf8.h"
 
 using namespace ty_internal::dch;
 
@@ -161,11 +162,6 @@ struct first_t {
 };
 const first_t k_first;
 
-/* The bytes of the UTF-8 character that begins with byte b: 1 to 4. */
-inline size_t char_len(unsigned char b) {
-  return b < 0x80 ? 1 : (b & 0xe0) == 0xc0 ? 2 : (b & 0xf0) == 0xe0 ? 3 : 4;
-}
-
 /* Whether the end - p bytes at p begin with the len at s. */
 inline bool starts(const char *p, const char *end, const char *s, size_t len) {
   return (size_t)(end - p) >= len && 0 == memcmp(p, s, len);
@@ -232,7 +228,7 @@ inline void add_char(ty_dch_format_t *f, const char *p, size_t n,
 
 /* The bytes of the character at p, no more than remain. */
 inline size_t char_at(const char *p, const char *end) {
-  size_t n = char_len((unsigned char)*p);
+  size_t n = ty_internal::utf8_len((unsigned char)*p);
 
   return n > (size_t)(end - p) ? (size_t)(end - p) : n;
 }

@@ -657,11 +657,15 @@ struct compiler_t {
 
   /* Whether s is a name a parameter or a local may have. */
   static bool is_identifier(const std::string &s) {
-    if (s.empty() || !(isalpha((unsigned char)s[0]) || '_' == s[0])) {
+    // ASCII alone: isalpha() would follow the process's locale.
+    auto letter = [](char c) {
+      return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || '_' == c;
+    };
+    if (s.empty() || !letter(s[0])) {
       return false;
     }
     for (char c : s) {
-      if (!(isalnum((unsigned char)c) || '_' == c)) {
+      if (!(letter(c) || ('0' <= c && c <= '9'))) {
         return false;
       }
     }

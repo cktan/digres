@@ -14,6 +14,7 @@
 #include "error.h"
 #include "text_raw.h"
 #include "ty_text.h"
+#include "utf8.h"
 
 namespace {
 
@@ -211,19 +212,10 @@ int parse_spec(const char **p, const char *end, ty_format_spec_t *spec) {
   return 0;
 }
 
-/* The bytes of the UTF-8 character that begins with byte b: 1 to 4. */
-inline size_t char_len(unsigned char b) {
-  return (b & 0x80) == 0      ? 1
-         : (b & 0xe0) == 0xc0 ? 2
-         : (b & 0xf0) == 0xe0 ? 3
-         : (b & 0xf8) == 0xf0 ? 4
-                              : 1;
-}
-
 /* The error of a letter that is not s, I or L: the character at p. */
 int unrecognized(const char *p, const char *end) {
   char msg[64];
-  size_t n = char_len((unsigned char)*p);
+  size_t n = ty_internal::utf8_len((unsigned char)*p);
 
   if ((size_t)(end - p) < n) {
     n = (size_t)(end - p);

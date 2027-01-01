@@ -20,6 +20,7 @@
 #include "error.h"
 #include "ty_datetime.h"
 #include "ty_tochar.h"
+#include "utf8.h"
 
 using namespace ty_internal::dch;
 
@@ -66,8 +67,7 @@ const char *const k_rm_lower[] = {"xii", "xi", "x",    "ix", "viii",
 /* The bytes of the UTF-8 character at s, 1 at the end; fewer than its first
  * byte says if the text ends inside it. */
 inline int mblen_at(const char *s) {
-  unsigned char b = (unsigned char)*s;
-  int len = b < 0x80 ? 1 : (b & 0xe0) == 0xc0 ? 2 : (b & 0xf0) == 0xe0 ? 3 : 4;
+  const int len = static_cast<int>(ty_internal::utf8_len((unsigned char)*s));
 
   for (int i = 1; i < len; i++) {
     if ('\0' == s[i]) {

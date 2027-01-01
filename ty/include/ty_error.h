@@ -23,7 +23,8 @@ typedef enum ty_errnum_t {
   TY_ERR_NOMEM = 2,   /* the alloc function returned NULL */
 
   /*
-   * An exception reached a call's catch-all, which means a bug.
+   * An exception reached a call's catch-all, which means a bug. Also
+   * the system gave no random bytes, for a uuid.
    */
   TY_ERR_EXCEPTION = 3,
 

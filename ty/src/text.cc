@@ -14,21 +14,13 @@
 
 #include "error.h"
 #include "mem.h"
+#include "utf8.h"
 
 namespace {
 
-/* The bytes of the character that begins with byte b: 1 to 4. */
-inline size_t clen(unsigned char b) {
-  return (b & 0x80) == 0      ? 1
-         : (b & 0xe0) == 0xc0 ? 2
-         : (b & 0xf0) == 0xe0 ? 3
-         : (b & 0xf8) == 0xf0 ? 4
-                              : 1;
-}
-
 /* The place after the character at p, but not past end. */
 inline const char *next_char(const char *p, const char *end) {
-  size_t n = clen((unsigned char)*p);
+  size_t n = ty_internal::utf8_len((unsigned char)*p);
 
   return (size_t)(end - p) < n ? end : p + n;
 }

@@ -736,6 +736,10 @@ int ty_chunk_build(const ty_chunk_desc_t &desc,
       }
       keys[i] = std::string(values[i].key);
       hashes.insert(values[i].hash);
+    } else if (varlena && !is_varlena(d)) {
+      // Refused here: the chunk would build, and then not open.
+      return ty_internal::set_error(TY_ERR_INVALID,
+                                    "chunk: a value that is not a varlena");
     } else {
       // The key is of the value: a varlena's data, past its header.
       if (desc.key(desc.ctx, varlena ? payload(d) : d, keys[i]) != 0) {

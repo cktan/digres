@@ -879,6 +879,23 @@ TEST_CASE("a chunk of a few tiny varlenas reads back") {
   }
 }
 
+// Verify that the build refuses a value that is no whole varlena: it built
+// a chunk that did not open, when the row was gone from the row store.
+// 1. A header longer than the value, one shorter, and an empty value.
+// 2. Each one alone among good values is TY_ERR_INVALID.
+TEST_CASE("a chunk is not built of a badly made varlena") {
+  const std::string good = make_varlena("abc");
+  std::string longer = good, shorter = good + "x";
+  longer.pop_back();
+  for (const std::string &bad : {longer, shorter, std::string()}) {
+    CAPTURE(bad.size());
+    std::vector<std::string> d = {good, bad, good};
+    ty_chunk_built_t b;
+    CHECK(-1 == ty_chunk_build(column(type_text), values(d), b));
+    CHECK(TY_ERR_INVALID == ty_errnum());
+  }
+}
+
 // Verify that a badly made chunk, whose CRC32C is right, fails to open.
 // 1. Plain int4: a value cut short; a flag byte that is none; a null row
 //    that is not zeros; another type's width.
