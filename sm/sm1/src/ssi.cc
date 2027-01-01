@@ -321,17 +321,19 @@ void index_commit_ts(db_t *db, ssi_node_t *n) {
 }
 
 /*
- * Whether committed node n can matter to no transaction now or later, where
- * no live snapshot is older than watermark.
- * 1. One that ended at or below the watermark overlaps none.
- * 2. One that wrote nothing can only be a T1, whose T3 committed at or
+ * Whether node n can matter to no transaction now or later, where no live
+ * snapshot is older than watermark.
+ * 1. One that a session still holds can: the session reads it at its end.
+ *    The watermark does not tell, as it can be that node's own snapshot.
+ * 2. One that ended at or below the watermark overlaps none.
+ * 3. One that wrote nothing can only be a T1, whose T3 committed at or
  *    before its snapshot. The T2 between them overlaps that T3, so its
  *    snapshot is older still: below the watermark there is none. Its end,
  *    visible_ts + 1, would wait for the next write (ISSUE.md 1.113).
  */
 bool past(const ssi_node_t *n, uint64_t watermark) {
-  return n->end_ts <= watermark ||
-         (n->read_only && n->snapshot_ts <= watermark);
+  return n->ended && (n->end_ts <= watermark ||
+                      (n->read_only && n->snapshot_ts <= watermark));
 }
 
 /* Unlink node from every index and free it, with ssi_mu held. */
@@ -717,6 +719,9 @@ void ssi_end(sm1::session_t *s) {
     // An aborted node constrains nobody: free it now.
     if (!s->ssi->committed) {
       free_node(s->db, s->ssi);
+    } else {
+      // From now on a cleanup, any session's, may free it.
+      s->ssi->ended = true;
     }
     // Detach the node from the session.
     s->ssi = nullptr;
@@ -794,7 +799,7 @@ void ssi_cleanup(db_t *db) {
   // Collect committed nodes the watermark has passed.
   std::vector<ssi_node_t *> done;
   for (ssi_node_t *n : db->ssi_nodes) {
-    if (n->committed && past(n, watermark)) {
+    if (past(n, watermark)) {
       done.push_back(n);
     }
   }

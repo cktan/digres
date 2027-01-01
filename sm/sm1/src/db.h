@@ -163,6 +163,7 @@ struct ssi_node_t {
   uint64_t snapshot_ts = 0;
   uint64_t xid = 0;       /* 0 while it has written nothing */
   bool committed = false; /* passed its commit check */
+  bool ended = false;     /* committed, and its session let go of it */
   uint64_t end_ts = 0;    /* once committed: when it ended */
   /* Declared read-only, or committed having written nothing. */
   bool read_only = false;

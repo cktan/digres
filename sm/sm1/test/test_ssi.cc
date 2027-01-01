@@ -501,6 +501,29 @@ TEST_CASE("read-only transactions leave nothing where none writes") {
   CHECK(nodes() == 0);
 }
 
+TEST_CASE("a cleanup spares the node of a transaction still ending") {
+  // Verify that another session's cleanup, run between a reader's commit
+  // check and its end, does not free the node the session still uses
+  // (ISSUE.md 1.113).
+  // 1. A reads x, and passes its commit check: its node is committed, and
+  //    the watermark is A's own snapshot, still registered.
+  // 2. Run a cleanup, as another transaction's end does: the node stays.
+  // 3. A commits, and its node goes.
+  ssi_fixture_t f;
+  sm1_internal::db_t *db = f.a->db;
+  REQUIRE(sm1::begin(f.a, SER) == 0);
+  f.read(f.a, "x");
+  REQUIRE(sm1_internal::ssi_precommit(f.a, db->visible_ts.load() + 1) == 0);
+  sm1_internal::ssi_cleanup(db);
+  {
+    std::lock_guard<std::mutex> guard(db->ssi_mu);
+    REQUIRE(db->ssi_nodes.count(f.a->ssi) == 1);
+  }
+  CHECK(finish(f.a) == 0);
+  std::lock_guard<std::mutex> guard(db->ssi_mu);
+  CHECK(db->ssi_nodes.empty());
+}
+
 TEST_CASE("a failed prepare leaves no SSI node behind") {
   // Verify a prepare that fails once the SSI check could pass frees
   // the node: a leaked, committed node never ends (ISSUE.md).
