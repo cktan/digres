@@ -12,6 +12,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -137,6 +138,15 @@ struct aa_temp_undo_t {
   std::string acl;
 };
 
+/*
+ * How to take back one change to the roles, the memberships or the
+ * databases to forget, if the subtransaction at level aborts.
+ */
+struct aa_role_undo_t {
+  int level;
+  std::function<void(aa_session_t *)> undo;
+};
+
 /* An entry to put back at an abort: as it was, or none if it had none. */
 struct aa_restore_t {
   aa_key_t key;
@@ -177,6 +187,9 @@ struct aa_session_t {
   /* What the transaction changed of them, each as it was before, in
    * order: an abort puts them back. */
   std::vector<aa_temp_undo_t> temp_undo;
+  /* The transaction's changes to roles, memberships and dropped_dbs, in
+   * order: a subtransaction's abort takes back its own. */
+  std::vector<aa_role_undo_t> role_undo;
   /* Whether the session holds the objects' commit order, from its
    * aa_commit() to its aa_post_commit() or aa_abort(). */
   bool objects_committing = false;

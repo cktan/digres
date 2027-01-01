@@ -85,7 +85,7 @@ TEST_CASE("roles: create, commit, restart") {
   role.rolpassword = "SCRAM-SHA-256$4096:salt$key:server";
   role.has_validuntil = true;
   role.rolvaliduntil = 123456789;
-  aa_put_role(s1, role);
+  aa_put_role(s1, 1, role);
 
   // 2.
   CHECK(nullptr != find_role(*aa_session_roles(s1), "alice"));
@@ -132,14 +132,14 @@ TEST_CASE("roles: an own commit does not hide another's") {
   // 2.
   REQUIRE(0 == aa_new_oid(s2, &bob.oid));
   bob.rolname = "bob";
-  aa_put_role(s2, bob);
+  aa_put_role(s2, 1, bob);
   REQUIRE(0 == aa_commit(s2));
   REQUIRE(0 == aa_post_commit(s2));
 
   // 3.
   REQUIRE(0 == aa_new_oid(s1, &carol.oid));
   carol.rolname = "carol";
-  aa_put_role(s1, carol);
+  aa_put_role(s1, 1, carol);
   REQUIRE(0 == aa_commit(s1));
   REQUIRE(0 == aa_post_commit(s1));
 
@@ -166,8 +166,8 @@ TEST_CASE("roles: conflict") {
   aa_role_t r2 = r1;
   r1.rolname = "one";
   r2.rolname = "two";
-  aa_put_role(s1, r1);
-  aa_put_role(s2, r2);
+  aa_put_role(s1, 1, r1);
+  aa_put_role(s2, 1, r2);
 
   // 2.
   REQUIRE(0 == aa_commit(s1));
@@ -198,8 +198,8 @@ TEST_CASE("roles: delete") {
   auto roles = aa_roles(h.aa());
   for (const aa_member_t &m : roles->members)
     if (3374 == m.roleid)
-      aa_delete_member(s, m.oid);
-  aa_delete_role(s, 3374);
+      aa_delete_member(s, 1, m.oid);
+  aa_delete_role(s, 1, 3374);
 
   // 2.
   REQUIRE(0 == aa_commit(s));
@@ -241,7 +241,7 @@ TEST_CASE("roles: concurrent readers while snapshots are replaced") {
     aa_object_t obj;
     REQUIRE(0 == aa_new_oid(s, &role.oid));
     role.rolname = "r" + std::to_string(i);
-    aa_put_role(s, role);
+    aa_put_role(s, 1, role);
     obj.dbid = 1;
     obj.objid = 20000 + i;
     obj.classid = AA_CLASS_RELATION;
@@ -257,4 +257,60 @@ TEST_CASE("roles: concurrent readers while snapshots are replaced") {
   for (std::thread &t : readers)
     t.join();
   CHECK(0 == bad.load());
+}
+
+// Verify that a subtransaction's abort undoes its role and membership
+// changes alone, and that the commit writes what is left.
+// 1. Commit two roles and a membership between them.
+// 2. At level 1 add a role. At level 2 delete the membership and the
+//    added role, and add another; abort level 2.
+// 3. Delete the membership at level 2, commit level 2 into level 1, then
+//    abort a new level 2: the delete stays.
+// 4. Delete it at level 2 alone, abort, commit: the membership is there.
+TEST_CASE("roles: a subtransaction's abort undoes its role changes") {
+  home_t h;
+  aa_session_t *s = aa_session_new(h.aa());
+  aa_role_t a, b, c;
+  aa_member_t m;
+
+  // 1.
+  REQUIRE(0 == aa_new_oid(s, &a.oid));
+  REQUIRE(0 == aa_new_oid(s, &b.oid));
+  REQUIRE(0 == aa_new_oid(s, &c.oid));
+  REQUIRE(0 == aa_new_oid(s, &m.oid));
+  a.rolname = "a";
+  b.rolname = "b";
+  c.rolname = "c";
+  m.roleid = a.oid;
+  m.member = b.oid;
+  m.grantor = AA_BOOTSTRAP_SUPERUSER;
+  aa_put_role(s, 1, a);
+  aa_put_role(s, 1, b);
+  aa_put_member(s, 1, m);
+  REQUIRE(0 == aa_commit(s));
+  REQUIRE(0 == aa_post_commit(s));
+  const size_t members = aa_roles(h.aa())->members.size();
+
+  // 2.
+  aa_put_role(s, 1, c);
+  aa_delete_member(s, 2, m.oid);
+  aa_delete_role(s, 2, c.oid);
+  aa_subabort(s, 2);
+  CHECK(members == aa_session_roles(s)->members.size());
+  CHECK(nullptr != find_role(*aa_session_roles(s), "c"));
+
+  // 3.
+  aa_delete_member(s, 2, m.oid);
+  aa_subcommit(s, 2);
+  aa_subabort(s, 2);
+  CHECK(members - 1 == aa_session_roles(s)->members.size());
+  REQUIRE(0 == aa_abort(s));
+
+  // 4.
+  aa_delete_member(s, 2, m.oid);
+  aa_subabort(s, 2);
+  REQUIRE(0 == aa_commit(s));
+  REQUIRE(0 == aa_post_commit(s));
+  CHECK(members == aa_roles(h.aa())->members.size());
+  aa_session_free(s);
 }

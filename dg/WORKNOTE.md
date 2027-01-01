@@ -15359,3 +15359,13 @@ measures of the moves into ty, steps 458 to 464.
   again.
 - **Test**: `test/long_value.sh`, sourced by `server.sh`, with a
   restart.
+
+## 571. A rolled-back DROP OWNED keeps its role memberships
+
+- **Was**: `DROP OWNED BY` in a savepoint that rolled back still
+  deleted the role memberships at commit (issue 1.112 in
+  ISSUE.md).
+- **Now**: aa's role and membership calls take the nesting level,
+  and `aa_subabort()` undoes them. `pg_global.c` passes
+  `GetCurrentTransactionNestLevel()`.
+- **Test**: `test/drop_owned_dead.sh`, sourced by `server.sh`.

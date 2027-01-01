@@ -245,14 +245,14 @@ void pg_global_put_role(HeapTuple tuple, TupleDesc desc) {
   if (role.has_validuntil)
     role.rolvaliduntil =
         DatumGetTimestampTz(values[Anum_pg_authid_rolvaliduntil - 1]);
-  aa_put_role(session_state(), role);
+  aa_put_role(session_state(), GetCurrentTransactionNestLevel(), role);
   /* The session's caches of pg_authid go at its next command. */
   CacheInvalidateCatalog(AuthIdRelationId);
 }
 
 /* Remove the role oid, in the session's transaction. */
 void pg_global_delete_role(Oid oid) {
-  aa_delete_role(session_state(), oid);
+  aa_delete_role(session_state(), GetCurrentTransactionNestLevel(), oid);
   CacheInvalidateCatalog(AuthIdRelationId);
 }
 
@@ -268,14 +268,14 @@ void pg_global_put_member(HeapTuple tuple) {
   member.admin_option = form->admin_option;
   member.inherit_option = form->inherit_option;
   member.set_option = form->set_option;
-  aa_put_member(session_state(), member);
+  aa_put_member(session_state(), GetCurrentTransactionNestLevel(), member);
   /* The session's caches of pg_auth_members go at its next command. */
   CacheInvalidateCatalog(AuthMemRelationId);
 }
 
 /* Remove the membership oid, in the session's transaction. */
 void pg_global_delete_member(Oid oid) {
-  aa_delete_member(session_state(), oid);
+  aa_delete_member(session_state(), GetCurrentTransactionNestLevel(), oid);
   CacheInvalidateCatalog(AuthMemRelationId);
 }
 
@@ -573,7 +573,7 @@ void pg_global_forget(uint64_t dbid, Oid objid) {
 
 /* The database dbid goes: every entry of its with it, after the commit. */
 void pg_global_forget_database(uint64_t dbid) {
-  aa_forget_database(session_state(), dbid);
+  aa_forget_database(session_state(), GetCurrentTransactionNestLevel(), dbid);
   CacheInvalidateCatalog(DatabaseRelationId);
 }
 

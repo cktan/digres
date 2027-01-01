@@ -79,7 +79,8 @@ What was seen:
 ### 3.2 What a savepoint's abort does not undo
 
 Issue 1.96 stated the rule in `aa.h`. The fault proved larger
-than read: digres reaches it by `DROP OWNED`. It is issue 1.112.
+than read: digres reaches it by `DROP OWNED`. It is issue 1.112. It was fixed
+on 2027-01-01.
 
 ### 3.3 Smaller faults
 

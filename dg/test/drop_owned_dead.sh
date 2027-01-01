@@ -81,3 +81,32 @@ oe_left 0 'REASSIGN OWNED and DROP OWNED'
 
 oe_do oe_db 'revoke connect on database oe_db from oe_r' 'drop role oe_r'
 oe_do postgres 'drop table oe_keep' 'drop role oe_other' 'drop database oe_db'
+
+# Verify that a rolled-back DROP OWNED keeps the role memberships it
+# deleted (../ISSUE.md 1.112).
+# 1. dos_b is a member of dos_c, granted by dos_a.
+# 2. Roll the drop back to a savepoint, then by an outer savepoint after
+#    an inner one is released.
+# 3. The membership is still there; a drop that commits removes it.
+oe_do postgres 'create role dos_a' 'create role dos_b' 'create role dos_c' \
+  'grant dos_c to dos_a with admin true' \
+  'grant dos_c to dos_b granted by dos_a'
+
+# dos_left WANT WHAT: the members of dos_c after WHAT.
+dos_left() {
+  local got
+  got=$(local_psql -c "select string_agg(member::regrole::text, ','
+    order by member::regrole::text) from pg_auth_members
+    where roleid = 'dos_c'::regrole" 2>&1)
+  [ "$got" = "$1" ] || fail "savepoint: $2: members $got, not $1"
+}
+
+oe_do postgres 'begin' 'savepoint s' 'drop owned by dos_a' 'rollback to s' \
+  'commit'
+dos_left dos_a,dos_b 'a DROP OWNED rolled back to a savepoint'
+oe_do postgres 'begin' 'savepoint o' 'savepoint i' 'drop owned by dos_a' \
+  'release i' 'rollback to o' 'commit'
+dos_left dos_a,dos_b 'a released DROP OWNED, rolled back outside'
+oe_do postgres 'begin' 'savepoint s' 'drop owned by dos_a' 'release s' 'commit'
+dos_left dos_a 'a committed DROP OWNED'
+oe_do postgres 'drop role dos_b' 'drop role dos_a' 'drop role dos_c'

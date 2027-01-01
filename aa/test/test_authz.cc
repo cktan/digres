@@ -53,11 +53,11 @@ static void make_roles(home_t &h) {
     r.oid = oids[i];
     r.rolname = names[i];
     r.rolsuper = S == oids[i];
-    aa_put_role(s, r);
+    aa_put_role(s, 1, r);
   }
-  aa_put_member(s, grant(16500, B, A, true, true, true));
-  aa_put_member(s, grant(16501, C, B, false, true, false));
-  aa_put_member(s, grant(16502, A, E, true, false, false));
+  aa_put_member(s, 1, grant(16500, B, A, true, true, true));
+  aa_put_member(s, 1, grant(16501, C, B, false, true, false));
+  aa_put_member(s, 1, grant(16502, A, E, true, false, false));
   REQUIRE(0 == aa_commit(s));
   aa_session_free(s);
 }
@@ -158,11 +158,11 @@ TEST_CASE("authz: admin") {
   CHECK(0 == aa_select_best_admin(h.aa(), s, DB, C, B));
 
   // 4.
-  aa_put_member(s, grant(16503, B, E, false, false, true));
+  aa_put_member(s, 1, grant(16503, B, E, false, false, true));
   CHECK(E == aa_select_best_admin(h.aa(), s, DB, E, B));
 
   // 5.
-  aa_put_member(s, grant(16504, B, C, false, false, true));
+  aa_put_member(s, 1, grant(16504, B, C, false, false, true));
   CHECK(aa_is_admin_of_role(h.aa(), s, DB, C, B));
   CHECK(!aa_is_admin_of_role(h.aa(), s, DB, B, B));
   aa_session_free(s);
@@ -299,7 +299,7 @@ TEST_CASE("authz: caches go stale") {
   CHECK(!aa_has_privs_of_role(h.aa(), s1, DB, E, AA_PG_DATABASE_OWNER));
 
   // 2.
-  aa_delete_member(s1, 16500);
+  aa_delete_member(s1, 1, 16500);
   CHECK(!aa_has_privs_of_role(h.aa(), s1, DB, A, B));
 
   // 3.
@@ -307,7 +307,7 @@ TEST_CASE("authz: caches go stale") {
   CHECK(aa_has_privs_of_role(h.aa(), s1, DB, A, B));
 
   // 4.
-  aa_delete_member(s2, 16500);
+  aa_delete_member(s2, 1, 16500);
   REQUIRE(0 == aa_commit(s2));
   CHECK(!aa_has_privs_of_role(h.aa(), s1, DB, A, B));
   CHECK(!aa_has_privs_of_role(h.aa(), s1, DB, E, AA_PG_DATABASE_OWNER));
@@ -445,7 +445,7 @@ TEST_CASE("authz: a host's object's mask, kept") {
   CHECK(!aa_kept_mask(s, AA_CLASS_RELATION, 1000, A, &all));
 
   // 3.
-  aa_delete_member(s, 16500);
+  aa_delete_member(s, 1, 16500);
   CHECK(!aa_kept_mask(s, proc, 1000, A, &all));
   REQUIRE(0 == aa_abort(s));
   CHECK(!aa_kept_mask(s, proc, 1000, A, &all));
@@ -453,7 +453,7 @@ TEST_CASE("authz: a host's object's mask, kept") {
   CHECK(aa_kept_mask(s, proc, 1000, A, &all));
 
   // 4.
-  aa_delete_member(s2, 16500);
+  aa_delete_member(s2, 1, 16500);
   REQUIRE(0 == aa_commit(s2));
   CHECK(!aa_kept_mask(s, proc, 1000, A, &all));
 
@@ -465,7 +465,7 @@ TEST_CASE("authz: a host's object's mask, kept") {
 
   // 6.
   CHECK(!aa_kept_mask(s, proc, 1000, A, &all));
-  aa_put_member(s2, grant(16500, B, A, true, true, true));
+  aa_put_member(s2, 1, grant(16500, B, A, true, true, true));
   REQUIRE(0 == aa_commit(s2));
   aa_keep_mask(s, proc, 1000, A, AA_EXECUTE);
   CHECK(!aa_kept_mask(s, proc, 1000, A, &all));

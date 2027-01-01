@@ -188,7 +188,7 @@ TEST_CASE("objects: a change says its class") {
   CHECK(!moved.namespaces);
 
   // 5.
-  aa_forget_database(s1, 1);
+  aa_forget_database(s1, 1, 1);
   commit(s1);
   REQUIRE(aa_objects_moved(s2, 1, &moved));
   CHECK(moved.databases);
@@ -505,7 +505,7 @@ TEST_CASE("objects: forget") {
 
   // 2.
   aa_forget_object(s, 1, aa_key_t(1, 20000));
-  aa_forget_database(s, 2);
+  aa_forget_database(s, 1, 2);
 
   // 3.
   commit(s);
@@ -694,7 +694,7 @@ TEST_CASE("objects: a dropped database has many pages") {
   REQUIRE(3003 == aa_objects(h.aa())->size());
 
   // 2.
-  aa_forget_database(s, 2);
+  aa_forget_database(s, 1, 2);
   commit(s);
   aa_session_free(s);
   check();
@@ -1115,7 +1115,7 @@ static aa_oid_t new_role(aa_session_t *s, const char *name) {
 
   REQUIRE(0 == aa_new_oid(s, &r.oid));
   r.rolname = name;
-  aa_put_role(s, r);
+  aa_put_role(s, 1, r);
   commit(s);
   return r.oid;
 }
@@ -1146,7 +1146,7 @@ TEST_CASE("objects: a dropped role and a name of it conflict") {
   // 1.
   aa_oid_t owner = new_role(s1, "owner");
   aa_set_object(s1, 1, table(20000, owner));
-  aa_delete_role(s2, owner);
+  aa_delete_role(s2, 1, owner);
   commit(s2);
   conflicts(s1);
   CHECK(!aa_find_object(h.aa(), NULL, aa_key_t(1, 20000), &o));
@@ -1156,13 +1156,13 @@ TEST_CASE("objects: a dropped role and a name of it conflict") {
   t.has_acl = true;
   t.acl = aa_acl_text({{grantee, AA_BOOTSTRAP_SUPERUSER, AA_SELECT}});
   aa_set_object(s1, 1, t);
-  aa_delete_role(s2, grantee);
+  aa_delete_role(s2, 1, grantee);
   commit(s2);
   conflicts(s1);
 
   // 2.
   aa_oid_t late = new_role(s1, "late");
-  aa_delete_role(s2, late);
+  aa_delete_role(s2, 1, late);
   aa_set_object(s1, 1, table(20002, late));
   commit(s1);
   conflicts(s2);
@@ -1176,23 +1176,23 @@ TEST_CASE("objects: a dropped role and a name of it conflict") {
   m.roleid = group;
   m.member = user;
   m.grantor = AA_BOOTSTRAP_SUPERUSER;
-  aa_put_member(s1, m);
-  aa_delete_role(s2, user);
+  aa_put_member(s1, 1, m);
+  aa_delete_role(s2, 1, user);
   commit(s2);
   conflicts(s1);
 
   // 4.
   aa_oid_t user2 = new_role(s1, "user2");
-  aa_delete_role(s2, user2);
+  aa_delete_role(s2, 1, user2);
   REQUIRE(0 == aa_new_oid(s1, &m.oid));
   m.member = user2;
-  aa_put_member(s1, m);
+  aa_put_member(s1, 1, m);
   commit(s1);
   conflicts(s2);
   CHECK(nullptr != find_role(*aa_roles(h.aa()), "user2"));
 
   // 5.
-  aa_delete_role(s2, new_role(s1, "free"));
+  aa_delete_role(s2, 1, new_role(s1, "free"));
   commit(s2);
   CHECK(nullptr == find_role(*aa_roles(h.aa()), "free"));
   aa_session_free(s1);
@@ -1296,7 +1296,7 @@ TEST_CASE("objects: a role's drop keeps no commit order") {
 
   // 1.
   aa_oid_t a = new_role(s1, "a");
-  aa_delete_role(s1, a);
+  aa_delete_role(s1, 1, a);
   REQUIRE(0 == aa_commit(s1));
   REQUIRE(settles(h.aa()));
   aa_session_free(s1);
@@ -1305,8 +1305,8 @@ TEST_CASE("objects: a role's drop keeps no commit order") {
   s1 = aa_session_new(h.aa());
   aa_session_t *s2 = aa_session_new(h.aa());
   aa_oid_t b = new_role(s1, "b");
-  aa_delete_role(s1, b);
-  aa_delete_role(s2, b);
+  aa_delete_role(s1, 1, b);
+  aa_delete_role(s2, 1, b);
   REQUIRE(0 == aa_commit(s2));
   CHECK(-1 == aa_commit(s1));
   aa_session_free(s1);
@@ -1341,18 +1341,18 @@ TEST_CASE("objects: a drop fails no unrelated role change") {
   m.roleid = g;
   m.member = u;
   m.grantor = AA_BOOTSTRAP_SUPERUSER;
-  aa_put_member(s1, m);
+  aa_put_member(s1, 1, m);
   commit(s1);
 
   // 2.
   aa_role_t x;
   REQUIRE(0 == aa_new_oid(s1, &x.oid));
   x.rolname = "x";
-  aa_put_role(s1, x);
+  aa_put_role(s1, 1, x);
 
   // 3.
-  aa_delete_member(s2, m.oid);
-  aa_delete_role(s2, u);
+  aa_delete_member(s2, 1, m.oid);
+  aa_delete_role(s2, 1, u);
   commit(s2);
 
   // 4.

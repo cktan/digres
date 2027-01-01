@@ -22,7 +22,7 @@ static aa_role_t add_role(home_t &h, const char *name, const char *secret) {
   role.has_password = NULL != secret;
   if (NULL != secret)
     role.rolpassword = secret;
-  aa_put_role(s, role);
+  aa_put_role(s, 1, role);
   REQUIRE(0 == aa_commit(s));
   aa_session_free(s);
   return role;
@@ -114,7 +114,7 @@ TEST_CASE("auth: secret") {
   aa_session_t *s = aa_session_new(h.aa());
   alice.has_validuntil = true;
   alice.rolvaliduntil = 1000;
-  aa_put_role(s, alice);
+  aa_put_role(s, 1, alice);
   REQUIRE(0 == aa_commit(s));
   aa_session_free(s);
   CHECK(aa_role_secret(h.aa(), "alice", 1000, &secret, &why));

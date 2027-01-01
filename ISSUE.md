@@ -3650,11 +3650,12 @@ only passes it on.
 
 ### 1.112 aa: a savepoint's rollback keeps a dropped membership
 
-**In progress (P2), found 2027-01-01, reproduced in SQL.** `DROP OWNED
-BY` deletes the role memberships that the role granted, and digres
-allows it in a transaction block. aa's role and membership changes
-carry no nesting level, so `aa_subabort()` keeps them. The
-session then commits a deletion that it rolled back.
+**Fixed 2027-01-01 (was P2), found 2027-01-01, reproduced in
+SQL.** `DROP OWNED BY` deletes the role memberships that the role
+granted, and digres allows it in a transaction block. aa's role
+and membership changes carried no nesting level, so
+`aa_subabort()` kept them. The session then committed a deletion
+that it had rolled back.
 
 ```sql
 CREATE ROLE a; CREATE ROLE b; CREATE ROLE c;
@@ -3667,10 +3668,12 @@ ROLLBACK TO s;
 COMMIT;                  -- b is no longer a member of c
 ```
 
-**What closes it.** Give the role and membership changes a level,
-and undo them in `aa_subabort()`, as the objects' changes are.
-To refuse such a change is not enough: `DROP OWNED` must work in a
-savepoint.
+**Fix.** The calls that change a role, a membership or a database
+to forget take the nesting level. aa keeps how to take back each
+change, and `aa_subabort()` does so for its level.
+
+**Tests.** `test_roles.cc` in aa, and `drop_owned_dead.sh` in dg.
+sm cannot express it: it has no roles.
 
 ### 1.113 sm1: SERIALIZABLE reads take memory with no limit
 

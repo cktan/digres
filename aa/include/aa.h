@@ -259,18 +259,18 @@ int aa_new_oid(aa_session_t *s, aa_oid_t *out);
 /*
  * Role DDL: add or replace a role or a membership, or remove one by
  * oid, in the session's transaction; it sees them at once, and every
- * other session after aa_commit(). These carry no nesting level:
- * aa_subabort() does not undo them (ISSUE.md 1.112).
+ * other session after aa_commit(). level is the subtransaction's
+ * nesting level, which aa_subabort() at that level undoes.
  */
-void aa_put_role(aa_session_t *s, const aa_role_t &role);
-void aa_delete_role(aa_session_t *s, aa_oid_t oid);
+void aa_put_role(aa_session_t *s, int level, const aa_role_t &role);
+void aa_delete_role(aa_session_t *s, int level, aa_oid_t oid);
 /*
  * A caller of aa_delete_role() checks first that nothing depends on the
  * role, after aa_object_settled(): aa_commit() then fails with
  * AA_ERR_CONFLICT if a later commit made something depend on it.
  */
-void aa_put_member(aa_session_t *s, const aa_member_t &member);
-void aa_delete_member(aa_session_t *s, aa_oid_t oid);
+void aa_put_member(aa_session_t *s, int level, const aa_member_t &member);
+void aa_delete_member(aa_session_t *s, int level, aa_oid_t oid);
 
 /*
  * The entry of the object key as the session sees it, with its
@@ -302,10 +302,10 @@ void aa_forget_object(aa_session_t *s, int level, const aa_key_t &key);
 int aa_object_settled(aa_session_t *s);
 
 /*
- * Remove every entry of the database dbid, after the commit. aa_subabort()
- * does not undo it: call it outside a subtransaction alone.
+ * Remove every entry of the database dbid, after the commit, at the
+ * subtransaction's nesting level, which aa_subabort() at that level undoes.
  */
-void aa_forget_database(aa_session_t *s, uint64_t dbid);
+void aa_forget_database(aa_session_t *s, int level, uint64_t dbid);
 
 /*
  * A temporary object's owner and ACL: the session's alone, never

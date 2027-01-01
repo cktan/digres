@@ -25,6 +25,7 @@
  *    entries.
  */
 #include <algorithm>
+#include <optional>
 
 #include "aa_internal.h"
 
@@ -216,13 +217,47 @@ static void delete_by_oid(std::vector<T> &rows, aa_oid_t oid) {
              rows.end());
 }
 
+/*
+ * Keep the row oid of the working roles' table rows, or that there is
+ * none, to put back if the subtransaction at level aborts.
+ */
+template <typename T>
+static void keep_row(aa_session_t *s, int level,
+                     std::vector<T> aa_roles_t::*rows, aa_oid_t oid) {
+  std::optional<T> old;
+
+  for (const T &r : working(s).*rows)
+    if (r.oid == oid)
+      old = r;
+  s->role_undo.push_back({level, [rows, oid, old](aa_session_t *ss) {
+                            std::vector<T> &to = (*ss->working).*rows;
+                            if (old)
+                              put_by_oid(to, *old);
+                            else
+                              delete_by_oid(to, oid);
+                          }});
+}
+
 /* Add or replace a role, in the session's transaction. */
-void aa_put_role(aa_session_t *s, const aa_role_t &role) {
+void aa_put_role(aa_session_t *s, int level, const aa_role_t &role) {
+  keep_row(s, level, &aa_roles_t::roles, role.oid);
   put_by_oid(working(s).roles, role);
 }
 
 /* Remove the role oid, in the session's transaction. */
-void aa_delete_role(aa_session_t *s, aa_oid_t oid) {
+void aa_delete_role(aa_session_t *s, int level, aa_oid_t oid) {
+  /* The row first: its undo runs after that of the epoch below. */
+  keep_row(s, level, &aa_roles_t::roles, oid);
+  auto had = s->drop_epochs.find(oid);
+  std::optional<uint64_t> epoch;
+  if (s->drop_epochs.end() != had)
+    epoch = had->second;
+  s->role_undo.push_back({level, [oid, epoch](aa_session_t *ss) {
+                            if (epoch)
+                              ss->drop_epochs[oid] = *epoch;
+                            else
+                              ss->drop_epochs.erase(oid);
+                          }});
   /* What another commits after this epoch, the caller's check missed. */
   s->drop_epochs[oid] =
       s->settled ? s->settled_epoch : s->env->objects_epoch.load();
@@ -230,12 +265,14 @@ void aa_delete_role(aa_session_t *s, aa_oid_t oid) {
 }
 
 /* Add or replace a membership, in the session's transaction. */
-void aa_put_member(aa_session_t *s, const aa_member_t &member) {
+void aa_put_member(aa_session_t *s, int level, const aa_member_t &member) {
+  keep_row(s, level, &aa_roles_t::members, member.oid);
   put_by_oid(working(s).members, member);
 }
 
 /* Remove the membership oid, in the session's transaction. */
-void aa_delete_member(aa_session_t *s, aa_oid_t oid) {
+void aa_delete_member(aa_session_t *s, int level, aa_oid_t oid) {
+  keep_row(s, level, &aa_roles_t::members, oid);
   delete_by_oid(working(s).members, oid);
 }
 
@@ -299,7 +336,9 @@ void aa_forget_object(aa_session_t *s, int level, const aa_key_t &key) {
 }
 
 /* The database dbid goes: every entry of its with it, after the commit. */
-void aa_forget_database(aa_session_t *s, uint64_t dbid) {
+void aa_forget_database(aa_session_t *s, int level, uint64_t dbid) {
+  s->role_undo.push_back(
+      {level, [](aa_session_t *ss) { ss->dropped_dbs.pop_back(); }});
   s->dropped_dbs.push_back(dbid);
 }
 
@@ -421,6 +460,9 @@ void aa_subcommit(aa_session_t *s, int level) {
   for (aa_temp_undo_t &u : s->temp_undo)
     if (u.level >= level)
       u.level = level - 1;
+  for (aa_role_undo_t &u : s->role_undo)
+    if (u.level >= level)
+      u.level = level - 1;
 }
 
 /* A subtransaction at level aborts: its changes, the last made, go. */
@@ -429,6 +471,15 @@ void aa_subabort(aa_session_t *s, int level) {
   while (!s->changes.empty() && s->changes.back().level >= level)
     s->changes.pop_back();
   undo_temp(s, level);
+  while (!s->role_undo.empty() && s->role_undo.back().level >= level) {
+    s->role_undo.back().undo(s);
+    s->role_undo.pop_back();
+  }
+  // With no role change left, the session reads the committed roles again.
+  if (s->role_undo.empty()) {
+    s->working.reset();
+    s->base.reset();
+  }
 }
 
 /* An entry's ACL items, or its owner's default ones if it keeps none. */
@@ -877,6 +928,7 @@ int aa_abort(aa_session_t *s) {
   s->version++;
   s->dropped_dbs.clear();
   s->drop_epochs.clear();
+  s->role_undo.clear();
   s->to_restore.clear();
   s->settled = false;
   // The temporary objects' owners and ACLs, as the transaction began.
@@ -978,6 +1030,7 @@ int aa_post_commit(aa_session_t *s) {
   // The temporary objects' owners and ACLs stand: the transaction
   // committed.
   s->temp_undo.clear();
+  s->role_undo.clear();
   if (s->changes.empty() && s->dropped_dbs.empty())
     return 0;
   last = last_changes(s);

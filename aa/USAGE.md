@@ -424,16 +424,16 @@ after the commit.
 // Roles and memberships.
 aa_oid_t oid;
 aa_new_oid(s, &oid);           // a new oid for a role or membership
-aa_put_role(s, role);          // create or update a role
-aa_delete_role(s, oid);
-aa_put_member(s, membership);  // create or update a membership
-aa_delete_member(s, oid);
+aa_put_role(s, level, role);          // create or update a role
+aa_delete_role(s, level, oid);
+aa_put_member(s, level, membership);  // create or update a membership
+aa_delete_member(s, level, oid);
 
 // Owners and ACLs. `level` is the subtransaction nesting level,
 // so that rolling back to a savepoint undoes the change.
 aa_set_object(s, level, obj);       // set owner and/or ACL
 aa_forget_object(s, level, key);    // the object was dropped
-aa_forget_database(s, dbid);        // the database was dropped
+aa_forget_database(s, level, dbid);  // the database was dropped
 aa_set_temp_owner(s, level, objid, owner); // temporary: never saved
 
 // Savepoints.
