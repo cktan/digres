@@ -3620,7 +3620,7 @@ each fraction's key stays within 1% of its target row count.
 
 ### 1.112 aa: a savepoint's rollback keeps a dropped membership
 
-**Open (P2), found 2027-01-01, reproduced in SQL.** `DROP OWNED
+**In progress (P2), found 2027-01-01, reproduced in SQL.** `DROP OWNED
 BY` deletes the role memberships that the role granted, and digres
 allows it in a transaction block. aa's role and membership changes
 carry no nesting level, so `aa_subabort()` keeps them. The
