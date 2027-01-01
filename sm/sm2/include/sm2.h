@@ -1338,7 +1338,8 @@ bool idx_is_tree(const index_t* index);
  * which an insert of the entry waits for. Only an entry in doubt is
  * asked of (../BTREEINDEX.md §9). A leaf left with none in doubt is set all visible,
  * and skipped by the next. removed counts them; an index not a tree
- * has none.
+ * has none. An interrupt that stops the caller's work (sm_should_stop())
+ * ends it between two leaves, with SM_ERR_INTERRUPTED.
  */
 int idx_vacuum(index_t* index,
                const std::function<int(std::string_view, std::string_view)>& dead,

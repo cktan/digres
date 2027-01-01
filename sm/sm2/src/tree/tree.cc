@@ -32,6 +32,7 @@
 
 #include "sm0_codec.h"
 #include "sm2.h"
+#include "sm_sys.h"
 
 #include <algorithm>
 #include <cassert>
@@ -1156,6 +1157,10 @@ int tree_prune(
     return -1;
   }
   for (;;) {
+    // Each page is a change of its own, so the walk can end at any.
+    if (sm_should_stop()) {
+      return sm1::seterr(sm1::SM_ERR_INTERRUPTED, "tree: prune interrupted");
+    }
     uint64_t next = 0;
     bool doubt = false;
     int rc = reap_page(tree, pageid, dead, removed, next, doubt);

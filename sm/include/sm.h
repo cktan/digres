@@ -396,7 +396,9 @@ int sm_session_tag(sm_session_t* session, uint64_t tag);
  * so the log files that held their writes are deleted, and the
  * next open has less to replay. SQL's CHECKPOINT. No commit needs
  * it to be durable. Needs no transaction. It waits for the
- * flushes, and cannot be cut short.
+ * flushes. An interrupt that stops work (sm_should_stop()) fails
+ * it with SM_ERR_INTERRUPTED before the next table's flush; those
+ * flushed stay so.
  */
 int sm_checkpoint(sm_session_t* session);
 
@@ -2180,8 +2182,10 @@ int sm_tbl_probes(sm_tbl_t* tbl, uint64_t* n);
  * dropped. Each tree's dead entries go too, and a leaf with none
  * in doubt is set all visible (../BTREEINDEX.md §9). SQL's VACUUM.
  * It waits for the compaction, seconds for a table of hundreds of
- * megabytes, and cannot be cut short; the handle's lock keeps DDL
- * out meanwhile.
+ * megabytes; the handle's lock keeps DDL out meanwhile. An
+ * interrupt that stops work (sm_should_stop()) fails it with
+ * SM_ERR_INTERRUPTED: the table reads as before, and the next call
+ * does the whole work. The transaction stays active.
  */
 int sm_tbl_compact(sm_tbl_t* tbl);
 

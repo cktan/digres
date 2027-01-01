@@ -8038,16 +8038,16 @@ static void vacuum_table(Oid oid, const char *name, bool skip_locked,
     return;
   }
   /* The store's files are written again: seconds, for a large table. */
-  if (0 != sm_tbl_compact(tbl))
+  if (0 != waiting([&] { return sm_tbl_compact(tbl); }))
     sm_error("vacuum a table");
 }
 
 /*
  * VACUUM: each table rels names, or with none every table in sm, its store
  * compacted (sm_tbl_compact()), so a lookup visits one sorted run and the
- * versions no reader needs are dropped.  skip_locked is SKIP_LOCKED.  sm
- * does not stop inside a table: a cancel or a timeout is acted on as the
- * table ends.
+ * versions no reader needs are dropped.  skip_locked is SKIP_LOCKED.  A
+ * cancel or a timeout ends sm's work on a table (waiting()); one that comes
+ * as a table ends is acted on before the next.
  */
 void smstore_vacuum(List *rels, bool skip_locked) {
   ListCell *l;
@@ -8070,11 +8070,16 @@ void smstore_vacuum(List *rels, bool skip_locked) {
 
 /*
  * CHECKPOINT: every memtable of the session's database flushed
- * (sm_checkpoint()), so the log files that held their writes go.
+ * (sm_checkpoint()), so the log files that held their writes go.  A cancel
+ * or a timeout ends it between two tables (waiting()); one that comes in
+ * the last flush is acted on after it.
  */
 void smstore_checkpoint(void) {
-  if (0 != sm_checkpoint(session()))
+  sm_session_t *s = session();
+
+  if (0 != waiting([&] { return sm_checkpoint(s); }))
     sm_error("checkpoint");
+  CHECK_FOR_INTERRUPTS();
 }
 
 /*

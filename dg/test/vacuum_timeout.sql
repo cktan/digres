@@ -2,10 +2,10 @@
 -- they can be vacuumed after it (ISSUE.md, dg issue 113).
 -- 1. Make two tables of 20000 rows, in a schema of this session's own.
 -- 2. VACUUM the first, named 100 times, with a statement_timeout of 1 ms. It
---    fails: sm does not stop inside a table, so digres acts on the timeout
---    as one ends. A busy machine can fire the timer some milliseconds late,
---    after a VACUUM of a few tables has ended (dg issue 146), but not one of
---    100. It is one table, as the open of another looks for a timeout too.
+--    fails, in a table or as one ends. A busy machine can fire the timer
+--    some milliseconds late, after a VACUUM of a few tables has ended (dg
+--    issue 146), but not one of 100. It is one table, as the open of another
+--    looks for a timeout too.
 --    The timeout is the transaction's own, so it cuts short no statement
 --    but VACUUM. The check after the last table is vacuum_timeout.sh's.
 -- 3. With no timeout, VACUUM of both ends, and each has its rows.

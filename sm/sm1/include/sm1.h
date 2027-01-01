@@ -1318,13 +1318,17 @@ int probes(session_t* session, uint64_t storeid, uint64_t& out);
  * Compact the store: flush its memtables, then merge every level
  * into its bottom one, so a point lookup visits one sorted run,
  * and the GC filter meets every version. It waits for the
- * compaction, seconds for a store of hundreds of megabytes, and
- * cannot be cut short; other stores' compactions go on meanwhile.
- * Needs no transaction, as sm1::approxsize(); the caller keeps the
- * store from being dropped until it returns.
+ * compaction, seconds for a store of hundreds of megabytes; other
+ * stores' compactions go on meanwhile. An interrupt that stops the
+ * caller's work (sm_should_stop()) ends the compaction at the next
+ * key: the store reads as before, and a later call does the whole
+ * work. Two parts are waited out: the flush, and another compaction
+ * that this one waits behind. Needs no transaction, as
+ * sm1::approxsize(); the caller keeps the store from being dropped
+ * until it returns.
  *
  * Errors: SM_ERR_NOTFOUND (no such store), SM_ERR_INVALID,
- * SM_ERR_PREPARED, SM_ERR_IO.
+ * SM_ERR_PREPARED, SM_ERR_INTERRUPTED, SM_ERR_IO.
  */
 int compact(session_t* session, uint64_t storeid);
 
@@ -1334,10 +1338,13 @@ int compact(session_t* session, uint64_t storeid);
  * the next open replays only what is written after it. SQL's
  * CHECKPOINT. No commit needs it to be durable. It waits for the
  * flushes, up to a second or so for each store with a full
- * memtable, and cannot be cut short. Needs no transaction, as
+ * memtable. An interrupt that stops the caller's work
+ * (sm_should_stop()) ends it before the next store's flush; the
+ * stores flushed stay so. Needs no transaction, as
  * sm1::approxsize().
  *
- * Errors: SM_ERR_INVALID, SM_ERR_PREPARED, SM_ERR_IO.
+ * Errors: SM_ERR_INVALID, SM_ERR_PREPARED, SM_ERR_INTERRUPTED,
+ * SM_ERR_IO.
  */
 int checkpoint(session_t* session);
 

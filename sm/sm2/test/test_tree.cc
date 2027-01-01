@@ -17,6 +17,7 @@
 #include "../src/tree/tree.h"
 
 #include "sm0_codec.h"
+#include "sm_sys.h"
 
 #include <algorithm>
 #include <atomic>
@@ -482,6 +483,40 @@ TEST_CASE("tree: prune removes the entries it is told to, leaf by leaf") {
                   },
                   removed));
   CHECK(sm1::SM_ERR_IO == sm1::errnum());
+}
+
+TEST_CASE("tree: prune stops between two leaves for an interrupt") {
+  // Verify an interrupt ends a prune part way, with the tree whole, and
+  // the next prune does the rest.
+  // 1. Fill a tree of several leaves with 3,000 keys.
+  // 2. Prune every key, and raise an interrupt as the first is judged: the
+  //    first leaf is emptied, and the prune fails, SM_ERR_INTERRUPTED.
+  // 3. The tree checks whole.
+  // 4. Take the interrupt and prune again: the rest of the keys go.
+  db_t d;
+  open_tree_t t(d, 13, 512);
+  REQUIRE(0 == tree_create(t.tree));
+  for (int n = 0; n < 3000; n++) {
+    REQUIRE(0 == tree_insert(t.tree, std::to_string(100000 + n), "v"));
+  }
+  sm_thread_self();
+  size_t first = 0, rest = 0;
+  CHECK(-1 == tree_prune(
+                  t.tree,
+                  [](std::string_view, std::string_view) {
+                    sm_interrupt_self(1);
+                    return 1;
+                  },
+                  first));
+  CHECK(sm1::SM_ERR_INTERRUPTED == sm1::errnum());
+  CHECK(1u == sm_take(1));
+  CHECK(first > 0);
+  CHECK(first < 3000);
+  REQUIRE_MESSAGE(0 == tree_check(t.tree), std::string(sm1::errmsg()));
+  REQUIRE(0 == tree_prune(
+                   t.tree, [](std::string_view, std::string_view) { return 1; },
+                   rest));
+  CHECK(3000u == first + rest);
 }
 
 TEST_CASE("tree: prune judges with no latch, and again before it removes") {

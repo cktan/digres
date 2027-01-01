@@ -4140,6 +4140,9 @@ int tbl_reap_leaf(session_t *session, std::shared_ptr<const table_def_t> def,
  *    reap each. A leaf not on the queue is not read.
  * 3. Put a page left with an entry in doubt back, to wait.
  * 4. Compact the store.
+ * An interrupt that stops the caller's work ends it between two pages, or
+ * in the compaction, with SM_ERR_INTERRUPTED. The pages not reaped go
+ * back on the queue.
  */
 int tbl_compact(table_t *table) {
   // Each tree's dead entries go: an entry whose row, settled, is gone
@@ -4180,8 +4183,12 @@ int tbl_compact(table_t *table) {
       bool doubt = false;
       size_t n = 0;
       // 1 is a page that is no leaf now: page 0 split. Nothing to reap.
-      if (sm2::idx_reap_leaf(table->indexes[i], pages[k].pageid, dead, n,
-                             doubt) < 0) {
+      int rc = sm_should_stop()
+                   ? sm1::seterr(sm1::SM_ERR_INTERRUPTED,
+                                 "compact a table: interrupted")
+                   : sm2::idx_reap_leaf(table->indexes[i], pages[k].pageid,
+                                        dead, n, doubt);
+      if (rc < 0) {
         // The pages not yet read go back: the queue is a hint, but
         // these were found.
         for (size_t j = k; j < pages.size(); j++) {

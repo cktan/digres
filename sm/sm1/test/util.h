@@ -17,7 +17,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <rocksdb/env.h>
+
+#include <condition_variable>
 #include <filesystem>
+#include <mutex>
 #include <set>
 #include <string>
 #include <string_view>
@@ -210,5 +214,47 @@ inline std::vector<uint64_t> lsstore(sm1::session_t *sess) {
   REQUIRE_MESSAGE(sm1::lsstore(sess, out) == 0, sm1::errmsg());
   return out;
 }
+
+/*
+ * While it lives, no compaction of any database runs: each thread of
+ * RocksDB's low priority pool is held, so a compaction stays in its queue.
+ */
+class compaction_hold_t {
+public:
+  /* Hold every thread of env's low priority pool. */
+  explicit compaction_hold_t(rocksdb::Env *env) {
+    int n = env->GetBackgroundThreads(rocksdb::Env::LOW);
+    for (int i = 0; i < n; i++) {
+      env->Schedule(hold, this, rocksdb::Env::LOW);
+    }
+    std::unique_lock<std::mutex> lock(m_mu);
+    m_cv.wait(lock, [&] { return n == m_held; });
+  }
+
+  /* Let the threads go, and wait until they have left this object. */
+  ~compaction_hold_t() {
+    std::unique_lock<std::mutex> lock(m_mu);
+    m_released = true;
+    m_cv.notify_all();
+    m_cv.wait(lock, [&] { return 0 == m_held; });
+  }
+
+private:
+  /* A pool thread's job: wait until the hold ends. */
+  static void hold(void *arg) {
+    auto *self = static_cast<compaction_hold_t *>(arg);
+    std::unique_lock<std::mutex> lock(self->m_mu);
+    self->m_held++;
+    self->m_cv.notify_all();
+    self->m_cv.wait(lock, [&] { return self->m_released; });
+    self->m_held--;
+    self->m_cv.notify_all();
+  }
+
+  std::mutex m_mu;
+  std::condition_variable m_cv;
+  int m_held = 0;          /* the pool's threads in hold() */
+  bool m_released = false; /* the hold has ended */
+};
 
 #endif /* SM1_TEST_UTIL_H */

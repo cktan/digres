@@ -17,11 +17,16 @@
 #include "error.h"
 #include "memcount.h"
 #include "session.h"
+#include "sm_sys.h"
 #include "version.h"
 
+#include <atomic>
 #include <charconv>
+#include <condition_variable>
+#include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <rocksdb/options.h>
@@ -217,7 +222,17 @@ int probes(sm1::session_t *s, uint64_t storeid, uint64_t *out) {
   return 0;
 }
 
-/* sm1::compact, minus the out-of-memory guard. */
+/*
+ * sm1::compact, minus the out-of-memory guard. RocksDB looks at a flag to
+ * know that it is to stop, and only the session's own thread can say
+ * whether an interrupt stops its work, so that thread must not be in it:
+ * 1. Run CompactRange() on a thread of its own.
+ * 2. Wait for it, as sm_wait_work() does.
+ * 3. At an interrupt that stops the work, set the flag. RocksDB ends at
+ *    the next key it merges, and keeps the files it was to replace.
+ * 4. Join the thread. Fail only if the compaction did not end well: one
+ *    that was done as the flag was set has done its work.
+ */
 int compact(sm1::session_t *s, uint64_t storeid) {
   // Require a usable session and a store.
   if (check_session(s, "sm1_compact") != 0) {
@@ -234,8 +249,41 @@ int compact(sm1::session_t *s, uint64_t storeid) {
       rocksdb::BottommostLevelCompaction::kForceOptimized;
   // Other stores' compactions go on meanwhile.
   opt.exclusive_manual_compaction = false;
+  std::atomic<bool> canceled{false};
+  opt.canceled = &canceled;
+
+  // What the two threads share, guarded by mu.
+  std::mutex mu;
+  std::condition_variable cv;
+  bool done = false;
+  rocksdb::Status st;
   // The whole store, its memtables flushed first.
-  rocksdb::Status st = store.rdb->CompactRange(opt, store.cf, nullptr, nullptr);
+  std::thread worker([&] {
+    rocksdb::Status r =
+        store.rdb->CompactRange(opt, store.cf, nullptr, nullptr);
+    std::lock_guard<std::mutex> guard(mu);
+    st = r;
+    done = true;
+    cv.notify_one();
+  });
+  {
+    std::unique_lock<std::mutex> lock(mu);
+    sm_wait_pred_t is_done = [](void *arg) {
+      return *static_cast<bool *>(arg);
+    };
+    if (SM_WAIT_INTERRUPTED ==
+        sm_wait_work(&lock, &cv, is_done, &done, SM_FOREVER)) {
+      canceled = true;
+      if (s->db->test_compact_canceled) {
+        s->db->test_compact_canceled();
+      }
+    }
+  }
+  // It has ended, or ends soon: it reads this function's variables.
+  worker.join();
+  if (canceled && st.IsIncomplete()) {
+    return set_error(sm1::SM_ERR_INTERRUPTED, "compact store: interrupted");
+  }
   if (!st.ok()) {
     return set_status_error(st, "compact store");
   }
@@ -250,6 +298,8 @@ int compact(sm1::session_t *s, uint64_t storeid) {
  *    the store is dropped meanwhile.
  * 2. Flush each column family with no lock held, one after the other.
  *    RocksDB skips an empty memtable, and a dropped family holds no log.
+ * 3. Before each flush, stop if an interrupt says so. What is flushed
+ *    stays so, and the next checkpoint has less to do.
  */
 int checkpoint(sm1::session_t *s) {
   // Require a usable session.
@@ -274,6 +324,9 @@ int checkpoint(sm1::session_t *s) {
     cfs.push_back(store.cf);
   }
   for (rocksdb::ColumnFamilyHandle *cf : cfs) {
+    if (sm_should_stop()) {
+      return set_error(sm1::SM_ERR_INTERRUPTED, "checkpoint: interrupted");
+    }
     rocksdb::Status st = db->rdb->Flush(rocksdb::FlushOptions(), cf);
     if (!st.ok() && !st.IsColumnFamilyDropped()) {
       return set_status_error(st, "checkpoint");

@@ -10043,15 +10043,43 @@ update. Test a table with several required columns.
 
 ### 7.8 sm cannot interrupt a long checkpoint or compaction
 
-**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-01 (was an open proposal)**, filed from
+[SM_REPORT.md](SM_REPORT.md) at `485813cb`. `sm_tbl_compact()`
+ran to its end after a cancel, and so did `sm_checkpoint()`. A
+`CHECKPOINT` then succeeded, and the cancel was lost. A close of
+a database waited for a transaction status sweep, which compacts
+every store.
 
-`sm_checkpoint()` and `sm_tbl_compact()` can run to completion
-after cancellation. The transaction status sweep cannot stop a
-running compaction. The check in dg issue 113 runs between
-tables.
+**Measured** in digres, release build, three runs of each. The
+table has 5,000,000 rows and one more index:
 
-**What closes it.** Honor a stop request during each operation.
-Test that a later checkpoint, compaction or sweep can finish.
+| Statement | Before | After |
+| --- | --: | --: |
+| `VACUUM`, with a `statement_timeout` of 100 ms | 16.4-18.3 s | 130-165 ms |
+| `VACUUM`, with none | 15.8-21.9 s | 9.0-23.4 s |
+
+**Fix.**
+
+- RocksDB stops a compaction for a flag alone, and only the
+  session's thread can judge its interrupts. So `sm1::compact()`
+  ([`stats.cc`](sm/sm1/src/stats.cc)) runs the compaction on a
+  thread of its own, and waits for it by `sm_wait_work()`. An
+  interrupt sets the flag.
+- `sm1::checkpoint()` looks for an interrupt before each flush.
+- `sm3::tbl_compact()` and `tree_prune()` look between the pages
+  that they reap. Pages not reaped go back on the queue.
+- `gc_stop()` cancels a sweep's compaction.
+- digres calls both through `waiting()`
+  ([`dg/WORKNOTE.md`](dg/WORKNOTE.md) step 572).
+
+**What is left.** A cancel waits out one flush, and another
+compaction that this one waits behind: RocksDB looks at the flag
+in neither wait.
+
+**Tests.** `test_stats.cc` and `test_gc.cc` in sm1, `test_tree.cc`
+in sm2 and in sm3, and `dg/test/vacuum_timeout.sh`. Each also runs
+the work again to its end. The mvcc scenarios and the `.rel`
+tests cannot express it: neither has an interrupt.
 
 ### 7.9 fx needs a host adapter between operators
 

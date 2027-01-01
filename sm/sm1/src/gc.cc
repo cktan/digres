@@ -444,8 +444,9 @@ void purge_one(db_t *db, uint64_t storeid, rocksdb::Slice tombstone) {
  * 2. Record W0, the watermark, and the size of CF:txn.
  * 3. Run every store CF through a forced, exclusive, bottommost
  *    compaction, so every committed version with commit_ts <= W0 is
- *    dropped or stamped. Return -1 if a compaction fails, or if the
- *    filter met a version it could not stamp.
+ *    dropped or stamped. Return -1 if a compaction fails, if the filter
+ *    met a version it could not stamp, or if the worker is to stop,
+ *    which cancels the compaction (gc_stop).
  * 4. Flip the read epoch, and mark the sweep pending.
  * 5. If the old epoch still has readers, return 0: a later call
  *    goes on from here. Else, in this call or a later one, delete
@@ -490,6 +491,8 @@ int64_t sweep_txn_locked(db_t *db, bool start) {
         rocksdb::BottommostLevelCompaction::kForce;
     // Keep automatic compactions from running alongside.
     opt.exclusive_manual_compaction = true;
+    // End at the next key when the worker is to stop.
+    opt.canceled = &db->gc_stopping;
     // Run every store through the filter.
     for (uint64_t id : ids) {
       // A store dropped since has no versions to stamp.
@@ -502,6 +505,10 @@ int64_t sweep_txn_locked(db_t *db, bool start) {
       // Dropped while it compacted: nothing of it is left to stamp.
       if (!s.ok() && !db_store(db, id).cf) {
         continue;
+      }
+      // Canceled by gc_stop: the next open's sweep starts again.
+      if (s.IsIncomplete() && db->gc_stopping) {
+        return -1;
       }
       // A failed compaction leaves versions unstamped.
       if (!s.ok()) {
@@ -732,7 +739,15 @@ void gc_start(db_t *db) {
   db->gc_thread = std::thread(gc_main, db);
 }
 
-/* Tell the worker to stop, and wait for it. */
+/*
+ * Tell the worker to stop, and wait for it. A sweep may be compacting
+ * every store, which can take long:
+ * 1. Set the stop flag, which RocksDB reads at each key a sweep merges.
+ * 2. Disable RocksDB's manual compactions until the worker has ended: that
+ *    wakes one that still waits for its turn, as the flag does not. The
+ *    temporary instance is not the database's own, so only the flag ends
+ *    a compaction there.
+ */
 void gc_stop(db_t *db) {
   {
     // Hold gc_mu while setting the stop flag.
@@ -744,7 +759,9 @@ void gc_stop(db_t *db) {
   db->gc_cv.notify_all();
   // Wait for it to finish, if it was started.
   if (db->gc_thread.joinable()) {
+    db->rdb->DisableManualCompaction();
     db->gc_thread.join();
+    db->rdb->EnableManualCompaction();
   }
   // Its session for locks goes with it; a run released its locks.
   if (db->gc_locker) {

@@ -648,8 +648,10 @@ records deleted, 0 while pending, or -1:
 3. Take every store from `db_t::stores`. That includes temporary
    stores and chained stores.
 4. Run `CompactRange` on each, with `kForce` and
-   `exclusive_manual_compaction`.
-5. If a compaction fails, log it, and return -1.
+   `exclusive_manual_compaction`. `gc_stop()` cancels it, so a
+   close does not wait for the pass.
+5. If a compaction was canceled, return -1. If it failed, log it,
+   and return -1.
 6. If `gc_filter_errors` moved, return -1. A version stayed
    unstamped and still needs its own record.
 7. Keep `W0`, flip the read epoch (§8.3), and mark the sweep
@@ -789,7 +791,8 @@ State in `db_t`:
 | `snapshots`, `snap_since`, `snap_warned` | `snap_mu` | §3 |
 | `gc_ready` | atomic | §4.4 |
 | `watermark_cache` | atomic; stored under `snap_mu` | §13.5 |
-| `gc_thread`, `gc_stopping`, `gc_cv`, `gc_kicked`, `gc_tick` | `gc_mu` | §7; tests lengthen `gc_tick` |
+| `gc_thread`, `gc_cv`, `gc_kicked`, `gc_tick` | `gc_mu` | §7; tests lengthen `gc_tick` |
+| `gc_stopping` | atomic; stored under `gc_mu` | §7; cancels a sweep's compaction (§8.2) |
 | `purges`, `repairs` | their own mutex | `hint_queue_t` (§4.6) |
 | `drops` | `gc_mu` | a multimap from `commit_ts` to storeid |
 | `drops_next` | atomic; stored under `gc_mu` | the oldest `commit_ts` in `drops`, for the kick (§7) |

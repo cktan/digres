@@ -209,7 +209,9 @@ void cursor_seek(cursor_t &cursor, const std::string &lo, bool inclusive);
  *
  * A leaf that splits while it is judged keeps its right half's entries
  * until the next prune. removed counts the entries removed. Pages are
- * not merged: an empty leaf stays linked.
+ * not merged: an empty leaf stays linked. An interrupt that stops the
+ * caller's work (sm_should_stop()) ends the walk between two leaves, with
+ * SM_ERR_INTERRUPTED.
  */
 int tree_prune(
     tree_t &tree,

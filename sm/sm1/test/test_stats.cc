@@ -14,11 +14,16 @@
 #include "db.h"
 #include "session.h"
 #include "sm0_codec.h"
+#include "sm0_defer.h"
 #include "sm1.h"
+#include "sm_sys.h"
 #include "version.h"
 
+#include <chrono>
 #include <fstream>
+#include <future>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -457,6 +462,100 @@ TEST_CASE("sm1_compact merges a store into one sorted run") {
   // 4. No such store.
   CHECK(sm1::compact(f.s(), f.store() + 1000) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_NOTFOUND);
+}
+
+TEST_CASE("sm1_compact stops for an interrupt") {
+  // Verify an interrupt ends a compaction under way, loses nothing, and
+  // leaves the next compaction to run.
+  // 1. Two loads, each flushed: two probes. Hold RocksDB's compactions.
+  // 2. Compact in a second thread, whose compaction waits for the hold,
+  //    and interrupt it.
+  // 3. Once it cancels its compaction, end the hold: sm1::compact fails,
+  //    SM_ERR_INTERRUPTED, and both runs are there.
+  // 4. An interrupt pending that does not stop the work, as the host says,
+  //    stops no compaction: one probe.
+  // 5. A row of each load reads as written.
+  stats_fixture_t f;
+  f.load('a', 1000, 100);
+  f.flush();
+  f.load('b', 1000, 100);
+  f.flush();
+  REQUIRE(f.probes() == 2);
+
+  // 2. A compaction that waits.
+  std::promise<void> canceled;
+  f.s()->db->test_compact_canceled = [&] { canceled.set_value(); };
+  std::promise<sm_thread_ref_t> self;
+  std::future<std::pair<int, sm1::errnum_t>> done;
+  {
+    compaction_hold_t hold(f.s()->db->rdb->GetEnv());
+    done = std::async(std::launch::async, [&] {
+      self.set_value(sm_thread_self());
+      int rc = sm1::compact(f.s(), f.store());
+      return std::pair(rc, sm1::errnum());
+    });
+    sm_interrupt(self.get_future().get(), 1);
+    CHECK(canceled.get_future().wait_for(std::chrono::seconds(10)) ==
+          std::future_status::ready);
+  }
+
+  // 3. It failed, and the store is as it was.
+  auto [rc, err] = done.get();
+  CHECK(rc == -1);
+  CHECK(err == sm1::SM_ERR_INTERRUPTED);
+  CHECK(f.probes() == 2);
+  f.s()->db->test_compact_canceled = nullptr;
+
+  // 4. The host says to go on.
+  {
+    sm_set_stop_fn([] {
+      sm_take(1);
+      return false;
+    });
+    defer { sm_set_stop_fn(nullptr); };
+    sm_interrupt_self(1);
+    REQUIRE_MESSAGE(sm1::compact(f.s(), f.store()) == 0, sm1::errmsg());
+  }
+  CHECK(f.probes() == 1);
+
+  // 5. Nothing is lost.
+  REQUIRE(sm1::begin(f.s(), sm1::xctlevel_t::repeatable_read) == 0);
+  for (char prefix : {'a', 'b'}) {
+    std::string key(1, prefix);
+    sm0::put_be32(key, 999);
+    CHECK(get(f.s(), f.store(), key).substr(0, key.size()) == key);
+  }
+  REQUIRE(sm1::commit(f.s()) == 0);
+}
+
+TEST_CASE("sm1_checkpoint stops for an interrupt") {
+  // Verify an interrupt ends a checkpoint before its next flush, and that
+  // the next checkpoint does the work.
+  // 1. Load a store: its rows are in the memtable.
+  // 2. Checkpoint with an interrupt pending: SM_ERR_INTERRUPTED, the rows
+  //    still in the memtable, and the interrupt still pending.
+  // 3. Take the interrupt, and checkpoint again: the memtable is empty.
+  stats_fixture_t f;
+  f.load('a', 1000, 100);
+  auto mem_bytes = [&] {
+    uint64_t disk = 0, mem = 0;
+    REQUIRE(sm1::approxsize(f.s(), f.store(), nullptr, 0, nullptr, 0, disk,
+                            mem) == 0);
+    return mem;
+  };
+  CHECK(mem_bytes() > 0);
+
+  // 2. Stopped.
+  sm_thread_self();
+  sm_interrupt_self(1);
+  CHECK(sm1::checkpoint(f.s()) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_INTERRUPTED);
+  CHECK(mem_bytes() > 0);
+  CHECK(sm_take(1) == 1);
+
+  // 3. Done.
+  REQUIRE_MESSAGE(sm1::checkpoint(f.s()) == 0, sm1::errmsg());
+  CHECK(mem_bytes() == 0);
 }
 
 TEST_CASE("sm1_checkpoint frees the logs that an idle store holds") {

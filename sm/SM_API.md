@@ -931,7 +931,9 @@ Flushes every memtable of the session's database to sorted files.
 RocksDB then deletes the logs that held their writes, and the
 next open has less to replay. It is SQL's `CHECKPOINT`. No commit
 needs it to be durable, and it needs no transaction. The call
-waits for the flushes, and cannot be cut short.
+waits for the flushes. An interrupt that stops work
+(`sm_should_stop()`) fails it with `SM_ERR_INTERRUPTED` before
+the next table's flush. Those flushed stay so.
 
 ### `sm_set_deadlock_ms`
 
@@ -3349,8 +3351,10 @@ Compacts the table's store, SQL's VACUUM:
    §9).
 
 The call waits for the compaction, seconds for a table of
-hundreds of megabytes, and cannot be cut short. The handle's lock
-keeps DDL out meanwhile.
+hundreds of megabytes. The handle's lock keeps DDL out meanwhile.
+An interrupt that stops work (`sm_should_stop()`) fails it with
+`SM_ERR_INTERRUPTED`. The table then reads as before, the
+transaction stays active, and the next call does the whole work.
 
 ### `sm_tbl_analyze`
 

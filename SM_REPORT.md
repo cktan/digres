@@ -2,7 +2,7 @@
 
 The follow-up at `485813cb` excluded sensitive and security
 topics. [ISSUE.md](ISSUE.md) tracks ICU upgrades in 1.119,
-costs in 2.9 and 2.33–2.42, API changes in 7.1–7.8 and tests
+costs in 2.9 and 2.33–2.42, API changes in 7.1–7.7 and tests
 in 8.1–8.4.
 
 ## Correctness
@@ -46,9 +46,6 @@ These costs need measurement before a change to a hot path.
   enums for the options that take a letter.
 - Let an index key name a collation. Expose the column in a
   `NOT NULL` error separately from the message.
-- Support cancellation during `sm_checkpoint()`,
-  `sm_tbl_compact()` and compaction in the transaction status
-  sweep.
 
 ## Missing tests
 

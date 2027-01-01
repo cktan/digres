@@ -362,6 +362,11 @@ leaves no bit behind.
 - sm3's analyze polls `sm_should_stop()` at each row it samples,
   decodes and sorts. It writes nothing before its end, so the
   caller can call it again.
+- `sm1::compact()` is a `sm_wait_work()` for a thread that runs
+  RocksDB's compaction. An interrupt sets the flag by which
+  RocksDB cancels it. `sm1::checkpoint()` polls
+  `sm_should_stop()` before each flush, and a vacuum of a tree
+  before each page.
 - sm3's builder workers are sm's own threads, with a bit of
   sm's own: a detach raises it in each worker building one of
   the catalog's indexes, so one waiting on a transaction does

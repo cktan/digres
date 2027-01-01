@@ -340,7 +340,8 @@ no reopen to pay. The db reaper runs until `sm1::detach`.
 
 `db_t::~db_t` closes a database in this order:
 
-1. Stop the GC worker (GC.md).
+1. Stop the GC worker, and cancel the compaction of a sweep it
+   runs (GC.md).
 2. Free the SSI nodes and the in-doubt transaction objects. Their
    PREPARED records restore them at the next open.
 3. Keep each sequence's place (§7.7).

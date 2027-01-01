@@ -593,7 +593,11 @@ struct db_t {
   std::atomic<bool> gc_ready{false};
   std::mutex gc_mu;
   std::condition_variable gc_cv;
-  bool gc_stopping = false;
+  /*
+   * The worker is to stop. Stored under gc_mu; RocksDB reads it with no
+   * lock, to cancel a sweep's compaction.
+   */
+  std::atomic<bool> gc_stopping{false};
   /*
    * A run is due (gc_kick). The worker clears it before each run, so
    * a kick during a run starts another at once, and is not lost.
@@ -753,6 +757,9 @@ struct db_t {
 
   /* Test hook: called by a CF:txn sweep before it compacts the stores. */
   std::function<void()> test_gc_in_sweep;
+
+  /* Test hook: called by sm1::compact as it cancels its compaction. */
+  std::function<void()> test_compact_canceled;
 
   /* Destroy the CF handles and close RocksDB. */
   ~db_t();

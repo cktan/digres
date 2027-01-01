@@ -15369,3 +15369,14 @@ measures of the moves into ty, steps 458 to 464.
   and `aa_subabort()` undoes them. `pg_global.c` passes
   `GetCurrentTransactionNestLevel()`.
 - **Test**: `test/drop_owned_dead.sh`, sourced by `server.sh`.
+
+## 572. A cancel or a timeout stops `VACUUM` in a table, and `CHECKPOINT`
+
+- **Was**: a cancel of a `VACUUM` waited for the end of the table
+  in progress. A `CHECKPOINT` lost a cancel, and succeeded (issue
+  7.8 in ISSUE.md).
+- **Now**: sm stops in both, with `SM_ERR_INTERRUPTED`.
+  `vacuum_table()` and `smstore_checkpoint()` call it through
+  `waiting()`, which raises what the cancel or the timeout calls
+  for.
+- **Test**: `test/vacuum_timeout.sh`, sourced by `server.sh`.

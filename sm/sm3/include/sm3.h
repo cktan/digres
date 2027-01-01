@@ -2431,7 +2431,9 @@ int tbl_probes(table_t* table, uint64_t& n);
 /*
  * Compact the table's store, its heap and indexes, into one sorted
  * run, as sm1::compact: SQL's VACUUM. The handle's table-oid lock
- * keeps the store from being dropped meanwhile.
+ * keeps the store from being dropped meanwhile. An interrupt that stops
+ * the caller's work (sm_should_stop()) ends it with SM_ERR_INTERRUPTED,
+ * and the next call does what is left.
  */
 int tbl_compact(table_t* table);
 

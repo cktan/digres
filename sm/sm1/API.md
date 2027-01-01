@@ -1645,13 +1645,20 @@ compaction filter meets every version on the way, so the
 versions no snapshot needs go, and the tombstones among them
 are queued for the purge ([`../GC.md`](../GC.md)). It waits
 for the compaction, seconds for a store of hundreds of
-megabytes, and cannot be cut short; other stores' compactions
-go on meanwhile. Needs no transaction, as `sm1::approxsize`;
-the caller keeps the store from being dropped until it
-returns. It is SQL's VACUUM.
+megabytes; other stores' compactions go on meanwhile. Needs no
+transaction, as `sm1::approxsize`; the caller keeps the store
+from being dropped until it returns. It is SQL's VACUUM.
+
+An interrupt that stops the caller's work (`sm_should_stop()`)
+ends the compaction at the next key. The store reads as before,
+and a later call does the whole work. RocksDB stops for a flag
+alone, and only the caller's thread can judge its interrupts. So
+the compaction runs on a thread of its own, and the caller waits
+for it by `sm_wait_work()`. Two parts are waited out: the flush,
+and another compaction that this one waits behind.
 
 Errors: `SM_ERR_NOTFOUND` (no such store), `SM_ERR_INVALID`,
-`SM_ERR_PREPARED`, `SM_ERR_IO`.
+`SM_ERR_PREPARED`, `SM_ERR_INTERRUPTED`, `SM_ERR_IO`.
 
 ### int sm1::checkpoint(sm1::session_t* session)
 
@@ -1661,9 +1668,11 @@ writes ([`../DBMGR.md`](../DBMGR.md#103-database-options) §10.3).
 It holds no lock while it flushes: a store dropped meanwhile is
 passed over, and a temporary store has no log. No commit needs it
 to be durable. Needs no transaction, as `sm1::approxsize`. It is
-SQL's CHECKPOINT.
+SQL's CHECKPOINT. An interrupt that stops the caller's work ends
+it before the next flush, and what is flushed stays so.
 
-Errors: `SM_ERR_INVALID`, `SM_ERR_PREPARED`, `SM_ERR_IO`.
+Errors: `SM_ERR_INVALID`, `SM_ERR_PREPARED`, `SM_ERR_INTERRUPTED`,
+`SM_ERR_IO`.
 
 ---
 

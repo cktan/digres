@@ -14,6 +14,7 @@
 #include "db.h"
 #include "doctest.h"
 #include "sm3.h"
+#include "sm_sys.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1742,6 +1743,56 @@ TEST_CASE("tree: a batch of a cursor of rows ends where its leaf does") {
   only_t o = entries_only(t, f.by_state, state_of(0), state_of(2999));
   CHECK(states == o.states);
   CHECK(3000u == o.unread);
+  sm3::tbl_close(t);
+  REQUIRE(sm3::commit(f.a) == 0);
+}
+
+TEST_CASE("tree: a vacuum an interrupt stops loses no page to reap") {
+  // Verify an interrupt ends a vacuum between two pages of a tree, and the
+  // pages it did not reach are still there for the next (../GC.md §1).
+  // 1. Insert 2,000 rows, over many leaves, with the btree reaper's queue
+  //    but no worker: every leaf is queued.
+  // 2. Vacuum with an interrupt pending, which the host lets by three
+  //    times: it fails, SM_ERR_INTERRUPTED, with the transaction active.
+  // 3. Some leaves were not reaped: a scan of "old" reads rows.
+  // 4. Vacuum again: every leaf is reaped, and the scan reads no row.
+  trees_t f;
+  f.btree_reaper();
+  REQUIRE(sm3::begin(f.a, sm1::xctlevel_t::read_committed) == 0);
+  sm3::table_t *t = f.table(f.a);
+  for (int i = 0; i < 2000; i++) {
+    row_t r(i, "old", "O");
+    uint64_t id;
+    REQUIRE(sm3::tbl_insert(t, r.d(), r.null(), id) == 0);
+  }
+  sm3::tbl_close(t);
+  REQUIRE(sm3::commit(f.a) == 0);
+  size_t queued = sm3::btree_reaper_queued(f.cat);
+  REQUIRE(queued > 6);
+
+  // 2. Stopped at the fourth time it asks.
+  REQUIRE(sm3::begin(f.a, sm1::xctlevel_t::read_committed) == 0);
+  t = f.table(f.a);
+  static int asked;
+  asked = 0;
+  sm_thread_self();
+  sm_set_stop_fn([] { return ++asked > 3; });
+  sm_interrupt_self(1);
+  int rc = sm3::tbl_compact(t);
+  sm1::errnum_t err = sm1::errnum();
+  sm_take(1);
+  sm_set_stop_fn(nullptr);
+  CHECK(-1 == rc);
+  CHECK(sm1::SM_ERR_INTERRUPTED == err);
+
+  // 3. What is left is still queued.
+  CHECK(sm3::btree_reaper_queued(f.cat) > 0);
+  CHECK(sm3::btree_reaper_queued(f.cat) < queued);
+  CHECK(entries_only(t, f.by_state, "old", "old").unread < 2000);
+
+  // 4. The next vacuum does the rest.
+  REQUIRE_MESSAGE(sm3::tbl_compact(t) == 0, sm1::errmsg());
+  CHECK(2000u == entries_only(t, f.by_state, "old", "old").unread);
   sm3::tbl_close(t);
   REQUIRE(sm3::commit(f.a) == 0);
 }

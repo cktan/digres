@@ -1142,8 +1142,9 @@ TEST_CASE("a drop waits for no CF:txn sweep") {
   // 3. S drops U and calls finish_drops: both return, and U and its
   //    files are gone, while the sweep is still open.
   // 4. The sweep goes on and passes over U: its pass completes, and
-  //    flips the read epoch. A failed step lets the worker go too, and
-  //    waits for it, as its hook uses this test's variables.
+  //    flips the read epoch. Only then is the worker stopped, as a stop
+  //    cancels a sweep. A failed step lets the worker go too, and waits
+  //    for it, as its hook uses this test's variables.
   gc_fixture_t f;
   gc_stop(f.db());
   sm1::session_t *s = f.open();
@@ -1159,6 +1160,9 @@ TEST_CASE("a drop waits for no CF:txn sweep") {
     // However this block ends, let the worker go and wait for it.
     defer {
       go_on.set_value();
+      for (int i = 0; i < 1000 && f.db()->read_epoch.load() == epoch; i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
       gc_stop(f.db());
       f.db()->test_gc_in_sweep = nullptr;
     };
@@ -1192,6 +1196,52 @@ TEST_CASE("a drop waits for no CF:txn sweep") {
   CHECK(drop.get());
   CHECK(f.db()->read_epoch.load() > epoch);
   sm1::closedb(s);
+}
+
+TEST_CASE("the worker's stop ends a CF:txn sweep's compaction") {
+  // Verify a close does not wait out a sweep, which compacts every store
+  // and can take long (../GC.md §8.2), and that a later sweep runs.
+  // 1. Commit 30 rows, each with a record in CF:txn. Hold RocksDB's
+  //    compactions.
+  // 2. Kick the worker with a sweep due: its compaction waits.
+  // 3. Stop the worker: it ends while the compactions are held, and every
+  //    record is kept.
+  // 4. End the hold, and sweep again: the records go, and a row reads.
+  gc_fixture_t f;
+  for (int i = 0; i < 30; i++) {
+    commit_put(f.s(), "k" + std::to_string(i), "v");
+  }
+  size_t before = f.txn_records();
+  REQUIRE(before >= 30);
+  idle_worker(f.db());
+  std::promise<void> in_sweep;
+  f.db()->test_gc_in_sweep = [&] { in_sweep.set_value(); };
+  {
+    std::future<void> stopped;
+    compaction_hold_t hold(f.db()->rdb->GetEnv());
+
+    // 2. The sweep's compaction waits.
+    f.db()->txn_sweep_records = 0;
+    gc_kick(f.db());
+    CHECK(in_sweep.get_future().wait_for(std::chrono::seconds(10)) ==
+          std::future_status::ready);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    // 3. The worker ends.
+    stopped = std::async(std::launch::async, [&] { gc_stop(f.db()); });
+    CHECK(stopped.wait_for(std::chrono::seconds(10)) ==
+          std::future_status::ready);
+  }
+  CHECK_FALSE(f.db()->sweep_pending);
+  CHECK(f.txn_records() == before);
+
+  // 4. A later sweep completes.
+  f.db()->test_gc_in_sweep = nullptr;
+  f.db()->gc_stopping = false;
+  CHECK(gc_sweep_txn(f.db(), true) >= 30);
+  REQUIRE(sm1::begin(f.s(), sm1::xctlevel_t::repeatable_read) == 0);
+  CHECK(get(f.s(), g_store, "k7") == "v");
+  REQUIRE(sm1::commit(f.s()) == 0);
 }
 
 TEST_CASE("a drop under the caller's lock rolled back to a savepoint stays") {
