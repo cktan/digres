@@ -3455,6 +3455,34 @@ returned `0x7ff8000000000000`, and must return
 and without a payload. `select_float.sql` in dg checks the bytes
 that `float8send()` and `float4send()` give.
 
+### 1.108 A sign changes whether ty accepts an oversized NaN payload
+
+**Open (P3), reproduced 2027-01-01 at `5a384c6b`.** Both
+`ty_fp32_parse()` and `ty_fp64_parse()` give these results
+when the caller passes a null end pointer.
+
+| Input | Result | Bytes consumed |
+| --- | --- | ---: |
+| `nan(12)` | NaN | 7 |
+| `nan(99999999999999999999999)` | Invalid float text | 3 |
+| `+nan(99999999999999999999999)` | NaN | 29 |
+| `-nan(99999999999999999999999)` | NaN | 29 |
+
+With an end pointer, the unsigned form with the large payload
+succeeds but leaves the caller at the opening parenthesis.
+The float64 reader already gave the results in the table at
+`c4d8ef64`, before the locale change.
+
+**Cause.** For an oversized payload, glibc consumes the whole
+text and sets `ERANGE`. In [`float.cc`](ty/src/float.cc#L410),
+`parse_float()` checks for `nan` at the start of the text.
+Only the unsigned form matches. The fallback moves the end
+pointer back to the byte after `nan`.
+
+**What closes it.** Apply the same rule to all three forms.
+Test both public parsers with and without an end pointer.
+Check the result and the number of bytes consumed.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
