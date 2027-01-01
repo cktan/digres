@@ -653,3 +653,22 @@ Median tps of 3 runs, syncs on, `WriteOptions.sync`.
 - A guess, not tested: a sync of RocksDB's growing log costs
   more than a sync of PostgreSQL's preallocated WAL.
 - Then profile the CPU.
+
+## 2027-01-01: the performance gate after issues 1.96 and 1.112
+
+- Command: `bench/gate/perf.sh gate 48505965`, on `b9a0767f`.
+- Machine: aarch64, 4 CPUs. Scale 100, 3 rounds of 30 s.
+- Passed. The change of each case, against the base, was +0.6%,
+  +0.6% and +1.5% for `tpcb` at 1, 16 and 64 clients, -1.9% and
+  -0.3% for `insert` at 1 and 16, and +1.6% for `select`. The
+  limit is 7%.
+
+## 2027-01-01: the full row store benchmark
+
+- Command: `bench/rowstore/run.sh`, release build of `b9a0767f`.
+- Machine: GCP, Neoverse-V2, 4 CPUs. 216 runs, no failed
+  transaction.
+- No degradation against the run of 2026-12-31: digres moved by
+  less than 5% in all cases but `pk` `update` at 64 clients,
+  which rose 8%.
+- Figures: [`results/20270101-rowstore.md`](results/20270101-rowstore.md).
