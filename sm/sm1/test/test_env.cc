@@ -147,6 +147,75 @@ TEST_CASE("sm1_init finishes an init that a crash cut short") {
   CHECK(sm1::detach(env, 0) == 0);
 }
 
+TEST_CASE("sm1_init refuses a home whose root db is lost") {
+  // Verify init makes no empty root db over databases, whose directories
+  // the next attach would destroy (../../../ISSUE.md, 1.114).
+  // 1. Make a home with a database that holds a key, and detach.
+  // 2. Move the root db aside: init fails, twice, as the first leaves
+  //    nothing that makes the second succeed. So it does without global/.
+  // 3. Move the root db back: the key is there.
+  tmpdir_t tmp;
+  const std::string global = std::string(tmp.path()) + "/global";
+  const std::string aside = std::string(tmp.path()) + "/aside";
+  // 1.
+  REQUIRE(sm1::init(tmp.path()) == 0);
+  sm1::env_t *env = attach(tmp.path());
+  REQUIRE(env);
+  REQUIRE(sm1::mkdb(env, "db", nullptr) == 0);
+  sm1::session_t *s = nullptr;
+  REQUIRE(sm1::opendb(env, "db", s) == 0);
+  uint64_t store = 0;
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::mkstore(s, store) == 0);
+  REQUIRE(sm1::insert(s, store, "k", "v") == 0);
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(sm1::closedb(s) == 0);
+  REQUIRE(sm1::detach(env, 0) == 0);
+  // 2.
+  std::filesystem::rename(global + "/root", aside);
+  for (int i = 0; i < 2; i++) {
+    CHECK(sm1::init(tmp.path()) == -1);
+    CHECK(sm1::errnum() == sm1::SM_ERR_CORRUPT);
+    CHECK_FALSE(std::filesystem::exists(global + "/root"));
+  }
+  std::filesystem::remove(global);
+  CHECK(sm1::init(tmp.path()) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_CORRUPT);
+  // 3.
+  std::filesystem::rename(aside, global + "/root");
+  env = attach(tmp.path());
+  REQUIRE(env);
+  REQUIRE(sm1::opendb(env, "db", s) == 0);
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  std::string_view v;
+  REQUIRE(sm1::read(s, store, "k", v) == 0);
+  CHECK(v == "v");
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(sm1::closedb(s) == 0);
+  CHECK(sm1::detach(env, 0) == 0);
+}
+
+TEST_CASE("sm1_init refuses a base that is a file") {
+  // Verify init does not call a home whole that attach cannot use
+  // (../../../ISSUE.md, 1.117).
+  // 1. Make a regular file named base: init fails.
+  // 2. Remove it: init succeeds, and so does attach.
+  tmpdir_t tmp;
+  const std::string base = std::string(tmp.path()) + "/base";
+  // 1.
+  FILE *f = fopen(base.c_str(), "w");
+  REQUIRE(f);
+  fclose(f);
+  CHECK(sm1::init(tmp.path()) == -1);
+  CHECK(std::filesystem::is_regular_file(base));
+  // 2.
+  std::filesystem::remove(base);
+  REQUIRE_MESSAGE(sm1::init(tmp.path()) == 0, sm1::errmsg());
+  sm1::env_t *env = attach(tmp.path());
+  REQUIRE(env);
+  CHECK(sm1::detach(env, 0) == 0);
+}
+
 TEST_CASE("sm1_attach requires an initialized home directory") {
   // Verify attach creates nothing on an uninitialized directory.
   // 1. Attach to an empty directory; expect SM_ERR_NOTFOUND.

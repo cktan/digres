@@ -230,6 +230,30 @@ bool parse_dbid(const char *name, uint64_t *dbid) {
   return true;
 }
 
+/* The dbids that the entries of the directory base name, into out: 0 or -1. */
+int list_dbids(const std::string &base, std::vector<uint64_t> &out) {
+  DIR *dir = opendir(base.c_str());
+  // Fail if base/ cannot be opened, as a regular file cannot.
+  if (!dir) {
+    return set_errno_error(errno, base.c_str());
+  }
+  // Close base/ when done reading it.
+  defer { closedir(dir); };
+  for (;;) {
+    // readdir() tells the end from an error by errno alone.
+    errno = 0;
+    struct dirent *de = readdir(dir);
+    if (!de) {
+      break;
+    }
+    uint64_t dbid;
+    if (parse_dbid(de->d_name, &dbid)) {
+      out.push_back(dbid);
+    }
+  }
+  return errno == 0 ? 0 : set_errno_error(errno, base.c_str());
+}
+
 /*
  * Decide how every database of the home writes its new logs, and make
  * env->wal_env (../DBMGR.md).
@@ -323,28 +347,18 @@ int sweep_base(sm1::env_t *env) {
     return set_status_error(it->status(), "scan root db");
   }
 
-  std::vector<std::string> orphans;
-  {
-    // List the entries under base/.
-    std::string base = base_dir(env->homedir);
-    DIR *dir = opendir(base.c_str());
-    // Fail if base/ cannot be opened.
-    if (!dir) {
-      return set_errno_error(errno, base.c_str());
-    }
-    // Close base/ when done reading it, before destroying anything.
-    defer { closedir(dir); };
-    // Collect numbered directories that no name points at.
-    while (struct dirent *de = readdir(dir)) {
-      uint64_t dbid;
-      if (parse_dbid(de->d_name, &dbid) && !live.count(dbid)) {
-        orphans.push_back(env_db_path(env, dbid));
-      }
-    }
+  // The numbered directories under base/.
+  std::vector<uint64_t> dbids;
+  if (list_dbids(base_dir(env->homedir), dbids) != 0) {
+    return -1;
   }
 
-  // Destroy each orphan.
-  for (const std::string &path : orphans) {
+  // Destroy each that no name points at.
+  for (uint64_t dbid : dbids) {
+    if (live.count(dbid)) {
+      continue;
+    }
+    std::string path = env_db_path(env, dbid);
     // Destroy an unnamed database directory.
     if (env_destroy_db_dir(path) != 0) {
       return -1;
@@ -719,6 +733,20 @@ int sm1::init(std::string_view homedir_arg) {
   // Create base/, for the database directories.
   if (mkdir(base.c_str(), 0700) != 0 && errno != EEXIST) {
     return set_errno_error(errno, base.c_str());
+  }
+  // An init cut short left no database: one here means that the root db
+  // is lost. A new one would name none of them, and the next attach
+  // would destroy them all (sweep_base()). This also refuses a base that
+  // is no directory.
+  std::vector<uint64_t> dbids;
+  if (list_dbids(base, dbids) != 0) {
+    return -1;
+  }
+  if (!dbids.empty()) {
+    return set_error(sm1::SM_ERR_CORRUPT,
+                     "{}: {} holds databases, but the root db {} is missing "
+                     "or has no version",
+                     homedir, base, rootpath);
   }
   // Make both entries durable before the version says the home is whole.
   for (const std::string &dir : {std::string(homedir), global}) {

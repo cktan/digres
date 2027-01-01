@@ -1,0 +1,40 @@
+# test_init.rel -- sm_init makes no new root db over databases, which the
+# next attach would destroy (../../../ISSUE.md, 1.114).
+#
+# 1. Make a home with a database and a table of one row, and detach.
+# 2. Move the root db aside, and initialize the home again: it fails.
+# 3. Move the root db back, and attach: the row is there.
+
+(def test-dir (string (or (os/getenv "REL_TMP") "/tmp") "/sm_rel_test_init"))
+(rm-rf test-dir)
+
+# 1. A home with a row.
+(env-init test-dir)
+(env-attach test-dir)
+(db-create "initdb")
+(db-open "initdb")
+(begin :rc)
+    (table-create t (columns (id :int4 :not-null) (v :int4)) (primary-key id))
+    (insert t [1 10])
+(commit)
+(db-close)
+(env-detach)
+
+# 2. No root db: init fails, and says why.
+(def root (string test-dir "/global/root"))
+(def aside (string test-dir "/root.aside"))
+(os/rename root aside)
+(def [ok err] (protect (env-init test-dir)))
+(assert (not ok) "env-init made a root db over a database")
+(assert (string/find "holds databases" (string err)) (string err))
+
+# 3. The row is there.
+(os/rename aside root)
+(env-attach test-dir)
+(db-open "initdb")
+(begin :rc)
+    (assert-count 1 (scan t))
+(commit)
+(db-close)
+(env-detach)
+(rm-rf test-dir)

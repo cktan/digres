@@ -186,8 +186,11 @@ struct env_options_t : ::sm_env_options_t {
  * global/, and the format version inside that.
  *
  * Call it once in a home directory's life, not once per
- * process. It takes no lock and opens nothing. Returns 0, or
- * -1 with SM_ERR_EXISTS if homedir is already an sm home.
+ * process. It finishes an init that a crash cut short. Returns 0,
+ * or -1: SM_ERR_EXISTS if homedir is already an sm home, or another
+ * init is at work on it; SM_ERR_CORRUPT if base/ holds databases
+ * and the root db that names them is lost, and nothing of theirs
+ * is changed.
  */
 int init(std::string_view homedir);
 

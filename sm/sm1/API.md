@@ -546,12 +546,16 @@ exist. Creates `global` and `base`, creates the root db in
 `global`, and records the format version in it.
 
 Call it once in a home directory's life, not once per
-process. It takes no lock and opens nothing: two processes
-racing on a fresh directory resolve themselves, because the
-first `mkdir` wins and the second fails with
-`SM_ERR_EXISTS`.
+process. It locks `global` while it works: of two processes
+racing on a fresh directory, the second fails with
+`SM_ERR_EXISTS`. It finishes an init that a crash cut short.
+
+It makes no new root db over databases. If `base` holds any and
+the root db that names them is lost, it fails with
+`SM_ERR_CORRUPT`, and leaves them as they are.
 
 Errors: `SM_ERR_EXISTS` (already an sm home directory),
+`SM_ERR_CORRUPT` (databases with no root db),
 `SM_ERR_NOTFOUND` (no such directory), `SM_ERR_PERMISSION`,
 `SM_ERR_IO`, `SM_ERR_DISKFULL`, `SM_ERR_INVALID`.
 

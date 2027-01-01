@@ -163,7 +163,11 @@ int sm_set_log(sm_log_fn fn, void* arg);
 
 /* ---- home directories and databases ---- */
 
-/* Make homedir, which must exist, an sm home directory. */
+/*
+ * Make homedir, which must exist, an sm home directory. Fails with
+ * SM_ERR_CORRUPT, and changes no database, if it holds databases and the
+ * root db that names them is lost.
+ */
 int sm_init(const char* homedir);
 
 /*

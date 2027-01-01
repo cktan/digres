@@ -3723,30 +3723,29 @@ add serialization failures. The summary is a design of its own.
 
 ### 1.114 Retrying sm_init with a missing root can destroy databases
 
-**In progress (P1), reproduced 2027-01-01 at `76b1df49`.**
-**Use a disposable home only. The last step deletes data.**
+**Fixed 2027-01-01 (was P1), reproduced, caused by
+`fb1a2f9b`.** An sm home lost its root db (`global/root`), and
+the caller ran `sm_init` on it again. The call succeeded, and the
+next attach destroyed every database of the home.
 
-1. Initialize a fresh home with `sm1::init()`.
-2. Attach the home.
-3. Create a database with `sm1::mkdb()`.
-4. Detach the home.
-5. Move `global/root` aside.
-6. Call `sm1::init()` again. It succeeds.
-7. Attach again. The database in `base/1` disappears.
+**Cause.** `sm1::init()` ([`env.cc`](sm/sm1/src/env.cc)) took a
+missing root db for an init that a crash cut short. It made an
+empty one. On attach, `sweep_base()` destroys each numbered
+directory in `base/` that the root db does not name.
 
-Since `fb1a2f9b`, [init](sm/sm1/src/env.cc#L703) treats a
-missing root as an interrupted initialization. It creates an
-empty catalog even when `base/` holds databases. On attach,
-[`sweep_base()`](sm/sm1/src/env.cc#L304) removes every database
-directory that the catalog does not name.
+**Fix.** Init fails with `SM_ERR_CORRUPT` if `base/` holds a
+numbered directory and the root db has no version. It changes
+no file of a database. An init that a crash cut short has none, as
+a database is made only after an attach. Init still finishes it.
 
-At `00013c08`, the second init failed. This affects callers of
-the storage API. [`digres --init`](dg/src/backend/main/initdb.c)
-refuses a nonempty directory.
+`digres --init` was not affected: it refuses a directory that is
+not empty.
 
-**What closes it.** Refuse to rebuild the root over existing
-databases. Verify that the failed call leaves their files
-intact and that a fresh home still recovers from a partial init.
+**Tests.** `sm/sm1/test/test_env.cc` and
+`sm/rel/test/test_init.rel` move the root db aside, see the
+second init fail, move it back, and read the row. The sm1 test
+fails on the old code. mvcc has one home that is always whole,
+and dg cannot call `sm_init` on a used directory.
 
 ### 1.115 Parsing a float in a global initializer can crash before main
 
@@ -3812,19 +3811,21 @@ tests for issues 1.110 and 1.111.
 
 ### 1.117 sm_init succeeds when base is a regular file
 
-**In progress (P3), reproduced 2027-01-01 at `76b1df49`.**
-Since `fb1a2f9b`, [init](sm/sm1/src/env.cc#L720) accepts
-`EEXIST` from `mkdir` without checking that `base` is a
-directory.
+**Fixed 2027-01-01 (was P3), reproduced, caused by
+`fb1a2f9b`.** With a regular file named `base` in a fresh home,
+`sm_init` succeeded. The attach then failed with `Not a
+directory`, and a second init reported an existing home.
 
-1. Create a regular file named `base` in a fresh home.
-2. Call `sm1::init()`. It records the version and succeeds.
-3. Call `sm1::attach()`. It fails with `Not a directory`.
-4. Retry init. It reports an existing home.
+**Cause.** `sm1::init()` ([`env.cc`](sm/sm1/src/env.cc)) accepted
+`EEXIST` from `mkdir` for any kind of file.
 
-**What closes it.** Reject the file before recording the
-version. Verify that init succeeds once the caller moves the
-file aside.
+**Fix.** Init lists `base/`, for issue 1.114, before it makes the
+root db. The list fails on a file that is no directory.
+
+**Tests.** `sm/sm1/test/test_env.cc` makes the file, sees init
+fail, removes the file, and then inits and attaches. It fails on
+the old code. rel makes the same call, so it adds nothing. mvcc
+and dg cannot make such a home.
 
 ## 2. Costs to profile
 
