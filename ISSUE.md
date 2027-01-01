@@ -6722,8 +6722,8 @@ exits 1 too. No suite ran: only `test.sh` changed.
 
 ### dg issue 90: pgregress does not test the Column Store
 
-**Open (P3, was P2), found on `5fde5272`.** `dg/test/pgregress` runs
-the 231 ported PostgreSQL files on row store tables only. No
+**Open (P3, was P2), found on `5fde5272`.** `dg/test/pgregress`
+runs the 231 ported PostgreSQL files on row store tables only. No
 test of the Column Store runs the breadth of SQL that these
 files cover.
 
