@@ -3565,6 +3565,43 @@ before, far too few: see dg issue 96.
 and checks the keys, for narrow and wide rows. It fails on the old
 code and on a limit of 16 KB. mvcc, rel and dg see only the time.
 
+### 1.111 `rel_keys_at()` stops early on compressed or prefixed keys
+
+**Open (P3), found 2027-01-01 by code review of `04107816`
+(issue 1.110), from reading alone: not reproduced.**
+`bisect_t::find()` in [`rel.cc`](sm/sm2/src/rel/rel.cc) stops
+when `(0 == left || 0 == right) && left + right <= 20 KB`
+(`one_end_bytes`), assuming the range holds one data block.
+
+**Cause.** `left` and `right` are compressed SST bytes
+(`sm1::approxsize()`), and `0 == left || 0 == right` also holds
+whenever all keys in a range share a leading bit or prefix:
+
+- On a table whose compressed size is 20 KB or less (which can
+  hold many LZ4-compressed 16 KB blocks) with positive `int4` or
+  `int8` keys (all `>= 0x80`) or ASCII text keys (all `< 0x80`),
+  the very first split at `m = "\x80"` puts all bytes in one
+  half. `one_end` fires at `depth = 0`, collapsing every
+  fraction to `""`. Every `TABLESAMPLE SYSTEM` slot except the
+  last then scans `["" , "")` (0 rows), and the last slot scans
+  the whole table.
+- On a larger compressed table with ASCII text keys or sparse
+  prefixed keys, once a sub-range drops to 20 KB or less on disk
+  (still spanning multiple 8 KB sample slots and many compressed
+  blocks), the next midpoint on a new byte (e.g.,
+  `midpoint("00", "01") == "00\x80"`) leaves `right == 0` and
+  fires `one_end` prematurely, collapsing all fractions in that
+  sub-range to `a` instead of bisecting down to `leaf_bytes`
+  (4 KB).
+
+**What closes it.** Gate `one_end` on uncompressed bytes
+(`raw <= one_end_bytes` via `sm1::approxsize()`'s `raw` output,
+since compressed single blocks already stop at `leaf_bytes`),
+or confirm the range spans at most one block before stopping.
+Add a `test_cluster.cc` case with compressible rows (`<= 20 KB`
+on disk and larger tables with ASCII text keys) checking that
+each fraction's key stays within 1% of its target row count.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
