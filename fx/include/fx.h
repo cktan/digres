@@ -330,7 +330,7 @@ typedef enum fx_join_kind_t {
  *           probe rows of the same partitions, if the plan has a spill;
  *           with none the join fails with FX_ERR_LIMIT. The rows of
  *           one key, which no split makes smaller, stay in memory past
- *           the limit.
+ *           the limit; a semi or an anti join keeps one of them.
  * spill     as for an aggregate.
  *
  * The result has the probe columns and then the build columns; a semi or

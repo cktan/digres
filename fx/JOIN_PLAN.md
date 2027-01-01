@@ -161,7 +161,9 @@ spills.
   skipped, before the join closes.
 - A hot key: one key for all the rows of the build side gives
   the right rows, past the limit, if the join has a spill, and
-  `FX_ERR_LIMIT` if it has none and the rows do not fit.
+  `FX_ERR_LIMIT` if it has none and the rows do not fit. A semi
+  and an anti join of it stay near the limit, by the bytes they
+  take. Many keys in the partition of a hot key are told apart.
 - A host that refuses, and a host that stops.
 - A result of more than one batch for a repeated key.
 - Random plans: sizes, key ranges, limits, batch sizes and kinds
@@ -188,7 +190,14 @@ spills.
   build rows of its level, one level or more down, is taken to be
   one key that no split makes smaller. Its join keeps the rows in
   memory, past the limit, as PostgreSQL's hash join does, and does
-  not spill again. The size of the rows does not decide this: the
+  not spill again. A semi and an anti join look for one match, so
+  their join of a hot key keeps the first row of each key only,
+  and stays near the limit. It compares the keys, as two keys can
+  share a partition at each level. For that it links each row
+  into the table as it is read, and makes the table again when
+  the rows outgrow it. The other joins of a semi or an anti join
+  keep every row: a lookup for each build row would slow them.
+  The size of the rows does not decide this: the
   test for a new block also counts that block and a larger table,
   so rows whose final table fits can still be evicted. With no
   spill, the join fails with `FX_ERR_LIMIT` as soon as the rows

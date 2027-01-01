@@ -207,8 +207,9 @@ struct fx_join_t {
   bool outer_probe = false; /* a probe row with no match is given */
   bool outer_build = false; /* a build row with no match is given */
   bool probe_only = false;  /* the result has the probe columns only */
-  /* The join of a hot key, which no split can make smaller: it keeps all
-   * its build rows in memory, past the limit. */
+  /* The join of a hot key, which no split can make smaller: it keeps its
+   * build rows in memory, past the limit. A semi or an anti join keeps one
+   * for each key. */
   bool unbounded = false;
   std::vector<fx_type_t> key_types;
   fx_spill_layout_t blay, play;
@@ -237,7 +238,7 @@ struct fx_join_t {
 
   /* What the key compare reads for each key, and the result's columns. */
   struct kinfo_t {
-    const uint8_t *pv; /* the probe's key values, this batch */
+    const uint8_t *pv; /* the key values of the batch last prepared */
     uint32_t w;        /* the key's width */
     uint32_t boff;     /* its value in a build row */
     uint32_t bbyte;    /* its null bit in a build row: the byte, */
@@ -452,12 +453,102 @@ int new_row(fx_join_t &j, uint32_t b, uint8_t *&row) {
  * the result is full. */
 bool give_null_key_row(fx_join_t &j, uint32_t r);
 
+/* Whether the w bytes at a and b are equal, for the widths of a value. */
+inline bool same_value(const uint8_t *a, const uint8_t *b, uint32_t w) {
+  switch (w) {
+  case 1:
+    return *a == *b;
+  case 2: {
+    uint16_t x, y;
+    memcpy(&x, a, 2);
+    memcpy(&y, b, 2);
+    return x == y;
+  }
+  case 4: {
+    uint32_t x, y;
+    memcpy(&x, a, 4);
+    memcpy(&y, b, 4);
+    return x == y;
+  }
+  default: {
+    uint64_t x, y;
+    memcpy(&x, a, 8);
+    memcpy(&y, b, 8);
+    return x == y;
+  }
+  }
+}
+
+/* Whether the keys of a build row in memory and of row r of the batch last
+ * prepared, a probe row or a build row, are equal. The batch's keys are not
+ * null; a null key of the build row never matches. */
+inline bool keys_equal(const fx_join_t &j, const uint8_t *row, uint32_t r) {
+  for (const fx_join_t::kinfo_t &ki : j.kinfo) {
+    if (row[ki.bbyte] & ki.bmask)
+      return false;
+    if (!same_value(row + ki.boff, ki.pv + static_cast<size_t>(r) * ki.w, ki.w))
+      return false;
+  }
+  return true;
+}
+
+/* Make the table of the rows in memory, of the size for them, and link each
+ * row to the head of its slot. */
+void link_rows(fx_join_t &j) {
+  j.entries.assign(table_entries(j.resident_rows), nullptr);
+  j.mask = j.entries.size() - 1;
+  for (part_t &p : j.parts) {
+    for (size_t blk = 0; blk < p.blocks.size(); ++blk) {
+      const uint32_t rows =
+          blk + 1 < p.blocks.size() ? j.rows_per_block : p.in_last;
+      for (uint32_t i = 0; i < rows; ++i) {
+        uint8_t *row = p.blocks[blk].get() + static_cast<size_t>(i) * j.brow_w;
+        // The slots are in no order: ask for one a few rows ahead.
+        if (i + PREFETCH_AHEAD < rows)
+          __builtin_prefetch(
+              &j.entries[get_hash(row + PREFETCH_AHEAD * j.brow_w) & j.mask]);
+        uint8_t *&head = j.entries[get_hash(row) & j.mask];
+        set_next(row, head);
+        head = row;
+      }
+    }
+  }
+}
+
+/* Whether a row in the table has the keys of the row r of the build batch,
+ * whose hash is h. */
+bool has_keys(const fx_join_t &j, uint64_t h, uint32_t r) {
+  if (j.entries.empty())
+    return false;
+  for (const uint8_t *row = j.entries[h & j.mask]; nullptr != row;
+       row = get_next(row)) {
+    if (get_hash(row) == h && keys_equal(j, row, r))
+      return true;
+  }
+  return false;
+}
+
+/* Put a new row, whose hash is h, into the table while the build side is
+ * read. The table is made again when the rows outgrow it. */
+void link_row(fx_join_t &j, uint8_t *row, uint64_t h) {
+  if (j.entries.size() < table_entries(j.resident_rows)) {
+    link_rows(j);
+    return;
+  }
+  uint8_t *&head = j.entries[h & j.mask];
+  set_next(row, head);
+  head = row;
+}
+
 /* Read the whole build side: the rows into their partitions, evicting as
  * the limit says. A right or full join gives a row with a null key to the
  * result at once: it matches nothing, so it needs no place in a partition.
+ * The join of a hot key keeps the first row of each key if it is a semi or an
+ * anti join, which look for one match: it then stays near the limit.
  * Returns 0, 1 if the result is full and the call is to be made again
  * after it goes, or -1 with the error set. */
 int build_all(fx_join_t &j) {
+  const bool first_only = j.unbounded && j.probe_only;
   for (;;) {
     if (!j.have_bbatch) {
       const int rc = pull(j.bside, j.build_src);
@@ -483,6 +574,8 @@ int build_all(fx_join_t &j) {
       const uint64_t h = j.hashes[i];
       const uint32_t b = fx_spill_bucket(h);
       const uint32_t r = j.sel[i];
+      if (first_only && has_keys(j, h, r))
+        continue;
       ++j.build_rows;
       uint8_t *row = nullptr;
       if (!j.parts[b].spilled && 0 != new_row(j, b, row))
@@ -496,6 +589,8 @@ int build_all(fx_join_t &j) {
       memcpy(row + 8, &h, 8);
       row[HIT_OFF] = 0;
       j.blay.pack(j.bside.vals.data(), j.bside.flags.data(), r, row + ROW_HEAD);
+      if (first_only)
+        link_row(j, row, h);
     }
     j.have_bbatch = false;
   }
@@ -503,27 +598,8 @@ int build_all(fx_join_t &j) {
     return -1;
   // The table has the size of the rows in memory (DuckDB's finalize): one
   // pass links them.
-  if (j.resident_rows > 0) {
-    j.entries.assign(table_entries(j.resident_rows), nullptr);
-    j.mask = j.entries.size() - 1;
-    for (part_t &p : j.parts) {
-      for (size_t blk = 0; blk < p.blocks.size(); ++blk) {
-        const uint32_t rows =
-            blk + 1 < p.blocks.size() ? j.rows_per_block : p.in_last;
-        for (uint32_t i = 0; i < rows; ++i) {
-          uint8_t *row =
-              p.blocks[blk].get() + static_cast<size_t>(i) * j.brow_w;
-          // The slots are in no order: ask for one a few rows ahead.
-          if (i + PREFETCH_AHEAD < rows)
-            __builtin_prefetch(
-                &j.entries[get_hash(row + PREFETCH_AHEAD * j.brow_w) & j.mask]);
-          uint8_t *&head = j.entries[get_hash(row) & j.mask];
-          set_next(row, head);
-          head = row;
-        }
-      }
-    }
-  }
+  if (j.resident_rows > 0)
+    link_rows(j);
   return 0;
 }
 
@@ -567,44 +643,6 @@ inline void put_build(fx_join_t &j, const uint8_t *row) {
       j.of[np + c][j.out_n] = 0;
     }
   }
-}
-
-/* Whether the w bytes at a and b are equal, for the widths of a value. */
-inline bool same_value(const uint8_t *a, const uint8_t *b, uint32_t w) {
-  switch (w) {
-  case 1:
-    return *a == *b;
-  case 2: {
-    uint16_t x, y;
-    memcpy(&x, a, 2);
-    memcpy(&y, b, 2);
-    return x == y;
-  }
-  case 4: {
-    uint32_t x, y;
-    memcpy(&x, a, 4);
-    memcpy(&y, b, 4);
-    return x == y;
-  }
-  default: {
-    uint64_t x, y;
-    memcpy(&x, a, 8);
-    memcpy(&y, b, 8);
-    return x == y;
-  }
-  }
-}
-
-/* Whether the keys of build row and of probe row r are equal. The probe's
- * keys are not null; a null key of the build row never matches. */
-inline bool keys_equal(const fx_join_t &j, const uint8_t *row, uint32_t r) {
-  for (const fx_join_t::kinfo_t &ki : j.kinfo) {
-    if (row[ki.bbyte] & ki.bmask)
-      return false;
-    if (!same_value(row + ki.boff, ki.pv + static_cast<size_t>(r) * ki.w, ki.w))
-      return false;
-  }
-  return true;
 }
 
 /*
@@ -912,6 +950,7 @@ int open_next_child(fx_join_t &j) {
     // A hot key does not split: a partition that is all of the build rows, one
     // level or more down, would only meet itself again. Its join keeps the
     // rows in memory, past the limit, as PostgreSQL's hash join does.
+    // A semi or an anti join keeps one row for each key (build_all()).
     // group_fits() does not decide this: new_row() also counts one more block
     // and its table, so rows that pass group_fits() can still be evicted.
     const bool hot = 1 == group.size() && rows == j.build_rows && j.level >= 1;

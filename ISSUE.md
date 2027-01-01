@@ -4626,15 +4626,38 @@ two joins in `fx_scan.sh`. mvcc and `rel` do not reach fx.
 
 ### 2.29 A semi or an anti join keeps every copy of a hot key
 
-**In progress (P3), found 2026-12-31 by a review of `fx/` at `aa62cf48`,
-reproduced with a program.** digres gives fx no semi join yet. A
-partition of one key does not split, so its rows stay in memory
-past the limit. 20 million build rows of one key took 1,006 MB
-with a limit of 4 MB. An inner join needs all the rows. A semi or
-an anti join needs one for each key.
+**Fixed 2027-01-01 (was P3), found 2026-12-31 by a review of
+`fx/` at `aa62cf48`, reproduced with a program.** digres gives fx
+no semi join yet. A partition of one key does not split, so its
+rows stayed in memory past the limit. An inner join needs all the
+rows. A semi or an anti join needs one for each key.
 
-**What closes it.** In the join of a hot key, keep the first row
-of each key only. Do this before digres gives semi joins to fx.
+**Fix.** In the join of a hot key, a semi and an anti join keep
+the first row of each key only (`build_all()` in
+[`fx_join.cc`](fx/src/fx_join.cc)). They compare the keys, as two
+keys can share a partition.
+
+20 million build rows of one key, a limit of 4 MB, optimized
+build:
+
+| Join | Memory before | Memory after | Time before | Time after |
+|---|--:|--:|--:|--:|
+| semi | 1,174 MB | 5 MB | 1.80 s | 1.49 s |
+| anti | 1,175 MB | 6 MB | 1.77 s | 1.49 s |
+| inner | 1,174 MB | 1,174 MB | 2.03 s | 2.03 s |
+
+A join of 20 million probe rows with 2 million build rows of
+different keys takes the same time as before, in memory and with
+files.
+
+**What stays.** The rows of a hot key still go to files twice
+before the join knows that the key is hot. With no spill, the join
+fails with `FX_ERR_LIMIT`, as it did.
+
+**Tests.** `test_nomem.cc` in fx checks the bytes that a semi and
+an anti join take, with an inner join as the control.
+`test_join.cc` puts 60 keys in the partition of a hot key. dg
+cannot test it until it gives semi joins to fx.
 
 ### 2.30 A column chunk is slow to build
 

@@ -20,6 +20,8 @@
 #include "doctest.h"
 #include "fake_spill.h"
 #include "fx.h"
+#include "fx_group.h"
+#include "fx_spill.h"
 #include "mem_source.h"
 
 namespace {
@@ -612,6 +614,56 @@ TEST_CASE("join: a hot key between group_fits and fits") {
   CHECK(340 == got.size());
   CHECK(fake.gone.size() <= 8);
   CHECK(0 == fake.live());
+}
+
+// Verify a semi and an anti join tell the keys apart in the join of a hot key,
+// which keeps the first row of each key only (ISSUE.md 2.29).
+// 1. Find 60 keys that the first two levels put in one partition, so that the
+//    second level takes their rows for a hot key. 60 keys also make the
+//    table of that join grow twice, from 16 slots.
+// 2. Make a build side of 50 rows of each of the first 40 keys, in turn, and
+//    a probe side of all 60 keys, 2 rows each.
+// 3. Join each kind with a limit of 20,000: the rows are the loop's, no file
+//    is left, and it stops at the 2nd level.
+TEST_CASE("join: many keys in the partition of a hot key") {
+  const std::vector<fx_type_t> type = {TY_EVAL_I32};
+  const uint32_t sel = 0;
+  // The partition of key k at a level.
+  auto bucket = [&](int32_t k, int level) {
+    const fx_key_col_t col = {TY_EVAL_I32, &k, nullptr};
+    uint64_t h;
+    fx_hash_keys(type, &col, &sel, 1, fx_spill_seed(level), &h);
+    return fx_spill_bucket(h);
+  };
+  std::vector<int32_t> keys;
+  for (int32_t k = 0; keys.size() < 60; ++k) {
+    if (bucket(k, 0) == bucket(0, 0) && bucket(k, 1) == bucket(0, 1))
+      keys.push_back(k);
+  }
+  data_t b, p;
+  for (int i = 0; i < 40 * 50; ++i) {
+    b.k.push_back(keys[i % 40]);
+    b.k2.push_back(0);
+    b.v.push_back(i);
+  }
+  for (int i = 0; i < 120; ++i) {
+    p.k.push_back(keys[i % 60]);
+    p.k2.push_back(0);
+    p.v.push_back(i);
+  }
+  for (fx_join_kind_t kind : KINDS) {
+    INFO("kind ", kind);
+    fake_spill_t fake;
+    fx_join_plan_t plan = plan_of(kind, 1);
+    plan.memory_limit = 20000;
+    plan.spill = spill_of(fake);
+    mem_source_t sp = source_of(p, 30), sb = source_of(b, 500);
+    std::vector<std::string> got;
+    REQUIRE(0 == run(plan, sb, sp, got));
+    CHECK(expect(p, b, kind, 1) == got);
+    CHECK(fake.gone.size() == 4); /* a file of each side, at two levels */
+    CHECK(0 == fake.live());
+  }
 }
 
 // Verify a right or full join gives the build rows with a null key, though
