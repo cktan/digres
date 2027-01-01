@@ -314,9 +314,14 @@ void publish(sm3::session_t *s) {
   s->collations.clear();
   for (sm3::nspace_change_t &n : s->nspaces) {
     if (n.name) {
+      cat->nspace_oids[*n.name] = n.oid;
       cat->nspaces[n.oid] = std::move(*n.name);
-    } else {
-      cat->nspaces.erase(n.oid);
+      continue;
+    }
+    auto old = cat->nspaces.find(n.oid);
+    if (old != cat->nspaces.end()) {
+      cat->nspace_oids.erase(old->second);
+      cat->nspaces.erase(old);
     }
   }
   if (!s->nspaces.empty()) {
@@ -361,19 +366,28 @@ void publish(sm3::session_t *s) {
   }
   s->states.clear();
   for (sm3::table_change_t &t : s->tables) {
-    // The definition it replaces frees its indexes' names.
+    // The definition it replaces frees its indexes' names, and what finds
+    // the table by an index, a foreign key or its store.
     auto old = cat->tables.find(t.oid);
     if (old != cat->tables.end()) {
       for (const sm3::index_def_t &x : old->second->indexes) {
         cat->index_names.erase({old->second->nspoid, x.name});
         cat->index_tables.erase(x.oid);
       }
+      for (const sm3::fkey_rec_t &fk : old->second->rec.fkeys) {
+        cat->fkey_tables.erase(fk.oid);
+      }
+      cat->store_tables.erase(old->second->storeid);
     }
     if (t.def) {
       for (const sm3::index_def_t &x : t.def->indexes) {
         cat->index_names[{t.def->nspoid, x.name}] = {t.oid, x.oid};
         cat->index_tables[x.oid] = t.oid;
       }
+      for (const sm3::fkey_rec_t &fk : t.def->rec.fkeys) {
+        cat->fkey_tables[fk.oid] = t.oid;
+      }
+      cat->store_tables[t.def->storeid] = t.oid;
       cat->tables[t.oid] = std::move(t.def);
       cat->table_seq[t.oid] = seq;
     } else {
@@ -1046,17 +1060,37 @@ temp_tables_of(const session_t *s) {
   return out;
 }
 
-/* A namespace by name as s sees it; see sm3.h. */
+/* s's newest change of the namespace oid, or nullptr if it made none. */
+static const nspace_change_t *own_nspace(const session_t *s, uint64_t oid) {
+  auto it =
+      std::find_if(s->nspaces.rbegin(), s->nspaces.rend(),
+                   [&](const nspace_change_t &c) { return c.oid == oid; });
+  return it == s->nspaces.rend() ? nullptr : &*it;
+}
+
+/*
+ * A namespace by name as s sees it; see sm3.h.
+ * 1. Its own of that name, if it has not dropped it since. Only the newest
+ *    can be there: it dropped an older one before it took the name again.
+ * 2. Else the shared one of that name, if it has not dropped it.
+ */
 bool cat_get_namespace(const session_t *s, std::string_view name,
                        uint64_t &oid) {
-  // Few namespaces, and no map by name: look at each.
-  for (const auto &[o, n] : nspaces_of(s)) {
-    if (n == name) {
-      oid = o;
-      return true;
-    }
+  // 1. Its own.
+  auto own = std::find_if(
+      s->nspaces.rbegin(), s->nspaces.rend(),
+      [&](const nspace_change_t &c) { return c.name && *c.name == name; });
+  if (own != s->nspaces.rend() && own_nspace(s, own->oid) == &*own) {
+    oid = own->oid;
+    return true;
   }
-  return false;
+  // 2. The shared one.
+  uint64_t shared = 0;
+  if (!cat_get_namespace(s->cat, name, shared) || own_nspace(s, shared)) {
+    return false;
+  }
+  oid = shared;
+  return true;
 }
 
 /* The namespaces' names as s sees them, sorted; see sm3.h. */
@@ -1072,9 +1106,15 @@ std::vector<std::string> cat_list_namespaces(const session_t *s) {
 /* A namespace by oid as s sees it; see sm3.h. */
 bool cat_get_namespace_name(const session_t *s, uint64_t oid,
                             std::string &name) {
-  std::map<uint64_t, std::string> all = nspaces_of(s);
-  auto it = all.find(oid);
-  if (it == all.end()) {
+  if (const nspace_change_t *c = own_nspace(s, oid)) {
+    if (c->name) {
+      name = *c->name;
+    }
+    return c->name.has_value();
+  }
+  std::shared_lock lock(s->cat->mu);
+  auto it = s->cat->nspaces.find(oid);
+  if (it == s->cat->nspaces.end()) {
     return false;
   }
   name = it->second;
@@ -1196,13 +1236,13 @@ int cat_get_fkey(const session_t *s, uint64_t oid, uint64_t &table,
       return 0;
     }
   }
+  // The committed table that has it, unless s has changed that one.
   std::shared_lock lock(s->cat->mu);
-  for (const auto &[t, d] : s->cat->tables) {
-    if (look(t, d)) {
-      return 0;
-    }
-  }
-  return 1;
+  auto it = s->cat->fkey_tables.find(oid);
+  return it != s->cat->fkey_tables.end() &&
+                 look(it->second, s->cat->tables.at(it->second))
+             ? 0
+             : 1;
 }
 
 namespace {

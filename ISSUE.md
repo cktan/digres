@@ -5489,14 +5489,40 @@ values and columns added after sealing.
 
 ### 2.40 sm3 looks through whole catalog maps for single entries
 
-**In progress.**[SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-01 (was open for profiling)**, filed from
+[SM_REPORT.md](SM_REPORT.md) at `485813cb`. A lookup of one
+namespace copied the map of all of them. `cat_get_fkey()` and
+`cat_get_table_by_store()` read every table's definition. digres
+looks a schema up for each qualified name, and once for each row
+of `pg_namespace`, which cost the square of the schemas.
 
-`cat_get_namespace()` scans names. `cat_get_fkey()` searches
-table definitions for a foreign key.
+**Fix.** The catalog keeps three more maps in memory: a
+namespace's oid by its name, and a table by a foreign key and by
+its store. The load fills them, and each publish keeps them
+([`sm/CATALOG.md`](sm/CATALOG.md#42-the-shared-catalog) §4.2). A
+transaction's own changes still come first.
 
-**What closes it.** Measure each lookup as the catalog grows.
-Compare direct lookups and include the cost of maintaining them.
-Check visibility of pending DDL.
+The time of one lookup, optimized build:
+
+| Lookup | Entries | Before | After |
+|---|--:|--:|--:|
+| A namespace by name | 2 | 107 ns | 24 ns |
+| A namespace by name | 1,000 | 79 µs | 51 ns |
+| A namespace by oid | 1,000 | 76 µs | 21 ns |
+| A foreign key by oid | 1,000 tables | 22 µs | 73 ns |
+| A table by its store | 1,000 tables | 2.0 µs | 33 ns |
+| All namespaces, each with its oid | 1,000 | 79 ms | 0.3 ms |
+| All namespaces, each with its oid | 10,000 | 9.1 s | 3.5 ms |
+
+The cost of the maps is one entry for each namespace, foreign key
+and table. A publish changes only the entries of what it
+publishes.
+
+**Tests.** `test_lookup.cc` in sm3 compares the lookups with a
+model. It makes and drops namespaces at random, with savepoints,
+rollbacks, aborts and reloads. It also changes a table that has a
+foreign key. The results of the calls are as before, so the
+suites of `rel` and dg need no new case. mvcc has no catalog.
 
 ### 2.41 sm1 tracks repeated reads of the same key range
 

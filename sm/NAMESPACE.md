@@ -190,7 +190,7 @@ sees every committed name, whatever its snapshot.
 | `cat_get_index(ss, nspoid, name, table, index)` | an index and its table | the definitions of the tables the transaction changed | the temporary tables for `nsp_temp`, else `index_names`, unless the transaction changed that table |
 | `cat_get_view(ss, nspoid, name, oid)` | a view | the newest definition of each view it changed | the temporary views for `nsp_temp`, else `view_names`, unless the transaction changed that view |
 | `cat_get_sequence(ss, nspoid, name, oid)` | a sequence | its creates and drops, newest first | `sequence_names` |
-| `cat_get_namespace(ss, name, oid)` | a Namespace | its creates and drops, over the shared map | a look at each |
+| `cat_get_namespace(ss, name, oid)` | a Namespace | its creates and drops, newest first | `nspace_oids`, unless the transaction dropped that one |
 
 - **The kinds are looked up one by one.** The Namespace's names
   are shared, so at most one call finds a name. There is no
@@ -264,13 +264,14 @@ Namespace.
 | --- | --- |
 | `NAME` key in namespace 0 | the Namespace's name; value: kind `NAMESPACE`, its oid |
 | `NAMESPACE` key, by oid | a blob of one part: its name `text` |
-| `catalog_t::nspaces` | oid to name, every committed Namespace; no map by name, as they are few |
+| `catalog_t::nspaces` | oid to name, every committed Namespace |
+| `catalog_t::nspace_oids` | name to oid, the same Namespaces |
 | `catalog_t::nsp_seq` | the namespaces' epoch |
 | `session_t::nspaces` | the overlay: `nspace_change_t`, its depth, oid, and name or a drop |
 
 `cat_init` writes the two built-in Namespaces at their fixed
-oids. `cat_open` fills `nspaces` by one scan of the `NAMESPACE`
-keys. `nspaces_of` gives the Namespaces as a session sees them:
+oids. `cat_open` fills both maps by one scan of the `NAMESPACE`
+keys. `nspaces_of` lists the Namespaces as a session sees them:
 the shared map with the session's changes over it, the newest of
 each winning.
 

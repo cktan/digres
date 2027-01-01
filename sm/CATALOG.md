@@ -534,7 +534,11 @@ never edits one in place. It holds:
   `std::shared_ptr<const table_def_t>`.
 - A map of committed indexes' names, by namespace and name, built
   at load and kept at each publish.
-- Every namespace's name, by oid
+- Each index's table by the index's oid, each foreign key's child
+  table by the key's oid, and each table by the store of its
+  rows. They are built and kept the same way, so that no lookup
+  of one entry reads every definition.
+- Every namespace's name by its oid, and its oid by its name
   ([`NAMESPACE.md`](NAMESPACE.md)).
 - Every collation, opened by `cat_open` and closed by
   `cat_close`, and the namespace of each.
@@ -1267,6 +1271,7 @@ sm3/test/test_cluster.cc   a primary key added and dropped, rewrites
 sm3/test/test_overlay.cc   the overlay: visibility, rollback, abort
 sm3/test/test_publish.cc   what others see while DDL commits
 sm3/test/test_lock.cc      table-oid locks, and publishing under them
+sm3/test/test_lookup.cc    lookups of one entry, against a model
 sm3/test/test_temp.cc      the temporary catalog
 sm3/test/test_fkey.cc      foreign keys
 sm3/test/test_view.cc      views, temporary ones among them

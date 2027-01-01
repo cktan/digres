@@ -125,7 +125,13 @@ struct sm3::catalog_t {
       index_names;
   /* Each index's table, by the index's oid, for a lookup by oid. */
   std::unordered_map<uint64_t, uint64_t> index_tables;
+  /* Each foreign key's table, the child, by the key's oid. */
+  std::unordered_map<uint64_t, uint64_t> fkey_tables;
+  /* Each table's oid, by the store of its rows. */
+  std::unordered_map<uint64_t, uint64_t> store_tables;
+  /* Each namespace's name by its oid, and its oid by its name. */
   std::unordered_map<uint64_t, std::string> nspaces;
+  std::unordered_map<std::string, uint64_t> nspace_oids;
   std::unordered_map<uint64_t, sm2::collation_t *> collations; /* owned */
   /*
    * Each index's state, by its oid; one that has none is pending.

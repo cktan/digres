@@ -121,10 +121,10 @@ CONSTRAINT value = constraint | fkey | pair × npairs
   ([`CATALOG.md`](CATALOG.md#11-not-built) §11: a
   dependency is derived, and the catalog is in memory).
 - **A constraint is found by its oid alone**, as PostgreSQL's
-  `CONSTROID` syscache finds one. There is no map from
-  constraint oid to table: `cat_get_fkey` scans the tables'
-  `fkeys`, the transaction's own changes first, then the
-  session's temporary tables, then the shared catalog's.
+  `CONSTROID` syscache finds one. `cat_get_fkey` looks
+  through the tables the transaction changed, then the session's
+  temporary tables. Then it takes the shared catalog's map from
+  foreign key oid to child table, `fkey_tables`.
 - **Both tables' versions move**: adding or dropping a foreign
   key publishes both definitions, and validating or renaming one
   the child's, so a host's cache of either, the parent's triggers

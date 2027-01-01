@@ -262,7 +262,8 @@ int load(sm2::catkv_t *kv, sm3::catalog_t &cat) {
     if (sm3::decode_nspace(blob, ns) != 0) {
       return -1;
     }
-    cat.nspaces[oid] = ns.name;
+    cat.nspace_oids[ns.name] = oid;
+    cat.nspaces[oid] = std::move(ns.name);
   }
   // Collations before tables, whose columns name them.
   entries.clear();
@@ -393,6 +394,10 @@ int load(sm2::catkv_t *kv, sm3::catalog_t &cat) {
       cat.index_names[{def->nspoid, x.name}] = {oid, x.oid};
       cat.index_tables[x.oid] = oid;
     }
+    for (const sm3::fkey_rec_t &fk : def->rec.fkeys) {
+      cat.fkey_tables[fk.oid] = oid;
+    }
+    cat.store_tables[def->storeid] = oid;
     cat.tables[oid] = std::move(def);
   }
   // Each view, its record whole under its one key.
@@ -554,14 +559,12 @@ std::vector<std::string> cat_list_tables(const catalog_t *cat,
 bool cat_get_namespace(const catalog_t *cat, std::string_view name,
                        uint64_t &oid) {
   std::shared_lock lock(cat->mu);
-  // Few namespaces, and no map by name: look at each.
-  for (const auto &[o, n] : cat->nspaces) {
-    if (n == name) {
-      oid = o;
-      return true;
-    }
+  auto it = cat->nspace_oids.find(std::string(name));
+  if (it == cat->nspace_oids.end()) {
+    return false;
   }
-  return false;
+  oid = it->second;
+  return true;
 }
 
 /* The committed namespaces' names, sorted; see sm3.h. */
@@ -585,16 +588,12 @@ std::shared_ptr<const table_def_t> cat_get_table(const catalog_t *cat,
   return it == cat->tables.end() ? nullptr : it->second;
 }
 
-/* The committed table in store storeid, or nullptr: by a scan. */
+/* The committed table in store storeid, or nullptr. */
 std::shared_ptr<const table_def_t> cat_get_table_by_store(const catalog_t *cat,
                                                           uint64_t storeid) {
   std::shared_lock lock(cat->mu);
-  for (const auto &[oid, def] : cat->tables) {
-    if (def->storeid == storeid) {
-      return def;
-    }
-  }
-  return nullptr;
+  auto it = cat->store_tables.find(storeid);
+  return it == cat->store_tables.end() ? nullptr : cat->tables.at(it->second);
 }
 
 /* A committed table by namespace and name, or nullptr. */
