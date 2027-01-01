@@ -5784,25 +5784,70 @@ Check both commit and rollback.
 
 ### 2.38 sm3 starts a transaction for each old row group version
 
-**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
-`cleanup_pass()` calls `cleanup_rg()` for each version. A long
-snapshot can keep the same versions on the list across passes.
+The sealer tried each old version in a transaction of its own,
+once a second. Measured on a release build, 1,000 versions:
 
-**What closes it.** Count transactions while a snapshot holds
-many versions. Check that cleanup catches up after the snapshot
-ends.
+| State | One each, before | Up to 64 together, now |
+| --- | --: | --: |
+| a snapshot still sees them, each pass | 1.9 ms | not measured |
+| the snapshot ended, to clean them up | 445 ms | 32 ms |
+
+- **While the snapshot is open, the cost was small**: 1.9 us a
+  version each second. A pass writes nothing.
+- **After it ends, each commit waited for a sync of the log.**
+  The sealer did no other job meanwhile.
+
+**Fix.** `cleanup_rgs()` in
+[`sealer.cc`](sm/sm3/src/colstore/sealer.cc) cleans up to 64
+versions of one table in a transaction
+([`COLSTORE.md`](sm/COLSTORE.md) §11.4). If it fails, each
+version is tried alone, so one that fails does not keep the
+others.
+
+**Test.** `sm/sm3/test/test_colstore.cc`: 200 versions of two
+tables stay while a snapshot sees them, and then go in few
+commits.
 
 ### 2.39 sm3 scans unused columns and repeats metadata searches
 
-**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-01 for the rows; the searches stay.**
+[SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
-`rg_read_next()` visits every column. `may_hold()` searches the
-column metadata for each bound in both pruning passes.
+**Rows.** `rg_read_next()` visited every column of the table for
+each row, 1 ns for each column not read. Now it visits only the
+columns that the row group gives (`present` in `rg_read_t`).
+Measured on a release build, `int4` columns, ns a row:
 
-**What closes it.** Vary the table width, selected columns and
-bounds. Measure row reads and pruning separately. Check missing
-values and columns added after sealing.
+| Columns read, of the table's | Before | Now |
+| --- | --: | --: |
+| 1 of 4 | 27 | 22 |
+| 4 of 4 | 38 | 34 |
+| 1 of 20 | 43 | 22 |
+| 1 of 100 | 123 | 22 |
+| 20 of 100 | 198 | 111 |
+| 100 of 100 | 563 | 517 |
+
+In digres, a scan of one column of 100 that fx does not take went
+from 96 ms to 45 ms for 500,000 rows. A scan by batches did not
+have this cost.
+
+**Searches.** They stay as they are. A scan that prunes 1,000 row
+groups takes, for each:
+
+| Columns | 1 bound | 4 bounds | 20 bounds |
+| --- | --: | --: | --: |
+| 4 | 0.37 us | 0.46 us | |
+| 20 | 0.83 us | 0.95 us | 1.5 us |
+| 100 | 4.8 us | 4.8 us | 7.0 us |
+
+The searches are at most the 2.2 us between 1 and 20 bounds. A
+row group read costs hundreds of microseconds.
+
+**Test.** `sm/sm3/test/test_colstore.cc`: each choice of four
+columns, two of them added after the first row group, with nulls
+and a deleted row.
 
 ### 2.40 sm3 looks through whole catalog maps for single entries
 

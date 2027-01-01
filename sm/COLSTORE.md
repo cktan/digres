@@ -1294,6 +1294,11 @@ write it. The cleanup (`col_cleanup`):
 2. Erase the version's deletes entry, at the newest state.
    Commit.
 
+- **One transaction cleans up to 64 versions of a table**
+  (`cleanup_rgs()`). Each commit waits for a sync of the log, so
+  one for each version made 1,000 of them take 445 ms, and not 32
+  ms. If the transaction fails, each of its versions is tried in
+  one of its own.
 - **The erase is a version**, as any erase. The compaction filter
   drops it and the key's versions under it later.
 - **sm1 needs no new call.** `sm1::read_settled` cannot judge a
