@@ -37,7 +37,7 @@ namespace sm1_internal {
 
 #ifndef NDEBUG
 /* The test hook of a copy; see chain.h. */
-std::atomic<copy_hook_fn> g_copy_hook{nullptr};
+thread_local copy_hook_fn g_copy_hook = nullptr;
 #endif
 
 /*
@@ -640,7 +640,7 @@ int chain_write(sm1::session_t *s, uint64_t storeid, write_op_t op,
   nv.payload = erasing ? rocksdb::Slice() : data;
 #ifndef NDEBUG
   // A test's stand-in for what may run between the read and the copy.
-  if (copy_hook_fn hook = g_copy_hook.load()) {
+  if (copy_hook_fn hook = g_copy_hook) {
     hook(s->db);
   }
 #endif
@@ -1499,7 +1499,7 @@ int chain_restore(db_t *db, const store_t &st, rocksdb::Slice key, uint64_t xid,
   if (found && !(keep.flags & version_stamped)) {
 #ifndef NDEBUG
     // Let a test start a sweep after the OLD read but before the lookup.
-    if (copy_hook_fn hook = g_copy_hook.load()) {
+    if (copy_hook_fn hook = g_copy_hook) {
       hook(db);
     }
 #endif

@@ -1815,6 +1815,18 @@ void evict_commit_cache(db_t *db) {
   }
 }
 
+/*
+ * End the pending sweep, unless the database's own GC thread has ended it
+ * first, and empty the commit cache. Then nothing knows writer, a
+ * transaction that committed: neither a status record nor the cache.
+ */
+void finish_sweep(db_t *db, uint64_t writer) {
+  REQUIRE(gc_sweep_txn(db, false) >= 0);
+  evict_commit_cache(db);
+  uint64_t ts;
+  CHECK(xct_status(db, writer, &ts) == XCT_DEAD);
+}
+
 } // namespace
 
 TEST_CASE(
@@ -1834,7 +1846,8 @@ TEST_CASE(
   for (const char *v : {"v2", "v3", "v4", "v5"}) {
     chain_put(f.s, c, "k", v, false);
   }
-  REQUIRE(!(curr_of(f.s, c, "k").flags & version_stamped));
+  chain_version_t v5 = curr_of(f.s, c, "k");
+  REQUIRE(!(v5.flags & version_stamped));
   CHECK(read_one(f.s, c, "k") == "v5");
 
   g_hook_sweep = -2;
@@ -1843,9 +1856,7 @@ TEST_CASE(
   g_reap_hook = nullptr;
   REQUIRE(reaped == 1);
   CHECK(g_hook_sweep == 0);
-  CHECK(gc_sweep_txn(f.s->db, false) > 0);
-
-  evict_commit_cache(f.s->db);
+  finish_sweep(f.s->db, v5.xid);
   CHECK(read_one(f.s, c, "k") == "v5");
 }
 
@@ -1882,7 +1893,7 @@ void write_past_sweep(sm1::session_t *s, uint64_t c, bool sweeps, bool evicts,
   g_copy_hook = sweep_in_copy;
   int rc =
       value ? sm1::chain_update(s, c, "k", value) : sm1::chain_erase(s, c, "k");
-  const bool ran = nullptr == g_copy_hook.load();
+  const bool ran = nullptr == g_copy_hook;
   g_copy_hook = nullptr;
   REQUIRE_MESSAGE(rc == 0, sm1::errmsg());
   REQUIRE(ran);
@@ -2000,10 +2011,7 @@ TEST_CASE("a rollback stamps both copies of the version it puts back, or "
     g_copy_hook = nullptr;
     REQUIRE_MESSAGE(0 == rc, sm1::errmsg());
     CHECK(0 == g_copy_sweep.load());
-    CHECK(0 < gc_sweep_txn(f.s->db, false));
-    evict_commit_cache(f.s->db);
-    uint64_t ts;
-    CHECK(XCT_DEAD == xct_status(f.s->db, writer, &ts));
+    finish_sweep(f.s->db, writer);
     commit_xct(f.s);
     CHECK("v1" == read_one(f.s, c, "k"));
   }

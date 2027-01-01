@@ -91,9 +91,13 @@ extern std::atomic<reap_hook_fn> g_reap_hook;
  * In debug builds, chain_write() calls this hook before copying to OLD.
  * chain_restore() calls it before resolving an unstamped OLD version.
  * Both hold the key's latch (ISSUE.md 1.91). nullptr calls none.
+ * It is the thread's that sets it: the GC worker, which calls
+ * chain_restore() with gc_run_mu held, must not run a hook that sweeps,
+ * and so waits for that mutex. For the same reason, set none over a
+ * gc_run_once() of the test's own.
  */
 using copy_hook_fn = void (*)(db_t *db);
-extern std::atomic<copy_hook_fn> g_copy_hook;
+extern thread_local copy_hook_fn g_copy_hook;
 #endif
 
 } // namespace sm1_internal
