@@ -3924,6 +3924,20 @@ change to undo" and "an abort with a database to forget drops
 the snapshot". Both fail without the fix. dg cannot express
 them, as SQL does not reach the faults.
 
+### 1.119 sm can use an index built with an older ICU collation
+
+**Open.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+
+Issue 1.95 let the catalog open after an ICU upgrade.
+`cat_open()` warns about a version change. An affected index can
+still miss a row or accept a duplicate. This concerns hosts that
+use ICU collations. digres does not yet use them.
+
+**What closes it.** Keep unrelated tables available. Prevent
+reads and writes through affected indexes until a rebuild
+restores the order. Test a changed version, a rebuild and a
+reopen.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
@@ -4390,6 +4404,11 @@ pruned when a table is dropped or an RG version is retired.
 **What closes it.** Trigger compaction against each
 RG's actual row count (or byte share) and evict map entries on
 table drop and RG retirement.
+
+**Regression from [SM_REPORT.md](SM_REPORT.md).** Close a row
+group at its byte limit with fewer than 2,000 rows. Delete a
+fifth of its rows and commit. Check that the sealer queues
+compaction before a scan can queue it.
 
 [sealer-marks]: sm/sm3/src/colstore/sealer.cc#L582
 [sealer-maps]: sm/sm3/src/colstore/sealer.cc#L65
@@ -5278,6 +5297,10 @@ figure for a distinct `int4`.
 sorts an array of `uint64_t`. Write `pack()` a word at a time.
 The bytes of the file stay the same.
 
+**Follow-up from [TY_REPORT.md](TY_REPORT.md).** Measure when
+to stop building a dictionary that cannot save space. Compare
+the output bytes with the current writer on random inputs.
+
 ### 2.31 A commit that changes a privilege copies every entry
 
 **Fixed 2027-01-01 (was P3).** A commit that changed an entry of
@@ -5336,6 +5359,181 @@ follow every link it needs. Check that a settled row with
 its link cleared queues no new hint. Measure read CPU time,
 device bytes per update and retained OLD bytes under the
 [80% read and 20% write workload](MIN_OLD_WTS_PLAN.md).
+
+### 2.33 sm3 collects all keys before dropping an LSM index
+
+**Open for profiling.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+
+`drop_index()` in `sm/sm3/src/ddl/ddl.cc` keeps each key in a
+vector before the first erase.
+
+**What closes it.** Measure peak memory as the index grows.
+Compare bounded batches with removal after commit. Check rollback
+and recovery.
+
+### 2.34 sm3 holds the catalog mutex across a DDL commit
+
+**Open for profiling.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+
+`commit_txn()` in `sm/sm3/src/catalog/session.cc` holds the
+exclusive catalog lock while sm1 commits. Catalog readers can
+wait for the disk.
+
+**What closes it.** Measure lookup latency during DDL. Test any
+shorter lock scope against concurrent lookups, failed commits and
+catalog publication.
+
+### 2.35 sm1 serializes lease writes across sequences
+
+**Open for profiling.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+
+`db_next_seq()` holds `seq_mu` while it persists a new lease.
+Other sequences wait for the same mutex.
+
+**What closes it.** Measure independent sequences under frequent
+renewals. Check that a restart never reuses a value.
+
+### 2.36 sm1 holds the store map lock during a column family drop
+
+**Open for profiling.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+
+`db_drop_store_cf()` calls RocksDB under `store_mu`. Lookups of
+unrelated stores can wait.
+
+**What closes it.** Measure lookup latency during drops. Check
+the lifetime of cached handles if the lock scope changes.
+
+### 2.37 sm1 wakes all waiting writers on one transaction's end
+
+**Open for profiling.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+
+`lock_wake()` in `sm/sm1/src/lockmgr.cc` uses one condition
+variable for the database.
+
+**What closes it.** Count wakeups per successful lock grant on
+unrelated keys. Compare a narrower wakeup with the current one.
+Check both commit and rollback.
+
+### 2.38 sm3 starts a transaction for each old row group version
+
+**Open for profiling.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+
+`cleanup_pass()` calls `cleanup_rg()` for each version. A long
+snapshot can keep the same versions on the list across passes.
+
+**What closes it.** Count transactions while a snapshot holds
+many versions. Check that cleanup catches up after the snapshot
+ends.
+
+### 2.39 sm3 scans unused columns and repeats metadata searches
+
+**Open for profiling.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+
+`rg_read_next()` visits every column. `may_hold()` searches the
+column metadata for each bound in both pruning passes.
+
+**What closes it.** Vary the table width, selected columns and
+bounds. Measure row reads and pruning separately. Check missing
+values and columns added after sealing.
+
+### 2.40 sm3 looks through whole catalog maps for single entries
+
+**Open for profiling.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+
+`cat_get_namespace()` scans names. `cat_get_fkey()` searches
+table definitions for a foreign key.
+
+**What closes it.** Measure each lookup as the catalog grows.
+Compare direct lookups and include the cost of maintaining them.
+Check visibility of pending DDL.
+
+### 2.41 sm1 tracks repeated reads of the same key range
+
+**Open for profiling.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+
+`ssi_read_range()` appends a range for each tracked read. The
+soft limit in issue 1.113 still permits duplicates.
+
+**What closes it.** Measure the range count and writer cost for
+repeated scans. Check that combining ranges preserves
+serialization failures.
+
+### 2.42 sm1 scans the buffer pool to drop pages
+
+**Open for profiling.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+
+`page_drop()` calls `bufpool_t::purge()` on a key prefix. The
+loop visits every frame even for a single page.
+
+**What closes it.** Measure purge time against pool size and
+matching page count. Check single pages, shared prefixes and
+reuse after a drop.
+
+### 2.43 fx copies spill data one field at a time
+
+**Open for profiling.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+
+`fx_spill_layout_t::pack()` and `reader_next()` in
+`fx/src/fx_spill.cc` copy fields inside a row loop.
+
+**What closes it.** Compare throughput with copies by column and
+width. Verify identical rows, flags and file layout.
+
+### 2.44 fx spills repeated join keys twice before detecting skew
+
+**Open for profiling.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+
+Issue 2.29 reduced memory use for semi and anti joins. Rows for a
+frequent key still go to disk twice.
+
+**What closes it.** Measure spill bytes for one frequent key and
+for mixed keys in one partition. Compare results with a simple
+loop for both join kinds.
+
+### 2.45 fx rebuilds argument lists and repeats flag merges
+
+**Open for profiling.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+
+`run_filter()` and `run_calcs()` allocate argument lists per
+batch. `aggregate_batch()` merges flags for each aggregate on the
+same column.
+
+**What closes it.** Measure allocation counts and CPU time for
+several aggregates on one column. Check nulls and rows that the
+filter drops.
+
+### 2.46 fx lacks measurements for batch size and row selection
+
+**Open for profiling.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+
+`gather_rows()` lists passing rows up to one in 16. Issue 2.28
+left the threshold unmeasured.
+
+**What closes it.** Compare batches of 2,048 and 10,000 rows on
+narrow and wide inputs. Vary the share of passing rows around the
+threshold. Record throughput and peak memory.
+
+### 2.47 ty copies exact filter keys for each lookup
+
+**Open for profiling.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+
+`filter_may_hold()` in `ty/src/chunk.cc` copies each visited key
+into a string. Each value of an `IN` list starts a new search.
+
+**What closes it.** Compare views and a single pass over sorted
+keys. Vary key width and list length. Check that pruning keeps
+every matching chunk.
+
+### 2.48 ty searches byte strings one position at a time
+
+**Open for profiling.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+
+`tyr_bytea_position()` tries `memcmp()` at each matching first
+byte. The text search already has a skip table.
+
+**What closes it.** Compare both searches on short and long
+inputs with repeated prefixes. Check empty patterns, embedded
+zeros and the first match.
 
 ## 3. digres: known issues
 
@@ -9463,3 +9661,388 @@ scored part, as the report does. For throughput, it compares the
 medians of the total transactions per second across all client
 groups. For latency, it compares the 99th percentile of each
 persistent group.
+
+## 7. API improvements
+
+### 7.1 sm index cursors disagree on backward seeks
+
+**Open proposal.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+
+A tree permits a backward seek and an LSM index rejects it.
+`sm_idx_scan_seek()` also gives no signal when it shortens a
+lower bound. Issue 1.93 fixed the missed batch.
+
+**What closes it.** Define one direction rule and expose when a
+caller must recheck keys. Test both index kinds with long keys
+and inclusive and exclusive bounds.
+
+### 7.2 sm exposes test controls and unused settings to hosts
+
+**Open proposal.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+
+`sm.h` exports test calls such as `sm_set_qa_nowait()`. Hosts set
+options in separate calls before opening a database.
+`group_commit_us` has no effect.
+
+**What closes it.** Separate the test interface, group the
+settings for opening a database and retire the unused option.
+Check existing callers and defaults.
+
+### 7.3 sm accepts interchangeable arguments in catalog calls
+
+**Open proposal.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+
+`sm_cat_create_index()` ends in three Boolean parameters. Several
+catalog fields use letters for identity, generated columns and
+foreign key actions.
+
+**What closes it.** Give table and index creation named options.
+Use enums for the letter codes. Test catalog round trips with
+each option.
+
+### 7.4 sm has three ways to scan columns
+
+**Open proposal.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+
+Row, filter and vector scans use different predicate types. A
+bound that prunes a row group need not filter individual rows.
+
+**What closes it.** Share the scan logic and specify which
+predicates callers must recheck. Compare results on sealed and
+delta rows, including nulls and deleted rows.
+
+### 7.5 sm uses several row identifiers and return conventions
+
+**Open proposal.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+
+Callers choose between row IDs and keys. A return of 1 can mean
+end of scan, a missing row or a conflict.
+
+**What closes it.** Define a common way to identify a row and
+named outcomes for each call. Check the host mappings for each
+outcome.
+
+### 7.6 sm index keys cannot specify a collation
+
+**Open proposal.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+
+`sm_index_key_spec_t` has no field for a collation.
+
+**What closes it.** Let the caller specify the collation. Check
+order and uniqueness before and after reopening the catalog.
+
+### 7.7 sm gives the NOT NULL column only in the error text
+
+**Open proposal.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+
+`need_not_null()` names the column in the message. A host must
+parse that text to identify the column. For duplicate keys,
+`sm_errdup()` already gives the host structured data.
+
+**What closes it.** Expose the column separately on insert and
+update. Test a table with several required columns.
+
+### 7.8 sm cannot interrupt a long checkpoint or compaction
+
+**Open proposal.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+
+`sm_checkpoint()` and `sm_tbl_compact()` can run to completion
+after cancellation. The transaction status sweep cannot stop a
+running compaction. The check in dg issue 113 runs between
+tables.
+
+**What closes it.** Honor a stop request during each operation.
+Test that a later checkpoint, compaction or sweep can finish.
+
+### 7.9 fx needs a host adapter between operators
+
+**Open proposal.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+
+`fx_feed_next()` in digres converts each operator result into a
+source batch for the next operator.
+
+**What closes it.** Let an operator supply a source directly.
+Verify batch lifetimes and exactly one close on success and on
+error.
+
+### 7.10 fx plan text cannot express a join
+
+**Open proposal.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+
+Pipelines and joins use separate plan types. A host cannot send a
+whole join and aggregate as plan text.
+
+**What closes it.** Define a common plan tree and text format.
+Round trip a filtered join under an aggregate and compare the
+output.
+
+### 7.11 fx reports filter errors only when the plan opens
+
+**Open proposal.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+
+`fx_plan_compile()` checks the filter columns but leaves
+compilation to `fx_open()`. Error positions refer to generated
+text.
+
+**What closes it.** Compile filters with the plan. Test that an
+invalid expression reports its location in the caller's text.
+
+### 7.12 fx ties cancellation checks to spill settings
+
+**Open proposal.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+
+`fx_spill_t` owns the check hook. digres checks for interrupts in
+its feed, as recorded in dg issue 38.
+
+**What closes it.** Support cancellation with spilling disabled.
+Test an in-memory join and an aggregate, including cleanup after
+cancellation.
+
+### 7.13 fx borrows spill path strings for the execution
+
+**Open proposal.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+
+The caller must keep `fx_spill_t::dir` and `prefix` valid until
+close.
+
+**What closes it.** Let the plan own both strings. Check that the
+caller can release its copies before a join or aggregate spills.
+
+### 7.14 fx does not state how to encode Boolean values
+
+**Open proposal.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+
+The batch contract describes flags but omits the representation
+of Boolean keys. Key equality depends on the bytes.
+
+**What closes it.** Specify 0 and 1 in `fx/include/fx.h`. Verify
+grouping and joins with both values and nulls.
+
+### 7.15 fx supplies too few execution statistics
+
+**Open proposal.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+
+digres counts batches in the source. `EXPLAIN ANALYZE` lacks the
+operator's input and output counts, group count, spill bytes and
+maximum depth.
+
+**What closes it.** Expose the counters to the host. Check known
+row counts and compare plans that spill with plans that fit in
+memory.
+
+### 7.16 ty reports error details through several interfaces
+
+**Open proposal.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+
+Hosts must combine `ty_errnum()` with parser outputs, date errors
+and operation state.
+
+**What closes it.** Expose a common reason, detail and hint.
+Check that conversion errors retain their details and vector
+errors retain the row number.
+
+### 7.17 ty requires host hooks for common date conversions
+
+**Open proposal.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+
+A host must supply zone and formatting callbacks even when it
+wants the library's defaults.
+
+**What closes it.** Provide defaults for hosts that use ty's time
+zones and no custom abbreviations. Compare explicit and default
+hooks across a daylight saving change.
+
+### 7.18 ty accepts integers for units, styles and flags
+
+**Open proposal.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+
+`ty_date_format()` takes integer style and order arguments.
+`ty_bpchar_fit()` takes two integer flags.
+
+**What closes it.** Give units, styles and field order distinct
+enum types. Use Boolean flags and check the call sites for
+swapped arguments.
+
+### 7.19 ty mixes public operations and implementation helpers
+
+**Open proposal.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+
+Public headers expose slow paths and functions without known host
+callers. `ty_datetime.h` couples arithmetic to text conversion.
+
+**What closes it.** Separate the headers by purpose. Check host
+use before retiring exports such as `ty_int16_gcd()` or
+`ty_text_starts_with()`. Document any reserved for planned
+callers.
+
+### 7.20 ty cannot estimate memory before creating a run
+
+**Open proposal.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+
+`ty_run_new()` sizes the arrays of each slot from the batch
+limit. A host cannot budget for the run before allocation.
+
+**What closes it.** Expose a size estimate for a compiled program
+and a row limit. Compare with allocations for shallow and deep
+programs at multiple batch sizes.
+
+## 8. Test coverage
+
+### 8.1 sm lacks a permanent DELETE variant of the write skew test
+
+**Open.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+
+The regression for issue 1.88 uses an update. A temporary DELETE
+variant passed on chained and versioned stores.
+
+**What closes it.** Add a scenario alongside `c38` where the
+third writer deletes the row after the second commits. Check that
+both conflicting transactions cannot commit at SERIALIZABLE.
+Cover rel and SQL too.
+
+### 8.2 sm2 lacks direct tests of row and tree operations
+
+**Open.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+
+The sm2 suite has no direct calls to `rel_seal()`,
+`rel_read_batch()` or `idx_drop_tree()`.
+
+**What closes it.** Test a sealed row, an ordered batch with
+missing keys and a dropped tree. Check that the other rows and
+indexes remain readable.
+
+### 8.3 sm lacks tests of file set and table failure paths
+
+**Open.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+
+Issue 1.96 changed file set iteration, update cleanup and table
+handles. The failure paths still need direct tests.
+
+**What closes it.** Exercise a disk error during directory
+iteration. Fail an update after alternating `hold` values. After
+a failed truncate, read through the original handle.
+
+### 8.4 sm lacks a test for a refused database drop during an index build
+
+**Open.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+
+`sm_rmdb()` checks for open sessions before stopping workers. The
+test must cover a session already waiting for a build.
+
+**What closes it.** Hold a build open and start a waiter. Check
+that the drop fails and that the waiter sees the completed index
+once the build resumes.
+
+### 8.5 fx needs a reference test for random pipelines
+
+**Open.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+
+`test_join.cc` compares random joins with a loop. The pipeline
+tests do not vary all operators together.
+
+**What closes it.** Generate filters, calculations, groups and
+aggregates from a recorded seed. Compare with a loop across batch
+sizes and memory limits. Include nulls, dead rows and
+dictionaries.
+
+### 8.6 fx lacks ungrouped int8 and unused calculation cases
+
+**Open.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+
+The suite covers grouped keys and calculations used by later
+expressions. Two execution paths still need direct checks.
+
+**What closes it.** Check ungrouped `min`, `max` and `count` on
+`int8` with nulls. Include an unused calculation that would fail
+if evaluated.
+
+### 8.7 fx lacks join key and unmatched row boundary cases
+
+**Open.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+
+The join tests cover integer keys and reject a float key. The
+outer join also needs a full batch of misses.
+
+**What closes it.** Check both Boolean keys and rejection of
+decimal keys. Return exactly `FX_BATCH_MAX` unmatched build rows
+and verify the next call reports the end.
+
+### 8.8 fx needs tests of source and plan diagnostics
+
+**Open.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+
+Source checks exist in both pipelines and joins. The plan parser
+has separate checks for each clause.
+
+**What closes it.** Check empty and oversized batches, unequal
+column lengths and missing dictionary codes. Test a second
+filter, an empty output list, an unknown clause and a
+two-argument aggregate. Check `fx_errname()` for every code.
+
+### 8.9 fx lacks spill depth and concurrency tests
+
+**Open.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+
+The normal limit of ten levels makes a small depth test
+impractical. Existing spill tests run on one thread.
+
+**What closes it.** Lower the limit for a test of joins and
+aggregates. Check the error and cleanup. Run two executions in
+one directory on separate threads and verify results and file
+removal.
+
+### 8.10 ty needs repeatable SQL comparisons in the nightly run
+
+**Open.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+
+The original review compared digres with PostgreSQL and compared
+row and column stores. The scripts are absent from `nightly.sh`.
+
+**What closes it.** Keep both comparisons in the repository. Vary
+the seed nightly. Include constants, `CASE`, nulls and errors.
+Record the seed, SQL and expected differences for replay.
+
+### 8.11 ty needs independent checks of decimal results
+
+**Open.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+
+The review compared `numeric` with exact fractions outside the
+suite. The random expression test omits decimals.
+
+**What closes it.** Keep a seeded fraction comparison with
+explicit precision and rounding rules. Test scalar comparisons of
+`d64` and `d128` in the expression engine.
+
+### 8.12 ty lacks concurrent tests of time zone lookups
+
+**Open.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+
+The time zone tests check individual lookups and conversions.
+
+**What closes it.** Have two threads look up new zones while
+another uses an earlier result. Verify the zone name, offsets and
+conversions throughout.
+
+### 8.13 ty lacks checks of every error name and the exact allocation limit
+
+**Open.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+
+`test_error.cc` checks selected names. `test_alloc.cc` already
+rejects lengths above `TY_VARLENA_MAX_LEN` before allocation.
+
+**What closes it.** Check all names through `TY_ERR_LAST`. At the
+exact limit, use a refusing allocator. Verify `ty_vl_new()` calls
+it once and reports `TY_ERR_NOMEM`.
+
+### 8.14 ty lacks direct tests of several type operations
+
+**Open.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+
+The original coverage run missed Unicode predicates, regression
+state merges, the slow path for cube roots and number formatting.
+
+**What closes it.** Exercise `ty_u_cased()`,
+`ty_u_case_ignorable()`, `ty_u_isalnum()` and `ty_u_isgraph()`.
+Compare `ty_float_regr_combine()` with a single pass. Test cube
+roots of zero and infinity. Check `ty_num_describe()` and
+`ty_num_to_char_digits()` directly in ty.
