@@ -16,6 +16,7 @@
 #include <strings.h>
 
 #include "error.h"
+#include "fptext.h"
 #include "ty_decimal.h"
 
 namespace {
@@ -462,20 +463,22 @@ int ty_dec128_format(const ty_dec128_t *a, char *out) {
   return pos;
 }
 
-/* a as the nearest float64: its text read by strtod. */
+/* a as the nearest float64: its text read as strtod does. */
 double ty_dec128_to_fp64(const ty_dec128_t *a) {
   char buf[TY_DEC_TEXT_SIZE];
+  char *end;
 
   ty_dec128_format(a, buf);
-  return strtod(buf, nullptr);
+  return ty_internal::read_fp64(buf, &end);
 }
 
-/* a as the nearest float32: its text read by strtof. */
+/* a as the nearest float32: its text read as strtof does. */
 float ty_dec128_to_fp32(const ty_dec128_t *a) {
   char buf[TY_DEC_TEXT_SIZE];
+  char *end;
 
   ty_dec128_format(a, buf);
-  return strtof(buf, nullptr);
+  return ty_internal::read_fp32(buf, &end);
 }
 
 /*
@@ -494,7 +497,8 @@ int ty_dec128_from_float(double x, int digits, ty_dec128_t *out, int *why) {
     return ty_err_invalid(isnan(x) ? "cannot convert NaN to numeric"
                                    : "cannot convert infinity to numeric");
   }
-  snprintf(buf, sizeof buf, "%.*g", digits, fabs(x));
+  ty_internal::write_fp64(buf, sizeof buf, fabs(x), std::chars_format::general,
+                          digits);
   if (0 != parse_decimal(cp, &d, &cp, why)) {
     return -1;
   }

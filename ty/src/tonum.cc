@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "error.h"
+#include "fptext.h"
 #include "ty_decimal.h"
 #include "ty_tochar.h"
 
@@ -953,22 +954,21 @@ char *int64_sci(int64_t v, int scale) {
 
 /* A float in scientific notation, the sign of a positive one a space. */
 char *float_sci(double v, int post) {
-  int n = snprintf(nullptr, 0, "%+.*e", post, v);
-  char *s = (char *)ty_alloc((size_t)n + 1);
+  /* a sign, a digit, a point, the digits at post, e+308, and a NUL */
+  size_t size = (size_t)post + 9;
+  char *s = (char *)ty_alloc(size);
 
   if (nullptr != s) {
-    snprintf(s, (size_t)n + 1, "%+.*e", post, v);
-    if ('+' == *s) {
-      *s = ' ';
-    }
+    *s = signbit(v) ? '-' : ' ';
+    ty_internal::write_fp64(s + 1, size - 1, fabs(v),
+                            std::chars_format::scientific, post);
   }
   return s;
 }
 
 /*
- * printf's %.*f as PostgreSQL's snprintf writes it, into buf (NULL to
- * count): NaN is "NaN" and an infinity "Infinity", where libc writes "nan"
- * and "inf".
+ * printf's %.*f as PostgreSQL's snprintf writes it, into buf: NaN is "NaN"
+ * and an infinity "Infinity", where libc writes "nan" and "inf".
  */
 int pg_fixed(char *buf, size_t size, int prec, double v) {
   const char *s = isnan(v)   ? "NaN"
@@ -978,7 +978,8 @@ int pg_fixed(char *buf, size_t size, int prec, double v) {
   if (nullptr != s) {
     return snprintf(buf, size, "%s", s);
   }
-  return snprintf(buf, size, "%.*f", prec, v);
+  return (int)ty_internal::write_fp64(buf, size, v, std::chars_format::fixed,
+                                      prec);
 }
 
 /*

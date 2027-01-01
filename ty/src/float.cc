@@ -10,11 +10,11 @@
 
 #include <errno.h>
 #include <float.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "error.h"
+#include "fptext.h"
 #include "ty_hash.h"
 #include "ryu/ty_rename.h"
 #include "ryu/common/shortest_dec.h"
@@ -358,9 +358,9 @@ size_t format_g(double v, int ndig, char *out) {
     memcpy(p, "Infinity", 9);
     return (size_t)(p - out) + 8;
   }
-  int n = snprintf(p, TY_FLOAT_TEXT_SIZE - (size_t)(p - out), "%.*g", ndig, v);
-
-  return (size_t)(p - out) + (size_t)(n < 0 ? 0 : n);
+  return (size_t)(p - out) +
+         ty_internal::write_fp64(p, TY_FLOAT_TEXT_SIZE - (size_t)(p - out), v,
+                                 std::chars_format::general, ndig);
 }
 
 /* True for the bytes C's isspace() takes in the "C" locale. */
@@ -380,10 +380,10 @@ bool begins_with(const char *s, const char *word) {
 }
 
 /*
- * Read a float of type T; STRTO is strtod or strtof, HUGE the largest
- * magnitude.
+ * Read a float of type T; STRTO is read_fp64 or read_fp32, HUGE the
+ * largest magnitude.
  * 1. Skip space; an empty text is invalid.
- * 2. Call strtod. If it saw nothing, or set errno, check for the names
+ * 2. Call STRTO. If it saw nothing, or set errno, check for the names
  *    NaN, Infinity and inf, with a sign, which not every libc takes.
  * 3. Else, for ERANGE: a result of zero or of infinity is out of range;
  *    a number too small for full precision is accepted.
@@ -462,10 +462,10 @@ size_t ty_fp64_format(double a, int extra_digits, char *out) {
 
 /* Read a float32, as strtof does, so a decimal rounds once. */
 int ty_fp32_parse(const char *s, float *r, const char **end, size_t *len) {
-  return parse_float<float, strtof>(s, r, end, len, HUGE_VALF);
+  return parse_float<float, ty_internal::read_fp32>(s, r, end, len, HUGE_VALF);
 }
 
 /* Read a float64. */
 int ty_fp64_parse(const char *s, double *r, const char **end, size_t *len) {
-  return parse_float<double, strtod>(s, r, end, len, HUGE_VAL);
+  return parse_float<double, ty_internal::read_fp64>(s, r, end, len, HUGE_VAL);
 }

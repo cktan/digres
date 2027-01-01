@@ -3248,15 +3248,32 @@ no make target builds ty with it. mvcc and rel have no
 
 ### 1.99 ty reads and writes decimals by the locale of the process
 
-**In progress (P3), found 2026-12-31 by a review of `ty/` at
-`aa62cf48`, reproduced with a program.** digres keeps `LC_NUMERIC` at `C`, so
-another host of sm would meet this. With `de_DE.utf8`,
-`ty_fp64_parse("1.5")` gives 1, and `ty_dec128_from_double(2.5,
-1)` gives 166, both with no error. The cause is `strtod()`,
-`strtof()` and `snprintf()`.
+**Fixed 2027-01-01 (was P3), found 2026-12-31 by a review of `ty/`
+at `aa62cf48`, reproduced with a program.** digres keeps
+`LC_NUMERIC` at `C`, so only another host of sm would meet this.
+With `de_DE.utf8`, `ty_fp64_parse("1.5")` failed, or gave 1 if the
+caller asked where the number ends. `ty_dec128_from_double(2.5,
+1)` gave 166, with no error. The cause was `strtod()`, `strtof()`
+and `snprintf()`. `to_char()` of a float, the fractions of an
+interval, and three error messages used them too.
 
-**What closes it.** State the rule for the host in `ty.h`, or use
-`std::from_chars()` and `std::to_chars()`, which read no locale.
+**Fix.** [`fptext.h`](ty/src/fptext.h) reads and writes a float's
+text by `std::from_chars()` and `std::to_chars()`, which read no
+locale. It keeps what `strtod()` adds: a `+`, `0x`, and `ERANGE`.
+
+**Speed.** On the optimized library, a read of a float takes 20 to
+46 ns, and took 53 to 184. A float to a `decimal128` takes 70 to
+93 ns, and took 302 to 433.
+
+**What stays.** `isalpha()` in `eval_compile.cc` follows
+`LC_CTYPE`, so that locale can change which names a program may
+use ([`TY_REPORT.md`](TY_REPORT.md) 4.4).
+
+**Tests.** `ty/test/test_fptext.cc`: 400,000 texts read as glibc
+reads them, 300,000 written as it writes them, and ty's results
+under a German locale, which fail on the old code. That last part
+is skipped on a machine with no `de_DE.UTF-8`. sm's, aa's and
+digres's tests run in the C locale, so they cannot express it.
 
 ### 1.100 A scenario with no expected transcript passes
 

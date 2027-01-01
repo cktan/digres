@@ -485,6 +485,12 @@ cases and the errors are PostgreSQL's, from `float.c` and
   range so the host can quote it. This is how ty takes a setting:
   the host passes it (the plan's question of hooks,
   `TYPEMOVE_PLAN` section 8).
+- **The process's locale changes no number.** `src/fptext.h` reads
+  and writes a float's text by `std::from_chars()` and
+  `std::to_chars()`, which read no locale, and gives what
+  `strtod()` and `printf()` give in the C locale. The rest of ty
+  calls it, and never `strtod()`, or `printf()` with `%e`, `%f` or
+  `%g`. `test/test_fptext.cc` compares the two.
 - **Ryu.** `src/ryu/` is PostgreSQL's copy of the Ryu printers,
   with its notices, as sm2 has one. Its functions are renamed
   (`ty_rename.h`) so that a host with functions of the old names,
@@ -1336,8 +1342,8 @@ The binary form stays digres's, but its digits go through ty:
 `decimal64` is read and written as the `decimal128` of its value.
 `ty_dec128_min_scale` and `ty_dec128_trim_scale` are inline. The
 float casts go by the text, as PostgreSQL's do:
-`ty_dec128_to_fp64` and `_to_fp32` read a decimal's text by
-`strtod` and `strtof`, and `ty_dec128_from_float` reads a float's
+`ty_dec128_to_fp64` and `_to_fp32` read a decimal's text as
+`strtod` and `strtof` do, and `ty_dec128_from_float` reads a float's
 `"%.*g"` text, 15 digits for a float8 and 6 for a float4.
 
 The tests: `test/test_decin.cc`, by hand, and by
