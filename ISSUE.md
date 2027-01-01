@@ -5363,7 +5363,7 @@ device bytes per update and retained OLD bytes under the
 
 ### 2.33 sm3 collects all keys before dropping an LSM index
 
-**Open for profiling.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 `drop_index()` in `sm/sm3/src/ddl/ddl.cc` keeps each key in a
 vector before the first erase.
