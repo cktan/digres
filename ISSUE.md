@@ -4057,30 +4057,34 @@ add a test forcing the drop between lookup and write.
 
 ### 1.124 sm1: a long prefix can make `keys_drop()` delete unrelated keys
 
-**In progress (P1), found by reading `2a4033c5` on 2027-01-01.**
-[`keys_drop()`](sm/sm1/src/page.cc#L411) accepts a nonempty
-prefix if every key in the store is at least that long.
-The only production caller, [`idx_drop_entries()`][lsm-drop],
-uses a two-byte index ID and does not hit this case.
+**Fixed 2027-01-01 (was P1), found by reading `2a4033c5`.**
+[`keys_drop()`](sm/sm1/src/page.cc) removes every version of the
+keys under a prefix, with one range delete. Its only production
+caller, `idx_drop_entries()` in
+[`index.cc`](sm/sm2/src/rel/index.cc), uses a two-byte index ID,
+and did not hit this case.
 
-**Cause.** The range bounds contain the class byte and the
-prefix. [`version_userkey()`](sm/sm1/src/version.cc#L132)
-treats the last 12 bytes as a version suffix if the key has
-at least 13 bytes. That changes the order of the bounds.
+**Cause.** The bounds of the range were the class byte and the
+prefix. The comparator takes the last 12 bytes of a key of at
+least 13 bytes for its version suffix. So it took 12 bytes of a
+long prefix for one.
 
-- For a prefix of twelve `k` bytes, both bounds compare as
-  empty user keys. The range misses the matching rows.
-- For eleven `k` bytes followed by `0xFF`, the lower bound
-  still compares as an empty user key. The upper bound has
-  ten `k` bytes and one `l`. The range includes an unrelated
-  key of twelve `j` bytes.
+- For a prefix of twelve `k` bytes, both bounds compared as empty
+  user keys. The range missed the matching rows.
+- For eleven `k` bytes followed by `0xFF`, the range included an
+  unrelated key of twelve `j` bytes.
 
-**What closes it.** Encode both bounds so the comparator sees
-the full user keys, or reject unsupported lengths before any
-write. Test lengths 11, 12 and 13 with and without a trailing
-`0xFF`. Verify that the drop removes only matching versions.
+**Fix.** Each bound now ends in a version suffix of 12 zero
+bytes, the least there is. The comparator then sees the whole
+prefix. The rule that no key of the store is shorter than the
+prefix is gone from [`sm1.h`](sm/sm1/include/sm1.h): such a key
+stays.
 
-[lsm-drop]: sm/sm2/src/rel/index.cc#L393
+**Test.** `keys_drop takes a prefix of any length` in
+`sm/sm1/test/test_page.cc`: 30 prefixes of 1 to 31 bytes, with
+and without a last `0xFF`. Before the fix, it failed for each
+prefix of 12 bytes or more. No isolation scenario, `.rel` test or
+SQL test can express it, as an index ID is always two bytes.
 
 ### 1.125 sm1: erasing a pending key can write to a dropped column family
 

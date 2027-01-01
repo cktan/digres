@@ -2736,7 +2736,8 @@ Remove every version of every key that starts with `prefix`, for
 good, with a range delete: how the entries of a dropped LSM index
 go. Chained keys and pages stay. It is outside every transaction
 and every snapshot, so the caller must see to it that no
-transaction uses such a key, now or later. It is made from an
+transaction uses such a key, now or later. The prefix may have
+any length, and a key shorter than it stays. It is made from an
 `sm1::on_commit` function, and in a transaction it is
 `SM_ERR_INTRANS`. It is work on the store, as `sm1::page_drop` is
 outside one. With no such key it writes nothing. It is not
