@@ -5888,7 +5888,7 @@ suites of `rel` and dg need no new case. mvcc has no catalog.
 
 ### 2.41 sm1 tracks repeated reads of the same key range
 
-**Open for profiling.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 `ssi_read_range()` appends a range for each tracked read. The
 soft limit in issue 1.113 still permits duplicates.
