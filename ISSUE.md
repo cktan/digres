@@ -3336,7 +3336,7 @@ hold a sweep open, so they cannot express it.
 
 ### 1.102 `make -C aa tsan` links a RocksDB the sanitizer cannot see into
 
-**Open (P3), measured 2026-12-31.** 2 of 60 runs on `main`
+**In progress (P3), measured 2026-12-31.** 2 of 60 runs on `main`
 (`20b4cbc9`) fail with one data race: a `rocksdb:low` thread
 frees an index block in `~BinarySearchIndexReader()` that a scan
 of `aa_load()` had read. All test cases pass, but the sanitizer's
