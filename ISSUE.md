@@ -5467,7 +5467,7 @@ Check both commit and rollback.
 
 ### 2.38 sm3 starts a transaction for each old row group version
 
-**Open for profiling.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 `cleanup_pass()` calls `cleanup_rg()` for each version. A long
 snapshot can keep the same versions on the list across passes.
@@ -5478,7 +5478,7 @@ ends.
 
 ### 2.39 sm3 scans unused columns and repeats metadata searches
 
-**Open for profiling.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 `rg_read_next()` visits every column. `may_hold()` searches the
 column metadata for each bound in both pruning passes.
