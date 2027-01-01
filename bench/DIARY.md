@@ -42,11 +42,13 @@ figures are in the results file that the entry links.
 - With `MALLOC_ARENA_MAX=2` it is 290 MB.
 - With 64 clients the picture is the same. Four arenas hardly
   help: 360 MB, where the default has 369 MB.
+- The cause is glibc. When a compaction frees large blocks, glibc
+  raises the free memory that each arena may keep.
 
 ### Next
 
-- Find what a compaction leaves in the arenas (issue 1.85).
-- Measure the speed with two arenas, on the benchmark machine.
+- Nothing. Issue 1.85 is closed as won't fix: the memory is used
+  again, and two settings of the environment keep it down.
 
 ## 2026-12-30: CREATE TABLE as tables accumulate
 

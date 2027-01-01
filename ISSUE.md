@@ -2852,9 +2852,13 @@ sanitizer.
 
 ### 1.85 `malloc` keeps free pages, and the server grows
 
-**In progress (P3), found 2026-12-31 by `bench/rowstore/memory/`.**
+**Closed (2027-01-01): won't fix.** It is not a leak: `malloc`
+uses the free pages again. They were 50 to 140 MB in our runs,
+and the speed of a fix is not measured. Found 2026-12-31 by
+`bench/rowstore/memory/` (was P3).
+
 Under `tpcb-like` the server's memory grows, but the memory in
-use does not. It is not a leak.
+use does not.
 
 | At rest | Transactions | In use | PSS |
 |---|--:|--:|--:|
@@ -2864,24 +2868,31 @@ use does not. It is not a leak.
 | 64 clients, 4 arenas | 1.9 million | 301 MB | 360 MB |
 | 64 clients, 2 arenas | 1.7 million | 308 MB | 306 MB |
 
-- The difference is free pages in `malloc`'s arenas, which
-  `malloc_trim()` does not give back. It grows by steps, and no
-  ceiling was seen.
-- Two arenas stop most of it. Four hardly help, so the number of
-  arenas is not the whole cause.
-- With 64 clients, the first step comes in the round in which a
-  compaction cuts the number of `.sst` files. The cause is not
-  proved.
+**Cause.**
 
-**Fix, not decided.** Until then, `MALLOC_ARENA_MAX=2` in the
-server's environment keeps the memory down.
+1. The sweep of `CF:txn` (`sweep_txn_locked()` in
+   [`gc.cc`](sm/sm1/src/gc.cc)) starts after each million
+   transactions. It makes RocksDB compact the row store's column
+   families.
+2. The compaction frees large blocks. Each had a mapping of its
+   own.
+3. At such a free, glibc raises two limits: the size from which a
+   block gets its own mapping, and the free memory an arena keeps
+   at its top (at most 64 MB).
+4. From then on, each arena keeps more free memory at its top.
+   `malloc_trim()` does not give that back.
 
-1. Find what a compaction leaves in the arenas.
-2. If the answer is a limit, set it at the start of the server,
-   with `mallopt(M_ARENA_MAX, 2)`. Sessions that share an arena
-   wait for its lock, so measure the speed with 64 clients first:
-   [`arenas.sh`](bench/rowstore/memory/arenas.sh), on the
-   benchmark machine.
+**To keep the memory down**, set both limits in the server's
+environment. glibc then does not raise them:
+
+```
+MALLOC_TRIM_THRESHOLD_=4194304 MALLOC_MMAP_THRESHOLD_=33554432
+```
+
+With 64 clients, the PSS at rest was then 306 MB, and 353 MB
+without. Each ran once. The speed, and 8 clients, are not
+measured. `MALLOC_ARENA_MAX=2` also helps, but sessions then
+wait for an arena's lock.
 
 Figures:
 [`20261231-rowstore-memory.md`](bench/results/20261231-rowstore-memory.md).

@@ -122,7 +122,34 @@ With `MALLOC_ARENA_MAX=2`:
 - Four arenas grow almost as the default does. Two do not.
 - The rest steps up after about a million transactions, in the
   round in which a compaction cuts the number of `.sst` files,
-  from 60 to 34 with the default. This is a lead, not a cause.
+  from 60 to 34 with the default. The next section has the
+  cause.
+
+## The cause: glibc raises its own limits
+
+`CLIENTS=64 SCALE=100`, 7 rounds of 90 s, one run of each
+setting. A temporary probe also read `malloc_info()`. "Tops" is
+the free memory at the top of the arenas, which `malloc_trim()`
+does not give back.
+
+| Trim from | Own mapping from | Transactions | PSS | Tops, first | Tops, last |
+|---|---|--:|--:|--:|--:|
+| default | default | 1,786,063 | 353 MB | 7 MB | 63 MB |
+| 128 KB | 128 KB | 1,706,798 | 292 MB | 7 MB | 8 MB |
+| 4 MB | 1 MB | 1,829,027 | 294 MB | 9 MB | 13 MB |
+| 4 MB | 32 MB | 1,864,506 | 306 MB | 6 MB | 14 MB |
+
+"First" is after the first round. The memory in use at the end is
+302 to 306 MB in all four.
+
+1. sm's sweep of `CF:txn` starts after each million transactions,
+   and makes RocksDB compact the row store's column families.
+2. The compaction frees large blocks that had their own mappings.
+3. At such a free, glibc raises the two limits of the table, the
+   trim limit to at most 64 MB.
+4. The arenas then keep more free memory at their tops.
+
+A limit that is set by hand turns the raise off.
 
 ## Limits
 
@@ -136,5 +163,5 @@ With `MALLOC_ARENA_MAX=2`:
 
 ## Next
 
-- Issue 1.85: find what compaction leaves in the arenas, and
-  measure the speed with two arenas on the benchmark machine.
+- Nothing. Issue 1.85 is closed as won't fix. It names the
+  settings for a server that must stay small.
