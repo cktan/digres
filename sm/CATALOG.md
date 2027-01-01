@@ -42,11 +42,11 @@ COMMIT;
    session's overlay. The shared catalog does not change.
 5. The `SELECT` opens t and finds N+1 in the overlay.
    `cat_table_version` gives `table_version_own`.
-6. `commit` commits in sm1 and publishes under the Catalog's
-   mutex (§5.2). The pointer to t now names N+1, and t's
-   version dates from this publish.
-7. A transaction that waited on t's lock reads the definition
-   only once the mutex is free, so it sees N+1, never N.
+6. `commit` commits in sm1, which publishes under the Catalog's
+   mutex as the commit becomes visible (§5.2). The pointer to t
+   now names N+1, and t's version dates from this publish.
+7. A transaction that waited on t's lock gets it only after the
+   publish, so it sees N+1, never N.
 8. Nothing marks or sweeps N. The Catalog drops its reference. N
    and its layouts go with their last holder, a handle not yet
    closed or a pin.
@@ -659,21 +659,33 @@ wrap sm1's and keep the overlay in step.
 
 ### 5.2 Commit
 
-With shared changes to publish, `commit` holds the mutex across
-sm1's commit and the publish:
+With shared changes to publish, `commit` gives sm1 the mutex and
+the publish ([`XCTMGR.md`](XCTMGR.md#82-the-procedure) §8.2):
 
 1. Release the transaction's pins.
-2. Take the mutex exclusive. Readers of the Catalog wait from
-   here.
-3. Commit in sm1, which releases the table-oid locks. A failure
-   drops the overlay and returns.
-4. Move the temporary changes to the temporary catalog
-   (`publish_temp`).
-5. Publish the rest (`publish`), then release the mutex.
+2. Commit in sm1. A failure publishes nothing: drop the overlay
+   and return.
+3. sm1 makes the commit durable. The mutex is free, so readers of
+   the Catalog do not wait for the disk.
+4. sm1 takes the mutex exclusive, then makes the commit visible.
+5. sm1 runs the publish. It moves the temporary changes to the
+   temporary catalog (`publish_temp`), and publishes the rest
+   (`publish`).
+6. sm1 releases the mutex, then the table-oid locks.
 
-A transaction that gets a table-oid lock at the sm1 commit waits
-on the mutex to read the definition. So it sees the new
-definition, never the old.
+- **The mutex comes before the visibility.** A session can find
+  the commit in the store from step 4 on. If it then reads the
+  Catalog, it waits for the publish. If it takes a name that the
+  commit freed, its own publish comes second.
+- **The locks go last.** A transaction that gets a table-oid lock
+  sees the new definition, never the old.
+- **The publish can run on another session's thread**, the leader
+  of the commit's batch, while this session sleeps. It uses the
+  overlay and the Catalog only, and waits for nothing.
+
+**Caution:** do not wait for a lock, a commit or the disk while
+you hold the mutex. The leader of a batch waits for it, and every
+commit in the batch waits for the leader.
 
 With no shared change, `commit` takes no mutex. It commits in sm1
 and moves the temporary changes. A change to a temporary view
@@ -1191,7 +1203,7 @@ catalog of their own.
 | --- | --- |
 | Abort | `abort` drops the overlay and closes its collations; sm1 undoes the entries, stores and sequences |
 | Savepoint rollback | changes tagged the depth or deeper go, with sm1's undo of their entries; earlier changes stay |
-| Commit fails | the overlay goes and the old definitions stay; the mutex was held, so no reader saw a change |
+| Commit fails | the overlay goes and the old definitions stay; the publish did not run, so no reader saw a change |
 | Crash | no overlay survives; uncommitted entries are dead; `cat_open` rebuilds memory; `enqueue_pending_indexes` queues what `on_commit` lost; the counts restart at 0 |
 | Two-phase commit | `prepare` refuses a transaction with any overlay change, an analyze's statistics and temporary changes among them, so no overlay crosses a restart |
 | Two DDL on one table | the table-oid lock X runs them one after the other, even when they write different keys |
@@ -1253,6 +1265,7 @@ sm3/test/test_ddl.cc       the rest of the DDL
 sm3/test/test_altertype.cc a column's type
 sm3/test/test_cluster.cc   a primary key added and dropped, rewrites
 sm3/test/test_overlay.cc   the overlay: visibility, rollback, abort
+sm3/test/test_publish.cc   what others see while DDL commits
 sm3/test/test_lock.cc      table-oid locks, and publishing under them
 sm3/test/test_temp.cc      the temporary catalog
 sm3/test/test_fkey.cc      foreign keys

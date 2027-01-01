@@ -17,11 +17,15 @@
  * RocksDB library linked into the binary too. TEST_REAL_SYNC=1 in the
  * environment syncs for real: use it to see the cost of the disk.
  *
+ * A test can hold every sync back, to look at what waits for the disk:
+ * see hold_syncs.
+ *
  * A test binary's main.cc includes it once.
  */
 #ifndef DOCTEST_NOSYNC_H
 #define DOCTEST_NOSYNC_H
 
+#include <atomic>
 #include <cerrno>
 #include <cstdlib>
 #include <fcntl.h>
@@ -39,8 +43,21 @@ inline bool real_sync() {
   return real;
 }
 
+/*
+ * While hold_syncs is set, each sync waits; syncs_held counts those that
+ * do. To let them go, clear it and call its notify_all(). A test file
+ * declares both extern.
+ */
+std::atomic<bool> hold_syncs{false};
+std::atomic<int> syncs_held{0};
+
 /* Sync fd by the system call NR, or return at once for a good fd. */
 inline int sync_fd(long nr, int fd) {
+  if (hold_syncs.load()) {
+    syncs_held++;
+    hold_syncs.wait(true);
+    syncs_held--;
+  }
   if (real_sync()) {
     return (int)syscall(nr, fd);
   }

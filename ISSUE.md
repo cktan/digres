@@ -5374,15 +5374,40 @@ and recovery.
 
 ### 2.34 sm3 holds the catalog mutex across a DDL commit
 
-**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-01 (was open for profiling)**, filed from
+[SM_REPORT.md](SM_REPORT.md) at `485813cb`. `commit_txn()` in
+[`session.cc`](sm/sm3/src/catalog/session.cc) held the exclusive
+catalog lock while sm1 committed. So each lookup in the catalog
+waited for the disk.
 
-`commit_txn()` in `sm/sm3/src/catalog/session.cc` holds the
-exclusive catalog lock while sm1 commits. Catalog readers can
-wait for the disk.
+**Fix.** The commit gives sm1 the mutex and a function that
+publishes the DDL. The leader of the commit's batch takes the
+mutex after the sync, makes the batch visible, and publishes
+([`sm/CATALOG.md`](sm/CATALOG.md#52-commit) §5.2). The table-oid
+locks go after that, as before. DDL commits can now share a sync.
 
-**What closes it.** Measure lookup latency during DDL. Test any
-shorter lock scope against concurrent lookups, failed commits and
-catalog publication.
+Two threads open a table while a third session commits DDL on
+other objects, optimized build:
+
+| The third session | Opens a second, before | After | p99 before | After |
+|---|--:|--:|--:|--:|
+| Creates namespaces | 30 K | 781 K | 556 µs | 0.5 µs |
+| Analyzes a table | 308 K | 497 K | 0.6 µs | 0.6 µs |
+
+With `ANALYZE`, the p99.9 was 501 µs, and is 7 µs. Commits with no
+DDL take the same time as before.
+
+**Rejected.** A publish on the session's own thread, just before
+its locks go: the commit is visible before that
+([`sm/XCTMGR.md`](sm/XCTMGR.md#134-commit) §13.4).
+
+**Tests.** `test_groupsync.cc` in sm1 checks that the mutex is
+free at the sync, that a commit is not visible before it has the
+mutex, that a batch publishes in order, and that a failed commit
+publishes nothing. `test_publish.cc` in sm3 holds a DDL commit at
+the disk while another session opens a table. It also checks that
+DDL found in the store is in memory. The mvcc scenarios, `rel`
+and dg cannot hold a commit at the disk.
 
 ### 2.35 sm1 serializes lease writes across sequences
 

@@ -25,9 +25,11 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <future>
 #include <map>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -718,4 +720,244 @@ TEST_CASE("a page's write and drop are not synced; a commit's sync is") {
   CHECK("<none>" == get_page(s, store, "a"));
   REQUIRE(sm1::commit(s) == 0);
   REQUIRE(sm1::closedb(s) == 0);
+}
+
+namespace {
+
+/* Whether mu can be had shared, by a thread that holds no part of it. */
+bool free_to_read(std::shared_mutex &mu) {
+  bool got = false;
+  std::thread([&] {
+    got = mu.try_lock_shared();
+    if (got) {
+      mu.unlock_shared();
+    }
+  }).join();
+  return got;
+}
+
+/* Insert key in a transaction of s's, and commit it with publish. */
+int commit_with(sm1::session_t *s, uint64_t store, const std::string &key,
+                std::shared_mutex &mu, std::function<void()> publish) {
+  if (sm1::begin(s, sm1::xctlevel_t::read_committed) != 0 ||
+      sm1::insert(s, store, key, "v") != 0) {
+    return -1;
+  }
+  return sm1::commit(s, mu, std::move(publish));
+}
+
+} // namespace
+
+TEST_CASE("a commit publishes once visible, and not under its sync") {
+  // Verify what sm1::commit with a publish function holds, and when.
+  // 1. Session A locks an oid, inserts "a", and commits with a publish.
+  // 2. At the WAL sync, the publish's mutex is free, and the publish has
+  //    not run.
+  // 3. In the publish, the mutex is held, another session sees "a", and
+  //    the oid's lock is still A's.
+  // 4. After the commit, the mutex and the lock are free.
+  sync_fixture_t f;
+  sm1::session_t *a = f.first();
+  sm1::session_t *b = f.open();
+  std::shared_mutex mu;
+  const uint64_t oid = 5000;
+  int runs = 0, runs_at_sync = -1, locked = -1;
+  bool free_at_sync = false, free_in_publish = true;
+  std::string seen;
+  f.db()->test_before_sync = [&] {
+    free_at_sync = free_to_read(mu);
+    runs_at_sync = runs;
+    return rocksdb::Status::OK();
+  };
+  REQUIRE(sm1::begin(a, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::lock_oid(a, oid, sm1::SM_LOCKMODE_EX) == 0);
+  REQUIRE(sm1::insert(a, f.store(), "a", "v") == 0);
+  CHECK(sm1::commit(a, mu, [&] {
+          runs++;
+          free_in_publish = free_to_read(mu);
+          // Another session's look, on a thread of its own.
+          std::thread([&] {
+            sm1::begin(b, sm1::xctlevel_t::read_committed);
+            seen = get(b, f.store(), "a");
+            locked = sm1::trylock_oid(b, oid, sm1::SM_LOCKMODE_SH);
+            sm1::abort(b);
+          }).join();
+        }) == 0);
+  f.db()->test_before_sync = nullptr;
+  CHECK(runs == 1);
+  CHECK(free_at_sync);
+  CHECK(runs_at_sync == 0);
+  CHECK_FALSE(free_in_publish);
+  CHECK(seen == "v");
+  CHECK(locked == 1);
+  CHECK(free_to_read(mu));
+  REQUIRE(sm1::begin(b, sm1::xctlevel_t::read_committed) == 0);
+  CHECK(sm1::trylock_oid(b, oid, sm1::SM_LOCKMODE_SH) == 0);
+  REQUIRE(sm1::commit(b) == 0);
+  REQUIRE(sm1::closedb(b) == 0);
+}
+
+TEST_CASE("a commit that publishes is not visible before it has the mutex") {
+  // Verify no session finds a commit that is not in memory yet, with the
+  // memory free to read: the leader takes the mutex first.
+  // 1. Hold the publish's mutex shared, as a reader does.
+  // 2. A commits "a" with a publish. 50 ms after its sync, a new snapshot
+  //    of B's does not see "a", and the publish has not run.
+  // 3. Let the mutex go: the commit ends, and B sees "a".
+  sync_fixture_t f;
+  sm1::session_t *a = f.first();
+  sm1::session_t *b = f.open();
+  std::shared_mutex mu;
+  std::atomic<int> syncs{0}, runs{0};
+  f.db()->test_before_sync = [&] {
+    syncs++;
+    return rocksdb::Status::OK();
+  };
+  std::future<int> rc;
+  {
+    std::shared_lock<std::shared_mutex> reading(mu);
+    rc = std::async(std::launch::async, [&] {
+      return commit_with(a, f.store(), "a", mu, [&] { runs++; });
+    });
+    for (int i = 0; i < 10000 && syncs == 0; i++) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(syncs == 1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(sm1::begin(b, sm1::xctlevel_t::read_committed) == 0);
+    CHECK(get(b, f.store(), "a") == "<none>");
+    CHECK(sm1::commit(b) == 0);
+    CHECK(runs == 0);
+  }
+  CHECK(rc.get() == 0);
+  f.db()->test_before_sync = nullptr;
+  CHECK(runs == 1);
+  REQUIRE(sm1::begin(b, sm1::xctlevel_t::read_committed) == 0);
+  CHECK(get(b, f.store(), "a") == "v");
+  REQUIRE(sm1::commit(b) == 0);
+  REQUIRE(sm1::closedb(b) == 0);
+}
+
+TEST_CASE("a batch's commits publish in order, before who reads the memory") {
+  // Verify the leader publishes for its batch, in commit order, and that who
+  // finds one of its transactions committed finds both published.
+  // 1. X's commit stalls in its sync. A's and B's commits, each with a
+  //    publish, queue behind it, in that order: the next batch.
+  // 2. C's insert of A's key waits for A's transaction.
+  // 3. Let X go: C fails with SM_ERR_DUPKEY, and takes the mutex shared.
+  //    The publishes ran before that, in order, in one hold of the mutex.
+  sync_fixture_t f;
+  sm1::session_t *x = f.first();
+  sm1::session_t *a = f.open(), *b = f.open(), *c = f.open();
+  std::shared_mutex mu;
+  std::promise<void> entered, release;
+  std::shared_future<void> released = release.get_future().share();
+  std::atomic<int> calls{0};
+  f.db()->test_before_sync = [&] {
+    if (calls++ == 0) {
+      entered.set_value();
+      released.wait();
+    }
+    return rocksdb::Status::OK();
+  };
+  std::mutex order_mu;
+  std::string order; /* who published, and who read */
+  auto note = [&](char who) {
+    std::lock_guard<std::mutex> guard(order_mu);
+    order.push_back(who);
+  };
+  bool held_between = false;
+  int c_rc = 0, c_err = 0;
+  // Each in the order its thread is to be let go: see the test above.
+  std::future<int> x_rc, a_rc, b_rc;
+  std::future<void> c_done;
+  sm0::scope_guard_t let_go([&] { release.set_value(); });
+
+  x_rc = std::async(std::launch::async,
+                    [&] { return commit_one(x, f.store(), "x"); });
+  REQUIRE(entered.get_future().wait_for(std::chrono::seconds(10)) ==
+          std::future_status::ready);
+  a_rc = std::async(std::launch::async, [&] {
+    return commit_with(a, f.store(), "a", mu, [&] {
+      // Time for C to read and for B to publish, were they not to wait.
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      note('A');
+      held_between = !free_to_read(mu);
+    });
+  });
+  REQUIRE(wait_for_waiters(f.db(), 1));
+  b_rc = std::async(std::launch::async, [&] {
+    return commit_with(b, f.store(), "b", mu, [&] { note('B'); });
+  });
+  REQUIRE(wait_for_waiters(f.db(), 2));
+  c_done = std::async(std::launch::async, [&] {
+    sm1::begin(c, sm1::xctlevel_t::read_committed);
+    c_rc = sm1::insert(c, f.store(), "a", "v");
+    c_err = sm1::errnum();
+    std::shared_lock<std::shared_mutex> reading(mu);
+    note('C');
+    sm1::abort(c);
+  });
+  CHECK(c_done.wait_for(std::chrono::milliseconds(50)) !=
+        std::future_status::ready);
+
+  let_go.dismiss();
+  release.set_value();
+  CHECK(x_rc.get() == 0);
+  CHECK(a_rc.get() == 0);
+  CHECK(b_rc.get() == 0);
+  c_done.get();
+  f.db()->test_before_sync = nullptr;
+  CHECK(order == "ABC");
+  CHECK(held_between);
+  CHECK(calls == 2);
+  CHECK(c_rc == -1);
+  CHECK(c_err == sm1::SM_ERR_DUPKEY);
+  for (sm1::session_t *s : {a, b, c}) {
+    REQUIRE(sm1::closedb(s) == 0);
+  }
+}
+
+TEST_CASE("a commit that fails publishes nothing") {
+  // Verify the publish runs if and only if the transaction commits.
+  // 1. With no transaction, and on a prepared session: the call fails.
+  // 2. Write skew under SERIALIZABLE: one commit fails, and the publishes
+  //    that ran are those of the commits that did not.
+  // 3. A transaction that wrote nothing publishes at its commit.
+  sync_fixture_t f;
+  sm1::session_t *a = f.first();
+  sm1::session_t *b = f.open();
+  std::shared_mutex mu;
+  int runs = 0;
+  auto publish = [&] { runs++; };
+  CHECK(sm1::commit(a, mu, publish) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_NOTRANS);
+  REQUIRE(sm1::begin(a, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::insert(a, f.store(), "p", "v") == 0);
+  REQUIRE(sm1::prepare(a, "g") == 0);
+  CHECK(sm1::commit(a, mu, publish) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_PREPARED);
+  REQUIRE(sm1::commit(a) == 0);
+  CHECK(runs == 0);
+
+  for (sm1::session_t *s : {a, b}) {
+    REQUIRE(sm1::begin(s, sm1::xctlevel_t::serializable) == 0);
+    CHECK(get(s, f.store(), "1") == "<none>");
+    CHECK(get(s, f.store(), "2") == "<none>");
+  }
+  int ok = 0;
+  ok += sm1::insert(a, f.store(), "1", "v") == 0 &&
+        sm1::commit(a, mu, publish) == 0;
+  ok += sm1::insert(b, f.store(), "2", "v") == 0 &&
+        sm1::commit(b, mu, publish) == 0;
+  CHECK(ok == 1);
+  CHECK(runs == 1);
+  CHECK(free_to_read(mu));
+
+  sm1::abort(b);
+  REQUIRE(sm1::begin(a, sm1::xctlevel_t::read_committed) == 0);
+  CHECK(sm1::commit(a, mu, publish) == 0);
+  CHECK(runs == 2);
+  CHECK(free_to_read(mu));
+  REQUIRE(sm1::closedb(b) == 0);
 }

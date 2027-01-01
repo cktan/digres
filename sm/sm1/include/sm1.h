@@ -58,6 +58,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -516,6 +517,27 @@ int xact_start(session_t* session, int64_t* out);
  * SM_ERR_IO (no commit record was written).
  */
 int commit(session_t* session);
+
+/*
+ * As commit, and run publish, which puts into memory what the
+ * transaction changed there, as a catalog's definitions. mu guards
+ * that memory: its readers hold it shared, and every such commit of
+ * a database passes the same one. They do not wait for the disk:
+ * 1. The commit is made durable, with mu free.
+ * 2. mu is taken exclusive, the commit becomes visible, publish
+ *    runs, and mu is let go.
+ * 3. The transaction's locks go.
+ * So whoever takes mu once the commit is visible to it, or once it
+ * has one of those locks, reads what publish put there. Publishes
+ * run in commit order.
+ *
+ * publish may run on another thread, while this one waits: it must
+ * not use the thread's state, throw, call sm1, or wait. It does not
+ * run if the commit fails. No one may wait for a commit or a lock
+ * while holding mu. A prepared session fails with SM_ERR_PREPARED.
+ */
+int commit(session_t* session, std::shared_mutex& mu,
+           std::function<void()> publish);
 
 /*
  * Abort the active transaction, discarding its writes.

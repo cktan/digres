@@ -55,7 +55,8 @@ constexpr uint8_t txn_prepared = 1;
 constexpr uint8_t txn_committed = 2;
 constexpr uint8_t txn_aborted = 3;
 
-int finish_commit(sm1::session_t *s, bool prepared);
+int finish_commit(sm1::session_t *s, bool prepared,
+                  const commit_publish_t *publish);
 void publish_commit(sm1::session_t *s, uint64_t commit_ts) noexcept;
 int resolve(db_t *db, const std::string &gid, uint64_t xid, bool commit_it);
 bool pending_prepared(sm1::session_t *s);
@@ -798,8 +799,17 @@ int begin(sm1::session_t *s, sm1::xctlevel_t level, bool read_only) {
   return 0;
 }
 
-/* sm1::commit, minus the out-of-memory guard. */
-int commit(sm1::session_t *s) {
+/*
+ * Run what a commit publishes; its mutex is held. Past the commit point, so
+ * nothing may throw (publish_commit()).
+ */
+void run_publish(const commit_publish_t &p) noexcept { p.fn(); }
+
+/*
+ * sm1::commit, minus the out-of-memory guard; publish is what it puts into
+ * memory, or nullptr.
+ */
+int commit(sm1::session_t *s, const commit_publish_t *publish) {
   // A prepared transaction on this session: resolve it by gid.
   if (s && !s->active && pending_prepared(s)) {
     // The coordinator's commit decision, on the preparing session.
@@ -830,6 +840,11 @@ int commit(sm1::session_t *s) {
       return xct_fail_retryable(s, sm1::SM_ERR_SERIALIZATION,
                                 "not serializable");
     }
+    // What it changed in memory alone, before its locks go.
+    if (publish) {
+      std::unique_lock<std::shared_mutex> shared(publish->mu);
+      run_publish(*publish);
+    }
     // Keep the committed SSI node for its overlaps.
     ssi_end(s);
     // It may have dropped a temporary store, which writes nothing:
@@ -850,7 +865,7 @@ int commit(sm1::session_t *s) {
 
   // Claim commit_ts, validate under SSI, write the record, publish,
   // and release (../XCTMGR.md §8.2).
-  int rc = finish_commit(s, false);
+  int rc = finish_commit(s, false, publish);
   if (rc < 0) {
     // The claim failed and no record was queued: the transaction is
     // dead.
@@ -936,16 +951,23 @@ int enter_queue(sm1::session_t *s, commit_entry_t &e, bool prepared,
  * 3. Sync the WAL, unless durability was traded away, or no
  *    transaction of the batch wrote the WAL: one that wrote only
  *    temporary stores keeps nothing a crash would not lose.
- * 4. Under commit_mu, and in one hold of txn_mu, enter each commit into
+ * 4. If a commit of the batch publishes to memory (sm1::commit with a
+ *    publish function), take the mutex of that memory. Its readers, and a
+ *    later commit's publish, wait from here, and not for the sync: a
+ *    session may find a commit from step 5 on, before it is published.
+ * 5. Under commit_mu, and in one hold of txn_mu, enter each commit into
  *    the commit cache, so a reader that misses its xid in the active
  *    table finds it (../DBMGR.md §6.6); and raise visible_ts to one below
  *    the queue's first commit_ts, or to global_ts - 1 if the queue is
  *    empty. A session that finds a commit by its xid, as a writer that
  *    waited for it does, so finds it visible.
- * 5. Still under commit_mu, hand the next batch to the queue's first
+ * 6. Still under commit_mu, hand the next batch to the queue's first
  *    commit, if any.
- * 6. Wake the next leader first, then the writers that wait for the
- *    batch's xids, then the batch's other commits.
+ * 7. Wake the next leader first, as the WAL idles until it runs, then the
+ *    writers that wait for the batch's xids.
+ * 8. Run the batch's publishes, in commit_ts order, and let the memory's
+ *    mutex go.
+ * 9. Wake the batch's other commits, which then release their locks.
  *
  * A failed write or sync aborts the process: the batch's outcome is
  * unknown, and WAL replay decides (../XCTMGR.md §8.3). A WriteBatch
@@ -1011,6 +1033,16 @@ void lead_batch(db_t *db, commit_entry_t *self) {
             db->name.c_str(), st.ToString().c_str());
     }
   }
+  // Readers of the memory the batch publishes to wait from here, so none
+  // sees a commit of the batch and not what it publishes. One mutex serves
+  // every such commit of the database.
+  std::unique_lock<std::shared_mutex> shared;
+  for (commit_entry_t *e = batch; nullptr != e; e = e->next) {
+    if (e->publish && !shared.owns_lock()) {
+      shared = std::unique_lock<std::shared_mutex>(e->publish->mu);
+    }
+    assert(!e->publish || shared.mutex() == &e->publish->mu);
+  }
   commit_entry_t *next_lead = nullptr;
   {
     // Hold commit_mu to publish and hand on: no claim runs meanwhile.
@@ -1042,6 +1074,15 @@ void lead_batch(db_t *db, commit_entry_t *self) {
   }
   // Writers waiting for the batch's xids look again (../LOCKMGR.md §1.11).
   lock_wake(db, false);
+  // Each publisher sleeps until it is woken below, its session still.
+  if (shared.owns_lock()) {
+    for (commit_entry_t *e = batch; nullptr != e; e = e->next) {
+      if (e->publish) {
+        run_publish(*e->publish);
+      }
+    }
+    shared.unlock();
+  }
   // A woken commit may return at once, its entry gone: read next first.
   while (nullptr != batch) {
     commit_entry_t *next = batch->next;
@@ -1056,15 +1097,18 @@ void lead_batch(db_t *db, commit_entry_t *self) {
  * Commit a transaction that holds no claimed commit_ts yet, through
  * the commit queue (../XCTMGR.md §8.2 steps 3-6): 0; 1 if SSI fails
  * it; -1 if the claim fails. Shared by sm1::commit and the commit of
- * a prepared transaction, whose record this overwrites.
+ * a prepared transaction, whose record this overwrites. publish is what
+ * the commit puts into memory, or nullptr.
  * 1. Claim commit_ts, validate, and join the queue.
  * 2. Lead a batch, or sleep until a leader publishes this commit or
  *    hands it the next batch to lead.
  * 3. Release (publish_commit()).
  */
-int finish_commit(sm1::session_t *s, bool prepared) {
+int finish_commit(sm1::session_t *s, bool prepared,
+                  const commit_publish_t *publish) {
   db_t *db = s->db;
   commit_entry_t e;
+  e.publish = publish;
   bool lead = false;
   int rc = enter_queue(s, e, prepared, lead);
   if (0 != rc) {
@@ -1399,7 +1443,7 @@ int prepare(sm1::session_t *s, const char *gid) {
 int commit_prepared_txn(sm1::session_t *g) {
   // Claim commit_ts, write COMMITTED over PREPARED, publish, and
   // release. A failed claim leaves it in doubt.
-  return finish_commit(g, true);
+  return finish_commit(g, true, nullptr);
 }
 
 /*
@@ -2017,7 +2061,21 @@ int sm1::xact_start(sm1::session_t *session, int64_t *out) {
 
 /* Commit the active transaction, then run its on_commit functions. */
 int sm1::commit(sm1::session_t *session) {
-  int rc = ::commit(session);
+  int rc = ::commit(session, nullptr);
+  take_committed_drops(session);
+  run_committed_fns();
+  return rc;
+}
+
+/* Commit, and publish to the memory mu guards; see sm1.h. */
+int sm1::commit(sm1::session_t *session, std::shared_mutex &mu,
+                std::function<void()> publish) {
+  // A prepared transaction has nothing to publish: refuse its session.
+  if (xct_check_active(session) != 0) {
+    return -1;
+  }
+  const commit_publish_t p{mu, std::move(publish)};
+  int rc = ::commit(session, &p);
   take_committed_drops(session);
   run_committed_fns();
   return rc;

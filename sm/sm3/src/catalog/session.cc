@@ -300,7 +300,8 @@ void publish_temp(sm3::session_t *s) {
 
 /*
  * Move every change of s into the shared catalog, then clear them.
- * The caller holds the catalog's mutex exclusive.
+ * The caller holds the catalog's mutex exclusive, and may be another
+ * session's thread, which commits for s (commit_txn()).
  */
 void publish(sm3::session_t *s) {
   sm3::catalog_t *cat = s->cat;
@@ -715,14 +716,13 @@ int forget(session_t *s, int depth) {
 
 /*
  * Commit in sm1 and publish the overlay; a failed commit drops it.
- * With DDL to publish, the shared catalog's mutex is held across
- * both (../CATALOG.md §4):
- * 1. Take the shared catalog's mutex.
- * 2. Commit in sm1, which releases the table-oid locks.
- * 3. Publish the overlay.
- * 4. Let the mutex go. A transaction that gets a table-oid lock at
- *    step 2 waits on the mutex to read the definition, so it sees
- *    the new one, never the old.
+ * With DDL to publish, sm1 publishes it as the commit becomes visible
+ * (../CATALOG.md §5.2):
+ * 1. sm1 makes the commit durable. The catalog's readers do not wait.
+ * 2. With the shared catalog's mutex, it makes the commit visible and
+ *    publishes the overlay, perhaps on another session's thread.
+ * 3. It releases the table-oid locks. A transaction that gets one
+ *    sees the new definition, never the old.
  */
 static int commit_txn(session_t *s) {
   // The transaction is over, and its pins with it. If sm1 refuses, a
@@ -740,14 +740,13 @@ static int commit_txn(session_t *s) {
     publish_temp(s);
     return 0;
   }
-  // Readers of the catalog wait from here until the change is in.
-  std::unique_lock lock(s->cat->mu);
-  if (sm1::commit(s->sm1) != 0) {
+  if (sm1::commit(s->sm1, s->cat->mu, [s] {
+        publish_temp(s);
+        publish(s);
+      }) != 0) {
     drop_from(s, 0);
     return -1;
   }
-  publish_temp(s);
-  publish(s);
   return 0;
 }
 

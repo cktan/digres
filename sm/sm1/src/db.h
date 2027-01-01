@@ -310,6 +310,15 @@ using lock_mark_t = lock_lists_t::mark_t;
 constexpr size_t txn_record_size = 1 + 8 + 8;
 
 /*
+ * What a commit puts into memory as it becomes visible, under mu
+ * (sm1::commit with a publish function).
+ */
+struct commit_publish_t {
+  std::shared_mutex &mu;
+  std::function<void()> fn;
+};
+
+/*
  * A commit in the commit queue (../XCTMGR.md §8.2), on its session's
  * stack: its xid, commit_ts and COMMITTED record. The leader of its
  * batch releases wake once the batch is published, or with lead set,
@@ -319,7 +328,8 @@ struct commit_entry_t {
   uint64_t xid = 0;
   uint64_t commit_ts = 0;
   char record[txn_record_size];
-  bool logged = false;            /* it wrote the WAL: its batch syncs */
+  bool logged = false; /* it wrote the WAL: its batch syncs */
+  const commit_publish_t *publish = nullptr; /* for the leader to run */
   bool lead = false;              /* set by a leader: lead the next batch */
   commit_entry_t *next = nullptr; /* the next newer, under commit_mu */
   std::binary_semaphore wake{0};

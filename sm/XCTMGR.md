@@ -1100,13 +1100,17 @@ write of a transaction to a store that is not temporary sets it
 11. Sync the WAL past them, unless `durability_sync` is off, or
     no member of the batch is `logged`. This is the commit point
     of every commit in the batch.
-12. Under `commit_mu`, and in one hold of `txn_mu`, move each
+12. If a batch member publishes to memory, as a DDL commit does
+    to the Catalog, take the mutex of that memory. Then, under
+    `commit_mu`, and in one hold of `txn_mu`, move each
     batch member's `xid` from the active table to the commit
     cache (`enter_cache_locked`), and raise `visible_ts` to one
     below the queue's first `commit_ts`, or to `global_ts - 1`.
 13. Still under `commit_mu`, hand the next batch to the queue's
-    first commit. Then wake the next leader, the writers that
-    wait for the batch's `xid`s, and the batch's other members.
+    first commit. Then wake the next leader, and the writers that
+    wait for the batch's `xid`s. Run the members' publishes, in
+    `commit_ts` order, and release their mutex. Then wake the
+    batch's other members.
 14. Keep the `on_commit` functions for the entry point.
 15. Release the locks.
 16. Drop the temporary stores it dropped, queue its dropped
@@ -1116,7 +1120,8 @@ write of a transaction to a store that is not temporary sets it
 19. Back at the entry point, run the `on_commit` functions.
 
 The read-only path runs `ssi_precommit` at `visible_ts + 1`, and
-a failure aborts. It then ends the SSI node, releases the locks,
+a failure aborts. It then publishes to memory, if it has anything
+to publish, ends the SSI node, releases the locks,
 keeps the `on_commit` functions, drops the temporary stores it
 dropped, and forgets the transaction. It takes no `commit_ts`,
 writes no record, and does not wait. A transaction that never
@@ -1827,6 +1832,14 @@ dropped seqids  4-byte count, then 8-byte seqids; only if any
 
 ### 13.4 Commit
 
+- **A publish to memory with its mutex held across the sync**: each
+  reader of the Catalog waited for the disk. With one DDL commit
+  after another, opens of other tables fell from 781,000 to
+  30,000 a second.
+- **A publish on the session's own thread, just before its locks
+  go**: the commit is visible before that. A session could find a
+  drop in the store, make the name again and publish it. The
+  drop's late publish would then erase the new entry.
 - **A second sync after a failed one** (§8.3).
 - **An interrupt that cuts short the wait for visibility**
   (§8.4).

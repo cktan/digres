@@ -840,6 +840,29 @@ Errors: `SM_ERR_SERIALIZATION` (retryable),
 `SM_ERR_NOTRANS`, `SM_ERR_NOTFOUND` (a prepared resolver holds
 the transaction), `SM_ERR_IO` (no commit record was written).
 
+### int sm1::commit(sm1::session_t* session, std::shared_mutex& mu, std::function<void()> publish)
+
+Commit as above, and run `publish`, which puts into memory what
+the transaction changed there. `mu` guards that memory. Every
+such commit of a database must pass the same mutex.
+
+1. The commit is made durable, with `mu` free.
+2. `mu` is taken exclusive, the commit becomes visible, `publish`
+   runs, and `mu` is released.
+3. The transaction's locks are released.
+
+A session that finds the commit, or gets one of its locks, and
+then takes `mu`, reads what `publish` put there. Publishes run in
+commit order.
+
+`publish` can run on another session's thread, while this one
+waits. It must not use the thread's state, throw, call sm1, or
+wait. It does not run if the commit fails. No thread can wait for
+a commit or a lock while it holds `mu`.
+
+Errors: as above, but a prepared session fails with
+`SM_ERR_PREPARED`.
+
 ### int sm1::abort(sm1::session_t* session)
 
 Abort the active transaction, discarding all of its writes.
