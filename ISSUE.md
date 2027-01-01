@@ -10536,7 +10536,7 @@ runs fx.
 
 ### 7.16 ty reports error details through several interfaces
 
-**Open proposal.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
 
 Hosts must combine `ty_errnum()` with parser outputs, date errors
 and operation state.
@@ -10547,7 +10547,7 @@ errors retain the row number.
 
 ### 7.17 ty requires host hooks for common date conversions
 
-**Open proposal.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
 
 A host must supply zone and formatting callbacks even when it
 wants the library's defaults.
@@ -10558,7 +10558,7 @@ hooks across a daylight saving change.
 
 ### 7.18 ty accepts integers for units, styles and flags
 
-**Open proposal.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
 
 `ty_date_format()` takes integer style and order arguments.
 `ty_bpchar_fit()` takes two integer flags.
