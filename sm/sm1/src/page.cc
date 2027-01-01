@@ -24,6 +24,7 @@
 #include "version.h"
 
 #include "sm0_codec.h"
+#include "sm0_defer.h"
 
 #include <cstring>
 #include <memory>
@@ -341,6 +342,9 @@ static int drop_range(sm1::session_t *s, const store_t &st,
   if (any <= 0) {
     return any;
   }
+  if (s->db->test_before_drop_range) {
+    s->db->test_before_drop_range();
+  }
   rocksdb::WriteBatch batch;
   batch.DeleteRange(st.cf, prefix, hi);
   // Unsynced, as sm1::page_write: a later commit's sync covers it.
@@ -361,6 +365,12 @@ int sm1::page_drop(sm1::session_t *session, uint64_t storeid,
   // database has it now: none, if it went with the transaction.
   store_t outside;
   const store_t *st = nullptr;
+  bool work = false;
+  defer {
+    if (work) {
+      sm1::store_work_end(session);
+    }
+  };
   if (session && !session->active) {
     if (storeid == 0) {
       return set_error(sm1::SM_ERR_INVALID, "store 0 holds no pages");
@@ -368,10 +378,14 @@ int sm1::page_drop(sm1::session_t *session, uint64_t storeid,
     if (check_page_key(prefix) != 0) {
       return -1;
     }
-    outside = db_store(session->db, storeid);
-    if (!outside.cf) {
-      return 0;
+    // IX on the store from the look to the write: a write to a dropped
+    // column family fails every later one (../LOCKMGR.md §2.3).
+    int r = sm1::store_work_begin(session, storeid);
+    if (r != 0) {
+      return r < 0 ? -1 : 0;
     }
+    work = true;
+    outside = db_store(session->db, storeid);
     st = &outside;
   } else if (enter_pages(session, storeid, st) != 0 ||
              check_page_key(prefix) != 0) {
@@ -402,12 +416,15 @@ int sm1::keys_drop(sm1::session_t *session, uint64_t storeid,
     return set_error(sm1::SM_ERR_INTRANS,
                      "keys cannot be dropped in a transaction");
   }
-  // The store as the database has it now: none, if it went with the
-  // transaction whose commit calls this.
-  store_t st = db_store(session->db, storeid);
-  if (!st.cf) {
-    return 0;
+  // IX on the store from the look to the write, as in sm1::page_drop. The
+  // store is gone if it went with the transaction whose commit calls this.
+  int r = sm1::store_work_begin(session, storeid);
+  if (r != 0) {
+    return r < 0 ? -1 : 0;
   }
+  // Ends the transaction that holds the IX.
+  defer { sm1::store_work_end(session); };
+  store_t st = db_store(session->db, storeid);
   std::string lo(1, key_class_versioned);
   lo.append(prefix);
   return drop_range(session, st, lo, "drop keys") < 0 ? -1 : 0;

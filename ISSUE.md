@@ -3960,30 +3960,35 @@ reports no race.
 
 ### 1.121 sm1: `page_drop()` can write to a dropped column family
 
-**In progress (P2), found 2027-01-01 by the nightly's `tsan-sm1` at
-`ec67be9f`.** Outside a transaction,
-[`page_drop()`](sm/sm1/src/page.cc) takes no lock on the store.
-It looks the store up, then writes a `DeleteRange`. The GC
-worker can drop the column family between the two. The write
-then fails with `Invalid column family specified in write
-batch`.
+**Fixed 2027-01-01.** Found by the nightly's `tsan-sm1` at
+`ec67be9f`. Outside a transaction,
+[`page_drop()`](sm/sm1/src/page.cc) took no lock on the store. It
+looked the store up, then wrote a `DeleteRange`. A drop of the
+store could remove its column family between the two.
+`keys_drop()`, which issue 2.33 added, did the same. So the
+`DROP INDEX` of any index could meet a `DROP TABLE` of its table.
 
-- The test case `page: dropped outside a transaction, after a
-  commit` fails at `test_page.cc:781`. It passed 100 plain runs.
-  It fails each time under `gdb` with a stop of 1 s before the
-  write.
-- `DROP INDEX` of a tree index calls `page_drop()` from
-  `on_commit`, after the commit released its locks. A `DROP
-  TABLE` of the same table can run at that time.
-- A comment at `finish_drops()` in
-  [`catalog.cc`](sm/sm1/src/catalog.cc) says that RocksDB fails
-  the whole write group of such a write, commit records too.
-  This was not tested.
+**Worse than filed.** RocksDB fails the write with `Invalid
+column family specified in write batch`, and then fails each
+later write of the database. The next commit's record is one of
+them, and sm1 then aborts the process. The new test shows it: the
+process dies at the first commit after the race.
 
-**What closes it.** Outside a transaction, hold the store
-against a drop for the lookup and the write, as `gc_store_try()`
-does. Treat a store that is gone as success. A test forces the
-drop between the two.
+**Fix.** Outside a transaction, both calls are now work on the
+store (`sm1::store_work_begin()`,
+[`LOCKMGR.md`](sm/LOCKMGR.md) §2.3). They hold IX on it from the
+look to the write, and a drop of the store waits for them. A
+store that is gone is success.
+
+**What is left.** The IX is asked for without a wait. If another
+transaction holds the store's X to drop it, the call does
+nothing. If that transaction then aborts, the dropped index's
+entries or pages stay on disk until the store goes, as after a
+crash. No answer changes.
+
+**Test.** Two cases in `sm/sm1/test/test_page.cc`. One forces the
+drop between the look and the write. The other has a drop that
+aborts. No SQL test can force the race.
 
 ### 1.122 sm1: a test hook takes two mutexes in the reverse order
 
@@ -4004,7 +4009,8 @@ no inversion.
 
 ### 1.123 sm1: `keys_drop()` can write to a dropped column family
 
-**Open (P2), found 2027-01-01 at `2a4033c5`, by reading.**
+**Fixed 2027-01-01 with issue 1.121, by the same change.** Found
+at `2a4033c5`, by reading.
 [keys_drop()](sm/sm1/src/page.cc#L394-L414) has the same
 unlocked write race as issue 1.121 (`page_drop()`), which was
 filed before `2a4033c5` added `keys_drop()`.
@@ -4038,7 +4044,7 @@ add a test forcing the drop between lookup and write.
 
 ### 1.124 sm1: a long prefix can make `keys_drop()` delete unrelated keys
 
-**Open (P1), found by reading `2a4033c5` on 2027-01-01.**
+**In progress (P1), found by reading `2a4033c5` on 2027-01-01.**
 [`keys_drop()`](sm/sm1/src/page.cc#L411) accepts a nonempty
 prefix if every key in the store is at least that long.
 The only production caller, [`idx_drop_entries()`][lsm-drop],
@@ -4062,6 +4068,38 @@ write. Test lengths 11, 12 and 13 with and without a trailing
 `0xFF`. Verify that the drop removes only matching versions.
 
 [lsm-drop]: sm/sm2/src/rel/index.cc#L393
+
+### 1.125 sm1: erasing a pending key can write to a dropped column family
+
+**In progress (P1), found 2027-01-01 with issue 1.121, reproduced at
+`2a4033c5`.** After a commit, `fileset_committed()` in
+[`fileset.cc`](sm/sm1/src/fileset.cc) calls `pending_erase()`. It
+looks each store up, then writes a `Delete` to it.
+`publish_commit()` in [`xct.cc`](sm/sm1/src/xct.cc) calls it
+after `lock_release_all()`. So a `DROP TABLE` that waited for the
+commit can drop the column family between the two.
+
+RocksDB then fails each later write of the database, until the
+server starts again. A commit record that fails so aborts the
+process (issue 1.121).
+
+**Reproduced** with a sleep of 300 ms before the `Delete`:
+
+1. Session A runs `INSERT INTO c SELECT generate_series(1,
+   20000)` on a column store table `c`.
+2. Session B runs `DROP TABLE c`, and waits for A.
+3. A commits. B drops the store while A sleeps.
+4. A's `Delete` fails, with a warning in the log. An `INSERT`
+   into any other table fails with `Invalid column family specified in
+   write batch`.
+5. After a restart, the database works.
+
+With no sleep, the time between the two is short, and the race
+was not seen.
+
+**What closes it.** Erase the keys before the locks go, or as
+work on the store (`sm1::store_work_begin()`). A test forces the
+drop between the look and the write.
 
 ### 1.126 A quotient of two short `numeric` values is rounded twice
 

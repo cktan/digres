@@ -2441,7 +2441,10 @@ int page_approxsize(session_t* session, uint64_t storeid,
  * keep a dropped tree's pages, so that drop waits for the commit, and
  * only this page call may be made with no transaction active, from an
  * sm1::on_commit function: the store is then taken as the database
- * has it, and a store gone is no error.
+ * has it, and a store gone is no error. It is then work on the store
+ * (sm1::store_work_begin): a drop of the store waits for it, and it does
+ * nothing if a transaction that drops the store holds its X. If that one
+ * aborts, the pages stay until the store goes.
  *
  * With no such page it writes nothing and looks at no frame; else it
  * looks at every frame of the pool.
@@ -2462,8 +2465,9 @@ int page_drop(session_t* session, uint64_t storeid, std::string_view prefix);
  * - no key of the store is shorter than prefix.
  *
  * It is called with no transaction active, from an sm1::on_commit
- * function: a rollback then keeps the keys. The store is taken as the
- * database has it, and a store gone is no error. With no such key it
+ * function: a rollback then keeps the keys. It is work on the store, as
+ * sm1::page_drop is then: a store gone is no error, and it does nothing
+ * if a transaction that drops the store holds its X. With no such key it
  * writes nothing. The write is not synced, as sm1::page_write's: a crash
  * before a later commit's sync can leave the keys.
  *

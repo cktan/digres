@@ -19,6 +19,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <string>
 #include <thread>
 #include <vector>
@@ -915,6 +916,119 @@ TEST_CASE("keys_drop removes every version under a prefix, and no more") {
   REQUIRE(0 == sm1::rmstore(s, store));
   REQUIRE(0 == sm1::commit(s));
   CHECK(0 == sm1::keys_drop(s, store, p));
+  REQUIRE(0 == sm1::closedb(s));
+}
+
+TEST_CASE("a drop by prefix after a commit never writes to a dropped store") {
+  // Verify sm1::page_drop and sm1::keys_drop, outside a transaction, hold
+  // the store against a drop of it: a write to a dropped column family
+  // fails every later write of the database (ISSUE.md 1.121).
+  // For each of the two calls:
+  // 1. Commit a store with a key and a page under "i", and a second store.
+  // 2. Call it, outside a transaction. Between its look for keys and its
+  //    write, a thread of its own drops the store, commits, and runs the
+  //    GC, which drops the column family. Give that 300 ms.
+  // 3. The store was still there at the write, as the drop waited for the
+  //    call, which succeeds. Then the store goes.
+  // 4. A commit to the second store works.
+  for (bool keys : {false, true}) {
+    CAPTURE(keys);
+    home_t home;
+    REQUIRE(0 == sm1::mkdb(home.env(), "db", nullptr));
+    sm1::session_t *s = opendb(home.env(), "db");
+    REQUIRE(s);
+    REQUIRE(0 == sm1::begin(s, sm1::xctlevel_t::read_committed));
+    const uint64_t store = mkstore(s), other = mkstore(s);
+    put(s, store, "i1", "one");
+    write_page(s, store, "i1", "page");
+    REQUIRE(0 == sm1::commit(s));
+    sm1_internal::db_t *db = s->db;
+
+    // 2.
+    std::future<bool> dropped;
+    bool there = false;
+    db->test_before_drop_range = [&] {
+      dropped = std::async(std::launch::async, [&] {
+        sm1::session_t *s2 = opendb(home.env(), "db");
+        const bool ok = s2 &&
+                        0 == sm1::begin(s2, sm1::xctlevel_t::read_committed) &&
+                        0 == sm1::rmstore(s2, store) && 0 == sm1::commit(s2);
+        sm1_internal::gc_run_once(db);
+        sm1::closedb(s2);
+        return ok;
+      });
+      dropped.wait_for(std::chrono::milliseconds(300));
+      there = nullptr != sm1_internal::db_store(db, store).cf;
+    };
+    const int rc =
+        keys ? sm1::keys_drop(s, store, "i") : sm1::page_drop(s, store, "i");
+    db->test_before_drop_range = nullptr;
+
+    // 3.
+    CHECK_MESSAGE(0 == rc, sm1::errmsg());
+    CHECK(there);
+    REQUIRE(dropped.valid());
+    CHECK(dropped.get());
+    CHECK(nullptr == sm1_internal::db_store(db, store).cf);
+
+    // 4.
+    REQUIRE(0 == sm1::begin(s, sm1::xctlevel_t::read_committed));
+    CHECK_MESSAGE(0 == sm1::insert(s, other, "k", "v"), sm1::errmsg());
+    CHECK_MESSAGE(0 == sm1::commit(s), sm1::errmsg());
+    sm1::closedb(s);
+  }
+}
+
+TEST_CASE("a drop by prefix passes over a store that is being dropped") {
+  // Verify sm1::page_drop and sm1::keys_drop, outside a transaction, do not
+  // wait for a transaction that drops the store, and do nothing.
+  // 1. Commit a store with a key and a page under "i".
+  // 2. A second session drops the store, and does not commit. Both calls
+  //    return 0 at once, and RocksDB's sequence number stays.
+  // 3. It aborts: the key and the page are still there.
+  // 4. Both calls work now: the key and the page are gone.
+  home_t home;
+  REQUIRE(0 == sm1::mkdb(home.env(), "db", nullptr));
+  sm1::session_t *s = opendb(home.env(), "db");
+  sm1::session_t *s2 = opendb(home.env(), "db");
+  REQUIRE(s);
+  REQUIRE(s2);
+  const auto begin = [](sm1::session_t *x) {
+    REQUIRE(0 == sm1::begin(x, sm1::xctlevel_t::read_committed));
+  };
+  begin(s);
+  const uint64_t store = mkstore(s);
+  put(s, store, "i1", "one");
+  write_page(s, store, "i1", "page");
+  REQUIRE(0 == sm1::commit(s));
+
+  // 2.
+  begin(s2);
+  REQUIRE(0 == sm1::rmstore(s2, store));
+  const auto seqno = [&] {
+    return sm1_internal::db_store(s->db, store).rdb->GetLatestSequenceNumber();
+  };
+  const uint64_t before = seqno();
+  CHECK(0 == sm1::page_drop(s, store, "i"));
+  CHECK(0 == sm1::keys_drop(s, store, "i"));
+  CHECK(before == seqno());
+
+  // 3.
+  REQUIRE(0 == sm1::abort(s2));
+  begin(s);
+  CHECK("one" == get(s, store, "i1"));
+  CHECK("page" == read_page(s, store, "i1"));
+  REQUIRE(0 == sm1::commit(s));
+
+  // 4.
+  CHECK(0 == sm1::page_drop(s, store, "i"));
+  CHECK(0 == sm1::keys_drop(s, store, "i"));
+  begin(s);
+  std::string_view v;
+  CHECK(1 == sm1::read(s, store, "i1", v));
+  CHECK("<none>" == read_page(s, store, "i1"));
+  REQUIRE(0 == sm1::commit(s));
+  REQUIRE(0 == sm1::closedb(s2));
   REQUIRE(0 == sm1::closedb(s));
 }
 
