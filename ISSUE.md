@@ -10626,7 +10626,7 @@ indexes remain readable.
 
 ### 8.3 sm lacks tests of file set and table failure paths
 
-**Open.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 Issue 1.96 changed file set iteration, update cleanup and table
 handles. The failure paths still need direct tests.
