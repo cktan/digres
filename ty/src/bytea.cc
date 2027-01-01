@@ -426,18 +426,19 @@ int tyr_bytea_overlay(const uint8_t *a, size_t na, const uint8_t *b, size_t nb,
   return 0;
 }
 
-/* Find b in a by trying each place; an empty b is at 1. */
+/*
+ * Find b in a; an empty b is at 1. memmem() has no table to make for a
+ * short a, and its time stays linear if b repeats a prefix, where the
+ * skip table of the text search does not.
+ */
 int64_t tyr_bytea_position(const uint8_t *a, size_t na, const uint8_t *b,
                            size_t nb) {
   if (nb == 0) {
     return 1;
   }
-  for (size_t p = 0; p + nb <= na; p++) {
-    if (a[p] == b[0] && memcmp(a + p, b, nb) == 0) {
-      return (int64_t)p + 1;
-    }
-  }
-  return 0;
+  const uint8_t *p = (const uint8_t *)memmem(a, na, b, nb);
+
+  return p == nullptr ? 0 : (int64_t)(p - a) + 1;
 }
 
 namespace {

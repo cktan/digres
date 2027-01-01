@@ -12,8 +12,10 @@
  * A session caches the roles it reads and, for each kind of grant, the
  * roles one role is a member of, as PostgreSQL's roles_is_member_of()
  * does; each cache holds while its stamp, the shared epochs and the
- * session's own version, is current, so a hit takes no lock.
+ * session's own version, is current, so a hit takes no lock. What depends
+ * on the roles alone has a stamp of the roles alone.
  */
+#include <algorithm>
 #include <unordered_set>
 
 #include "aa_internal.h"
@@ -38,6 +40,17 @@ static aa_stamp_t stamp_of(aa_session_t *s) {
   return st;
 }
 
+/* The view of the roles alone s's caches are of now: no change to an
+ * object's entry, as a CREATE TABLE makes, moves it. */
+static aa_stamp_t roles_stamp_of(aa_session_t *s) {
+  aa_stamp_t st;
+
+  st.epoch = s->env->epoch.load();
+  st.objects_epoch = 0;
+  st.version = s->roles_version;
+  return st;
+}
+
 /* The roles as s sees them, or as last committed, or none with no env. */
 static std::shared_ptr<const aa_roles_t> roles_of(aa_env_t *env,
                                                   aa_session_t *s) {
@@ -49,7 +62,7 @@ static std::shared_ptr<const aa_roles_t> roles_of(aa_env_t *env,
     return none;
   if (NULL == s)
     return aa_roles(env);
-  st = stamp_of(s);
+  st = roles_stamp_of(s);
   if (!(st == s->roles_stamp)) {
     s->roles = aa_session_roles(s);
     s->roles_stamp = st;
@@ -65,15 +78,17 @@ bool aa_is_superuser(aa_env_t *env, aa_session_t *s, aa_oid_t roleid) {
   if (AA_BOOTSTRAP_SUPERUSER == roleid)
     return true;
   if (NULL != s && NULL != env) {
-    st = stamp_of(s);
+    st = roles_stamp_of(s);
     if (st == s->super_stamp && s->super_role == roleid)
       return s->super;
   }
-  for (const aa_role_t &r : roles_of(env, s)->roles)
-    if (r.oid == roleid) {
-      super = r.rolsuper;
-      break;
-    }
+  /* The roles are in oid order. */
+  const std::shared_ptr<const aa_roles_t> all = roles_of(env, s);
+  auto r = std::lower_bound(
+      all->roles.begin(), all->roles.end(), roleid,
+      [](const aa_role_t &role, aa_oid_t oid) { return role.oid < oid; });
+  if (all->roles.end() != r && r->oid == roleid)
+    super = r->rolsuper;
   if (NULL != s && NULL != env) {
     s->super_stamp = st;
     s->super_role = roleid;
@@ -132,6 +147,10 @@ static std::vector<aa_oid_t> closure(const aa_roles_t &roles, aa_oid_t roleid,
 /*
  * The roles roleid is a member of by type, as closure() makes them, from
  * s's cache if it holds them: valid until s's next call.
+ * 1. If nothing changed since the cache was checked, it stands.
+ * 2. Else find the database's owner: an object's change can move it.
+ * 3. If the roles or the owner changed, make the list again.
+ * 4. Note that the cache is checked as of now.
  */
 static const std::vector<aa_oid_t> &member_of(aa_env_t *env, aa_session_t *s,
                                               uint64_t dbid, aa_oid_t roleid,
@@ -147,11 +166,21 @@ static const std::vector<aa_oid_t> &member_of(aa_env_t *env, aa_session_t *s,
   aa_member_cache_t &c = s->member_cache[type];
   aa_stamp_t st = stamp_of(s);
 
+  // 1.
   if (!(st == c.stamp) || c.roleid != roleid || c.dbid != dbid) {
-    c.roles = closure(*roles_of(env, s), roleid, type,
-                      database_owner(env, s, dbid), 0, &none);
+    // 2.
+    aa_stamp_t roles_st = roles_stamp_of(s);
+    aa_oid_t dba = database_owner(env, s, dbid);
+
+    // 3.
+    if (!(roles_st == c.roles_stamp) || c.roleid != roleid || c.dba != dba) {
+      c.roles = closure(*roles_of(env, s), roleid, type, dba, 0, &none);
+      c.roles_stamp = roles_st;
+      c.roleid = roleid;
+      c.dba = dba;
+    }
+    // 4.
     c.stamp = st;
-    c.roleid = roleid;
     c.dbid = dbid;
   }
   return c.roles;

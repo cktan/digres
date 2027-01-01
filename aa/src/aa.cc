@@ -190,6 +190,7 @@ int aa_new_oid(aa_session_t *s, aa_oid_t *out) {
  */
 static aa_roles_t &working(aa_session_t *s) {
   s->version++;
+  s->roles_version++;
   if (nullptr == s->working) {
     s->base = aa_roles(s->env);
     s->working = std::make_shared<aa_roles_t>(*s->base);
@@ -475,6 +476,7 @@ void aa_subabort(aa_session_t *s, int level) {
     s->dropped_dbs.pop_back();
   undo_temp(s, level);
   while (!s->role_undo.empty() && s->role_undo.back().level >= level) {
+    s->roles_version++;
     s->role_undo.back().undo(s);
     s->role_undo.pop_back();
   }
@@ -887,6 +889,7 @@ static int commit_changes(aa_session_t *s) {
   s->drop_epochs.clear();
   s->role_undo.clear();
   s->version++;
+  s->roles_version++;
 
   // Replace the snapshot with the roles read: the commits are in order,
   // so no later read is lost to an earlier one.
@@ -926,6 +929,8 @@ int aa_abort(aa_session_t *s) {
   // The commit order goes once what is put back is written.
   objects_order_release_t release{s};
 
+  if (nullptr != s->working)
+    s->roles_version++;
   s->base.reset();
   s->working.reset();
   s->changes.clear();

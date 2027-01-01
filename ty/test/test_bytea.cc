@@ -8,6 +8,7 @@
  */
 #include <string.h>
 
+#include <random>
 #include <string>
 #include <vector>
 
@@ -262,4 +263,48 @@ TEST_CASE("the bytea hash and compare use every byte") {
   CHECK(ty_bytea_cmp(b, b) == 0);
   CHECK(ty_bytea_cmp(b, blong) == 0);
   CHECK(ty_bytea_cmp(empty, b) < 0);
+}
+
+// Verify the search: the first copy, as a search of each place finds it.
+// 1. An empty pattern is at 1, in an empty bytea too; a pattern longer than
+//    the bytea is nowhere; the whole bytea is at 1.
+// 2. A pattern with zeros in it is found past a zero, and the first of two
+//    copies is the one given.
+// 3. Random bytes of two values, with patterns of 1 to 600 bytes cut from
+//    them, whole or with the last byte changed, agree with the plain search.
+TEST_CASE("a position is the first copy's, zeros and repeats included") {
+  // 1. An empty pattern is at 1, in an empty bytea too; a pattern longer than
+  //    the bytea is nowhere; the whole bytea is at 1.
+  CHECK(1 == ty_bytea_position(bv({}), bv({})));
+  CHECK(1 == ty_bytea_position(bv({1, 2}), bv({})));
+  CHECK(0 == ty_bytea_position(bv({}), bv({1})));
+  CHECK(0 == ty_bytea_position(bv({1, 2}), bv({1, 2, 3})));
+  CHECK(1 == ty_bytea_position(bv({0, 1, 0}), bv({0, 1, 0})));
+
+  // 2. A pattern with zeros in it is found past a zero, and the first of two
+  //    copies is the one given.
+  CHECK(4 == ty_bytea_position(bv({0, 0, 1, 0, 2, 0, 2}), bv({0, 2})));
+  CHECK(3 == ty_bytea_position(bv({0, 0, 1, 0, 0, 1}), bv({1, 0})));
+
+  // 3. Random bytes of two values, with patterns of 1 to 600 bytes cut from
+  //    them, whole or with the last byte changed, agree with the plain search.
+  std::mt19937 rng(248);
+  for (int i = 0; i < 3000; i++) {
+    std::string a(1 + rng() % 2000, '\0');
+    // One byte in 2 to 64 is not zero: the fewer, the longer the repeats.
+    unsigned every = 2u << (rng() % 6);
+    for (char &c : a) {
+      c = rng() % every == 0 ? 1 : 0;
+    }
+    size_t at = rng() % a.size();
+    std::string b = a.substr(at, 1 + rng() % 600);
+    if (rng() % 2 == 0) {
+      b.back() ^= 1;
+    }
+    size_t want = a.find(b);
+    int64_t got = ty_bytea_position(vl_t(a), vl_t(b));
+    if (got != (want == std::string::npos ? 0 : (int64_t)want + 1)) {
+      FAIL("case " << i << ": " << got << ", not " << want + 1);
+    }
+  }
 }
