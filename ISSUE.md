@@ -5731,6 +5731,73 @@ reading. Nothing was measured.** In
    search them.
 3. Search the roles by oid, as they are in that order.
 
+### 2.50 A bloom filter lets many row groups through for a long `IN` list
+
+**Open (P3), found 2027-01-01 by reading `0201091d`. The rates are
+calculated, not measured.** A chunk whose distinct keys total more
+than 4 KB has a bloom filter with 10 bits for each distinct key
+and 7 probes (`bloom_bits_per_key` in
+[`chunk.cc`](ty/src/chunk.cc)). Each value of an `IN` list is
+another chance of a false positive. The table has the chance that
+a row group with no match is read, if each value is between its
+min and max:
+
+| Bits a key (probes) | Bytes, 10,000 keys | 1 value | 10 values | 100 values |
+| --- | --: | --: | --: | --: |
+| 10 (7), today | 12,500 | 0.8% | 8% | 56% |
+| 12 (8) | 15,000 | 0.3% | 3% | 27% |
+| 16 (11) | 20,000 | 0.05% | 0.5% | 4.5% |
+
+More bits cost disk, and time to build and read each filter: 60%
+more bytes at 16 bits. A filter keeps its size and its count of
+probes, so old and new filters can be read side by side, with no
+new format.
+
+**What closes it.** Measure the row groups read for lists of 1, 10
+and 100 values on a column of many distinct values, and the time
+to read a filter. Then choose the bits, or keep 10.
+
+### 2.51 A constant of another type skips no row group
+
+**Open (P2), reproduced 2027-01-01 on `0201091d`.** A sequential
+scan of a column store table takes a bound only if the operator
+has the column's type on both sides, and a list only if its
+elements have that type (`bound_strategy()` and `qual_bounds()` in
+[`smstore.c`](dg/src/backend/access/sm/smstore.c)). PostgreSQL
+types the constant `10` as `int4`, and compares it with a `bigint`
+or a `smallint` by an operator of two types. So the scan reads
+every row group. The answers are right; only the pruning is lost.
+
+**Measured** as the row groups opened, by `gdb`, on the debug
+build. The table has 8 row groups, and each qual matches rows of
+one group only. An aggregate runs on fx, which takes some bounds
+that the sequential scan does not:
+
+| Qual | `select count(*)` | `select *` |
+| --- | --: | --: |
+| `bigint = 10`, `bigint < 10` | 1 | 8 |
+| `bigint = 10::bigint`, `bigint in (10, 20)` | 1 | 1 |
+| `smallint = 10`, `smallint < 10` | 1 | 8 |
+| `smallint in (10, 20)` | 8 | 8 |
+| `smallint in (10::smallint, 20::smallint)` | 1 | 1 |
+| `int = 10`, `int in (10, 20)` | 1 | 1 |
+| `int = 10::bigint` | 1 | 8 |
+| `int in (10::bigint, 20)` | 8 | 8 |
+| `real = 10`, `real < 10` | 8 | 8 |
+| `date < timestamp '2000-01-11'` | 1 | 8 |
+
+**What closes it.** In `qual_bounds()`, change an integer constant
+to the column's type. Take care of these cases:
+
+- A constant outside the column's range: an equality matches no
+  row, and a range is either all or none.
+- A list: drop the values outside the range.
+- A `real` column with a `float8` constant: the change rounds, so
+  the bound must be rounded outward.
+
+Test both paths, with constants at and past the ends of each type,
+against the same table with a row store.
+
 ## 3. digres: known issues
 
 Moved here from `dg/ISSUE.md`. The numbers are digres's own, and
