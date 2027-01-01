@@ -7282,11 +7282,11 @@ the run before.
 
 ### dg issue 96: a range of a clustered column is estimated badly
 
-**Open for a row store table with a primary key (P3). Fixed for a
-column store table on 2026-12-21, and for a row store table with
-no primary key on 2026-12-25.** The planner's estimate of a range
-can be far from the true rows, for a column that grows with the
-row number.
+**In progress for a row store table with a primary key (P3).
+Fixed for a column store table on 2026-12-21, and for a row store
+table with no primary key on 2026-12-25.** The planner's estimate
+of a range can be far from the true rows, for a column that grows
+with the row number.
 
 **Reproduction.** Make a table of 3,000,000 rows with a column
 that grows at a rate that changes every 10,000 rows. Run `ANALYZE`
