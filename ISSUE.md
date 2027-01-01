@@ -4265,6 +4265,35 @@ even without a put, and that the caller can still abort.
 
 [tmp-prep]: sm/TEMPTABLE.md#35-what-else-differs
 
+### 1.132 sm1: a writer can miss the rollback that frees its row
+
+**Open (P3), found 2027-01-01 by reading, in the work on issue
+2.37. Not reproduced.** A writer sees an uncommitted version
+under the key's latch. It lets the latch go, and then calls
+`lock_wait_xact()` in
+[`lockmgr.cc`](sm/sm1/src/lockmgr.cc), which lists it as a
+waiter. A rollback to a savepoint can come between the two:
+
+1. T1 sets a savepoint and updates a row.
+2. T2 updates the row, sees T1's version, and lets the latch go.
+3. T1 rolls back to the savepoint. The version is gone, and
+   `lock_wake()` finds no waiter.
+4. T2 lists itself, finds T1 active, and sleeps.
+
+T2 then waits until T1 ends, or rolls back again, though nothing
+blocks it. If T1 waits for T2 meanwhile, the deadlock search
+finds a cycle that is not there, and fails one of them. No
+result is wrong.
+
+The gap is older than issue 2.37. Before, a rollback to a
+savepoint by any session could end the wait by chance.
+
+**What closes it.** Make T2 notice a rollback that came after it
+read the version, such as by a count of T1's rollbacks, read
+under the latch. Add no work to a write with no conflict. All
+six callers of `lock_wait_xact()` need it. Test it with a stop
+between the latch and the wait.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
