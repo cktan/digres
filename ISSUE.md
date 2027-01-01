@@ -3260,18 +3260,24 @@ another host of sm would meet this. With `de_DE.utf8`,
 
 ### 1.100 A scenario with no expected transcript passes
 
-**In progress (P3), found 2026-12-31 while fixing issue 1.88.** `make
-scenarios` in `sm/sm1` passes a new script that has no file in
-`mvcc/good/`. The log shows only `diff: ... No such file or
-directory`, and the run ends with "scripts match". A forgotten or
-misnamed transcript thus checks nothing.
+**Fixed 2027-01-01 (was P3), found 2026-12-31 while fixing issue
+1.88.** `make scenarios` in `sm/sm1` passed a new script that had
+no file in `mvcc/good/`. The log showed only `diff: ... No such
+file or directory`, and the run ended with "scripts match". A
+forgotten or misnamed transcript thus checked nothing.
 
-**Cause.** [`scenarios.sh`](sm/sm1/mvcc/scenarios.sh) appends the
-output of `diff` to `NAME.diff`, and ignores its exit status.
+**Cause.** [`scenarios.sh`](sm/sm1/mvcc/scenarios.sh) appended the
+output of `diff` to `NAME.diff`, and ignored its exit status.
 For a missing file, `diff` writes only to stderr, so `NAME.diff`
-is empty, and the script removes it.
+was empty, and the script removed it.
 
-**What closes it.** Fail a scenario whose `good/` file is missing.
+**Fix.** The errors of `diff` go to `NAME.diff` too, so a missing
+`good/` file fails the run, and the log names the file.
+
+**Checked** by hand, as the script has no test of its own: a run
+with one transcript missing exits with 1, and did with 0. A run
+that matches, and one that differs, end as before. All 154
+scenarios have a transcript, so none passed in this way.
 
 ### 1.101 `DROP TABLE` can wait for a whole `CF:txn` sweep
 

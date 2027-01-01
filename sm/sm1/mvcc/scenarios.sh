@@ -35,7 +35,8 @@ printf '%s\n' "$@" | xargs -P "$jobs" -I{} bash -c '
     if ! "$driver" $flag "$f" > "$out/$name.out"; then
       echo "$name: the driver failed" > "$out/$name.diff"
     fi
-    diff -u "$good/$b.out" "$out/$name.out" >> "$out/$name.diff" ||
+    # Its errors too: a missing good/ file is a failure, not a match.
+    diff -u "$good/$b.out" "$out/$name.out" >> "$out/$name.diff" 2>&1 ||
       true
     [ -s "$out/$name.diff" ] || rm -f "$out/$name.diff"
   done
