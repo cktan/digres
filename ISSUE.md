@@ -3941,7 +3941,7 @@ reopen.
 
 ### 1.120 sm1: `prepare()` reads a transaction after it is published
 
-**In progress (P1), found 2027-01-01 by the nightly's `tsan-sm3` at
+**Fixed 2027-01-01 (was P1), found 2027-01-01 by the nightly's `tsan-sm3` at
 `ec67be9f`.** `prepare()` in
 [`xct.cc`](sm/sm1/src/xct.cc) calls `register_prepared(db, g,
 key)` and then sets `s->prepared_xid = g->xid`. From the call
@@ -3954,9 +3954,15 @@ ThreadSanitizer reports the write in `reset()` from
 `commit_prepared_txn()` against the read in `prepare()`, in the
 `test_colstore.cc` case that resolves from a second thread.
 
-**What closes it.** Read `g->xid` before
-`register_prepared()`. `DEBUG=1 ./nightly.sh tsan-sm3` then
-reports no race.
+**Fix.** `prepare()` reads `g->xid` before
+`register_prepared()`.
+
+**Tests.** `sm/sm1/test/test_2pc.cc` prepares 100 transactions
+while a second thread commits them by gid. Under ThreadSanitizer
+it reports the race without the fix, and no race with it. A
+build with no sanitizer does not see the read, so the test
+proves nothing there. mvcc, rel, aa and dg cannot stop a thread
+between the two lines.
 
 ### 1.121 sm1: `page_drop()` can write to a dropped column family
 
