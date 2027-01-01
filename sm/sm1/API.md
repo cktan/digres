@@ -2726,7 +2726,9 @@ tree goes, when one is made under its relid and when DROP INDEX
 of one commits. With no such page it does nothing. It may be made
 with no transaction active, from an `sm1::on_commit` function:
 the store is then taken as the database has it, and a store gone
-is no error.
+is no error. It is then work on the store
+(`sm1::store_work_begin`), and does nothing if a transaction that
+drops the store holds its X.
 
 ### int sm1::keys_drop(sm1::session_t* session, uint64_t storeid, std::string_view prefix)
 
@@ -2736,7 +2738,8 @@ go. Chained keys and pages stay. It is outside every transaction
 and every snapshot, so the caller must see to it that no
 transaction uses such a key, now or later. It is made from an
 `sm1::on_commit` function, and in a transaction it is
-`SM_ERR_INTRANS`. With no such key it writes nothing. It is not
+`SM_ERR_INTRANS`. It is work on the store, as `sm1::page_drop` is
+outside one. With no such key it writes nothing. It is not
 synced: a crash before a later commit's sync can leave the keys.
 
 ## Build

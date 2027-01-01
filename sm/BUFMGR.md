@@ -584,7 +584,8 @@ the pool, 64 bytes each. A rollback must keep a dropped tree's
 pages, so `DROP INDEX` calls it at commit, from an
 `sm1::on_commit` function. So this one call may run with no
 transaction active: the store is taken as the database has it,
-and a store gone is no error.
+and a store gone is no error. It holds IX on the store meanwhile
+([`LOCKMGR.md`](LOCKMGR.md) §2.3).
 
 **`sm1::keep_page_copy` and `sm1::page_copy`** hold a session's
 copies. `page_copy` compares the copy's version with the frame's,

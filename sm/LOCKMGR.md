@@ -628,14 +628,17 @@ involved.
 
 Some writes to a store run outside the writer's transaction: the
 row reaper's cut of a chain, the btree reaper's write of a leaf,
-and the GC worker's repair and purge. A drop of the store must
+the GC worker's repair and purge, and the range delete of a
+dropped index (`sm1::page_drop`, `sm1::keys_drop`), which runs
+after the commit of its `DROP INDEX`. A drop of the store must
 not come between such a write and its check that the store is
 there.
 
 > **Warning:** a write to a dropped column family is not a
 > refused write. RocksDB fails its memtable insert after the
 > WAL write, and sets a background error. From then on, every
-> write to the database fails, until it is opened again.
+> write to the database fails, until it is opened again. A commit
+> record that fails so aborts the process.
 
 A store's lock orders the two. It is an OID lock in a name space
 of its own, so a storeid never meets a table's oid of the same
@@ -664,6 +667,10 @@ So the work does not trust its IX alone:
    for the IX, so the store stays, and the GC worker does not
    drop a store whose catalog row is live.
 5. End the transaction, and the IX with it.
+
+A dropped index's range delete is one such transaction. If a drop
+of the store holds X, the delete is passed over: the store takes
+the keys with it, unless its drop aborts.
 
 The row reaper and the btree reaper run each pass in one such
 transaction, with IX on each store they meet. A drop of a store

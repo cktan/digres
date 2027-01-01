@@ -752,6 +752,10 @@ struct db_t {
    * handles; a test makes it shorter. */
   int64_t drop_wait_us = 10'000'000;
 
+  /* Test hook: called by sm1::page_drop and sm1::keys_drop between the
+   * look for keys and the range delete. */
+  std::function<void()> test_before_drop_range;
+
   /* Test hook: called by gc_run_once after its drops. */
   std::function<void()> test_gc_after_drops;
 
