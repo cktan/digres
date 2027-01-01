@@ -1333,9 +1333,13 @@ All access is by scan. A scan takes three things from digres:
   from the scan's quals of the forms `Var op Const`, `Const op
   Var`, `Var = ANY (array)`, `IS NULL` and `IS NOT NULL`. `op` is
   `<`, `<=`, `=`, `>=` or `>` of the default btree operator
-  family of the column's type, with both operands of that type
-  and the column's collation. A decimal constant is the
-  column's integer at or below it for a lower bound or an
+  family of the column's type, with the column's collation. A
+  constant of another type of the family, as the `int4` of `b =
+  10` on a `bigint`, is moved to the nearest value of the
+  column's type (`move_constant()`). If the two are not equal,
+  an equality matches nothing, and a range includes or excludes
+  the value by its side of the constant. A decimal constant is
+  the column's integer at or below it for a lower bound or an
   equality, at or above it for an upper bound, within the
   column's precision (`numeric_bound()`), so a bound takes in
   every row the qual would. An inclusive end on an `interval` is

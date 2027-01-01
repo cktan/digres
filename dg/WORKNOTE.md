@@ -15391,3 +15391,19 @@ measures of the moves into ty, steps 458 to 464.
   size and the depth. In a format that is not text, the spill is
   always shown.
 - **Test**: `test/fx_scan.sh`.
+
+## 574. A constant of another type bounds a column store scan
+
+- **Was**: `b = 10` on a `bigint` column, whose constant is an
+  `int4`, gave a sequential scan no bound, so it read every row
+  group (issue 2.51 in ISSUE.md).
+- **Now**: `qual_bounds()` in `smstore.c` moves the constant to
+  the nearest value of the column's type. The family's comparison
+  of the two types says on which side of the constant it is, and
+  so whether a range takes it in.
+- **No bound**: a `date` or a `timestamp` column against a
+  `timestamptz`.
+- **Time zone**: a `date` or a `timestamp` constant on a
+  `timestamptz` column is moved as the scan begins. A
+  `SET timezone` while a cursor is open does not move the bound.
+- **Test**: `test/columnar_const.sql`.

@@ -88,6 +88,7 @@
 #include "utils/builtins.h"
 #include "utils/control_block.h"
 #include "utils/datadir.h"
+#include "utils/date.h"
 #include "utils/datum.h"
 #include "utils/fmgrprotos.h"
 #include "utils/hsearch.h"
@@ -4153,27 +4154,113 @@ static AttrNumber bound_column(Relation rel, Node *expr, Index varno) {
   return var->varattno;
 }
 
+/* An operator that a bound is made from (bound_op()). */
+struct bound_op_t {
+  int strategy; /* its btree strategy, the column on the left; 0: no bound */
+  Oid other;    /* the type of the constant's side */
+  Oid cmp;      /* the order of the column's type and other, if they differ */
+};
+
 /*
- * The btree strategy of opno on column att, by the default btree operator
- * family of its type, with both operands of its type and the column's
- * collation; 0 if it has none.
+ * The operator opno of column att and a constant, which is on its left if
+ * flipped, by the default btree operator family of the column's type and
+ * with the column's collation.  Its strategy is 0 if the family has none, or
+ * if the column's side is not of the column's type.
  */
-static int bound_strategy(Form_pg_attribute att, Oid opno, Oid collid) {
+static bound_op_t bound_op(Form_pg_attribute att, Oid opno, Oid collid,
+                           bool flipped) {
+  const bound_op_t none = {0, InvalidOid, InvalidOid};
   Oid opclass = GetDefaultOpClass(att->atttypid, BTREE_AM_OID);
-  int strategy;
-  Oid lefttype, righttype;
+  bound_op_t op = none;
+  Oid own;
 
   if (!OidIsValid(opclass) || collid != att->attcollation)
-    return 0;
+    return none;
   Oid family = get_opclass_family(opclass);
 
   if (!op_in_opfamily(opno, family))
-    return 0;
-  get_op_opfamily_properties(opno, family, false, &strategy, &lefttype,
-                             &righttype);
-  if (lefttype != att->atttypid || righttype != att->atttypid)
-    return 0;
-  return strategy;
+    return none;
+  get_op_opfamily_properties(opno, family, false, &op.strategy, &own,
+                             &op.other);
+  if (flipped) {
+    std::swap(own, op.other);
+    /* The strategies are 1 to 5: <, <=, =, >=, >. */
+    op.strategy = BTGreaterStrategyNumber + 1 - op.strategy;
+  }
+  if (own != att->atttypid)
+    return none;
+  if (op.other != own) {
+    op.cmp = get_opfamily_proc(family, own, op.other, BTORDER_PROC);
+    if (!OidIsValid(op.cmp))
+      return none;
+  }
+  return op;
+}
+
+/*
+ * The constant v, of type from, as a value of the column type to, with no
+ * value of to between the two: an integer past the range of to is the end of
+ * it, a float8 the float4 nearest to it, and a timestamp its day.  False for
+ * two types it does not know.  A timestamptz against a date or a timestamp
+ * is one: the column's value is the one that moves, by the time zone, and
+ * the local time goes back once a year.
+ */
+static bool constant_to_column(Oid from, Datum v, Oid to, Datum *out) {
+  const bool from_int = INT2OID == from || INT4OID == from || INT8OID == from;
+  int overflow; /* a date past the range gives an infinity */
+
+  if (from_int) {
+    const int64 i = INT2OID == from   ? DatumGetInt16(v)
+                    : INT4OID == from ? DatumGetInt32(v)
+                                      : DatumGetInt64(v);
+
+    if (INT2OID == to)
+      *out = Int16GetDatum(
+          (int16)std::clamp<int64>(i, PG_INT16_MIN, PG_INT16_MAX));
+    else if (INT4OID == to)
+      *out = Int32GetDatum(
+          (int32)std::clamp<int64>(i, PG_INT32_MIN, PG_INT32_MAX));
+    else if (INT8OID == to)
+      *out = Int64GetDatum(i);
+    else
+      return false;
+  } else if (FLOAT8OID == from && FLOAT4OID == to)
+    *out = Float4GetDatum((float4)DatumGetFloat8(v));
+  else if (FLOAT4OID == from && FLOAT8OID == to)
+    *out = Float8GetDatum((float8)DatumGetFloat4(v));
+  else if (TIMESTAMPOID == from && DATEOID == to)
+    *out = DirectFunctionCall1(timestamp_date, v);
+  else if (DATEOID == from && TIMESTAMPOID == to)
+    *out = TimestampGetDatum(
+        date2timestamp_opt_overflow(DatumGetDateADT(v), &overflow));
+  else if (DATEOID == from && TIMESTAMPTZOID == to)
+    *out = TimestampTzGetDatum(
+        date2timestamptz_opt_overflow(DatumGetDateADT(v), &overflow));
+  else if (TIMESTAMPOID == from && TIMESTAMPTZOID == to)
+    *out = TimestampTzGetDatum(
+        timestamp2timestamptz_opt_overflow(DatumGetTimestamp(v), &overflow));
+  else
+    return false;
+  return true;
+}
+
+/*
+ * Make v, op's constant, a value of column att's type, and give its side: 0
+ * if it is equal to the constant, less than 0 if it is below it, and more if
+ * it is above.  False for types that constant_to_column() does not know.
+ */
+static bool move_constant(Form_pg_attribute att, const bound_op_t &op, Datum *v,
+                          int *side) {
+  Datum moved;
+
+  *side = 0;
+  if (op.other == att->atttypid)
+    return true;
+  if (!constant_to_column(op.other, *v, att->atttypid, &moved))
+    return false;
+  *side = DatumGetInt32(OidFunctionCall2(op.cmp, moved, *v));
+  *v = moved;
+  return true;
 }
 
 /* A palloc'd copy of v, its time moved by d microseconds. */
@@ -4223,9 +4310,14 @@ static sm_col_bound_t interval_bound(AttrNumber att, int s, const Interval *v) {
  * and an exclusive bound there would drop the rows at that end.  An
  * interval column's is interval_bound()'s.  The datum of an equality is
  * palloc'd.
+ *
+ * side says where v is if the qual's constant is of another type
+ * (move_constant()).  No value of the column is between the two.  So v below
+ * the constant is itself below it: an upper end takes v in, and a lower one
+ * does not.  Above it, the other way round.  No value equals the constant.
  */
 static sm_col_bound_t strategy_bound(Form_pg_attribute form, AttrNumber att,
-                                     int s, sm_datum_t v) {
+                                     int s, sm_datum_t v, int side = 0) {
   sm_col_bound_t b = {};
 
   if (INTERVALOID == form->atttypid)
@@ -4238,14 +4330,18 @@ static sm_col_bound_t strategy_bound(Form_pg_attribute form, AttrNumber att,
     in[0] = v;
     b.has_in = true;
     b.in = in;
-    b.n_in = 1;
+    b.n_in = 0 == side ? 1 : 0;
   } else if (BTLessStrategyNumber == s || BTLessEqualStrategyNumber == s) {
     b.has_hi = true;
-    b.hi_incl = BTLessEqualStrategyNumber == s || is_decimal(form->atttypid);
+    b.hi_incl = 0 != side ? side < 0
+                          : BTLessEqualStrategyNumber == s ||
+                                is_decimal(form->atttypid);
     b.hi = v;
   } else {
     b.has_lo = true;
-    b.lo_incl = BTGreaterEqualStrategyNumber == s || is_decimal(form->atttypid);
+    b.lo_incl = 0 != side ? side > 0
+                          : BTGreaterEqualStrategyNumber == s ||
+                                is_decimal(form->atttypid);
     b.lo = v;
   }
   return b;
@@ -4256,10 +4352,11 @@ static sm_col_bound_t strategy_bound(Form_pg_attribute form, AttrNumber att,
  * its quals (../sm/COLSTORE.md section 12): each qual of one live column of
  * rel, varno's, against a constant, by the btree operator of the column's
  * type and collation -- <, <=, =, >= or > -- or = ANY of an array, IS NULL
- * or IS NOT NULL.  A qual of another shape gives none, nor does = ANY on an
- * interval, whose equal values have many keys (interval_bound()).  A bound
- * prunes; the qual still tests each row.  The datums are palloc'd, or the
- * plan's.
+ * or IS NOT NULL.  A constant of another type of the family, as the int4 of
+ * b = 10 on a bigint b, is moved to the column's (move_constant()).  A qual
+ * of another shape gives none, nor does = ANY on an interval, whose equal
+ * values have many keys (interval_bound()).  A bound prunes; the qual still
+ * tests each row.  The datums are palloc'd, or the plan's.
  */
 static std::vector<sm_col_bound_t> qual_bounds(Relation rel, List *qual,
                                                Index varno) {
@@ -4298,21 +4395,17 @@ static std::vector<sm_col_bound_t> qual_bounds(Relation rel, List *qual,
       if (0 == att || !IsA(right, Const) || ((Const *)right)->constisnull)
         continue;
       Form_pg_attribute form = TupleDescAttr(desc, att - 1);
-      int s = bound_strategy(form, op->opno, op->inputcollid);
-      sm_datum_t v = 0;
+      const bound_op_t bop = bound_op(form, op->opno, op->inputcollid, flipped);
+      const int s = bop.strategy;
+      Datum c = ((Const *)right)->constvalue;
+      int side;
 
-      if (0 == s)
+      if (0 == s || !move_constant(form, bop, &c, &side))
         continue;
-      if (flipped)
-        s = BTLessStrategyNumber == s           ? BTGreaterStrategyNumber
-            : BTLessEqualStrategyNumber == s    ? BTGreaterEqualStrategyNumber
-            : BTGreaterStrategyNumber == s      ? BTLessStrategyNumber
-            : BTGreaterEqualStrategyNumber == s ? BTLessEqualStrategyNumber
-                                                : s;
-      v = bound_datum(form, ((Const *)right)->constvalue,
-                      BTLessStrategyNumber == s ||
-                          BTLessEqualStrategyNumber == s);
-      b = strategy_bound(form, att, s, v);
+      sm_datum_t v = bound_datum(form, c,
+                                 BTLessStrategyNumber == s ||
+                                     BTLessEqualStrategyNumber == s);
+      b = strategy_bound(form, att, s, v, side);
       out.push_back(b);
     } else if (IsA(q, ScalarArrayOpExpr)) {
       ScalarArrayOpExpr *op = (ScalarArrayOpExpr *)q;
@@ -4326,10 +4419,10 @@ static std::vector<sm_col_bound_t> qual_bounds(Relation rel, List *qual,
           ((Const *)arr)->constisnull)
         continue;
       Form_pg_attribute form = TupleDescAttr(desc, att - 1);
+      const bound_op_t bop = bound_op(form, op->opno, op->inputcollid, false);
 
       if (INTERVALOID == form->atttypid ||
-          BTEqualStrategyNumber !=
-              bound_strategy(form, op->opno, op->inputcollid))
+          BTEqualStrategyNumber != bop.strategy)
         continue;
       ArrayType *a = DatumGetArrayTypeP(((Const *)arr)->constvalue);
       int16 elmlen;
@@ -4337,19 +4430,26 @@ static std::vector<sm_col_bound_t> qual_bounds(Relation rel, List *qual,
       char elmalign;
       Datum *elems;
       bool *nulls;
-      int n, k = 0;
+      int n, k = 0, side = 0;
+      bool known = true;
 
-      if (ARR_ELEMTYPE(a) != form->atttypid)
+      if (ARR_ELEMTYPE(a) != bop.other)
         continue;
-      get_typlenbyvalalign(form->atttypid, &elmlen, &elmbyval, &elmalign);
-      deconstruct_array(a, form->atttypid, elmlen, elmbyval, elmalign, &elems,
+      get_typlenbyvalalign(bop.other, &elmlen, &elmbyval, &elmalign);
+      deconstruct_array(a, bop.other, elmlen, elmbyval, elmalign, &elems,
                         &nulls, &n);
       sm_datum_t *in = (sm_datum_t *)palloc((n + 1) * sizeof(sm_datum_t));
 
-      /* A null element matches no row. */
-      for (int i = 0; i < n; i++)
-        if (!nulls[i])
-          in[k++] = bound_datum(form, elems[i], false);
+      /* A null element matches no row, nor does one that no value of the
+       * column's type equals. */
+      for (int i = 0; i < n && known; i++)
+        if (!nulls[i]) {
+          known = move_constant(form, bop, &elems[i], &side);
+          if (known && 0 == side)
+            in[k++] = bound_datum(form, elems[i], false);
+        }
+      if (!known)
+        continue;
       b.attnum = att - 1;
       b.not_null = true;
       b.has_in = true;

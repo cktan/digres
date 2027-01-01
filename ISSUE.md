@@ -5759,45 +5759,53 @@ time to read a filter. Then choose the bits, or keep 10.
 
 ### 2.51 A constant of another type skips no row group
 
-**In progress (P2), reproduced 2027-01-01 on `0201091d`.** A sequential
-scan of a column store table takes a bound only if the operator
-has the column's type on both sides, and a list only if its
-elements have that type (`bound_strategy()` and `qual_bounds()`
-in [`smstore.c`](dg/src/backend/access/sm/smstore.c)). PostgreSQL
+**Fixed 2027-01-01.** A sequential scan of a column store table
+took a bound only if the operator had the column's type on both
+sides, and a list only if its elements had that type. PostgreSQL
 types the constant `10` as `int4`, and compares it with a
 `bigint` or a `smallint` by an operator of two types. So the scan
-reads every row group. The answers are right; only the pruning is
-lost.
+read every row group. The answers were right; only the pruning
+was lost.
+
+**Fix.** `qual_bounds()` in
+[`smstore.c`](dg/src/backend/access/sm/smstore.c) moves the
+constant to the nearest value of the column's type
+(`move_constant()`), once for each scan. The btree family's own
+comparison then says on which side of the constant the new value
+is:
+
+- Equal: the bound is as before.
+- Not equal: no value of the column equals the constant. An
+  equality matches nothing, and a list drops the value. A range
+  includes or excludes its end by the side.
+
+This covers a constant past the range of the column, and a
+`float8` that is not a `float4`. It holds for the integers, the
+floats, `date`, `timestamp` and `timestamptz`.
 
 **Measured** as the row groups opened, by `gdb`, on the debug
 build. The table has 8 row groups, and each qual matches rows of
-one group only. An aggregate runs on fx, which takes some bounds
-that the sequential scan does not:
+one group only. An aggregate runs on fx, if fx takes the qual:
 
-| Qual | `select count(*)` | `select *` |
-| --- | --: | --: |
-| `bigint = 10`, `bigint < 10` | 1 | 8 |
-| `bigint = 10::bigint`, `bigint in (10, 20)` | 1 | 1 |
-| `smallint = 10`, `smallint < 10` | 1 | 8 |
-| `smallint in (10, 20)` | 8 | 8 |
-| `smallint in (10::smallint, 20::smallint)` | 1 | 1 |
-| `int = 10`, `int in (10, 20)` | 1 | 1 |
-| `int = 10::bigint` | 1 | 8 |
-| `int in (10::bigint, 20)` | 8 | 8 |
-| `real = 10`, `real < 10` | 8 | 8 |
-| `date < timestamp '2000-01-11'` | 1 | 8 |
+| Qual | `count(*)`, before | now | `select *`, before | now |
+| --- | --: | --: | --: | --: |
+| `bigint = 10`, `bigint < 10` | 1 | 1 | 8 | 1 |
+| `smallint = 10`, `smallint < 10` | 1 | 1 | 8 | 1 |
+| `smallint in (10, 20)` | 8 | 1 | 8 | 1 |
+| `int = 10::bigint` | 1 | 1 | 8 | 1 |
+| `int in (10::bigint, 20)` | 8 | 1 | 8 | 1 |
+| `real = 10`, `real < 10` | 8 | 1 | 8 | 1 |
+| `date < timestamp '2000-01-11'` | 1 | 1 | 8 | 1 |
 
-**What closes it.** In `qual_bounds()`, change an integer
-constant to the column's type. Take care of these cases:
+**Test.** `dg/test/columnar_const.sql` compares 2,146 quals with
+a row store copy, with constants at and past the ends of each
+type, and 960 of them on fx too.
 
-- A constant outside the column's range: an equality matches no
-  row, and a range is either all or none.
-- A list: drop the values outside the range.
-- A `real` column with a `float8` constant: the change rounds, so
-  the bound must be rounded outward.
+**What is left.** A `date` or a `timestamp` column against a
+`timestamptz` gives no bound. There the column's value moves by
+the time zone, and the local time goes back once a year. No time
+was measured.
 
-Test both paths, with constants at and past the ends of each
-type, against the same table with a row store.
 ## 3. digres: known issues
 
 Moved here from `dg/ISSUE.md`. The numbers are digres's own, and
