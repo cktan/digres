@@ -20,6 +20,7 @@
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -916,6 +917,98 @@ TEST_CASE("keys_drop removes every version under a prefix, and no more") {
   REQUIRE(0 == sm1::rmstore(s, store));
   REQUIRE(0 == sm1::commit(s));
   CHECK(0 == sm1::keys_drop(s, store, p));
+  REQUIRE(0 == sm1::closedb(s));
+}
+
+TEST_CASE("keys_drop takes a prefix of any length") {
+  // Verify the bounds of sm1::keys_drop's range: a version key ends in 12
+  // bytes that are not the userkey's, and a prefix that long must not lose
+  // its own last bytes to them (ISSUE.md 1.124).
+  // For prefixes of 1 to 30 bytes, as they are, with a last byte 0xFF, and
+  // of 0xFF alone, each in a store of its own:
+  // 1. Commit keys that start with the prefix, the prefix itself one of
+  //    them, and keys that do not: beside it, shorter than it, and short
+  //    and long ones far from it. Then update each.
+  // 2. Drop the prefix.
+  // 3. Every key that starts with it is gone, and every other one reads as
+  //    before.
+  // 4. The store holds both versions of each other key, and no more.
+  home_t home;
+  REQUIRE(sm1::mkdb(home.env(), "db", nullptr) == 0);
+  sm1::session_t *s = opendb(home.env(), "db");
+  REQUIRE(s);
+  const auto begin = [&] {
+    REQUIRE(0 == sm1::begin(s, sm1::xctlevel_t::read_committed));
+  };
+  std::vector<std::string> prefixes;
+  for (size_t n : {1, 2, 10, 11, 12, 13, 14, 24, 25, 30}) {
+    prefixes.push_back(std::string(n, 'k'));
+    prefixes.push_back(std::string(n, 'k') + '\xFF');
+    prefixes.push_back(std::string(n, '\xFF'));
+  }
+  for (const std::string &p : prefixes) {
+    CAPTURE(p.size());
+    CAPTURE(rocksdb::Slice(p).ToString(true));
+    // 1.
+    std::set<std::string> keys = {p, p + '\0', p + "1",
+                                  p + std::string(20, 'x'), p + '\xFF'};
+    for (char c : {'a', 'j', 'l', '\xFE'}) {
+      for (size_t n : {1, 11, 12, 13, 30}) {
+        keys.insert(std::string(n, c));
+      }
+    }
+    for (int d : {-1, 1}) {
+      std::string beside = p;
+      beside.back() = static_cast<char>(beside.back() + d);
+      keys.insert(beside);
+      keys.insert(beside + std::string(12, 'x'));
+    }
+    if (p.size() > 1) {
+      keys.insert(p.substr(0, p.size() - 1));
+      keys.insert(p.substr(0, 1));
+    }
+    begin();
+    const uint64_t store = mkstore(s);
+    for (const std::string &k : keys) {
+      put(s, store, k, "one");
+    }
+    REQUIRE(0 == sm1::commit(s));
+    begin();
+    for (const std::string &k : keys) {
+      REQUIRE(0 == sm1::update(s, store, k, "two"));
+    }
+    REQUIRE(0 == sm1::commit(s));
+
+    // 2.
+    CHECK(0 == sm1::keys_drop(s, store, p));
+
+    // 3.
+    int kept = 0;
+    begin();
+    for (const std::string &k : keys) {
+      CAPTURE(rocksdb::Slice(k).ToString(true));
+      std::string_view v;
+      const int rc = sm1::read(s, store, k, v);
+      if (k.starts_with(p)) {
+        CHECK(1 == rc);
+      } else {
+        CHECK(0 == rc);
+        kept++;
+      }
+    }
+    REQUIRE(0 == sm1::commit(s));
+
+    // 4.
+    const sm1_internal::store_t st = sm1_internal::db_store(s->db, store);
+    rocksdb::ReadOptions ro;
+    ro.total_order_seek = true;
+    std::unique_ptr<rocksdb::Iterator> it(st.rdb->NewIterator(ro, st.cf));
+    int versions = 0;
+    for (it->SeekToFirst(); it->Valid() && it->key()[0] == '\0'; it->Next()) {
+      versions++;
+    }
+    CHECK(2 * kept == versions);
+  }
   REQUIRE(0 == sm1::closedb(s));
 }
 

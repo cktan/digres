@@ -338,7 +338,17 @@ static int drop_range(sm1::session_t *s, const store_t &st,
     hi.pop_back();
   }
   hi.back() = static_cast<char>(static_cast<unsigned char>(hi.back()) + 1);
-  int any = any_key(st, prefix, hi, what);
+  std::string lo = prefix;
+  // The comparator takes a version key's last 12 bytes for its tail: give
+  // each bound one, the least, so that none of the prefix is taken for it.
+  if (has_version_tail(prefix[0])) {
+    lo.append(version_tail_size, '\0');
+    // A bound of the next class alone is before all of that class's keys.
+    if (hi.size() > 1) {
+      hi.append(version_tail_size, '\0');
+    }
+  }
+  int any = any_key(st, lo, hi, what);
   if (any <= 0) {
     return any;
   }
@@ -346,7 +356,7 @@ static int drop_range(sm1::session_t *s, const store_t &st,
     s->db->test_before_drop_range();
   }
   rocksdb::WriteBatch batch;
-  batch.DeleteRange(st.cf, prefix, hi);
+  batch.DeleteRange(st.cf, lo, hi);
   // Unsynced, as sm1::page_write: a later commit's sync covers it.
   rocksdb::WriteOptions wo;
   wo.sync = false;

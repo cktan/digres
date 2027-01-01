@@ -2459,11 +2459,9 @@ int page_drop(session_t* session, uint64_t storeid, std::string_view prefix);
  * for good, with one range delete: how the entries of a dropped LSM index
  * go (../LSMINDEX.md §7.9). Chained keys and pages are not touched. It is
  * outside every transaction and every snapshot, so the caller must see to
- * it that
- *
- * - no transaction reads or writes such a key, now or later: the drop's
- *   commit ends its X on the table, and a relid is never given again;
- * - no key of the store is shorter than prefix.
+ * it that no transaction reads or writes such a key, now or later: the
+ * drop's commit ends its X on the table, and a relid is never given again.
+ * The prefix may have any length, and a key shorter than it stays.
  *
  * It is called with no transaction active, from an sm1::on_commit
  * function: a rollback then keeps the keys. It is work on the store, as

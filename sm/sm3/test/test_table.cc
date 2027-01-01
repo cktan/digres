@@ -3474,6 +3474,61 @@ TEST_CASE("a truncate is undone by a rollback to a savepoint before it") {
   REQUIRE(sm3::commit(f.b) == 0);
 }
 
+TEST_CASE("a truncate that fails leaves the handle it was given working") {
+  // Verify the handle keeps its rel and its definition when the emptied
+  // table does not open (ISSUE.md 1.96): it had neither, and the next
+  // call on it read a null pointer. The open fails, as the transaction
+  // made the table's record wrong: a primary key on a dropped column.
+  // 1. Commit two rows.
+  // 2. Set a savepoint, and change the record. The truncate fails.
+  // 3. The handle has the definition, and the store, it was opened with.
+  // 4. Roll back to the savepoint: the handle reads both rows, and takes a
+  //    third. Its indexes agree.
+  // 5. Commit; a new transaction finds the three.
+  jobs_t f;
+  // 1.
+  start(f.a);
+  sm3::table_t *t = f.write(f.a);
+  put(t, 7, "free", std::nullopt);
+  put(t, 8, "taken", "w8");
+  sm3::tbl_close(t);
+  REQUIRE(sm3::commit(f.a) == 0);
+  // 2.
+  start(f.a);
+  t = f.write(f.a, sm1::SM_LOCKMODE_EX);
+  const uint64_t store = sm3::tbl_def(t).storeid;
+  const int depth = sm3::savepoint(f.a);
+  REQUIRE(depth > 0);
+  sm3::table_rec_t rec;
+  REQUIRE(sm3::cat_get_table_rec(f.a, f.jobs, rec) == 0);
+  rec.columns[0].dropped = true;
+  for (sm3::index_rec_t &x : rec.indexes) {
+    x.primary = x.oid == f.jobs_id;
+  }
+  REQUIRE_MESSAGE(sm3::cat_put_table(f.a, f.jobs, rec) == 0, sm1::errmsg());
+  CHECK(sm3::tbl_truncate(t) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+  CHECK(std::string_view(sm1::errmsg()).starts_with("rel: key column 0"));
+  // 3.
+  CHECK(sm3::tbl_def(t).storeid == store);
+  CHECK_FALSE(sm3::tbl_def(t).columns[0].dropped);
+  // 4.
+  REQUIRE(sm3::rollback(f.a, depth) == 0);
+  CHECK(rows(t).size() == 2);
+  put(t, 9, "free", std::nullopt);
+  CHECK(rows(t).size() == 3);
+  check_agree(t);
+  sm3::tbl_close(t);
+  REQUIRE(sm3::commit(f.a) == 0);
+  // 5.
+  start(f.b);
+  t = f.write(f.b, sm1::SM_LOCKMODE_IS);
+  CHECK(rows(t).size() == 3);
+  check_agree(t);
+  sm3::tbl_close(t);
+  REQUIRE(sm3::commit(f.b) == 0);
+}
+
 TEST_CASE("a truncate needs the table opened exclusive, which waits for "
           "its readers") {
   // Verify the lock a truncate needs, and what it waits for.
