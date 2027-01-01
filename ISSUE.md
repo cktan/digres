@@ -3311,7 +3311,7 @@ it is RocksDB's own: move this issue to the RocksDB section.
 
 ### 1.103 A year and a day of the year overflow an `int` in the date parser
 
-**Open (P3), found 2026-12-31 by a review of the date and time
+**In progress (P3), found 2026-12-31 by a review of the date and time
 code, under the undefined behavior sanitizer.** The parser reads
 `YYYY.DDD` as a year and a day of the year. `ValidateDate()` adds
 the day to the Julian day of 1 January in an `int`
