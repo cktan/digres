@@ -37,7 +37,8 @@ typedef struct ty_dch_format_t ty_dch_format_t;
  * ("invalid datetime format separator: "c""). Else it fails only with
  * TY_ERR_NOMEM.
  */
-int ty_dch_compile(const char *fmt, size_t len, int std, ty_dch_format_t **out);
+int ty_dch_compile(const char *fmt, size_t len, bool std,
+                   ty_dch_format_t **out);
 
 /* The names TM asks for. */
 enum {
@@ -66,8 +67,8 @@ typedef struct ty_tochar_locale_t {
  * the compiled format f. An empty format or an infinite value has no result:
  * 1, and *out is NULL. Else 0 and the text in *out; or -1 with the error:
  * - TY_ERR_INVALID "invalid format specification for an interval value",
- *   for a field of a calendar date in an interval (PostgreSQL's hint is
- *   "Intervals are not tied to specific calendar dates.");
+ *   for a field of a calendar date in an interval, with a hint
+ *   (ty_errhint);
  * - TY_ERR_RANGE "time zone format value too long", "localized string
  *   format value too long", or "timestamp out of range";
  * - TY_ERR_NOMEM.
@@ -112,9 +113,9 @@ typedef struct ty_dch_parsed_t {
 
 /*
  * The error of a parse, besides ty's message: PostgreSQL's code for it, and
- * its detail and hint ("" for none). TY_DCH_E_DTERR is DateTimeParseError's,
- * of dterr (-2 a field out of range, -5 a zone's offset out of range), whose
- * message the host writes from the input.
+ * its detail and hint ("" for none; ty_errhint gives the hint too).
+ * TY_DCH_E_DTERR is DateTimeParseError's, of dterr (-2 a field out of range, -5
+ * a zone's offset out of range), whose message the host writes from the input.
  */
 enum {
   TY_DCH_E_FORMAT = 1, /* ERRCODE_INVALID_DATETIME_FORMAT */
@@ -133,7 +134,7 @@ typedef struct ty_dch_error_t {
  * Read the NUL-terminated text in by the format f, in the standard mode if
  * std: 0 and the fields, or -1 with ty's error and *err.
  */
-int ty_dch_parse(const ty_dch_format_t *f, const char *in, int std,
+int ty_dch_parse(const ty_dch_format_t *f, const char *in, bool std,
                  const ty_dch_parse_host_t *host, ty_dch_parsed_t *out,
                  ty_dch_error_t *err);
 

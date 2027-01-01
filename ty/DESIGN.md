@@ -43,6 +43,11 @@ The interface is C in style and compiled as C++, as `sm.h` is.
 - A call returns 0 on success and -1 on failure. A call that
   yields a value gives it through its last parameter, set only on
   success.
+- A unit of time, a date style, an interval style and a field
+  order have an enum type each (`ty_unit_t`, `ty_datestyle_t`,
+  `ty_intstyle_t`, `ty_dateorder_t`), with PostgreSQL's values. A
+  flag that a call takes is a `bool`. So the compiler refuses an
+  integer, or two arguments in the wrong order, for an enum.
 - A call that cannot fail returns its result, and may be an
   inline function in the header, so that a host's wrapper costs
   no call: `ty_dec64_neg`, `_abs` and `_sign` are. So are the
@@ -224,6 +229,9 @@ takes ty's result with no copy.
   `TY_ERR_LIMIT`, more of a thing than the process may have,
   today. An underflow is a result of `exp` or a power that
   is not zero, but is zero or below the smallest normal double.
+- An error may have a hint, which says what to do about it, in
+  PostgreSQL's words: `ty_errhint()`, "" if none. Each new error
+  clears the hint of the last.
 - `exp`, `ln`, `log` and the powers are computed in `double`,
   never `long double`: some 15 digits. `ty_dec128_to_double`
   and `_from_double` convert a value, rounded once.
@@ -837,6 +845,15 @@ not pay for an offset nobody reads. The tests of these two: 5,748
 known answers (the zones with a fixed offset), hand tests of the
 hooks, and `dg/test/select_datetimetz_in.sql`, which runs on the
 zones of the database.
+
+`ty_dtzone_default` (`src/dtzone.cc`) is a ready table of these
+hooks, for a host that uses ty's zones and has no abbreviations
+of its own. It knows the zones of ty's database, the
+abbreviations of the session's zone, and `Z`. digres does not use
+it: its abbreviations are a setting. The locale hooks of section
+22 need no such table, as a NULL there means English names and the
+C locale's symbols. `test/test_dtzone.cc` compares it with a
+host's own hooks across the changes of daylight time.
 
 The tests: 4,383 known answers from the old digres, for the three
 types in the three date orders (`gen_known.py --dtin`), with a

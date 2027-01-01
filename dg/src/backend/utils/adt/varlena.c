@@ -2530,7 +2530,7 @@ Datum text_name(PG_FUNCTION_ARGS) {
   /* We use palloc0 here to ensure result is zero-padded */
   result = (Name)palloc0(NAMEDATALEN);
   /* ty cuts oversize input at a character */
-  ty_name_from_text(TYV(s), 0, NameStr(*result));
+  ty_name_from_text(TYV(s), false, NameStr(*result));
 
   PG_RETURN_NAME(result);
 }
@@ -4756,14 +4756,9 @@ Datum text_format(PG_FUNCTION_ARGS) {
 static void text_format_raise(const ty_format_t *f) {
   const char *msg = ty_errmsg();
 
-  if (TY_ERR_INVALID == ty_errnum()) {
-    bool hint = 0 == strncmp(msg, "unterminated", 12) ||
-                0 == strncmp(msg, "unrecognized", 12);
-
-    ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-                    errmsg("%s", msg),
-                    hint ? errhint("For a single \"%%\" use \"%%%%\".") : 0));
-  }
+  if (TY_ERR_INVALID == ty_errnum())
+    ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE), errmsg("%s", msg),
+                    ty_report_hint()));
   if (TY_ERR_RANGE == ty_errnum() &&
       0 == strcmp(msg, "number is out of range"))
     ereport(ERROR, (errcode(ERRCODE_NUMERIC_VALUE_OUT_OF_RANGE),
@@ -5039,11 +5034,7 @@ Datum unistr(PG_FUNCTION_ARGS) {
     ereport(ERROR,
             (errcode(why == TY_UNISTR_POINT ? ERRCODE_INVALID_PARAMETER_VALUE
                                             : ERRCODE_SYNTAX_ERROR),
-             errmsg("%s", ty_errmsg()),
-             why == TY_UNISTR_ESCAPE
-                 ? errhint("Unicode escapes must be \\XXXX, \\+XXXXXX, "
-                           "\\uXXXX, or \\UXXXXXXXX.")
-                 : 0));
+             errmsg("%s", ty_errmsg()), ty_report_hint()));
   }
 
   PG_RETURN_TEXT_P(result);

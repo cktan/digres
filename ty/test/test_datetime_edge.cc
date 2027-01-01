@@ -316,7 +316,8 @@ std::string text_of_part(const ty_part_t &p) {
 std::string run_unit(const edge_t &e) {
   std::string op = e.op;
   int64_t r;
-  int code, kind;
+  int kind;
+  ty_unit_t code;
   ty_interval_t iv;
   ty_part_t p;
 
@@ -358,7 +359,8 @@ std::string run_zone(const edge_t &e) {
   const ty_tz_t *ny = ty_tz_find("America/New_York");
   std::string op = e.op;
   int64_t r;
-  int code, kind;
+  int kind;
+  ty_unit_t code;
   ty_interval_t iv;
   ty_part_t p;
 

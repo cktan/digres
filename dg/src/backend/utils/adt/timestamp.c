@@ -167,8 +167,8 @@ Datum timestamp_in(PG_FUNCTION_ARGS) {
   ty_dtin_extra_t extra;
 
   /* ty reads the text; the zone words and the clock are the hooks' */
-  if (ty_timestamp_parse(str, DateOrder, &ty_dtzone_hooks, &result, &dterr,
-                         &extra)) {
+  if (ty_timestamp_parse(str, (ty_dateorder_t)DateOrder, &ty_dtzone_hooks,
+                         &result, &dterr, &extra)) {
     if (dterr != 0) {
       TyDateTimeParseError(dterr, &extra, str, "timestamp", escontext);
       PG_RETURN_NULL();
@@ -325,8 +325,8 @@ Datum timestamptz_in(PG_FUNCTION_ARGS) {
   ty_dtin_extra_t extra;
 
   /* ty reads the text; the zones, with their offsets, are the hooks' */
-  if (ty_timestamptz_parse(str, DateOrder, &ty_dtzone_hooks_tz, &result,
-                           &dterr, &extra)) {
+  if (ty_timestamptz_parse(str, (ty_dateorder_t)DateOrder, &ty_dtzone_hooks_tz,
+                           &result, &dterr, &extra)) {
     if (dterr != 0) {
       TyDateTimeParseError(dterr, &extra, str, "timestamp with time zone",
                            escontext);
@@ -638,7 +638,7 @@ Datum interval_in(PG_FUNCTION_ARGS) {
   result = (Interval *)palloc(sizeof(Interval));
 
   /* ty reads the text, in the postgres, sql and ISO 8601 forms */
-  if (ty_interval_parse(str, range, tcb->guc.IntervalStyle,
+  if (ty_interval_parse(str, range, (ty_intstyle_t)tcb->guc.IntervalStyle,
                         (ty_interval_t *)result, &dterr)) {
     if (dterr == 1)
       ereturn(escontext, (Datum)0,
@@ -2700,7 +2700,8 @@ Datum timestamp_trunc(PG_FUNCTION_ARGS) {
   text *units = PG_GETARG_TEXT_PP(0);
   Timestamp timestamp = PG_GETARG_TIMESTAMP(1);
   Timestamp result;
-  int type, val;
+  int type;
+  ty_unit_t val;
   char *lowunits;
 
   lowunits = downcase_truncate_identifier(VARDATA_ANY(units),
@@ -2743,7 +2744,8 @@ Datum timestamptz_bin(PG_FUNCTION_ARGS) {
 static TimestampTz
 timestamptz_trunc_internal(text *units, TimestampTz timestamp, pg_tz *tzp) {
   TimestampTz result;
-  int type, val;
+  int type;
+  ty_unit_t val;
   char *lowunits;
 
   lowunits = downcase_truncate_identifier(VARDATA_ANY(units),
@@ -2809,7 +2811,8 @@ Datum interval_trunc(PG_FUNCTION_ARGS) {
   text *units = PG_GETARG_TEXT_PP(0);
   Interval *interval = PG_GETARG_INTERVAL_P(1);
   Interval *result;
-  int type, val;
+  int type;
+  ty_unit_t val;
   char *lowunits;
 
   result = (Interval *)palloc(sizeof(Interval));
@@ -2934,7 +2937,8 @@ Datum ty_part_datum(const ty_part_t *p, bool retnumeric) {
 static Datum timestamp_part_common(PG_FUNCTION_ARGS, bool retnumeric) {
   text *units = PG_GETARG_TEXT_PP(0);
   Timestamp timestamp = PG_GETARG_TIMESTAMP(1);
-  int type, val;
+  int type;
+  ty_unit_t val;
   char *lowunits;
   ty_part_t part;
 
@@ -2942,7 +2946,7 @@ static Datum timestamp_part_common(PG_FUNCTION_ARGS, bool retnumeric) {
   lowunits = downcase_truncate_identifier(VARDATA_ANY(units),
                                           VARSIZE_ANY_EXHDR(units), false);
 
-  type = ty_datetime_part_unit(lowunits, 0, &val);
+  type = ty_datetime_part_unit(lowunits, false, &val);
 
   if (TIMESTAMP_NOT_FINITE(timestamp)) {
     double r = NonFiniteTimestampTzPart(type == 1 ? UNITS
@@ -2991,7 +2995,8 @@ Datum extract_timestamp(PG_FUNCTION_ARGS) {
 static Datum timestamptz_part_common(PG_FUNCTION_ARGS, bool retnumeric) {
   text *units = PG_GETARG_TEXT_PP(0);
   TimestampTz timestamp = PG_GETARG_TIMESTAMPTZ(1);
-  int type, val;
+  int type;
+  ty_unit_t val;
   char *lowunits;
   ty_part_t part;
 
@@ -2999,7 +3004,7 @@ static Datum timestamptz_part_common(PG_FUNCTION_ARGS, bool retnumeric) {
   lowunits = downcase_truncate_identifier(VARDATA_ANY(units),
                                           VARSIZE_ANY_EXHDR(units), false);
 
-  type = ty_datetime_part_unit(lowunits, 0, &val);
+  type = ty_datetime_part_unit(lowunits, false, &val);
 
   if (TIMESTAMP_NOT_FINITE(timestamp)) {
     double r = NonFiniteTimestampTzPart(type == 1 ? UNITS
@@ -3099,7 +3104,8 @@ static float8 NonFiniteIntervalPart(int type, int unit, char *lowunits,
 static Datum interval_part_common(PG_FUNCTION_ARGS, bool retnumeric) {
   text *units = PG_GETARG_TEXT_PP(0);
   Interval *interval = PG_GETARG_INTERVAL_P(1);
-  int type, val;
+  int type;
+  ty_unit_t val;
   char *lowunits;
   ty_part_t part;
 
@@ -3107,7 +3113,7 @@ static Datum interval_part_common(PG_FUNCTION_ARGS, bool retnumeric) {
   lowunits = downcase_truncate_identifier(VARDATA_ANY(units),
                                           VARSIZE_ANY_EXHDR(units), false);
 
-  type = ty_datetime_part_unit(lowunits, 0, &val);
+  type = ty_datetime_part_unit(lowunits, false, &val);
 
   if (INTERVAL_NOT_FINITE(interval)) {
     double r = NonFiniteIntervalPart(type == 1 ? UNITS

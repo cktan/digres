@@ -178,15 +178,16 @@ int ty_timestamptz_sub_interval(const ty_tz_t *tz, int64_t ts,
  * local time is cut at the unit (a code of ty_datetime_unit), and for a day
  * or a longer unit the offset is found again for the new local time.
  */
-int ty_timestamptz_trunc(const ty_tz_t *tz, int code, int64_t ts, int64_t *out);
+int ty_timestamptz_trunc(const ty_tz_t *tz, ty_unit_t code, int64_t ts,
+                         int64_t *out);
 
 /*
  * extract and date_part of a finite timestamptz in the zone: the units of
  * the local time, the zone's own (timezone, timezone_hour, timezone_minute),
  * and epoch, which is the instant. reserved is as for ty_timestamp_part.
  */
-int ty_timestamptz_part(const ty_tz_t *tz, int reserved, int code, int64_t ts,
-                        ty_part_t *out);
+int ty_timestamptz_part(const ty_tz_t *tz, bool reserved, ty_unit_t code,
+                        int64_t ts, ty_part_t *out);
 
 /*
  * age of two timestamptz in the zone (timestamptz_age): the symbolic
@@ -255,6 +256,20 @@ const ty_tz_t *ty_session_zone(void);
  * no transaction time, or no session zone.
  */
 int ty_xact_now(ty_tm_t *tm, int32_t *fsec, int *west);
+
+/*
+ * The zone hooks (ty_dtzone_t) of a host that uses ty's zones and has no
+ * abbreviations of its own, for ty_timestamptz_parse and the like:
+ *   - The session's zone is ty_session_zone; with none, it is UTC.
+ *   - A zone's name is one that ty_tz_find knows.
+ *   - An abbreviation is one that the session's zone has used, or "Z", UTC.
+ *     PostgreSQL's table of abbreviations is a setting, and is not here.
+ *   - A time of day with no date has the offset of the transaction's date
+ *     (ty_xact_now). With no transaction time, it has the zone's one offset,
+ *     or that of UTC if the zone has more than one.
+ * A host that passes NULL for the hooks still has no zones.
+ */
+extern const ty_dtzone_t ty_dtzone_default;
 
 /*
  * CURRENT_DATE, CURRENT_TIME(n) and LOCALTIME(n): the time of the transaction

@@ -232,8 +232,10 @@ int decode_base64(const char *s, size_t n, uint8_t *out, size_t *outlen) {
     }
   }
   if (pos != 0) {
-    return ty_internal::set_error(TY_ERR_INVALID,
-                                  "invalid base64 end sequence");
+    return ty_internal::set_error_hint(
+        TY_ERR_INVALID, "invalid base64 end sequence",
+        "Input data is missing padding, is truncated, or is otherwise "
+        "corrupted.");
   }
   *outlen = (size_t)(p - out);
   return 0;
@@ -880,7 +882,7 @@ int64_t ty_bytea_bit_count(const ty_varlena_t *a) {
 }
 
 void ty_bytea_trim_range(const ty_varlena_t *a, const ty_varlena_t *set,
-                         int left, int right, size_t *off, size_t *len) {
+                         bool left, bool right, size_t *off, size_t *len) {
   bytes_t x(a), y(set);
 
   tyr_bytea_trim(x.p, x.n, y.p, y.n, left, right, off, len);

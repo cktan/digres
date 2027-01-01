@@ -1158,7 +1158,7 @@ bool run_datetime_text(const vec_t &v) {
 
   INFO(v.line);
   if (op == "iv.out") {
-    int style = std::stoi(v.args[0]);
+    ty_intstyle_t style = (ty_intstyle_t)std::stoi(v.args[0]);
     long long m, d, t;
 
     REQUIRE(3 == sscanf(v.args[1].c_str(), "%lld:%lld:%lld", &m, &d, &t));
@@ -1168,7 +1168,8 @@ bool run_datetime_text(const vec_t &v) {
     ty_interval_to_itm(&iv, &itm);
     n = ty_interval_format(&itm, style, out);
   } else {
-    int style = std::stoi(v.args[0]), order = std::stoi(v.args[1]);
+    ty_datestyle_t style = (ty_datestyle_t)std::stoi(v.args[0]);
+    ty_dateorder_t order = (ty_dateorder_t)std::stoi(v.args[1]);
     long long x = std::stoll(v.args[2]);
     ty_tm_t tm = {};
     int32_t fsec = 0;
@@ -1253,7 +1254,7 @@ bool run_part_known(const vec_t &v) {
   const std::string kind = v.op.substr(5);
   std::vector<uint8_t> ub = bytes_of(v.args[0]);
   std::string unit(reinterpret_cast<const char *>(ub.data()), ub.size());
-  int code = 0;
+  ty_unit_t code = TY_UNIT_TZ;
   int found = ty_datetime_part_unit(unit.c_str(),
                                     kind == "iv" || kind == "time", &code);
   ty_part_t p;
@@ -1328,7 +1329,7 @@ bool run_ts_known(const vec_t &v) {
   if (op == "iv.trunc") {
     std::vector<uint8_t> ub = bytes_of(v.args[0]);
     std::string unit(reinterpret_cast<const char *>(ub.data()), ub.size());
-    int code = 0;
+    ty_unit_t code = TY_UNIT_TZ;
     long long m, d, t;
 
     for (char &c : unit) {
@@ -1351,7 +1352,7 @@ bool run_ts_known(const vec_t &v) {
   } else if (op == "ts.trunc") {
     std::vector<uint8_t> ub = bytes_of(v.args[0]);
     std::string unit(reinterpret_cast<const char *>(ub.data()), ub.size());
-    int code = 0;
+    ty_unit_t code = TY_UNIT_TZ;
 
     for (char &c : unit) {
       c = (char)tolower((unsigned char)c);
@@ -1576,7 +1577,8 @@ bool run_dtin_known(const vec_t &v) {
   std::vector<uint8_t> tb = bytes_of(v.args[2]);
   std::string z(reinterpret_cast<const char *>(tb.data()), tb.size());
   const std::string &kind = v.args[0];
-  int order = std::stoi(v.args[1]), dterr = 0, rc;
+  ty_dateorder_t order = (ty_dateorder_t)std::stoi(v.args[1]);
+  int dterr = 0, rc;
   ty_dtin_extra_t extra;
   int32_t d = 0;
   int64_t t = 0;
@@ -1646,7 +1648,8 @@ bool run_dtzin_known(const vec_t &v) {
   std::vector<uint8_t> tb = bytes_of(v.args[3]);
   std::string z(reinterpret_cast<const char *>(tb.data()), tb.size());
   const std::string &kind = v.args[0];
-  int order = std::stoi(v.args[1]), dterr = 0, rc;
+  ty_dateorder_t order = (ty_dateorder_t)std::stoi(v.args[1]);
+  int dterr = 0, rc;
   int session_west = std::stoi(v.args[2]) == 0 ? 0 : -18000;
   ty_dtzone_t host = fake_host_tz(&session_west);
   fake_clock_t clock;
@@ -1727,7 +1730,8 @@ bool run_known(const vec_t &v) {
   if (op == "iv.parse") {
     std::vector<uint8_t> tb = bytes_of(v.args[1]);
     std::string z(reinterpret_cast<const char *>(tb.data()), tb.size());
-    int style = std::stoi(v.args[0]), dterr = 0;
+    ty_intstyle_t style = (ty_intstyle_t)std::stoi(v.args[0]);
+    int dterr = 0;
     ty_interval_t iv;
     int rc = ty_interval_parse(z.c_str(), 0x7FFF, style, &iv, &dterr);
 

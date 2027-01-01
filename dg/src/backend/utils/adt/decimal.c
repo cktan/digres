@@ -355,7 +355,7 @@ Datum numeric_recv(PG_FUNCTION_ARGS) {
     d.scale = 0;
   }
   /* A display scale hiding digits truncates them, as PostgreSQL's does. */
-  ty_dec_digits_drop(&d, d.scale - Min(dscale, NUMERIC_MAX_SCALE + 1), 1);
+  ty_dec_digits_drop(&d, d.scale - Min(dscale, NUMERIC_MAX_SCALE + 1), true);
   if (d.scale < dscale && dscale <= NUMERIC_MAX_SCALE &&
       0 != ty_dec_digits_pad(&d, dscale))
     ereport(ERROR, (errcode(ERRCODE_NUMERIC_VALUE_OUT_OF_RANGE),

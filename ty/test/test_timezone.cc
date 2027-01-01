@@ -117,7 +117,8 @@ TEST_CASE("the zones of ty agree with zoneinfo on the same files") {
       na++;
     } else if (w[0] == "T") {
       // T ZONE EPOCH UNIT => INSTANT (microseconds since 1970)
-      int code, r_code;
+      int r_code;
+      ty_unit_t code;
       int64_t ts = (std::stoll(w[2]) - 946684800) * 1000000, r;
 
       REQUIRE(1 == ty_datetime_unit(w[3].c_str(), &code));
@@ -127,7 +128,8 @@ TEST_CASE("the zones of ty agree with zoneinfo on the same files") {
       nt++;
     } else if (w[0] == "P") {
       // P ZONE EPOCH UNIT => VALUE
-      int code, kind;
+      int kind;
+      ty_unit_t code;
       int64_t ts = (std::stoll(w[2]) - 946684800) * 1000000;
       ty_part_t p;
 

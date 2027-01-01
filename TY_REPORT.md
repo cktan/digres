@@ -18,12 +18,7 @@ This list covers the review at `aa62cf48`, checked again at
 
 ## API
 
-- Give hosts one way to read the reason, detail and hint for
-  an error. Keep the row number for vector errors.
-- Provide default hooks for time zones and date formats.
-  Separate date arithmetic from text conversion in the headers.
-- Use enums for units, styles and field order. Use `bool` for
-  flags such as the two that `ty_bpchar_fit()` takes.
+- Separate date arithmetic from text conversion in the headers.
 - Separate inline helpers from public operations. Review exports
   with no known host before removing any.
 - Let a host estimate the memory that `ty_run_new()` will need

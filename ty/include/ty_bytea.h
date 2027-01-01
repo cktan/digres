@@ -189,8 +189,9 @@ int ty_bytea_reverse(const ty_varlena_t *a, ty_varlena_t **out);
  * fetches those. has_len is 0 for FROM alone. A len below 0 is
  * TY_ERR_INVALID ("negative substring length not allowed").
  */
-static inline int ty_bytea_substr_range(int32_t start, int32_t len, int has_len,
-                                        int32_t *off, int32_t *count) {
+static inline int ty_bytea_substr_range(int32_t start, int32_t len,
+                                        bool has_len, int32_t *off,
+                                        int32_t *count) {
   int32_t first = start > 1 ? start : 1;
   int32_t end;
 
@@ -244,7 +245,7 @@ int64_t ty_bytea_bit_count(const ty_varlena_t *a);
  * own. It cannot fail.
  */
 void ty_bytea_trim_range(const ty_varlena_t *a, const ty_varlena_t *set,
-                         int left, int right, size_t *off, size_t *len);
+                         bool left, bool right, size_t *off, size_t *len);
 
 /*
  * The byte at index (from 0), or the bit at index (from 0, the least

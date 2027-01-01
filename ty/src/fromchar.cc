@@ -111,8 +111,9 @@ int fail(parse_t *p, int code, const char *detail, const char *hint,
   p->err->dterr = 0;
   snprintf(p->err->detail, sizeof p->err->detail, "%s", detail ? detail : "");
   snprintf(p->err->hint, sizeof p->err->hint, "%s", hint ? hint : "");
-  return ty_internal::set_error(
-      TY_DCH_E_FORMAT == code ? TY_ERR_INVALID : TY_ERR_RANGE, msg);
+  return ty_internal::set_error_hint(TY_DCH_E_FORMAT == code ? TY_ERR_INVALID
+                                                             : TY_ERR_RANGE,
+                                     msg, p->err->hint);
 }
 
 /* DateTimeParseError's error, of dterr; the host writes its message. */
@@ -1100,7 +1101,7 @@ unsigned ty_dch_flags(const ty_dch_format_t *f) {
  * The reverse parse: an empty format reads nothing, and gives January 1 of
  * year 0; else the fields read, made a date and time.
  */
-int ty_dch_parse(const ty_dch_format_t *f, const char *in, int std,
+int ty_dch_parse(const ty_dch_format_t *f, const char *in, bool std,
                  const ty_dch_parse_host_t *host, ty_dch_parsed_t *out,
                  ty_dch_error_t *err) {
   parse_t p;

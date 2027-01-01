@@ -21,10 +21,13 @@ namespace {
 /* PostgreSQL's MaxAllocSize: a StringInfo holds fewer bytes than this. */
 constexpr size_t k_limit = 0x3fffffff;
 
+/* The hint for a % that begins no conversion. */
+constexpr char k_percent_hint[] = "For a single \"%\" use \"%%\".";
+
 /* The error of a conversion that the format string ends in. */
 int unterminated() {
-  return ty_internal::set_error(TY_ERR_INVALID,
-                                "unterminated format() type specifier");
+  return ty_internal::set_error_hint(
+      TY_ERR_INVALID, "unterminated format() type specifier", k_percent_hint);
 }
 
 /* The error of an argument numbered 0. */
@@ -222,7 +225,7 @@ int unrecognized(const char *p, const char *end) {
   }
   snprintf(msg, sizeof msg, "unrecognized format() type specifier \"%.*s\"",
            (int)n, p);
-  return ty_internal::set_error(TY_ERR_INVALID, msg);
+  return ty_internal::set_error_hint(TY_ERR_INVALID, msg, k_percent_hint);
 }
 
 } // namespace
@@ -362,7 +365,7 @@ int ty_format_next(ty_format_t *f, ty_format_spec_t *spec) {
  * 5. Add the text and the spaces: the spaces after the text on the left,
  *    before it on the right.
  */
-int ty_format_put_full(ty_format_t *f, const char *s, size_t len, int minus,
+int ty_format_put_full(ty_format_t *f, const char *s, size_t len, bool minus,
                        int32_t width) {
   if (0 == width) {
     return 0 == add(f, s, len) ? 0 : fail(f);

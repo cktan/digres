@@ -10563,36 +10563,59 @@ runs fx.
 
 ### 7.16 ty reports error details through several interfaces
 
-**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** `ty_errhint()` gives the hint of the
+thread's last error, beside `ty_errnum()`, `ty_errmsg()` and
+`ty_erridx()`. It is "" for an error with no hint, and each new
+error clears it.
 
-Hosts must combine `ty_errnum()` with parser outputs, date errors
-and operation state.
+- ty now has the hints that digres kept: of `format()`, `LIKE`'s
+  escape, `unistr`, base64, an interval's `to_char`, and a date
+  field that the date order may explain.
+- digres reads them by `ty_report_hint()`. It no longer compares
+  the text of a message to choose a hint.
+- The reason (`*dterr`, `*why`) and the detail (`ty_dch_error_t`)
+  stay with the calls that give them, as the user chose.
 
-**What closes it.** Expose a common reason, detail and hint.
-Check that conversion errors retain their details and vector
-errors retain the row number.
+**Tests.** `ty/test/test_error.cc`: the hint is per thread, is
+cut to fit, and goes with the next error; a vector's error keeps
+its row; each operation gives its hint. digres's tests of these
+messages did not change.
 
 ### 7.17 ty requires host hooks for common date conversions
 
-**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** `ty_dtzone_default` in
+[`ty_timezone.h`](ty/include/ty_timezone.h) is a table of zone
+hooks for a host that uses ty's zones and has no abbreviations of
+its own. It reads the thread's session zone. It knows each zone of
+ty's database, the abbreviations of the session's zone, and `Z`.
 
-A host must supply zone and formatting callbacks even when it
-wants the library's defaults.
+- A NULL table still means a host with no zones.
+- The formatting hooks needed no change: a NULL locale already
+  gives English names and the C locale's symbols.
+- digres keeps its own hooks, as its table of abbreviations is a
+  setting.
 
-**What closes it.** Provide defaults for hosts that use ty's time
-zones and no custom abbreviations. Compare explicit and default
-hooks across a daylight saving change.
+**Tests.** `ty/test/test_dtzone.cc` reads the same texts by
+explicit hooks and by the default ones, across both changes of
+daylight time in New York, and compares them with the known UTC
+times.
 
 ### 7.18 ty accepts integers for units, styles and flags
 
-**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** Units, date styles, interval styles and
+field orders have an enum type each: `ty_unit_t`,
+`ty_datestyle_t`, `ty_intstyle_t` and `ty_dateorder_t`. Each flag
+that a call in ty's headers takes is a `bool`. A result that is 0
+or 1, such as `*overflow` or `*isdst`, stays an `int`.
 
-`ty_date_format()` takes integer style and order arguments.
-`ty_bpchar_fit()` takes two integer flags.
+The values did not change. digres casts its settings at the call,
+and asserts that PostgreSQL's constants are ty's. No call site had
+its arguments swapped.
 
-**What closes it.** Give units, styles and field order distinct
-enum types. Use Boolean flags and check the call sites for
-swapped arguments.
+**Test.** `ty/test/test_datetime.cc` checks, as it compiles, that
+a swapped style and order, and an integer for a unit, are refused.
+Two flags next to each other are still both `bool`, so the
+compiler cannot see a swap of those.
 
 ### 7.19 ty mixes public operations and implementation helpers
 

@@ -73,7 +73,8 @@ std::string epoch(double seconds) {
 std::string timetz_part(const char *unit, int64_t time, int zone) {
   ty_timetz_t t = {};
   ty_part_t p;
-  int code, type = ty_datetime_part_unit(unit, 1, &code);
+  ty_unit_t code;
+  int type = ty_datetime_part_unit(unit, true, &code);
   char f8[64], num[TY_DEC_TEXT_SIZE];
 
   t.time = time;

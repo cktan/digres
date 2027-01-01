@@ -135,7 +135,7 @@ static BpChar *bpchar_input(const char *s, size_t len, int32 atttypmod,
     size_t maxlen = atttypmod - VARHDRSZ;
 
     /* ty cuts to maxlen characters, or pads with spaces to maxlen */
-    if (ty_bpchar_in(s, len, maxlen, 0, 1, TYVO(&result))) {
+    if (ty_bpchar_in(s, len, maxlen, false, true, TYVO(&result))) {
       if (ty_errnum() == TY_ERR_NOMEM)
         ty_raise_alloc();
       ereturn(escontext, NULL,
@@ -231,7 +231,7 @@ Datum bpchar(PG_FUNCTION_ARGS) {
    * ty cuts to maxlen characters or pads with spaces to maxlen; if the data
    * is already of the right size, the result is the source.
    */
-  if (ty_bpchar_fit(TYV(source), maxlen, isExplicit, 1, TYVO(&result))) {
+  if (ty_bpchar_fit(TYV(source), maxlen, isExplicit, true, TYVO(&result))) {
     if (ty_errnum() == TY_ERR_NOMEM)
       ty_raise_alloc();
     ereport(ERROR, (errcode(ERRCODE_STRING_DATA_RIGHT_TRUNCATION),
@@ -266,7 +266,7 @@ Datum bpchar_name(PG_FUNCTION_ARGS) {
   /* We use palloc0 here to ensure result is zero-padded */
   result = (Name)palloc0(NAMEDATALEN);
   /* ty cuts oversize input at a character, and removes trailing blanks */
-  ty_name_from_text(TYV(s), 1, NameStr(*result));
+  ty_name_from_text(TYV(s), true, NameStr(*result));
 
   PG_RETURN_NAME(result);
 }
@@ -329,7 +329,7 @@ static VarChar *varchar_input(const char *s, size_t len, int32 atttypmod,
 
   if (atttypmod >= (int32)VARHDRSZ && len > maxlen) {
     /* ty clips to maxlen characters; the rest must be spaces */
-    if (ty_bpchar_in(s, len, maxlen, 0, 0, TYVO(&result))) {
+    if (ty_bpchar_in(s, len, maxlen, false, false, TYVO(&result))) {
       if (ty_errnum() == TY_ERR_NOMEM)
         ty_raise_alloc();
       ereturn(escontext, NULL,
@@ -469,7 +469,7 @@ Datum varchar(PG_FUNCTION_ARGS) {
     PG_RETURN_VARCHAR_P(source);
 
   /* only reach here if string is too long: ty clips it at a character */
-  if (ty_bpchar_fit(TYV(source), maxlen, isExplicit, 0, TYVO(&result))) {
+  if (ty_bpchar_fit(TYV(source), maxlen, isExplicit, false, TYVO(&result))) {
     if (ty_errnum() == TY_ERR_NOMEM)
       ty_raise_alloc();
     ereport(ERROR, (errcode(ERRCODE_STRING_DATA_RIGHT_TRUNCATION),

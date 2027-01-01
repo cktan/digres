@@ -121,7 +121,7 @@ char *append_seconds(char *cp, int sec, int32_t fsec, int precision,
 }
 
 /* The zone as +hh, +hh:mm or +hh:mm:ss; the sign is that of -tz. */
-char *encode_timezone(char *str, int tz, int style) {
+char *encode_timezone(char *str, int tz, ty_datestyle_t style) {
   int sec = abs(tz);
   int min = sec / 60;
 
@@ -156,7 +156,8 @@ char *zone_name(char *str, const char *tzn) {
 }
 
 /* The date of a style that has numbers and one separator. */
-char *numeric_date(char *str, const ty_tm_t *tm, int style, int order) {
+char *numeric_date(char *str, const ty_tm_t *tm, ty_datestyle_t style,
+                   ty_dateorder_t order) {
   switch (style) {
   case TY_DATES_ISO:
   case TY_DATES_XSD:
@@ -215,7 +216,8 @@ char *bc_suffix(char *str, const ty_tm_t *tm) {
 } // namespace
 
 /* A date. */
-size_t ty_date_format(const ty_tm_t *tm, int style, int order, char *out) {
+size_t ty_date_format(const ty_tm_t *tm, ty_datestyle_t style,
+                      ty_dateorder_t order, char *out) {
   char *str = numeric_date(out, tm, style, order);
 
   str = bc_suffix(str, tm);
@@ -224,8 +226,8 @@ size_t ty_date_format(const ty_tm_t *tm, int style, int order, char *out) {
 }
 
 /* A time of day, and the zone if wanted. */
-size_t ty_time_format(const ty_tm_t *tm, int32_t fsec, int print_tz, int tz,
-                      int style, char *out) {
+size_t ty_time_format(const ty_tm_t *tm, int32_t fsec, bool print_tz, int tz,
+                      ty_datestyle_t style, char *out) {
   char *str = out;
 
   str = zeropad(str, (uint64_t)tm->hour, 2);
@@ -249,13 +251,14 @@ size_t ty_time_format(const ty_tm_t *tm, int32_t fsec, int print_tz, int tz,
  *    the time, the year, the zone.
  * 5. A year of 0 or below is followed by " BC".
  */
-size_t ty_timestamp_format(const ty_tm_t *tm, int32_t fsec, int print_tz,
-                           int tz, const char *tzn, int isdst, int style,
-                           int order, char *out) {
+size_t ty_timestamp_format(const ty_tm_t *tm, int32_t fsec, bool print_tz,
+                           int tz, const char *tzn, int isdst,
+                           ty_datestyle_t style, ty_dateorder_t order,
+                           char *out) {
   char *str = out;
 
   if (isdst < 0) {
-    print_tz = 0;
+    print_tz = false;
   }
   switch (style) {
   case TY_DATES_ISO:
@@ -411,7 +414,7 @@ char *verbose_part(char *cp, int64_t value, const char *units, bool *is_zero,
  * An interval in one of the four styles: sql standard, iso 8601, postgres,
  * and postgres verbose.
  */
-size_t ty_interval_format(const ty_itm_t *itm, int style, char *out) {
+size_t ty_interval_format(const ty_itm_t *itm, ty_intstyle_t style, char *out) {
   char *cp = out;
   int year = itm->year, mon = itm->mon, min = itm->min, sec = itm->sec;
   int64_t mday = itm->mday, hour = itm->hour;

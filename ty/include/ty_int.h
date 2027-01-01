@@ -306,7 +306,7 @@ static inline int ty_int64_to_int16(int64_t a, int16_t *r) {
  * see above.
  */
 static inline int ty_int_in_range(int64_t val, int64_t base, int64_t offset,
-                                  int sub, int less, int *r) {
+                                  bool sub, bool less, int *r) {
   int64_t sum;
 
   if (TY_UNLIKELY(offset < 0)) {

@@ -529,7 +529,7 @@ static inline ty_dec128_t ty_dec128_trim_scale(ty_dec128_t a) {
  * places of a long input away.
  *
  *   - drop takes the last drop places off, rounded half away from zero by
- *     the first of them, or cut if cut is 1.
+ *     the first of them, or cut if cut is true.
  *   - pad adds zeros after the point up to scale; -1 if too long.
  *   - typmod rounds d to a typmod's scale and refuses more than precision -
  *     scale digits before the point, with TY_ERR_RANGE.
@@ -545,9 +545,9 @@ typedef struct ty_dec_digits_t {
   char dig[TY_DEC_DIGITS_MAX + 2];
 } ty_dec_digits_t;
 
-void ty_dec_digits_drop(ty_dec_digits_t *d, int drop, int cut);
+void ty_dec_digits_drop(ty_dec_digits_t *d, int drop, bool cut);
 int ty_dec_digits_pad(ty_dec_digits_t *d, int scale);
 int ty_dec_digits_typmod(ty_dec_digits_t *d, int precision, int scale);
-int ty_dec_digits_pack(ty_dec_digits_t *d, int neg, ty_dec128_t *out);
+int ty_dec_digits_pack(ty_dec_digits_t *d, bool neg, ty_dec128_t *out);
 
 #endif /* TY_DECIMAL_H */

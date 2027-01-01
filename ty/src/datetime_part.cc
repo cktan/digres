@@ -53,7 +53,7 @@ int64_t millennium_of(int year) {
 
 /* The parts that a date and a timestamp share, from year, month and day. */
 inline __attribute__((always_inline)) bool
-date_unit(int code, int year, int mon, int mday, int64_t *v) {
+date_unit(ty_unit_t code, int year, int mon, int mday, int64_t *v) {
   switch (code) {
   case TY_UNIT_DAY:
     *v = mday;
@@ -103,7 +103,8 @@ date_unit(int code, int year, int mon, int mday, int64_t *v) {
 } // namespace
 
 /* The part of a timestamp. */
-int ty_timestamp_part(int reserved, int code, int64_t ts, ty_part_t *out) {
+int ty_timestamp_part(bool reserved, ty_unit_t code, int64_t ts,
+                      ty_part_t *out) {
   ty_tm_t tm;
   int32_t fsec;
 
@@ -131,7 +132,8 @@ int ty_timestamp_part(int reserved, int code, int64_t ts, ty_part_t *out) {
 }
 
 /* The part of broken-down time: what ty_timestamp_part picks of a timestamp. */
-int ty_tm_part(int code, const ty_tm_t *ptm, int32_t fsec, ty_part_t *out) {
+int ty_tm_part(ty_unit_t code, const ty_tm_t *ptm, int32_t fsec,
+               ty_part_t *out) {
   const ty_tm_t &tm = *ptm;
   int64_t v;
 
@@ -170,7 +172,7 @@ int ty_tm_part(int code, const ty_tm_t *ptm, int32_t fsec, ty_part_t *out) {
 }
 
 /* The part of a date: the value is exact; f is the same number. */
-int ty_date_part(int reserved, int code, int32_t date, ty_part_t *out) {
+int ty_date_part(bool reserved, ty_unit_t code, int32_t date, ty_part_t *out) {
   int year, mon, mday;
   int64_t v;
 
@@ -193,7 +195,7 @@ int ty_date_part(int reserved, int code, int32_t date, ty_part_t *out) {
 }
 
 /* The part of a time of day, not its epoch. */
-static inline int time_part(int code, int64_t t, ty_part_t *out) {
+static inline int time_part(ty_unit_t code, int64_t t, ty_part_t *out) {
   int64_t usecs = t % INT64_C(60000000); /* of the minute */
 
   switch (code) {
@@ -215,7 +217,7 @@ static inline int time_part(int code, int64_t t, ty_part_t *out) {
 }
 
 /* The part of a time of day. */
-int ty_time_part(int reserved, int code, int64_t t, ty_part_t *out) {
+int ty_time_part(bool reserved, ty_unit_t code, int64_t t, ty_part_t *out) {
   if (reserved) {
     if (code != TY_UNIT_EPOCH) {
       return unsupported();
@@ -229,7 +231,7 @@ int ty_time_part(int reserved, int code, int64_t t, ty_part_t *out) {
  * The part of a time with a zone: the zone's own, its epoch, which is that of
  * the same time in UTC, or the part of its time.
  */
-int ty_timetz_part(int reserved, int code, const ty_timetz_t *t,
+int ty_timetz_part(bool reserved, ty_unit_t code, const ty_timetz_t *t,
                    ty_part_t *out) {
   if (reserved) {
     if (code != TY_UNIT_EPOCH) {
@@ -251,7 +253,7 @@ int ty_timetz_part(int reserved, int code, const ty_timetz_t *t,
 }
 
 /* The part of a finite interval. */
-int ty_interval_part(int reserved, int code, const ty_interval_t *iv,
+int ty_interval_part(bool reserved, ty_unit_t code, const ty_interval_t *iv,
                      ty_part_t *out) {
   if (reserved) {
     /* only epoch is a reserved word of an interval: the caller checked */
