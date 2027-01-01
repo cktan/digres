@@ -10799,7 +10799,7 @@ can make one `sm_begin()` fail, and no other call of sm. What
 
 ### 8.16 ty: two decimal overflow tests use invalid operands
 
-**Open (P3), reproduced at `aa02be71`.** With `f = 1`,
+**In progress (P3), reproduced at `aa02be71`.** With `f = 1`,
 [`gen_dec_edges()`](ty/test/gen_vectors.py#L3028) multiplies
 `maxv + 1` by `-1`. The first operand already exceeds the
 [type's limit](ty/include/ty_decimal.h#L15). These are the only
