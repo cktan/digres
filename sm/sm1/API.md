@@ -561,11 +561,14 @@ Create an environment on a home directory `sm1::init` has
 already prepared. Every database is recovered, then closed
 again: none stays open.
 
-`opt`'s `block_cache_bytes`, 128 MB by default, sizes the one
-block cache the environment makes: every database's RocksDB
-instance, every column family of each, and the root and
-temporary instances read their sorted files through it. A
-size less than 1 fails with `SM_ERR_INVALID`.
+`opt`'s `block_cache_bytes`, 128 MB by default, sets the
+environment's cache budget: 3/4 goes to RocksDB's
+`HyperClockCache` block cache (shared across all databases,
+column families, and the root and temporary instances) and 1/4
+to the B-tree buffer pool. `opt`'s `max_sessions` (default 0)
+hints the session count for the buffer pool frame floor (at
+least 64 frames). A `block_cache_bytes` less than 1 fails with
+`SM_ERR_INVALID`.
 
 The caller must ensure that no other environment, in this
 process or another, has `homedir` attached; the library
@@ -1130,7 +1133,9 @@ typedef enum sm_lockmode_t {
     SM_LOCKMODE_EX  = 1,  /* X */
     SM_LOCKMODE_IS  = 2,  /* IS */
     SM_LOCKMODE_IX  = 3,  /* IX */
-    SM_LOCKMODE_SIX = 4   /* SIX */
+    SM_LOCKMODE_SIX = 4,  /* SIX */
+    SM_LOCKMODE_KS  = 5,  /* FOR KEY SHARE (row locks) */
+    SM_LOCKMODE_NKU = 6   /* FOR NO KEY UPDATE (row locks) */
 } sm_lockmode_t;
 ```
 
@@ -1502,10 +1507,12 @@ Errors: `SM_ERR_NOTRANS`, `SM_ERR_CONFLICT` (retryable),
 `SM_ERR_INVALID`, `SM_ERR_PREPARED`,
 `SM_ERR_DISKFULL`, `SM_ERR_IO`.
 
-### int sm1::rmstore(sm1::session_t* session, uint64_t storeid)
+### int sm1::rmstore(sm1::session_t* session, uint64_t storeid, bool locked = false)
 
 Drop a store and all of its rows. Transactional, as
-`sm1::mkstore`.
+`sm1::mkstore`. With `locked = true`, the caller already holds
+the store's drop guard (`sm1::finish_drops()` drains pending
+drops).
 
 Space is not reclaimed at commit — transactions holding an
 older snapshot may still legitimately read the store.
@@ -1513,8 +1520,8 @@ Physical removal happens in the background once no snapshot
 can see it.
 
 Errors: `SM_ERR_NOTFOUND`, `SM_ERR_NOTRANS`,
-`SM_ERR_CONFLICT` (retryable), `SM_ERR_INVALID` (storeid 0),
-`SM_ERR_PREPARED`.
+`SM_ERR_CONFLICT` (retryable), `SM_ERR_UPDATED`,
+`SM_ERR_INVALID` (storeid 0), `SM_ERR_PREPARED`.
 
 A store dropped and committed stays readable by a
 transaction whose snapshot predates the drop, through the
@@ -1536,7 +1543,7 @@ Errors: `SM_ERR_NOTRANS`, `SM_ERR_PREPARED`,
 `SM_ERR_INVALID`, `SM_ERR_NOMEM`, `SM_ERR_CORRUPT`,
 `SM_ERR_IO`.
 
-### int sm1::approxsize(sm1::session_t* session, uint64_t storeid, const char* lo, size_t lolen, const char* hi, size_t hilen, uint64_t& disk, uint64_t& mem)
+### int sm1::approxsize(sm1::session_t* session, uint64_t storeid, const char* lo, size_t lolen, const char* hi, size_t hilen, uint64_t& disk, uint64_t& mem, uint64_t* raw = nullptr)
 
 Estimate the bytes of the userkeys from `lo` up to but
 excluding `hi`, every version and tombstone counted, in two
@@ -1601,8 +1608,7 @@ store, its bottom level compacted once), so a point lookup
 visits one sorted run, as `sm1::probes` counts it. The
 compaction filter meets every version on the way, so the
 versions no snapshot needs go, and the tombstones among them
-are queued for the purge (§8.3 of
-[`SM1_DESIGN.md`](SM1_DESIGN.md)). It waits
+are queued for the purge ([`../GC.md`](../GC.md)). It waits
 for the compaction, seconds for a store of hundreds of
 megabytes, and cannot be cut short; other stores' compactions
 go on meanwhile. Needs no transaction, as `sm1::approxsize`;
@@ -2376,7 +2382,7 @@ fixed when the store is made, so read with no transaction.
 
 Errors: `SM_ERR_INVALID`, `SM_ERR_NOTFOUND`.
 
-### int sm1::chain_approxsize(sm1::session_t* session, uint64_t storeid, const char* lo, size_t lolen, const char* hi, size_t hilen, uint64_t& disk, uint64_t& mem, bool old = false)
+### int sm1::chain_approxsize(sm1::session_t* session, uint64_t storeid, const char* lo, size_t lolen, const char* hi, size_t hilen, uint64_t& disk, uint64_t& mem, bool old = false, uint64_t* raw = nullptr)
 
 `sm1::approxsize` of a chained store's chained keys in
 [`lo`, `hi`): their newest versions alone; with `old`, the
@@ -2604,8 +2610,8 @@ session shares. Its key is the caller's, at most
 ([`../DBMGR.md`](../DBMGR.md#62-key-classes) §6.2), so no scan,
 read or write of versions meets
 it; the GC filter keeps it as it is. Its bytes are at most
-`sm1::page_size`. Each call needs an active transaction, only to
-name the store.
+`sm1::page_size`. Each call needs an active transaction (unless
+`sm1::set_no_transaction` is set), only to name the store.
 
 A pin is a latch, shared or exclusive, held only as long as a
 latch is. A frame is never dirty: a page's writer pins it
@@ -2682,8 +2688,9 @@ database has it, and a store gone is no error.
 ### const char* sm1::build_flags()
 
 The compiler flags this level was built with, its Makefile's
-`OPTFLAGS`: `"-O3"`, or `"-O3 -DNDEBUG"` for digres's release
-build.
+`OPTFLAGS` and `ARCH_FLAGS`: `"-O1 -g"` for a debug build or
+`"-O3 -DNDEBUG"` for a release build (plus `-march=x86-64-v3`
+on x86-64).
 
 ---
 

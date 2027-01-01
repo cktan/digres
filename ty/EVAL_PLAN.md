@@ -2,10 +2,11 @@
 
 Ty implements and tests the evaluation engine. The Column
 Store filter uses it on batches of rows
-([`../sm/COLSTORE.md`](../sm/COLSTORE.md#122-the-filter)).
-The `rel` test driver calls the filter. A columnar SQL
-executor is planned ([`../fx/FX_PLAN.md`](../fx/FX_PLAN.md)).
-Section 10 records the design decisions.
+([`../sm/COLSTORE.md`](../sm/COLSTORE.md#122-the-filter)),
+and the `fx` columnar executor uses it for filters and computed
+columns ([`../fx/FX_DESIGN.md`](../fx/FX_DESIGN.md)).
+The `rel` test driver calls the filter. Section 10 records the
+design decisions.
 
 ty gets an engine that evaluates an expression. Its text has
 Janet's syntax. The engine compiles the text into bytecode, and
@@ -225,12 +226,13 @@ are vectors:
 
 | Name | C function | Types |
 | --- | --- | --- |
-| `add`, `sub`, `mul`, `div` | `ty_int32_add`, `tyvec_int32_add_vv`, ... | the integers, the floats |
+| `add`, `sub`, `mul`, `div` | `ty_int32_add`, `tyvec_int32_add_vv`, ... | the integers, the floats; `add`, `sub`, `mul` also on `d64`, `d128` |
+| `widemul` | `ty_dec64_widemul`, `tyvec_dec64_widemul_vv`, ... | `d64` (exact `d128` product) |
 | `mod` | `ty_int32_mod`, ... | the integers |
 | `cmp.eq`, `cmp.ne`, `cmp.lt`, `cmp.le`, `cmp.gt`, `cmp.ge` | `ty_int32_eq`, `tyvec_int32_eq_vv`, ... | all |
-| `not`, `and`, `or` | `ty_bool_not`, `tyvec_bool_not`, ... | `bool` |
+| `not`, `and`, `or` | scalar inline / `tyvec_bool_not`, ... | `bool` |
 | `isnull`, `isnotnull`, `istrue`, `isfalse` | `tyvec_flag_isnull`, ... | all; `istrue` and `isfalse` of `bool` |
-| `cast.from.to` | `ty_int32_to_int16`, ... | between the six |
+| `cast.from.to` | `ty_int32_to_int16`, ... | between the six, plus `cast.d64.d128` |
 
 - **A name maps to one C function**, letter for letter but the
   type: `i32` is `int32`, `f64` is `fp64`. `add.i32.vs` is
@@ -280,7 +282,7 @@ emits the bytecode in one pass.
 
 | Part | Size |
 | --- | --- |
-| a vector slot | `max_n` values of 8 bytes, `max_n` flag bytes, and an error list |
+| a vector slot | `max_n` values of up to 16 bytes (for `d128`), `max_n` flag bytes, and an error list |
 | a scalar slot | one value, one flag, one error entry |
 | the constants | the program's, shared |
 
@@ -386,8 +388,8 @@ int  ty_run(ty_run_t *run, uint32_t n, const ty_arg_t *args,
    mismatch. Built: `include/ty_eval.h`, `src/eval_compile.cc`,
    `src/eval_prog.h`. A constant is read by its operator's type,
    and a constant where a vector is wanted is an error: `splat`
-   makes one. The casts are between the five numeric types, and
-   between `bool` and `i32`.
+   makes one. The casts are between the five numeric types,
+   between `bool` and `i32`, and `cast.d64.d128`.
 4. **The machine.** `ty_run_new`, `ty_run`. → verify: §7's
    cases. Built: `src/eval_run.cc`. A vector operation writes
    into the run's spare array, which then changes place with its
@@ -402,8 +404,9 @@ int  ty_run(ty_run_t *run, uint32_t n, const ty_arg_t *args,
    that row: its value, its null, and its error. → verify: some
    millions of rows, with nulls and with values that fail. Built:
    `test/test_eval_random.cc`, 3,000 programs of depth 4 at most,
-   of every operator, on batches of 1 to 40 rows; 1,177 of them
-   fail, and none differs. A row not valid is left out: its
+   over the six non-decimal types, on batches of 1 to 40 rows;
+   1,177 of them fail, and none differs. A row not valid is left
+   out: its
    validity comes from the inputs a program reads, and a program
    of constants alone reads none.
 6. **Measure.** Instructions a row of §1's example, against the
@@ -427,7 +430,7 @@ int  ty_run(ty_run_t *run, uint32_t n, const ty_arg_t *args,
 | decimal casts, `div` and `mod`, rounding | a quotient's scale and a cast's rounding are the host's rules (§4) |
 | `and` and `or` of a vector and a scalar | no caller needs one |
 | aggregates | a program is an expression; an aggregate keeps a state across batches |
-| a caller in sm or in digres | the step after; this plan makes the engine and its tests |
+| a caller in sm or in digres | built since: Column Store filter (`sm/sm3/src/colstore/filter.cc`) and `fx/` (`dg/src/backend/access/sm/fx_scan.c`) |
 | the bytecode on disk | §5: the text is kept |
 
 ---

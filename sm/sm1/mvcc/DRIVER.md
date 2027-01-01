@@ -426,7 +426,7 @@ noise.
 - **Two stores per script**, created by the driver (§2.1,
   §2.2). Rows are keys in the first, and their values are
   opaque single words; the second, holding the same rows, is
-  reached only by `lookup` and `rmstore`.
+  reached by `lookup`, `write2` and `rmstore`.
 - **No expressions, variables, or control flow.** A scenario
   that needs them belongs in C++ beside `e01` to `e03`,
   `e06` and `e07`.
@@ -517,7 +517,9 @@ outcome s1=serialize s2=serialize -> differs from PostgreSQL (s1=commit s2=seria
 are made chained, and
 every row verb calls the `chain_` counterpart of its call
 (`sm1::chain_read`, `chain_read_latest`, `chain_insert`,
-`chain_update`, `chain_erase`, `chain_erase_moved`, `chain_scan`,
+`chain_insert_sealed`, `chain_insert_moved_in`,
+`chain_insert_tombstone`, `chain_update`, `chain_erase`,
+`chain_erase_moved`, `chain_erase_sealed`, `chain_scan`,
 `chain_lock_row`). A store a script makes with `mkstore` is a
 plain one, as it holds no row.
 

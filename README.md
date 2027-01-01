@@ -20,10 +20,13 @@ executor. Other queries on it run on PostgreSQL's executor.
 It is not ready for production. It has no PL/pgSQL, no
 triggers, no partitioning, no replication and no base backup
 yet. [`dg/UNSUPPORTED.md`](dg/UNSUPPORTED.md) lists errors,
-warnings and differences from PostgreSQL. In the December
-2026 x86-64 run, digres took 1.00 to 3.62 times PostgreSQL's
-latency across five queries with one client
-([`benchmark report`](bench/results/20261215-1305.md)).
+warnings and differences from PostgreSQL. In the 2026-12-31
+row store suite on 10 million rows, digres was ahead or even
+on all 21 write cases (0.99 to 3.26 times PostgreSQL's
+throughput), ahead on primary-key reads at 16 and 64 clients
+(1.09 to 1.31 times), and behind on range reads (0.45 to
+0.66) and secondary-index reads (0.60 to 0.91)
+([row store report](bench/results/20261231-rowstore.md)).
 [`sm/NEXT.md`](sm/NEXT.md) lists what comes next.
 
 ## What is new
@@ -83,9 +86,9 @@ of what is above them, and everything under them, is new.
     annex, up to 1 GiB. The scan tuple has a 64 KiB limit and
     holds a pointer for each annexed value.
   - A column store table has no index and no key. digres
-    ignores `PRIMARY KEY`, `UNIQUE`, foreign keys and `CREATE
-    INDEX` on it, with a warning. It refuses `SERIALIZABLE`
-    and `TABLESAMPLE` on it.
+    ignores `PRIMARY KEY`, `UNIQUE`, `EXCLUDE`, foreign keys
+    and `CREATE INDEX` on it, with a warning. It refuses
+    `SERIALIZABLE` and `TABLESAMPLE` on it.
 - **A columnar executor for the column store**, `fx/`: it works
   on batches of column values, not on one tuple at a time
   ([`fx/FX_DESIGN.md`](fx/FX_DESIGN.md)).
@@ -94,9 +97,10 @@ of what is above them, and everything under them, is new.
     joined by `AND` and with `GROUP BY`.
     [`fx/FX_DESIGN.md`](fx/FX_DESIGN.md#9-how-dg-calls-fx) §9
     has the exact shapes and types.
-  - There is no setting: a query of this shape always runs on
-    fx. `EXPLAIN` shows it as `FX colstore aggregate` or `FX
-    colstore join aggregate`.
+  - There is no setting: a query of this shape runs on fx
+    unless the planner finds another plan cheaper. `EXPLAIN`
+    shows it as `FX colstore aggregate` or `FX colstore join
+    aggregate`.
   - Groups past the memory limit spill to temporary files.
   - Any other query on a column store table stays on
     PostgreSQL's executor, which takes one tuple at a time.

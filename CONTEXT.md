@@ -3,7 +3,10 @@
 Written 2026-12-19 on `main` at `93f8c785`, to continue a Claude
 session on another machine. The session only read code and
 documents, and searched the web. It changed no code, built
-nothing and ran no benchmark.
+nothing and ran no benchmark. **Historical note (2027-01-01):**
+superseded by the 2026-12-31 row store suite
+([`20261231-rowstore.md`](bench/results/20261231-rowstore.md))
+and `HyperClockCache` (`sm/sm1/src/env.cc`).
 
 ## 1. What the user asked and said
 
@@ -136,7 +139,7 @@ clients, and is not tested.
 - `sm/sm1/src/db.cc`: `store_cf_options()`, RocksDB's settings
   for a store.
 
-## 7. Notes for the new machine
+## 6. Notes for the new machine
 
 - `psql`, `pgbench` and PostgreSQL 18.6 come from `ext/`, as
   [`BUILDING.md`](BUILDING.md) says. The release build is

@@ -505,7 +505,7 @@ Where it lives:
   themselves are in `ty/`, called by thin wrappers here, which
   unpack a datum and raise PostgreSQL's error for ty's. The
   512-bit path is gone. What is left of `decimal.c` is that
-  glue: 159 entry points, the type's text and binary form with
+  glue: 163 entry points, the type's text and binary form with
   its typmod, the aggregate states and the planner supports; it
   holds no arithmetic, and ty's small hot functions (`add`,
   `sub` and `mul` at one scale, `neg`, `abs`, the compares) are

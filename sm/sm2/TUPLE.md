@@ -218,7 +218,7 @@ entry and varlena of each attribute it reads.
     first attributes, as many as `datums` has room for, every
     one at most, in one pass into the caller's arrays; fewer
     than every one are checked as `tup_decode` checks (§8).
-    It allocates only the schema's widths, not its output.
+    It allocates nothing, using the prebuilt `tup_desc_t`.
   - `tup_read_begin(desc, tuple, r)` and `tup_read(r, n, datums,
     isnull)` read a tuple attribute by attribute
     ([`../ROWSTORE.md`](../ROWSTORE.md#68-deforming) §6.8): the header and bitmap parsed once,

@@ -419,8 +419,9 @@ leave it out ([`BULKLOAD.md`](BULKLOAD.md)).
 Pages sort after the versions. A file set's key (class `0x05`,
 [`COLSTORE.md`](COLSTORE.md#45-file-sets) §4.5) sorts after the
 pages, so it stays out of every range sm1 takes for row versions.
-It is versioned as a class `0x00` key is, and `src/fileset.cc`
-writes and reads it. A pending file set's key (class `0x06`)
+It is versioned as a class `0x00` key is, and
+`sm1/src/fileset.cc` writes and reads it. A pending file set's
+key (class `0x06`)
 names a file set whose files may exist before its key commits. It
 is no version, and the compaction filter keeps it as it is.
 

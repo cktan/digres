@@ -41,9 +41,10 @@ nor `TY_VEC_NULL`.
   that all operations have one shape.
 - **Each input comes with its flags.** An operation of one input
   takes `uint8_t *flag`, with no `const`: the input's flags in,
-  the results' out. One of two takes `uint8_t *flag_a` and
+  the results' out. Binary arithmetic takes `uint8_t *flag_a` and
   `const uint8_t *flag_b`, and writes the results' over
-  `flag_a`. `flag_b` may be NULL, for an input with no flags.
+  `flag_a` (`flag_b` may be NULL). Binary vector comparisons
+  (`tyvec_*_eq_vv`, `_lt`, etc.) take a single `uint8_t *flag`.
 - **Keep the parameters few.** The order is `n`, each input after
   its flags, `out`, then `err` if the operation of two inputs can
   fail or carries errors: `(n, flag_a, a, flag_b, b, out, err)`.

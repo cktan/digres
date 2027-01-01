@@ -1,8 +1,11 @@
 # COLSTORE_REVIEW: a review of the Column Store's design
 
-Status: a proposal of 2026-12-28, for the user to decide. Nothing
-in it is built. The design of record is
-[`COLSTORE.md`](COLSTORE.md).
+Status: a proposal of 2026-12-28. Since then, §3.4 (one deletes
+entry per RG, [`COLENTRY_PLAN.md`](COLENTRY_PLAN.md)), skipping
+the `_id` CG on batch scans (`sm_vec_scan*`), expanding
+`col_dead()` directly into `vector<uint8_t>`, and reading the
+`sorted` bit in `id_rno()` have been built. The design of record
+is [`COLSTORE.md`](COLSTORE.md).
 
 The question has two parts. How should digres get fast analytics?
 How should the query optimizer get good statistics?
@@ -118,10 +121,11 @@ Time to read a column from cached files, 3,000,000 rows **[M]**:
   a value. A simple scalar loop that unpacks frame of reference
   with bit packing takes 1.2 to 1.5 ns **[M]**. FastLanes reports
   more than 40 values in a CPU cycle **[L]**.
-- **Every scan reads the `_id` CG**, also when no row is written
-  (`rg_read_cgs()` in `sm3/src/colstore/colstore.cc`) **[R]**. It
-  is about 6 ms of the 26 ms of a one-column `sum` **[M]**. The
-  RG key already has the row count.
+- **Row scans read the `_id` CG** (`rg_read_cgs()` in
+  `sm3/src/colstore/colstore.cc`) **[R]**. Batch scans
+  (`sm_vec_scan*`) now skip it (`with_ids = false`). At the
+  review, it was about 6 ms of the 26 ms of a one-column `sum`
+  **[M]**. The RG key already has the row count.
 - **Each file holds a copy of its filter**, and a scan reads and
   checks it for nothing. Filters are 22% of the bytes of this
   table's files, and 99% of the `_id` files **[M]**. RocksDB
@@ -150,10 +154,11 @@ more than none. What follows is as the review found it.
 
 - RG compaction starts at 20% dead. So a table can stay 3 times
   slower for all its life.
-- **The code copies the bitmap a bit at a time**: a validmap into
-  a `vector<bool>`, then into a byte for each row (`col_dead()`,
-  and the source in `fx_scan.c`) **[R]**. How much of the time
-  this takes was not measured.
+- **At the review, the code copied the bitmap a bit at a time**:
+  a validmap into a `vector<bool>`, then into a byte for each row
+  (`col_dead()` and `fx_scan.c`) **[R]**. `col_dead()` now
+  expands directly into `std::vector<uint8_t>` (`TY_VEC_NOTVALID`
+  or `0`).
 
 ### 3.5 The write path is slow
 
@@ -299,7 +304,7 @@ that match whole. The planner uses it in this way:
 | random rows | 30 | 30 for an RG, 60 for a segment | yes | dead rows are left out |
 | heavy hitters | no | the 16 most common values, with counts | yes, with a known error | too high, until the rewrite |
 | histogram | no | 32 parts of equal rows | yes, with a known error | scaled by the live rows |
-| `sorted`, and overlap with neighbours | the bit is kept, and not read | read it | yes | same |
+| `sorted`, and overlap with neighbours | `sorted` read by `id_rno()` for binary search | also track overlap | yes | same |
 
 - **A dictionary gives the heavy hitters nearly free.** Its codes
   are counted in one pass.

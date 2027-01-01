@@ -41,8 +41,9 @@ dg/build/digres -D /path/to/data -p 5432 -k /tmp
   `localhost`.
 - **Settings**: `-c NAME=VALUE`, or lines in
   `/path/to/data/postgresql.conf`, which `--init` does not
-  write. `shared_buffers` (128MB by default) is the size of
-  RocksDB's block cache: the benchmark uses 2GB.
+  write. `shared_buffers` (128MB by default) sets the memory
+  budget, split 3/4 to RocksDB's block cache and 1/4 to `sm1`'s
+  btree buffer pool: the row store benchmark uses 4GB.
 - The release build, `dg/build/digres-release`, runs the same
   way.
 

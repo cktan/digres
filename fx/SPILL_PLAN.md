@@ -1,12 +1,11 @@
 # SPILL_PLAN: grouped aggregation past the memory limit
 
-This is the design of the spill, and it is built on
-`wip-fx-spill`. It closes dg issue 31
-([`../ISSUE.md`](../ISSUE.md)): a `GROUP BY` whose groups pass
-`memory_limit` used to fail with `FX_ERR_LIMIT`. Where the code
-differs from the first plan, the text below says what the code
-does. The files are `src/fx_spill.{h,cc}`, `src/fx_group.cc`,
-`src/fx_exec.cc`, and `test/test_spill.cc`.
+This is the design of the spill, merged into `main`. It closes
+dg issue 31 ([`../ISSUE.md`](../ISSUE.md)): a `GROUP BY` whose
+groups pass `memory_limit` used to fail with `FX_ERR_LIMIT`.
+Where the code differs from the first plan, the text below says
+what the code does. The files are `src/fx_spill.{h,cc}`,
+`src/fx_group.cc`, `src/fx_exec.cc`, and `test/test_spill.cc`.
 
 The plan uses the algorithm and the code of the hash
 aggregation in the author's `hop` project (`src/hashagg.c`,
@@ -95,10 +94,10 @@ fixed-width bytes:
 
 `fx_group_table_t` changes in three places:
 
-1. **`find_or_create` does not fail at the limit.** Today it
-   returns -1 with `FX_ERR_LIMIT` before it takes a block or a
-   bigger table. It now sets a flag, `full`, and does not make
-   the group. The flag stays set.
+1. **`find_or_create` does not fail at the limit.** Before this
+   change it returned -1 with `FX_ERR_LIMIT` before taking a
+   block or a bigger table. It now sets `m_full` and does not
+   make the group. The flag stays set.
 2. **It gives the rows that have no group.** Besides `addr`,
    it fills a list of the rows it could not place. A row is in
    the list if its group is not in the table and the table is

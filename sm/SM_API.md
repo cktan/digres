@@ -214,6 +214,8 @@ What an error leaves behind:
 | `SM_ERR_INTERRUPTED` | an interrupt that stops the work ended a wait (`sm_set_stop_fn`) | active; it holds what it held. A row call may have written part of its work: do not repeat it, but roll back to a savepoint, or abort |
 | `SM_ERR_SCANCLOSED` | a rollback closed the cursor | active; end the cursor |
 | `SM_ERR_MOVED` | the newest version of the key is a move's tombstone | active; the row lives under another key |
+| `SM_ERR_SEALED` | a row in a column store moved to a sealed row group | active; locate the row again |
+| `SM_ERR_UNSUPPORTED` | operation not supported on this table or kind | active and unchanged |
 | `SM_ERR_UNDOLIMIT`, `SM_ERR_DOOMED` | a rollback to a savepoint failed | only `sm_abort` works |
 | `SM_ERR_NOMEM`, `SM_ERR_EXCEPTION` | the catch-all, below | aborted, if the call gave the catch-all its session |
 | any other | a refused call | active and unchanged |
@@ -1419,6 +1421,16 @@ Errors: `SM_ERR_INVALID` (a bound on no live column).
 
 ### `sm_vec_scanopen`, `sm_vec_scannxt`, `sm_vec_scanclose`
 
+```cpp
+int sm_vec_scanopen(sm_tbl_t* tbl, const int32_t* attnums, size_t nattnums,
+                    const sm_col_bound_t* bounds, size_t nbounds,
+                    sm_vec_scan_t** out);
+int sm_vec_scannxt(sm_vec_scan_t* scan, uint32_t max_delta,
+                   ty_chunk_vec_t* vecs, std::shared_ptr<const void>* owners,
+                   std::vector<uint8_t>& deleted);
+void sm_vec_scanclose(sm_vec_scan_t* scan);
+```
+
 Open a cursor on live columns of a column store table. Each
 column has a type the cursor knows: `bool`, `int2`, `int4`,
 `int8`, `float4`, `float8`, `date`, `decimal64`, `bpchar`,
@@ -1427,13 +1439,13 @@ column has a type the cursor knows: `bool`, `int2`, `int4`,
 holds a pointer to a varlena for each row. A null row still
 has a varlena, which means nothing: test its flag. A sealed row
 group gives a long value as an annex pointer. A dictionary
-column gives its dictionary values and the codes. A column is in the list once. The cursor
-reads at the transaction's snapshot and gives sealed row
-groups before batches of delta rows. Each batch gives a
-`ty_chunk_vec_t` for each column, in the order of the list,
-and all have the same rows. The delete mask is one for the
-batch, and is empty if every row is live. The caller skips
-each row with a set bit.
+column gives its dictionary values and the codes. A column is in
+the list once. The cursor reads at the transaction's snapshot and
+gives sealed row groups before batches of delta rows. Each batch
+gives a `ty_chunk_vec_t` for each column, in the order of the
+list, and all have the same rows. `deleted` has one byte per row
+(`TY_VEC_NOTVALID` if deleted, else `0`), and is empty if every
+row is live. The caller skips each row with a nonzero byte.
 
 The caller supplies a positive delta batch limit up to
 `TY_CHUNK_ITEM_MAX`. Each vector has an owner, a shared
@@ -3450,11 +3462,12 @@ Creates the table `name` in `nspoid` with these columns: its
 store, its `_id` sequence and its definition. With
 `column_store`, a column store table
 ([`COLSTORE.md`](COLSTORE.md)): no index, no SERIALIZABLE
-transaction, a varlena value of 2,048 bytes at most, refused past
-it with `SM_ERR_VALUETOOLONG`, and a sequence of its row groups'
-ids. The session's
-transaction sees it at once, and others at commit. An identity
-column owns its sequence from then on.
+transaction, varlena values longer than 2,048 bytes stored in
+the row group annex up to 1 GB (an `ADD COLUMN ... DEFAULT`
+missing value is still capped at 2,048 bytes, refused with
+`SM_ERR_VALUETOOLONG`), and a sequence of its row groups' ids.
+The session's transaction sees it at once, and others at commit.
+An identity column owns its sequence from then on.
 
 A NOT NULL column gets a NOT NULL constraint. `not_null_name` is
 its name. With `nullptr`, sm3 makes the name

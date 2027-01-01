@@ -117,7 +117,7 @@ Run on PostgreSQL 18.6:
 ## 5. Tests
 
 - **mvcc**: none; sm1 is unchanged.
-- **sm**: `rel/test/test_pkey.rel` step 12, a primary key
+- **sm**: `../sm/rel/test/test_pkey.rel` step 12, a primary key
   added and dropped inside a statement, as digres runs them,
   and a duplicate found there (§8).
 - **dg**: `test/slt/pk_ddl.test`, §4's cases SQL reaches, its

@@ -102,8 +102,8 @@ changed library is detected.
 entry in a table.
 
 - a **lock-table entry**, taken by `sm1::lock_row` or
-  `sm1::lock_oid` in one of Gray's modes and held to the end of
-  the transaction.
+  `sm1::lock_oid` in Gray's five modes (plus row modes `KS` and
+  `NKU`) and held to the end of the transaction.
 - an **uncommitted version**, which a write leaves behind and
   the next writer of the key waits on. A write keeps no
   lock-table entry ([`LOCKMGR.md`](LOCKMGR.md)).
@@ -321,10 +321,11 @@ locks saved and taken again by recovery.
 
 ## 6. Level 1: locks and conflicts
 
-**Gray's modes** — `IS`, `IX`, `S`, `SIX`, `X`, with sm1
-keeping no hierarchy of its own: the intention modes lock a
-key that *stands for* a larger object, and sm1 only applies
-the conflict table on each key.
+**Gray's modes** — `IS`, `IX`, `S`, `SIX`, `X` (plus row modes
+`KS` for `FOR KEY SHARE` and `NKU` for `FOR NO KEY UPDATE`),
+with sm1 keeping no hierarchy of its own: the intention modes
+lock a key that *stands for* a larger object, and sm1 only
+applies the conflict table on each key.
 
 **write-write conflict** — two transactions writing one key.
 The second waits for the first's uncommitted version, then
@@ -486,17 +487,33 @@ One namespace for the whole stack, defined in
 | code | means |
 | --- | --- |
 | `SM_ERR_CONFLICT` | a write lost a write-write race; retryable, aborts |
-| `SM_ERR_UPDATED` | the same at READ COMMITTED; does not abort — re-read and write again |
-| `SM_ERR_DEADLOCK` | chosen as a deadlock victim; retryable |
-| `SM_ERR_BLOCKED` | would have waited, under the no-wait test setting |
+| `SM_ERR_SERIALIZATION` | a serializable conflict (dangerous structure); retryable, aborts |
+| `SM_ERR_UPDATED` | a write met a newer commit at READ COMMITTED; does not abort — re-read and write again |
+| `SM_ERR_SELFMODIFIED` | the statement already modified this row |
+| `SM_ERR_DEADLOCK` | chosen as a deadlock victim; retryable, aborts |
+| `SM_ERR_BLOCKED` | would have waited, under no-wait |
 | `SM_ERR_INTERRUPTED` | a wait was cut short by an interrupt to its thread (`sm_sys.h`); does not abort |
 | `SM_ERR_DUPKEY` | an insert found the key already there |
 | `SM_ERR_NOTFOUND` | no such store, key, or object |
 | `SM_ERR_EXISTS` | the object is already there |
+| `SM_ERR_INUSE` | the object is in use and cannot be dropped |
 | `SM_ERR_INVALID` | the call's arguments cannot be honoured |
+| `SM_ERR_UNSUPPORTED` | operation not supported on this table or kind |
 | `SM_ERR_NOTRANS` | no active transaction |
+| `SM_ERR_INTRANS` | a transaction is already active |
 | `SM_ERR_PREPARED` | the session's transaction is prepared and does nothing else |
+| `SM_ERR_READONLY` | a write in a read-only transaction |
+| `SM_ERR_NOSAVEPOINT` | no savepoint at that depth |
+| `SM_ERR_UNDOLIMIT` | savepoint undo log passed its limit |
+| `SM_ERR_DOOMED` | a failed savepoint rollback left the transaction abort-only |
+| `SM_ERR_SCANCLOSED` | a savepoint rollback closed the cursor |
+| `SM_ERR_MOVED` | the key holds a move tombstone; the row moved to another key |
+| `SM_ERR_SEALED` | a column store row moved into a sealed row group |
 | `SM_ERR_KEYTOOLONG` | a unique index key past `max_keylen` |
+| `SM_ERR_ROWTOOLONG` | a tuple exceeds the maximum row length |
+| `SM_ERR_VALUETOOLONG` | a column value exceeds its limit (e.g. a column store ADD COLUMN default over 2,048 bytes) |
+| `SM_ERR_NOTNULL` | a NULL in a NOT NULL column |
 | `SM_ERR_CORRUPT` | stored bytes contradict themselves |
 | `SM_ERR_VERSION` | a format version this build does not read |
-| `SM_ERR_NOMEM`, `SM_ERR_DISKFULL`, `SM_ERR_IO` | out of memory, out of space, the device failed |
+| `SM_ERR_NOMEM`, `SM_ERR_DISKFULL`, `SM_ERR_IO`, `SM_ERR_PERMISSION`, `SM_ERR_NOFDS` | out of memory, out of space, I/O error, permission error, or too many open files |
+| `SM_ERR_EXCEPTION` | an unexpected C++ exception caught at the API boundary |

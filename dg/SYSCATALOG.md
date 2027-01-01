@@ -290,6 +290,7 @@ runs the psql command and reads its output.
 | 11. Roles | `pg_authid`, step 318; owners, step 322; ACLs, step 323, and a function's, step 334 |
 | 12. Partial and expression indexes | `pg_index`'s `indexprs` and `indpred`, step 311; `indpred` one expression, step 336 |
 | 13. Check constraints | `pg_constraint`'s rows of type `c`, with `conbin`, `relchecks`, `\d`'s Check constraints, `pg_get_constraintdef()`, step 411 |
+| 14. Named NOT NULL, `pg_depend`, `pg_sequence`, `pg_auth_members` | `pg_constraint` rows of type `n` (step 413), `pg_depend` (step 414), and 30 virtual catalog relations in `catrel.c` |
 
 ---
 

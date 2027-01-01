@@ -58,25 +58,18 @@ The import itself is not built yet
 ## 1. Building and testing
 
 - **Build with `make -j4`**, never plain `make`, from `dg/`.
-  It builds `../sq` and `../sm` as needed.
+  It builds `../sq`, `../ty`, `../fx`, `../aa`, `../sm` and
+  RocksDB as needed.
 - **`DEBUG=1 make -j4 test`** runs everything, on the debug
-  build (sm `-O1 -g`, with `assert()`), as tests are run: sq's
-  parser tests on `build/digres --parse`, the statements in
-  `test/` alone and in eight sessions of a server, `initdb`,
-  `test/server.sh`, which starts a server and connects with
-  `psql`, the sqllogictest files, and PostgreSQL 18's
-  regression files as ported (`make pgregress`). It passes
-  with these lines, among others; the counts grow as tests are
-  added:
-
-  ```
-  run: PASSED (124 files)
-  run: PASSED (71 files alone; 66 also in 8 sessions, 5 also in 2)
-  initdb: PASSED
-  server: PASSED
-  slt: PASSED (66 files on digres, 11082 records, 19 skipped)
-  all 231 ok
-  ```
+  build (sm `-O1 -g`, with `assert()`), in parallel stages
+  (`test/stages.sh`): sq's parser tests on `build/digres
+  --parse`, the `.sql` files in `test/` alone and in sessions
+  (86 files: 81 in 8 sessions, 5 in 2), `initdb`,
+  `test/server.sh`, `fx_scan.sh`, `fx_decimal.sh`,
+  `fx_log_cancel.sh`, `colcursor.sh`, `estimate_drift`, the
+  sqllogictest files (66 quick files), and PostgreSQL 18's
+  ported regression files (231 files, `make pgregress`). Each
+  stage logs `<stage>: PASSED (N s)` to `build/test/stages/`.
 
 - **`make -j4 slt`** runs every sqllogictest file in
   `test/slt` on digres
@@ -134,9 +127,10 @@ The import itself is not built yet
   is left to link.
 - **A file that is not compiled is named in `SKIP`**, in the
   Makefile, with the reason beside it.
-- **The build is the same on every machine.** No `uname -m`
-  branches and no `-march` flags; the development machine is
-  aarch64, and the build must also work on x86_64.
+- **Target flags live in `../arch.mk` alone.** Do not add
+  ad-hoc `uname -m` branches or `-march` flags in `dg/Makefile`:
+  `../arch.mk` sets `-march=x86-64-v3` on x86_64 and keeps the
+  compiler's default on aarch64. The build must work on both.
 - **Debugging**: `gdb -p` is refused on the development
   machine (`ptrace_scope`); run the server under `gdb` instead.
 
@@ -213,11 +207,11 @@ digres is one process; each session is a thread of it.
     `pcb_t`. A tcb may point into
     `shmem_t`; nothing of it is reached from another thread.
   - **`postmaster_tcb_t`**: what the main thread owns and no
-    other thread reads, the postmaster's own state, or a
-    standalone backend's, and the settings only the main
-    thread reads. `main()` makes it; it is reached
-    through `thread_local postmaster_tcb_t *postmaster_tcb`,
-    NULL in every other thread, and never freed.
+    other thread reads, the postmaster's own state and the
+    settings only the main thread reads. `main()` makes it; it
+    is reached through `thread_local postmaster_tcb_t
+    *postmaster_tcb`, NULL in every other thread, and never
+    freed.
   - A field is a value, or a `std::unique_ptr` to what the
     block owns. A non-owning raw pointer is fine, with a
     comment naming its owner (a memory context, shmem).
@@ -266,9 +260,7 @@ digres is one process; each session is a thread of it.
     thread's GUC table points at the field, so `SET` and a
     reload write it. A field that has a value before
     `InitializeGUCOptions()` runs needs a literal initialiser
-    in `tcb_guc_t` (`scram_sha_256_iterations`). A setting
-    that `sq/` also reads stays a plain `thread_local`
-    variable, as `sq/` cannot see `tcb`.
+    in `tcb_guc_t` (`scram_sha_256_iterations`).
   - **A LOCAL global moves into `tcb_t`** when a change
     touches it. Put new state in a block from the start.
 - **`src/tools/process_wide.txt`** lists the writable globals
@@ -302,8 +294,7 @@ digres is one process; each session is a thread of it.
   runs, and no system call is interrupted. The other signals
   the process may be sent are ignored, and faults keep their
   default action. Start no thread before `PostmasterMain()`
-  blocks them, and install no handler. A standalone backend
-  blocks none: SIGINT or SIGTERM ends it.
+  blocks them, and install no handler.
 - **A latch wakes one thread** through `sm_sys.h`: it keeps its
   owner's handle, and `SetLatch()` writes the owner's wake fd
   (`sm_interrupt()`, or `sm_interrupt_self()` in a signal

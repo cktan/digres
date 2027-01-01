@@ -1,6 +1,9 @@
 # DISTQUERY: a query on many workers, in slices
 
-This is a plan. Nothing in it is built. It extends
+This is a plan for distributed query execution. Its remote
+exchange and worker slices are not built (local `fx` with spill
+files in `sm0`, hash aggregation and hash joins are built; see
+[`FX_DESIGN.md`](FX_DESIGN.md)). It extends
 [`FX_PLAN.md`](FX_PLAN.md): its terms (primary, worker, ring,
 fragment, placement hash) keep their meanings here. It answers
 that plan's open question of a join of two large tables. The
@@ -13,7 +16,7 @@ choices marked "for review" in section 13 are not yet decided.
 | executor | the code that takes a plan tree, runs it, and returns its rows |
 | plan tree | a tree of nodes: scan, hash join, aggregation, exchange |
 | node | one operation of a plan tree; it pulls batches from its inputs and returns batches |
-| batch | up to 2,048 rows, as one ty vector a column, with its flags (`../ty/include/ty_vec.h`) |
+| batch | up to 10,000 rows (`FX_BATCH_MAX`), as one ty vector a column, with its flags (`../ty/include/ty_vec.h`) |
 | exchange | a node that moves batches between processes; it has a send half and a receive half |
 | slice | a subtree of the plan tree with no exchange inside it; exchanges separate slices |
 | slice instance | one copy of a slice, run by one worker or by the primary |

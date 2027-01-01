@@ -46,10 +46,11 @@ RocksDB handle.
 | no backward scan, permanently | a descending column is stored as inverted bytes and scanned forward. No mirror relation is needed |
 | pages, `sm1::pin_page` and `sm1::page_write` | a tree's pages are sm1 pages, under the index's relid |
 
-sm2 also uses `../sm0`, `../include`, ICU for sort keys, and a
-verbatim copy of PostgreSQL 18's float printers. It uses no other
-PostgreSQL code. PostgreSQL is a target that shapes decisions; it
-is never a build dependency.
+sm2 also uses `../sm0`, `../include`, `../../ty` (`ty_chunk.h`
+and `libty.a`), ICU for sort keys, and a verbatim copy of
+PostgreSQL 18's float printers. It uses no other PostgreSQL
+code. PostgreSQL is a target that shapes decisions; it is never
+a build dependency.
 
 ## 3. Modules
 
@@ -62,7 +63,7 @@ is never a build dependency.
 | LSM Index | [`../LSMINDEX.md`](../LSMINDEX.md) | the key encoder's rules, entries, cut keys, the index `rel` | `rel/index.cc`, `type/key.cc`, `type/collation.cc` |
 | B-tree Index | [`../BTREEINDEX.md`](../BTREEINDEX.md) | an index as a B+tree of its own pages | `tree/`, the tree paths of `rel/index.cc` |
 | TOAST | [`../TOAST.md`](../TOAST.md) | a row's long datums, out of line in the table's store | `rel/toast.cc` |
-| Column group | [`../COLSTORE.md`](../COLSTORE.md) §5, §6 | a column store's CG, a chunk of ty ([`../../ty/DESIGN.md`](../../ty/DESIGN.md) §27): the keys of its type, its collation's version and sm's errors; bytes alone, no store | `col/cg.cc` |
+| Column group | [`../COLSTORE.md`](../COLSTORE.md) §5, §6 | a column store's CG, a chunk of ty ([`../../ty/DESIGN.md`](../../ty/DESIGN.md) §27): the keys of its type, its collation's version and sm's errors; bytes alone, no store; and the RG annex | `col/cg.cc`, `col/annex.cc` |
 | Catalog | [`../CATALOG.md`](../CATALOG.md) | `catkv`, the bytes of sm3's catalog, which sm2 stores and never reads | `rel/catkv.cc` |
 
 ## 4. Structure
@@ -128,7 +129,7 @@ its tests prove:
 | the tuple codec | `test_tuple.cc` | [`TUPLE.md`](TUPLE.md#14-tests) §14 |
 | the relations | `test_rel.cc`, `test_cluster.cc`, `test_index.cc`, `test_catkv.cc` | [`../ROWSTORE.md`](../ROWSTORE.md#13-tests) §13, [`../LSMINDEX.md`](../LSMINDEX.md#13-tests) §13 |
 | TOAST | `test_toast.cc` | [`../TOAST.md`](../TOAST.md#6-tests) §6 |
-| Column group | `test_cg.cc` | [`../COLSTORE.md`](../COLSTORE.md#15-tests) §15.2 |
+| Column group | `test_cg.cc`, `test_annex.cc` | [`../COLSTORE.md`](../COLSTORE.md#15-tests) §15.2 |
 | the tree | `test_page.cc`, `test_tree.cc`, `test_tree_index.cc` | [`../BTREEINDEX.md`](../BTREEINDEX.md#15-tests) §15 |
 
 ## 5. Cross-level decisions

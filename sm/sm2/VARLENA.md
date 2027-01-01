@@ -88,8 +88,9 @@ valid when:
 - the tuple holds at least its header — one byte, or four for
   a long form — and the whole length its header gives;
 - a long form's length is at least its 4-byte header;
-- it is not compressed, and a TOAST pointer is sm2's own,
-  whose length is always 22.
+- it is not compressed, and any external pointer is sm2's own:
+  a TOAST pointer (`0x40`, length 22) or an annex pointer
+  (`0x41`, length 31).
 
 The tuple's own rule, that its varlenas lie end to end with
 nothing after the last, catches a header that claims too much
@@ -131,10 +132,16 @@ pads ([`TUPLE.md`](TUPLE.md#11-why-the-format-is-so) §11):
 In `include/sm2.h`:
 
 - `make_varlena(data)` — the varlena in its shortest form;
+- `varlena_room(len)` and `varlena_in_room(data, out)` — size
+  and in-place encoding of a varlena;
 - `varlena_payload(v)` — the data after either header; empty
-  for a compressed varlena or a TOAST pointer, which a caller
-  checks for first;
+  for a compressed varlena or an external pointer, which a
+  caller checks for first;
 - `varlena_is_toast(v)` — true when the first byte is `0x01`;
-- `varlena_toast` — that byte;
-- `make_toast_ptr(p)` and `parse_toast_ptr(v, p)` — sm2's
-  pointer, to and from its varlena.
+- `varlena_toast` — that byte (`0x01`);
+- `toast_tag` (`0x40`), `toast_ptr_len` (22),
+  `make_toast_ptr(p)` and `parse_toast_ptr(v, p)` — sm2's
+  TOAST pointer, to and from its varlena;
+- `annex_tag` (`0x41`), `annex_ptr_len` (31),
+  `make_annex_ptr(p)` and `parse_annex_ptr(v, p)` — sm2's
+  Column Store annex pointer, to and from its varlena.

@@ -400,13 +400,12 @@ if (aa_roles_moved(s)) {
   // Some role or membership changed: drop cached role data.
 }
 
-std::vector<aa_oid_t> oids;
-bool all;
-if (aa_objects_moved(s, dbid, &oids, &all)) {
-  if (all)
-    drop_all_cached_relations();   // too many to list
+aa_moved_t moved;
+if (aa_objects_moved(s, dbid, &moved)) {
+  if (moved.all)
+    drop_all_cached_relations();         // too many to list
   else
-    drop_cached_relations(oids);   // these objects in dbid changed
+    drop_cached_relations(moved.oids);   // these objects in dbid changed
 }
 ```
 
@@ -435,7 +434,7 @@ aa_delete_member(s, oid);
 aa_set_object(s, level, obj);       // set owner and/or ACL
 aa_forget_object(s, level, key);    // the object was dropped
 aa_forget_database(s, dbid);        // the database was dropped
-aa_set_temp_owner(s, objid, owner); // temporary: never saved
+aa_set_temp_owner(s, level, objid, owner); // temporary: never saved
 
 // Savepoints.
 aa_subcommit(s, level);   // RELEASE SAVEPOINT

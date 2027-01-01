@@ -166,7 +166,10 @@ PostgreSQL.
   `insert-conflict-*`, `merge-*`: the host's, above the
   stack.
 - `tuplelock-*`, `multixact-*`, `*-keyupdate`: PostgreSQL's
-  in-tuple row locks and its `FOR KEY SHARE` and `FOR NO KEY
-  UPDATE` modes, which sm1 does not have.
-- Vacuum and freezing: sm1 has neither; its garbage collection
-  is compaction's.
+  in-tuple row locks and multixacts. sm1 now provides `FOR KEY
+  SHARE` (`SM_LOCKMODE_KS`) and `FOR NO KEY UPDATE`
+  (`SM_LOCKMODE_NKU`), tested in Family K (`k01`–`k12`).
+- Vacuum and freezing: sm1 has no freezing; its garbage
+  collection runs on compaction, in the row reaper
+  (`sm1::row_reap_pass`), and via `sm1::compact` (SQL's
+  `VACUUM`).

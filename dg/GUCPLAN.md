@@ -7,8 +7,8 @@ all of them in one operation.
 
 ## 1. State today
 
-- The build has 210 settings: 11 `INTERNAL`, 23 `POSTMASTER`,
-  36 `SIGHUP`, 2 `BACKEND`, 2 `SU_BACKEND`, 31 `SUSET` and 105
+- The build has 210 settings: 12 `INTERNAL`, 23 `POSTMASTER`,
+  39 `SIGHUP`, 3 `BACKEND`, 2 `SU_BACKEND`, 29 `SUSET` and 102
   `USERSET`.
 - Each thread builds its own table and variables with
   `InitializeGUCOptions()`.
@@ -225,7 +225,7 @@ or not. This keeps one variable's move small.
   `syslog_ident`, `syslog_sequence_numbers`,
   `syslog_split_messages`, `authentication_timeout`,
   `allow_alter_system` and `oauth_validator_libraries`. The
-  six file-logger settings are read from `pcb` under
+  six file-logger settings are read from `shmem` under
   `log.mutex` already, so they do not block the gate.
 
 ## 8. Target: three settings a day
@@ -249,7 +249,7 @@ or not. This keeps one variable's move small.
 | done | `log_line_prefix` | `elog.c` |
 | 1, done | `log_hostname`, `authentication_timeout`, `allow_alter_system` | `backend_startup.c`, `postinit.c`, `be-secure-openssl.c`, ALTER SYSTEM |
 | 2, done | `syslog_facility`, `syslog_ident`, `syslog_sequence_numbers`, `syslog_split_messages` (one snapshot) | `elog.c` |
-| 3, done | `ssl`, `oauth_validator_libraries` (into `pcb`: only the postmaster reads them) | `postmaster.c`, `auth-oauth.c` |
+| 3, done | `ssl` (into `postmaster_tcb`), `oauth_validator_libraries` (in `guc_tables.c`) | `postmaster.c`, `auth-oauth.c` |
 | 4 | Stop the session reloads; update the documents | `postgres.c`, `postmaster.c` |
 
 - Move a setting early if a change touches it first. Keep the
@@ -261,19 +261,20 @@ or not. This keeps one variable's move small.
   settings are in `shmem`: a login session reads them, and a
   reload changes them. The code that reads them is compiled out,
   so the change to it is not compiled.
-  - In `pcb`: `ssl`, `send_abort_for_crash`,
-    `send_abort_for_kill`, `oauth_validator_libraries` and the
-    `ssl_*` settings of the postmaster. `ssl_ciphers`,
-    `ssl_tls13_ciphers`, `ssl_prefer_server_ciphers` and
-    `ssl_passphrase_command*` were not "no reader": the TLS
-    context reads them.
+  - In `postmaster_tcb`: `ssl`, `send_abort_for_crash`,
+    `send_abort_for_kill` and the `ssl_*` settings of the
+    postmaster. `ssl_ciphers`, `ssl_tls13_ciphers`,
+    `ssl_prefer_server_ciphers` and `ssl_passphrase_command*`
+    were not "no reader": the TLS context reads them.
+    `oauth_validator_libraries` stays `static thread_local` in
+    `guc_tables.c` (its reader is compiled out).
   - In `shmem` as atomics: `pre_auth_delay`,
     `ssl_min_protocol_version` and `ssl_max_protocol_version`.
     A session reads these three, so they are not group 1.
 - **The gate for stopping the session reloads is met.** Step 4
   of section 6 is not done: it changes behavior and waits for
   the owner.
-- **Group 3 is mostly done.** About 130 settings read
+- **Group 3 is mostly done.** 134 settings read
   `tcb->guc.name`. The table binds them as the thread builds it
   (the table's `&tcb->guc.name`, as `tcb_init()` runs first).
   Each field starts with its boot value, as step 1 of section 5
@@ -298,9 +299,11 @@ or not. This keeps one variable's move small.
   the move adds a load of `tcb` there; that cost is not
   measured. `trace_sort` is read once for each sort event, not
   for each tuple, as an earlier note said.
-- **No setting is left as a plain `thread_local`** but
-  `config_file` and `log_timezone`, which `pcb` holds by another
-  route: `SelectConfigFiles()` and an assign hook write them.
+- **Only five settings remain as plain `thread_local`**:
+  `config_file` and `log_timezone` (which `pcb` holds via
+  `SelectConfigFiles()` and an assign hook),
+  `current_role_is_superuser`, `data_sync_retry` and
+  `oauth_validator_libraries`.
 - **`log_min_messages` and `log_min_error_statement` are in
   `pcb`**, as atomic ints. They became `PGC_SIGHUP`, so a
   session cannot `SET` them (`DG-vs-PG.md`). The postmaster

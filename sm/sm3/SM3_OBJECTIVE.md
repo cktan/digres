@@ -137,13 +137,11 @@ These are settled and drive [`SM3_DESIGN.md`](SM3_DESIGN.md).
   between the executor and sm3 is a function call and the
   shape is no longer forced
   ([`PGFORK.md`](../PGFORK.md#2-the-blocker-the-process-model) §2).
-  Settled in
-  [`../LSMINDEX.md`](../LSMINDEX.md#5-scans) §5: tuple at a time.
-  Filter pushdown, the
-  other reason for sets of rows, went when sm3 was given no
-  evaluator. Rows read by key, many in one call, are built
-  ([`../ROWSTORE.md`](../ROWSTORE.md)); a scan stays tuple at a
-  time.
+  Settled in [`../LSMINDEX.md`](../LSMINDEX.md#5-scans) §5:
+  row store scans stay tuple at a time, while Column Store scans
+  push `ty_eval` filter programs down to row-group batches
+  (`src/colstore/filter.cc`). Rows read by key, many in one
+  call, are built ([`../ROWSTORE.md`](../ROWSTORE.md)).
 - **Privacy of a catalog change until commit** — settled and
   built: a session's overlay keeps its transaction's DDL to
   itself, undone on abort and savepoint rollback, and publishes

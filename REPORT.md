@@ -2,8 +2,11 @@
 
 Updated 2026-12-19 against `93f8c785`. The original study of
 DuckDB v2.0.1 and pg_duckdb v1.2.1 is dated 2026-11-21.
-Sections 3 to 6 record that study. The current plan for a
-columnar executor is [`fx/FX_PLAN.md`](fx/FX_PLAN.md).
+Sections 3 to 6 record that study. **Historical note
+(2027-01-01):** `fx/` (scan, filter, decimal arithmetic,
+aggregates, hash joins, spill, and `dg` integration) is now
+built; see [`fx/FX_DESIGN.md`](fx/FX_DESIGN.md) and
+[`fx/FX_PLAN.md`](fx/FX_PLAN.md).
 
 ---
 

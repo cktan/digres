@@ -43,17 +43,17 @@ two need evidence before we change the storage design.
 
 ## Where secondary reads lose time
 
-The [read baseline](../bench/results/20261230-rowstore.md)
-used release build `60ec0aea` and PostgreSQL 18.6. Each
-ratio divides digres throughput by PostgreSQL throughput.
-The figures use the median of three 60-second runs.
+The [latest row store run](../bench/results/20261231-rowstore.md)
+used release build `aa62cf48` and PostgreSQL 18.6. Each ratio
+divides digres throughput by PostgreSQL throughput. The figures
+use the median of three 60-second runs.
 
 | Query | 1 client | 16 clients | 64 clients |
 | --- | ---: | ---: | ---: |
-| Primary key | 0.85 | 1.09 | 1.34 |
-| Secondary key | 0.59 | 0.78 | 0.91 |
-| Secondary range with row values | 0.43 | 0.59 | 0.66 |
-| Secondary range with count alone | 0.69 | 0.94 | 1.07 |
+| Primary key (`read-pk`) | 0.91 | 1.10 | 1.31 |
+| Secondary key (`read-sk`) | 0.60 | 0.79 | 0.91 |
+| Secondary range with row values (`read-range`) | 0.45 | 0.61 | 0.66 |
+| Secondary range with count alone (`read-ionly`) | 0.71 | 0.92 | 1.06 |
 
 The count alone omits two sums and the call to `length`.
 The last two rows cannot tell us how much coverage saves.
@@ -176,12 +176,14 @@ Never drop a version solely because a snapshot is old.
 
 ## Separate write waits from lock waits
 
-The [write runs](../bench/results/20261230-rowstore-writes.md)
-at `5849b275` supersede the original write baseline.
-At 64 clients, inserts with three secondary indexes ran
-at 1.13 times PostgreSQL's rate. The simple update workload
-ran at 1.01 times its rate. The transaction that also
-updates a teller and a branch ran at 0.83 times its rate.
+The [full row store run](../bench/results/20261231-rowstore.md)
+at `aa62cf48` (after `allow_concurrent_memtable_write=false`,
+`e8adc1db`) supersedes the earlier write runs (`5849b275`).
+digres is ahead or even on all 21 write cases. At 64 clients,
+inserts with three secondary indexes ran at 1.15 times
+PostgreSQL's rate, `simple-update` ran at 1.06 times, `pk`
+`update` ran at 1.05 times, and `tpcb-like` ran at 0.99 times
+(up from 0.83 on `5849b275`).
 
 A [single run](../bench/results/20261230-tpcb64.md) at
 `4f2b5142` found about 2.7 ms inside RocksDB writes per

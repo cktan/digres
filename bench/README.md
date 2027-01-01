@@ -18,13 +18,14 @@ environment variables are.
 
 - Use the optimized build, `dg/build/digres-release`
   (`make -C dg release -j4`): a debug build's number measures
-  the build. The scripts of `rowstore/` and `gate/perf.sh` refuse a
-  digres whose `--build` is not a release's.
+  the build. The scripts of `rowstore/` (except
+  `memory/floors.sh`) and `gate/perf.sh` refuse a digres whose
+  `--build` is not a release's.
 - Use PostgreSQL 18.6 in `../ext/pg18.6/install`, optimized,
   and its `pgbench` and `psql`: `make` builds them
   ([`../ext/Makefile`](../ext/Makefile)).
-- Data directories, instances and logs go under `bench/build/`,
-  not `/tmp`. The scripts do this.
+- Data directories, instances and logs go under `bench/build/`
+  or `bench/rowstore/build/`, not `/tmp`. The scripts do this.
 - Compare digres with PostgreSQL, not with an older digres.
 - **Let `perf` count.** A system with
   `kernel.perf_event_paranoid` above 1 refuses:
@@ -106,8 +107,8 @@ Rules for the gate:
   `-n` measures a different plan (`ISSUE.md` §2.17).
 - Compare only runs of the same length. Short runs and long
   runs differ.
-- A run with other settings (`SECS`, `REPS`, `SCALE`) is not
-  recorded.
+- A run with other settings (`SECS`, `REPS`, `WARM`, `SCALE`,
+  `SHARED_BUFFERS`) is not recorded.
 - If the gate fails, fix the change, or record the cost and ask.
   Do not raise a limit to make a run pass.
 
@@ -137,9 +138,9 @@ bench/rowstore/run.sh
 ## 4. Cost of one code path
 
 These scripts are in `micro/`, except `privcheck.sh`, which is
-in `leak/`. They start their own servers. Most count
-instructions, so the result does not change with the load on
-the machine.
+in `leak/`. They start their own servers. Three (`sortload.sh`,
+`idxopen.sh`, `privcheck.sh`) count instructions, so the result
+does not change with the load on the machine.
 
 | Script | What it measures |
 |---|---|
@@ -147,8 +148,10 @@ the machine.
 | `sortload.sh` | a `COPY` of 5,000,000 rows into a table with three indexes; the sort spills (`KIND=lsm` or `btree`) |
 | `idxopen.sh` | what 0, 1, 4 or 16 secondary indexes cost a statement that uses none of them |
 | `rocksdb-insert.cc` | what an insert and commit cost in RocksDB alone |
+| `rocksdb-multiget.cc` | what RocksDB `MultiGet` costs on scattered rows across table settings |
 | `tupdecode.sh` | the decode of a row in memory, no scan: 100,000 tuples of 100 columns, by sm2's codec and by PostgreSQL's own deform code; in ns a row, so it needs an idle machine |
 | `colcursor.sh` | scans of a column store table, with a qual the row cursor pushes into its filter and the same qual it cannot push |
+| `leak/privcheck.sh` | what a privilege check costs in instructions, digres against PostgreSQL |
 
 `colcursor.sh` compares a scan of digres with itself, as it
 asks what the filter saves, not how digres stands against

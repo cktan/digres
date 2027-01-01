@@ -49,7 +49,7 @@ primary adds the 1,000 sums, and the rows of the delta store.
 | how columnar execution joins digres | a columnar subtree inside PostgreSQL's plan, grown from the bottom: scan, filter and projection, then aggregation, then hash join | a scan pushdown alone, with every node above row by row; a second executor for whole queries |
 | where execution runs | in the primary, or on workers beside the ring's nodes | always on the primary |
 | where the columnar operators live | `fx/`, a new top-level part, outside dg; it links no PostgreSQL, no sm1 and no RocksDB | in dg's executor; a level of sm; ty |
-| what a worker links | `fx`, ty (whose chunk reads a CG, section 7), zstd, an HTTP library | sm2 whole; a reader library cut out of sm2 |
+| what a worker links | `fx`, `ty` (whose chunk reads a CG, section 7), `sm0` (for spill files), zstd, an HTTP library | sm2 whole; a reader library cut out of sm2 |
 | the CG cache | distcache's ring; each node caches CG files on its local disk | a cache on the primary alone; a shared cache tier read over the network |
 | how an RG's CGs land on one node | the caller's placement hash, one for each RG, kept in the cache path `cache/_<8 hex>/<bucket>/<key>` ([distcache-cpp issue 1](https://github.com/cktan/distcache-cpp/issues/1)) | a hash of a key's prefix; an RG in one S3 object |
 | how a worker reads a CG | from the file in its node's cache directory, by `ty_chunk_open`; through the node's `GET` on a miss | over HTTP each time |
@@ -145,7 +145,8 @@ to read one, and no sm2, no sm1, no RocksDB and no ICU. To
 filter or sort text of an ICU collation, a worker needs collation
 in ty: `../sm/NEXT.md` section 3.
 
-What a column of a type adds stays in sm2 (`sm2/src/col/cg.cc`):
+What a column of a type adds stays in sm2
+(`../sm/sm2/src/col/cg.cc`):
 
 - the keys of its values, by `sm2`'s type table;
 - the version of its collation;
@@ -183,12 +184,14 @@ These hold now, so that the steps above stay possible:
   `tyvec_dict_mark`.
 - ty's chunk, which decodes a CG to vectors (`ty_chunk_vec`,
   `../sm/COLDECODE_PLAN.md`): section 7.
-- `fx`'s core (`FX_DESIGN.md`): a plan, a source of batches,
-  and a pipeline of scan, filter and ungrouped aggregation on
-  ty's vectors, with tests. Section 6's stage 1 and part of
-  stage 2 run on it. dg calls it for one statement shape
-  (`FX_DESIGN.md` section 9), over an int4 source on sm.
-- Nothing else of section 6.
+- `fx`'s core (`FX_DESIGN.md`): a plan text compiler, a source of
+  batches, scan, filter, computed columns (`calc`), decimals
+  (`d64`/`d128`), ungrouped and grouped aggregation with 16-file
+  spill (`SPILL_PLAN.md`), and six hash join kinds with spill
+  (`JOIN_PLAN.md`). In `dg/`, `fx_scan.c` runs single-table
+  aggregates (with multi-column `GROUP BY`, `avg`, decimals and
+  zonemap bounds) and two-table inner join aggregates.
+- Remote fragments (section 6 step 5) are not built yet.
 
 ## 10. Open questions
 

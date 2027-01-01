@@ -22,7 +22,7 @@ The files, their expected output and `pg_regress` are those of
 the PostgreSQL 18 tree built in `$PG18_SRC` (`../../../ext/pg18.6`);
 `pg_regress` and the harness run that tree's `psql`.
 
-- One server, on a data directory `initdb` makes in
+- One server, on a data directory `build/digres --init` makes in
   `build/test/regress`, its socket in a short directory under
   `/tmp`, as a socket path over 107 bytes cannot be bound.
 - Each file runs alone, in a database made for it: the last

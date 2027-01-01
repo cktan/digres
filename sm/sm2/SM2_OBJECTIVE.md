@@ -304,8 +304,9 @@ sm3's indexes that feel them most.
   table keyed by `_id` never needs
   rewriting, and one keyed by a primary key under a collation
   is rewritten ([`../CLUSTER.md`](../CLUSTER.md#8-a-rewrite) §8).
-  The refusal is still the
-  default and the rebuild a command someone chooses to run.
+  (As noted above, `cat_open()` now logs a warning instead of
+  refusing by default; `sm2::collation_open()` still refuses
+  when given a non-empty expected version.)
 
 - **Non-deterministic collations.** Equal keys are not
   byte-equal under them, which is what unique indexes rest on.

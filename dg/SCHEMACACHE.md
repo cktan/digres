@@ -7,12 +7,15 @@ version check after a lock (900 to 100), statistics rows (about
 session), size estimates (2,400 to 900), and sm3's table open
 (3,400 to 1,800). A point read is at about 110,000 user
 instructions to PostgreSQL's 107,000-108,500, from 122,400; its
-latency and CPU time a query are now below PostgreSQL's.
+latency and CPU time a query dropped below PostgreSQL's in that
+run. On the 2026-12-31 row store suite
+([results](../bench/results/20261231-rowstore.md)), `read-pk`
+is 0.91x PostgreSQL at 1 client and 1.10x to 1.31x at 16 and
+64 clients.
 
 A point read, one row by its key, `select c1 from wide_mixed
-where id = :k` on the old bench's million rows
-(`../bench/old/DESIGN.md`;
-`../bench/queries/q0-pkget.sql` is the same shape),
+where id = :k` on the removed old bench's million rows
+(`git show 64493dd9:bench/old/DESIGN.md`),
 runs 16,000 more instructions in digres than in PostgreSQL, and
 nearly all of them go to asking sm, in every transaction, what
 the schema is: which table a name means, what its definition and
@@ -41,8 +44,8 @@ one number sm gives it, the catalog's epoch.
 ## 1. Why
 
 Instructions a query, in thousands, sampled every 100,000
-instructions over 20,000 point reads, on
-`../bench/old/run.sh`'s loaded data (release builds, 2026-10-25):
+instructions over 20,000 point reads, on the removed
+`bench/old/run.sh`'s loaded data (release builds, 2026-10-25):
 
 | | PostgreSQL | digres | gap |
 | --- | --- | --- | --- |

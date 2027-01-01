@@ -52,12 +52,13 @@ The suite is in six families:
   its expected output gives.
 
 These counts are as of the audit, 109 scripts
-([`AUDIT.md`](AUDIT.md)
-dates it). The suite has 122 now, in eight families: A runs
-to `a19`, C to `c36`, E to `e07`, F to `f11`, family G
-(`g01`, `g02`) holds a key's versions
-([`MVCC.md`](MVCC.md#7c-family-g--a-keys-versions) §7c), and
-family H (`h01`–`h06`) table locks (§7d).
+([`AUDIT.md`](AUDIT.md) dates it). The suite has 154 now, in
+ten families: A runs to `a19`, C to `c39`, E to `e07`, F to
+`f11`, family G (`g01`–`g04`) holds a key's versions
+([`MVCC.md`](MVCC.md#7c-family-g--a-keys-versions) §7c),
+family H (`h01`–`h08`) table locks (§7d), family S (`s01`–`s13`)
+row-group/seal scenarios (§7e), and family K (`k01`–`k12`)
+`KS`/`NKU` row locks (§7f).
 
 ---
 

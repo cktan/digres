@@ -17,8 +17,8 @@ ALTER TABLE t ALTER COLUMN a TYPE text;  -- the key: rows re-keyed
 ALTER TABLE t ALTER COLUMN c TYPE int8;  -- the default re-cast
 ```
 
-Today digres refuses every `ALTER COLUMN TYPE`:
-`smstore_alter_table()` lets the subcommand through to no
+Before step 378 digres refused every `ALTER COLUMN TYPE`:
+`smstore_alter_table()` let the subcommand through to no
 handler.
 
 ---
@@ -136,7 +136,7 @@ same type code, or `text` and `varchar`.
 - **sm**: sm3's unit tests, a converter of the test's own: a
   plain column, a key column re-keyed and a duplicate found, a
   converter's error, the record alone (§4), an abort.
-  `rel/test`, the same through `sm.h`, if `rel` can name a
+  `../sm/rel/test`, the same through `sm.h`, if `rel` can name a
   converter; if not, the reason stated.
 - **dg**: `test/slt/alter_type.test`, §5's cases, PostgreSQL
   18's results; `server.sh`, a crash before the commit;
@@ -193,8 +193,10 @@ same type code, or `text` and `varchar`.
   digres rewrites the rows, each value unchanged.
 - **A prepared statement** whose result type changed fails as
   PostgreSQL's does: `cached plan must not change result type`.
-- **A generated column** does not arise: digres refuses
-  `GENERATED ALWAYS AS` at CREATE TABLE.
+- **A generated column** was added later (step 415,
+  [`../sm/GENERATED.md`](../sm/GENERATED.md)): `smstore.c`
+  refuses altering a column a generated column reads, and
+  refuses `ALTER COLUMN TYPE` of a generated column.
 - **A key duplicated by the cast** is reported as PostgreSQL
   reports it, `Key (test)=(0) is duplicated.`: `dup_key()` reads
   the row from the old store, and gives the column's value as

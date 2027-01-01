@@ -140,8 +140,8 @@ no level: the C wrapper, in the root's `include/` and `src/`.
 
 The wrapper goes into `build/libsm.a`. An `ar` script bundles
 every level's objects with the wrapper's into that one archive.
-So PostgreSQL links one archive, plus RocksDB, ICU and the C++
-runtime, and never learns that the stack has levels.
+So PostgreSQL links one archive, plus `ty`, RocksDB, ICU and the
+C++ runtime, and never learns that the stack has levels.
 
 The test driver in `rel/` drives the C wrapper. It tests the
 relational engine against `libsm.a`, with Janet test scripts.
@@ -180,7 +180,7 @@ says that nothing turns them off.
 | sm0 | built and tested: the error state, the log hook, the general-purpose helpers and the system services (`sm0/include/sm_sys.h`, [`sm0/INTERRUPT.md`](sm0/INTERRUPT.md)). Its C++ interface is `sm0/include/sm0.h`. [`sm0/README.md`](sm0/README.md) describes it |
 | sm1 | built and tested. Its C++ interface is `sm1/include/sm1.h`. The design of record is [`sm1/SM1_DESIGN.md`](sm1/SM1_DESIGN.md) |
 | sm2 | built: its types, key encoding, tuple codec, row and index relations, and TOAST. Its C++ interface is `sm2/include/sm2.h`. The design of record is [`sm2/SM2_DESIGN.md`](sm2/SM2_DESIGN.md) |
-| sm3 | being built. Built: its catalog ([`CATALOG.md`](CATALOG.md)), object mapping, index maintenance through table-level writes, and the concurrent index build with its background workers, including partial and expression indexes; statistics ([`STATISTICS.md`](STATISTICS.md#9-the-design) §9); TOAST (§3.4 there); and bulk load into an empty table ([`BULKLOAD.md`](BULKLOAD.md)). Constraints are settled: sm3 enforces `NOT NULL`, and the host the rest (§5). Its C++ interface is `sm3/include/sm3.h`. The order of work is in [`sm3/SM3_DESIGN.md`](sm3/SM3_DESIGN.md#4-structure) §4, and what is left in [`NEXT.md`](NEXT.md) |
+| sm3 | built: its catalog ([`CATALOG.md`](CATALOG.md)), object mapping, index maintenance through table-level writes, LSM and B-tree indexes, the concurrent index build with its background workers (including partial and expression indexes), Column Store ([`COLSTORE.md`](COLSTORE.md)), views, sequences, foreign keys, namespaces, temporary tables, CHECK and generated columns, statistics ([`STATISTICS.md`](STATISTICS.md#9-the-design) §9), TOAST, and bulk load into an empty table ([`BULKLOAD.md`](BULKLOAD.md)). Its C++ interface is `sm3/include/sm3.h`. The order of work is in [`sm3/SM3_DESIGN.md`](sm3/SM3_DESIGN.md#4-structure) §4, and what is left in [`NEXT.md`](NEXT.md) |
 | top level | built: `include/sm.h` over sm1, sm2 and sm3, with `src/sm.cc`. A row is read and written through an open table (`sm_tbl_*`), found by the table's oid from `sm_cat_*`. The heap-level and index-level calls that took a store id and a relid are gone. The `rel` driver runs on it |
 
 **Why sm1 was built first, and alone.** sm1 is usable without

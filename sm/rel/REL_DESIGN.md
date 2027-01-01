@@ -78,9 +78,9 @@ tables and indexes have names. A table or an index manages its
 
 ### 3.1 Data Types
 
-`rel` supports every frozen type that
+`rel` supports 17 of the 19 frozen types that
 [`sm2/TYPE.md`](../sm2/TYPE.md) defines and `sm_type(code)`
-exposes:
+exposes (all except `bpchar` and `name`):
 
 | Keyword | Code | sm2 Type | Description |
 | --- | --- | --- | --- |
@@ -212,7 +212,7 @@ Every statement in `rel` maps to one or more `sm_` functions in
 | `rel` Statement | `include/sm.h` Function | Description |
 | --- | --- | --- |
 | `(env-init path)` | `sm_init(path)` | Initializes home dir |
-| `(env-attach path)` | `sm_attach(path, &env)` | Attaches home dir |
+| `(env-attach path [opts])` | `sm_attach(path, &env, opt)` | Attaches home dir (`:toast`, `:cache-bytes`) |
 | `(env-detach [:force true])` | `sm_detach(env, force)` | Detaches home dir |
 | `(db-create name [opts])` | `sm_mkdb(env, name, opt)` | Creates database |
 | `(db-drop name)` | `sm_rmdb(env, name)` | Drops database |
@@ -582,7 +582,7 @@ code read with `(sm:errname)`, as in the example above.
 ## 6. Architecture of the `rel` Interpreter
 
 `rel` is written in standard C++20. It links `build/libsm.a`,
-and `libjanet`, its one dependency outside the stack.
+`ty`, RocksDB, ICU, and `libjanet`.
 
 ```
 +-------------------------------------------------------------+

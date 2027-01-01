@@ -40,8 +40,8 @@ option, the injection points' (§2). The lock manager is gone
 **Done** ([`WORKNOTE.md`](WORKNOTE.md) steps 173 and 211). A
 structure the
 threads share is a field of `shmem_t`
-(`utils/control_block.h`), made by the postmaster, or a
-standalone backend, before the first thread starts:
+(`utils/control_block.h`), made by the postmaster before the
+first thread starts:
 `CreateSharedMemoryAndSemaphores()` (storage/ipc `ipci.c`)
 makes the session registry, the advisory lock table and, with
 the build option, the injection points'. A session thread

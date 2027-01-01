@@ -6,10 +6,11 @@ interface in `include/ty.h`. sm calls it, and digres calls it.
 
 ```
 make -j4         build build/libty.a and the test binary
+make build/libty-release.a   release archive (-O2 -DNDEBUG)
 make test        build, and run the tests in test/
 make tsan        the tests under the thread sanitizer
 make clean       remove build/
-make format      clang-format src/ and test/
+make format      clang-format src/, test/ and include/
 ```
 
 It needs a C++20 compiler and zstd (`libzstd-dev`), which a

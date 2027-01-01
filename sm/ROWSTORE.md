@@ -1777,7 +1777,7 @@ on is here.
   `std::bad_alloc` passes through sm2 unchanged, and sm2 catches
   nothing. A type's `cmp` and `hash` have no error to return, so
   they must not allocate.
-- **The interface is `include/sm2.h`, in `namespace sm2`.**
+- **The interface is `sm2/include/sm2.h`, in `namespace sm2`.**
 - **Every column is in the tuple.** An encoded key is an ordering
   device, not storage, so an indexed column is written twice:
   encoded in the index, native in the tuple. So `key_encode`

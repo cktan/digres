@@ -283,7 +283,7 @@ one of three things:
 | Mechanism | Held | Used for |
 | --- | --- | --- |
 | an uncommitted version | to the transaction's end | every write of a key (§5.1) |
-| a lock-table entry, in Gray's five modes | to the transaction's end | `FOR UPDATE`, `FOR SHARE`, table locks, and order on what is not written |
+| a lock-table entry, in Gray's five modes plus `KS` and `NKU` | to the transaction's end | `FOR UPDATE`, `FOR NO KEY UPDATE`, `FOR SHARE`, `FOR KEY SHARE`, table locks, and order on what is not written |
 | a latch on a key | inside one call | making check-then-put one step |
 
 A wait on a lock-table entry or on a writer is part of deadlock

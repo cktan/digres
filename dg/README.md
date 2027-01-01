@@ -17,18 +17,22 @@ it. What runs so far, each a step of
   `bool`, the integers and floats, `numeric` as sm's
   decimals, `text`, `varchar`, `char(n)`, `name`, `bytea`,
   `date`, `time`, `timestamp`, `timestamptz`, `interval` and
-  `uuid`; with NOT NULL, DEFAULT, PRIMARY KEY, UNIQUE and
-  FOREIGN KEY, SERIAL and identity columns, and indexes on
-  them, partial and expression ones too;
+  `uuid`; with NOT NULL (including named constraints), CHECK,
+  DEFAULT, generated columns, PRIMARY KEY, UNIQUE and FOREIGN
+  KEY, SERIAL and identity columns, and indexes on them,
+  partial and expression ones too;
+- column store tables (`WITH (storage = columnar)`) and the
+  `fx` columnar executor for simple aggregates and joins;
 - a column's update default, `DEFAULT x ON UPDATE`, digres's
   own ([`ONUPDATE.md`](ONUPDATE.md));
-- ALTER TABLE's ADD, DROP and RENAME, a primary key and a
-  unique constraint among them, and CREATE TABLE AS;
+- ALTER TABLE's ADD, DROP, ALTER COLUMN TYPE and RENAME, a
+  primary key and a unique constraint among them, and CREATE
+  TABLE AS;
 - views, temporary ones too;
 - temporary tables, with ON COMMIT;
 - sequences;
-- SELECT ... FOR UPDATE and FOR SHARE, with NOWAIT and SKIP
-  LOCKED;
+- SELECT ... FOR UPDATE, FOR NO KEY UPDATE, FOR SHARE and
+  FOR KEY SHARE, with NOWAIT and SKIP LOCKED;
 - INSERT ... ON CONFLICT, DO NOTHING and DO UPDATE;
 - INSERT, UPDATE and DELETE, with RETURNING; TRUNCATE; COPY
   to and from a table, into an empty one as a bulk load from
@@ -38,8 +42,8 @@ it. What runs so far, each a step of
   BY;
 - transactions and savepoints at READ COMMITTED, REPEATABLE
   READ and SERIALIZABLE, which are sm's;
-- roles, with owners and GRANT and REVOKE, kept in the database
-  `pg_global` ([`../aa/ROLE.md`](../aa/ROLE.md));
+- roles, with owners, GRANT, REVOKE and TLS, kept in the
+  database `pg_global` ([`../aa/ROLE.md`](../aa/ROLE.md));
 - ANALYZE, and the planner reading its statistics;
 - psql's `\d` commands, on catalog relations made from sm's
   catalog and the rows compiled in
@@ -47,7 +51,8 @@ it. What runs so far, each a step of
 
 `make -j4` generates what is generated, compiles every file as
 strict C++ with no `-fpermissive`, and links `build/digres`
-with `../sq` and `../sm`. The server has no catalog tables:
+with `../sq`, `../ty`, `../fx`, `../aa`, `../sm` and RocksDB.
+The server has no catalog tables:
 its catalog is being replaced, not created
 ([`../sm/PGFORK.md`](../sm/PGFORK.md)
 §10).
@@ -85,6 +90,12 @@ its catalog is being replaced, not created
 - [`PKDDL.md`](PKDDL.md): primary keys and unique constraints
   added and
   dropped; built.
+- [`ALTERTYPE.md`](ALTERTYPE.md): `ALTER COLUMN TYPE`, key
+  columns among them; built.
+- [`GUCPLAN.md`](GUCPLAN.md): moving GUC settings into the
+  control blocks.
+- [`DUCKPLAN.md`](DUCKPLAN.md): differential testing against
+  DuckDB's SQL tests.
 - [`test/pgregress/README.md`](test/pgregress/README.md):
   PostgreSQL 18's regression
   files, ported to digres.
@@ -96,8 +107,8 @@ its catalog is being replaced, not created
 
 `Makefile` builds the whole tree, with the rules in it and the
 generated sources. A file that is not compiled is named in the
-`SKIP` list of `Makefile`, with the reason beside it. The TLS and
-GSSAPI files are the ones waiting on a decision.
+`SKIP` list of `Makefile`, with the reason beside it. TLS is
+built (OpenSSL is always linked); GSSAPI files stay in `SKIP`.
 
 Two tools made the C compile as C++, and are kept for the code
 still to come from PostgreSQL: `src/tools/cxx_keywords.py`
@@ -168,8 +179,8 @@ what was cut to get here. What does not work yet fails with an
 error: a statement that still looks in a catalog table, and
 what a table in sm does not take, such as a column of another
 type, MERGE.
-`make test` starts a server and connects with `psql`, if there
-is one on the path.
+`make test` starts a server and connects with `ext/pg18.6`'s
+`psql`, which `Makefile` puts first on `PATH`.
 
 ## Where it came from
 
@@ -193,8 +204,9 @@ to travel with the code.
   tests, the documentation, and every client: `libpq` and `psql`
   came with the copy and were removed, since PostgreSQL's own
   `psql` speaks to digres as it is.
-- The time zone compiler `zic` and the time zone data: the
-  server reads the system's, in `/usr/share/zoneinfo`.
+- The time zone compiler `zic` and the time zone data files:
+  `ty/` compiles the IANA time zone data into the binary
+  ([`../ty/TZDATA.md`](../ty/TZDATA.md)).
 - From the server: the catalog bootstrap (`bootstrap`), full-text
   search (`snowball`, `tsearch`, and the `tsvector` and `tsquery`
   types), the JIT, replication and base backup, and the index

@@ -68,8 +68,8 @@ and valgrind can run `rel` to the end.
 
 ## 4. Tips
 
-- Use the release build of `rel`: the debug build in
-  `sm/build/rel` is `-O0` and may be stale. Build:
+- Use the release build of `rel`: with `DEBUG=1`, `sm/build/rel`
+  is `-O1 -g` with assertions. Build a separate release copy:
 
       make -C sm -j4 BUILD=build/release \
         OPTFLAGS='-O3 -DNDEBUG' build/release/libsm.a
@@ -87,8 +87,9 @@ and valgrind can run `rel` to the end.
 
 - `leakrel.rel`, one table, 600,000 updates: PSS rose 4.5 MB per
   20,000 updates, then fell 40 MB in one step.
-- `leakrel2.rel`, two tree indexes and 9 sessions, 2.4 M
-  updates: PSS rose from 83 to 207 MB in steps, no drop.
+- `leakrel2.rel`, two tree indexes and 5 worker sessions
+  (`ROUNDS=120`, 2.4 M updates): PSS rose from 83 to 207 MB in
+  steps, no drop.
 - With 1 KB rows (`PAD=1000`): drops at 1 M updates; the second
   floor was 40 MB over the first, not settled.
 - Valgrind memcheck, 12,000 updates: 0 bytes lost at exit.

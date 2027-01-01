@@ -1159,12 +1159,14 @@ replaces CURR anyway.
 - **The reader's push.** The reader loads the cached W (§13.5),
   one relaxed atomic load, on each read of a key with a `prev`.
   It hashes the key and loads a word of the queue's filter only
-  for a settled key. Its cost on a point read (`q0`), where
-  parity with PostgreSQL is the target, is measured before it is
-  merged.
-- **Whether the threads' reap is needed.** The threads earn their
-  row copies only if a large store holds much OLD garbage under
-  RocksDB's own compactions. Measure that first (§13.2).
+  for a settled key.
+- **Whether the threads' reap is needed.** Measured on
+  `tpcb-like` on 2027-01-01
+  ([results](../bench/results/20270101-reaper-tpcb.md)):
+  switching row hints off raised throughput 2.5% at 64 clients
+  and cut CPU 2.5%, with no change in device bytes or 5-minute
+  DB size. A read-heavy mix is still to be measured
+  ([`MIN_OLD_WTS_PLAN.md`](../MIN_OLD_WTS_PLAN.md)).
 - **A budget on a busy system.** Each reaped key writes its row
   again, and a row pass takes the whole queue. The btree reaper
   bounds a busy system's pass to 100 pages a second

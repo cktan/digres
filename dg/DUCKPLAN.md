@@ -42,7 +42,7 @@ All new files are in `dg/test/duck/`:
 | `duck.sh` | starts both servers, fetches the files, runs them, prints the summary |
 | `duckrun.cc` | the differential runner, a libpq client |
 | `known.txt` | differences reviewed and accepted: `FILE:LINE reason` |
-| [`README.md`](README.md) | how to run it, and how to read its report |
+| [`test/duck/README.md`](test/duck/README.md) | how to run it, and how to read its report |
 | `selftest/` | small `.test` files that prove the runner works |
 
 `duck.sh` compiles `duckrun.cc` itself, into `dg/build/duckrun`,

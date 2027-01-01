@@ -1259,7 +1259,8 @@ triggers, so a table with one is inserted row by row.
 `ExecInsert()` hands each row to `smstore_load()`, and
 `ExecModifyTable()` ends the load, before the statement triggers,
 when its rows are done. A duplicate key fails there, at the end
-of the statement, with PostgreSQL's error. Only one table is
+of the statement, with sm's `key already exists` error
+([`NEXT.md`](NEXT.md) §2). Only one table is
 loaded at a time in a session: a statement that inserts into a
 second table while a load is open inserts that table's rows one
 by one.

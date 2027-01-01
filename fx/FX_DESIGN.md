@@ -234,8 +234,8 @@ its notice.
 | refused | `sum` of int8 (a numeric) and floats; `min` and `max` of bool; keys of floats and of decimals |
 
 A float's `sum` waits: it must add in PostgreSQL's order and
-raise its overflow. An int8's `sum` is a numeric in
-PostgreSQL, so it waits for ty's decimal.
+raise its overflow. An int8's `sum` returns a `numeric` in
+PostgreSQL (`d128`) and is not wired in `fx` yet.
 
 ## 6. What comes next
 
@@ -424,11 +424,14 @@ SELECT [k,] agg(...) FROM a JOIN b ON a.x = b.y [AND ...]
 ```
 
 The planner takes it when all of these hold. The `FROM` list is
-two tables and inner joins only. Each condition is an equality
-of one integer column of each table (the key, of one type), or a
-qual of one table, as above. The columns of the aggregates and of
-the key may come from either table. A statement of another shape
-stays on PostgreSQL's executor.
+two tables and inner joins only. Each join condition is an
+equality of one integer column of each table (of one type).
+Each table may have at most one integer qual (no `date`,
+`decimal64` or multi-qual `AND` on a table in the join path),
+and `GROUP BY` takes at most one integer or `bool` key.
+Aggregates exclude `decimal64` and `avg`. The columns of the
+aggregates and of the key may come from either table. A
+statement of another shape stays on PostgreSQL's executor.
 
 1. **Pipeline.** Each table is an sm scan. If the table has a
    qual, an fx execution of the qual is over the scan. Then
@@ -442,8 +445,9 @@ stays on PostgreSQL's executor.
    the estimates are equal. The estimate is good only after
    `ANALYZE`. A wrong choice costs speed, as the build side may
    spill, and never the answer.
-3. **Memory.** The join and the aggregate each have fx's limit,
-   and the spill hooks of the aggregate.
+3. **Memory.** The join and the aggregate each take half of
+   fx's memory limit (`scan_memory() / 2`), and share the spill
+   hooks of the aggregate.
 4. **EXPLAIN.** The node is `Custom Scan (FX colstore join
    aggregate)`. It shows `FX probe table` and `FX build table`.
 5. **Plan.** The node has no one table: its `custom_relids` are
@@ -461,13 +465,14 @@ Errors cross the boundary with care:
   a SQLSTATE: a range error to 22003, a division by zero to
   22012.
 
-The test is `dg/test/fx_scan.sh`. It runs 47 statements with
+The test is `dg/test/fx_scan.sh`. It runs 67 statements with
 fx off and on, at a `work_mem` of 64 kB so that the groups
-spill, and compares them. It checks which take the path, and
+spill, and compares them (along with `fx_decimal.sh` and
+`fx_log_cancel.sh`). It checks which take the path, and
 checks visibility and concurrent sessions. It was checked
 by changing `>=` to `>` in the scan: the test then failed.
 
-A section of the test is for the join. It runs 37 statements on
+A section of the test is for the join. It runs 39 statements on
 the column store tables and on their row store twins, and
 compares them: the tables in both orders, a qual on either table,
 a key of either table, two keys, `USING`, a self join, nulls,

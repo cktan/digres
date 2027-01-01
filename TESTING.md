@@ -105,8 +105,8 @@ change to one runs the tests of that one:
   code that its tests do not reach. Before a merge into `main`,
   run every test, with no option.
 
-The test binaries of sm's levels and of aa do not sync files
-(`ext/doctest/doctest_nosync.h`): their `fsync()` and
+The test binaries of `sm1`, `sm2`, `sm3` and `aa` do not sync
+files (`ext/doctest/doctest_nosync.h`): their `fsync()` and
 `fdatasync()` return at once. A power loss is not a thing a
 test can make, and the syncs of a RocksDB create and open were
 more than half of the time of these tests. To sync for real, set
@@ -127,11 +127,14 @@ ends; a run that crashed or hangs leaves it naming its test
 with the one copy of doctest.h.
 
 ```
-cat sm/*/build/*.active aa/build/*.active sq/build/*.active 2>/dev/null
+cat ty/build/*.active sm/*/build/*.active aa/build/*.active \
+    sq/build/*.active fx/build/*.active 2>/dev/null
 ```
 
 What each is:
 
+- **ty**: unit tests of the SQL type operations, chunk files
+  and vector evaluator (`ty/test`).
 - **sm**: each level's unit tests (`sm/smN/test`), the
   isolation scenarios of sm1's concurrency control
   (`sm/sm1/mvcc`, its specification: change one only with
@@ -141,6 +144,8 @@ What each is:
   `sq/test`; `make -C sq corpus-test` checks it over
   PostgreSQL's regression SQL.
 - **aa**: its unit tests.
+- **fx**: unit tests of the columnar executor, hash groups,
+  hash joins and spill files (`fx/test`).
 - **dg**: the `.sql` files of `dg/test`, alone and in eight
   sessions; `initdb`; `server.sh`, a server driven by `psql`; the
   sqllogictest files of `dg/test/slt`, whose results are
@@ -163,11 +168,15 @@ Run on their own, outside `make test`:
 | Command | What it runs |
 | --- | --- |
 | `make -C dg -j4 slt` | every sqllogictest file, `select5.test` too |
+| `make -C dg -j4 slt-corpus` | the extended SQLite sqllogictest corpus |
 | `dg/test/slt.sh FILE...` | some of them; `--pg18` runs them on PostgreSQL 18 instead |
 | `make -C dg -j4 pgregress` | the ported regression files alone |
 | `make -C dg -j4 isolation` | PostgreSQL 18's isolation specs, against `dg/test/isolation_specs.txt`; for any change to locks or waits; ten minutes |
 | `make -C dg -j4 regress` | PostgreSQL 18's whole regression suite, unported: only measures what is missing |
+| `make -C dg -j4 leaks` | the server under valgrind on `dg/test/leaks.sh` |
 | `DEBUG=1 make -C sm -j4 asan` | the unit tests and scenarios of sm under the address and UB sanitizers; for any change to how sm owns or reads memory; three minutes, and five more to build it first |
+| `DEBUG=1 make -C aa -j4 asan` | aa's unit tests under the address and UB sanitizers |
+| `DEBUG=1 make -C fx -j4 asan` | fx's unit tests under the address and UB sanitizers |
 | `make -j4 tsan` | the TSan build and its tests; for any change to threads, latches, locks or shared state |
 
 A test opens with a one-line synopsis and numbered steps.

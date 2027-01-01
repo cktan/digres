@@ -27,7 +27,8 @@ the level is for.
   level uses snapshot isolation. SERIALIZABLE adds SSI
   (serializable snapshot isolation).
 - **Locks:** row locks and object locks in Gray's five modes,
-  with deadlock detection.
+  plus row modes `KS` (`FOR KEY SHARE`) and `NKU` (`FOR NO KEY
+  UPDATE`), with deadlock detection.
 - **Pages:** a buffer pool of 4 KB frames, for the B-tree Indexes
   of the levels above.
 - **Durability:** real 2PC with a durable prepare record, and
@@ -47,7 +48,9 @@ sm1, and sm1 has no secondary index
 | Dependency | What sm1 takes from it |
 | --- | --- |
 | RocksDB | column families, atomic write batches, the WAL and compaction; sm1 installs its own comparator, prefix extractor, compaction filter, file system and listeners |
-| `../sm0` | the error state and the log hook, which `sm1.h` brings into `namespace sm1`; the codec, defer blocks and `format_into`; the vendored doctest; the system services of `sm_sys.h` |
+| `../sm0` | the error state and the log hook, which `sm1.h` brings into `namespace sm1`; the codec, defer blocks and `format_into`; the system services of `sm_sys.h` |
+| `../../ext/doctest` | the vendored doctest test framework |
+| `../../ty` | thread allocator hook (`ty_set_alloc`) and transaction clock (`ty_set_xact_clock`) |
 | `../include` | the stack's shared headers: `sm_error.h`, `sm_lock.h`, `sm_options.h` |
 
 sm1 includes nothing from the levels above it. It is usable
@@ -57,12 +60,12 @@ alone, because an MVCC key-value store is a complete product.
 
 | Module | Document | Summary | Code in `src/` |
 | --- | --- | --- | --- |
-| Database Manager | [`../DBMGR.md`](../DBMGR.md) | environments, databases, sessions, stores and their column families; the WAL, recovery, the store catalog | `env.cc`, `db.cc`, `session.cc`, `catalog.cc`, `walfs.cc`, `recover.cc` |
+| Database Manager | [`../DBMGR.md`](../DBMGR.md) | environments, databases, sessions, stores and their column families; the WAL, recovery, the store catalog, file sets | `env.cc`, `db.cc`, `session.cc`, `catalog.cc`, `walfs.cc`, `recover.cc`, `fileset.cc`, `error.cc` |
 | Transaction Manager | [`../XCTMGR.md`](../XCTMGR.md) | timestamps, snapshots, isolation levels, savepoints, SSI, commit, the commit cache, 2PC | `xct.cc`, `ssi.cc` |
 | Lock Manager | [`../LOCKMGR.md`](../LOCKMGR.md) | row and object locks, deadlocks, what a write does when it meets another writer | `lockmgr.cc`, `locktab.cc` |
 | Buffer Manager | [`../BUFMGR.md`](../BUFMGR.md) | the pool of 4 KB frames that holds B-tree Index pages; a pin is also a latch | `bufpool.cc`, `page.cc` |
 | Row Store | [`../ROWSTORE.md`](../ROWSTORE.md) | versions in a store: the write path, the read path, chains and pins; the row key and the tuple relation above sm1 | `access.cc`, `chain.cc`, `version.cc`, `pin.cc` |
-| Garbage Collector | [`../GC.md`](../GC.md) | reclaims dead versions, tombstones, dropped stores and status records, on RocksDB compaction | `gc.cc` |
+| Garbage Collector | [`../GC.md`](../GC.md) | reclaims dead versions, tombstones, dropped stores and status records, on RocksDB compaction and in the row reaper | `gc.cc`, `hintq.cc` |
 | Sequence | [`../SEQUENCE.md`](../SEQUENCE.md) | sm1's named counters, the way any level gets unique ids | `seq.cc` |
 
 Three designs span levels, and start in sm1:
@@ -73,7 +76,7 @@ Three designs span levels, and start in sm1:
 | [`../BULKLOAD.md`](../BULKLOAD.md) | bulk load | `load.cc` |
 | [`../STATISTICS.md`](../STATISTICS.md) | statistics | `stats.cc`, `memcount.cc` |
 
-Three documents in `mvcc/` cover isolation:
+Five documents in `mvcc/` cover isolation:
 
 - [`mvcc/MVCC.md`](mvcc/MVCC.md) is the specification of
   isolation, as a table of scenarios.
@@ -81,6 +84,9 @@ Three documents in `mvcc/` cover isolation:
   PostgreSQL's isolation suite.
 - [`mvcc/DRIVER.md`](mvcc/DRIVER.md) describes the scenario
   driver and its language.
+- [`mvcc/AUDIT.md`](mvcc/AUDIT.md) and
+  [`mvcc/REPORT.md`](mvcc/REPORT.md) record the audit of the
+  isolation suite.
 
 ## 4. Structure
 
@@ -123,6 +129,7 @@ the new transcripts as expected, without the user's approval
 ```
 DEBUG=1 make -j4 test    unit tests, scenarios, examples
 make asan                unit tests, scenarios, under the address and UB sanitizers
+make tsan                row reaper tests under the thread sanitizer
 ```
 
 `make test` runs:

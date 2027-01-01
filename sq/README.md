@@ -10,7 +10,7 @@ make test        build, and run the tests in test/
 make corpus-test check sq over PostgreSQL's regression SQL
 make tsan        the unit tests under the thread sanitizer
 make clean       remove build/
-make format      clang-format src/ and test/
+make format      clang-format src/, test/, test/tool/, include/sq*.h
 make nodes       rewrite include/sq_nodes.h from spec/
 ```
 
@@ -61,8 +61,8 @@ for (const sq_raw_stmt_t* raw : tree.stmts) {
   `const char*`, NULL where absent.
 - **Options** are an `sq_options_t`, or NULL for PostgreSQL's
   defaults: its three settings that change how a string literal
-  is read, a hook for notices, and an allocator for the nodes
-  in place of the tree's own arena.
+  is read, `default_index_type`, a hook for notices, and an
+  allocator for the nodes in place of the tree's own arena.
 - **Any number of threads** may parse at once.
 
 sq parses and no more. It reads no catalog, and it has no notion

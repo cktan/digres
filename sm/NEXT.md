@@ -26,10 +26,14 @@ are the catalog tables psql reads
 
 5. **A write transaction's two trips through RocksDB's write
    queue** ([`../dg/WORKNOTE.md`](../dg/WORKNOTE.md) step 344).
-   **Left: twice PostgreSQL's CPU a transaction.** The waits in
-   the queue are fixed: at 16 clients, `ins` and `fk` run about
-   even with PostgreSQL (the built bullets below). The record
-   follows.
+   **Superseded by later write fixes**: after group sync, zeroed
+   logs ([results](../bench/results/20261230-log-zeros.md)),
+   insert batching, and `allow_concurrent_memtable_write=false`
+   ([results](../bench/results/20261230-tpcb-memtable.md)),
+   digres is ahead or even on all 21 write cases in the
+   2026-12-31 row store suite
+   ([results](../bench/results/20261231-rowstore.md)).
+   The historical record follows.
 
    The problem, as found. An insert writes its
    uncommitted version at once (`sm1/src/access.cc`,
@@ -305,10 +309,12 @@ Owed, and blocking nothing above:
     of what is left.
   - **A bulk load draws each `_id` from the sequence one at a
     time**, as sm1 has no draw of a batch (§9.2).
-  - **Nothing reads the `sorted` bit or the distinct count**
-    (§5.2, §6.1). It waits for the columnar executor. A filter
-    (`sm_filter_*`, [`COLSTORE.md`](COLSTORE.md#122-the-filter)
-    §12.2) tests a predicate on a dictionary's codes.
+  - **Nothing reads the distinct count** (§5.2, §6.1) yet;
+    `id_rno()` reads the `sorted` bit for binary search
+    (`sm3/src/colstore/colstore.cc`). The columnar executor (`fx/`)
+    is built. A filter (`sm_filter_*`,
+    [`COLSTORE.md`](COLSTORE.md#122-the-filter) §12.2) tests a
+    predicate on a dictionary's codes.
   - **Column store scans use the filter for eligible bounds.**
     The SQL executor tests the full predicate on each row the
     scan returns. The `rel` driver also exposes the filter

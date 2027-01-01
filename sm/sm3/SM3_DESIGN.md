@@ -24,8 +24,9 @@ the level is for.
 | Index builds | online: the table's readers and writers do not wait |
 
 Built: the catalog, object mapping, index maintenance and
-builds, scans, and statistics. Bulk load is built for files into
-an empty table. [`../NEXT.md`](../NEXT.md) has what is left.
+builds, scans, Column Store, and statistics. Bulk load is built
+for files into an empty row store or Column Store table.
+[`../NEXT.md`](../NEXT.md) has what is left.
 
 The split of constraints is settled:
 
@@ -59,7 +60,8 @@ locks.
 | no backward scan, permanently | a descending column is stored as inverted bytes and scanned forward, in the same index |
 | one column family for each store | the number of tables, partitions included, is limited by what sm1 handles: hundreds to low thousands of stores |
 
-sm3 also uses `../sm0` and `../include`. In `../include`,
+sm3 also uses `../sm0`, `../include` and `../../ty` (`ty_hll.h`,
+`ty_vec.h`, `ty_eval.h`, `ty_float.h`). In `../include`,
 `sm_stats.h` declares the statistics that sm3 records. sm3 builds
 without a PostgreSQL source tree.
 
@@ -103,7 +105,8 @@ src/ddl/        what a CREATE, a DROP or an ALTER does
 src/table/      table writes, index maintenance, scans, pins
 src/builder/    the index build's queue and workers
 src/btree_reaper/    the queue of B-tree leaves to reap
-src/analyze/    the sampler, the estimators, tbl_analyze
+src/colstore/        Column Store row groups, sealer, filter pushdown
+src/analyze/         the sampler, the estimators, tbl_analyze
 test/           doctest, as in sm1
 ```
 
@@ -122,7 +125,7 @@ makes it with that level's own Makefile.
 
 ```
 DEBUG=1 make -j4 test    the unit tests
-make tsan                the btree reaper's tests, under the thread sanitizer
+make tsan                the btree reaper and reapers' pool tests, under the thread sanitizer
 make asan                the unit tests, under the address and UB sanitizers
 ```
 
@@ -152,14 +155,15 @@ level as a whole prove these rules:
   encoding and no tuple format: it calls sm2's. It has no SQL, no
   planner and no executor. It has no PostgreSQL dependency
   ([`../PGFORK.md`](../PGFORK.md)).
-- **A scan is a filter that may be wider than the qual.** sm3
-  has no expression evaluator of its own. The host's planner
-  derives the key range, and the host's executor applies the
-  whole predicate to each row. A column store scan drops the
-  rows of a row group that fail a bound, as a filter does
-  ([`../COLSTORE.md`](../COLSTORE.md#122-the-filter) §12.2)
+- **A scan is a filter that may be wider than the qual.** For
+  row store scans, sm3 has no expression evaluator of its own:
+  the host's planner derives the key range, and the host's
+  executor applies the whole predicate to each row
   ([`../LSMINDEX.md`](../LSMINDEX.md#55-what-a-scan-leaves-to-the-host)
-  §5.5).
+  §5.5). For Column Store scans, `src/colstore/filter.cc`
+  evaluates `ty_eval` filter programs directly on row-group
+  vectors ([`../COLSTORE.md`](../COLSTORE.md#122-the-filter)
+  §12.2).
 - **The host evaluates.** For partial and expression indexes,
   sm3 calls the host through a callback
   ([`../LSMINDEX.md`](../LSMINDEX.md#6-partial-and-expression-indexes)

@@ -118,6 +118,7 @@ make clean
 | aa | `aa/build/libaa.a`, `-O1 -g`, with `assert()` | `aa/build/release/libaa.a`, `-O3 -DNDEBUG` |
 | sq | `sq/build/libsq.a`, `-O1 -g`, with `assert()` | `sq/build/libsq-release.a`, `-O2 -DNDEBUG` |
 | ty | `ty/build/libty.a`, `-O1 -g` | `ty/build/libty-release.a`, `-O2 -DNDEBUG` |
+| fx | `fx/build/libfx.a`, `-O1 -g`, with `assert()` | `fx/build/release/libfx.a`, `-O3 -DNDEBUG` |
 | RocksDB 11.13.2 | `ext/`'s, `-O3 -DNDEBUG`, static | the same |
 | For | the tests, and running by hand | the benchmark |
 
@@ -137,13 +138,10 @@ changes to threads, latches, locks or shared state.
 - **`digres --build` says how a binary was built**: the flags
   of digres, sq and sm, and which RocksDB it links. A release
   build shows `-DNDEBUG` on each, and RocksDB `static`.
-- **Flags are not tracked** by the make of dg and sq: after
-  changing them, delete `dg/build/rel` and `sq/build/rel` before
-  building the release again.
 - **An x86-64 build is for x86-64-v3**, whatever the compiler's
   default: [`arch.mk`](arch.mk) adds `-march=x86-64-v3` to every
-  compile of ty, sm, sq, aa, dg and RocksDB. It needs AVX2, FMA
-  and BMI2. Every Intel Xeon since 2020 has them, from Cooper
+  compile of ty, sm, sq, aa, fx, dg and RocksDB. It needs AVX2,
+  FMA and BMI2. Every Intel Xeon since 2020 has them, from Cooper
   Lake to Xeon 6, its E-cores included; so does every AMD EPYC
   since Zen 2. An older chip, such as a Xeon E5 v2, stops with
   an illegal instruction. An aarch64 build keeps the compiler's
@@ -175,11 +173,11 @@ changes to threads, latches, locks or shared state.
 | the longest value an annex holds | 1 GB, the same | 1 GB | `sm2::annex_max_value` |
 | the min and max of a CG's zonemap, cut to | 32 bytes, the same | 32 bytes | `sm2::cg_minmax_max` |
 | an exact filter, its keys in all at most; past it, a bloom filter | 4 KB, the same | 4 KB | `exact_max`, `ty/src/chunk.cc` |
-| the dead rows that queue an RG compaction | a fifth of the rows of a row group: 200 | a fifth: 2,000 | `sealer_count_deletes`, `sm3/src/colstore/sealer.cc` |
-| the live rows under which a version is eliminated | half of version 0's rows | the same | `rg_plan`, `sm3/src/colstore/sealer.cc` |
+| the dead rows that queue an RG compaction | a fifth of the rows of a row group: 200 | a fifth: 2,000 | `sealer_count_deletes`, `sm/sm3/src/colstore/sealer.cc` |
+| the live rows under which a version is eliminated | half of version 0's rows | the same | `rg_plan`, `sm/sm3/src/colstore/sealer.cc` |
 | the versions of a row group | 0 to 3, the same | 0 to 3 | `sm1::fileset_last_ver` |
 | the magic number of a CG file | `TYCD` | `TYC1` | `ty/src/chunk.cc` |
-| the magic number of an annex file | `SAXD` | `SAX1` | `sm2/src/col/annex.cc` |
+| the magic number of an annex file | `SAXD` | `SAX1` | `sm/sm2/src/col/annex.cc` |
 
 - **A test can set the three limits of a row group** for its
   catalog through `sm_set_rg_rows`, `sm_set_rg_bytes` and

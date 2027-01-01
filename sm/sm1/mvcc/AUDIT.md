@@ -24,9 +24,9 @@ later figures, and §4a the three scenarios that arrived with
 it.
 
 The counts below are as of those dates, 109 scripts. There are
-122 now: `a18`, `a19`, `c35`, `c36`, `f11`, `g01`, `g02` and
-`h01` to `h06` arrived since, and this audit has not
-re-derived them.
+154 now (`a18`, `a19`, `c35`–`c39`, `f11`, `g01`–`g04`,
+`h01`–`h08`, `k01`–`k12` and `s01`–`s13` arrived since), and
+this audit has not re-derived them.
 
 **Method.** Every expected outcome was re-derived from
 [`MVCC.md`](MVCC.md#1-the-model) §1 and
@@ -57,8 +57,8 @@ require. One defect in the *driver* turned up on the way, in
 | F — read committed | 10 | the `updated` / `readlatest` exchange |
 | P — PostgreSQL ports | 10 files, 390 permutations | each permutation's outcome against PostgreSQL's |
 
-`e01`, `e02`, `e03` and `e06` are C++ rather than scripts and
-assert invariants rather than transcripts; they are outside
+`e01`, `e02`, `e03`, `e06` and `e07` are C++ rather than scripts
+and assert invariants rather than transcripts; they are outside
 this audit.
 
 ## 2. Family A — visibility

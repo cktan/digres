@@ -1360,8 +1360,9 @@ what would close the rest (§12.2).
 
 ### 10.2 Against PostgreSQL
 
-`../bench/run.sh`'s q1 to q3 on `usertable`, 10,000 rows, one
-client (`git show ea896e29:PERF.md`). Latency over PostgreSQL's:
+The removed `bench/run.sh`'s q1 to q3 on `usertable`, 10,000
+rows, one client (`git show ea896e29:PERF.md`). Latency over
+PostgreSQL's:
 
 | Query | an LSM Index | a tree |
 | --- | --- | --- |
@@ -1373,9 +1374,10 @@ A tree's instructions a statement are 1.06, 1.44 and 2.00 times
 PostgreSQL's ([`NEXT.md`](NEXT.md#1-next) §1,
 [`../dg/WORKNOTE.md`](../dg/WORKNOTE.md) step 407).
 
-Writes and loads, from the old bench
-(`../bench/old/DESIGN.md`):
-`wide_mixed`, a million rows, its `c2` index, the root at page 0
+Writes and loads, from the removed old bench
+(`git show 64493dd9:bench/old/DESIGN.md`, before §6.7's
+bottom-up tree load): `wide_mixed`, a million rows, its `c2`
+index, the root at page 0
 ([`../dg/WORKNOTE.md`](../dg/WORKNOTE.md) step 359):
 
 | | a tree | an LSM Index |
@@ -1388,16 +1390,17 @@ Writes and loads, from the old bench
   and q2, not by q3.** q3's gap is a row's read, mostly RocksDB's
   `MultiGet` (`git show ea896e29:PARITY.md`, "Prognosis",
   [`NEXT.md`](NEXT.md#1-next) §1).
-- **A load is 5.6 times an LSM Index's on that machine**, against
-  1.5 in §10.1, on both builds, and why is not known. Its profile
-  is RocksDB's: LZ4 a tenth, then compaction and the memtable.
-- **On a VM of 2 cores**, a load is 2.04 times an LSM Index's
-  with the WAL's logs zero-filled, 1.38 with that off, and 1.13
-  on tmpfs. There the extra is zeroing 64 MB a log on the write
-  path, and stalls for two immutable memtables. So new logs are
-  zero-filled only on WSL
-  ([`DBMGR.md`](DBMGR.md#2-a-worked-example) §2). That does
-  not account for 5.6 times, which is still to be run both ways.
+- **At that measurement, a row-by-row load was 5.6 times an LSM
+  Index's on that machine** (before bottom-up bulk load, §6.7).
+  With §6.7's bottom-up build on an empty table, loading 5M rows
+  into a B-tree index took 12.0 s (20,819 ins/row), faster than
+  LSM's 14.1 s (27,195 ins/row) and PostgreSQL 18's 59.4 s
+  ([`BTREELOAD_PLAN.md`](BTREELOAD_PLAN.md) §6).
+- **On a VM of 2 cores**, that earlier load was 2.04 times an
+  LSM Index's with the WAL's logs zero-filled, 1.38 with that
+  off, and 1.13 on tmpfs. Today `walfs` also zeroes logs ahead
+  in 1 MB steps off WSL when commits sync often
+  ([`DBMGR.md`](DBMGR.md#84-zero-filled-logs) §8.4).
 
 Estimated: a descent of cached pages costs about 3k instructions,
 and an entry of a range about 200.

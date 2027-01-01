@@ -18,8 +18,8 @@ not scored.
 - The data directory size is a sawtooth: it grows, then falls
   when a compaction runs. The peak of the second half of the
   scored part is within 10% of the peak of the first half.
-- Tps, p50 latency and p99 latency in the last 10% of the run are
-  within 5% of the first 10% of the scored part.
+- Tps and p99 latency of the persistent clients in the last 10%
+  of the run are within 5% of the first 10% of the scored part.
 - The end-state checks in section 7 pass.
 
 PostgreSQL 18 runs the same workload. A flat curve there shows
@@ -46,7 +46,7 @@ Transaction mix, by count:
 
 | share | transaction | kind |
 | --: | --- | --- |
-| 80% | student schedule (join of enrollment and class) | read |
+| 80% | student schedule (join of enrollment, class and prof) | read |
 | | prof schedule, class roster, a student's grades | read |
 | 10% | set the grade of a student in a class | update |
 | 5% | drop a class: delete one enrollment | delete |
@@ -62,9 +62,9 @@ Transaction mix, by count:
   table would shrink without end.
 - The add runs `SERIALIZABLE`, so two students cannot take the
   last seat. The other transactions run at the default level.
-- The drop deletes with `class_id IN (subquery)`. The form
-  `class_id = (subquery)` hits a digres bug: an empty subquery
-  gives a NULL key, and digres scans the whole index.
+- The drop deletes with `class_id IN (subquery)`. That form was
+  chosen to avoid an earlier digres bug on `class_id =
+  (subquery)` (since fixed, dg issue 28).
 - A serialization failure is retried (`--max-tries=10`) and
   counted, not an error.
 
@@ -72,8 +72,8 @@ Transaction mix, by count:
 
 The clients do not connect as the superuser.
 
-- `student_app`: SELECT on `class`, `enrollment`, `student`;
-  INSERT and DELETE on `enrollment`.
+- `student_app`: SELECT on `prof`, `student`, `class`,
+  `enrollment`; INSERT and DELETE on `enrollment`.
 - `prof_app`: SELECT on all tables; UPDATE on `enrollment`.
 - Each script runs as the role that the real web app would use.
 - The reconnecting clients log in on every transaction. This
@@ -81,9 +81,11 @@ The clients do not connect as the superuser.
 
 ## 4. Clients
 
-Use `pgbench` with custom scripts and weights (`@80`, `@10`,
-`@5`, `@5`), not `psql` in a loop. It picks random ids, retries
-failures, and reports latency by interval.
+Use `pgbench` with custom scripts and per-role weights
+(`student_sched@40`, `student_grades@15`, `add_class@5`,
+`drop_class@5` for students; `prof_sched@12`, `roster@13`,
+`set_grade@10` for profs), not `psql` in a loop. It picks random
+ids, retries failures, and reports latency by interval.
 
 | group | clients | mode |
 | --- | --: | --- |
@@ -95,8 +97,9 @@ failures, and reports latency by interval.
   caches, snapshots, open iterators.
 - Each group has one role: three student clients and two prof
   clients reconnect; three student and one prof client stay.
-- Both groups run at the same time, for 4 hours after the
-  warm-up (`DURATION=15300` in `soak.sh`).
+- Both groups run at the same time (`DURATION=14400` by default
+  in `soak.sh`, 4 hours including the 15-minute warm-up; pass
+  `DURATION=15300` for 4 hours after warm-up).
 - The query count is a floor, not the limit: the run must also
   pass 100k queries, and it will, by a wide margin.
 
@@ -104,28 +107,30 @@ failures, and reports latency by interval.
 
 1. Build the optimized server: `make -C dg release -j4`. Check
    that `digres-release --build` shows `-NDEBUG`.
-2. Make a data directory under `bench/build/soak`, with `TMPDIR`
-   set to a directory there. Keep the socket in `/tmp`.
-3. Start digres with `shared_buffers = 2GB`, in the same way as
-   `run.sh`.
+2. Make a data directory under `bench/build/soak/<dg|pg>/`, with
+   `TMPDIR` set to `bench/build/tmp`. Keep the socket in `/tmp`.
+3. Start digres with `shared_buffers = 2GB` and
+   `listen_addresses = ''`.
 4. Create the schema, the roles and the grants.
 5. Load the rows from the fixed seed, then analyze the tables.
 6. Run the sampler (section 6) and take a first sample.
-7. Run the warm-up for 15 minutes with both client groups.
-8. Run the scored part for 4 hours with both client groups and
-   `--progress=60 -r`.
-9. Stop the clients. Take a last sample.
-10. Run the end-state checks (section 7).
-11. Stop the server with SIGINT, start it again, and check that
+7. Run `pgbench` for `$DURATION` seconds with both client groups
+   and `--progress=60 -r`. `soak/report.py` drops the first
+   15 minutes (warm-up) when scoring.
+8. Stop the clients. Take a last sample.
+9. Run the end-state checks (section 7).
+10. Stop the server with SIGINT, start it again, and check that
     the data is intact.
-12. Do steps 2 to 11 for PostgreSQL 18, with the settings of
-    `run.sh`, for the comparison. It runs 2 hours after the
-    warm-up, not 4: it is the reference curve.
-13. Write the report (section 8).
+11. Do steps 2 to 10 for PostgreSQL 18 (`shared_buffers = 2GB`,
+    `jit = off`, `max_parallel_workers_per_gather = 0`) for the
+    comparison. It runs 2 hours after the warm-up, not 4: it is
+    the reference curve.
+12. Write the report (section 8).
 
 ## 6. Sampler
 
-A script writes one CSV row each minute to `bench/build/soak`.
+A script writes one CSV row each minute to
+`bench/build/soak/<dg|pg>/samples.csv`.
 
 - For the postmaster and each backend, from `/proc`: RSS, PSS,
   thread count and open file descriptor count.
@@ -149,7 +154,8 @@ A script writes one CSV row each minute to `bench/build/soak`.
 Put the results in `bench/results/`, with the same header as
 the other runs (machine, commit, `digres --build`).
 
-- Plots against time: RSS, tps, p99 latency, data directory size.
+- Tables against time: PSS, tps, p99 latency, data directory
+  size.
 - Each pass criterion of section 1, with pass or fail.
 - The PostgreSQL curves beside the digres ones.
 
@@ -159,7 +165,7 @@ The release run says how much memory is lost. It does not say
 where. The repository has a thread-sanitizer build only
 (`dg/build/digres-tsan`), and no ASan or LSan build.
 
-When RSS drifts, first try the method of [`LEAK.md`](LEAK.md):
+When PSS drifts, first try the method of [`LEAK.md`](LEAK.md):
 reduce the SQL to a `rel` script and run it under valgrind.
 If that is not enough, choose one of these:
 
@@ -176,8 +182,9 @@ the latency criteria.
 
 - `pgbench -C` measures connection cost more than query cost.
   Judge latency from the persistent group.
-- Four cores run nine clients and the server. Pin the server to
-  one CPU and the clients to the others, as `privcheck.sh` does,
-  so the clients do not take the server's CPU.
-- RSS grows at first as caches fill. This is why the first 15
+- Four cores run nine clients and the server. `soak.sh` pins
+  the server to two CPUs (`SRV_CPUS=0-1`) and the clients to
+  two (`CLI_CPUS=2-3`), so the clients do not take the server's
+  CPU.
+- PSS grows at first as caches fill. This is why the first 15
   minutes are not scored.

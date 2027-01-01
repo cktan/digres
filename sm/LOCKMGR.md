@@ -528,7 +528,7 @@ many is safe, one too few is not.
 
 **An update keeps its key** if no key column changes. The primary
 key never changes in place: a change moves the row, a delete and
-an insert (`../CLUSTER.md` §4). So the columns to compare are the
+an insert (`CLUSTER.md` §4). So the columns to compare are the
 key columns of the unique indexes but the primary key. sm3 keeps
 them in the table's definition (`table_def_t::key_columns`) and
 names them to sm2 as it opens the table

@@ -298,9 +298,9 @@ operand to the wider function.
   line, in `src/int.cc`.
 
 The tests of the integers are in `test/test_int.cc`, by hand, and
-in `test/vectors.txt`, about 25,000 lines of a reference in plain
+in `test/vectors.txt`, 39,874 lines of a reference in plain
 Python integers for the three widths. Those of bool are in
-`test/test_bool.cc` and 87 vectors.
+`test/test_bool.cc` and 97 vectors.
 
 ## 7. bool
 
@@ -346,7 +346,7 @@ functions:
   are the host's.
 
 None of them allocates: a uuid is a value of 16 bytes. The tests
-are in `test/test_uuid.cc` and 627 vectors.
+are in `test/test_uuid.cc` and 915 vectors.
 
 ## 9. bytea
 
@@ -398,8 +398,8 @@ compared to, a set of up to 16 looked through, a longer one put
 in a table of 256.
 
 The state of `string_agg` over bytea is text's, in section 16.
-The tests are in `test/test_bytea.cc` and
-3,522 vectors; `to_bin`, `to_oct`, `to_hex` and the trims in
+The tests are in `test/test_bytea.cc` and 5,586 vectors;
+`to_bin`, `to_oct`, `to_hex` and the trims in
 `test/test_trimbase.cc`, by hand and by 274 lines of
 `test/trimbase_known.txt`, which `test/gen_trimbase.py` took from
 a digres built before they moved.
@@ -721,8 +721,8 @@ The regular expressions and the functions on arrays of text stay
 in digres.
 
 The tests: the vectors, from a reference of Python strings, whose
-characters are code points as UTF-8's are (about 51,000); the
-hand tests in `test/test_text.cc`, `test/test_format.cc` and
+characters are code points as UTF-8's are (61,220); the hand
+tests in `test/test_text.cc`, `test/test_format.cc` and
 `test/test_string_agg.cc`; and `dg/test/select_text_ops.sql`,
 `select_format_ops.sql` and `select_string_agg.sql`, which print
 the same as the digres before the move.
@@ -754,9 +754,9 @@ ISO 8601 form, with the interval style passed in. The code is
 PostgreSQL's (`datetime.c`), moved with its notice into
 `src/dtparse.cc`, and is checked against what the old digres
 did with about 1,070 texts; the codes of the errors are
-PostgreSQL's, and the host words them. The text out is in section
-19; `extract`, `date_trunc` and `age`, and and the text of a
-typmod, are still in digres. The typmod itself is
+PostgreSQL's, and the host words them. The text out, `extract`,
+`date_trunc` and `age` are in section 19; the text of a typmod
+stays in digres. The typmod itself is
 `ty_interval_adjust_typmod`: the fields to the right of the range
 are zeroed, and the microseconds are rounded to the precision.
 `make_interval` is `ty_interval_make`.
@@ -764,7 +764,7 @@ are zeroed, and the microseconds are rounded to the precision.
 The tests: the vectors, from Python integers for the order and
 the sum, and from a port of the steps of PostgreSQL's code in
 Python floats for the product, the quotient and the justify
-functions (about 4,300); `test/test_interval.cc`; and
+functions (5,887); `test/test_interval.cc`; and
 `dg/test/select_interval_ops.sql` and `select_interval_in.sql`,
 which print the same as the digres before the move.
 
@@ -894,7 +894,7 @@ written as a number, such as `+05:30`.
 
 The tests: the vectors, from Python integers and a second
 formulation of the Julian day (the Wikipedia formula and
-Richards' inverse, not PostgreSQL's), about 3,500;
+Richards' inverse, not PostgreSQL's), 6,195 lines;
 `test/test_datetime.cc`; and `dg/test/select_datetime_ops.sql`,
 which prints the same as the digres before the move.
 
@@ -973,7 +973,7 @@ month from 0, the year from 1900) in storage of the thread, and
 `ty_tz_abbrev_at`. A lookup by name keeps the last answer of the
 thread, so the zone of a repeated name takes no lock.
 
-The tests: `test/tz_known.txt`, 16,618 lines that Python's
+The tests: `test/tz_known.txt`, 29,002 lines that Python's
 `zoneinfo` gave for the same zone files, for every distinct zone
 (341), at fixed instants and local times and around the
 transitions of the zone, with the rule of PostgreSQL for a skipped

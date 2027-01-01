@@ -151,9 +151,10 @@ marked `/*LOCAL*/`. Threads share only through `pcb` and
   - flex's `yy_start_state_list` in `jsonpath_scan.c`, which the
     Makefile makes `const`.
 - **The GUC variables and tables are per thread.** The owner
-  chose this over sharing them. The 340
-  variables and the five tables (`ConfigureNamesBool` and the
-  rest) are `thread_local`. A table's initializer runs in each
+  chose this over sharing them. The 210 settings (134 in
+  `tcb->guc`, the rest in `pcb`, `shmem`, `postmaster_tcb` or
+  `guc_tables.c`) and the five tables (`ConfigureNamesBool` and
+  the rest) are per thread. A table's initializer runs in each
   thread on first use, and takes the addresses of that thread's
   own variables. `guc.c`'s own state is per thread too, so `SET`
   stays per session.
@@ -255,8 +256,8 @@ Do not reopen these without the owner.
   and needed a MultiXactId for several lockers. A row in sm names
   none. sm's lock manager holds row locks, which any number of
   transactions can share, and which end with their transactions.
-  sm lacks PostgreSQL's two weaker row lock modes. That is a
-  concurrency gap (PGFORK.md gap 3), not a reason for multixacts.
+  sm also provides `FOR KEY SHARE` (`SM_LOCKMODE_KS`) and
+  `FOR NO KEY UPDATE` (`SM_LOCKMODE_NKU`) (step 424).
 - **SERIALIZABLE is sm's.** sm runs serializable transactions
   itself. In a write skew, it fails one transaction with a
   retryable error, SQLSTATE 40001. PostgreSQL's predicate locks,

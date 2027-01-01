@@ -168,11 +168,11 @@ Where it stood before §3 was built.
 - **`pg_statistic` gets a descriptor and no table.** The row is
   formed, and `get_attstatsslot()` reads its arrays, with
   `pg_statistic`'s tuple descriptor, which `statistic_tupdesc()`
-  (`lsyscache.c`) makes on each call from
-  `Schema_pg_statistic`: `BKI_SCHEMA_MACRO` on its header makes
-  genbki write it. Opening the `STATRELATTINH` cache, or the
-  relation, would open `pg_statistic` -- an error in digres --
-  and nailing it in the relcache does not hold: its entry is
+  (`lsyscache.c`) builds once per session in `CacheMemoryContext`
+  from `Schema_pg_statistic`: `BKI_SCHEMA_MACRO` on its header
+  makes genbki write it. Opening the `STATRELATTINH` cache, or
+  the relation, would open `pg_statistic` -- an error in digres
+  -- and nailing it in the relcache does not hold: its entry is
   rebuilt by a `pg_class` scan once the relcache is built.
   `get_attstatsslot()` reads the element type's length and
   alignment from the compiled-in catalog
@@ -183,8 +183,8 @@ Where it stood before §3 was built.
 - **Made once from each version of the statistics.** A plan asks
   for a column's row several times, and building its arrays was
   9% of a point query's time, measured (a read of one row by key
-  on the old bench, `../bench/old/`, as `../bench/queries/q0-pkget.sql` reads
-  one; [`WORKNOTE.md`](WORKNOTE.md) step 280). A session keeps
+  on the removed `bench/old/` suite; [`WORKNOTE.md`](WORKNOTE.md)
+  step 280). A session keeps
   each row it
   makes, as its bytes, with the `sm_stats_t` it was made from and
   the column's type and collation, and hands out a copy while sm

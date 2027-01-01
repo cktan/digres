@@ -22,7 +22,7 @@ Each entry is marked:
 
 "pgregress: N" is how many statements of PostgreSQL's
 regression files are taken out for it (`test/pgregress`,
-`--dg-skip` markers, 5,979 as of 2026-12-19).
+`--dg-skip` markers, 5,959 as of 2027-01-01).
 
 ---
 
@@ -146,9 +146,10 @@ regression files are taken out for it (`test/pgregress`,
 
 - **ALTER TABLE beyond ADD COLUMN, DROP COLUMN, ALTER COLUMN
   TYPE, SET and DROP NOT NULL, SET and DROP DEFAULT, ADD and DROP
-  CONSTRAINT of a foreign key, a primary key, a unique or a check
-  constraint, a foreign key's or a check's VALIDATE CONSTRAINT,
-  and RENAME** — refused:
+  CONSTRAINT of a foreign key, a primary key, a unique, a check
+  or a named NOT NULL constraint, a foreign key's or a check's
+  VALIDATE CONSTRAINT, OWNER TO, and RENAME (table, column or
+  constraint)** — refused:
   `ADD CONSTRAINT ... USING INDEX`, `SET SCHEMA`, row level
   security, replica identity (step 231); dropping a column an
   index uses (step 110). A primary key added or dropped re-keys the rows,
@@ -189,9 +190,11 @@ regression files are taken out for it (`test/pgregress`,
   `MATCH PARTIAL` and `PERIOD` (step 177). Nothing is checked
   at commit.
 - **Sequence options** — refused: `MINVALUE`, `MAXVALUE`,
-  `CACHE`, `CYCLE`, `OWNED BY`, `ALTER SEQUENCE`, `setval()`,
-  `SELECT` from a sequence, `TRUNCATE ... RESTART IDENTITY`.
-  A sequence takes `START`, `INCREMENT` and `AS`.
+  `CACHE`, `CYCLE`, `CREATE SEQUENCE ... OWNED BY`, `ALTER
+  SEQUENCE` options other than `OWNED BY`, `setval()`, `SELECT`
+  from a sequence, `TRUNCATE ... RESTART IDENTITY`. A sequence
+  takes `START`, `INCREMENT` and `AS`, and `ALTER SEQUENCE ...
+  OWNED BY` is supported (step 540).
 - **User-defined types, domains, operators, operator classes
   and families, collations, conversions, access methods,
   aggregates** — refused: each would write a catalog row

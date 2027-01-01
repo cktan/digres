@@ -123,7 +123,7 @@ of each.
   compaction filter, the `CF:txn` sweep
 - [`ROWSTORE.md`](ROWSTORE.md) — Row Store: row keys, versions,
   chains, the read and write paths
-- [ROWSTORE_IMPROVEMENT.md](ROWSTORE_IMPROVEMENT.md) — proposed
+- [`ROWSTORE_IMPROVEMENT.md`](ROWSTORE_IMPROVEMENT.md) — proposed
   improvements to secondary reads, old snapshots and writes
 - [`COLSTORE.md`](COLSTORE.md) — Column Store: a table kept
   column by column in immutable files, for analytics

@@ -22,19 +22,17 @@ time goes to metadata, file access and decoding separately.
 
 | Order | Change | Evidence of success |
 | --- | --- | --- |
-| 1 | Read one group version by key | Compaction visits no unrelated group keys |
-| 2 | Read scan metadata in batches | Memory stays bounded as group count grows |
+| 1 (done) | Read one group version by key | Compaction visits no unrelated group keys (`sm1::fileset_get`, 2026-12-31) |
+| 2 (done) | Read scan metadata in batches | Memory stays bounded as group count grows (2026-12-31) |
 | 3 | Extend FX and count visible rows | More queries avoid row execution with identical results |
 | 4 | Improve maintenance and estimates | Shorter queues and fewer plan errors on changing data |
 | 5 | Parallelize selected aggregates | Lower latency under a fixed memory budget |
 | 6 | Evaluate packed segments | Fewer file operations justify the cost of rewrites |
 
-**Correctness takes priority.** An implicit `ON UPDATE`
-assignment can leave a stored generated column stale in
-both stores. See [the generated column issue][generated].
-Fix this in digres. Comparing the two stores alone cannot
-detect a bug they share. Check stored results against the
-expression as well.
+**Correctness (fixed 2026-12-30).** An implicit `ON UPDATE`
+assignment could leave a stored generated column stale in
+both stores; see [the generated column issue][generated]
+(dg issue 137, fixed 2026-12-30).
 
 ## What the design must preserve
 
@@ -57,11 +55,14 @@ moves a batch from the delta store into an RG.
 
 ### Compaction reads the entire table's metadata twice
 
-The sealer knows the table, RG and version before it starts.
-[rg_plan()](sm3/src/colstore/sealer.cc) lists every visible
-file set to choose a job. After taking the RG lock,
-[rg_job_t::begin()](sm3/src/colstore/colstore.cc) lists
-them again through `col_meta_seen()`. The second check is
+**Done 2026-12-31** (`sm1::fileset_get()`; see
+[the compaction issue][compact]).
+
+The sealer knew the table, RG and version before it started.
+Before `fileset_get()`, [rg_plan()](sm3/src/colstore/sealer.cc)
+listed every visible file set to choose a job, and after taking
+the RG lock [rg_job_t::begin()](sm3/src/colstore/colstore.cc)
+listed them again through `col_meta_seen()`. The second check is
 necessary because the first version can disappear.
 
 [fileset_list()](sm1/src/fileset.cc) copies each visible

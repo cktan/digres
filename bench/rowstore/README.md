@@ -78,11 +78,12 @@ Check the plans after a change to the planner.
   until the disk is quiet. Without this step, the digres base
   holds gigabytes of live WAL.
 - A write workload starts each run from a copy of the base.
-- `shared_buffers` is 4 GB on both.
+- `shared_buffers` is 4 GB and `max_connections` is 100 on
+  both.
 - PostgreSQL runs with `fsync`, `synchronous_commit` and
-  `full_page_writes` on. It runs with `wal_init_zero` and
-  `wal_recycle` off: it does not reuse or zero-fill WAL files.
-  These two are not its defaults.
+  `full_page_writes` on, and `max_wal_size` at 4 GB. It runs
+  with `wal_init_zero` and `wal_recycle` off: it does not reuse
+  or zero-fill WAL files. These are not its defaults.
 - The table gives the median of the rounds: tps, p50 and p99
   latency, and KB written to the disk a transaction. The read
   workloads log a tenth of their transactions.

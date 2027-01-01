@@ -370,9 +370,11 @@ leaves no bit behind.
 
 ## 9. How digres uses it
 
-- It defines its bits (`storage/procsignal.h`): `CANCEL`,
-  `DIE`, `QUIT`, `RELOAD`, `LOG_MEMORY` and `ALARM`, each with
-  a handler, and `INTERRUPT_LATCH`, which has none.
+- It defines its bits (`storage/procsignal.h`):
+  `INTERRUPT_CANCEL`, `INTERRUPT_DIE`, `INTERRUPT_QUIT`,
+  `INTERRUPT_RELOAD`, `INTERRUPT_LOG_MEMORY` and
+  `INTERRUPT_ALARM`, each with a handler, and `INTERRUPT_LATCH`,
+  which has none.
 - A latch is a thread's own `INTERRUPT_LATCH`: `SetLatch()`
   raises the caller's bit with `sm_interrupt_self()`, safe in
   a signal handler, and only on its own latch. Another thread

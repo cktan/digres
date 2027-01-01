@@ -749,8 +749,9 @@ Paths are relative to
 - **Fixtures** (`test/test_pg_fixtures.cc`). A datum's bytes
   equal what PostgreSQL stores for the same value, both ways
   through `in` and `out`. This is the one way "the representation
-  is PostgreSQL's" is a claim and not an intention. `decimal64`,
-  `decimal128`, `bpchar` and `name` have no fixtures.
+  is PostgreSQL's" is a claim and not an intention. `bpchar`
+  and `name` have no fixtures (`pg_decimal_fixtures` covers
+  `decimal64` and `decimal128`).
 
 **Property tests are hand-rolled**, with no new dependency
 (`test/gen.h`). Each type has a generator weighted to small

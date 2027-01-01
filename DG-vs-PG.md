@@ -27,7 +27,7 @@ layer. It moves the operations of the SQL types into a library,
 | Column store | None | `WITH (storage = columnar)`, for analytics |
 | Database portability | Cluster-bound (shared XIDs, OIDs, WAL, `global/`) | Self-contained directory (`base/X` holds data, catalog, WAL); its import not built yet |
 | Garbage collection | `VACUUM` and autovacuum processes | Automatic in `sm1`, and a btree's dead entries by a background btree reaper; `VACUUM` compacts RocksDB stores and cleans btree leaves |
-| Durability & recovery | PG WAL (`pg_wal`), checkpointer, redo recovery | RocksDB WAL and flush; `CHECKPOINT` is a no-op |
+| Durability & recovery | PG WAL (`pg_wal`), checkpointer, redo recovery | RocksDB WAL and flush; `CHECKPOINT` flushes the session's database |
 | Transactions & MVCC | Heap `xmin`/`xmax`, `pg_xact` SLRU, snapshots | `sm1` MVCC on RocksDB; no XID columns on rows |
 | `SERIALIZABLE` | Predicate locks and SSI in shared memory | `sm1` serializable isolation |
 | Row & table locks | Shared-memory lock tables + heap tuple header bits | All in `sm1`'s lock manager (5 table modes, row locks in memory); DG has none, but for advisory locks |
@@ -148,8 +148,9 @@ layer. It moves the operations of the SQL types into a library,
     rewrites a group when a fifth of its rows are dead.
   - **Isolation.** `READ COMMITTED` and `REPEATABLE READ` work.
     A `SERIALIZABLE` transaction that uses the table fails.
-  - **No index and no key.** `PRIMARY KEY`, `UNIQUE`, `FOREIGN
-    KEY`, and `CREATE INDEX` give a warning and make nothing.
+  - **No index and no key.** `PRIMARY KEY`, `UNIQUE`,
+    `EXCLUDE`, `FOREIGN KEY`, and `CREATE INDEX` give a warning
+    and make nothing.
     A foreign key that references the table, `ON CONFLICT` with
     a column list, and `TABLESAMPLE` fail. `NOT NULL`, `CHECK`,
     and generated columns apply.
@@ -163,12 +164,14 @@ layer. It moves the operations of the SQL types into a library,
   `smgr`, free-space map, visibility map, TOAST tables, and
   `xlog.c` are removed. `sm` stores a long value out of line, as
   TOAST did, and `sm1` caches the pages of `btree` indexes in a
-  buffer pool of its own. `shared_buffers` configures the
-  RocksDB block cache size.
+  buffer pool of its own. `shared_buffers` sets the memory
+  budget, split 3/4 to RocksDB's block cache and 1/4 to
+  `sm1`'s btree buffer pool.
 - **Maintenance commands.** `sm` reclaims dead versions
   automatically and RocksDB bounds recovery. `VACUUM` compacts
   each table's store. `CLUSTER` and `REINDEX` warn and do
-  nothing; `CHECKPOINT` does nothing.
+  nothing; `CHECKPOINT` flushes the session's database only, so
+  its old log files are deleted.
 
 ## 3. System Catalog, Roles, and Authentication
 
@@ -359,9 +362,10 @@ layer. It moves the operations of the SQL types into a library,
   commit, not before ([`dg/UNSUPPORTED.md`](dg/UNSUPPORTED.md),
   "DDL").
 - **Sequences.** A sequence takes `START`, `INCREMENT`, and
-  `AS`. `MINVALUE`, `MAXVALUE`, `CACHE`, `CYCLE`, `OWNED BY`,
-  `ALTER SEQUENCE`, `setval()`, and `TRUNCATE ... RESTART
-  IDENTITY` are refused.
+  `AS`, and `ALTER SEQUENCE ... OWNED BY` is supported.
+  `MINVALUE`, `MAXVALUE`, `CACHE`, `CYCLE`, `CREATE SEQUENCE ...
+  OWNED BY`, other `ALTER SEQUENCE` options, `setval()`, and
+  `TRUNCATE ... RESTART IDENTITY` are refused.
 - **Queries.** A whole-row reference (`row_to_json(t)`), a
   `RANGE` window frame with an offset, and backward movement of
   a cursor not declared `SCROLL` are refused. `ANALYZE` of a

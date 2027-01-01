@@ -301,8 +301,9 @@ A server sends these to its client as they are.
   With no hook, the notice is dropped.
 
 **Settings come in `sq_options_t`**: PostgreSQL's three settings
-that change how a string literal is read, the notice hook, and
-the allocator (§4). NULL means PostgreSQL's defaults.
+that change how a string literal is read, `default_index_type`
+(`"btree"` by default), the notice hook, and the allocator (§4).
+NULL means PostgreSQL's defaults.
 
 ## 6. Lists in the grammar
 
@@ -434,7 +435,8 @@ digres links `build/libsq.a`, and has no SQL grammar or scanner
 of its own. Its `raw_parser()` is sq's one caller in digres
 (`../dg/src/backend/parser/parser.c`). `raw_parser()`:
 
-- **passes the session's three settings** in `sq_options_t`. It
+- **passes `default_index_type`** in `sq_options_t` (leaving the
+  three string-literal settings at their fixed defaults). It
   also passes an allocator that is its current memory context:
   `palloc` and `pfree`. `palloc` raises an ERROR for a request
   over `MaxAllocSize`, even when it is asked to return NULL when

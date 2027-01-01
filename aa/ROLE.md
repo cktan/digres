@@ -145,12 +145,12 @@ server's `pg_global` gives it roles of its own. Its tables,
 aa's (§6), hold:
 
 - **roles**: oid, name, attributes, the SCRAM secret,
-  `VALID UNTIL`, `CONNECTION LIMIT`, `ALTER ROLE ... SET`,
-  `COMMENT ON ROLE`;
+  `VALID UNTIL`, `CONNECTION LIMIT` (`ALTER ROLE ... SET` and
+  `COMMENT ON ROLE` are refused; there is no
+  `pg_db_role_setting` table);
 - **memberships**: role, member, grantor, and the `ADMIN`,
   `INHERIT` and `SET` options;
-- **each database's owner, privileges and role settings**
-  (`ALTER ROLE ... IN DATABASE ... SET`), by `dbid`;
+- **each database's owner and privileges**, by `dbid`;
 - **each object's owner and privileges**, by `dbid` and the
   object's oid in its database: a table's, a view's, a
   sequence's and a schema's; later, default privileges and
@@ -464,8 +464,8 @@ it ([`../CLAUDE.md`](../CLAUDE.md), "Test at every layer"):
   admitted and refused, on the socket and over TCP; a role
   refused a table, then granted it; a REVOKE seen by another
   session at its next statement. pgregress's `privileges`,
-  `roleattributes`, `create_role`, `rowsecurity` later, and
-  the files taken out at `pg_authid`, ported again.
+  `roleattributes`, `create_role` and `rowsecurity` are in
+  `dg/test/pgregress/schedule` (RLS policies stay skipped).
 
 ---
 

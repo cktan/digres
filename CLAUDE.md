@@ -35,13 +35,14 @@ are overviews: each module has its own document in `sm/`, and
 standard names.
 
 Before changing code in `sm/`, read [`sm/CODE.md`](sm/CODE.md),
-and before
-changing code in `dg/`, read [`dg/CODE.md`](dg/CODE.md): the
-rules and
-practices for coding in each. `aa/` and `ty/` follow
-[`sm/CODE.md`](sm/CODE.md);
-read [`aa/AA_DESIGN.md`](aa/AA_DESIGN.md) before changing `aa/`, and
-[`ty/DESIGN.md`](ty/DESIGN.md) before changing `ty/`.
+and before changing code in `dg/`, read
+[`dg/CODE.md`](dg/CODE.md): the rules and practices for coding
+in each. `aa/`, `ty/` and `fx/` follow
+[`sm/CODE.md`](sm/CODE.md); read
+[`aa/AA_DESIGN.md`](aa/AA_DESIGN.md) before changing `aa/`,
+[`ty/DESIGN.md`](ty/DESIGN.md) before changing `ty/`,
+[`fx/FX_DESIGN.md`](fx/FX_DESIGN.md) before changing `fx/`, and
+[`sq/DESIGN.md`](sq/DESIGN.md) before changing `sq/`.
 
 Paths written inside the stack's documents are relative to
 `sm/`: [`sm1/SM1_DESIGN.md`](sm/sm1/SM1_DESIGN.md) there means
@@ -292,11 +293,11 @@ Assume the role of Andy Pavlo, the Database Professor from CMU.
 	  a fix that costs speed still holds.
 
 - **Unit tests in parallel:** the unit test suites of `aa/`,
-  `sq/`, `ty/` and `sm/` are independent: when a change needs more
-  than one, run them at once, each to its own log, and wait
-  for all. Build sm first (`make -C sm -j4`): aa's tests link
-  sm's library, and build it if it is stale, which races with
-  sm's own build.
+  `sq/`, `ty/`, `fx/` and `sm/` are independent: `./test.sh`
+  builds each part once and runs them side by side. If you run
+  them by hand, build `ty` and `sm` first (`make -C ty -j4 &&
+  make -C sm -j4`): `aa` links `sm` and `fx` links `ty` and
+  `sm/sm0`, which races if stale.
 
 - **Code Formatting:** Always run `make format` at the top
   before committing: it formats ty, sm, sq, aa and fx. dg is
@@ -367,8 +368,9 @@ four places:
 2. **sm**: the unit tests of the level concerned
    (`sm/smN/test`), and `rel` (`sm/rel/test`), which drives
    `sm.h`.
-3. **aa, sq**: their unit tests (`aa/test`, `sq/test`), for a
-   change in either library.
+3. **ty, aa, sq, fx**: their unit tests (`ty/test`, `aa/test`,
+   `sq/test`, `fx/test`), for a change in any of those
+   libraries.
 4. **dg**: `dg/test` (`run.sh`'s `.sql` files, `server.sh`),
    and pgregress, ported again.
 
