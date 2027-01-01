@@ -3412,7 +3412,7 @@ number of fields doubles.
 
 ### 1.106 The interval parser changes which tiny numbers it accepts
 
-**Open (P3), reproduced 2027-01-01 at `48d0443a`.**
+**In progress (P3), reproduced 2027-01-01 at `48d0443a`.**
 `ty_interval_parse()` rejects a number if the reader sets
 `ERANGE`. The new reader disagrees with glibc's `strtod()` in
 the C locale in both directions.
@@ -3431,7 +3431,7 @@ both inputs. Add both cases to the interval tests.
 
 ### 1.107 The float reader loses numeric NaN payloads
 
-**Open (P3), reproduced 2027-01-01 at `48d0443a`.** A NaN
+**In progress (P3), reproduced 2027-01-01 at `48d0443a`.** A NaN
 payload is the data in the low bits of a NaN. For `nan(12)`,
 `ty_fp64_parse()` consumes all seven bytes but returns
 `0x7ff8000000000000`. It returned `0x7ff800000000000c` before.
