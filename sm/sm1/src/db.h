@@ -554,6 +554,9 @@ struct db_t {
    */
   std::mutex xact_mu;
   std::multimap<uint64_t, sm1::session_t *> xact_waiters;
+  /* Rollbacks to a savepoint so far, each counted past its deletes, under
+   * xact_mu: a waiter compares it with its session's rollbacks_seen. */
+  uint64_t rollbacks = 0;
   /* Sleeps of lock_wait_xact that ended, under xact_mu. For tests. */
   uint64_t xact_wakeups = 0;
   int deadlock_ms = 50;
@@ -781,6 +784,10 @@ struct db_t {
 
   /* Test hook, as test_before_commit, for a Sequence's lease write. */
   std::function<rocksdb::Status()> test_before_seq_lease;
+
+  /* Test hook: called as a wait for a transaction begins, before it is listed.
+   */
+  std::function<void()> test_before_xact_wait;
 
   /* Test hook: called by xct_fail_retryable before it aborts. */
   std::function<void()> test_in_fail_retryable;

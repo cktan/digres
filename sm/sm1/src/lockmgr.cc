@@ -704,9 +704,20 @@ void lock_blockers(db_t *db, sm1::session_t *s,
 /* Block until xid ends, or rolls back to a savepoint. */
 int lock_wait_xact(sm1::session_t *s, uint64_t xid) {
   db_t *db = s->db;
+  // Let a test act between the caller's read and the wait.
+  if (db->test_before_xact_wait) {
+    db->test_before_xact_wait();
+  }
   lock_wait_notice_t notice(s);
   // Hold xact_mu for our wait; every wake-up takes it.
   std::unique_lock<std::mutex> guard(db->xact_mu);
+  // What the caller reads from now on, it reads past the rollbacks so far.
+  defer { s->rollbacks_seen = db->rollbacks; };
+  // One ran since our last call, maybe xid's, and maybe after the caller's
+  // read, when we were not listed yet: the caller looks again, once.
+  if (db->rollbacks != s->rollbacks_seen) {
+    return 0;
+  }
   // What we wait for, for the cycle search and for what wakes us: a
   // rollback from now on may delete it. However it returns, still under
   // xact_mu, we no longer do.
@@ -793,6 +804,10 @@ int lock_wait_error(sm1::session_t *s, int waited) {
 void lock_wake(db_t *db, uint64_t xid, bool rollback) {
   // Hold xact_mu: a waiter looks at xid and sleeps under it.
   std::lock_guard<std::mutex> guard(db->xact_mu);
+  // For a writer that read a version of xid's, and is not listed yet.
+  if (rollback) {
+    db->rollbacks++;
+  }
   wake_waiters(db, xid, rollback);
 }
 

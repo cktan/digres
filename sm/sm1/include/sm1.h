@@ -2102,7 +2102,9 @@ int read_unseen(session_t* session, uint64_t storeid, std::string_view key,
  * Wait until the transaction writer, which sm1::read_newest named,
  * ends, or rolls back to a savepoint, as a write waits for a row's
  * uncommitted version: cut short as every wait is, and in the
- * deadlock check. The caller reads the key again after.
+ * deadlock check. The caller reads the key again after, and may have to
+ * wait again: it returns at once if any transaction rolled back to a
+ * savepoint since the session last waited, as the version may be gone.
  *
  * Errors: SM_ERR_DEADLOCK, SM_ERR_LOCKTIMEOUT, SM_ERR_INTERRUPTED,
  * SM_ERR_NOTRANS, SM_ERR_PREPARED.
