@@ -272,6 +272,13 @@ int row_bytes(const table_def_t &def, std::span<const sm2::datum_t> values,
  */
 int rg_build_flush(rg_build_t &b);
 
+/* A column that rg_read_next reads in each row: its CG, and its type. */
+struct rg_present_t {
+  uint32_t attnum = 0;
+  const sm2::cg_t *cg = nullptr; /* nullptr: its missing value */
+  const sm2::type_t *type = nullptr;
+};
+
 /*
  * A row group read for a scan: its metadata, the CGs of the columns
  * the scan reads, its rows deleted, and the row it
@@ -284,12 +291,16 @@ struct rg_read_t {
   std::vector<sm2::cg_t *> cgs; /* by column; nullptr: not read */
   /* By column: added since, no CG here, read as its missing value. */
   std::vector<uint8_t> added;
+  /* The columns with a CG read or a missing value, which alone rg_read_next
+     visits for each row: a wide table has few of them (ISSUE.md 2.39). */
+  std::vector<rg_present_t> present;
   sm2::cg_t *ids = nullptr;     /* the _id CG; nullptr: not read */
   std::vector<uint8_t> deleted; /* col_dead's flags by rno; empty: none */
   uint32_t ndeleted = 0;        /* the rows of deleted set */
 
   uint32_t at = 0;
-  uint32_t last = 0; /* the rno of the row read last */
+  uint32_t last = 0;   /* the rno of the row read last */
+  bool nulled = false; /* the columns not in present are set to null */
 };
 
 /* Free what r holds. */
@@ -309,7 +320,8 @@ int rg_read_open(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
  * column of the table; a column not read is null. A row with
  * keep[rno] 0 is passed over, unread, if keep is not null. 0 with id and
  * r.last set, 1 at the end, or -1. The datums view r, until its next
- * call.
+ * call. Every call for r has the same values and isnull, which the caller
+ * does not write: the first alone sets the columns that r does not hold.
  */
 int rg_read_next(table_t *table, rg_read_t &r, uint64_t &id,
                  std::span<sm2::datum_t> values, std::span<bool> isnull,

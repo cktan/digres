@@ -33,6 +33,7 @@
 #include <mutex>
 #include <set>
 #include <shared_mutex>
+#include <span>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
@@ -338,42 +339,85 @@ bool compact_rg(sealer_t *z, session_t *ss, uint64_t oid, uint64_t rg_id,
 }
 
 /*
- * Clean up old version ver of row group rg_id of table oid (§11.4), in
- * a READ COMMITTED transaction of its own: true when it is done, or
- * the table is gone; false to try it again, as when the table is locked.
+ * The old versions of a table one transaction cleans up: each commit that
+ * erases an entry waits for a sync of the log, which costs more than the
+ * erases of them all (ISSUE.md 2.38).
  */
-bool cleanup_rg(session_t *ss, uint64_t oid, uint64_t rg_id, uint32_t ver) {
+constexpr size_t cleanup_batch = 64;
+
+/*
+ * Clean up vers, old versions of one table (§11.4), in one READ COMMITTED
+ * transaction. Those done are added to finished, and all of them if the
+ * table is gone; the others are to try again, as when the table is locked.
+ * Returns false if the transaction failed: none is done.
+ */
+bool cleanup_rgs(session_t *ss, std::span<const tbl_ver_t> vers,
+                 std::set<tbl_ver_t> &finished) {
   if (begin(ss, sm1::xctlevel_t::read_committed) != 0) {
     return false;
   }
   table_t *t = nullptr;
-  bool done = false;
-  int rc = tbl_tryopen(ss, oid, sm1::SM_LOCKMODE_IX, t);
+  std::vector<tbl_ver_t> erased;
+  int rc = tbl_tryopen(ss, std::get<0>(vers[0]), sm1::SM_LOCKMODE_IX, t);
   if (rc == 1) {
     abort(ss);
-    return false;
+    return true;
   }
   if (rc == 0) {
-    rc = tbl_cleanup(t, rg_id, ver, done);
-    tbl_close(t);
+    for (const tbl_ver_t &v : vers) {
+      bool done = false;
+      rc = tbl_cleanup(t, std::get<1>(v), std::get<2>(v), done);
+      if (rc != 0) {
+        break;
+      }
+      if (done) {
+        erased.push_back(v);
+      }
+    }
+    tbl_close(t); // t stays set: it was open
   }
   if (rc == 0 && commit(ss) == 0) {
-    return done;
+    finished.insert(erased.begin(), erased.end());
+    return true;
   }
-  bool gone = sm1::errnum() == sm1::SM_ERR_NOTFOUND;
+  // With no table open, the table is gone; else a version of vers is, which
+  // one of many does not say.
+  const bool gone = sm1::errnum() == sm1::SM_ERR_NOTFOUND &&
+                    (nullptr == t || vers.size() == 1);
   abort(ss);
+  if (gone) {
+    finished.insert(vers.begin(), vers.end());
+  }
   return gone;
 }
 
-/* One pass over z's cleanups, in a session of its own; not under z->mu. */
+/*
+ * One pass over z's cleanups, in a session of its own; not under z->mu.
+ * 1. Take the next versions of one table, up to cleanup_batch.
+ * 2. Clean them up in one transaction.
+ * 3. If it failed, clean up each in its own, so that one version that
+ *    fails does not keep the others.
+ */
 void cleanup_pass(sealer_t *z, const std::set<tbl_ver_t> &todo) {
   sm1::session_t *s = z->open();
   session_t *ss = nullptr;
   std::set<tbl_ver_t> finished;
   if (s && session_open(z->cat, s, ss) == 0) {
-    for (const auto &[oid, rg_id, ver] : todo) {
-      if (cleanup_rg(ss, oid, rg_id, ver)) {
-        finished.insert({oid, rg_id, ver});
+    // 1. In the set's order, a table's versions are together.
+    const std::vector<tbl_ver_t> all(todo.begin(), todo.end());
+    for (size_t i = 0, n; i < all.size(); i += n) {
+      n = 1;
+      while (n < cleanup_batch && i + n < all.size() &&
+             std::get<0>(all[i + n]) == std::get<0>(all[i])) {
+        n++;
+      }
+      // 2. Together.
+      const std::span<const tbl_ver_t> vers(&all[i], n);
+      if (!cleanup_rgs(ss, vers, finished) && n > 1) {
+        // 3. Alone.
+        for (const tbl_ver_t &v : vers) {
+          cleanup_rgs(ss, std::span<const tbl_ver_t>(&v, 1), finished);
+        }
       }
     }
     session_close(ss);

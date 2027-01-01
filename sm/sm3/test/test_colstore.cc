@@ -10943,3 +10943,170 @@ TEST_CASE("a scan reads its row group list in batches") {
     sm3::session_close(ss2);
   }
 }
+
+// Verify that a row cursor gives each column of a row, and null for a
+// column not read, whatever the row groups hold: the reader visits only
+// the columns present (ISSUE.md 2.39).
+// 1. Load a row group of (a, b), b null in every third row. Add z
+//    (int8, missing -7) and y (float8, no missing value). Load another.
+// 2. Delete a row of the first.
+// 3. Read each choice of the four columns, and check each row: z is -7
+//    and y is null in the first row group, both have their own values in
+//    the second, and a column not chosen is null.
+TEST_CASE("a row cursor of some columns over columns added since") {
+  constexpr int r = 100;
+  col_db_t db(r);
+  db.begin();
+  const uint64_t c = make(db, "c", true);
+  db.commit();
+  // The rows from + 0 .. from + r - 1: of two columns, or of four.
+  auto load = [&](int from, size_t ncols) {
+    db.begin();
+    sm3::table_t *t = nullptr;
+    REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+    sm3::loader_t *l = nullptr;
+    REQUIRE(sm3::tbl_load_open(t, l) == 0);
+    for (int a = from; a < from + r; a++) {
+      const std::string b = sm2::make_varlena("n" + std::to_string(a));
+      const sm2::datum_t d[4] = {
+          sm2::datum_from_int32(a), reinterpret_cast<sm2::datum_t>(b.data()),
+          sm2::datum_from_int64(a * 10), sm2::datum_from_double(a / 2.0)};
+      const bool null[4] = {false, a % 3 == 0, a % 5 == 0, a % 7 == 0};
+      uint64_t id = 0;
+      REQUIRE(sm3::tbl_load_add(l, std::span(d, ncols), std::span(null, ncols),
+                                id) == 0);
+    }
+    REQUIRE(sm3::tbl_load_close(l) == 0);
+    sm3::tbl_close(t);
+    db.commit();
+  };
+  // 1. The row groups.
+  load(0, 2);
+  const int64_t v = -7;
+  const std::string missing(reinterpret_cast<const char *>(&v), sizeof(v));
+  db.begin();
+  REQUIRE(sm3::add_column(db.ss, c, {"z", sm2::type_int8.code, -1, false},
+                          std::string_view(missing)) == 0);
+  REQUIRE(sm3::add_column(db.ss, c, {"y", sm2::type_float8.code, -1, false},
+                          std::nullopt) == 0);
+  db.commit();
+  load(r, 4);
+  REQUIRE(row_groups(db, c) == 2);
+  // 2. A row deleted.
+  delete_rows(db, c, 41, 42);
+  // 3. Each choice of columns.
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IS, t) == 0);
+  for (int mask = 1; mask < 16; mask++) {
+    CAPTURE(mask);
+    std::vector<uint8_t> cols(4);
+    for (int k = 0; k < 4; k++) {
+      cols[k] = mask >> k & 1;
+    }
+    sm3::scan_t *scan = nullptr;
+    REQUIRE(sm3::tbl_scan_columns(t, cols, {}, 0, UINT64_MAX, scan) == 0);
+    uint64_t id;
+    sm3::pin_ref_t ref;
+    int a = 0, bad = 0, rc;
+    while ((rc = sm3::tbl_scannxt(scan, id, ref)) == 0) {
+      a += a == 41; // deleted
+      sm2::datum_t d[4];
+      bool null[4];
+      REQUIRE(sm3::pin_deform(ref, 0, 4, d, null) == 0);
+      const bool old = a < r;
+      const bool want[4] = {cols[0] != 0, cols[1] && a % 3 != 0,
+                            cols[2] && (old || a % 5 != 0),
+                            cols[3] && !old && a % 7 != 0};
+      bool ok = true;
+      for (int k = 0; k < 4; k++) {
+        ok = ok && null[k] == !want[k];
+      }
+      std::string_view b;
+      ok = ok && (!want[0] || sm2::datum_to_int32(d[0]) == a) &&
+           (!want[1] || (sm2::datum_bytes(&sm2::type_text, -1, d[1], b) == 0 &&
+                         sm2::varlena_payload(b) == "n" + std::to_string(a))) &&
+           (!want[2] || sm2::datum_to_int64(d[2]) == (old ? -7 : a * 10)) &&
+           (!want[3] || sm2::datum_to_double(d[3]) == a / 2.0);
+      bad += !ok;
+      a++;
+    }
+    CHECK(rc == 1);
+    CHECK(a == 2 * r);
+    CHECK(bad == 0);
+    sm3::tbl_scanend(scan);
+  }
+  sm3::tbl_close(t);
+  db.commit();
+}
+
+// Verify that the sealer cleans up many old versions in few transactions
+// once the snapshot that sees them ends (ISSUE.md 2.38).
+// 1. Load 100 row groups of 5 rows into each of x and y, delete a row of
+//    each, and compact them all while an older snapshot is open.
+// 2. Attach a sealer: its first pass finds the versions. While the
+//    snapshot is open, every deletes entry stays.
+// 3. End the snapshot: every entry goes. The timestamps move by one for
+//    each erase and two for each commit: by the versions and a few more,
+//    and not by three for each version.
+TEST_CASE("the sealer cleans up many old versions in few transactions") {
+  constexpr int rgs = 100, r = 5;
+  col_db_t db(r);
+  db.begin();
+  const uint64_t oids[2] = {make(db, "x", true), make(db, "y", true)};
+  db.commit();
+  sm3::session_t *old = nullptr;
+  REQUIRE(sm3::session_open(db.cat, db.open(), old) == 0);
+  // 1. The versions.
+  std::vector<std::pair<uint64_t, rgv_t>> vers;
+  for (const uint64_t c : oids) {
+    load_rows(db, c, rgs * r);
+    db.begin();
+    sm3::table_t *t = nullptr;
+    REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+    sm3::scan_t *scan = nullptr;
+    REQUIRE(sm3::tbl_scan_rows(t, scan) == 0);
+    std::vector<std::pair<sm3::place_t, uint64_t>> rows;
+    uint64_t id;
+    std::string_view tuple;
+    for (int i = 0; sm3::tbl_scannxt(scan, id, tuple) == 0; i++) {
+      if (i % r == 0) {
+        rows.push_back({sm3::tbl_scan_place(scan), id});
+      }
+    }
+    sm3::tbl_scanend(scan);
+    REQUIRE(rows.size() == size_t(rgs));
+    for (const auto &[place, row_id] : rows) {
+      REQUIRE(sm3::tbl_delete_at(t, place, row_id) == 0);
+      vers.push_back({c, rgv(place)});
+    }
+    sm3::tbl_close(t);
+    db.commit();
+  }
+  REQUIRE(sm3::begin(old, sm1::xctlevel_t::repeatable_read) == 0);
+  REQUIRE(count_in(old, oids[0]) == size_t(rgs * (r - 1)));
+  for (const auto &[c, rv] : vers) {
+    REQUIRE(compact(db.ss, c, rv));
+  }
+  // The versions with an entry left.
+  auto left = [&] {
+    size_t n = 0;
+    for (const auto &[c, rv] : vers) {
+      n += deletes_of(db, c, rv) != 0;
+    }
+    return n;
+  };
+  // 2. The sealer, with two passes or more over the cleanups.
+  attach_sealer(db);
+  std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+  CHECK(left() == vers.size());
+  // 3. The snapshot's end.
+  const uint64_t before = sm1::gc_watermark(db.s);
+  REQUIRE(sm3::commit(old) == 0);
+  const uint64_t from = sm1::gc_watermark(db.s);
+  CHECK(from > before);
+  CHECK(soon([&] { return left() == 0; }));
+  CHECK(sm1::gc_watermark(db.s) - from < vers.size() + 40);
+  sm3::sealer_detach(db.cat);
+  sm3::session_close(old);
+}

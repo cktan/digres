@@ -717,6 +717,9 @@ int rg_read_cgs(table_t *table, uint64_t rg_id, uint32_t ver, rg_meta_t meta,
     const column_def_t &cd = def.columns[a];
     r.added[a] = !in_rg[a] && !cd.dropped && cd.missing.has_value() &&
                  (cols.empty() || (a < cols.size() && cols[a]));
+    if (in_rg[a] || r.added[a]) {
+      r.present.push_back({static_cast<uint32_t>(a), r.cgs[a], cd.type});
+    }
   }
   if (with_ids && !r.ids) {
     return corrupt(rg_ver_name(rg_id, ver) + " has no _id CG");
@@ -1054,9 +1057,13 @@ int rg_read_next(table_t *table, rg_read_t &r, uint64_t &id,
                  std::span<sm2::datum_t> values, std::span<bool> isnull,
                  const uint8_t *keep) {
   const table_def_t &def = tbl_def(table);
-  for (size_t c = 0; c < values.size(); c++) {
-    values[c] = 0;
-    isnull[c] = true;
+  // The columns r does not hold are null in each row: set once.
+  if (!r.nulled) {
+    for (size_t c = 0; c < values.size(); c++) {
+      values[c] = 0;
+      isnull[c] = true;
+    }
+    r.nulled = true;
   }
   while (r.at < sm2::cg_rows(r.ids)) {
     uint32_t i = r.at++;
@@ -1074,19 +1081,17 @@ int rg_read_next(table_t *table, rg_read_t &r, uint64_t &id,
     if (keep && 0 == keep[i]) {
       continue;
     }
-    for (size_t c = 0; c < def.columns.size(); c++) {
-      if (!r.cgs[c]) {
-        if (r.added[c]) {
-          values[c] = to_datum(def.columns[c].type, *def.columns[c].missing);
-          isnull[c] = false;
-        }
+    for (const rg_present_t &p : r.present) {
+      // No CG: added since, with a missing value.
+      if (!p.cg) {
+        d = *def.columns[p.attnum].missing;
+      } else if (sm2::cg_get(p.cg, i, d) == 1) {
+        values[p.attnum] = 0;
+        isnull[p.attnum] = true;
         continue;
       }
-      if (sm2::cg_get(r.cgs[c], i, d) == 1) {
-        continue;
-      }
-      values[c] = to_datum(def.columns[c].type, d);
-      isnull[c] = false;
+      values[p.attnum] = to_datum(p.type, d);
+      isnull[p.attnum] = false;
     }
     id = row_id;
     r.last = i;
