@@ -5374,7 +5374,7 @@ and recovery.
 
 ### 2.34 sm3 holds the catalog mutex across a DDL commit
 
-**Open for profiling.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 `commit_txn()` in `sm/sm3/src/catalog/session.cc` holds the
 exclusive catalog lock while sm1 commits. Catalog readers can
@@ -5386,7 +5386,7 @@ catalog publication.
 
 ### 2.35 sm1 serializes lease writes across sequences
 
-**Open for profiling.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 `db_next_seq()` holds `seq_mu` while it persists a new lease.
 Other sequences wait for the same mutex.
