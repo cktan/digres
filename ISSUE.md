@@ -10552,7 +10552,7 @@ Record the seed, SQL and expected differences for replay.
 
 ### 8.11 ty needs independent checks of decimal results
 
-**Open.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
 
 The review compared `numeric` with exact fractions outside the
 suite. The random expression test omits decimals.
