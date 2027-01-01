@@ -57,7 +57,7 @@ constexpr uint8_t txn_aborted = 3;
 
 int finish_commit(sm1::session_t *s, bool prepared);
 void publish_commit(sm1::session_t *s, uint64_t commit_ts) noexcept;
-int resolve(db_t *db, const std::string &gid, bool commit_it);
+int resolve(db_t *db, const std::string &gid, uint64_t xid, bool commit_it);
 bool pending_prepared(sm1::session_t *s);
 
 /*
@@ -119,7 +119,7 @@ void run_committed_fns() {
  */
 int resolve_own(sm1::session_t *s, bool commit_it) {
   // Resolve the transaction by gid.
-  if (resolve(s->db, s->prepared_gid, commit_it) != 0) {
+  if (resolve(s->db, s->prepared_gid, s->prepared_xid, commit_it) != 0) {
     // A held entry is still in doubt: only an absent entry ends it.
     if (sm1::SM_ERR_NOTFOUND == sm1::errnum() && !pending_prepared(s)) {
       return set_error(sm1::SM_ERR_NOTRANS, "no active transaction");
@@ -144,8 +144,9 @@ bool pending_prepared(sm1::session_t *s) {
   }
   // Hold prepared_mu while reading the registry.
   std::lock_guard<std::mutex> guard(s->db->prepared_mu);
-  // Still registered: still in doubt.
-  if (s->db->prepared.count(s->prepared_gid)) {
+  // Still registered: still in doubt. Another's under the same gid is not.
+  auto it = s->db->prepared.find(s->prepared_gid);
+  if (it != s->db->prepared.end() && it->second.xid == s->prepared_xid) {
     return true;
   }
   // Resolved elsewhere: forget the gid.
@@ -1279,7 +1280,7 @@ void register_prepared(db_t *db, sm1::session_t *g,
   // Hold prepared_mu while registering.
   std::lock_guard<std::mutex> guard(db->prepared_mu);
   // Fill in the reservation.
-  db->prepared.find(gid)->second = g;
+  db->prepared.find(gid)->second = {g->xid, g};
 }
 
 /* sm1::prepare, minus the out-of-memory guard. */
@@ -1320,7 +1321,7 @@ int prepare(sm1::session_t *s, const char *gid) {
       return set_error(sm1::SM_ERR_EXISTS, "gid {} is already in use", gid);
     }
     // Reserve it with a null entry.
-    db->prepared[key] = nullptr;
+    db->prepared[key] = {};
   }
   // Release the reservation if the prepare fails before the
   // transaction is detached; dismissed once it is.
@@ -1385,7 +1386,8 @@ int prepare(sm1::session_t *s, const char *gid) {
   }
   // Register the transaction under its gid.
   register_prepared(db, g, key);
-  // The session remembers only the gid; a move cannot allocate.
+  // The session remembers the gid and the xid; a move cannot allocate.
+  s->prepared_xid = g->xid;
   s->prepared_gid = std::move(key);
   return 0;
 }
@@ -1457,7 +1459,7 @@ void unhold_prepared(db_t *db, const std::string &gid,
     auto it = db->prepared.find(gid);
     if (keep) {
       // Put it back.
-      it->second = g;
+      it->second.g = g;
     } else {
       // Resolved: the gid is free again.
       db->prepared.erase(it);
@@ -1470,7 +1472,9 @@ void unhold_prepared(db_t *db, const std::string &gid,
 }
 
 /*
- * Resolve the prepared transaction gid (../XCTMGR.md §10.6).
+ * Resolve the prepared transaction gid (../XCTMGR.md §10.6). With an
+ * xid, only that transaction: its preparing session must not resolve
+ * another's under the same gid.
  * 1. Hold its entry null, so a concurrent resolver finds nothing and
  *    no prepare can take the gid.
  * 2. Commit or abort it.
@@ -1478,7 +1482,7 @@ void unhold_prepared(db_t *db, const std::string &gid,
  *    is what lets a failed resolution put the transaction back
  *    without allocating.
  */
-int resolve(db_t *db, const std::string &gid, bool commit_it) {
+int resolve(db_t *db, const std::string &gid, uint64_t xid, bool commit_it) {
   sm1::session_t *g = nullptr;
   {
     // Hold prepared_mu while taking it from the registry.
@@ -1486,13 +1490,14 @@ int resolve(db_t *db, const std::string &gid, bool commit_it) {
     // Find the gid.
     auto it = db->prepared.find(gid);
     // Unknown, or still being prepared or resolved: nothing to do.
-    if (it == db->prepared.end() || !it->second) {
+    if (it == db->prepared.end() || !it->second.g ||
+        (xid != 0 && it->second.xid != xid)) {
       return set_error(sm1::SM_ERR_NOTFOUND,
                        "no unresolved prepared transaction {}", gid.c_str());
     }
     // Take the transaction, holding its entry null.
-    g = it->second;
-    it->second = nullptr;
+    g = it->second.g;
+    it->second.g = nullptr;
   }
   // Commit or abort it.
   int rc = commit_it ? commit_prepared_txn(g) : abort_prepared_txn(g);
@@ -1514,8 +1519,8 @@ int list_prepared(sm1::session_t *s, std::vector<sm1::prepared_t> &out) {
     std::lock_guard<std::mutex> guard(s->db->prepared_mu);
     for (auto &kv : s->db->prepared) {
       // Skip reservations.
-      if (kv.second) {
-        rows.push_back({kv.first, kv.second->prepared_at});
+      if (kv.second.g) {
+        rows.push_back({kv.first, kv.second.g->prepared_at});
       }
     }
   }
@@ -2116,7 +2121,7 @@ static int commit_prepared_gid(sm1::session_t *session,
     return session ? -1 : set_error(sm1::SM_ERR_INVALID, "session is NULL");
   }
   // Commit it by gid.
-  return resolve(session->db, gid, true);
+  return resolve(session->db, gid, 0, true);
 }
 
 /* Commit a prepared transaction by gid, then run its on_commit functions. */
@@ -2140,7 +2145,7 @@ int sm1::abort_prepared(sm1::session_t *session, std::string_view gid_arg) {
     return session ? -1 : set_error(sm1::SM_ERR_INVALID, "session is NULL");
   }
   // Abort it by gid.
-  return resolve(session->db, gid, false);
+  return resolve(session->db, gid, 0, false);
 }
 
 /* Abort the active transaction. */

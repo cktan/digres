@@ -348,6 +348,121 @@ TEST_CASE("a competing resolver does not lose the preparing session's gid") {
   }
 }
 
+TEST_CASE("a session never resolves another's prepare under its old gid") {
+  // Verify a session owns the transaction it prepared, not its gid: a
+  // reuse of the gid let the first preparer's abort end the second's.
+  // 1. A prepares g1.
+  // 2. B resolves g1, by commit or by abort.
+  // 3. C prepares a new g1.
+  // 4. A is not in doubt; its commit and abort find no transaction, and
+  //    it begins one.
+  // 5. C's transaction is still prepared, and C commits it.
+  enum class first_t { commit, abort, begin };
+  for (bool other_commits : {false, true}) {
+    for (first_t first : {first_t::commit, first_t::abort, first_t::begin}) {
+      CAPTURE(other_commits);
+      CAPTURE(static_cast<int>(first));
+      tpc_fixture_t f;
+      sm1::session_t *a = f.open();
+      sm1::session_t *b = f.open();
+      sm1::session_t *c = f.open();
+
+      // 1. A's prepare.
+      REQUIRE(0 == sm1::begin(a, sm1::xctlevel_t::repeatable_read));
+      REQUIRE(0 == set(a, "a", "1"));
+      REQUIRE(0 == sm1::prepare(a, "g1"));
+      // 2. B resolves it.
+      REQUIRE(0 == (other_commits ? sm1::commit_prepared(b, "g1")
+                                  : sm1::abort_prepared(b, "g1")));
+      // 3. C takes the name.
+      REQUIRE(0 == sm1::begin(c, sm1::xctlevel_t::repeatable_read));
+      REQUIRE(0 == set(c, "a", "3"));
+      REQUIRE(0 == sm1::prepare(c, "g1"));
+
+      // 4. Each call is A's first after the reuse, in its turn.
+      if (first_t::begin != first) {
+        CHECK(-1 ==
+              (first_t::commit == first ? sm1::commit(a) : sm1::abort(a)));
+        CHECK(sm1::SM_ERR_NOTRANS == sm1::errnum());
+      }
+      CHECK_FALSE(sm1::in_doubt(a));
+      CHECK(0 == sm1::begin(a, sm1::xctlevel_t::repeatable_read));
+      CHECK(0 == sm1::abort(a));
+
+      // 5. C's transaction stands.
+      CHECK(1u == listed(b).size());
+      CHECK(sm1::in_doubt(c));
+      CHECK(0 == sm1::commit(c));
+      CHECK(read_now(b, "a") == "3");
+
+      sm1::closedb(a);
+      sm1::closedb(b);
+      sm1::closedb(c);
+    }
+  }
+}
+
+TEST_CASE("a gid another session holds is not the first preparer's") {
+  // Verify the owner of a gid is known while its entry holds no object:
+  // while a prepare runs, and while a resolver works on it.
+  // 1. A prepares g1, and B aborts it.
+  // 2. C's prepare of g1 stops before its record. A is not in doubt.
+  // 3. C's prepare ends. A resolver of C's g1 stops at its lease write.
+  //    A is still not in doubt, and begins a transaction.
+  tpc_fixture_t f;
+  sm1::session_t *a = f.open();
+  sm1::session_t *b = f.open();
+  sm1::session_t *c = f.open();
+
+  // 1. A's prepare, resolved elsewhere.
+  REQUIRE(0 == sm1::begin(a, sm1::xctlevel_t::repeatable_read));
+  REQUIRE(0 == set(a, "a", "1"));
+  REQUIRE(0 == sm1::prepare(a, "g1"));
+  REQUIRE(0 == sm1::abort_prepared(b, "g1"));
+
+  // 2. C's prepare holds the name with no object yet.
+  REQUIRE(0 == sm1::begin(c, sm1::xctlevel_t::repeatable_read));
+  REQUIRE(0 == set(c, "a", "3"));
+  std::promise<void> entered, resume;
+  auto go = resume.get_future();
+  a->db->test_prepare_before_ssi = [&] {
+    entered.set_value();
+    go.wait();
+    return false;
+  };
+  int rc = -1;
+  std::thread preparer([&] { rc = sm1::prepare(c, "g1"); });
+  entered.get_future().wait();
+  CHECK_FALSE(sm1::in_doubt(a));
+  resume.set_value();
+  preparer.join();
+  a->db->test_prepare_before_ssi = nullptr;
+  REQUIRE(0 == rc);
+
+  // 3. A resolver holds C's transaction.
+  REQUIRE(0 == sm1::begin(a, sm1::xctlevel_t::repeatable_read));
+  REQUIRE(0 == sm1::abort(a));
+  std::promise<void> held, go_on;
+  auto later = go_on.get_future();
+  a->db->ts_limit.store(0);
+  a->db->test_before_lease = [&] {
+    held.set_value();
+    later.wait();
+    return rocksdb::Status::OK();
+  };
+  std::thread resolver([&] { rc = sm1::commit_prepared(b, "g1"); });
+  held.get_future().wait();
+  CHECK_FALSE(sm1::in_doubt(a));
+  go_on.set_value();
+  resolver.join();
+  a->db->test_before_lease = nullptr;
+  CHECK(0 == rc);
+
+  sm1::closedb(a);
+  sm1::closedb(b);
+  sm1::closedb(c);
+}
+
 TEST_CASE("sm1::in_doubt holds from prepare until the gid is resolved") {
   // Verify that in_doubt names exactly a session whose prepared
   // transaction no session has resolved yet.

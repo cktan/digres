@@ -73,7 +73,7 @@ int restore_prepared(db_t *db) {
     // Record it as restored for SSI.
     ssi_restore(db, xid);
     // Register it under its gid for listing and resolution.
-    db->prepared[g->prepared_gid] = g;
+    db->prepared[g->prepared_gid] = {xid, g};
     // Tell the operator: it holds locks until a coordinator acts.
     log_msg(sm1::loglevel_t::info,
             "database {}: restored prepared transaction {} in doubt",
@@ -157,7 +157,7 @@ int sweep_orphan_cfs(db_t *db) {
   }
   // Keep every CF a prepared transaction created.
   for (auto &kv : db->prepared) {
-    keep.insert(kv.second->created.begin(), kv.second->created.end());
+    keep.insert(kv.second.g->created.begin(), kv.second.g->created.end());
   }
   std::vector<uint64_t> orphans;
   // Collect the store CFs nothing names.

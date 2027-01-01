@@ -671,12 +671,18 @@ struct db_t {
   std::unordered_map<uint64_t, uint64_t> ssi_restored;
 
   /*
-   * Prepared transactions by gid (../XCTMGR.md §10, §10.6). Each value is a
-   * database-owned sm1::session_t holding the transaction; a
-   * null value reserves a gid while sm1::prepare runs.
+   * Prepared transactions by gid (../XCTMGR.md §10, §10.6). The preparing
+   * session knows its own by the xid, as a resolved gid can be
+   * taken again. g is the database-owned sm1::session_t holding the
+   * transaction; it is null while a resolver holds the entry, and
+   * while sm1::prepare reserves the gid, with xid 0.
    */
+  struct prepared_entry_t {
+    uint64_t xid = 0;
+    sm1::session_t *g = nullptr;
+  };
   std::mutex prepared_mu;
-  std::map<std::string, sm1::session_t *> prepared;
+  std::map<std::string, prepared_entry_t> prepared;
 
   /* Test hook, as test_before_commit, for the PREPARED record. */
   std::function<rocksdb::Status()> test_before_prepare;

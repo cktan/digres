@@ -56,6 +56,41 @@
     (assert-count 2 (scan accounts))
 (commit)
 
+# 3. A session never resolves another's prepare under its old gid.
+# Verify abort on the first preparer leaves the second's transaction.
+# 1. Session A prepares "g"; session B aborts it by gid.
+# 2. Session C prepares a new "g".
+# 3. A's abort ends nothing of C's, and A begins a transaction.
+# 4. "g" is still listed, and B commits it: C's row is there.
+(session-open a "twopcdb")
+(session-open b "twopcdb")
+(session-open c "twopcdb")
+(session-use a)
+(begin :rc)
+    (insert accounts [4 "Dan" 100])
+(prepare "g")
+(session-use b)
+(abort-prepared "g")
+(session-use c)
+(begin :rc)
+    (insert accounts [5 "Eve" 200])
+(prepare "g")
+(session-use a)
+(abort)
+(begin :rc)
+(commit)
+(session-use b)
+(assert-count 1 (prepared-list))
+(commit-prepared "g")
+(begin :rc)
+    (assert-nil (read accounts 4))
+    (assert-eq (read accounts 5) [5 "Eve" 200])
+(commit)
+(session-use default)
+(session-close a)
+(session-close b)
+(session-close c)
+
 (db-close)
 (env-detach :force true)
 (rm-rf test-dir)

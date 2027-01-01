@@ -3130,18 +3130,27 @@ delete `sm_idx_scan_seek()`.
 
 ### 1.94 A session can abort another session's prepared transaction
 
-**In progress (P3), found 2026-12-31 by a review of `sm/` at `aa62cf48`,
-reproduced in rel.** digres calls no `sm_prepare()`. A session
-remembers only the gid of its prepared transaction, in
-[`xct.cc`](sm/sm1/src/xct.cc):
+**Fixed 2027-01-01 (was P3), found 2026-12-31 by a review of
+`sm/` at `aa62cf48`, reproduced in rel.** digres calls no
+`sm_prepare()`. A session remembered only the gid of its
+prepared transaction:
 
 1. Session A prepares `g`. Session B resolves it.
 2. Session C prepares a new `g`.
-3. A's `begin` fails with `SM_ERR_INTRANS`, and A's `abort`
-   aborts C's transaction.
+3. A's `begin` failed with `SM_ERR_INTRANS`, and A's `abort`
+   aborted C's transaction. A's `commit` committed it.
 
-**What closes it.** Keep the xid beside the gid, and compare
-both.
+**Fix.** Each entry of the prepared registry keeps the `xid`,
+also while it holds no object. The session keeps the `xid`
+beside the gid, and both must match
+([`XCTMGR.md`](sm/XCTMGR.md) §10.3). `sm1::commit_prepared` and
+`sm1::abort_prepared` still resolve by gid alone.
+
+**Tests.** `sm/sm1/test/test_2pc.cc`: the reuse of a resolved
+gid, and a gid that another session prepares or resolves.
+`sm/rel/test/test_2pc.rel`: A's abort leaves C's transaction.
+All three fail on the old code. The mvcc driver has no prepare,
+and digres calls none, so mvcc and `dg/test` cannot express it.
 
 ### 1.95 One ICU upgrade makes a database impossible to open
 

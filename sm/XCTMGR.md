@@ -1443,8 +1443,10 @@ node and its `on_commit` functions. It points `xid_owner[xid]` at
 the object, so a waiting writer waits on it. `lock_transfer`
 moves its locks and points their table entries at the new owner.
 
-The session keeps only the gid, and has no transaction of its own
-until that gid is resolved. Its data calls fail with
+The session keeps only the gid and the `xid`, and has no
+transaction of its own until that transaction is resolved. The gid
+alone does not name it: once resolved, another session can prepare
+under the same gid. Its data calls fail with
 `SM_ERR_PREPARED`.
 
 A prepared transaction's versions sit in their stores, and
@@ -1461,7 +1463,8 @@ prepared before a crash and one prepared in this process.
 `sm1::commit_prepared` and `sm1::abort_prepared` resolve by gid
 on any session, which is the point: after a restart the resolving
 session is never the preparing one. On the preparing session
-`sm1::commit` and `sm1::abort` do the same. If another session
+`sm1::commit` and `sm1::abort` do the same, for its own
+transaction only: the `xid` of the entry must match. If another session
 resolved it first, the session has no transaction:
 `SM_ERR_NOTRANS`.
 
@@ -1477,7 +1480,7 @@ resolved it first, the session has no transaction:
 Holding the entry, and not erasing it, lets a failed resolution
 put the transaction back with no allocation.
 
-If another resolver holds the entry, the preparing session's
+If another resolver holds its own entry, the preparing session's
 commit or abort returns `SM_ERR_NOTFOUND` and keeps its gid.
 It remains in doubt until the entry is removed. If the other
 resolver fails, the preparing session can retry its decision.
@@ -1605,7 +1608,7 @@ each `PREPARED` record:
 | `snap_mu` | `snapshots`, the registered begin snapshots |
 | `txn_mu` | `active`, `xid_owner`, the commit cache |
 | `ssi_mu` | `ssi_nodes`, `ssi_points`, `ssi_ranges`, `ssi_by_xid`, `ssi_by_commit_ts`, `ssi_restored` |
-| `prepared_mu` | `prepared`, by gid; a null value holds a gid in a prepare or a resolution |
+| `prepared_mu` | `prepared`, by gid; an entry with no object holds a gid in a prepare or a resolution |
 
 `global_ts`, `ts_limit`, `visible_ts` and `last_ddl_ts` are
 atomics. A transaction's own state is in `session_t`, and only

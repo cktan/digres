@@ -374,6 +374,7 @@ struct sm1::session_t {
    * transaction of its own until that gid is resolved.
    */
   std::string prepared_gid;
+  uint64_t prepared_xid = 0; /* that transaction's, beside prepared_gid */
   bool prepared = false;     /* this object is a prepared transaction */
   long long prepared_at = 0; /* wall-clock seconds of sm1::prepare */
   bool restored =

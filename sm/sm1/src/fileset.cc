@@ -418,9 +418,9 @@ void fileset_recover(db_t *db) {
   {
     // Hold prepared_mu while reading the registry.
     std::lock_guard<std::mutex> guard(db->prepared_mu);
-    for (const auto &[gid, g] : db->prepared) {
-      if (g) {
-        prepared[g->xid] = g;
+    for (const auto &[gid, entry] : db->prepared) {
+      if (entry.g) {
+        prepared[entry.xid] = entry.g;
       }
     }
   }

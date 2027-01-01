@@ -1123,7 +1123,7 @@ sm1_internal::db_t::~db_t() {
   // Free the in-doubt transactions; their PREPARED records
   // restore them at the next open.
   for (auto &kv : prepared) {
-    delete kv.second;
+    delete kv.second.g;
   }
   prepared.clear();
   // Nothing more to do if RocksDB never opened.
