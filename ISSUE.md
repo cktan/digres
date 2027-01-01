@@ -3639,6 +3639,8 @@ On the optimized build, 600,000 rows, target 100, the median of
 **What is left.** Where all the keys share their first 32 bytes
 or so, the search ends at its limit of 256 halvings, and every
 key is the table's start. It was so before 1.110 too.
+For a shared prefix after the first split, see the composite
+key regression in issue 1.116.
 
 **Tests.** `sm/sm2/test/test_cluster.cc` checks the keys and
 counts the estimates: small tables, a text key, a key of two
@@ -3685,6 +3687,115 @@ that commit while an older one still runs. Nothing bounds them.
 **What closes it.** The summary of `sm/XCTMGR.md` §7.5: merge the
 entries of old transactions, past the limit, into coarse ones. It
 can only add serialization failures. It is a design of its own.
+
+### 1.114 Retrying sm_init with a missing root can destroy databases
+
+**Open (P1), reproduced 2027-01-01 at `76b1df49`.**
+**Use a disposable home only. The last step deletes data.**
+
+1. Initialize a fresh home with `sm1::init()`.
+2. Attach the home.
+3. Create a database with `sm1::mkdb()`.
+4. Detach the home.
+5. Move `global/root` aside.
+6. Call `sm1::init()` again. It succeeds.
+7. Attach again. The database in `base/1` disappears.
+
+Since `fb1a2f9b`, [init](sm/sm1/src/env.cc#L703) treats a
+missing root as an interrupted initialization. It creates an
+empty catalog even when `base/` holds databases. On attach,
+[`sweep_base()`](sm/sm1/src/env.cc#L304) removes every database
+directory that the catalog does not name.
+
+At `00013c08`, the second init failed. This affects callers of
+the storage API. [`digres --init`](dg/src/backend/main/initdb.c)
+refuses a nonempty directory.
+
+**What closes it.** Refuse to rebuild the root over existing
+databases. Verify that the failed call leaves their files
+intact and that a fresh home still recovers from a partial init.
+
+### 1.115 Parsing a float in a global initializer can crash before main
+
+**Open (P2), reproduced 2027-01-01 at `76b1df49`.**
+Since `4741eba2`, [fptext.cc](ty/src/fptext.cc#L26) creates
+the C locale in a global initializer. Another translation unit
+can call the parser first. A hexadecimal number takes the
+`strtod_l()` path with a null locale.
+
+1. Build this program with the caller before `libty.a` on the
+   link line.
+2. Run it. It exits with SIGSEGV before `main()`.
+
+```cpp
+#include "ty_float.h"
+static double value;
+static int rc = ty_fp64_parse("0x1p0", &value, nullptr, nullptr);
+
+// Check the value parsed before main.
+int main() { return rc || value != 1; }
+```
+
+Linking the object for `fptext.cc` first succeeds. The reader
+at `00013c08` also succeeds with the caller first.
+
+**What closes it.** Verify both link orders for float4 and
+float8. Keep the concurrent first read from changing `errno`
+(issue 1.109).
+
+### 1.116 Composite keys collapse sample boundaries after the first split
+
+**Open (P3), reproduced 2027-01-01 at `76b1df49`.**
+The fix for issue 1.111 skips the common prefix of the table.
+After the first split, [the search](sm/sm2/src/rel/rel.cc#L1403)
+can still mistake a group of compressed blocks for one block.
+The small `bigint` values within each tenant share more than
+24 leading bits.
+
+1. Load two tenants with 600 rows each.
+2. Compact the table.
+3. Count the sample sizes for 100 seeds.
+
+```sql
+CREATE TABLE comp (tenant int, id bigint, b text,
+                   PRIMARY KEY (tenant, id));
+INSERT INTO comp
+SELECT g, i, repeat('x', 100)
+FROM generate_series(1, 2) g, generate_series(1, 600) i;
+VACUUM comp;
+SELECT n, count(*)
+FROM generate_series(1, 100) s,
+LATERAL (SELECT count(*) n FROM comp
+         TABLESAMPLE SYSTEM (50) REPEATABLE (s)) t
+GROUP BY n ORDER BY n;
+```
+
+The samples had 0, 600 or 1,200 rows. The search at `00013c08`
+gave eight sample sizes on the same data.
+
+In sm2, 99 percentiles gave only two distinct row counts below
+the keys, 0 and 600. The largest error rose from 8 to 49
+percentage points.
+
+**What closes it.** Check that `rel_keys_at()` resolves blocks
+within each tenant. Keep the bound on size estimates from the
+tests for issues 1.110 and 1.111.
+
+### 1.117 sm_init succeeds when base is a regular file
+
+**Open (P3), reproduced 2027-01-01 at `76b1df49`.**
+Since `fb1a2f9b`, [init](sm/sm1/src/env.cc#L720) accepts
+`EEXIST` from `mkdir` without checking that `base` is a
+directory.
+
+1. Create a regular file named `base` in a fresh home.
+2. Call `sm1::init()`. It records the version and succeeds.
+3. Call `sm1::attach()`. It fails with `Not a directory`.
+4. Retry init. It reports an existing home.
+
+**What closes it.** Reject the file before recording the
+version. Verify that init succeeds once the caller moves the
+file aside.
 
 ## 2. Costs to profile
 
@@ -9160,3 +9271,44 @@ benchmark, `64493dd9`. The formatting list has fx in
 [BUILDING.md](BUILDING.md), [CLAUDE.md](CLAUDE.md) (which
 [AGENTS.md](AGENTS.md) links to) and a comment of the
 [Makefile](Makefile).
+
+### 6.7 The covering index report puts all 18 medians on one line
+
+**Open (P3), found 2027-01-01 at `76b1df49`.**
+The [report](bench/results/20270101-covering-index.md#L20)
+uses literal `\n` between rows. Markdown renders one data row.
+The medians agree with the raw runs.
+
+**What closes it.** Replace the separators with line breaks.
+Verify that the table shows six workloads at three client
+counts each.
+
+### 6.8 The GUC plan misstates who reads and copies settings
+
+**Open (P3), found 2027-01-01 at `00013c08`.**
+The [plan](dg/GUCPLAN.md#L302) says other files read
+`current_role_is_superuser`. The header declares it, but only
+[guc_tables.c](dg/src/backend/utils/misc/guc_tables.c#L874)
+references the variable.
+[fd.c](dg/src/backend/storage/file/fd.c#L2200)
+reads `data_sync_retry` directly.
+
+The summary also omits `publish_postmaster_settings()`. At
+startup, it copies settings such as `MaxConnections` to
+`postmaster_tcb` and `cluster_name` to `pcb`.
+
+**What closes it.** Distinguish external linkage from direct
+reads. Include the startup copies in the summary.
+
+### 6.9 The soak guide gives the wrong window for the final comparison
+
+**Open (P3), found 2027-01-01 at `00013c08`.**
+The [pass criteria](bench/leak/SOAK.md#L21) use the last 10%
+of the entire run. The [report](bench/leak/soak/report.py#L153)
+excludes warm-up before it selects both the first and last
+tenths.
+
+**What closes it.** Specify both windows as tenths of the
+scored part. For throughput, compare the medians of the total
+transactions per second across all client groups. For latency,
+compare the 99th percentile for each persistent group.
