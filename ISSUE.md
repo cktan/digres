@@ -10783,3 +10783,16 @@ can make one `sm_begin()` fail, and no other call of sm. What
    - a temporary object's ACL in `aa_object_mask()`;
    - a role reached in two ways, one with INHERIT and one
      without.
+
+### 8.16 ty: two decimal overflow tests use invalid operands
+
+**Open (P3), reproduced at `aa02be71`.** With `f = 1`,
+[`gen_dec_edges()`](ty/test/gen_vectors.py#L3028) multiplies
+`maxv + 1` by `-1`. The first operand already exceeds the
+[type's limit](ty/include/ty_decimal.h#L15). These are the only
+products in `vectors.txt` exactly one past the limit in
+magnitude for `d64` and `d128` (lines 152778 and 152988).
+
+**What closes it.** Use valid factors and regenerate the two
+vectors. In a local copy, `10^16 * -10` and `10^35 * -10`
+both gave the expected `TY_ERR_RANGE`.
