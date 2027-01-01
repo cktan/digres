@@ -3186,7 +3186,7 @@ case to the unit tests.
 
 ### 1.98 `to_char()` of a very long interval overflows an `int`
 
-**Open (P3), found 2026-12-31 under the undefined behavior
+**In progress (P3), found 2026-12-31 under the undefined behavior
 sanitizer at `aa62cf48`, reproduced.** `to_char(interval
 '2147483647 days', 'IYYY')` overflows in `ty_date2j()`, and other
 intervals do in the ISO week functions of
