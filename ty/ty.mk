@@ -20,9 +20,14 @@ TY_LIB := $(TY)/build/libty.a
 # reads its time again after, and relinks what uses it only if it is
 # newer. A phony library would relink them every time, and a part's
 # binary could be relinked while its tests run it (../test.sh).
+# MAKEOVERRIDES is emptied, so ty's make gets no variable of the command
+# line: with the caller's BUILD it knows no build/libty.a, and with its
+# OPTFLAGS it would build that under a sanitizer. DEBUG and CXX still
+# reach it, through the environment.
 ifneq ($(abspath $(CURDIR)),$(TY))
 ty_goal := $(.DEFAULT_GOAL)
 .PHONY: FORCE
+$(TY_LIB): MAKEOVERRIDES :=
 $(TY_LIB): FORCE
 	$(MAKE) -C $(TY) build/libty.a
 FORCE:

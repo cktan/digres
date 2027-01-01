@@ -60,17 +60,15 @@ job asan-sm 45 'make -C sm -j4 asan'
 job asan-aa 30 'make -C aa -j4 asan'
 job asan-fx 30 'make -C fx -j4 asan'
 # The tests on the optimized build, without assertions. Its chunks hold
-# more values than a debug build's (ty/include/ty_chunk.h), so ty must be
-# built alike, and is made again for the jobs after. pgregress, initdb and
+# more values than a debug build's (ty/include/ty_chunk.h): ty.mk builds
+# ty's library as DEBUG says, so it is unset here. pgregress, initdb and
 # colcursor name the debug server themselves, and fx_scan counts on a debug
 # build's small row groups, so they are not here.
 job release-units 45 'unset DEBUG
-  make -C ty -j4 all
   rc=0
   for d in ty sm/sm0 sm/sm1 sm/sm2 sm/sm3 aa fx; do
     make -C $d -j4 BUILD=build/release test || rc=1
   done
-  DEBUG=1 make -C ty -j4 all
   exit $rc'
 job release-dg 45 'make -C dg -j4 all build/numbin build/slt
   make -C dg -j4 release
@@ -203,12 +201,11 @@ run_job() {
 # A run that is stopped stops its job too.
 trap 'kill "$job_pid" 2> /dev/null; say "nightly: STOPPED"; exit 2' INT TERM
 
-# What the jobs share. A build with BUILD set links ty's library but cannot
-# make it, so it is made here. On an ARM CPU a program under the thread
+# What the jobs share. On an ARM CPU a program under the thread
 # sanitizer needs the preload of dg/test/nobti.cc; elsewhere that does
 # nothing.
-{ make -C ty -j4 all && make -C dg build/nobti.so; } > "$run/prepare.log" 2>&1 ||
-  { say "nightly: FAILED (ty does not build; see $run/prepare.log)"; exit 1; }
+make -C dg build/nobti.so > "$run/prepare.log" 2>&1 ||
+  { say "nightly: FAILED (nobti.so does not build; see $run/prepare.log)"; exit 1; }
 
 # 4. and 5.
 failed=()

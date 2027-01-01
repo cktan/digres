@@ -2824,31 +2824,32 @@ first one had only read.
 
 ### 1.84 The sanitizer builds link an old `ty`, or none
 
-**In progress (P3), found 2026-12-31 by a first run of `nightly.sh`.**
-`make asan`, `make tsan` and any make with `BUILD=` set, in
-`sm/`, `aa/` and `fx/`, do not bring `ty/build/libty.a` up to
-date:
-
-- With no library there, the build stops: `No rule to make target
-  'build/libty.a'`.
-- With an old one there, ty's make says `Nothing to be done`, and
-  the tests link the old code. No message says so.
+**Fixed 2027-01-01 (was P3), found 2026-12-31 by a first run
+of `nightly.sh`.** `make asan`, `make tsan` and any make with
+`BUILD=` set, in `sm/`, `aa/` and `fx/`, did not bring
+`ty/build/libty.a` up to date. With no library there, the build
+stopped. With an old one there, the tests linked the old code.
 
 **Cause.** A variable of the command line passes to every make
 below. [`ty.mk`](ty/ty.mk) runs ty's make for `build/libty.a`,
-but there `BUILD` is `build/asan`, so no rule names that file.
+but there `BUILD` was `build/asan`, so no rule named that file.
+[`sm0.mk`](sm/sm0/sm0.mk) had the same fault for sm's level 0,
+which fx links.
 
-**A release build beside a debug `ty` is wrong, not only old.**
-`TY_CHUNK_ITEM_MAX` depends on `NDEBUG`: 1,024 values in a debug
-build. `make -C sm/sm3 BUILD=build/release test` with a debug
-`libty.a` fails 66 of 476 cases, with `chunk: too many values`.
-With a release `libty.a` all pass. `digres-release` is not
-concerned: it links `libty-release.a`.
+**Fix.** Each of the two rules empties `MAKEOVERRIDES`, so the
+make below gets no variable of the command line. `DEBUG` and
+`CXX` still reach it through the environment. `nightly.sh` no
+longer builds ty first.
 
-**Until it is fixed**, run `make -C ty -j4` first, with the same
-`DEBUG`, as `nightly.sh` does. The fix must not pass `OPTFLAGS` on
-either: ty's plain library would then be built under the
-sanitizer.
+**Left as it is.** An `OPTFLAGS` of the command line does not
+choose how ty's library is built: `DEBUG` does. So `DEBUG=1`
+with `OPTFLAGS="-O3 -DNDEBUG"` still links a debug `ty` into
+release objects.
+
+**Tests.** No layer can express a fault of the build. By hand:
+`make -C fx asan` with no ty or sm0 library, `make -C aa
+asan`, and the release tests of sm3 beside a debug `ty` (477
+cases pass; 66 failed before).
 
 ### 1.85 `malloc` keeps free pages, and the server grows
 

@@ -18,6 +18,7 @@ SM0_LIB := $(SM0)/build/libsm0.a
 ifneq ($(abspath $(CURDIR)),$(SM0))
 sm0_goal := $(.DEFAULT_GOAL)
 .PHONY: FORCE
+$(SM0_LIB): MAKEOVERRIDES :=
 $(SM0_LIB): FORCE
 	$(MAKE) -C $(SM0) build/libsm0.a
 FORCE:
