@@ -3397,7 +3397,8 @@ issue 1.101. Only the test changed.
 
 ### 1.105 Parsing an interval takes quadratic time in the number of fields
 
-**Open (P2), reproduced 2027-01-01 at `48d0443a`.** Give
+**In progress (P2), reproduced 2027-01-01 at `48d0443a`.** The
+fix of 1.106 and 1.107 changes the same lines. Give
 `ty_interval_parse()` a `P` followed by 4,000 copies of `1D`.
 Both versions return 4,000 days. Mean CPU time per parse over
 ten calls rose from 0.077 ms to 15.344 ms with `-O2`.
