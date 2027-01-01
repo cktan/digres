@@ -4226,6 +4226,45 @@ total.
 **Checked.** No failure in 600 runs, 400 of them with 16 side by
 side.
 
+### 1.130 sm1: a commit without an xid leaks a temporary file
+
+**Open (P3), reproduced at `a81f064f` and `7050e263`.** The
+[commit path](sm/sm1/src/xct.cc#L835) for a transaction
+without a transaction ID (xid) skips
+`fileset_committed()`. It clears the list of pending sets
+without unlinking their files.
+
+1. Create a temporary store and commit.
+2. In a new transaction, call `fileset_append()` once.
+3. Commit without calling `fileset_put()`. The file remains.
+
+An abort removes the file. The [test for issue 1.9][tmp-put]
+puts another set. That put assigns an xid, so the commit
+removes the file too.
+
+**What closes it.** Clean up pending sets even when the xid
+is zero. Test that the file is gone before the session ends.
+
+[tmp-put]: sm/sm1/test/test_fileset.cc#L761
+
+### 1.131 sm1: prepare accepts a write to a temporary file set
+
+**Open (P3), reproduced at `a81f064f` and `7050e263`.**
+[`prepare()`](sm/sm1/src/xct.cc#L1347) checks `temp_touched`.
+Writing a [temporary file](sm/sm1/src/fileset.cc#L194) leaves
+that flag clear until the transaction puts the set's key.
+
+1. Create a temporary store and commit.
+2. In a new transaction, call `fileset_write()` once.
+3. Call `prepare()`. It succeeds. If the transaction first
+   calls `fileset_put()`, prepare returns `SM_ERR_INVALID`.
+
+**What closes it.** Enforce the [temporary store rule][tmp-prep]
+on the first file write. Test that prepare refuses the write
+even without a put, and that the caller can still abort.
+
+[tmp-prep]: sm/TEMPTABLE.md#35-what-else-differs
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
