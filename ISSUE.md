@@ -3674,8 +3674,8 @@ savepoint.
 
 ### 1.113 sm1: SERIALIZABLE reads take memory with no limit
 
-**Open (P3), found 2026-12-31 at `aa62cf48`, by reading.** The
-option `ssi_max_entries` does nothing. sm1 keeps an entry for each
+**In progress (P3), found 2026-12-31 at `aa62cf48`, by
+reading.** The option `ssi_max_entries` does nothing. sm1 keeps an entry for each
 row and range that a SERIALIZABLE transaction reads, and for those
 that commit while an older one still runs. Nothing bounds them.
 
