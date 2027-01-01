@@ -60,6 +60,17 @@ struct col_delta_t {
 using col_ver_t = std::tuple<uint64_t, uint64_t, uint32_t>;
 
 /*
+ * The rows a transaction deleted from a version of a row group, with what
+ * the version has: X on the row group keeps both as they are until the
+ * commit, so that the commit knows the version's dead rows exactly.
+ */
+struct col_marks_t {
+  uint64_t n = 0;      /* rows deleted */
+  uint32_t before = 0; /* rows others had deleted */
+  uint32_t rows = 0;   /* the version's rows, dead or not */
+};
+
+/*
  * What a transaction counted at one savepoint depth, for the sealer at
  * its commit (../COLSTORE.md §10.4, §11.1): the rows it put into each
  * column store table's delta store, and their bytes, by table oid; and
@@ -68,7 +79,7 @@ using col_ver_t = std::tuple<uint64_t, uint64_t, uint32_t>;
 struct col_counts_t {
   int depth = 0;
   std::unordered_map<uint64_t, col_delta_t> inserts;
-  std::map<col_ver_t, uint64_t> marks;
+  std::map<col_ver_t, col_marks_t> marks;
 };
 
 /* A version of a row group, by its table's store: (storeid, rg_id, ver). */
@@ -85,6 +96,8 @@ struct rg_deletes_t {
   std::vector<uint8_t> own;  /* the rows this transaction deleted */
   bool written = false;      /* the entry exists, as this transaction sees */
   bool dirty = false;        /* own has a bit that is not written yet */
+  uint32_t before = 0;       /* the rows in base */
+  uint32_t rows = 0;         /* the version's rows; 0: not read yet */
   int depth = 0;             /* the savepoint depth it was read at */
 };
 

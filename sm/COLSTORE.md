@@ -1136,6 +1136,10 @@ no rw-edge.
 - **A seal is best effort.** It passes over a row that is locked
   or changed since the scan. A job with too few rows left takes
   none, and keeps no count of the lock (dg issue 92).
+- **A dropped table's counts go** at the commit of its drop
+  (`sealer_forget()`). A count that comes later finds no such
+  table in the catalog, and is passed over. So is a count of a
+  temporary table, which no job seals.
 - **A prepared transaction's counts go with it**, in a function
   that sm1 runs when its `COMMIT PREPARED` commits it
   (`sm3::commit_prepared`). The function is added once to a
@@ -1165,10 +1169,9 @@ RG compaction, and the jobs beside it, rewrite an RG that has
 many dead rows. They are GC, not a write path. Each is a job of
 the sealer (§10.4), in a READ COMMITTED transaction of its own
 (§10.3), at the newest committed state, and each holds X on the
-RG, NOWAIT (§9.1): a writer of the RG makes it give up. The
-commit that queues a job sets the RG's count of deleted rows back
-to 0. So the RG is queued again only when 2,000 more deletes are
-committed on it, or when a scan meets it.
+RG, NOWAIT (§9.1): a writer of the RG makes it give up. The next
+commit that deletes from the RG queues it again, as does a scan
+that meets it.
 
 RG compaction and elimination each run in a statement of their
 own, under a savepoint (`rg_job_t`). So a job sees every delete
@@ -1267,11 +1270,9 @@ row's content, so it must not fail a user's transaction:
 
 - **The rows are written twice**, into the delta store now, and
   into a new RG at the next seal. Fewer than half of the RG's
-  10,000 rows are left by then. A scan queues a version when a
-  fifth of its own rows are dead: 10,000, then 8,000, 6,400,
-  5,120, and 4,096 live, which is under half. A commit queues
-  the RG at each 2,000 deletes: 10,000, then 8,000, 6,000, and
-  4,000 live.
+  10,000 rows are left by then. A version is queued when a fifth
+  of its own rows are dead: 10,000, then 8,000, 6,400, 5,120, and
+  4,096 live, which is under half.
 - **An RG under half live is eliminated** at any version. Its
   rows wait in the delta store, as rows, until the next seal
   puts them into a full RG with others. There is no merge of
@@ -1313,14 +1314,23 @@ write it. The cleanup (`col_cleanup`):
 
 ### 11.5 When the jobs run
 
-- **A commit counts** the rows it deleted from each version, in
-  memory; a prepared transaction's at its `COMMIT PREPARED`, as
-  its rows' (§10.4). At 20% of a full RG's rows, 2,000, it queues
-  a job that compacts or eliminates.
+- **A commit knows a version's dead rows exactly.** They are the
+  rows that the deletes entry counted when the transaction first
+  deleted from the version, and the rows that it deleted since. X
+  on the RG keeps other writers out until the commit. At 20% of
+  the version's own rows, the commit queues a job that compacts or
+  eliminates. A prepared transaction does so at its `COMMIT
+  PREPARED` (§10.4).
+  - So an RG of few wide rows is compacted as one of 10k rows is,
+    and a restart loses no count.
+  - The version's rows are read from its RG key, once for each
+    version in a transaction that deletes from it (`col_rows()`).
+    It is about a tenth of the instructions of a transaction that
+    deletes one row.
 - **A scan counts too.** A scan reads each version's deletes
   entry, so it has the count at no cost, and queues a job at 20%
-  of that version's rows. The counts in memory start at 0 when
-  the database opens, and a scan catches what they miss.
+  of that version's rows. It catches an RG whose job gave up, or
+  was lost in a restart.
 - **The job decides** (`rg_plan()` in
   `sm3/src/colstore/sealer.cc`): an RG under half of its
   version 0's rows live is eliminated, as version 0 was a full

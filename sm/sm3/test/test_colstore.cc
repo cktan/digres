@@ -5167,7 +5167,7 @@ TEST_CASE("the seal counts of deep savepoints merge once each") {
     sm3::col_counts_t c;
     c.depth = depth;
     c.inserts[1000 + depth] = {1, 10, 20};
-    c.marks[{2000 + static_cast<uint64_t>(depth), 1, 0}] = 1;
+    c.marks[{2000 + static_cast<uint64_t>(depth), 1, 0}] = {1, 5, 100};
     s->col_counts.push_back(std::move(c));
   }
   // 2. One merge.
@@ -5182,8 +5182,10 @@ TEST_CASE("the seal counts of deep savepoints merge once each") {
     bytes += n.bytes;
     total += n.total;
   }
-  for (const auto &[key, n] : s->col_counts[0].marks) {
-    marks += n;
+  for (const auto &[key, m] : s->col_counts[0].marks) {
+    marks += m.n;
+    CHECK(m.before == 5);
+    CHECK(m.rows == 100);
   }
   CHECK(rows == 257);
   CHECK(bytes == 2570);
@@ -11109,4 +11111,184 @@ TEST_CASE("the sealer cleans up many old versions in few transactions") {
   CHECK(sm1::gc_watermark(db.s) - from < vers.size() + 40);
   sm3::sealer_detach(db.cat);
   sm3::session_close(old);
+}
+
+namespace {
+
+/* The versions of c's row groups, read with no scan of their rows. */
+std::vector<rgv_t> versions(col_db_t &db, uint64_t c) {
+  db.begin();
+  std::vector<rgv_t> out = rgs_in(db.ss, c);
+  db.commit();
+  return out;
+}
+
+} // namespace
+
+// Verify a commit queues the compaction of a row group at a fifth of its own
+// rows, where its bytes closed it with few (ISSUE.md 2.9).
+// 1. Row groups full at 50 rows' bytes. Attach a sealer, and insert 50 rows
+//    of 1,000 bytes: one row group of 50 rows.
+// 2. Delete 6 rows, and 4 more at a savepoint that is rolled back: 6 are not
+//    a fifth, and its version stays.
+// 3. Detach the sealer, and attach it again, as a restart does. Delete 3
+//    more in one commit, and the 10th in another: the version changes with
+//    no scan after that commit, as the commit counts what others deleted.
+// 4. The version has 40 rows: 7 more deleted are not a fifth; 8 are.
+TEST_CASE("a commit compacts a row group of wide rows a fifth dead") {
+  col_db_t db;
+  REQUIRE(sm3::cat_set_rg_bytes(db.cat, 50 * wide_bytes(1000)) == 0);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1.
+  attach_sealer(db);
+  insert_wide(db, c, 0, 50, 1000);
+  sm3::sealer_wait_idle(db.cat);
+  const std::vector<rgv_t> v0 = versions(db, c);
+  REQUIRE(v0.size() == 1);
+  REQUIRE(v0[0].ver == 0);
+  REQUIRE(rg_rows(db, c) == 50);
+  // 2.
+  std::vector<std::pair<sm3::place_t, uint64_t>> at;
+  for (int a = 0; a < 10; a++) {
+    at.push_back(where(db, c, a));
+  }
+  db.begin();
+  sm3::table_t *t = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, c, sm1::SM_LOCKMODE_IX, t) == 0);
+  for (int a = 0; a < 6; a++) {
+    REQUIRE(sm3::tbl_delete_at(t, at[a].first, at[a].second) == 0);
+  }
+  const int mark = sm3::savepoint(db.ss);
+  for (int a = 6; a < 10; a++) {
+    REQUIRE(sm3::tbl_delete_at(t, at[a].first, at[a].second) == 0);
+  }
+  REQUIRE(sm3::rollback(db.ss, mark) == 0);
+  sm3::tbl_close(t);
+  db.commit();
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(versions(db, c) == v0);
+  // 3.
+  sm3::sealer_detach(db.cat);
+  attach_sealer(db);
+  delete_rows(db, c, 6, 9);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(versions(db, c) == v0);
+  delete_rows(db, c, 9, 10);
+  sm3::sealer_wait_idle(db.cat);
+  const std::vector<rgv_t> v1 = versions(db, c);
+  REQUIRE(v1.size() == 1);
+  CHECK(v1[0].rg_id == v0[0].rg_id);
+  CHECK(v1[0].ver == 1);
+  CHECK(rg_rows(db, c) == 40);
+  // 4.
+  delete_rows(db, c, 10, 17);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(versions(db, c) == v1);
+  delete_rows(db, c, 17, 18);
+  sm3::sealer_wait_idle(db.cat);
+  const std::vector<rgv_t> v2 = versions(db, c);
+  REQUIRE(v2.size() == 1);
+  CHECK(v2[0].ver == 2);
+  CHECK(rg_rows(db, c) == 32);
+  CHECK(scan_rows(db, c).size() == 32);
+  sm3::sealer_detach(db.cat);
+}
+
+// Verify a commit that deletes the only row of a row group, as a very wide
+// row has, leaves a table that reads and writes well (ISSUE.md 2.9).
+// 1. Row groups full at 1 byte. Attach a sealer, and insert 3 rows: three
+//    row groups of one row each.
+// 2. Delete the row of one: its version goes, and two rows are read.
+// 3. Delete the others: none is read. A row inserted then is read.
+TEST_CASE("a commit that deletes a row group's only row compacts it") {
+  col_db_t db;
+  REQUIRE(sm3::cat_set_rg_bytes(db.cat, 1) == 0);
+  db.begin();
+  uint64_t c = make(db, "c", true);
+  db.commit();
+  // 1.
+  attach_sealer(db);
+  insert_wide(db, c, 0, 3, 100);
+  sm3::sealer_wait_idle(db.cat);
+  const std::vector<rgv_t> v0 = versions(db, c);
+  REQUIRE(v0.size() == 3);
+  // 2.
+  const rgv_t one = rgv(where(db, c, 1).first);
+  delete_rows(db, c, 1, 2);
+  sm3::sealer_wait_idle(db.cat);
+  for (const rgv_t &v : versions(db, c)) {
+    CHECK(v != one);
+  }
+  CHECK(scan_rows(db, c).size() == 2);
+  // 3.
+  delete_rows(db, c, 0, 1);
+  delete_rows(db, c, 2, 3);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(scan_rows(db, c).empty());
+  insert_wide(db, c, 3, 4, 100);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(scan_rows(db, c).size() == 1);
+  sm3::sealer_detach(db.cat);
+}
+
+// Verify the sealer keeps nothing of a dropped table, and that nothing that
+// comes late for one brings it back (ISSUE.md 2.9).
+// 1. Attach a sealer. Insert into 20 column store tables, and seal one: it
+//    keeps counts of 20.
+// 2. Insert into a temporary table: still 20, as it never seals one.
+// 3. Drop a table and roll back: 20. Drop 19, and commit: 1.
+// 4. Give it a late commit's count of a dropped table, and a late job of
+//    its seal: 1.
+// 5. The table left still counts: a full row group's rows are sealed.
+TEST_CASE("the sealer forgets a dropped table") {
+  col_db_t db(100);
+  std::vector<uint64_t> oids;
+  db.begin();
+  for (int i = 0; i < 20; i++) {
+    oids.push_back(make(db, ("c" + std::to_string(i)).c_str(), true));
+  }
+  db.commit();
+  // 1.
+  attach_sealer(db);
+  CHECK(sm3::sealer_tables(db.cat) == 0);
+  for (uint64_t c : oids) {
+    insert_rows(db, c, 0, c == oids[0] ? 100 : 60);
+  }
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, oids[0]) == 1);
+  CHECK(sm3::sealer_tables(db.cat) == 20);
+  // 2.
+  db.begin();
+  uint64_t temp = 0;
+  const std::vector<sm3::column_spec_t> cols = {
+      {"a", sm2::type_int4.code, -1, true},
+      {"b", sm2::type_text.code, -1, false}};
+  REQUIRE(sm3::create_temp_table(db.ss, "t", cols, temp, true) == 0);
+  db.commit();
+  insert_rows(db, temp, 0, 60);
+  delete_rows(db, temp, 0, 30);
+  CHECK(sm3::sealer_tables(db.cat) == 20);
+  // 3.
+  db.begin();
+  REQUIRE(sm3::drop_table(db.ss, oids[0]) == 0);
+  REQUIRE(sm3::abort(db.ss) == 0);
+  CHECK(sm3::sealer_tables(db.cat) == 20);
+  db.begin();
+  for (int i = 0; i < 19; i++) {
+    REQUIRE(sm3::drop_table(db.ss, oids[i]) == 0);
+  }
+  db.commit();
+  CHECK(sm3::sealer_tables(db.cat) == 1);
+  // 4.
+  sm3::sealer_count(db.cat, oids[0], {1, 10, 10}, 0);
+  sm3::sealer_enqueue(db.cat, oids[1]);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(sm3::sealer_tables(db.cat) == 1);
+  // 5.
+  insert_rows(db, oids[19], 60, 100);
+  sm3::sealer_wait_idle(db.cat);
+  CHECK(row_groups(db, oids[19]) == 1);
+  sm3::sealer_detach(db.cat);
 }

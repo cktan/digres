@@ -28,7 +28,6 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -58,6 +57,17 @@ using job_t = std::tuple<uint64_t, uint64_t, uint32_t, int>;
 /* A version of a row group of a table: (table, rg_id, ver). */
 using tbl_ver_t = std::tuple<uint64_t, uint64_t, uint32_t>;
 
+/* What a sealer keeps of a table, until the table is dropped. */
+struct tbl_counts_t {
+  col_delta_t delta; /* delta rows put */
+  /* The snapshot of the last seal scan: the rows of a commit_ts at or
+     below it, which the scan counts, are not counted when their commit
+     reports (dg issue 91). */
+  uint64_t cut = 0;
+  /* Jobs in a row that found too few rows (dg issue 52). */
+  uint32_t fruitless = 0;
+};
+
 /* A catalog's sealer: its queue, its counts, and its thread. */
 struct sealer_t {
   catalog_t *cat = nullptr;
@@ -70,22 +80,11 @@ struct sealer_t {
   /* Jobs whose table was locked, or that had no session: queued again
      after a second. */
   std::set<job_t> waiting;
-  /* Rows committed as deleted from a version, by (table, rg_id, ver),
-     since its last compaction's job. */
-  std::map<tbl_ver_t, uint64_t> marks;
   /* Old versions to clean up, once no snapshot sees them
      (../../COLSTORE.md §11.4): tried each second. */
   std::set<tbl_ver_t> cleanups;
-  /* counts, cut, marks and fruitless keep a dropped table's entries
-     until the detach: a few dozen bytes a table. */
-  std::unordered_map<uint64_t, col_delta_t> counts; /* delta rows put */
-  /* The snapshot of the last seal scan of a table: the rows of a
-     commit_ts at or below it, which the scan counts, are not counted
-     when their commit reports (dg issue 91). */
-  std::unordered_map<uint64_t, uint64_t> cut;
-  /* Jobs of a table in a row that found too few rows (dg issue 52). */
-  std::unordered_map<uint64_t, uint32_t> fruitless;
-  std::function<int()> test_before_seal; /* empty outside tests */
+  std::unordered_map<uint64_t, tbl_counts_t> tables; /* see counts_of() */
+  std::function<int()> test_before_seal;             /* empty outside tests */
   bool stop = false;
   bool busy = false;       /* a table is being sealed */
   bool no_session = false; /* the last job's did not open; the worker's */
@@ -110,6 +109,24 @@ void enqueue_locked(sealer_t *z, uint64_t oid, uint64_t rg_id = 0,
     z->queue.push_back(j);
     z->cv.notify_one();
   }
+}
+
+/*
+ * What z keeps of table oid, made if there is none yet; under z->mu.
+ * nullptr if the shared catalog has no such table: a temporary one, or one
+ * dropped since. A drop leaves the catalog before sealer_forget() takes
+ * z->mu, so none is made after it (ISSUE.md 2.9).
+ */
+tbl_counts_t *counts_of(sealer_t *z, uint64_t oid) {
+  auto it = z->tables.find(oid);
+  if (it == z->tables.end()) {
+    std::shared_lock<std::shared_mutex> l(z->cat->mu);
+    if (!z->cat->tables.count(oid)) {
+      return nullptr;
+    }
+    it = z->tables.try_emplace(oid).first;
+  }
+  return &it->second;
 }
 
 /*
@@ -139,16 +156,20 @@ bool count_full(const catalog_t *cat, const col_delta_t &n) {
 void count_found(sealer_t *z, uint64_t oid, const col_delta_t &found,
                  bool after_seal) {
   std::lock_guard<std::mutex> h(z->mu);
+  tbl_counts_t *t = counts_of(z, oid);
+  if (!t) {
+    return;
+  }
   col_delta_t seed = found;
   if (after_seal) {
-    z->fruitless.erase(oid);
+    t->fruitless = 0;
   }
-  if (!after_seal && ++z->fruitless[oid] >= 2) {
+  if (!after_seal && ++t->fruitless >= 2) {
     seed.rows -= std::min<uint64_t>(seed.rows, rg_rows(z->cat) / 5);
     seed.bytes -= std::min<uint64_t>(seed.bytes, rg_bytes(z->cat) / 5);
     seed.total -= std::min<uint64_t>(seed.total, rg_total_bytes(z->cat) / 5);
   }
-  col_delta_t &n = z->counts[oid];
+  col_delta_t &n = t->delta;
   n.rows += seed.rows;
   n.bytes += seed.bytes;
   n.total += seed.total;
@@ -185,7 +206,8 @@ bool seal_table(sealer_t *z, session_t *ss, uint64_t oid) {
   uint64_t was_cut = 0; /* the cut to give back */
   {
     std::lock_guard<std::mutex> h(z->mu);
-    was_cut = z->cut[oid];
+    const tbl_counts_t *t = counts_of(z, oid);
+    was_cut = t ? t->cut : 0;
   }
   for (;;) {
     bool sealed = false, locked = false;
@@ -202,10 +224,12 @@ bool seal_table(sealer_t *z, session_t *ss, uint64_t oid) {
       if (sm1::stmt_snapshot(ss->sm1, snapshot) != 0) {
         return -1;
       }
-      z->counts.erase(oid);
-      uint64_t &cut = z->cut[oid];
-      cut = std::max(cut, snapshot);
-      scan_cut = cut;
+      // The job's lock keeps the table, so there is one.
+      if (tbl_counts_t *t = counts_of(z, oid)) {
+        t->delta = col_delta_t();
+        t->cut = std::max(t->cut, snapshot);
+        scan_cut = t->cut;
+      }
       return 0;
     };
     if ((!before || before() == 0) &&
@@ -229,7 +253,9 @@ bool seal_table(sealer_t *z, session_t *ss, uint64_t oid) {
     }
     if (!again) {
       std::lock_guard<std::mutex> h(z->mu);
-      z->cut[oid] = was_cut;
+      if (tbl_counts_t *t = counts_of(z, oid)) {
+        t->cut = was_cut;
+      }
       return false;
     }
   }
@@ -660,12 +686,13 @@ void sealer_count(const catalog_t *cat, uint64_t oid, const col_delta_t &d,
     return;
   }
   std::lock_guard<std::mutex> h(z->mu);
-  // A seal's scan saw these rows, and counted them: dg issue 91.
-  auto cut = z->cut.find(oid);
-  if (commit_ts != 0 && cut != z->cut.end() && commit_ts <= cut->second) {
+  // No count of a dropped table. A seal's scan saw the rows at or below its
+  // cut, and counted them: dg issue 91.
+  tbl_counts_t *t = counts_of(z, oid);
+  if (!t || (commit_ts != 0 && commit_ts <= t->cut)) {
     return;
   }
-  col_delta_t &n = z->counts[oid];
+  col_delta_t &n = t->delta;
   n.rows += d.rows;
   n.bytes += d.bytes;
   n.total += d.total;
@@ -675,23 +702,25 @@ void sealer_count(const catalog_t *cat, uint64_t oid, const col_delta_t &d,
   }
 }
 
-/* Count rows committed as deleted from a version; see colstore.h. */
-void sealer_count_deletes(const catalog_t *cat, uint64_t oid, uint64_t rg_id,
-                          uint32_t ver, uint64_t marks) {
+/* Forget a dropped table; see colstore.h. */
+void sealer_forget(const catalog_t *cat, uint64_t oid) {
+  std::lock_guard<std::mutex> g(g_mu);
+  sealer_t *z = sealer_of(cat);
+  if (z) {
+    std::lock_guard<std::mutex> h(z->mu);
+    z->tables.erase(oid);
+  }
+}
+
+/* The tables a sealer keeps counts of; see colstore.h. */
+size_t sealer_tables(const catalog_t *cat) {
   std::lock_guard<std::mutex> g(g_mu);
   sealer_t *z = sealer_of(cat);
   if (!z) {
-    return;
+    return 0;
   }
   std::lock_guard<std::mutex> h(z->mu);
-  const tbl_ver_t key{oid, rg_id, ver};
-  uint64_t &n = z->marks[key];
-  n += marks;
-  // A fifth of a row group's rows (../COLSTORE.md §11.1): compact it.
-  if (n >= rg_rows(cat) / 5) {
-    z->marks.erase(key);
-    enqueue_locked(z, oid, rg_id, ver, job_compact);
-  }
+  return z->tables.size();
 }
 
 /* Queue a row group's version for its compaction; see colstore.h. */

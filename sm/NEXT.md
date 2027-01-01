@@ -338,9 +338,6 @@ Owed, and blocking nothing above:
       would do;
     - `NOT BETWEEN` and `SYMMETRIC` are not pushed: a set of
       two ranges would do.
-  - **The commit's trigger of RG compaction is 2,000 deletes**,
-    a fifth of a full RG, whatever the RG's rows; a scan
-    catches a small RG (§11.1).
   - **Tests not written yet:**
     - rel: the open's settling of pending file sets after a
       crash, which rel cannot make;

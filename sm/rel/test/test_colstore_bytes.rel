@@ -11,6 +11,8 @@
 #    seals the 100 rows into one row group.
 # 4. 150 more rows: the seal takes 100 more, and 50 stay in the
 #    delta store, too few to seal; a scan gives every row once.
+# 5. A commit compacts a row group of 100 rows at a fifth of its own
+#    rows: 19 deleted leave its version, and one more makes the next.
 
 (def test-dir (string (or (os/getenv "REL_TMP") "/tmp")
                       "/sm_rel_test_colstore_bytes"))
@@ -71,6 +73,39 @@
 (begin :rr)
     (assert-eq (rg-of cb last) 0 "the last row is in the delta store")
     (assert-eq (scan-count cb) 250 "every row once, sealed or not")
+(commit)
+
+# 5. A fifth of its own rows (ISSUE.md 2.9).
+(begin :rc)
+    (def rg (rg-of cb first))
+    (def places (_places "cb"))
+(commit)
+
+# The version of row group rg.
+(defn ver-of-rg []
+  (begin :rc)
+  (def found (filter (fn [r] (= rg (get r :rg-id))) (_row-groups "cb")))
+  (commit)
+  (assert-eq (length found) 1 "the row group is there")
+  (get (get found 0) :ver))
+
+# Delete the n rows of row group rg after the first skip, in one
+# transaction.
+(def ids (filter (fn [id] (= rg (get (get places id) 0))) (sort (keys places))))
+(defn del [skip n]
+  (begin :rc)
+  (each id (array/slice ids skip (+ skip n))
+    (_delete-at "cb" (get places id) id))
+  (commit)
+  (seal-wait))
+
+(assert-eq (length ids) 100 "the row group has 100 rows")
+(del 0 19)
+(assert-eq (ver-of-rg) 0 "19 of 100 deleted are not a fifth")
+(del 19 1)
+(assert-eq (ver-of-rg) 1 "20 of 100 deleted are compacted")
+(begin :rr)
+    (assert-eq (scan-count cb) 230 "the other rows are read once")
 (commit)
 
 (db-close)

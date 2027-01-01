@@ -102,8 +102,9 @@ size_t merge_counts(std::vector<col_counts_t> &v, int d) {
       t.total += n.total;
       updates++;
     }
-    for (const auto &[key, n] : v[i].marks) {
-      v[to].marks[key] += n;
+    for (const auto &[key, m] : v[i].marks) {
+      col_marks_t &t = v[to].marks[key];
+      t = {t.n + m.n, m.before, m.rows};
       updates++;
     }
   }
@@ -138,16 +139,20 @@ sm3::col_counts_t take_counts(sm3::session_t *s) {
 
 /*
  * Give the sealer of cat the counts of a transaction that committed at
- * commit_ts, as sm1::committed_ts gives it.
+ * commit_ts, as sm1::committed_ts gives it, and queue the compaction of
+ * each row group's version that has a fifth of its rows dead now
+ * (../../COLSTORE.md §11.1).
  */
 void apply_counts(const sm3::catalog_t *cat, const sm3::col_counts_t &c,
                   uint64_t commit_ts) {
   for (const auto &[oid, d] : c.inserts) {
     sm3::sealer_count(cat, oid, d, commit_ts);
   }
-  for (const auto &[key, n] : c.marks) {
+  for (const auto &[key, m] : c.marks) {
     const auto &[oid, rg_id, ver] = key;
-    sm3::sealer_count_deletes(cat, oid, rg_id, ver, n);
+    if ((m.before + m.n) * 5 >= m.rows) {
+      sm3::sealer_enqueue_rg(cat, oid, rg_id, ver);
+    }
   }
 }
 
@@ -809,6 +814,12 @@ int commit(session_t *s) {
   std::vector<uint64_t> nsps = std::move(s->drop_nsps);
   s->drop_nsps.clear();
   const col_counts_t counts = take_counts(s);
+  std::vector<uint64_t> gone; // the shared tables it drops
+  for (const table_change_t &t : s->tables) {
+    if (!t.def && !t.temp) {
+      gone.push_back(t.oid);
+    }
+  }
   if (commit_txn(s) != 0) {
     return -1;
   }
@@ -824,6 +835,9 @@ int commit(session_t *s) {
   }
   // The rows are committed: they count toward each table's seal.
   apply_counts(s->cat, counts, commit_ts);
+  for (uint64_t oid : gone) {
+    sealer_forget(s->cat, oid);
+  }
   // The drop is durable; a sequence it missed is dropped now.
   if (!nsps.empty()) {
     reap_after_commit(s, nsps);

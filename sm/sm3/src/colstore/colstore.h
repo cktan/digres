@@ -507,6 +507,12 @@ int col_hold_deletes(table_t *table, uint64_t rg_id, uint32_t ver,
                      rg_deletes_t *&out);
 
 /*
+ * The rows of version ver of row group rg_id, dead or not, into rows, at
+ * the newest committed state: 0, or -1, also if there is no such version.
+ */
+int col_rows(table_t *table, uint64_t rg_id, uint32_t ver, uint32_t &rows);
+
+/*
  * Whether place is still that of a live row at the newest committed state:
  * its version is the live one, and the row is not deleted. 1, 0 or -1.
  */
@@ -767,12 +773,13 @@ int tbl_seal(session_t *session, uint64_t oid, bool &sealed, col_delta_t &found,
              const std::function<int()> &at_scan, bool *locked = nullptr);
 
 /*
- * Count rows committed as deleted from version ver of row group rg_id
- * of table oid; at a fifth of a row group's rows, the row group is
- * queued for its compaction (sealer.cc). A no-op with no sealer.
+ * Forget what cat's sealer keeps of table oid, whose drop is committed and
+ * in the shared catalog. A count that comes later is passed over.
  */
-void sealer_count_deletes(const catalog_t *cat, uint64_t oid, uint64_t rg_id,
-                          uint32_t ver, uint64_t rows);
+void sealer_forget(const catalog_t *cat, uint64_t oid);
+
+/* For tests: the tables cat's sealer keeps counts of. */
+size_t sealer_tables(const catalog_t *cat);
 
 /* Queue version ver of row group rg_id of table oid for its compaction. */
 void sealer_enqueue_rg(const catalog_t *cat, uint64_t oid, uint64_t rg_id,

@@ -2295,6 +2295,10 @@ static int need_live(table_t *table, place_t place, uint64_t id,
  * 5. A row deleted already fails (need_live).
  * 6. Put the bit, and one at the older place for the transaction's own
  *    reads of that version.
+ * 7. Count it for the version's compaction, at the commit
+ *    (../COLSTORE.md §11.1). The transaction's first delete from the
+ *    version reads the version's rows. No sealer compacts a temporary
+ *    table.
  * Returns 0; 2 if the row group is eliminated, with nothing written;
  * or -1.
  */
@@ -2330,9 +2334,16 @@ static int mark_deleted(table_t *table, place_t place, uint64_t id) {
       (old && col_put_delete(table->session, *old, older.rno) != 0)) {
     return -1;
   }
-  // Counted at the commit, for RG compaction (§11.1).
-  counts_here(table->session)
-      .marks[{table->def->oid, place.rg_id, place.ver}]++;
+  // 7. The count.
+  if (nsp_temp == table->def->nspoid) {
+    return 0;
+  }
+  if (0 == d->rows && 0 != col_rows(table, place.rg_id, place.ver, d->rows)) {
+    return -1;
+  }
+  col_marks_t &m = counts_here(table->session)
+                       .marks[{table->def->oid, place.rg_id, place.ver}];
+  m = {m.n + 1, d->before, d->rows};
   return 0;
 }
 
