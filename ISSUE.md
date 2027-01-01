@@ -4614,7 +4614,7 @@ two joins in `fx_scan.sh`. mvcc and `rel` do not reach fx.
 
 ### 2.29 A semi or an anti join keeps every copy of a hot key
 
-**Open (P3), found 2026-12-31 by a review of `fx/` at `aa62cf48`,
+**In progress (P3), found 2026-12-31 by a review of `fx/` at `aa62cf48`,
 reproduced with a program.** digres gives fx no semi join yet. A
 partition of one key does not split, so its rows stay in memory
 past the limit. 20 million build rows of one key took 1,006 MB
