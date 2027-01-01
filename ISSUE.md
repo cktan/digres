@@ -10715,7 +10715,7 @@ tests cannot express it: neither has an interrupt.
 
 ### 7.9 fx needs a host adapter between operators
 
-**Open proposal.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
 
 `fx_feed_next()` in digres converts each operator result into a
 source batch for the next operator.
