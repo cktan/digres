@@ -26,8 +26,8 @@ made before a change of a page's format is made again with
 An index scan must cost digres no more than 1.5 times what it
 costs PostgreSQL. Reads by the primary key meet this, through
 RocksDB. Reads by an LSM Index do not. Instructions a statement
-on the old bench's queries
-(`../bench/old/DESIGN.md`
+on the removed old bench's queries
+(`git show 64493dd9:bench/old/DESIGN.md`
 §5), both servers pinned
 ([`../dg/WORKNOTE.md`](../dg/WORKNOTE.md) steps 333 to 336):
 
@@ -1392,10 +1392,13 @@ index, the root at page 0
   [`NEXT.md`](NEXT.md#1-next) §1).
 - **At that measurement, a row-by-row load was 5.6 times an LSM
   Index's on that machine** (before bottom-up bulk load, §6.7).
-  With §6.7's bottom-up build on an empty table, loading 5M rows
-  into a B-tree index took 12.0 s (20,819 ins/row), faster than
-  LSM's 14.1 s (27,195 ins/row) and PostgreSQL 18's 59.4 s
-  ([`BTREELOAD_PLAN.md`](BTREELOAD_PLAN.md) §6).
+  §6.7's bottom-up build was measured with a `COPY` of 5 million
+  rows into an empty table with a primary key and two tree
+  indexes. It took 12.0 s and 20,819 instructions a row.
+  PostgreSQL 18 took 59.4 s and 43,534
+  ([`BTREELOAD_PLAN.md`](BTREELOAD_PLAN.md) §6). The same load
+  with LSM Indexes took 27,195 instructions a row, and 14.1 s in
+  a run of its own ([`SORT_PLAN.md`](SORT_PLAN.md) §8.2).
 - **On a VM of 2 cores**, that earlier load was 2.04 times an
   LSM Index's with the WAL's logs zero-filled, 1.38 with that
   off, and 1.13 on tmpfs. Today `walfs` also zeroes logs ahead

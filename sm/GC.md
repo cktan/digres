@@ -1167,8 +1167,9 @@ replaces CURR anyway.
   median CPU time per transaction by 2.5%. Median device writes
   stayed at 1.29 KB per transaction.
 
-  In the 5-minute runs, disabling row hints cut
-  device writes from 2.24 to 2.16 KB per transaction.
+  Each build also ran once for 5 minutes, so these differences
+  can be noise. With hints off, throughput was 3.4% higher, and
+  device writes were 2.16 KB per transaction instead of 2.24.
   The database measured 913 MB with hints on and 930 MB with
   hints off. We still need to measure a read-heavy mix
   ([`MIN_OLD_WTS_PLAN.md`](../MIN_OLD_WTS_PLAN.md)).

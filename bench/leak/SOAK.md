@@ -18,8 +18,11 @@ not scored.
 - The data directory size is a sawtooth: it grows, then falls
   when a compaction runs. The peak of the second half of the
   scored part is within 10% of the peak of the first half.
-- Tps and p99 latency of the persistent clients in the last 10%
-  of the run are within 5% of the first 10% of the scored part.
+- The total tps of all clients in the last 10% of the run is at
+  least 95% of that in the first 10% of the scored part.
+- The p99 latency of each persistent group in the last 10% of
+  the run is at most 5% above that in the first 10% of the
+  scored part.
 - The end-state checks in section 7 pass.
 
 PostgreSQL 18 runs the same workload. A flat curve there shows

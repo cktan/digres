@@ -559,10 +559,12 @@ the same error either way, and must not abort twice.
 **Not in the way of `SELECT` and `INSERT` on one table, but
 the next things the fork would hit:**
 
-3. **Two lock modes, where PostgreSQL has four.** `FOR KEY
-   SHARE` and `FOR NO KEY UPDATE` have nothing to map to, so
-   an update of a parent row that leaves its key alone waits
-   for a child's foreign-key check ([`NEXT.md`](NEXT.md)).
+3. ~~**Two lock modes, where PostgreSQL has four.**~~
+   **Closed.** `SM_LOCKMODE_KS` and `SM_LOCKMODE_NKU` serve
+   `FOR KEY SHARE` and `FOR NO KEY UPDATE`, so an update of a
+   parent row that leaves its key alone does not wait for a
+   child's foreign-key check
+   ([`LOCKMGR.md`](LOCKMGR.md#113-key-share-modes) §1.13).
 4. ~~**No wait policy.**~~ **Closed.** `sm_tbl_trylock` and
    `sm_tbl_tryopen` serve `NOWAIT` and `SKIP LOCKED`.
 5. **An index entry gives back its key columns only where its

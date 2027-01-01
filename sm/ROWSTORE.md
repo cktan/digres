@@ -482,7 +482,7 @@ compacted, in the block cache:
   CURR's keys, and is not padded.
 - **A point read gains a little**, about 4% of the old bench's
   Q7
-  (`../bench/old/DESIGN.md`
+  (`git show 64493dd9:bench/old/DESIGN.md`
   §5).
 - **In digres the scans gained less than these figures
   promised**: the old bench's Q1 stayed at 2.4 to 3.5 times
@@ -1497,8 +1497,8 @@ makes them too.
 
 ### 7.1 Why
 
-Two queries of the old bench
-(`../bench/old/DESIGN.md`
+Two queries of the removed old bench
+(`git show 64493dd9:bench/old/DESIGN.md`
 §5):
 
 ```sql
@@ -2228,8 +2228,9 @@ versioned keys.
   `--chained` runs do not. It changes the format. The byte is not
   shown to matter: about 1 + k bytes a row with k indexes, and a
   scan's cost does not follow a row's bytes closely. To revisit,
-  measure the old bench's Q1 scan and `../bench/old/relq6` first,
-  with a current row's prefix cut to 2 bytes. A smaller step
+  measure the old bench's Q1 scan and its `relq6`
+  (`git ls-tree 64493dd9 bench/old/relq6/`) first, with a
+  current row's prefix cut to 2 bytes. A smaller step
   keeps sm1 apart from sm2: a store that is not chained could
   drop the byte, which saves it on the catalog only.
 - **Three column families a store.** An earlier build split a

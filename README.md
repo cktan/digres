@@ -23,9 +23,11 @@ yet. [`dg/UNSUPPORTED.md`](dg/UNSUPPORTED.md) lists errors,
 warnings and differences from PostgreSQL. In the 2026-12-31
 row store suite on 10 million rows, digres was ahead or even
 on all 21 write cases (0.99 to 3.26 times PostgreSQL's
-throughput), ahead on primary-key reads at 16 and 64 clients
-(1.09 to 1.31 times), and behind on range reads (0.45 to
-0.66) and secondary-index reads (0.60 to 0.91)
+throughput). It was ahead on primary-key reads at 16 and 64
+clients (1.09 to 1.31 times), and behind at 1 client (0.85 to
+0.91). It was behind on range reads (0.45 to 0.66),
+secondary-index reads (0.60 to 0.91), and count-only range
+reads at 1 and 16 clients (0.71 and 0.92), but not at 64 (1.06)
 ([row store report](bench/results/20261231-rowstore.md)).
 [`sm/NEXT.md`](sm/NEXT.md) lists what comes next.
 

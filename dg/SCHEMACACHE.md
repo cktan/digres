@@ -8,10 +8,10 @@ session), size estimates (2,400 to 900), and sm3's table open
 (3,400 to 1,800). A point read is at about 110,000 user
 instructions to PostgreSQL's 107,000-108,500, from 122,400; its
 latency and CPU time a query dropped below PostgreSQL's in that
-run. On the 2026-12-31 row store suite
-([results](../bench/results/20261231-rowstore.md)), `read-pk`
-is 0.91x PostgreSQL at 1 client and 1.10x to 1.31x at 16 and
-64 clients.
+run. In the 2026-12-31 row store suite
+([results](../bench/results/20261231-rowstore.md)), the
+throughput of `read-pk` is 0.91 times PostgreSQL's at 1 client,
+1.10 at 16 and 1.31 at 64.
 
 A point read, one row by its key, `select c1 from wide_mixed
 where id = :k` on the removed old bench's million rows

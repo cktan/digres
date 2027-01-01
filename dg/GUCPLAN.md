@@ -299,11 +299,15 @@ or not. This keeps one variable's move small.
   the move adds a load of `tcb` there; that cost is not
   measured. `trace_sort` is read once for each sort event, not
   for each tuple, as an earlier note said.
-- **Only five settings remain as plain `thread_local`**:
-  `config_file` and `log_timezone` (which `pcb` holds via
-  `SelectConfigFiles()` and an assign hook),
-  `current_role_is_superuser`, `data_sync_retry` and
-  `oauth_validator_libraries`.
+- **Two settings are plain `thread_local` variables that other
+  files read:** `current_role_is_superuser` and
+  `data_sync_retry`.
+- **The table binds 70 more settings to `static thread_local`
+  variables of `guc_tables.c`.** No other file can read them.
+  `publish_shared_settings()` and the assign hooks copy the
+  values that other files read to `pcb`, `shmem` or
+  `postmaster_tcb`. `SelectConfigFiles()` does so for
+  `config_file`. Nothing reads `oauth_validator_libraries` yet.
 - **`log_min_messages` and `log_min_error_statement` are in
   `pcb`**, as atomic ints. They became `PGC_SIGHUP`, so a
   session cannot `SET` them (`DG-vs-PG.md`). The postmaster

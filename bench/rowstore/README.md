@@ -83,7 +83,8 @@ Check the plans after a change to the planner.
 - PostgreSQL runs with `fsync`, `synchronous_commit` and
   `full_page_writes` on, and `max_wal_size` at 4 GB. It runs
   with `wal_init_zero` and `wal_recycle` off: it does not reuse
-  or zero-fill WAL files. These are not its defaults.
+  or zero-fill WAL files. The last three settings are not its
+  defaults.
 - The table gives the median of the rounds: tps, p50 and p99
   latency, and KB written to the disk a transaction. The read
   workloads log a tenth of their transactions.

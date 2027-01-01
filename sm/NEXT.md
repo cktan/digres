@@ -26,14 +26,22 @@ are the catalog tables psql reads
 
 5. **A write transaction's two trips through RocksDB's write
    queue** ([`../dg/WORKNOTE.md`](../dg/WORKNOTE.md) step 344).
-   **Superseded by later write fixes**: after group sync, zeroed
-   logs ([results](../bench/results/20261230-log-zeros.md)),
-   insert batching, and `allow_concurrent_memtable_write=false`
-   ([results](../bench/results/20261230-tpcb-memtable.md)),
-   digres is ahead or even on all 21 write cases in the
-   2026-12-31 row store suite
-   ([results](../bench/results/20261231-rowstore.md)).
-   The historical record follows.
+   **Throughput is done.** digres is ahead or even on all 21
+   write cases of the 2026-12-31 row store suite
+   ([results](../bench/results/20261231-rowstore.md)). The fixes
+   are group sync, zeroed logs
+   ([results](../bench/results/20261230-log-zeros.md)), insert
+   batching, and `allow_concurrent_memtable_write=false`
+   ([results](../bench/results/20261230-tpcb-memtable.md)).
+   **Left: the CPU a transaction.** The last comparisons with
+   PostgreSQL, at 64 clients, are older than some of these fixes:
+
+   | Workload | digres | PostgreSQL | Before |
+   | --- | --: | --: | --- |
+   | insert, 3 more indexes ([2026-12-29](../bench/results/20261229-insert64.md)) | 192 µs | 99 µs | insert batching |
+   | `tpcb-like` ([2026-12-30](../bench/results/20261230-tpcb64.md)) | 319 µs | 255 µs | `allow_concurrent_memtable_write=false` |
+
+   Measure both again. The record follows.
 
    The problem, as found. An insert writes its
    uncommitted version at once (`sm1/src/access.cc`,
@@ -46,7 +54,8 @@ are the catalog tables psql reads
    in the queue, near half under each write. And a group is as
    large as the writers waiting when it forms, so anything a
    transaction does outside the queue costs syncs: 100 µs of
-   `pg_sleep` an insert takes `../bench/old/rowlocks.sh`'s `ins`
+   `pg_sleep` an insert takes `ins` of the removed old bench
+   (`git show 64493dd9:bench/old/rowlocks.sh`)
    from about 5,600 tps to 4,100, and its `fk`, a foreign key's
    check of about 70 µs, to 3,950. A plain insert scales 5.1×
    from 1 client to 16. To weigh, each measured on `ins` and
@@ -54,7 +63,7 @@ are the catalog tables psql reads
 
    - **RocksDB's own**: `enable_pipelined_write`, the WAL written
      apart from the memtables, measured on 2026-11-01
-     (`../bench/old/rowlocks.sh`, digres, the hand-written lock
+     (the same `rowlocks.sh`, digres, the hand-written lock
      partition): at 16 clients `ins` 4,602 tps with it and 4,753
      without, `fk` 4,551 and 4,293, within a run's swing, against
      PostgreSQL's 10,073 and 10,523. It does not help: the cost
