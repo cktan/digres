@@ -9295,7 +9295,7 @@ benchmark, `64493dd9`. The formatting list has fx in
 
 ### 6.7 The covering index report puts all 18 medians on one line
 
-**Open (P3), found 2027-01-01 at `76b1df49`.**
+**In progress (P3), found 2027-01-01 at `76b1df49`.**
 The [report](bench/results/20270101-covering-index.md#L20)
 uses literal `\n` between rows. Markdown renders one data row.
 The medians agree with the raw runs.
@@ -9306,7 +9306,7 @@ counts each.
 
 ### 6.8 The GUC plan misstates who reads and copies settings
 
-**Open (P3), found 2027-01-01 at `00013c08`.**
+**In progress (P3), found 2027-01-01 at `00013c08`.**
 The [plan](dg/GUCPLAN.md#L302) says other files read
 `current_role_is_superuser`. The header declares it, but only
 [guc_tables.c](dg/src/backend/utils/misc/guc_tables.c#L874)
@@ -9323,7 +9323,7 @@ reads. Include the startup copies in the summary.
 
 ### 6.9 The soak guide gives the wrong window for the final comparison
 
-**Open (P3), found 2027-01-01 at `00013c08`.**
+**In progress (P3), found 2027-01-01 at `00013c08`.**
 The [pass criteria](bench/leak/SOAK.md#L21) use the last 10%
 of the entire run. The [report](bench/leak/soak/report.py#L153)
 excludes warm-up before it selects both the first and last
