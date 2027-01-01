@@ -337,9 +337,7 @@ void aa_forget_object(aa_session_t *s, int level, const aa_key_t &key) {
 
 /* The database dbid goes: every entry of its with it, after the commit. */
 void aa_forget_database(aa_session_t *s, int level, uint64_t dbid) {
-  s->role_undo.push_back(
-      {level, [](aa_session_t *ss) { ss->dropped_dbs.pop_back(); }});
-  s->dropped_dbs.push_back(dbid);
+  s->dropped_dbs.push_back({level, dbid});
 }
 
 /* Keep the temporary object objid's owner and ACL, to put back at level. */
@@ -457,6 +455,9 @@ void aa_subcommit(aa_session_t *s, int level) {
   for (aa_change_t &c : s->changes)
     if (c.level >= level)
       c.level = level - 1;
+  for (aa_dropped_db_t &d : s->dropped_dbs)
+    if (d.level >= level)
+      d.level = level - 1;
   for (aa_temp_undo_t &u : s->temp_undo)
     if (u.level >= level)
       u.level = level - 1;
@@ -470,6 +471,8 @@ void aa_subabort(aa_session_t *s, int level) {
   s->version++;
   while (!s->changes.empty() && s->changes.back().level >= level)
     s->changes.pop_back();
+  while (!s->dropped_dbs.empty() && s->dropped_dbs.back().level >= level)
+    s->dropped_dbs.pop_back();
   undo_temp(s, level);
   while (!s->role_undo.empty() && s->role_undo.back().level >= level) {
     s->role_undo.back().undo(s);
@@ -882,6 +885,7 @@ static int commit_changes(aa_session_t *s) {
   s->base.reset();
   s->working.reset();
   s->drop_epochs.clear();
+  s->role_undo.clear();
   s->version++;
 
   // Replace the snapshot with the roles read: the commits are in order,
@@ -955,7 +959,7 @@ int aa_abort(aa_session_t *s) {
  */
 static void publish_objects(aa_env_t *env,
                             const std::map<aa_key_t, const aa_change_t *> &last,
-                            const std::vector<uint64_t> &dropped) {
+                            const std::vector<aa_dropped_db_t> &dropped) {
   // Held so the snapshot, its epoch and changed move as one.
   std::lock_guard<std::mutex> lock(env->mutex);
   auto next = std::make_shared<aa_objects_t>(
@@ -969,9 +973,9 @@ static void publish_objects(aa_env_t *env,
         {epoch, key, c->present || c->level < 0 ? c->object.classid : 0});
   }
   next->apply(changes);
-  for (uint64_t dbid : dropped) {
-    next->drop_database(dbid);
-    env->changed.push_back({epoch, aa_key_t(dbid, 0), AA_CLASS_DATABASE});
+  for (const aa_dropped_db_t &d : dropped) {
+    next->drop_database(d.dbid);
+    env->changed.push_back({epoch, aa_key_t(d.dbid, 0), AA_CLASS_DATABASE});
   }
   // Trim to what is kept, noting the newest epoch that lost an entry:
   // one epoch may span the trim, its first entries gone, its last kept.
@@ -1004,7 +1008,7 @@ static void publish_written(aa_env_t *env,
                        undo ? r.object : r.middle, 0});
     last[r.key] = &changes.back();
   }
-  publish_objects(env, last, std::vector<uint64_t>());
+  publish_objects(env, last, std::vector<aa_dropped_db_t>());
 }
 
 /*
@@ -1030,7 +1034,6 @@ int aa_post_commit(aa_session_t *s) {
   // The temporary objects' owners and ACLs stand: the transaction
   // committed.
   s->temp_undo.clear();
-  s->role_undo.clear();
   if (s->changes.empty() && s->dropped_dbs.empty())
     return 0;
   last = last_changes(s);
@@ -1039,8 +1042,8 @@ int aa_post_commit(aa_session_t *s) {
     for (const auto &[key, c] : last)
       if (0 != aa_store_write_object(tbl, key, c->present ? &c->object : NULL))
         return -1;
-    for (uint64_t dbid : s->dropped_dbs)
-      for (const aa_key_t &key : all->keys_of(dbid))
+    for (const aa_dropped_db_t &d : s->dropped_dbs)
+      for (const aa_key_t &key : all->keys_of(d.dbid))
         if (0 != aa_store_write_object(tbl, key, NULL))
           return -1;
     return 0;

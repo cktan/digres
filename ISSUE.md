@@ -3890,43 +3890,39 @@ and dg cannot make such a home.
 
 ### 1.118 aa: `aa_commit()` leaves `role_undo` populated after a role commit
 
-**In progress (P2), found 2027-01-01 at `b9a0767f`, by reading.**
-[commit_changes()](aa/src/aa.cc#L882-L885) resets `s->base`,
-`s->working` and `s->drop_epochs` when role changes commit, but
-only [aa_post_commit()](aa/src/aa.cc#L1031) and `aa_abort()`
-clear `s->role_undo`.
+**Fixed 2027-01-01 (was P2), found at `b9a0767f`, by reading.**
+`commit_changes()` in [`aa.cc`](aa/src/aa.cc) reset the
+session's copy of the roles when role changes committed, but
+kept the steps that undo changes to that copy. Only
+`aa_post_commit()` and `aa_abort()` cleared them.
 
 `aa_commit()` treats a role-only commit as done without
-`aa_post_commit()`, and `aa/test/` calls it that way. Reusing
-the session after such a commit leaves stale undo closures in
-`s->role_undo`:
+`aa_post_commit()`, and `aa/test/` calls it that way. Two faults
+were reproduced in a session used again after such a commit:
 
-1. Call `aa_put_role(s, 1, role)` and `aa_commit(s)` without
-   `aa_post_commit(s)`. `s->working` is now `nullptr`, while
-   `s->role_undo` keeps the undo closure.
-2. Call `aa_subabort(s, 1)`. The closure dereferences
-   `*ss->working` and crashes with a null pointer.
-3. If a new transaction first allocates `s->working` and calls
-   `aa_subabort(s, 1)`, the stale closure undoes the previous
-   committed role change in `s->working`.
+1. `aa_subabort(s, 1)` with no new change ran an old undo step
+   on the copy, which was gone. It crashed with SIGSEGV.
+2. `aa_subabort(s, 2)` after a new role change at level 2 found
+   the old step, and kept the copy. The session then did not
+   see the roles that other sessions committed.
 
-In addition, [aa_forget_database()](aa/src/aa.cc#L339-L343)
-pushes onto `s->role_undo`. If a transaction calls
-`aa_forget_database(s, 1, dbid)`, changes a role at level 2,
-and calls `aa_subabort(s, 2)`, `s->role_undo` stays non-empty.
-[aa_subabort()](aa/src/aa.cc#L479-L482) then leaves
-`s->working` and `s->base` allocated, so the session keeps a
-stale role snapshot and runs a no-op role commit.
+`aa_forget_database()` added to the same list. So a database
+dropped at level 1 also kept the copy, after an abort of a role
+change at level 2.
 
-Digres always calls `pg_global_post_commit()` after
-`pg_global_commit()` and disallows `DROP DATABASE` in a
-transaction block, so SQL does not hit either path.
+digres always calls `aa_post_commit()`, and refuses
+`DROP DATABASE` in a transaction block. So SQL reached none of
+these.
 
-**What closes it.** Clear `s->role_undo` when role changes
-commit in `commit_changes()`, and track `dropped_dbs` levels
-separately from role undos so `aa_subabort()` resets
-`s->working` and `s->base` when no role change remains. Add unit
-tests in `aa/test/test_roles.cc` for both cases.
+**The fix.** `commit_changes()` clears the undo steps with the
+copy that they change. Each dropped database keeps its own
+level, as a change to an object's entry does, and the list of
+undo steps has only changes to roles and memberships.
+
+**Tests.** In `aa/test/test_roles.cc`, "a commit leaves no role
+change to undo" and "an abort with a database to forget drops
+the snapshot". Both fail without the fix. dg cannot express
+them, as SQL does not reach the faults.
 
 ## 2. Costs to profile
 

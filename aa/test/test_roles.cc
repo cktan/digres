@@ -314,3 +314,96 @@ TEST_CASE("roles: a subtransaction's abort undoes its role changes") {
   CHECK(members == aa_roles(h.aa())->members.size());
   aa_session_free(s);
 }
+
+// Verify that a commit of role changes leaves nothing for a later
+// subtransaction's abort to undo, if the caller has no more to commit
+// and does not call aa_post_commit().
+// 1. Commit a role, without aa_post_commit().
+// 2. Abort a subtransaction that changed nothing: the role is there.
+// 3. Add a role at level 2, and abort level 2. Another session commits
+//    a role: the first session sees it, so it kept no old snapshot.
+TEST_CASE("roles: a commit leaves no role change to undo") {
+  home_t h;
+  aa_session_t *s = aa_session_new(h.aa());
+  aa_session_t *other = aa_session_new(h.aa());
+  aa_role_t a, b, c;
+
+  // 1.
+  REQUIRE(0 == aa_new_oid(s, &a.oid));
+  REQUIRE(0 == aa_new_oid(s, &b.oid));
+  REQUIRE(0 == aa_new_oid(s, &c.oid));
+  a.rolname = "a";
+  b.rolname = "b";
+  c.rolname = "c";
+  aa_put_role(s, 1, a);
+  REQUIRE(0 == aa_commit(s));
+
+  // 2.
+  SUBCASE("an abort of no change") {
+    aa_subabort(s, 1);
+    CHECK(nullptr != find_role(*aa_session_roles(s), "a"));
+  }
+
+  // 3.
+  SUBCASE("an abort of a later change") {
+    aa_put_role(s, 2, b);
+    aa_subabort(s, 2);
+    CHECK(nullptr == find_role(*aa_session_roles(s), "b"));
+    aa_put_role(other, 1, c);
+    REQUIRE(0 == aa_commit(other));
+    CHECK(nullptr != find_role(*aa_session_roles(s), "a"));
+    CHECK(nullptr != find_role(*aa_session_roles(s), "c"));
+  }
+  aa_session_free(other);
+  aa_session_free(s);
+}
+
+// Verify that a database to forget does not keep the roles' snapshot of
+// an aborted subtransaction, and that each abort undoes its own.
+// 1. Commit an owner of an object in each of databases 1 and 2.
+// 2. Forget database 1 at level 1. At level 2 forget database 2 and add
+//    a role; abort level 2.
+// 3. Another session commits a role: the first session sees it.
+// 4. Commit: database 1's entry is gone, and database 2's is there.
+TEST_CASE("roles: an abort with a database to forget drops the snapshot") {
+  home_t h;
+  aa_session_t *s = aa_session_new(h.aa());
+  aa_session_t *other = aa_session_new(h.aa());
+  aa_role_t a, b;
+  aa_object_t o, found;
+
+  // 1.
+  REQUIRE(0 == aa_new_oid(s, &a.oid));
+  REQUIRE(0 == aa_new_oid(s, &b.oid));
+  a.rolname = "a";
+  b.rolname = "b";
+  o.objid = 20000;
+  o.classid = AA_CLASS_DATABASE;
+  o.owner = AA_BOOTSTRAP_SUPERUSER;
+  for (uint64_t dbid : {1, 2}) {
+    o.dbid = dbid;
+    aa_set_object(s, 1, o);
+  }
+  REQUIRE(0 == aa_commit(s));
+  REQUIRE(0 == aa_post_commit(s));
+
+  // 2.
+  aa_forget_database(s, 1, 1);
+  aa_forget_database(s, 2, 2);
+  aa_put_role(s, 2, a);
+  aa_subabort(s, 2);
+  CHECK(nullptr == find_role(*aa_session_roles(s), "a"));
+
+  // 3.
+  aa_put_role(other, 1, b);
+  REQUIRE(0 == aa_commit(other));
+  CHECK(nullptr != find_role(*aa_session_roles(s), "b"));
+
+  // 4.
+  REQUIRE(0 == aa_commit(s));
+  REQUIRE(0 == aa_post_commit(s));
+  CHECK(!aa_find_object(h.aa(), NULL, aa_key_t(1, 20000), &found));
+  CHECK(aa_find_object(h.aa(), NULL, aa_key_t(2, 20000), &found));
+  aa_session_free(other);
+  aa_session_free(s);
+}

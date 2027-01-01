@@ -138,9 +138,15 @@ struct aa_temp_undo_t {
   std::string acl;
 };
 
+/* A database dropped by the subtransaction at level: its entries go. */
+struct aa_dropped_db_t {
+  int level;
+  uint64_t dbid;
+};
+
 /*
- * How to take back one change to the roles, the memberships or the
- * databases to forget, if the subtransaction at level aborts.
+ * How to take back one change to the roles or the memberships, if the
+ * subtransaction at level aborts.
  */
 struct aa_role_undo_t {
   int level;
@@ -177,7 +183,7 @@ struct aa_session_t {
   /* The transaction's changes to objects' entries, in order. */
   std::vector<aa_change_t> changes;
   /* The databases dropped by the transaction, whose entries go. */
-  std::vector<uint64_t> dropped_dbs;
+  std::vector<aa_dropped_db_t> dropped_dbs;
   /* Entries written before the database's commit, as they were, to put
    * back if it fails (aa_commit()): an object that had none, as none. */
   std::vector<aa_restore_t> to_restore;
@@ -187,8 +193,9 @@ struct aa_session_t {
   /* What the transaction changed of them, each as it was before, in
    * order: an abort puts them back. */
   std::vector<aa_temp_undo_t> temp_undo;
-  /* The transaction's changes to roles, memberships and dropped_dbs, in
-   * order: a subtransaction's abort takes back its own. */
+  /* The transaction's changes to roles and memberships, in order: a
+   * subtransaction's abort takes back its own. They are changes of
+   * working, and go with it. */
   std::vector<aa_role_undo_t> role_undo;
   /* Whether the session holds the objects' commit order, from its
    * aa_commit() to its aa_post_commit() or aa_abort(). */
