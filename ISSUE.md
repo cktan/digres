@@ -3336,23 +3336,32 @@ hold a sweep open, so they cannot express it.
 
 ### 1.102 `make -C aa tsan` links a RocksDB the sanitizer cannot see into
 
-**In progress (P3), measured 2026-12-31.** 2 of 60 runs on `main`
-(`20b4cbc9`) fail with one data race: a `rocksdb:low` thread
-frees an index block in `~BinarySearchIndexReader()` that a scan
-of `aa_load()` had read. All test cases pass, but the sanitizer's
-exit status fails the run, and so the `tsan-aa` job of
-`nightly.sh`.
+**Fixed 2027-01-01 (was P3), measured 2026-12-31.** 2 of 60 runs
+on `main` (`20b4cbc9`) failed with one data race: a `rocksdb:low`
+thread frees an index block in `~BinarySearchIndexReader()` that
+a scan of `aa_load()` had read. All test cases passed, but the
+sanitizer's exit status failed the run, and so the `tsan-aa` job
+of `nightly.sh`.
 
-**Cause.** [`aa/Makefile`](aa/Makefile) links RocksDB's release
+**Cause.** [`aa/Makefile`](aa/Makefile) linked RocksDB's release
 build under `tsan`. sm1, sm2, sm3 and dg link the build made with
 `-fsanitize=thread`. Without it, the sanitizer does not see
 RocksDB's atomic operations, which order the last read before the
-free. So the report is probably false. This is not proven: no run
-with the other library was made.
+free. The report was false.
 
-**What closes it.** Link `$(ROCKSDB_TSAN)` in aa's `tsan` target,
-as sm3's does, and repeat the 60 runs. If the race still shows,
-it is RocksDB's own: move this issue to the RocksDB section.
+**Fix.** aa's `tsan` target links `$(ROCKSDB_TSAN)`, as sm3's
+does.
+
+**Measured** at `26f0ebba`, both binaries four at a time, side by
+side, on 4 cores:
+
+| RocksDB linked | Runs | Failed |
+|---|--:|--:|
+| the release build | 60 | 50 |
+| the build for the sanitizer | 60 | 0 |
+
+A run alone takes 25 s, and took 14 s. No test can hold this: the
+target is the test.
 
 ### 1.103 A year and a day of the year overflow an `int` in the date parser
 

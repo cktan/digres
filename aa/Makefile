@@ -32,12 +32,14 @@ CXXFLAGS ?= $(OPTFLAGS)
 include ../arch.mk
 CXXFLAGS += $(ARCH_FLAGS) -std=c++20 -fno-rtti -Wall -Wextra -Iinclude -I../sm/include \
             -I../sm/sm0/include -Isrc -MMD -MP
-# RocksDB, the release build ../ext makes.
+# RocksDB, built in ../ext: the release build's, or with make tsan
+# the instrumented one.
 include ../ext/ext.mk
 CXXFLAGS += -I$(DOCTEST_INC)
 # ty, which sm calls; the tests link it.
 include ../ty/ty.mk
-LDLIBS   += $(ROCKSDB_REL) $(ROCKSDB_DEPS) -licui18n -licuuc -licudata \
+ROCKSDB_LIB ?= $(ROCKSDB_REL)
+LDLIBS   += $(ROCKSDB_LIB) $(ROCKSDB_DEPS) -licui18n -licuuc -licudata \
             $(TY_LIB) -lpthread
 
 BUILD := build
@@ -79,7 +81,7 @@ $(LIB): $(LIB_OBJS)
 	rm -f $@
 	$(AR) rcs $@ $^
 
-$(TEST_BIN): $(TEST_OBJS) $(LIB) $(SM_LIB) $(ROCKSDB_REL) $(TY_LIB)
+$(TEST_BIN): $(TEST_OBJS) $(LIB) $(SM_LIB) $(ROCKSDB_LIB) $(TY_LIB)
 	$(CXX) $(CXXFLAGS) -Wl,--wrap=$(WRAP_SM_BEGIN) -o $@ $(TEST_OBJS) $(LIB) $(SM_LIB) $(LDLIBS)
 
 # sm builds its own library; whether it is up to date is sm's to say.
@@ -106,10 +108,11 @@ test: all
 
 # The tests again, built apart under a sanitizer, sm with them. The
 # thread sanitizer cannot run with the address space randomised, hence
-# setarch -R.
+# setarch -R; and it takes the RocksDB built with it, or it reports
+# races that RocksDB's atomics prevent.
 tsan:
 	$(MAKE) BUILD=$(BUILD)/tsan OPTFLAGS="-O1 -g -fsanitize=thread" \
-	    RUN="setarch $$(uname -m) -R" test
+	    ROCKSDB_LIB="$(ROCKSDB_TSAN)" RUN="setarch $$(uname -m) -R" test
 
 asan:
 	$(MAKE) BUILD=$(BUILD)/asan \
