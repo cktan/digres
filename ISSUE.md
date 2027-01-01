@@ -3265,8 +3265,8 @@ is empty, and the script removes it.
 
 ### 1.101 `DROP TABLE` can wait for a whole `CF:txn` sweep
 
-**Open (P3), found 2026-12-31 while fixing issue 1.92, from
-reading alone: not reproduced, not measured.** A GC run keeps IX
+**In progress (P3), found 2026-12-31 while fixing issue 1.92,
+from reading alone: not reproduced, not measured.** A GC run keeps IX
 on each store it repairs or purges until the run ends
 (`gc_run_once()` in [`gc.cc`](sm/sm1/src/gc.cc)). The run's last
 work can be a sweep of `CF:txn`, which compacts every store
