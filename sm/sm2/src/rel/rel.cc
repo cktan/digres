@@ -1294,11 +1294,20 @@ bool rel_scan_rolled_back(const rel_scan_t *scan) {
 namespace {
 
 /*
- * The fewest bytes sm1's estimate of a range is trusted to split:
- * a sorted file resolves a range to its data blocks, 4 KB, and a
- * memtable's sampled estimate no better.
+ * The fewest bytes sm1's estimate of a range is trusted to split. A
+ * sorted file resolves a range to its data blocks, which can be this
+ * short once compressed, and a memtable's sampled estimate no better.
  */
 constexpr uint64_t leaf_bytes = 4096;
+
+/*
+ * The most bytes of a range that one end of a data block can give: the
+ * block, 16 KB before compression (sm1's store_block_size), which a wide
+ * row can take past that. sm1 counts a block whole in a range that holds
+ * its end, however short the range. So halving such a range leaves all
+ * its bytes in one half each time, and finds no better key.
+ */
+constexpr uint64_t one_end_bytes = 20 << 10;
 
 /* The most halvings of a key range, past which a range is a leaf. */
 constexpr int max_depth = 256;
@@ -1351,6 +1360,7 @@ struct bisect_t {
 
   /* The bytes of the rel's keys from a up to b, or to its end. */
   int size(std::string_view a, std::string_view b, bool end, uint64_t &out) {
+    rel->size_calls++;
     std::string lo = prefix + std::string(a);
     std::string hi = end ? limit : prefix + std::string(b);
     uint64_t disk, mem;
@@ -1382,8 +1392,11 @@ struct bisect_t {
         (0 != size(a, m, false, left) || 0 != size(m, b, end, right))) {
       return -1;
     }
-    // Too few bytes to tell apart: every fraction is at its start.
-    if (depth >= max_depth || left + right <= leaf_bytes) {
+    // Too few bytes to tell apart, or one end of a block: every fraction
+    // is at its start.
+    const bool one_end =
+        (0 == left || 0 == right) && left + right <= one_end_bytes;
+    if (depth >= max_depth || left + right <= leaf_bytes || one_end) {
       for (size_t i = 0; i < fs.size(); i++) {
         keys[at + i].assign(a);
       }

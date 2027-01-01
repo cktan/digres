@@ -9,12 +9,16 @@
  * when their key changes, and named by their key in an index.
  */
 
+#include "../src/rel/rel.h"
 #include "db.h"
 #include "doctest.h"
 
 #include "sm1.h"
 #include "sm2.h"
 
+#include <algorithm>
+#include <cmath>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -489,5 +493,61 @@ TEST_CASE("a rel's keys at fractions of its bytes split its rows so") {
   const double one[] = {1.0};
   CHECK(sm2::rel_keys_at(rel, one, keys) == -1);
   sm2::idx_close(px);
+  sm2::rel_close(rel);
+}
+
+TEST_CASE("the search for a key at a fraction stops at a block's end") {
+  // Verify rel_keys_at does not go on halving a range that holds one
+  // end of a block: sm1's estimate of it is the whole block, however
+  // short the range.
+  // 1. Rows whose text does not compress go in, and are compacted:
+  //    20,000 of 100 bytes, or 8,000 of 2,030, which take a block past
+  //    16 KB.
+  // 2. Find the keys at 99 fractions.
+  // 3. It takes at most 64 size estimates a key, two for each halving
+  //    of an int4's 32 bits. A search that goes on to its limit of 256
+  //    halvings takes about 450.
+  // 4. Each key has its share of the rows below it, to 1% of the rows.
+  int32_t n = 0;
+  size_t width = 0;
+  SUBCASE("narrow rows") {
+    n = 20000;
+    width = 100;
+  }
+  SUBCASE("rows that take a block past its size") {
+    n = 8000;
+    width = 2030;
+  }
+  db_t db;
+  table_t t;
+  sm1::session_t *s = db.open();
+  sm2::rel_t *rel = t.open(db, s);
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::repeatable_read) == 0);
+  std::mt19937_64 rng(7);
+  std::vector<std::string> rows;
+  for (int32_t a = 0; a < n; a++) {
+    std::string text(width, '\0');
+    for (char &c : text) {
+      c = static_cast<char>(rng());
+    }
+    insert(rel, a, text);
+    rows.push_back(key_of(a));
+  }
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(sm1::compact(s, db.store()) == 0);
+  std::vector<double> fs;
+  for (int i = 1; i < 100; i++) {
+    fs.push_back(i / 100.0);
+  }
+  std::vector<std::string> keys;
+  REQUIRE_MESSAGE(sm2::rel_keys_at(rel, fs, keys) == 0, sm1::errmsg());
+  REQUIRE(keys.size() == fs.size());
+  CHECK(rel->size_calls <= 64 * fs.size());
+  for (size_t i = 0; i < keys.size(); i++) {
+    CAPTURE(fs[i]);
+    const auto below =
+        std::lower_bound(rows.begin(), rows.end(), keys[i]) - rows.begin();
+    CHECK(std::abs(below - fs[i] * n) <= 0.01 * n);
+  }
   sm2::rel_close(rel);
 }

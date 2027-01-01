@@ -50,6 +50,8 @@ struct sm2::rel_t {
    * stays on the versioned ones.
    */
   bool chained = false;
+  /* The size estimates rel_keys_at and rel_range_size made: for tests. */
+  uint64_t size_calls = 0;
 };
 
 /*

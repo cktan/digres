@@ -1175,7 +1175,9 @@ A table with a primary key is sampled so:
    and memtables together. A slot's rows are those between the
    keys at its two ends, `tbl_keys_at`: positions found by
    bisecting the key range with sm1's size estimates, to a data
-   block or so, with no row read.
+   block or so, with no row read. The search stops at 4 KB, or at
+   20 KB with all the bytes in one half: that is one end of a
+   block, which sm1 counts whole in however short a range.
 2. **Read a pilot** of up to 30 slots, drawn by Floyd's
    algorithm. It gives the rows a slot.
 3. **Apply the budget**: the same `10 × 300 × target` rows, in

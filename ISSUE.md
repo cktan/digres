@@ -3526,6 +3526,45 @@ text if it is set after.
 threads that read their first float at once. sm, aa and dg cannot
 express it: each server has one first read.
 
+### 1.110 The search for a sample's slots goes on past a block's end
+
+**Fixed 2027-01-01 (P3), reproduced, found 2026-12-31 by
+[`ROWSTORE_STATS_STUDY.md`](ROWSTORE_STATS_STUDY.md).**
+`ANALYZE` and `TABLESAMPLE SYSTEM` of a table with a primary key
+spent most of their time in `rel_keys_at()`
+([`rel.cc`](sm/sm2/src/rel/rel.cc)), which finds the key at a
+fraction of the table's bytes.
+
+**Cause.** The search halves a key range until it holds 4 KB. sm1
+counts a data block whole in a range that holds its end, however
+short the range. A block is 16 KB before compression. Where it
+was over 4 KB in the file, the search took all its 256 halvings,
+about 450 size estimates a key.
+
+**Fix.** The search also stops at a range of 20 KB or less that
+has all its bytes in one half. A limit of 16 KB, as the study
+tried, is not enough: a row of 2,030 bytes takes a block past it.
+It also made the keys 5 times less exact in a table that
+compresses well.
+
+**Measured** on the optimized build, 600,000 rows, target 100,
+the median of 7 runs:
+
+| Statement | Before | After |
+| --- | --: | --: |
+| `ANALYZE`, integer key, narrow rows | 295 ms | 43 ms |
+| `ANALYZE`, integer key, 64 more bytes of text | 747 ms | 80 ms |
+| `ANALYZE`, text key with a shared prefix | 53 ms | 47 ms |
+| `TABLESAMPLE SYSTEM (1)`, 64 more bytes, 3 runs | 44 ms | 5 ms |
+
+The row count was within 1% of the true one before, and is within
+2.1% now. The distinct values of a clustered column are as
+before, far too few: see dg issue 96.
+
+**Tests.** `sm/sm2/test/test_cluster.cc` counts the estimates
+and checks the keys, for narrow and wide rows. It fails on the old
+code and on a limit of 16 KB. mvcc, rel and dg see only the time.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
@@ -7290,7 +7329,9 @@ each slot costs a search for its ends. Reading ten times the rows
 gave 0.44 and 1.62, at 600 ms.
 
 **What closes it.** A cheaper way to place the slots of a keyed
-table, or a finer one.
+table, or a finer one. Since 2027-01-01 the slots are cheaper to
+place (1.110), so a sample can read more of them in the same
+time. That is not done, and the table above is from before.
 
 **Tests.** `sm/sm3/test/test_colstore.cc`, "ANALYZE's histogram of
 a clustered column has no gap", and the ranges of
