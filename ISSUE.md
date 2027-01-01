@@ -4044,7 +4044,7 @@ add a test forcing the drop between lookup and write.
 
 ### 1.124 sm1: a long prefix can make `keys_drop()` delete unrelated keys
 
-**Open (P1), found by reading `2a4033c5` on 2027-01-01.**
+**In progress (P1), found by reading `2a4033c5` on 2027-01-01.**
 [`keys_drop()`](sm/sm1/src/page.cc#L411) accepts a nonempty
 prefix if every key in the store is at least that long.
 The only production caller, [`idx_drop_entries()`][lsm-drop],
