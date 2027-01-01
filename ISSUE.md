@@ -3215,8 +3215,9 @@ that sets a version, and digres makes no such collation.
 
 **Fixed 2027-01-01 (was P3), found 2026-12-31 at `aa62cf48`, most
 by reading alone.** The faults were in the reports of the review:
-`SM_REPORT.md` §3.9 and §3.10, `AA_REPORT.md` §3.2 and §3.3,
-`FX_REPORT.md` §3.1 and §3.4, and `TY_REPORT.md` §4.4.
+`SM_REPORT.md` §3.9 and §3.10, `AA_REPORT.md` §3.2 and §3.3 (as
+it was at `ac81788c`), `FX_REPORT.md` §3.1 and §3.4, and
+`TY_REPORT.md` §4.4.
 
 **Settled by a rule, not a change of behavior:**
 
@@ -5313,9 +5314,9 @@ the commit order, so other commits of entries waited for it.
 neighboring oids of a database
 ([`aa_objects.cc`](aa/src/aa_objects.cc)). A commit copies the
 pages it changes and the list of pages, and shares the others
-with the snapshot before. [`AA_REPORT.md`](AA_REPORT.md) §4
-proposes one map for each database. That does not help a database
-that has most of the objects.
+with the snapshot before. The review proposed one map for each
+database. That does not help a database that has most of the
+objects.
 
 **Memory**, for 200,000 entries of one database, by heap use:
 
@@ -5534,6 +5535,30 @@ byte. The text search already has a skip table.
 **What closes it.** Compare both searches on short and long
 inputs with repeated prefixes. Check empty patterns, embedded
 zeros and the first match.
+
+### 2.49 aa: a `CREATE TABLE` empties every session's caches
+
+**Open (P3), found by the review of `aa/` at `aa62cf48`, by
+reading. Nothing was measured.** In
+[`aa_authz.cc`](aa/src/aa_authz.cc):
+
+- `stamp_of()` gives one stamp to all of a session's caches. It
+  has the epoch of the objects' entries, which each `CREATE
+  TABLE` and `GRANT` in any database moves. So each such commit
+  empties every session's masks, membership lists and superuser
+  answer.
+- `closure()` walks every membership for each role it reaches.
+- `aa_is_superuser()` walks every role, if its cache misses.
+
+**What closes it.** Measure first, with many roles and many
+`CREATE TABLE`. If it matters:
+
+1. Stamp the superuser answer with the epoch of the roles and the
+   session's counter alone. The membership lists need the owner
+   of the database too.
+2. Sort the memberships by member once in each snapshot, and
+   search them.
+3. Search the roles by oid, as they are in that order.
 
 ## 3. digres: known issues
 
@@ -9662,6 +9687,24 @@ medians of the total transactions per second across all client
 groups. For latency, it compares the 99th percentile of each
 persistent group.
 
+### 6.10 `aa.h` omits two rules of a commit
+
+**Open (P3), found by the review of `aa/` at `aa62cf48`, by
+reading.** digres follows both rules. The comments in
+[`aa.h`](aa/include/aa.h) do not state them:
+
+- After `aa_commit()` returns 0, the host must call
+  `aa_post_commit()` or `aa_abort()`: the session can hold the
+  commit order until then. After a failure the host must call
+  `aa_abort()`, which drops the changes.
+- `AA_ERR_CONFLICT` has four causes: another session changed an
+  entry or a role's row, or dropped a role that the transaction
+  names, or named a role that it drops. In each, nothing was
+  written, and the host can run the transaction again.
+
+**What closes it.** State both in `aa.h`, at `aa_commit()` and at
+the error code.
+
 ## 7. API improvements
 
 ### 7.1 sm index cursors disagree on backward seeks
@@ -9886,6 +9929,33 @@ limit. A host cannot budget for the run before allocation.
 and a row limit. Compare with allocations for shallow and deep
 programs at multiple batch sizes.
 
+### 7.21 aa: its interface is easy to misuse
+
+**Open (P3), found by the review of `aa/` at `aa62cf48`, by
+reading.** digres uses [`aa.h`](aa/include/aa.h) correctly today.
+Another caller, or a change, can go wrong in these places:
+
+1. Most of the checks begin with `env, s, dbid`, with rules on
+   which can be null. One small struct can hold the three.
+2. Twelve calls take a nesting level, and a wrong one undoes too
+   much or too little. With an `aa_subbegin()`, the session knows
+   its level.
+3. Temporary objects have five calls of their own. A flag in
+   `aa_object_t` can replace them.
+4. Nothing in the type of `aa_commit()` says that another call
+   must follow. A handle whose end releases the commit order
+   can.
+5. Required outputs are pointers. `sm/CODE.md` §4 asks for
+   references.
+6. `classid` is a number, and a wrong one gives an empty default
+   or a relation's. An enum can name the three classes.
+7. aa draws its oids with `sm_mkseq()` and `sm_nextseq()`. digres
+   has no other use of them. `sm_cat_create_sequence()` can
+   replace them.
+
+**What closes it.** Change each when other work touches it, or
+decide to leave it. None is worth a change of its own.
+
 ## 8. Test coverage
 
 ### 8.1 sm lacks a permanent DELETE variant of the write skew test
@@ -10046,3 +10116,35 @@ state merges, the slow path for cube roots and number formatting.
 Compare `ty_float_regr_combine()` with a single pass. Test cube
 roots of zero and infinity. Check `ty_num_describe()` and
 `ty_num_to_char_digits()` directly in ty.
+
+### 8.15 aa: few tests of writers at once, and of a failure of sm
+
+**Open (P3), found by the review of `aa/` at `aa62cf48`, and
+checked with `gcov` at `0cae2f5b`.** The commit order, the epochs
+and the conflicts are the hard part of aa. Each has a test of two
+sessions by hand, and none has many that write at once. The tests
+can make one `sm_begin()` fail, and no other call of sm. What
+`aa_store.cc` does after a failure decides what is granted.
+
+**What closes it.** Add these tests, the most useful first:
+
+1. Many threads change grants, owners, roles and memberships at
+   random. The result is that of the same commits in their order,
+   in memory and after a restart.
+2. Each call of sm fails in turn: a write, a commit, a read back.
+   A restart then grants no more than before.
+3. `sm_commit()` fails in `aa_commit()`, with both a role and an
+   entry changed.
+4. Two sessions make one membership, or two roles of one name.
+   The second fails with `AA_ERR_CONFLICT`.
+5. `aa_objects_stale()`, before and after another session's
+   change. digres calls it at every lock.
+6. The cases that no test reaches:
+   - `aa_new_oid()` at the last oid;
+   - a `pg_global` that lacks a table;
+   - more than 4,096 masks in a session, aa's and the host's;
+   - `aa_can_set_role()` for the role itself, and for a
+     superuser;
+   - a temporary object's ACL in `aa_object_mask()`;
+   - a role reached in two ways, one with INHERIT and one
+     without.
