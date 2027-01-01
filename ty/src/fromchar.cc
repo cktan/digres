@@ -111,8 +111,9 @@ int fail(parse_t *p, int code, const char *detail, const char *hint,
   p->err->dterr = 0;
   snprintf(p->err->detail, sizeof p->err->detail, "%s", detail ? detail : "");
   snprintf(p->err->hint, sizeof p->err->hint, "%s", hint ? hint : "");
-  return ty_internal::set_error(
-      TY_DCH_E_FORMAT == code ? TY_ERR_INVALID : TY_ERR_RANGE, msg);
+  return ty_internal::set_error_hint(TY_DCH_E_FORMAT == code ? TY_ERR_INVALID
+                                                             : TY_ERR_RANGE,
+                                     msg, p->err->hint);
 }
 
 /* DateTimeParseError's error, of dterr; the host writes its message. */

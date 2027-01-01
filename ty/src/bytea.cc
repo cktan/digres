@@ -232,8 +232,10 @@ int decode_base64(const char *s, size_t n, uint8_t *out, size_t *outlen) {
     }
   }
   if (pos != 0) {
-    return ty_internal::set_error(TY_ERR_INVALID,
-                                  "invalid base64 end sequence");
+    return ty_internal::set_error_hint(
+        TY_ERR_INVALID, "invalid base64 end sequence",
+        "Input data is missing padding, is truncated, or is otherwise "
+        "corrupted.");
   }
   *outlen = (size_t)(p - out);
   return 0;

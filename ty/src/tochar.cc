@@ -453,8 +453,9 @@ inline int adjust_year(int year, bool is_interval) {
 
 /* The error of a calendar field in an interval. */
 int interval_error() {
-  return ty_internal::set_error(
-      TY_ERR_INVALID, "invalid format specification for an interval value");
+  return ty_internal::set_error_hint(
+      TY_ERR_INVALID, "invalid format specification for an interval value",
+      "Intervals are not tied to specific calendar dates.");
 }
 
 /*

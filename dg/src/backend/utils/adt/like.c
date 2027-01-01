@@ -384,8 +384,7 @@ Datum like_escape(PG_FUNCTION_ARGS) {
     if (ty_errnum() != TY_ERR_INVALID)
       ty_raise_alloc();
     ereport(ERROR, (errcode(ERRCODE_INVALID_ESCAPE_SEQUENCE),
-                    errmsg("invalid escape string"),
-                    errhint("Escape string must be empty or one character.")));
+                    errmsg("invalid escape string"), ty_report_hint()));
   }
 
   PG_RETURN_TEXT_P(result);
@@ -405,8 +404,7 @@ Datum like_escape_bytea(PG_FUNCTION_ARGS) {
     if (ty_errnum() != TY_ERR_INVALID)
       ty_raise_alloc();
     ereport(ERROR, (errcode(ERRCODE_INVALID_ESCAPE_SEQUENCE),
-                    errmsg("invalid escape string"),
-                    errhint("Escape string must be empty or one character.")));
+                    errmsg("invalid escape string"), ty_report_hint()));
   }
 
   PG_RETURN_BYTEA_P(result);

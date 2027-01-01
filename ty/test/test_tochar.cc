@@ -484,6 +484,7 @@ std::string from_char(const std::string &kind, const std::string &in,
                    in + "\"",
                "", "");
     }
+    CHECK(std::string(err.hint) == ty_errhint());
     return e(ty_errmsg(), err.detail, err.hint);
   }
   if ("ts" == kind) {

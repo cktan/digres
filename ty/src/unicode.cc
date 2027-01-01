@@ -387,6 +387,12 @@ int get_escape(const char *p, const char *end, uint32_t *v) {
 int unistr_error(ty_varlena_t *v, int *why, int kind, const char *msg) {
   mem_free(v);
   *why = kind;
+  if (TY_UNISTR_ESCAPE == kind) {
+    return ty_internal::set_error_hint(
+        TY_ERR_INVALID, msg,
+        "Unicode escapes must be \\XXXX, \\+XXXXXX, \\uXXXX, or "
+        "\\UXXXXXXXX.");
+  }
   return ty_internal::set_error(TY_ERR_INVALID, msg);
 }
 

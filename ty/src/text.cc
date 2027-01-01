@@ -883,7 +883,9 @@ int tyr_text_like_escape(const char *pat, size_t plen, const char *esc,
     }
   } else {
     if ((utf8 ? next_char(esc, esc + elen) : esc + 1) != esc + elen) {
-      return ty_internal::set_error(TY_ERR_INVALID, "invalid escape string");
+      return ty_internal::set_error_hint(
+          TY_ERR_INVALID, "invalid escape string",
+          "Escape string must be empty or one character.");
     }
     if (*esc == '\\') {
       memcpy(out, pat, plen);

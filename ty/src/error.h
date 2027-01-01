@@ -19,6 +19,9 @@ namespace ty_internal {
  */
 int set_error(ty_errnum_t code, const char *msg, uint32_t idx = 0);
 
+/* Record code, msg and a hint (ty_errhint); returns -1. */
+int set_error_hint(ty_errnum_t code, const char *msg, const char *hint);
+
 } // namespace ty_internal
 
 #endif /* TY_SRC_ERROR_H */

@@ -10563,14 +10563,23 @@ runs fx.
 
 ### 7.16 ty reports error details through several interfaces
 
-**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** `ty_errhint()` gives the hint of the
+thread's last error, beside `ty_errnum()`, `ty_errmsg()` and
+`ty_erridx()`. It is "" for an error with no hint, and each new
+error clears it.
 
-Hosts must combine `ty_errnum()` with parser outputs, date errors
-and operation state.
+- ty now has the hints that digres kept: of `format()`, `LIKE`'s
+  escape, `unistr`, base64, an interval's `to_char`, and a date
+  field that the date order may explain.
+- digres reads them by `ty_report_hint()`. It no longer compares
+  the text of a message to choose a hint.
+- The reason (`*dterr`, `*why`) and the detail (`ty_dch_error_t`)
+  stay with the calls that give them, as the user chose.
 
-**What closes it.** Expose a common reason, detail and hint.
-Check that conversion errors retain their details and vector
-errors retain the row number.
+**Tests.** `ty/test/test_error.cc`: the hint is per thread, is
+cut to fit, and goes with the next error; a vector's error keeps
+its row; each operation gives its hint. digres's tests of these
+messages did not change.
 
 ### 7.17 ty requires host hooks for common date conversions
 

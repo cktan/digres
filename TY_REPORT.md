@@ -18,8 +18,6 @@ This list covers the review at `aa62cf48`, checked again at
 
 ## API
 
-- Give hosts one way to read the reason, detail and hint for
-  an error. Keep the row number for vector errors.
 - Separate date arithmetic from text conversion in the headers.
 - Separate inline helpers from public operations. Review exports
   with no known host before removing any.

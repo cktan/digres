@@ -229,6 +229,9 @@ takes ty's result with no copy.
   `TY_ERR_LIMIT`, more of a thing than the process may have,
   today. An underflow is a result of `exp` or a power that
   is not zero, but is zero or below the smallest normal double.
+- An error may have a hint, which says what to do about it, in
+  PostgreSQL's words: `ty_errhint()`, "" if none. Each new error
+  clears the hint of the last.
 - `exp`, `ln`, `log` and the powers are computed in `double`,
   never `long double`: some 15 digits. `ty_dec128_to_double`
   and `_from_double` convert a value, rounded once.

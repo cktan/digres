@@ -21,10 +21,13 @@ namespace {
 /* PostgreSQL's MaxAllocSize: a StringInfo holds fewer bytes than this. */
 constexpr size_t k_limit = 0x3fffffff;
 
+/* The hint for a % that begins no conversion. */
+constexpr char k_percent_hint[] = "For a single \"%\" use \"%%\".";
+
 /* The error of a conversion that the format string ends in. */
 int unterminated() {
-  return ty_internal::set_error(TY_ERR_INVALID,
-                                "unterminated format() type specifier");
+  return ty_internal::set_error_hint(
+      TY_ERR_INVALID, "unterminated format() type specifier", k_percent_hint);
 }
 
 /* The error of an argument numbered 0. */
@@ -222,7 +225,7 @@ int unrecognized(const char *p, const char *end) {
   }
   snprintf(msg, sizeof msg, "unrecognized format() type specifier \"%.*s\"",
            (int)n, p);
-  return ty_internal::set_error(TY_ERR_INVALID, msg);
+  return ty_internal::set_error_hint(TY_ERR_INVALID, msg, k_percent_hint);
 }
 
 } // namespace

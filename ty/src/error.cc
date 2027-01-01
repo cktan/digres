@@ -5,10 +5,11 @@
 
 /*
  * error.cc -- the per-thread error state behind ty_errnum(),
- * ty_errmsg(), ty_erridx() and ty_errname().
+ * ty_errmsg(), ty_errhint(), ty_erridx() and ty_errname().
  *
- * The message is copied into a thread-local buffer: nothing is
- * allocated, so an error can be recorded when memory has run out.
+ * The message and the hint are copied into thread-local buffers:
+ * nothing is allocated, so an error can be recorded when memory has
+ * run out.
  */
 
 #include "error.h"
@@ -18,10 +19,23 @@
 namespace {
 
 constexpr size_t errmsg_size = 256;
+constexpr size_t errhint_size = 128;
 
 thread_local ty_errnum_t t_errnum = TY_OK;
 thread_local char t_errmsg[errmsg_size] = "no error";
+thread_local char t_errhint[errhint_size] = "";
 thread_local uint32_t t_erridx = 0;
+
+/* Copy a text into a buffer of size bytes, cut to fit. */
+void copy_cut(char *buf, size_t size, const char *text) {
+  size_t n = strlen(text);
+
+  if (n > size - 1) {
+    n = size - 1;
+  }
+  memcpy(buf, text, n);
+  buf[n] = '\0';
+}
 
 } // namespace
 
@@ -30,6 +44,9 @@ ty_errnum_t ty_errnum(void) { return t_errnum; }
 
 /* The calling thread's last error message. */
 const char *ty_errmsg(void) { return t_errmsg; }
+
+/* The hint of the calling thread's last error, or "". */
+const char *ty_errhint(void) { return t_errhint; }
 
 /* The row of the calling thread's last error. */
 uint32_t ty_erridx(void) { return t_erridx; }
@@ -59,16 +76,23 @@ const char *ty_errname(ty_errnum_t code) {
   return "TY_ERR_UNKNOWN";
 }
 
-/* Record code and msg, cut to fit, and row idx, as the thread's error. */
+/*
+ * Record code and msg, cut to fit, and row idx, as the thread's error, with
+ * no hint.
+ */
 int ty_internal::set_error(ty_errnum_t code, const char *msg, uint32_t idx) {
-  size_t n = strlen(msg);
-  if (n > errmsg_size - 1) {
-    n = errmsg_size - 1;
-  }
   t_errnum = code;
   t_erridx = idx;
-  memcpy(t_errmsg, msg, n);
-  t_errmsg[n] = '\0';
+  copy_cut(t_errmsg, errmsg_size, msg);
+  t_errhint[0] = '\0';
+  return -1;
+}
+
+/* Record code, msg and hint, both cut to fit, as the thread's error. */
+int ty_internal::set_error_hint(ty_errnum_t code, const char *msg,
+                                const char *hint) {
+  set_error(code, msg);
+  copy_cut(t_errhint, errhint_size, hint);
   return -1;
 }
 

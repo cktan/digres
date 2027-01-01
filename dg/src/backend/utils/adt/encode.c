@@ -42,13 +42,8 @@ static pg_noreturn void binary_decode_raise(ty_bytea_enc_t enc) {
   if (enc == TY_BYTEA_ENC_ESCAPE)
     ereport(ERROR, (errcode(ERRCODE_INVALID_TEXT_REPRESENTATION),
                     errmsg("invalid input syntax for type %s", "bytea")));
-  if (strcmp(ty_errmsg(), "invalid base64 end sequence") == 0)
-    ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-                    errmsg("invalid base64 end sequence"),
-                    errhint("Input data is missing padding, is truncated, or "
-                            "is otherwise corrupted.")));
   ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-                  errmsg("%s", ty_errmsg())));
+                  errmsg("%s", ty_errmsg()), ty_report_hint()));
 }
 
 /*

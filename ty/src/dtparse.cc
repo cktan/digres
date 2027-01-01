@@ -3574,6 +3574,11 @@ static int dt_bad(int d, int *dterr) {
   if (DTERR_BAD_TIMEZONE == d && TY_ERR_LIMIT == ty_errnum()) {
     return -1;
   }
+  if (DTERR_MD_FIELD_OVERFLOW == d) {
+    return ty_internal::set_error_hint(
+        TY_ERR_INVALID, "invalid date/time text",
+        "Perhaps you need a different \"DateStyle\" setting.");
+  }
   return ty_internal::set_error(TY_ERR_INVALID, "invalid date/time text");
 }
 

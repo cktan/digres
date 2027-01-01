@@ -871,9 +871,7 @@ static Datum dch_result(FunctionCallInfo fcinfo, int rc, text *res) {
     PG_RETURN_TEXT_P(res);
   if (TY_ERR_INVALID == ty_errnum())
     ereport(ERROR, (errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-                    errmsg("%s", ty_errmsg()),
-                    errhint("Intervals are not tied to specific calendar "
-                            "dates.")));
+                    errmsg("%s", ty_errmsg()), ty_report_hint()));
   if (TY_ERR_RANGE == ty_errnum())
     ereport(ERROR, (errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
                     errmsg("%s", ty_errmsg())));
@@ -1220,10 +1218,9 @@ static void dch_parse_raise(const ty_dch_error_t *err, const char *date_str,
     DateTimeParseError(err->dterr, NULL, date_str, "timestamp", escontext);
     return;
   }
-  errsave(escontext,
-          (errcode(code), errmsg("%s", ty_errmsg()),
-           err->detail[0] ? errdetail("%s", err->detail) : 0,
-           err->hint[0] ? errhint("%s", err->hint) : 0));
+  errsave(escontext, (errcode(code), errmsg("%s", ty_errmsg()),
+                      err->detail[0] ? errdetail("%s", err->detail) : 0,
+                      ty_report_hint()));
 }
 
 /*
