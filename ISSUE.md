@@ -4676,7 +4676,7 @@ lists, so only sm3 tests it.
 
 ### 2.9 Sealer misses wide-row RGs on commit and retains retired entries
 
-**Open (P3), found by inspection of `12acd6db`.** Deleting rows
+**In progress (P3), found by inspection of `12acd6db`.** Deleting rows
 from a wide-row RG never triggers commit-time compaction, and the
 sealer's in-memory maps grow without bound over server uptime.
 
