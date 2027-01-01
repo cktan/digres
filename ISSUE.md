@@ -10099,7 +10099,7 @@ cancellation.
 
 ### 7.13 fx borrows spill path strings for the execution
 
-**Open proposal.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
 
 The caller must keep `fx_spill_t::dir` and `prefix` valid until
 close.
@@ -10109,7 +10109,7 @@ caller can release its copies before a join or aggregate spills.
 
 ### 7.14 fx does not state how to encode Boolean values
 
-**Open proposal.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
 
 The batch contract describes flags but omits the representation
 of Boolean keys. Key equality depends on the bytes.
