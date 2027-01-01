@@ -463,6 +463,55 @@ TEST_CASE("a gid another session holds is not the first preparer's") {
   sm1::closedb(c);
 }
 
+TEST_CASE("prepare() leaves a transaction alone once another can take it") {
+  // Verify prepare() reads nothing of the prepared transaction after
+  // its gid is registered, when a resolver can free it; under tsan a
+  // read is a race (ISSUE.md 1.120).
+  // 1. A second thread commits, by gid, every transaction listed.
+  // 2. Prepare 100 updates of "a", waiting for each one's commit.
+  // 3. "a" holds the last value.
+  tpc_fixture_t f;
+  sm1::session_t *s = f.open();
+  sm1::session_t *r = f.open();
+
+  // 1.
+  std::atomic<int> resolved{0};
+  std::atomic<bool> stop{false};
+  std::thread resolver([&] {
+    while (!stop.load()) {
+      std::vector<sm1::prepared_t> list;
+      if (sm1::list_prepared(r, list) != 0) {
+        continue;
+      }
+      for (const sm1::prepared_t &p : list) {
+        if (sm1::commit_prepared(r, p.gid) == 0) {
+          resolved++;
+        }
+      }
+    }
+  });
+  // Joined on every way out, a failed REQUIRE too.
+  defer {
+    stop = true;
+    resolver.join();
+  };
+
+  // 2.
+  const int rounds = 100;
+  for (int k = 0; k < rounds; k++) {
+    REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+    REQUIRE(set(s, "a", std::to_string(k)) == 0);
+    REQUIRE_MESSAGE(sm1::prepare(s, ("p" + std::to_string(k)).c_str()) == 0,
+                    sm1::errmsg());
+    while (resolved.load() <= k) {
+      std::this_thread::yield();
+    }
+  }
+
+  // 3.
+  CHECK(read_now(s, "a") == std::to_string(rounds - 1));
+}
+
 TEST_CASE("sm1::in_doubt holds from prepare until the gid is resolved") {
   // Verify that in_doubt names exactly a session whose prepared
   // transaction no session has resolved yet.

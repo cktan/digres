@@ -1430,10 +1430,12 @@ int prepare(sm1::session_t *s, const char *gid) {
           "prepared transaction.",
           db->name.c_str(), gid, st.ToString().c_str());
   }
+  // Read g now: once it is registered, a resolver can end and free it.
+  const auto xid = g->xid;
   // Register the transaction under its gid.
   register_prepared(db, g, key);
   // The session remembers the gid and the xid; a move cannot allocate.
-  s->prepared_xid = g->xid;
+  s->prepared_xid = xid;
   s->prepared_gid = std::move(key);
   return 0;
 }
