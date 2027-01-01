@@ -1131,6 +1131,60 @@ TEST_CASE("a drop whose wait for the store's lock ends early is the GC's") {
   sm1::closedb(s);
 }
 
+TEST_CASE("a drop waits for no CF:txn sweep") {
+  // Verify a GC run lets go of its stores' IX before its sweep, which
+  // compacts every store and can take long (../GC.md §7).
+  // 1. Stop the worker. Make store U with rows in sorted files, and queue
+  //    a purge of a key in U, so the run takes IX on U.
+  // 2. Start the worker with a sweep due: its run purges, and stops in
+  //    the sweep.
+  // 3. S drops U and calls finish_drops: both return, and U and its
+  //    files are gone, while the sweep is still open.
+  // 4. The sweep goes on and passes over U: its pass completes, and
+  //    flips the read epoch.
+  gc_fixture_t f;
+  gc_stop(f.db());
+  sm1::session_t *s = f.open();
+  uint64_t ustoreid = flushed_store(f, s);
+  std::vector<std::string> files = sst_files(f.db(), ustoreid);
+  f.db()->purges.push(ustoreid, 0, "k");
+
+  // 2. The run stops in the sweep.
+  std::promise<void> in_sweep, go_on;
+  bool fired = false;
+  f.db()->test_gc_in_sweep = [&] {
+    if (!fired) {
+      fired = true;
+      in_sweep.set_value();
+      go_on.get_future().wait();
+    }
+  };
+  f.db()->txn_sweep_records = 0;
+  const uint64_t epoch = f.db()->read_epoch.load();
+  idle_worker(f.db());
+  gc_kick(f.db());
+  REQUIRE(in_sweep.get_future().wait_for(std::chrono::seconds(10)) ==
+          std::future_status::ready);
+
+  // 3. The drop ends while the sweep is open.
+  std::future<bool> drop = std::async(std::launch::async, [&] {
+    return sm1::begin(s, sm1::xctlevel_t::repeatable_read) == 0 &&
+           sm1::rmstore(s, ustoreid, true) == 0 && sm1::commit(s) == 0 &&
+           sm1::finish_drops(s) == 0;
+  });
+  CHECK(drop.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+  CHECK(db_store(f.db(), ustoreid).cf == nullptr);
+  CHECK_FALSE(any_exists(files));
+
+  // 4. The sweep goes on to its end.
+  go_on.set_value();
+  CHECK(drop.get());
+  gc_stop(f.db());
+  f.db()->test_gc_in_sweep = nullptr;
+  CHECK(f.db()->read_epoch.load() > epoch);
+  sm1::closedb(s);
+}
+
 TEST_CASE("a drop under the caller's lock rolled back to a savepoint stays") {
   // Verify finish_drops drops only what the commit dropped.
   // 1. Make store U.

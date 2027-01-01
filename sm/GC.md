@@ -447,9 +447,9 @@ store (CATALOG.md §2.2). Then:
    own for the lock, and drops the CF. The commit let go of the
    drop's X, and the store is registered until this drop, so a GC
    run may have taken IX on it to repair or purge a key
-   (`gc_store_try`): X waits for that run to end, and a run after
-   finds the store gone. Without it, the run's write met a dropped
-   CF, and RocksDB failed the whole write group, a commit
+   (`gc_store_try`): X waits for that run's writes, and a run
+   after finds the store gone. Without it, the run's write met a
+   dropped CF, and RocksDB failed the whole write group, a commit
    record's with it, which aborts the process.
    If an interrupt ends the wait for X, `finish_drops` leaves the
    store to the queue: the GC worker drops it in its next run,
@@ -564,16 +564,21 @@ A run does these steps, under `gc_run_mu`, one run at a time:
 4. Take the queued purges and repairs (§4.6).
 5. Put back the chained keys compaction found dead (§4.2).
 6. Purge the queued tombstones (§5).
-7. Free the SSI nodes the watermark has passed (`ssi_cleanup()`,
+7. Release the IX on the stores that the run repaired or purged
+   ([`LOCKMGR.md`](LOCKMGR.md) §2.3).
+8. Free the SSI nodes the watermark has passed (`ssi_cleanup()`,
    XCTMGR.md).
-8. Warn about stuck snapshots (§3).
-9. Finish a pending `CF:txn` sweep, or start one past its
+9. Warn about stuck snapshots (§3).
+10. Finish a pending `CF:txn` sweep, or start one past its
    threshold (§8).
 
 Drops come first, so that the rest of the run does not delay the
 space. A purge or a repair of a store dropped in step 3 finds its
-CF gone, and is passed over. A drop still waits for the run in
-progress, and for a sweep's compaction pass (§8.6).
+CF gone, and is passed over. A queued drop still waits for the
+run in progress, and for a sweep's compaction pass (§8.6). A
+session that drops a store in `finish_drops()` (§6) waits for X
+on it. So the run releases its IX before the sweep, which can be
+long.
 
 The worker does not flush after a batch of purges. It runs at
 least once a second, so a delete-heavy workload would flush every
@@ -878,7 +883,8 @@ Paths are relative to `sm1/`.
   kick during a run, run the worker at once. A drop under the
   caller's lock deletes its files before `finish_drops` returns,
   past an idle session's cache and an older snapshot, and one
-  rolled back to a savepoint stays. The sweep deletes
+  rolled back to a savepoint stays. Such a drop does not wait for
+  a sweep. The sweep deletes
   records only once every version is stamped, leaves every
   committed row readable, keeps records a snapshot may need, and
   starts past its threshold. A cursor from before the pass holds

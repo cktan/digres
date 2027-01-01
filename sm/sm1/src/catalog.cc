@@ -313,7 +313,7 @@ int sm1::rmstore(sm1::session_t *session, uint64_t storeid, bool locked) {
  * 1. Drop each store's column family under X, and take its handle's
  *    flag. The commit let go of the drop's X, and the store stays
  *    registered until now, so a GC run may have taken IX on it to write
- *    to it (gc_store_try): X waits for that run to end, and a run after
+ *    to it (gc_store_try): X waits for that run's writes, and a run after
  *    finds the store gone. A write to a dropped column family fails, and
  *    RocksDB fails the whole write group with it, a commit record's too.
  *    The X is taken in a transaction of the session's own for the

@@ -3265,29 +3265,31 @@ is empty, and the script removes it.
 
 ### 1.101 `DROP TABLE` can wait for a whole `CF:txn` sweep
 
-**In progress (P3), found 2026-12-31 while fixing issue 1.92,
-from reading alone: not reproduced, not measured.** A GC run keeps IX
-on each store it repairs or purges until the run ends
-(`gc_run_once()` in [`gc.cc`](sm/sm1/src/gc.cc)). The run's last
-work can be a sweep of `CF:txn`, which compacts every store
+**Fixed 2026-12-31 (was P3), found 2026-12-31 while fixing issue
+1.92, from reading alone, then reproduced in a unit test.** A GC
+run kept IX on each store it repaired or purged until the run
+ended (`gc_run_once()` in [`gc.cc`](sm/sm1/src/gc.cc)). The run's
+last work can be a sweep of `CF:txn`, which compacts every store
 ([`GC.md`](sm/GC.md) §8.6). `finish_drops()` waits for X on the
 store it drops.
 
-1. A GC run purges a key of table `t`, and then starts a sweep.
-2. A session drops `t`. The drop commits, and then waits for the
-   sweep to end. The 10 s limit of issue 1.86 is for the files,
-   not for this wait.
-3. The session holds aa's commit order meanwhile (issue 1.87), so
-   DDL of other sessions waits too.
+1. A GC run purged a key of table `t`, and then started a sweep.
+2. A session dropped `t`. The drop committed, and then waited for
+   the sweep to end. The 10 s limit of issue 1.86 is for the
+   files, not for this wait.
+3. The session held aa's commit order meanwhile (issue 1.87), so
+   DDL of other sessions waited too.
 
-A cancel or a `statement_timeout` ends each wait. A sweep starts
-only when `CF:txn` holds a million records more than the last one
-left, so this is rare.
+**Fix.** The run releases its IX after the last purge, before the
+sweep. The sweep needs no lock: it takes each store's handle only
+while it compacts it, and passes over a store dropped meanwhile.
 
-**What closes it.** Release the GC's locks after the purges,
-before the sweep. The sweep needs none: it takes each store's
-handle only while it compacts it, and passes over a store dropped
-meanwhile.
+**What stays.** A drop of the store that the sweep compacts at
+that moment can wait for its files, for 10 s at most.
+
+**Tests.** `sm/sm1/test/test_gc.cc`: a drop while a sweep is
+open. It fails on the old code. mvcc, rel and `dg/test` cannot
+hold a sweep open, so they cannot express it.
 
 ### 1.102 `make -C aa tsan` links a RocksDB the sanitizer cannot see into
 

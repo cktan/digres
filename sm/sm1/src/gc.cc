@@ -479,6 +479,9 @@ int64_t sweep_txn_locked(db_t *db, bool start) {
         ids.push_back(kv.first);
       }
     }
+    if (db->test_gc_in_sweep) {
+      db->test_gc_in_sweep();
+    }
     // Build the pass's compaction options.
     rocksdb::CompactRangeOptions opt;
     // Reach the bottommost level explicitly rather than by the
@@ -827,28 +830,31 @@ void gc_run_once(db_t *db) {
   hint_queue_t::batch_t repairs = db->repairs.take();
   hint_queue_t::batch_t purges = db->purges.take();
 
-  // The stores' IX goes at the run's end, after its writes.
-  defer {
-    if (db->gc_locker) {
-      lock_release_all(db->gc_locker);
-    }
-  };
+  {
+    // The stores' IX goes after the run's writes to them, and before the
+    // sweep below: a drop waits for X on its store, and a sweep is long.
+    defer {
+      if (db->gc_locker) {
+        lock_release_all(db->gc_locker);
+      }
+    };
 
-  // Put back the chained keys compaction found dead.
-  chain_repair(db, repairs);
+    // Put back the chained keys compaction found dead.
+    chain_repair(db, repairs);
 
-  // Purge. A key queued from a store dropped above is skipped, as
-  // its CF is gone. A store whose drop or create holds X keeps its
-  // keys for the next run.
-  purges.for_each([&](const hint_queue_t::record_t &p) {
-    int r = gc_store_try(db, p.storeid);
-    if (1 == r) {
-      db->purges.push(p.storeid, 0,
-                      std::string_view(p.key.data(), p.key.size()));
-    } else if (0 == r) {
-      purge_one(db, p.storeid, rocksdb::Slice(p.key.data(), p.key.size()));
-    }
-  });
+    // Purge. A key queued from a store dropped above is skipped, as
+    // its CF is gone. A store whose drop or create holds X keeps its
+    // keys for the next run.
+    purges.for_each([&](const hint_queue_t::record_t &p) {
+      int r = gc_store_try(db, p.storeid);
+      if (1 == r) {
+        db->purges.push(p.storeid, 0,
+                        std::string_view(p.key.data(), p.key.size()));
+      } else if (0 == r) {
+        purge_one(db, p.storeid, rocksdb::Slice(p.key.data(), p.key.size()));
+      }
+    });
+  }
 
   // Free SSI nodes the watermark has passed (../XCTMGR.md §7.2).
   ssi_cleanup(db);

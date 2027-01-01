@@ -607,7 +607,8 @@ struct db_t {
   std::mutex gc_run_mu; /* one gc_run_once at a time */
   /*
    * A session for locks alone, made by gc_start: a run's IX on the
-   * stores it repairs and purges (gc_store_try), under gc_run_mu.
+   * stores it repairs and purges (gc_store_try), under gc_run_mu. It
+   * lets go of them before a sweep.
    */
   sm1::session_t *gc_locker = nullptr;
 
@@ -712,6 +713,9 @@ struct db_t {
 
   /* Test hook: called by gc_run_once after its drops. */
   std::function<void()> test_gc_after_drops;
+
+  /* Test hook: called by a CF:txn sweep before it compacts the stores. */
+  std::function<void()> test_gc_in_sweep;
 
   /* Destroy the CF handles and close RocksDB. */
   ~db_t();
@@ -885,8 +889,9 @@ void chain_repair(db_t *db, const hint_queue_t::batch_t &repairs);
 
 /*
  * Whether a GC run may write to storeid (gc.cc): 0 with IX held on it
- * by db->gc_locker, to the run's end, and its CF there; 1 if a drop or
- * a create of the store holds X, for the next run; 2 if it is gone.
+ * by db->gc_locker, to the end of the run's repairs and purges, and its
+ * CF there; 1 if a drop or a create of the store holds X, for the next
+ * run; 2 if it is gone.
  * Its permanent stores' drops are the run's own, before its writes,
  * which find such a store gone; a session's drop of a temporary
  * store, or an abort's of a store it made, holds X

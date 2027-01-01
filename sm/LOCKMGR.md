@@ -669,7 +669,8 @@ The row reaper and the btree reaper run each pass in one such
 transaction, with IX on each store they meet. A drop of a store
 waits for the pass. The GC worker has a session for locks alone
 (`db->gc_locker`), and takes IX on each store it repairs or
-purges, to the run's end. A store whose drop or create holds X
+purges. It releases them after the last purge, before a `CF:txn`
+sweep ([`GC.md`](GC.md) §7). A store whose drop or create holds X
 keeps its records for the next run. Its own drops of permanent
 stores come before its writes, in the same thread, and those
 writes find the stores gone.
