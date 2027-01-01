@@ -130,7 +130,7 @@ constexpr int TY_CHUNK_SKETCH_WIDTH = 10;
 /* What ty_chunk_build makes. */
 typedef struct {
   std::string file;   /* the chunk */
-  std::string filter; /* its filter, for ty_chunk_may_match */
+  std::string filter; /* its filter, for ty_chunk_may_match: not in file */
   /*
    * Its distinct non-null values, as ty_hll_pack packs them: of each, the
    * top 32 bits of ty_chunk_key_hash. Sketches of chunks whose keys have

@@ -6023,29 +6023,50 @@ reading. Nothing was measured.** In
 
 ### 2.50 A bloom filter lets many row groups through for a long `IN` list
 
-**In progress (P3), found 2027-01-01 by reading `0201091d`. The rates
-are calculated, not measured.** A chunk whose distinct keys total
-more than 4 KB has a bloom filter with 10 bits for each distinct
-key and 7 probes (`bloom_bits_per_key` in
-[`chunk.cc`](ty/src/chunk.cc)). Each value of an `IN` list is
-another chance of a false positive. The table has the chance that
-a row group with no match is read, if each value is between its
-min and max:
+**Fixed 2027-01-01 (was P3).** A chunk whose distinct keys total
+more than 4 KB has a bloom filter. It had 10 bits for each
+distinct key and 7 probes. Each value of an `IN` list is another
+chance of a false positive, and a row group read for nothing
+costs about 0.5 ms.
 
-| Bits a key (probes) | Bytes, 10,000 keys | 1 value | 10 values | 100 values |
-| --- | --: | --: | --: | --: |
-| 10 (7), today | 12,500 | 0.8% | 8% | 56% |
-| 12 (8) | 15,000 | 0.3% | 3% | 27% |
-| 16 (11) | 20,000 | 0.05% | 0.5% | 4.5% |
+**Fix.**
 
-More bits cost disk, and time to build and read each filter: 60%
-more bytes at 16 bits. A filter keeps its size and its count of
-probes, so old and new filters can be read side by side, with no
-new format.
+- A filter has 20 bits a key and 6 probes (`bloom_bits_per_key`
+  and `bloom_probes` in [`chunk.cc`](ty/src/chunk.cc)).
+- A chunk's file no longer has a copy of its filter. No scan used
+  the copy. One filter of 20 bits takes the disk of two of 10, so
+  a table keeps its size.
+- Old files and old filters are read as they are: a filter holds
+  its count of bits and of probes. A table gets the new filters
+  as its row groups are written again.
 
-**What closes it.** Measure the row groups read for lists of 1,
-10 and 100 values on a column of many distinct values, and the
-time to read a filter. Then choose the bits, or keep 10.
+**Measured** on the filter alone, 10,000 random `int8` keys. The
+rate is of chunks that pass and hold no value of the list:
+
+| Bits a key (probes) | 1 value | 10 values | 100 values | Test of 100 | Set the bits |
+| --- | --: | --: | --: | --: | --: |
+| 10 (7), before | 0.8% | 7.7% | 56% | 2.4 us | 349 us |
+| 16 (11) | 0.05% | 0.5% | 4.7% | 3.3 us | 546 us |
+| 20 (6), now | 0.03% | 0.3% | 3.3% | 2.3 us | 298 us |
+| 24 (5) | 0.02% | 0.2% | 2.5% | 2.1 us | 248 us |
+
+**Measured** on the release build: `sum(y)` where `x IN (...)`,
+2,000,000 rows in 200 row groups, `x` distinct and random:
+
+| Values in the list | Before | Now |
+| --- | --: | --: |
+| 10, none in the table | 4.3 ms | 0.9 ms |
+| 100, none in the table | 61 ms | 4.7 ms |
+| 10, all in the table | 6.7 ms | 3.1 ms |
+| 100, all in the table | 79 ms | 45 ms |
+
+The load takes the same time. The table's files are 39.4 MB, and
+were 49.5 MB. Its filter keys are 20 MB, and were 10 MB, by
+calculation.
+
+**Tests.** `ty/test/test_chunk.cc`: the rate for one value and
+for lists of 100, a file with no filter, and a file of the older
+layout. The release build read tables that the older build wrote.
 
 ### 2.51 A constant of another type skips no row group
 

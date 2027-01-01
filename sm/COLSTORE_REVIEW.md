@@ -130,6 +130,8 @@ Time to read a column from cached files, 3,000,000 rows **[M]**:
   checks it for nothing. Filters are 22% of the bytes of this
   table's files, and 99% of the `_id` files **[M]**. RocksDB
   holds the copy that prunes.
+  **Fixed on 2027-01-01**: a new file has no copy (ISSUE.md
+  2.50).
 - **An RG is 10,000 rows, and a CG is a file.** This table has
   3,900 files for 98 MB. A billion rows of it would have 1.3
   million files **[E]**. On S3, a full scan needs a request for

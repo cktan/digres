@@ -395,11 +395,13 @@ this order (`../ty/src/chunk.cc`):
    has a 4-byte length before it. A value of a fixed type is its
    bytes alone, and the value of a null row is zeros.
 2. The zonemap (§6.1).
-3. The filter: the exact set or the bloom filter (§6.3).
+3. No filter. A file of an older build has a copy of its filter
+   here, which a read passes over. The filter key holds the one
+   that prunes (§6.3).
 4. A tail of 38 bytes: a magic number, a format number, the
    encoding, a flags byte (0), the row count, four sizes (the
    compressed body, the body before compression, the zonemap and
-   the filter), the CRC32C of the file before it, and the magic
+   the filter, 0 now), the CRC32C of the file before it, and the magic
    number again.
 
 - **The magic number tells the build.** It is `TYC1` from a
@@ -546,11 +548,16 @@ none, for a CG of nulls alone, which no equality matches.
   values total 4 KB or less: a sorted list of those key bytes,
   apart from any dictionary. It answers `=` and `IN` with no
   false positive.
-- **A bloom filter** otherwise: 10 bits for each distinct value,
-  for 1% false positives, with 7 probes. The hash of the key
-  bytes is FNV-1a, then the finalizer of splitmix64; it is part
-  of the file format. At 10k rows the filter is at most
-  12.5 KB.
+- **A bloom filter** otherwise: 20 bits for each distinct value,
+  for 0.03% false positives, with 6 probes. Each value of an
+  `IN` list is a chance of a false positive: a list of 100
+  passes 3% of the RGs that hold none of them. The hash of the
+  key bytes is FNV-1a, then the finalizer of splitmix64; it is
+  part of the format. At 10k rows the filter is at most 25 KB. A
+  filter holds its count of bits and of probes, so an older one,
+  of 10 bits and 7 probes, is read as it is.
+- **The filter is stored once**, in its key. The CG file does not
+  hold it (§5.3). It can be made again from the CG's values.
 - **Under a non-deterministic collation, equal strings share a
   key**: the key is the sort key alone, with no original string
   after it. So `'a' = 'A'` under a case-insensitive collation

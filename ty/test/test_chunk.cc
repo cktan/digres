@@ -1097,7 +1097,8 @@ TEST_CASE("a chunk's body cut short fails to open") {
 //    answers each value and no other.
 // 2. One more value: a bloom filter, which answers each value.
 // 3. Of 1,000 values outside the chunk's set, between its min and max,
-//    under 5% may match.
+//    under 5 may match.
+// 4. Of 200 lists of 100 such values each, under 10% may match.
 TEST_CASE("the filter is an exact set to 4 KB of keys, a bloom filter above") {
   const size_t ksize = key(type_int8, "1").size();
   const size_t fit = 4096 / ksize;
@@ -1126,6 +1127,7 @@ TEST_CASE("the filter is an exact set to 4 KB of keys, a bloom filter above") {
   const size_t n = fit + 1;
   b = build(n);
   REQUIRE(filter_kind(b.filter) == 2);
+  CHECK(b.filter.size() == 6 + (n * 20 + 7) / 8);
   for (size_t i = 0; i < n; i++) {
     REQUIRE(
         ty_chunk_may_match(column(type_int8), b.stats, b.filter, eq(i * 2)));
@@ -1136,7 +1138,64 @@ TEST_CASE("the filter is an exact set to 4 KB of keys, a bloom filter above") {
     fp += ty_chunk_may_match(column(type_int8), b.stats, b.filter,
                              eq((i % n) * 2 + 1));
   }
-  CHECK(fp < 50);
+  CHECK(fp < 5);
+  // 4. Lists.
+  std::mt19937_64 rng(250);
+  int lists = 0;
+  for (int i = 0; i < 200; i++) {
+    ty_chunk_bound_t in;
+    in.has_in = true;
+    for (int j = 0; j < 100; j++) {
+      in.in.push_back(key(type_int8, std::to_string(rng() % (n - 1) * 2 + 1)));
+    }
+    lists += ty_chunk_may_match(column(type_int8), b.stats, b.filter, in);
+  }
+  CHECK(lists < 20);
+}
+
+// Verify that a chunk's bytes hold no filter, and that those of an older
+// build, which do, are read as before.
+// 1. Chunks with an exact set and with a bloom filter: the tail says the
+//    filter has no bytes, and the sizes of the parts add up.
+// 2. Put the filter where an older build did, with its size in the tail and
+//    the CRC32C right: the chunk opens, and each row reads back.
+// 3. One byte of that filter changed: the CRC32C refuses it, as before.
+TEST_CASE("a chunk holds no filter, and one that does is read") {
+  for (const size_t n : {size_t{10}, size_t{900}}) {
+    CAPTURE(n);
+    // 1. The chunk.
+    std::vector<std::string> d;
+    for (size_t i = 0; i < n; i++) {
+      d.push_back(datum(type_int8, std::to_string(i * 7919 % 100003)));
+    }
+    const ty_chunk_built_t b = round_trip(column(type_int8), values(d));
+    REQUIRE(filter_kind(b.filter) == (10 == n ? 1 : 2));
+    const size_t t = b.file.size() - 38;
+    CHECK(0 == get_be32(b.file.data() + t + 26));
+    CHECK(t == get_be32(b.file.data() + t + 14) +
+                   size_t{get_be32(b.file.data() + t + 22)});
+    // 2. The older layout.
+    std::string old = b.file, word;
+    put_be32(word, static_cast<uint32_t>(b.filter.size()));
+    old.replace(t + 26, 4, word);
+    old.insert(t, b.filter);
+    word.clear();
+    put_be32(word, ty_internal::crc32c(0, old.data(), old.size() - 8));
+    old.replace(old.size() - 8, 4, word);
+    ty_chunk_t *chunk = nullptr;
+    REQUIRE(0 == ty_chunk_open(old, type_int8.chunk, chunk));
+    REQUIRE(n == ty_chunk_rows(chunk));
+    size_t same = 0;
+    for (size_t i = 0; i < n; i++) {
+      std::string_view v;
+      same += 0 == ty_chunk_get(chunk, uint32_t(i), v) && v == d[i];
+    }
+    CHECK(n == same);
+    ty_chunk_close(chunk);
+    // 3. A changed byte.
+    old[t + 3] ^= 1;
+    CHECK(std::string::npos != open_error(old, type_int8).find("CRC32C"));
+  }
 }
 
 // Verify that pruning never skips a chunk holding a match.

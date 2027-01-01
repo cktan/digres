@@ -12,7 +12,8 @@
  *
  *   body     zstd of the encoded values (below)
  *   stats    ty_chunk_stats_encode's bytes
- *   filter   the filter's bytes
+ *   filter   none: an older build put a copy of the filter here. A
+ *            reader passes over it
  *   tail     fixed: magic, format, encoding, rows, the sizes of
  *            the parts above, the CRC32C of all before it, magic
  *
@@ -62,9 +63,14 @@ enum : uint8_t {
 
 /* A filter is an exact set while its keys total this or less. */
 constexpr size_t exact_max = 4096;
-/* A bloom filter's bits for each distinct key, and its probes. */
-constexpr uint32_t bloom_bits_per_key = 10;
-constexpr uint8_t bloom_probes = 7;
+/*
+ * A bloom filter's bits for each distinct key, and its probes: 0.03% false
+ * positives, so a list of 100 values passes 3% of the chunks that hold none
+ * (ISSUE.md 2.50). More probes than 6 give fewer, but each costs time. A
+ * filter says its own, so these can change.
+ */
+constexpr uint32_t bloom_bits_per_key = 20;
+constexpr uint8_t bloom_probes = 6;
 
 /* The tail's magic, this build's and the other's; format; size. */
 #ifdef NDEBUG
@@ -1012,7 +1018,6 @@ int ty_chunk_build(const ty_chunk_desc_t &desc,
   std::string &f = out.file;
   f.append(z);
   f.append(stats);
-  f.append(out.filter);
   put_be32(f, chunk_magic);
   put_be32(f, chunk_format);
   f.push_back(static_cast<char>(enc));
@@ -1021,7 +1026,7 @@ int ty_chunk_build(const ty_chunk_desc_t &desc,
   put_be32(f, static_cast<uint32_t>(z.size()));
   put_be32(f, static_cast<uint32_t>(body.size()));
   put_be32(f, static_cast<uint32_t>(stats.size()));
-  put_be32(f, static_cast<uint32_t>(out.filter.size()));
+  put_be32(f, 0); // no filter: the host stores it
   put_be32(f, ty_internal::crc32c(0, f.data(), f.size()));
   put_be32(f, chunk_magic);
   return 0;

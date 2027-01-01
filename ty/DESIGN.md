@@ -1446,7 +1446,9 @@ total 4 KB or less, and else a bloom filter. The pruning test
 reads the keys where they lie. An equality reads the set up to
 its value's place. A list of two values or more reads the set
 once into an array of views, and looks up each value with a
-binary search.
+binary search. A bloom filter has 20 bits for each key and 6
+probes. The filter is not in the chunk's bytes: the host stores
+it. A chunk of an older build has a copy, which is not read.
 
 **A pointer in place of a value.** A host can keep a large value
 outside the chunk, and put a pointer in its place. ty keeps the
