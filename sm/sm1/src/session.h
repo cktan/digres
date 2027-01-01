@@ -882,7 +882,9 @@ void fileset_drop_store(db_t *db, const rocksdb::DB *rdb, uint64_t storeid);
 void fileset_discard(sm1::session_t *session, size_t files, size_t pending);
 /*
  * Erase the committed transaction's pending keys, after it unlinks the
- * files of each pending set whose key it did not put.
+ * files of each pending set whose key it did not put. Call it before the
+ * transaction's locks go: they keep a drop of a store it wrote to waiting,
+ * and a write to a dropped column family fails every later write.
  */
 void fileset_committed(sm1::session_t *session) noexcept;
 /* Close the files appended to after the transaction's first n. */

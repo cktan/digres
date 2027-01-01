@@ -1112,9 +1112,11 @@ write of a transaction to a store that is not temporary sets it
     `commit_ts` order, and release their mutex. Then wake the
     batch's other members.
 14. Keep the `on_commit` functions for the entry point.
-15. Release the locks.
-16. Drop the temporary stores it dropped, queue its dropped
-    stores for GC, and forget its dropped sequences' leases.
+15. Drop the temporary stores it dropped, and erase its pending
+    file set keys ([`COLSTORE.md`](COLSTORE.md) §13). Then
+    release the locks.
+16. Queue its dropped stores for GC, and forget its dropped
+    sequences' leases.
 17. End the SSI node, which stays while others overlap it.
 18. Forget the transaction.
 19. Back at the entry point, run the `on_commit` functions.

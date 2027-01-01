@@ -34,6 +34,8 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <map>
+#include <tuple>
 
 using namespace sm1_internal;
 
@@ -211,28 +213,40 @@ int pending_put(sm1::session_t *s, const store_t &st, uint64_t storeid,
 }
 
 /*
- * Erase the pending keys of list, from its from'th on; a temporary
- * store's set has none. Unsynced: a key a crash brings back is settled
- * at the next open. A failure is logged, for the same reason.
+ * Erase the pending keys of list, from its from'th on, by one write; a
+ * temporary store's set has none. Unsynced: a key a crash brings back is
+ * settled at the next open. A failure is logged, for the same reason.
  */
 void pending_erase(db_t *db,
                    const std::vector<sm1::session_t::fs_pending_t> &list,
                    size_t from) noexcept {
+  // Each store's handle stays until the write.
+  std::map<uint64_t, store_t> stores;
+  rocksdb::WriteBatch batch;
   for (size_t i = from; i < list.size(); i++) {
     const sm1::session_t::fs_pending_t &p = list[i];
-    store_t st = db_store(db, p.storeid);
+    auto [it, added] = stores.try_emplace(p.storeid);
+    if (added) {
+      it->second = db_store(db, p.storeid);
+    }
+    const store_t &st = it->second;
     if (!st.cf || st.owner) {
       continue; // its store's CF is gone, and the key with it; or no key
     }
-    rocksdb::Status status = st.rdb->Delete(store_write_options(st), st.cf,
-                                            pending_key(p.rg_id, p.ver));
-    if (!status.ok()) {
-      log_msg(sm1::loglevel_t::warn,
-              "database {}: erasing the pending key of file set ({}, {}) "
-              "of store {} failed: {}; the next open erases it",
-              db->name.c_str(), p.rg_id, p.ver, p.storeid,
-              status.ToString().c_str());
-    }
+    batch.Delete(st.cf, pending_key(p.rg_id, p.ver));
+  }
+  if (0 == batch.Count()) {
+    return;
+  }
+  if (db->test_before_pending_erase) {
+    db->test_before_pending_erase();
+  }
+  rocksdb::Status status = db->rdb->Write(rocksdb::WriteOptions(), &batch);
+  if (!status.ok()) {
+    log_msg(sm1::loglevel_t::warn,
+            "database {}: erasing the pending keys of {} file sets failed: "
+            "{}; the next open erases them",
+            db->name.c_str(), batch.Count(), status.ToString().c_str());
   }
 }
 
@@ -374,11 +388,16 @@ void fileset_close_appends(sm1::session_t *s, size_t n) noexcept {
  */
 void fileset_committed(sm1::session_t *s) noexcept {
   std::vector<sm1::session_t::fs_pending_t> settled;
+  // Sorted, as a large load has many, and the locks are held.
+  std::vector<std::tuple<uint64_t, uint64_t, uint32_t>> puts;
+  puts.reserve(s->fs_puts.size());
+  for (const sm1::session_t::fs_pending_t &q : s->fs_puts) {
+    puts.emplace_back(q.storeid, q.rg_id, q.ver);
+  }
+  std::sort(puts.begin(), puts.end());
   for (const sm1::session_t::fs_pending_t &p : s->fs_pending) {
-    bool put = std::any_of(s->fs_puts.begin(), s->fs_puts.end(), [&](auto &q) {
-      return q.storeid == p.storeid && q.rg_id == p.rg_id && q.ver == p.ver;
-    });
-    if (!put) {
+    if (!std::binary_search(puts.begin(), puts.end(),
+                            std::make_tuple(p.storeid, p.rg_id, p.ver))) {
       store_t st = db_store(s->db, p.storeid);
       if (st.cf && !fileset_unlink(st.rdb, p.storeid, p.rg_id, p.ver)) {
         log_msg(sm1::loglevel_t::warn,

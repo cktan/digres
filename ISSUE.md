@@ -3998,7 +3998,7 @@ aborts. No SQL test can force the race.
 
 ### 1.122 sm1: a test hook takes two mutexes in the reverse order
 
-**Open (P3), found 2027-01-01 by the nightly's `tsan-sm1` at
+**In progress (P3), found 2027-01-01 by the nightly's `tsan-sm1` at
 `ec67be9f`.** `sweep_in_copy()` in
 [`test_chain.cc`](sm/sm1/test/test_chain.cc) calls
 `gc_sweep_txn()` while its thread holds a key's latch. So it
@@ -4077,17 +4077,17 @@ write. Test lengths 11, 12 and 13 with and without a trailing
 
 ### 1.125 sm1: erasing a pending key can write to a dropped column family
 
-**In progress (P1), found 2027-01-01 with issue 1.121, reproduced at
-`2a4033c5`.** After a commit, `fileset_committed()` in
-[`fileset.cc`](sm/sm1/src/fileset.cc) calls `pending_erase()`. It
-looks each store up, then writes a `Delete` to it.
-`publish_commit()` in [`xct.cc`](sm/sm1/src/xct.cc) calls it
-after `lock_release_all()`. So a `DROP TABLE` that waited for the
-commit can drop the column family between the two.
+**Fixed 2027-01-01.** Found with issue 1.121, and reproduced at
+`2a4033c5`. After a commit, `fileset_committed()` in
+[`fileset.cc`](sm/sm1/src/fileset.cc) looked up each store the
+transaction wrote a file set to, then erased a pending key in it.
+`publish_commit()` in [`xct.cc`](sm/sm1/src/xct.cc) called it
+after it released the locks. So a `DROP TABLE` that waited for
+the commit could drop the column family between the two.
 
-RocksDB then fails each later write of the database, until the
-server starts again. A commit record that fails so aborts the
-process (issue 1.121).
+RocksDB then failed each later write of the database, until the
+server started again. A commit record that failed so aborted the
+process, as in issue 1.121.
 
 **Reproduced** with a sleep of 300 ms before the `Delete`:
 
@@ -4095,17 +4095,30 @@ process (issue 1.121).
    20000)` on a column store table `c`.
 2. Session B runs `DROP TABLE c`, and waits for A.
 3. A commits. B drops the store while A sleeps.
-4. A's `Delete` fails, with a warning in the log. An `INSERT`
-   into any other table fails with `Invalid column family specified in
-   write batch`.
-5. After a restart, the database works.
+4. An `INSERT` into any other table fails with `Invalid column
+   family specified in write batch`.
 
-With no sleep, the time between the two is short, and the race
-was not seen.
+With no sleep, the race was not seen.
 
-**What closes it.** Erase the keys before the locks go, or as
-work on the store (`sm1::store_work_begin()`). A test forces the
-drop between the look and the write.
+**Fix.** The commit erases its pending keys before it releases
+its locks, as an abort did already. The drop waits for the
+table's lock, so it comes after the erase. `COMMIT PREPARED` uses
+the same code.
+
+**Cost.** A load makes a file set for each 1,000 rows, and erased
+each key by a write of its own. It now erases all of them by one
+unsynced write, and finds the sets it did not put by a sorted
+list, not by a scan of every put for each set. So the locks are
+held for that one write more. A transaction with no file set, as
+each one on row stores only, does no more work.
+
+**What is left.** The table's lock is sm3's. A caller of sm1 that
+takes no such lock, and drops a store that another transaction
+writes to, has no such protection. sm3 always takes it.
+
+**Test.** One case in `sm/sm1/test/test_fileset.cc` forces the
+drop between the look and the erase, for a commit, a
+`COMMIT PREPARED` and an abort. No SQL test can force the race.
 
 ### 1.126 A quotient of two short `numeric` values is rounded twice
 
@@ -4145,7 +4158,7 @@ rounded once. The sm layers do not divide decimals.
 
 ### 1.127 sm1: DROP INDEX frees unrelated cursors too early
 
-**Open (P2), reproduced 2027-01-01 at `48c44d0e`.** Since
+**In progress (P2), reproduced 2027-01-01 at `48c44d0e`.** Since
 `69b42bef`, [`page_drop()` and `keys_drop()`](sm/sm1/src/page.cc)
 call `store_work_begin()` on the caller's session at commit.
 Its internal [`begin()`](sm/sm1/src/xct.cc#L766) frees all
@@ -4166,7 +4179,7 @@ for both tree and LSM index drops.
 
 ### 1.128 sm1: the new prepare test can wait forever
 
-**Open (P3), reproduced 2027-01-01 at `476e0a01`.** The test
+**In progress (P3), reproduced 2027-01-01 at `476e0a01`.** The test
 for issue 1.120 in [`test_2pc.cc`](sm/sm1/test/test_2pc.cc#L481)
 ignores errors from `list_prepared()` and `commit_prepared()`.
 The main thread waits for a successful commit with no timeout.
@@ -10792,3 +10805,16 @@ can make one `sm_begin()` fail, and no other call of sm. What
    - a temporary object's ACL in `aa_object_mask()`;
    - a role reached in two ways, one with INHERIT and one
      without.
+
+### 8.16 ty: two decimal overflow tests use invalid operands
+
+**In progress (P3), reproduced at `aa02be71`.** With `f = 1`,
+[`gen_dec_edges()`](ty/test/gen_vectors.py#L3028) multiplies
+`maxv + 1` by `-1`. The first operand already exceeds the
+[type's limit](ty/include/ty_decimal.h#L15). These are the only
+products in `vectors.txt` exactly one past the limit in
+magnitude for `d64` and `d128` (lines 152778 and 152988).
+
+**What closes it.** Use valid factors and regenerate the two
+vectors. In a local copy, `10^16 * -10` and `10^35 * -10`
+both gave the expected `TY_ERR_RANGE`.

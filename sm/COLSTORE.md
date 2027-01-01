@@ -319,7 +319,10 @@ sm1 does the whole life of a file:
    caller's transaction, with the payload.
 4. Erase the pending key when the transaction ends: after its
    commit, or after an abort or a rollback to a savepoint has
-   unlinked the files, from the transaction's list (§13).
+   unlinked the files, from the transaction's list (§13). The
+   erase comes before the transaction's locks go. They keep a
+   drop of the store waiting, and a write to a dropped column
+   family fails every later write of the database.
 5. Erase the file set key in the caller's transaction.
 6. Delete the files in GC, when no version of the key is
    committed and visible to a snapshot, or prepared (§13).
