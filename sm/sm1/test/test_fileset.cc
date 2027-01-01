@@ -15,14 +15,18 @@
 #include "db.h"
 #include "session.h"
 #include "sm0_codec.h"
+#include "sm0_defer.h"
 #include "util.h"
 #include "version.h"
 
 #include <rocksdb/perf_context.h>
 #include <rocksdb/perf_level.h>
 
+#include <dirent.h>
+#include <dlfcn.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -33,6 +37,54 @@ using namespace sm1_internal;
 namespace fs = std::filesystem;
 
 namespace {
+
+/*
+ * The entries readdir() still reads under colstore/ before it fails with
+ * EIO, on any thread, the GC's too; below 0, it does not fail.
+ */
+std::atomic<int> g_readdir_left{-1};
+/* Whether it has failed so since the test cleared this. */
+std::atomic<bool> g_readdir_failed{false};
+
+/* Whether d is colstore/, or a directory under it. */
+bool in_colstore(DIR *d) {
+  std::error_code ec;
+  const fs::path path =
+      fs::read_symlink("/proc/self/fd/" + std::to_string(dirfd(d)), ec);
+  return !ec && path.string().find("/colstore") != std::string::npos;
+}
+
+} // namespace
+
+/*
+ * readdir() in place of libc's, for libstdc++'s directory iterators too:
+ * a disk error while a directory is listed, where a test asks for one.
+ */
+extern "C" struct dirent *readdir(DIR *d) {
+  using readdir_fn = struct dirent *(*)(DIR *);
+  static const readdir_fn libc_readdir =
+      reinterpret_cast<readdir_fn>(dlsym(RTLD_NEXT, "readdir"));
+  if (g_readdir_left >= 0 && in_colstore(d)) {
+    if (0 == g_readdir_left) {
+      g_readdir_failed = true;
+      errno = EIO;
+      return nullptr;
+    }
+    g_readdir_left--;
+  }
+  return libc_readdir(d);
+}
+
+namespace {
+
+/* Run fn with readdir() failing after n entries; whether it failed. */
+template <typename F> bool with_readdir_error(int n, F fn) {
+  g_readdir_failed = false;
+  g_readdir_left = n;
+  defer { g_readdir_left = -1; };
+  fn();
+  return g_readdir_failed;
+}
 
 /* A database "db" with one store, for file sets. */
 class fs_fixture_t {
@@ -153,6 +205,14 @@ std::vector<sm1::fileset_t> listed(sm1::session_t *s, uint64_t store) {
   std::vector<sm1::fileset_t> out;
   REQUIRE(sm1::fileset_list(s, store, out) == 0);
   return out;
+}
+
+/* How many file sets a new transaction on f's store sees. */
+size_t listed_now(const fs_fixture_t &f) {
+  REQUIRE(sm1::begin(f.s(), sm1::xctlevel_t::read_committed) == 0);
+  const size_t n = listed(f.s(), f.store()).size();
+  REQUIRE(sm1::commit(f.s()) == 0);
+  return n;
 }
 
 } // namespace
@@ -1323,4 +1383,116 @@ TEST_CASE("a drop of a store waits for the erase of its pending keys") {
     CHECK_MESSAGE(sm1::insert(w, other, "k", "v") == 0, sm1::errmsg());
     CHECK_MESSAGE(sm1::commit(w) == 0, sm1::errmsg());
   }
+}
+
+// Verify a disk error while a commit lists the directory of a file set
+// it did not put leaves the set to the next open, and ends no process: a
+// commit past its commit point cannot fail (ISSUE.md 1.96).
+// For an error at the first entry read, at the second, and so on, until
+// the listing ends before the error:
+// 1. Write two files of a set, and put no key. Commit, with the error: the
+//    commit succeeds, and the set is still pending.
+// 2. With no error met, its files are gone, and nothing is pending.
+// 3. Reopen: no set is pending, and no file is left.
+TEST_CASE("a commit survives a disk error as it lists a file set") {
+  fs_fixture_t f;
+  using set_t = std::pair<uint64_t, uint32_t>;
+  std::vector<set_t> left;
+  uint64_t rg_id = 1;
+  for (bool failed = true; failed; rg_id++) {
+    CAPTURE(rg_id);
+    REQUIRE(rg_id < 20);
+    // 1. A set with no key, and the error.
+    sm1::session_t *s = f.s();
+    REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+    REQUIRE(sm1::fileset_write(s, f.store(), rg_id, 0, "1", "one") == 0);
+    REQUIRE(sm1::fileset_write(s, f.store(), rg_id, 0, "2", "two") == 0);
+    int rc = -1;
+    failed = with_readdir_error(rg_id - 1, [&] { rc = sm1::commit(s); });
+    CHECK(rc == 0);
+    if (failed) {
+      left.emplace_back(rg_id, 0);
+    } else {
+      // 2. The whole listing.
+      CHECK_FALSE(fs::exists(f.path(rg_id, 0, "1")));
+      CHECK_FALSE(fs::exists(f.path(rg_id, 0, "2")));
+    }
+    CHECK(f.pending() == left);
+  }
+  // An error at the first entry, and one past it, were met.
+  REQUIRE(left.size() > 2);
+  CHECK(fs::exists(f.path(1, 0, "1")));
+  CHECK(fs::exists(f.path(1, 0, "2")));
+  // 3. The open settles them.
+  f.reopen();
+  CHECK(f.pending().empty());
+  for (const set_t &set : left) {
+    CAPTURE(set.first);
+    CHECK_FALSE(fs::exists(f.path(set.first, 0, "1")));
+    CHECK_FALSE(fs::exists(f.path(set.first, 0, "2")));
+  }
+}
+
+// Verify a disk error while GC lists an erased file set's directory keeps
+// what names its files, so a later purge unlinks them.
+// 1. Commit file set (1, 0); erase it, and commit.
+// 2. Compact, which queues the purge, and run GC, with the error at the
+//    first entry, whichever thread runs the purge: its files stay.
+// 3. Compact and run GC again: they are gone.
+TEST_CASE("GC unlinks a file set after a disk error as it lists it") {
+  fs_fixture_t f;
+  sm1::session_t *s = f.s();
+  // 1. An erased set.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  make_set(s, f.store(), 1, 0, "a");
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::fileset_erase(s, f.store(), 1, 0) == 0);
+  REQUIRE(sm1::commit(s) == 0);
+  // 2. The error.
+  CHECK(with_readdir_error(0, [&] {
+    f.compact();
+    gc_run_once(s->db);
+  }));
+  CHECK(fs::exists(f.path(1, 0, "1")));
+  CHECK(fs::exists(f.path(1, 0, "2")));
+  // 3. No error.
+  f.compact();
+  gc_run_once(s->db);
+  CHECK_FALSE(fs::exists(f.path(1, 0, "1")));
+  CHECK_FALSE(fs::exists(f.path(1, 0, "2")));
+}
+
+// Verify the open survives a disk error as it lists colstore/, and the
+// next open does what it left.
+// 1. Commit file set (1, 0), and leave the directory of a store that is
+//    gone, as a crash in a drop does.
+// 2. Reopen with an error at the first entry, at the second, and so on,
+//    until the listing ends before the error: each open works, and
+//    (1, 0)'s files are there.
+// 3. The directory is there after the first, and gone after the last.
+TEST_CASE("the open survives a disk error as it lists the stores") {
+  fs_fixture_t f;
+  REQUIRE(sm1::begin(f.s(), sm1::xctlevel_t::read_committed) == 0);
+  make_set(f.s(), f.store(), 1, 0, "a");
+  REQUIRE(sm1::commit(f.s()) == 0);
+  // 1. A store id no store has.
+  const fs::path gone =
+      fs::path(f.s()->db->rdb->GetName()) / "colstore" / "987654";
+  fs::create_directories(gone / "1" / "0");
+  // 2.
+  int n = 0;
+  while (with_readdir_error(n, [&] { f.reopen(); })) {
+    CAPTURE(n);
+    CHECK(fs::exists(f.path(1, 0, "1")));
+    // 3.
+    if (0 == n) {
+      CHECK(fs::exists(gone));
+    }
+    REQUIRE(++n < 20);
+  }
+  CHECK(n > 1);
+  CHECK_FALSE(fs::exists(gone));
+  CHECK(fs::exists(f.path(1, 0, "1")));
+  CHECK(listed_now(f) == 1);
 }

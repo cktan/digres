@@ -9,6 +9,8 @@
  * transaction.
  */
 
+#include "../src/rel/rel.h"
+#include "../src/rel/toast.h"
 #include "db.h"
 #include "doctest.h"
 
@@ -653,6 +655,73 @@ TEST_CASE("a write with hold keeps the old datums until rel_release") {
   CHECK(sm2::rel_release(rel) == 0);
   REQUIRE(sm1::commit(s) == 0);
   sm2::rel_close(rel);
+}
+
+TEST_CASE("a failed update holds no more than the writes before it") {
+  // Verify an update that fails past the row leaves the rel holding what
+  // the writes before it held, or nothing, and no pointer to no datum
+  // (ISSUE.md 1.96). The write of its new datum fails, as another datum
+  // has the next id.
+  // 1. Insert rows one and two, each with a long a. Put a datum under the
+  //    id after the next one's.
+  // 2. Update row one with hold, to a short a: its old datum is held.
+  // 3. Update row two, to a new long a, with hold or without: it fails.
+  //    With hold, row one's datum alone is held still. Without, nothing
+  //    is, as the failed write erased what was held.
+  // 4. Roll back to before the failed update if it was with hold, and
+  //    release: row one's old datum goes, and row two's stays. Else roll
+  //    back to before both, and release: both rows are as inserted.
+  for (bool hold : {true, false}) {
+    CAPTURE(hold);
+    db_t db;
+    sm1::session_t *s = db.open();
+    sm2::rel_t *rel = open_rel(db, s);
+    const std::string first = text_of(20000), second = text_of(10000, 'y');
+    REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+    // 1.
+    const uint64_t one = insert(rel, {1, first, std::nullopt});
+    const uint64_t two = insert(rel, {2, second, std::nullopt});
+    const size_t before = chunks(db, s);
+    uint64_t id = 0;
+    REQUIRE(sm1::nextseq(s, "toast", id) == 0);
+    REQUIRE(sm2::toast_write(s, {3, db.store(), id + 1}, "abc") == 0);
+    REQUIRE(chunks(db, s) == before + 1);
+    // 2.
+    const int both = sm1::savepoint(s);
+    REQUIRE(both > 0);
+    rawpin_ptr_t pin;
+    std::string_view old;
+    datums_t brief({1, "short", std::nullopt});
+    REQUIRE(0 == sm2::rel_update(rel, sm2::id_key(one), one, brief.d,
+                                 brief.null, pin.get(), old, true));
+    REQUIRE(rel->held.size() == 1);
+    const uint64_t held_id = rel->held[0].id;
+    // 3.
+    const int failing = sm1::savepoint(s);
+    REQUIRE(failing > both);
+    datums_t change({2, text_of(15000, 'z'), std::nullopt});
+    CHECK(-1 == sm2::rel_update(rel, sm2::id_key(two), two, change.d,
+                                change.null, pin.get(), old, hold));
+    CHECK(sm1::errnum() == sm1::SM_ERR_DUPKEY);
+    CHECK(old.empty());
+    REQUIRE(rel->held.size() == (hold ? 1 : 0));
+    // 4.
+    if (hold) {
+      CHECK(rel->held[0].id == held_id);
+      REQUIRE(sm1::rollback(s, failing) == 0);
+      REQUIRE(sm2::rel_release(rel) == 0);
+      CHECK(value(rel, read(rel, one), 1) == "short");
+      CHECK(chunks(db, s) == 2 + 1); // row two's, and the one put there
+    } else {
+      REQUIRE(sm1::rollback(s, both) == 0);
+      REQUIRE(sm2::rel_release(rel) == 0);
+      CHECK(value(rel, read(rel, one), 1) == first);
+      CHECK(chunks(db, s) == before + 1);
+    }
+    CHECK(value(rel, read(rel, two), 1) == second);
+    REQUIRE(sm1::commit(s) == 0);
+    sm2::rel_close(rel);
+  }
 }
 
 TEST_CASE("two rows never share a datum") {

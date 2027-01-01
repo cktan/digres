@@ -10671,14 +10671,27 @@ indexes remain readable.
 
 ### 8.3 sm lacks tests of file set and table failure paths
 
-**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 Issue 1.96 changed file set iteration, update cleanup and table
-handles. The failure paths still need direct tests.
+handles, with no tests of the failure paths. The code was right.
+Each test below fails if its fix is taken out.
 
-**What closes it.** Exercise a disk error during directory
-iteration. Fail an update after alternating `hold` values. After
-a failed truncate, read through the original handle.
+- **A disk error while a directory is listed**, in
+  [`test_fileset.cc`](sm/sm1/test/test_fileset.cc). The test
+  binary has a `readdir()` of its own, which fails on request. A
+  commit succeeds and keeps the pending key. GC keeps the file
+  set's key. An open works, and the next open does the rest.
+- **An update that fails after one with the other `hold`**, in
+  [`test_toast.cc`](sm/sm2/test/test_toast.cc). Another datum has
+  the next TOAST id, so the write of the new datum fails.
+- **A truncate that fails once the table is empty**, in
+  [`test_table.cc`](sm/sm3/test/test_table.cc). The transaction
+  gives the table a primary key on a dropped column, so the table
+  does not open. The handle reads and writes after a rollback to
+  a savepoint.
+
+SQL and the `.rel` tests cannot cause these failures.
 
 ### 8.4 sm lacks a test for a refused database drop during an index build
 
