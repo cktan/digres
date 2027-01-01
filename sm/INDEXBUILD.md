@@ -376,7 +376,9 @@ opens an sm1 session on its database, and the batch's rows. A
 catalog may be attached once. `start_builder` in `src/sm.cc`
 attaches each catalog as its database opens, then calls
 `enqueue_pending_indexes` (§8). An evaluator must be registered
-before this, since a worker may start at once.
+before this, since a worker may start at once. If a thread
+cannot start, `start_builder` stops those that did, and the open
+fails.
 
 **Detach.** `builder_detach` comes before `cat_close`, and before
 the database closes under the workers' sessions:

@@ -28,7 +28,7 @@ Formats a fresh sm storage home directory at `path`.
 (env-init "/tmp/sm_home")
 ```
 
-### `(env-attach path [:toast bool] [:cache-bytes n])`
+### `(env-attach path [:toast bool] [:cache-bytes n] [:reaper-workers n])`
 Attaches to an existing storage home directory at `path` and
 initializes the environment handle for the process. With
 `:toast true`, a row's long values are stored out of line
@@ -38,7 +38,9 @@ read or scanned comes back whole. The old row `update` and
 of line, since that write erased it. `:cache-bytes` sizes the
 one block cache every database reads through
 (`sm_env_options_t`), 128 MB if not given; a size under 1
-fails with `ERR_INVALID`.
+fails with `ERR_INVALID`. `:reaper-workers` gives each database
+that many reaper threads (`sm_set_reaper_workers`), none if not
+given.
 
 ```janet
 (env-attach "/tmp/sm_home")
@@ -52,6 +54,19 @@ is `true`, flushes and tears down active session handles.
 
 ```janet
 (env-detach :force true)
+```
+
+### `(fail-thread n)`
+Makes one start of a thread fail, as when the system has no
+thread to give. It counts the threads that the script's own
+thread starts from now on, RocksDB's too: the `n`-th fails with
+`EAGAIN`, and with 0 none fails. Returns the number of threads
+started since the last call.
+
+```janet
+(fail-thread 1)
+(def [ok err] (protect (db-open "mydb")))
+(fail-thread 0)
 ```
 
 ---
@@ -826,8 +841,9 @@ thread (`sm_reaper_run`,
 [`../BTREEINDEX.md`](../BTREEINDEX.md#9-reaping-vacuum-and-the-btree-reaper)
 §9): the btree reaper's pass, then the row reaper's
 ([`../GC.md`](../GC.md#135-reaping-by-the-reapers-threads)
-§13.5). A script gets no reaper thread, so a tree's entries change
-only by this and by `(compact)`. A pass reaps the leaves and the
+§13.5). A script gets no reaper thread, unless it asks for some
+(`:reaper-workers`), so a tree's entries change only by this and
+by `(compact)`. A pass reaps the leaves and the
 keys that readers and writers queued, in a read-only transaction
 of its own, for IX on each store it writes
 ([`../LOCKMGR.md`](../LOCKMGR.md#23-a-stores-lock) §2.3).

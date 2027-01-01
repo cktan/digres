@@ -184,7 +184,8 @@ int sm_detach(sm_env_t* env, int force);
 
 /*
  * Create database dbname and its catalog (sm3::cat_init); opt
- * NULL means the defaults.
+ * NULL means the defaults. If the catalog cannot be made, or a thread
+ * cannot start, the database is removed again.
  */
 int sm_mkdb(sm_env_t* env, const char* dbname, const sm_options_t* opt);
 
@@ -203,7 +204,9 @@ int sm_dbid(sm_env_t* env, const char* dbname, uint64_t* out);
 
 /*
  * Open a session on dbname; opt NULL means the defaults. The
- * first session on a database loads its catalog (sm3::cat_open).
+ * first session on a database loads its catalog (sm3::cat_open), and
+ * starts its workers. If one cannot start, the open fails, and leaves
+ * the database closed.
  */
 int sm_opendb(sm_env_t* env, const char* dbname, const sm_options_t* opt,
               sm_session_t** out);

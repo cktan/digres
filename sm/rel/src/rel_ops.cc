@@ -21,6 +21,10 @@
 #include <tuple>
 #include <vector>
 
+#include <dlfcn.h>
+#include <errno.h>
+#include <pthread.h>
+
 namespace rel {
 
 /* (rm-rf path) -- recursive removal of path if it exists */
@@ -154,11 +158,12 @@ static Janet cfun_env_init(int32_t argc, Janet *argv) {
   return janet_wrap_nil();
 }
 
-/* (env-attach path [:toast bool] [:cache-bytes n]) */
+/* (env-attach path [:toast bool] [:cache-bytes n] [:reaper-workers n]) */
 static Janet cfun_env_attach(int32_t argc, Janet *argv) {
-  janet_arity(argc, 1, 5);
+  janet_arity(argc, 1, 7);
   const char *path = janet_getcstring(argv, 0);
   bool toast = false;
+  int reaper_workers = 0;
   // sm's default block cache, unless :cache-bytes sizes it.
   sm_env_options_t opt;
   sm_env_options_init(&opt);
@@ -169,16 +174,51 @@ static Janet cfun_env_attach(int32_t argc, Janet *argv) {
       toast = i + 1 == argc || janet_getboolean(argv, i + 1);
     } else if ((kw == "cache-bytes" || kw == ":cache-bytes") && i + 1 < argc) {
       opt.block_cache_bytes = janet_getinteger64(argv, i + 1);
+    } else if ((kw == "reaper-workers" || kw == ":reaper-workers") &&
+               i + 1 < argc) {
+      reaper_workers = janet_getinteger(argv, i + 1);
     } else {
-      janet_panic("env-attach: the options after the path are :toast and "
-                  ":cache-bytes");
+      janet_panic("env-attach: the options after the path are :toast, "
+                  ":cache-bytes and :reaper-workers");
     }
   }
   // Attach to the sm environment.
-  if (get_catalog().env_attach(path, toast, &opt) != 0) {
+  if (get_catalog().env_attach(path, toast, reaper_workers, &opt) != 0) {
     panic_sm_error("env-attach");
   }
   return janet_wrap_nil();
+}
+
+/* The threads this thread started since the last (fail-thread n). */
+static thread_local int t_thread_starts = 0;
+/* The start among them that fails, from 1; 0 for none. */
+static thread_local int t_thread_fails = 0;
+
+/*
+ * glibc's pthread_create(), which std::thread calls, but for the one
+ * start (fail-thread n) picked: that one finds no thread to give. Only
+ * the script's own thread has a start picked.
+ */
+extern "C" int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
+                              void *(*fn)(void *), void *arg) noexcept {
+  using create_fn =
+      int (*)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
+  static const create_fn real =
+      reinterpret_cast<create_fn>(dlsym(RTLD_NEXT, "pthread_create"));
+  if (++t_thread_starts == t_thread_fails) {
+    return EAGAIN;
+  }
+  return real(thread, attr, fn, arg);
+}
+
+/* (fail-thread n) */
+static Janet cfun_fail_thread(int32_t argc, Janet *argv) {
+  janet_fixarity(argc, 1);
+  int fails = janet_getinteger(argv, 0);
+  int starts = t_thread_starts;
+  t_thread_starts = 0;
+  t_thread_fails = fails;
+  return janet_wrap_integer(starts);
 }
 
 /* (env-detach [:force bool]) */
@@ -4028,6 +4068,8 @@ static const JanetReg s_rel_cfuns[] = {
     {"env-init", cfun_env_init, "(env-init path) -- format home directory"},
     {"env-attach", cfun_env_attach,
      "(env-attach path) -- attach home directory"},
+    {"fail-thread", cfun_fail_thread,
+     "(fail-thread n) -- the n-th thread started from now on fails"},
     {"env-detach", cfun_env_detach,
      "(env-detach [force]) -- detach home directory"},
     {"rm-rf", cfun_rm_rf,

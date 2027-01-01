@@ -1,0 +1,66 @@
+# test_thread_start.rel -- a thread that cannot start fails the call that
+# needs it, and leaves nothing behind (../../../ISSUE.md, 1.58).
+#
+# 1. Attach a home, whose databases have two reaper threads each.
+# 2. Count the threads that the creation of a database starts.
+# 3. Create one more, whose last thread cannot start: it fails, and the
+#    name is free for another creation.
+# 4. Open the database, with each of its three threads failing in turn: two
+#    reapers, then the sealer. Each open fails.
+# 5. After each, drop the database: no session has it open. Create it
+#    again.
+# 6. Open it, with the last thread failing, then again with none failing:
+#    the second open works, and a row goes in and comes back.
+# 7. Detach, unforced: no session is left.
+
+(def test-dir (string (or (os/getenv "REL_TMP") "/tmp")
+                      "/sm_rel_test_thread_start"))
+(rm-rf test-dir)
+
+(defn fails-for-thread
+  "Run f with its n-th thread start failing: f must fail for that."
+  [what n f]
+  (fail-thread n)
+  (def [ok err] (protect (f)))
+  (def starts (fail-thread 0))
+  (assert (not ok) (string what ": no failure with thread " n " missing"))
+  (assert (= n starts) (string what ": " starts " starts, not " n))
+  (assert (string/find "EXCEPTION" (string err)) (string err)))
+
+# 1. A home.
+(env-init test-dir)
+(env-attach test-dir :reaper-workers 2)
+
+# 2. The threads of a creation; the first also starts RocksDB's pools.
+(db-create "first")
+(fail-thread 0)
+(db-create "second")
+(def creation (fail-thread 0))
+
+# 3. A creation without its last thread, sm1's GC.
+(fails-for-thread "db-create" creation (fn [] (db-create "d")))
+(assert (nil? (index-of "d" (db-list))) "the failed db-create left d")
+(db-create "d")
+
+# 4. An open without one of its threads.
+(loop [n :range-to [1 3]]
+  (fails-for-thread "db-open" n (fn [] (db-open "d")))
+  # 5. Nothing holds the database.
+  (db-drop "d")
+  (db-create "d"))
+
+# 6. A failed open does not spoil the next.
+(fails-for-thread "db-open" 3 (fn [] (db-open "d")))
+(db-open "d")
+(begin :rc)
+    (table-create t (columns (id :int4 :not-null) (v :int4)) (primary-key id))
+    (insert t [1 10])
+(commit)
+(begin :rc)
+    (assert-count 1 (scan t))
+(commit)
+(db-close)
+
+# 7. Nothing is open.
+(env-detach)
+(rm-rf test-dir)

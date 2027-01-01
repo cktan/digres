@@ -13,6 +13,7 @@
  */
 
 #include "sm.h"
+#include "sm0_defer.h"
 #include "sm0_log.h"
 
 #include "sm1.h"
@@ -514,61 +515,50 @@ int sm_init(const char *homedir) {
   return guard(nullptr, [&] { return sm1::init(name_of(homedir)); });
 }
 
+/* Stop a catalog's builder and btree reaper, which hold sessions on it. */
+static void stop_workers(sm3::catalog_t *cat) {
+  // The sealer first: its jobs open tables, as the builder's do.
+  sm3::sealer_detach(cat);
+  sm3::btree_reaper_detach(cat);
+  sm3::builder_detach(cat);
+}
+
 /*
  * Attach dbname's catalog to the builder, whose workers open sm1
  * sessions of their own on that database, and queue the indexes a
  * restart left pending: the builder is given its work, it does not
- * look for it.
+ * look for it. All of its workers run after it, or none: a thread that
+ * cannot start throws.
  */
 static int start_builder(sm_env_t *env, std::string_view dbname,
                          sm3::catalog_t *cat) {
   sm1::env_t *e = env->env;
   std::string name(dbname);
+  auto open = [e, name]() -> sm1::session_t * {
+    sm1::session_t *s = nullptr;
+    return sm1::opendb(e, name, s) == 0 ? s : nullptr;
+  };
+  // Not half started: the caller is told it failed.
+  sm0::scope_guard_t stop([&] { keeping_error([&] { stop_workers(cat); }); });
   // The btree reaper first, and before any thread of the builder: a
   // builder thread opens tables, which read cat->btree_reaper, so it must
   // be set before the thread exists. It opens sessions the same way
   // as the builder, a pass at a time.
-  if (sm3::btree_reaper_attach(
-          cat,
-          [e, name]() -> sm1::session_t * {
-            sm1::session_t *s = nullptr;
-            return sm1::opendb(e, name, s) == 0 ? s : nullptr;
-          },
-          env->reaper_workers,
-          // The row reaper's queue, read with no session.
-          [e, name]() -> size_t { return sm1::row_reaps_pending(e, name); }) !=
-      0) {
+  if (sm3::btree_reaper_attach(cat, open, env->reaper_workers,
+                               // The row reaper's queue, read with no session.
+                               [e, name]() -> size_t {
+                                 return sm1::row_reaps_pending(e, name);
+                               }) != 0) {
     return -1;
   }
-  if (sm3::builder_attach(cat, [e, name]() -> sm1::session_t * {
-        sm1::session_t *s = nullptr;
-        return sm1::opendb(e, name, s) == 0 ? s : nullptr;
-      }) != 0) {
-    // Not half started: the caller is told it failed.
-    keeping_error([&] { sm3::btree_reaper_detach(cat); });
+  // The sealer last: the seal's job, with sessions of its own as the
+  // builder's (../COLSTORE.md §10.4).
+  if (sm3::builder_attach(cat, open) != 0 ||
+      sm3::enqueue_pending_indexes(cat) != 0 ||
+      sm3::sealer_attach(cat, open) != 0) {
     return -1;
   }
-  if (sm3::enqueue_pending_indexes(cat) != 0) {
-    // Not half started: the caller is told it failed.
-    keeping_error([&] {
-      sm3::btree_reaper_detach(cat);
-      sm3::builder_detach(cat);
-    });
-    return -1;
-  }
-  // The seal's job, with sessions of its own as the builder's
-  // (../COLSTORE.md §10.4).
-  if (sm3::sealer_attach(cat, [e, name]() -> sm1::session_t * {
-        sm1::session_t *s = nullptr;
-        return sm1::opendb(e, name, s) == 0 ? s : nullptr;
-      }) != 0) {
-    // Not half started: the caller is told it failed.
-    keeping_error([&] {
-      sm3::btree_reaper_detach(cat);
-      sm3::builder_detach(cat);
-    });
-    return -1;
-  }
+  stop.dismiss();
   return 0;
 }
 
@@ -579,20 +569,13 @@ static int start_builder(sm_env_t *env, std::string_view dbname,
 static void restart_workers(sm_env_t *env, std::string_view dbname,
                             sm3::catalog_t *cat) {
   keeping_error([&] {
-    if (start_builder(env, dbname, cat) != 0) {
+    // A thread that cannot start throws: its error is logged too.
+    if (guard(nullptr, [&] { return start_builder(env, dbname, cat); }) != 0) {
       sm0::log_msg(sm1::loglevel_t::warn,
                    "database {}: its workers did not start again: {}", dbname,
                    sm1::errmsg());
     }
   });
-}
-
-/* Stop a catalog's builder and btree reaper, which hold sessions on it. */
-static void stop_workers(sm3::catalog_t *cat) {
-  // The sealer first: its jobs open tables, as the builder's do.
-  sm3::sealer_detach(cat);
-  sm3::btree_reaper_detach(cat);
-  sm3::builder_detach(cat);
 }
 
 /*
@@ -785,11 +768,14 @@ int sm_mkdb(sm_env_t *env, const char *dbname, const sm_options_t *opt) {
     if (sm1::mkdb(env->env, name_of(dbname), &o) != 0) {
       return -1;
     }
-    // Make its catalog, whole or not at all.
+    // Make its catalog, whole or not at all, also if a thread of the
+    // database cannot start, which throws.
+    sm0::scope_guard_t drop(
+        [&] { keeping_error([&] { sm1::rmdb(env->env, name_of(dbname)); }); });
     if (sm3::cat_init(env->env, name_of(dbname), &o) != 0) {
-      keeping_error([&] { sm1::rmdb(env->env, name_of(dbname)); });
       return -1;
     }
+    drop.dismiss();
     return 0;
   });
 }
@@ -854,38 +840,37 @@ int sm_opendb(sm_env_t *env, const char *dbname, const sm_options_t *opt,
     }
     // Held while loading, so two first sessions load it once.
     std::lock_guard lock(env->mu);
+    // On a failure, or an exception, the session goes: one left open
+    // would keep the database from a drop until the detach.
+    sm0::scope_guard_t close_s(
+        [&] { keeping_error([&] { sm1::closedb(s); }); });
     auto it = env->catalogs.find(name_of(dbname));
     sm3::catalog_t *cat = it == env->catalogs.end() ? nullptr : it->second;
-    sm_session_t *session = nullptr;
-    int rc = 0;
     if (cat == nullptr) {
-      rc = sm3::cat_open(env->env, name_of(dbname), cat);
+      if (sm3::cat_open(env->env, name_of(dbname), cat) != 0) {
+        return -1;
+      }
+      // And the catalog, if its workers do not start.
+      sm0::scope_guard_t close_cat([&] { sm3::cat_close(cat); });
       // Build its indexes in the background from here on, and
       // queue what a restart left unbuilt; the evaluator first,
       // for a build may need it at once.
-      if (rc == 0 && (set_evaluator(env, cat) != 0 ||
-                      sm3::cat_set_toast(cat, env->toast) != 0 ||
-                      start_builder(env, name_of(dbname), cat) != 0)) {
-        sm3::cat_close(cat);
-        cat = nullptr;
-        rc = -1;
+      if (set_evaluator(env, cat) != 0 ||
+          sm3::cat_set_toast(cat, env->toast) != 0 ||
+          start_builder(env, name_of(dbname), cat) != 0) {
+        return -1;
       }
-      if (rc == 0) {
-        env->catalogs.emplace(std::string(name_of(dbname)), cat);
-      }
+      close_cat.dismiss();
+      env->catalogs.emplace(std::string(name_of(dbname)), cat);
     }
-    if (rc == 0) {
-      session = new sm_session_t{env, s};
-      session->cat = cat;
-      rc = sm3::session_open(cat, s, session->sm3);
-    }
-    if (rc != 0) {
-      delete session;
-      keeping_error([&] { sm1::closedb(s); });
+    auto session = std::make_unique<sm_session_t>(sm_session_t{env, s});
+    session->cat = cat;
+    if (sm3::session_open(cat, s, session->sm3) != 0) {
       return -1;
     }
-    env->sessions.insert(session);
-    *out = session;
+    env->sessions.insert(session.get());
+    close_s.dismiss();
+    *out = session.release();
     return 0;
   });
 }

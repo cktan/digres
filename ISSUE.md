@@ -2304,21 +2304,42 @@ each.
 
 ### 1.58 A failed start of a database's threads leaves it open
 
-**In progress (P3), found by reading `40acb604`, not
-reproduced.** The first session on a database starts the threads of its catalog, in
-[`start_builder()`][start-builder]. `std::thread` throws if the
-system has no thread to give. The exception passes through
-[`sm_opendb()`][sm-opendb], which cleans up only after an error
-code. The new sm1 session then stays open, and its catalog, with
-the threads that did start, is never freed. `DROP DATABASE` says
-that the database is open until the server restarts.
+**Fixed 2027-01-01 (was P3), found by reading `40acb604`, and
+reproduced.** The first session on a database starts the threads
+of its catalog, in [`start_builder()`][start-builder]: four
+reapers and a sealer. `std::thread` throws if the system has no
+thread to give, and the code that undid a failed step looked only
+at error codes. In each of these calls, the exception went past
+that code:
 
-**What closes it.** Free the session and the catalog on an
-exception too, with the workers stopped first. Add a unit test
-with a hook that throws.
+- **`sm_opendb()`** left the sm1 session open, and the catalog and
+  the threads that did start. `DROP DATABASE` then said that the
+  database was open, until the server restarted.
+- **`sm_mkdb()`** left a database with no catalog. A second call
+  said that the database existed, and no session could open it.
+- **`sm_rmdb()` and `sm_detach()`**, after a refusal by sm1, start
+  again the workers they stopped. They reported the thread's error
+  in place of the refusal. `sm_detach()` also left the next
+  databases with no workers.
 
-[start-builder]: sm/src/sm.cc#L521
-[sm-opendb]: sm/src/sm.cc#L808
+**The fix.** In [`sm.cc`](sm/src/sm.cc), guards undo each step on
+an error and on an exception alike. `start_builder()` stops the
+workers that did start. A failed restart is logged, and the
+refusal is reported.
+
+A start that fails inside RocksDB, as it opens a database, still
+ends the process, or hangs it. That is RocksDB's code: see its
+`std::thread` calls.
+
+**Tests.** `test_thread_start.rel` fails each start of an open in
+turn, and the last of a creation. It fails on the old code. `rel`
+makes a start fail with a `pthread_create()` of its own, so sm
+has no hook. The paths after a refusal were checked by hand, with
+a program that fakes the refusal. Only the wrapper has this code,
+so sm's levels have no test of it. A dg test cannot pick the
+thread that fails.
+
+[start-builder]: sm/src/sm.cc#L533
 
 ### 1.59 `to_char()` of a `bigint` with a long `EEEE` format crashes the server
 

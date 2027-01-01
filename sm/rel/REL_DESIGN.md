@@ -212,7 +212,8 @@ Every statement in `rel` maps to one or more `sm_` functions in
 | `rel` Statement | `include/sm.h` Function | Description |
 | --- | --- | --- |
 | `(env-init path)` | `sm_init(path)` | Initializes home dir |
-| `(env-attach path [opts])` | `sm_attach(path, &env, opt)` | Attaches home dir (`:toast`, `:cache-bytes`) |
+| `(env-attach path [opts])` | `sm_attach(path, &env, opt)` | Attaches home dir (`:toast`, `:cache-bytes`, `:reaper-workers`) |
+| `(fail-thread n)` | none | The `n`-th thread started from now on fails |
 | `(env-detach [:force true])` | `sm_detach(env, force)` | Detaches home dir |
 | `(db-create name [opts])` | `sm_mkdb(env, name, opt)` | Creates database |
 | `(db-drop name)` | `sm_rmdb(env, name)` | Drops database |
