@@ -9588,6 +9588,24 @@ late.
 removed, and with only the one after the last table removed. The
 first fails both tests, and the second fails `vacuum_timeout.sh`.
 
+### dg issue 147: digres has no `pg_partitioned_table`
+
+**Open (P3), found 2026-12-28 by a run of `pgbench`, reproduced
+2027-01-01 on `b9a0767f`.** digres has no such catalog, so a
+query of it fails.
+
+```sql
+SELECT * FROM pg_catalog.pg_partitioned_table;
+-- ERROR:  relation "pg_catalog.pg_partitioned_table" does not exist
+```
+
+`pgbench` reads it at the start of each run, to learn if its
+table is partitioned. It goes on, and the server log gets an
+error each time. Another tool that reads it may not go on.
+
+**What closes it.** Give digres the catalog, empty while it has
+no partitioned table.
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
