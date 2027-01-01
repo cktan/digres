@@ -3,8 +3,8 @@
 This is a review of the storage stack at `aa62cf48`. It covers
 the bugs found, the API, and the unit tests that are missing. No
 code was changed, and the bugs are filed in `ISSUE.md`, by the
-numbers in §2. The smaller faults of §3.9 and §3.10 are issue
-1.96.
+numbers in §2. The smaller faults of §3.9 and §3.10 were
+issue 1.96.
 
 ## 1. Scope and method
 
@@ -246,42 +246,13 @@ The hang, if B then makes a table in the same transaction:
 
 ### 3.9 Smaller faults
 
-All are read, unless the table says otherwise.
-
-| Where | Fault | Severity |
-|---|---|---|
-| `sm1/src/access.cc:851` | `scan_seek()` to an exclusive start key: a chained cursor returns the excluded row, and an unchained one fails with `SM_ERR_INVALID` (reproduced) | Low |
-| `sm/src/sm.cc:559` | `start_builder()`: if the sealer's thread cannot start, the btree reaper and the builder stay attached. Its two other failure paths detach them. See 1.58 | Low |
-| `sm/src/sm.cc:661`, `:781` | A failure of `start_builder()` is ignored, so a database runs with no workers and no message | Low |
-| `sm/src/sm.cc:771` | `sm_rmdb()` of a database in use stops its workers before it finds out that it must fail. A waiter in `sm_cat_index_wait()` can then get `SM_ERR_INVALID` | Low |
-| `sm/src/sm.cc:723` | `sm_set_reaper_workers(-1)` asks for a huge number of threads | Low |
-| `sm1/src/env.cc`, `init()` | A crash after `mkdir(global)` leaves a home that neither `sm_init` nor `sm_attach` accepts. The directories are not fsynced | Low |
-| `sm1/src/fileset.cc` | The directory loops use the `++` that throws. `fileset_committed()` is `noexcept`, so a disk error there ends the process after a commit | Low |
-| `sm1/src/session.h:118` | A rollback to a savepoint does not cut `dropped_locked`. Only a direct caller of sm1 can meet it | Low |
-| `sm2/src/rel/rel.cc:614` | A failed update can add empty pointers to `held`, if a caller mixes `hold` true and false. sm3 never does | Low |
-| `sm3/src/table/table.cc`, `tbl_truncate()`, `tbl_reopen()` | A failure after `close_rels()` leaves the handle with `rel == nullptr` | Low |
-| `sm3/src/builder/builder.cc` | `builder_set_max_workers(0)` queues builds that no thread runs, and `builder_wait()` waits forever | Low |
-| `sm3/src/builder/builder.cc:build_one` | A retryable error is tried again at once, with no pause and no limit | Low |
-| `sm3/src/ddl/ddl.cc` | `drop_column()` leaves the default, the identity and the collation in the dropped column's record | Low |
-| `sm3/src/colstore/sealer.cc` | `counts`, `cut`, `marks` and `fruitless` keep the entries of dropped tables | Low |
+Issue 1.96 settled the 14 faults of this section on 2027-01-01.
+[`ISSUE.md`](ISSUE.md) says which it fixed and which it left.
 
 ### 3.10 Gaps between the code and its contract
 
-- **The evaluator must not call sm, and `sm.h` does not say so.**
-  `still_has()` (`sm3/src/table/table.cc`) keeps its buffers in
-  `thread_local` variables while it calls the host. A host whose
-  function reads a table on the same thread would overwrite them.
-  digres is safe: its evaluator never reads sm (`dg/EXPRINDEX.md`
-  §4.3). Another host of sm is not told.
-- **A unique index on `interval` takes both `P1M` and `P30D`**
-  (reproduced in rel). `TYPE.md` §5.4 chose this, and digres
-  refuses an interval key. sm accepts one with no warning, though
-  SQL calls the two equal. Refuse it in `create_index()`, or say
-  it in `sm.h`.
-- **`ssi_max_entries` and `group_commit_us` are options that do
-  nothing.** So the memory of SERIALIZABLE reads has no bound.
-- **Free of a statement view before `sm_stmt_end()`** is a use
-  after free, and `sm.h` does not forbid it.
+Issue 1.96 settled the 4 gaps of this section: `sm.h` states the
+rules, and the limit of SERIALIZABLE reads is issue 1.113.
 
 ## 4. Performance and memory
 

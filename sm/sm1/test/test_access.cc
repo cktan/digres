@@ -433,6 +433,27 @@ TEST_CASE("sm1_stmt_begin needs a transaction and does nothing above RC") {
   sm1::closedb(other);
 }
 
+TEST_CASE("a seek to an excluded start key stays past it") {
+  // Verify a seek to the start key of an open range is no error and
+  // gives no excluded row.
+  // 1. Commit the keys a and b.
+  // 2. Scan (a, ...], seek to a, inclusive, and expect b.
+  db_fixture_t f;
+  sm1::session_t *s = f.session();
+  uint64_t store = mkstore_committed(s);
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::repeatable_read) == 0);
+  put(s, store, "a", "1");
+  put(s, store, "b", "2");
+  sm1::scan_t *c = scan(s, store, "a", 1, 0, nullptr, 0, 0);
+  REQUIRE(c);
+  REQUIRE_MESSAGE(sm1::scan_seek(c, "a", 1) == 0, sm1::errmsg());
+  std::string_view k, d;
+  REQUIRE(sm1::scannxt(c, k, d) == 0);
+  CHECK(k == "b");
+  sm1::scanend(c);
+  REQUIRE(sm1::commit(s) == 0);
+}
+
 TEST_CASE("a scan returns userkeys in memcmp order within its bounds") {
   // Verify key order and bound handling (../DBMGR.md §17.2 key order).
   // 1. Insert keys that prefix one another, each updated so it

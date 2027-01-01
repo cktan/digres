@@ -401,6 +401,8 @@ uint64_t aa_object_mask(aa_env_t *env, aa_session_t *s, uint64_t dbid,
 /* Whether s keeps a host's object's mask, and the mask; see aa.h. */
 bool aa_kept_mask(aa_session_t *s, aa_oid_t classid, aa_oid_t objid,
                   aa_oid_t roleid, uint64_t *all) {
+  if (NULL == s)
+    return false;
   aa_stamp_t st = stamp_of(s);
 
   if (!(st == s->kept_stamp)) {
@@ -420,6 +422,8 @@ bool aa_kept_mask(aa_session_t *s, aa_oid_t classid, aa_oid_t objid,
  */
 void aa_keep_mask(aa_session_t *s, aa_oid_t classid, aa_oid_t objid,
                   aa_oid_t roleid, uint64_t all) {
+  if (NULL == s)
+    return;
   /* Bounded: a session that checks many objects starts again. */
   if (s->kept.size() >= MASKS_KEPT)
     s->kept.clear();
@@ -427,7 +431,10 @@ void aa_keep_mask(aa_session_t *s, aa_oid_t classid, aa_oid_t objid,
 }
 
 /* Forget every host's object's mask s keeps; see aa.h. */
-void aa_forget_kept_masks(aa_session_t *s) { s->kept.clear(); }
+void aa_forget_kept_masks(aa_session_t *s) {
+  if (NULL != s)
+    s->kept.clear();
+}
 
 /* Whether roleid may connect to the database dbid, and if not, why. */
 bool aa_connect_okay(aa_env_t *env, aa_session_t *s, uint64_t dbid,

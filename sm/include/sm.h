@@ -351,7 +351,10 @@ int sm_stmt_save(sm_session_t* session, sm_stmt_t** view);
 int sm_stmt_resume(sm_session_t* session, sm_stmt_t* view,
                    sm_stmt_t** outer);
 
-/* Free a view sm_stmt_save made; NULL is a no-op. */
+/*
+ * Free a view sm_stmt_save made; NULL is a no-op. Not while it is
+ * resumed: the sm_stmt_end that ends that run still reads it.
+ */
 void sm_stmt_free(sm_stmt_t* view);
 
 /*
@@ -1539,7 +1542,8 @@ int sm_cat_index_wait(sm_session_t* session, uint64_t table, uint64_t index);
  * process. It must give the same answer for the same row every
  * time. It may be called from any thread,
  * the index build's workers among them, and must not call this
- * API on the session that is writing.
+ * API, on any session: sm holds buffers of the thread while it runs,
+ * and a call would write over them.
  */
 typedef int (*sm_index_eval_fn)(void* ctx, uint64_t table, uint64_t index,
                                 const std::string& eval,
@@ -1593,7 +1597,7 @@ int sm_set_toast(sm_env_t* env, int on);
  * The btree reaper's threads a database gets, 4 by default, set
  * before any database is opened (../BTREEINDEX.md §9). 0 runs none: for a
  * test, which runs a pass itself by sm_reaper_run. A negative
- * count is not checked.
+ * count is SM_ERR_INVALID.
  */
 int sm_set_reaper_workers(sm_env_t* env, int workers);
 
@@ -2426,6 +2430,10 @@ int sm_cat_drop_column(sm_session_t* session, uint64_t oid,
  * fails with SM_ERR_INVALID (sm3::create_index). A constraint index
  * is one a UNIQUE or PRIMARY KEY constraint made, not CREATE UNIQUE
  * INDEX: unique and on columns alone, a mark the host reads.
+ *
+ * A unique key on an interval compares its stored fields: P1M and
+ * P30D are two keys, though SQL calls them equal (sm2/TYPE.md §5.4).
+ * A host that wants SQL's rule refuses such a key.
  */
 int sm_cat_create_index(sm_session_t* session, uint64_t table,
                         const char* name,

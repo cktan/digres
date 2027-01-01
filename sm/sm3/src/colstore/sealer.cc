@@ -75,6 +75,8 @@ struct sealer_t {
   /* Old versions to clean up, once no snapshot sees them
      (../../COLSTORE.md §11.4): tried each second. */
   std::set<tbl_ver_t> cleanups;
+  /* counts, cut, marks and fruitless keep a dropped table's entries
+     until the detach: a few dozen bytes a table. */
   std::unordered_map<uint64_t, col_delta_t> counts; /* delta rows put */
   /* The snapshot of the last seal scan of a table: the rows of a
      commit_ts at or below it, which the scan counts, are not counted

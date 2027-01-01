@@ -2309,6 +2309,23 @@ TEST_CASE("an index on a table with rows is built in the background") {
   REQUIRE(sm3::commit(f.a) == 0);
 }
 
+TEST_CASE("a builder of no workers runs with one") {
+  // Verify a max of 0 workers queues no build that nothing runs.
+  // 1. Start the builder with 0 workers, and commit a row.
+  // 2. Create an index; the wait for it ends with the index valid.
+  jobs_t f;
+  f.builder(0);
+  start(f.a);
+  sm3::table_t *t = f.write(f.a);
+  put(t, 1, "free", "w");
+  sm3::tbl_close(t);
+  REQUIRE(sm3::commit(f.a) == 0);
+  uint64_t jobs_owner = late_on(f, "jobs_owner", 2);
+  REQUIRE_MESSAGE(sm3::builder_wait(f.a, f.jobs, jobs_owner) == 0,
+                  sm1::errmsg());
+  CHECK(state_of(f, jobs_owner) == sm3::index_state_t::valid);
+}
+
 TEST_CASE("a failed build keeps its reason, for whoever waits for it") {
   // Verify what is kept of a build that failed.
   // 1. Two rows with one owner are committed; the builder is started.

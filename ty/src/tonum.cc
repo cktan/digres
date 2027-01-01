@@ -18,6 +18,7 @@
 #include "fptext.h"
 #include "ty_decimal.h"
 #include "ty_tochar.h"
+#include "utf8.h"
 
 namespace {
 
@@ -125,11 +126,6 @@ struct ty_num_format_t {
 };
 
 namespace {
-
-/* The bytes of the UTF-8 character that begins with byte b. */
-inline size_t char_len(unsigned char b) {
-  return b < 0x80 ? 1 : (b & 0xe0) == 0xc0 ? 2 : (b & 0xf0) == 0xe0 ? 3 : 4;
-}
 
 /* The keyword at p, or NULL. */
 const keyword_t *find_keyword(const char *p, const char *end) {
@@ -347,7 +343,7 @@ int ty_num_compile(const char *fmt, size_t len, ty_num_format_t **out) {
         if ('\\' == *p && p + 1 < end) {
           p++;
         }
-        size_t n = char_len((unsigned char)*p);
+        size_t n = ty_internal::utf8_len((unsigned char)*p);
 
         n = n > (size_t)(end - p) ? (size_t)(end - p) : n;
         add_char(f, p, n);
@@ -358,7 +354,7 @@ int ty_num_compile(const char *fmt, size_t len, ty_num_format_t **out) {
     if ('\\' == *p && p + 1 < end && '"' == p[1]) {
       p++;
     }
-    size_t n = char_len((unsigned char)*p);
+    size_t n = ty_internal::utf8_len((unsigned char)*p);
 
     n = n > (size_t)(end - p) ? (size_t)(end - p) : n;
     add_char(f, p, n);
@@ -403,7 +399,7 @@ size_t clip(const char *s, size_t len, size_t max) {
   size_t n = 0;
 
   while (n < len) {
-    size_t c = char_len((unsigned char)s[n]);
+    size_t c = ty_internal::utf8_len((unsigned char)s[n]);
 
     if (n + c > max) {
       break;
@@ -417,7 +413,7 @@ size_t clip(const char *s, size_t len, size_t max) {
 size_t chars(const char *s, size_t len) {
   size_t n = 0;
 
-  for (size_t i = 0; i < len; i += char_len((unsigned char)s[i])) {
+  for (size_t i = 0; i < len; i += ty_internal::utf8_len((unsigned char)s[i])) {
     n++;
   }
   return n;
@@ -1312,7 +1308,7 @@ inline bool reads(const reader_t *r, const char *s, size_t n) {
 /* Skip up to n characters that are not a number's: digits, . , + -. */
 void eat_non_data(reader_t *r, int n) {
   while (n-- > 0 && !at_end(r) && nullptr == strchr("0123456789.,+-", *r->p)) {
-    size_t c = char_len((unsigned char)*r->p);
+    size_t c = ty_internal::utf8_len((unsigned char)*r->p);
 
     r->p += c <= (size_t)(r->end - r->p) ? c : (size_t)(r->end - r->p);
   }
@@ -1580,7 +1576,7 @@ int ty_num_from_char(const ty_num_format_t *f, const char *in, size_t len,
     const node_t *n = &f->node[k];
 
     if (!n->is_key) {
-      size_t c = char_len((unsigned char)*r.p);
+      size_t c = ty_internal::utf8_len((unsigned char)*r.p);
 
       r.p += c <= (size_t)(r.end - r.p) ? c : (size_t)(r.end - r.p);
       continue;

@@ -3192,20 +3192,36 @@ that sets a version, and digres makes no such collation.
 
 ### 1.96 Smaller faults of the review of `sm/`, `aa/`, `fx/` and `ty/`
 
-**In progress (P3), found 2026-12-31 at `aa62cf48`, most by reading
-alone.** Each is small, and digres meets few of them. The reports
-list them with the place and the harm:
+**Fixed 2027-01-01 (was P3), found 2026-12-31 at `aa62cf48`, most
+by reading alone.** The faults were in the reports of the review:
+`SM_REPORT.md` §3.9 and §3.10, `AA_REPORT.md` §3.2 and §3.3,
+`FX_REPORT.md` §3.1 and §3.4, and `TY_REPORT.md` §4.4.
 
-- [`SM_REPORT.md`](SM_REPORT.md) §3.9 and §3.10: 14 faults, and 4
-  places where `sm.h` and the code differ.
-- [`AA_REPORT.md`](AA_REPORT.md) §3.2 and §3.3: what
-  `aa_subabort()` does not undo, and 6 faults.
-- [`FX_REPORT.md`](FX_REPORT.md) §3.1 and §3.4: an old error's
-  message on a source that sets none, and 7 faults.
-- [`TY_REPORT.md`](TY_REPORT.md) §4.4: 5 faults.
+**Settled by a rule, not a change of behavior:**
 
-**What closes it.** Fix or refuse each one, and take it out of
-its table. Give a fault that proves larger an issue of its own.
+- A unique key on an interval keeps `P1M` and `P30D` apart;
+  `sm.h` says so. digres refuses such a key.
+- The evaluator must not call sm, and a resumed statement view
+  must not be freed; `sm.h` says so.
+- `aa_auth_method()` still gives peer for a role that does not
+  exist. A password request there would hide the login's own
+  message.
+
+**Left as it is:**
+
+- The sealer's entries of dropped tables, `dropped_roles`, and the
+  session that one `GRANT` keeps. Each is small.
+- fx's check "the group table lost an entry". It is on a hot path,
+  and does not fire.
+- `group_commit_us`, which `sm.h` already calls unused.
+
+**Of their own:** the savepoint fault of aa (1.112), and the limit
+of SERIALIZABLE reads (1.113).
+
+**Tests.** ty, fx, sm1 and sm3 have new cases for the chunk build,
+a silent source, the seek, `sm_init` and the builder of 0 workers,
+and `DROP COLUMN`. The other faults need a failed system call, a
+race or a long message, and have none.
 
 ### 1.97 `ty_dch_parse()` can read past the end of its text
 
@@ -3601,6 +3617,41 @@ or confirm the range spans at most one block before stopping.
 Add a `test_cluster.cc` case with compressible rows (`<= 20 KB`
 on disk and larger tables with ASCII text keys) checking that
 each fraction's key stays within 1% of its target row count.
+
+### 1.112 aa: a savepoint's rollback keeps a dropped membership
+
+**Open (P2), found 2027-01-01, reproduced in SQL.** `DROP OWNED
+BY` deletes the role memberships that the role granted, and digres
+allows it in a transaction block. aa's role and membership changes
+carry no nesting level, so `aa_subabort()` keeps them. The
+session then commits a deletion that it rolled back.
+
+```sql
+CREATE ROLE a; CREATE ROLE b; CREATE ROLE c;
+GRANT c TO a WITH ADMIN TRUE;
+GRANT c TO b GRANTED BY a;
+BEGIN;
+SAVEPOINT s;
+DROP OWNED BY a;
+ROLLBACK TO s;
+COMMIT;                  -- b is no longer a member of c
+```
+
+**What closes it.** Give the role and membership changes a level,
+and undo them in `aa_subabort()`, as the objects' changes are.
+To refuse such a change is not enough: `DROP OWNED` must work in a
+savepoint.
+
+### 1.113 sm1: SERIALIZABLE reads take memory with no limit
+
+**Open (P3), found 2026-12-31 at `aa62cf48`, by reading.** The
+option `ssi_max_entries` does nothing. sm1 keeps an entry for each
+row and range that a SERIALIZABLE transaction reads, and for those
+that commit while an older one still runs. Nothing bounds them.
+
+**What closes it.** The summary of `sm/XCTMGR.md` §7.5: merge the
+entries of old transactions, past the limit, into coarse ones. It
+can only add serialization failures. It is a design of its own.
 
 ## 2. Costs to profile
 

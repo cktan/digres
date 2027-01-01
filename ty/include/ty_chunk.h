@@ -187,7 +187,8 @@ uint64_t ty_chunk_key_hash(std::string_view key);
  * encoding, compress, and make the statistics, the filter and the sketch. More
  * than TY_CHUNK_ITEM_MAX values is TY_ERR_INVALID. A chunk with an external
  * pointer has plain encoding, a bloom filter, and sorted false; its min and max
- * may be a cut key. A pointer of another tag is TY_ERR_INVALID.
+ * may be a cut key. A pointer of another tag is TY_ERR_INVALID, and so is a
+ * value of a varlena type that is not one whole varlena.
  */
 int ty_chunk_build(const ty_chunk_desc_t &desc,
                    std::span<const ty_chunk_value_t> values,

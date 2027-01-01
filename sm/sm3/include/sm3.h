@@ -2596,7 +2596,7 @@ void builder_enqueue(catalog_t* cat, uint64_t table, uint64_t index);
 /*
  * The most builds that run at a time, over every catalog; 4
  * unless set. A worker is a thread, started when a build is
- * queued and ended when it finds the queue empty.
+ * queued and ended when it finds the queue empty. 0 is taken as 1.
  */
 void builder_set_max_workers(size_t max_workers);
 

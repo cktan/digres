@@ -13,6 +13,7 @@
  */
 
 #include "sm.h"
+#include "sm0_log.h"
 
 #include "sm1.h"
 #include "sm2.h"
@@ -98,6 +99,7 @@ struct sm_session_t {
   sm_env_t *env;
   sm1::session_t *sm1;
   sm3::session_t *sm3 = nullptr;
+  const sm3::catalog_t *cat = nullptr; /* its database's */
   /*
    * The handles of past transactions, by table oid, each list linked
    * through next_parked: a table's next open reuses one (sm_tbl_open).
@@ -556,9 +558,32 @@ static int start_builder(sm_env_t *env, std::string_view dbname,
   }
   // The seal's job, with sessions of its own as the builder's
   // (../COLSTORE.md §10.4).
-  return sm3::sealer_attach(cat, [e, name]() -> sm1::session_t * {
-    sm1::session_t *s = nullptr;
-    return sm1::opendb(e, name, s) == 0 ? s : nullptr;
+  if (sm3::sealer_attach(cat, [e, name]() -> sm1::session_t * {
+        sm1::session_t *s = nullptr;
+        return sm1::opendb(e, name, s) == 0 ? s : nullptr;
+      }) != 0) {
+    // Not half started: the caller is told it failed.
+    keeping_error([&] {
+      sm3::btree_reaper_detach(cat);
+      sm3::builder_detach(cat);
+    });
+    return -1;
+  }
+  return 0;
+}
+
+/*
+ * Start again the workers an operation stopped and then failed. Its
+ * caller reports its own failure, so this one is logged.
+ */
+static void restart_workers(sm_env_t *env, std::string_view dbname,
+                            sm3::catalog_t *cat) {
+  keeping_error([&] {
+    if (start_builder(env, dbname, cat) != 0) {
+      sm0::log_msg(sm1::loglevel_t::warn,
+                   "database {}: its workers did not start again: {}", dbname,
+                   sm1::errmsg());
+    }
   });
 }
 
@@ -656,11 +681,9 @@ int sm_detach(sm_env_t *env, int force) {
     }
     // Detach: closes the databases and stops sm1's threads.
     if (sm1::detach(env->env, force) != 0) {
-      keeping_error([&] {
-        for (auto &[name, cat] : env->catalogs) {
-          start_builder(env, name, cat);
-        }
-      });
+      for (auto &[name, cat] : env->catalogs) {
+        restart_workers(env, name, cat);
+      }
       return -1;
     }
     for (sm_session_t *s : open) {
@@ -720,6 +743,10 @@ int sm_set_reaper_workers(sm_env_t *env, int workers) {
       return sm1::seterr(sm1::SM_ERR_INVALID,
                          "sm_set_reaper_workers: a database has been opened");
     }
+    if (workers < 0) {
+      return sm1::seterr(sm1::SM_ERR_INVALID,
+                         "sm_set_reaper_workers: a negative count");
+    }
     env->reaper_workers = static_cast<size_t>(workers);
     return 0;
   });
@@ -772,13 +799,21 @@ int sm_rmdb(sm_env_t *env, const char *dbname) {
   return guard(nullptr, [&] {
     std::lock_guard lock(env->mu);
     auto it = env->catalogs.find(name_of(dbname));
-    // Its builder's workers hold sessions on it: close them first.
+    // Its builder's workers hold sessions on it: close them first. Not
+    // for a database the host has open: the drop must fail, and a
+    // stopped worker would fail a wait for its index.
     if (it != env->catalogs.end()) {
+      for (const sm_session_t *s : env->sessions) {
+        if (s->cat == it->second) {
+          return sm1::seterr(sm1::SM_ERR_INUSE,
+                             "sm_rmdb: the database has open sessions");
+        }
+      }
       stop_workers(it->second);
     }
     if (sm1::rmdb(env->env, name_of(dbname)) != 0) {
       if (it != env->catalogs.end()) {
-        keeping_error([&] { start_builder(env, name_of(dbname), it->second); });
+        restart_workers(env, name_of(dbname), it->second);
       }
       return -1;
     }
@@ -841,6 +876,7 @@ int sm_opendb(sm_env_t *env, const char *dbname, const sm_options_t *opt,
     }
     if (rc == 0) {
       session = new sm_session_t{env, s};
+      session->cat = cat;
       rc = sm3::session_open(cat, s, session->sm3);
     }
     if (rc != 0) {

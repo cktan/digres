@@ -293,30 +293,10 @@ int ty_bytea_err_index(long long index, long long limit) {
  *    is invalid.
  */
 int tyr_bytea_parse(const char *s, size_t len, uint8_t *out, size_t *outlen) {
-  size_t p = 0, n = 0;
-
   if (tyr_bytea_is_hex_text(s, len)) {
     return parse_hex(s, len, 2, out, outlen);
   }
-  while (p < len) {
-    if (s[p] != '\\') {
-      out[n++] = (uint8_t)s[p++];
-    } else if (p + 3 < len && s[p + 1] >= '0' && s[p + 1] <= '3' &&
-               s[p + 2] >= '0' && s[p + 2] <= '7' && s[p + 3] >= '0' &&
-               s[p + 3] <= '7') {
-      out[n++] = (uint8_t)(((s[p + 1] - '0') << 6) | ((s[p + 2] - '0') << 3) |
-                           (s[p + 3] - '0'));
-      p += 4;
-    } else if (p + 1 < len && s[p + 1] == '\\') {
-      out[n++] = '\\';
-      p += 2;
-    } else {
-      return ty_internal::set_error(TY_ERR_INVALID,
-                                    "invalid input syntax for type bytea");
-    }
-  }
-  *outlen = n;
-  return 0;
+  return decode_escape(s, len, out, outlen);
 }
 
 /* Write "\x" and the bytes as lowercase hexadecimal digits, a pair a byte. */

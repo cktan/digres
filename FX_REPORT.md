@@ -40,19 +40,8 @@ join has a random test against a plain loop.
 
 ### 3.1 A stale error message
 
-**Low. Reproduced.**
-
-- **Where:** `pull_batch()` (`src/fx_exec.cc`) and `pull()`
-  (`src/fx_join.cc`). If the source returns -1, they set "the
-  source failed" only if `fx_errnum()` is `FX_OK`.
-- Nothing sets the thread's error back to `FX_OK`. So this works
-  for the first error of a thread only.
-- The case: one plan is refused with "a plan has no column".
-  Later, on the same thread, the source of a good plan returns -1
-  and sets nothing. The caller reads `FX_ERR_INVALID: a plan has
-  no column`.
-- **Fix:** clear the error before the call of the source's
-  `next`. It is one store for each batch.
+Fixed on 2027-01-01 (issue 1.96): fx clears the thread's error
+before each call of the source's `next`.
 
 ### 3.2 A semi or anti join keeps every copy of a hot key
 
@@ -111,17 +100,8 @@ SELECT sum(1.5), sum(a) FROM k;
 
 ### 3.4 Smaller faults
 
-All are read, and Low.
-
-| Where | Fault |
-|---|---|
-| `find_or_create()` (`src/fx_group.cc`) | "the group table lost an entry" can never happen. The count of the first places is there so that the compiler keeps the loop that loads them. `__builtin_prefetch`, as the join uses, says what is meant and needs no check |
-| `find_or_create()` | The two checks of an endless probe give `FX_ERR_INVALID`, "a plan or an argument that is not valid". They are faults of fx |
-| `fx_plan_check()` (`src/fx_plan.cc`) | It accepts `memory_limit = 0` with keys, and the plan fails at its first batch. A join refuses it at `fx_join_open()` |
-| `squeeze_type()` (`src/fx_exec.cc`) | It writes a `d128` through `ty_int128_t` in a plain byte vector. The file's own allocator exists as "a byte vector's block has no promise" of 16 bytes. The library's allocator gives 16 today |
-| `open_next_child()` (`src/fx_join.cc:898`) | The case of probe rows with no build rows can never happen: a partition is spilled only with a build row for its file. The three lines can go |
-| `fx_open()`, `fx_next()` | `catch (...)` reports every exception as "out of memory" |
-| `memory_limit` | It does not count the buffers of the files (1 MB a side, documented), nor the 10,000 rows of buffers for each result column and level |
+Issue 1.96 settled the 7 faults of this section on 2027-01-01.
+[`ISSUE.md`](ISSUE.md) says which it fixed and which it left.
 
 ## 4. Performance
 

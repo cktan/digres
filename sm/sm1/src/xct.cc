@@ -460,6 +460,7 @@ int savepoint(sm1::session_t *s) {
   m.seq_hwm = s->seq_hwm;
   m.created = s->created.size();
   m.dropped = s->dropped.size();
+  m.dropped_locked = s->dropped_locked.size();
   m.dropped_seqs = s->dropped_seqs.size();
   m.temp_seqs_made = s->temp_seqs_made.size();
   m.temp_seqs_dropped = s->temp_seqs_dropped.size();
@@ -677,7 +678,8 @@ int rollback(sm1::session_t *s, int depth) {
   }
   // Forget those stores.
   s->created.resize(m.created);
-  s->dropped.resize(m.dropped);           // the undo restored their rows
+  s->dropped.resize(m.dropped); // the undo restored their rows
+  s->dropped_locked.resize(m.dropped_locked);
   s->dropped_seqs.resize(m.dropped_seqs); // and their sequences
   // Temporary sequences made after the mark go; dropped ones stay.
   drop_temp_seqs_made(s, m.temp_seqs_made);

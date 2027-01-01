@@ -10,6 +10,7 @@
  * out, given the parameters of the columns it reads, and left to ty.
  */
 #include <ctype.h>
+#include <new>
 #include <stdio.h>
 #include <string.h>
 
@@ -474,7 +475,9 @@ int fx_plan_compile(const char *text, size_t len, fx_plan_t &out) {
       return -1;
     out = std::move(plan);
     return 0;
-  } catch (...) {
+  } catch (const std::bad_alloc &) {
     return fx_set_error(FX_ERR_NOMEM, "out of memory");
+  } catch (...) {
+    return fx_set_error(FX_ERR_INTERNAL, "an exception inside fx");
   }
 }

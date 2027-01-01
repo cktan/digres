@@ -1198,6 +1198,11 @@ int drop_column(session_t *session, uint64_t oid, std::string_view name) {
   c.generated = 0;
   c.generated_reads.clear();
   c.missing = std::nullopt;
+  c.collation = std::nullopt;
+  c.default_expr = std::nullopt;
+  c.on_update_expr = std::nullopt;
+  c.identity = 0;
+  c.identity_seq = 0;
   return cat_put_table(session, oid, rec);
 }
 

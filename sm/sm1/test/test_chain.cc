@@ -2514,3 +2514,24 @@ TEST_CASE("an id of an old version is not used again after a reopen") {
   gc_run_once(f.s->db);
   CHECK(read_one(f.s, c, "b") == "w1");
 }
+
+TEST_CASE("a chained seek to an excluded start key stays past it") {
+  // Verify a seek to the start key of an open range gives no excluded row.
+  // 1. Commit the keys a and b.
+  // 2. Scan (a, ...], seek to a, inclusive, and expect b.
+  chain_fixture_t f;
+  uint64_t st = mkchain(f.s);
+  begin_xct(f.s);
+  REQUIRE(sm1::chain_insert(f.s, st, "a", "1") == 0);
+  REQUIRE(sm1::chain_insert(f.s, st, "b", "2") == 0);
+  commit_xct(f.s);
+  begin_xct(f.s);
+  sm1::scan_t *c = nullptr;
+  REQUIRE(sm1::chain_scan(f.s, st, "a", 1, 0, nullptr, 0, 0, c) == 0);
+  REQUIRE(sm1::scan_seek(c, "a", 1) == 0);
+  std::string_view k, v;
+  REQUIRE(sm1::scannxt(c, k, v) == 0);
+  CHECK(k == "b");
+  sm1::scanend(c);
+  commit_xct(f.s);
+}

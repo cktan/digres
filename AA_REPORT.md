@@ -78,32 +78,13 @@ What was seen:
 
 ### 3.2 What a savepoint's abort does not undo
 
-**Low. Read.**
-
-- `aa_subabort()` says that the changes of the level go. It cuts
-  the objects' changes and the temporary objects' changes. It
-  keeps the role changes and the databases to forget, which carry
-  no level.
-- digres refuses `CREATE ROLE`, `DROP ROLE` and `DROP DATABASE`
-  in a transaction block (checked in SQL for `CREATE ROLE`), so
-  nothing reaches this today. `AA_DESIGN.md` §5 says this for
-  roles, and `aa.h` does not.
-- **Fix:** say it in `aa.h` at `aa_put_role()` and at
-  `aa_forget_database()`. Better, fail such a change made at a
-  level over 1.
+Issue 1.96 stated the rule in `aa.h`. The fault proved larger
+than read: digres reaches it by `DROP OWNED`. It is issue 1.112.
 
 ### 3.3 Smaller faults
 
-All are read, and Low.
-
-| Where | Fault |
-|---|---|
-| `aa.h`, `aa_object_mask()` | It says "the privileges roleid holds". It does not add a superuser's, nor those of `pg_read_all_data` and `pg_write_all_data`. digres adds them in `aclchk.c`. Another host would refuse its superuser |
-| `aa.h`, `aa_kept_mask()` | A null `s` is allowed in the calls near it, and crashes here |
-| `aa_auth_method()` | It returns `AA_PEER` for a role that does not exist, if the OS user has that name. The login fails later, so only the log's reason can differ |
-| `dropped_roles` (`aa_internal.h`) | It keeps an oid for each role dropped since the server started, and is never cut |
-| `write_session()` | A session that made one GRANT keeps an sm session on `pg_global` until it ends |
-| `src/aa_error.cc` | A message over 1,024 bytes is cut. An sm message with a long name in it can lose its end |
+Issue 1.96 settled the 6 faults of this section on 2027-01-01.
+[`ISSUE.md`](ISSUE.md) says which it fixed and which it left.
 
 ## 4. Performance and memory
 
