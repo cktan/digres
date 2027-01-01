@@ -12,6 +12,7 @@
  */
 #include <algorithm>
 #include <cstring>
+#include <deque>
 
 #include "aa_internal.h"
 
@@ -548,18 +549,26 @@ int aa_store_read_roles(sm_session_t *session, aa_roles_t *out) {
       session, [&] { return aa_store_read_roles_in(session, out); });
 }
 
-/* Every object's entry, in a transaction of session's own. */
+/* Every object's entry, in a transaction of session's own. The rows are
+ * collected first, so that each page is made once. */
 int aa_store_read_objects(sm_session_t *session, aa_objects_t *out) {
-  return in_read_transaction(session, [&] {
-    return read_rows(session, PG_OBJECT_TABLE, O_NATTS, [&](const row_t &r) {
-      aa_object_t o;
+  std::deque<aa_object_t> rows; // an element stays where it is
+  aa_entry_changes_t all;
 
-      if (0 != object_of_row(r, &o))
-        return -1;
-      (*out)[aa_key_t(o.dbid, o.objid)] = o;
-      return 0;
-    });
-  });
+  if (0 != in_read_transaction(session, [&] {
+        return read_rows(session, PG_OBJECT_TABLE, O_NATTS,
+                         [&](const row_t &r) {
+                           aa_object_t &o = rows.emplace_back();
+
+                           if (0 != object_of_row(r, &o))
+                             return -1;
+                           all[aa_key_t(o.dbid, o.objid)] = &o;
+                           return 0;
+                         });
+      }))
+    return -1;
+  out->apply(all);
+  return 0;
 }
 
 /* Fail the commit, a row of table changed meanwhile by another session. */

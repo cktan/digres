@@ -53,6 +53,7 @@ messages (`../dg/src/backend/utils/init/pg_global.c`).
 | `include/aa.h` | the interface |
 | `src/aa.cc` | the process's state, a session's, and the commit protocol |
 | `src/aa_store.cc` | `pg_global`'s tables: made, read, written |
+| `src/aa_objects.cc` | every object's owner and ACL in memory, in pages that snapshots share |
 | `src/aa_acl.cc` | ACLs: their text, the default, the intersection |
 | `src/aa_auth.cc` | how a client gets in: the method, the secret, the login checks |
 | `src/aa_authz.cc` | who holds which privilege: closures, ACL masks, grantors, CONNECT |

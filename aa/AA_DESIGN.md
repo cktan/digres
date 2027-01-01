@@ -116,6 +116,14 @@ state, `aa_env_t`. It contains:
   When something changes, a new snapshot replaces the old one as
   a whole. Each snapshot is held in an atomic `shared_ptr`,
   which is read without a lock.
+- **The objects' snapshot is in pages** (`src/aa_objects.cc`). A
+  page has the entries of up to 256 neighboring oids of one
+  database. The new snapshot shares each page that did not
+  change with the old one. So a commit copies the pages it
+  changes and the list of pages, and not every entry. A
+  transaction that changes many entries of a page copies the page
+  once. The list has 32 bytes for each page, so it is long only
+  if the oids are far apart.
 - **A mutex** that orders the replacement of snapshots, and
   protects the list of recently changed objects.
 - **Two epoch counters**, one for each snapshot. A counter
@@ -445,6 +453,8 @@ data directory (`test/home.h`). They cover:
 - owners and ACLs: commit, savepoints, a crash between the two
   commits, an abort putting old versions back, dropped objects
   and databases, temporary objects;
+- the pages of the objects' snapshot: against a plain map, what a
+  commit shares, and readers while pages are replaced;
 - ACL text, default ACLs, and intersection;
 - each authentication decision;
 - membership lists, ACL privileges, grantor selection, CONNECT,

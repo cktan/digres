@@ -13,9 +13,12 @@
 #include "home.h"
 #include "sm_sys.h"
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <future>
+#include <map>
+#include <random>
 #include <thread>
 
 /*
@@ -515,6 +518,243 @@ TEST_CASE("objects: forget") {
   CHECK(aa_find_object(h.aa(), NULL, aa_key_t(1, 20001), &o));
 }
 
+/* Whether the state all has the entries of want, and no other, by each of
+ * its reads. */
+static bool same_entries(const aa_objects_t &all,
+                         const std::map<aa_key_t, aa_object_t> &want) {
+  auto same = [](const aa_object_t &a, const aa_object_t &b) {
+    return a.dbid == b.dbid && a.objid == b.objid && a.owner == b.owner &&
+           a.has_acl == b.has_acl && a.acl == b.acl;
+  };
+  std::map<uint64_t, std::vector<aa_key_t>> keys;
+  auto next = want.begin();
+  bool ok = all.size() == want.size();
+
+  all.each([&](const aa_object_t &o) {
+    ok = ok && want.end() != next && same(next->second, o);
+    if (want.end() != next)
+      ++next;
+  });
+  for (const auto &[key, o] : want) {
+    const aa_object_t *found = all.find(key);
+    ok = ok && NULL != found && same(*found, o);
+    keys[key.first].push_back(key);
+  }
+  for (uint64_t dbid = 0; dbid < 6; dbid++)
+    ok = ok && all.keys_of(dbid) == keys[dbid];
+  return ok;
+}
+
+// Verify that a state changed page by page has the entries a plain map has,
+// and that a copy of it made before a change stays as it was.
+// 1. Keep a state and a map, both empty.
+// 2. Make random changes to both, many or few, next to each other or far
+//    apart: new entries, entries replaced, and entries gone, some of which
+//    there never were. At times drop a database.
+// 3. Confirm after each that the two agree, and that keys with no entry are
+//    not found. Keep a copy of both now and then.
+// 4. Confirm that every copy is still as it was.
+TEST_CASE("objects: pages against a map") {
+  std::mt19937 rng(231);
+  // 1.
+  aa_objects_t all;
+  std::map<aa_key_t, aa_object_t> want;
+  std::vector<std::pair<aa_objects_t, std::map<aa_key_t, aa_object_t>>> kept;
+  int wrong = 0;
+
+  for (int round = 0; round < 600; round++) {
+    // 2.
+    const uint32_t span = rng() % 2 ? 300 : 5000;
+    const uint32_t n = 0 == rng() % 10 ? 800 : 1 + rng() % 5;
+    const aa_oid_t from = rng() % 3 * 255;
+    std::map<aa_key_t, aa_object_t> objects;
+    aa_entry_changes_t changes;
+    for (uint32_t i = 0; i < n; i++) {
+      aa_object_t o = table(from + rng() % span, rng());
+      o.dbid = 1 + rng() % 4;
+      o.has_acl = rng() % 2;
+      if (o.has_acl)
+        o.acl = std::string(rng() % 40, 'a');
+      aa_key_t key(o.dbid, o.objid);
+      objects[key] = o;
+      changes[key] = rng() % 5 < 2 ? NULL : &objects[key];
+    }
+    all.apply(changes);
+    for (const auto &[key, o] : changes)
+      if (NULL != o)
+        want[key] = *o;
+      else
+        want.erase(key);
+    if (0 == rng() % 50) {
+      uint64_t dbid = 1 + rng() % 5;
+      all.drop_database(dbid);
+      want.erase(want.lower_bound(aa_key_t(dbid, 0)),
+                 want.lower_bound(aa_key_t(dbid + 1, 0)));
+    }
+
+    // 3.
+    wrong += !same_entries(all, want);
+    for (int i = 0; i < 20; i++) {
+      aa_key_t key(rng() % 6, rng() % 6000);
+      wrong += (NULL != all.find(key)) != (0 != want.count(key));
+    }
+    if (0 == round % 20)
+      kept.emplace_back(all, want);
+  }
+  CHECK(0 == wrong);
+
+  // 4.
+  for (const auto &[state, entries] : kept)
+    CHECK(same_entries(state, entries));
+}
+
+// Verify that a commit copies the entries near the one it changes, and
+// shares the others with the state before, however many they are.
+// 1. Commit 3,000 tables of one database, and one of another.
+// 2. In a commit, change one table's owner.
+// 3. Confirm that the new state has the change and the old one has not.
+// 4. Confirm that at most 256 entries have moved in memory.
+// 5. Do the same for a commit that takes a privilege away, which replaces
+//    the state twice.
+TEST_CASE("objects: a commit shares what it does not change") {
+  home_t h;
+  aa_session_t *s = aa_session_new(h.aa());
+  aa_object_t other = table(20000, 16500);
+  auto moved = [](const aa_objects_t &a, const aa_objects_t &b) {
+    int n = 0;
+    a.each([&](const aa_object_t &o) {
+      n += &o != b.find(aa_key_t(o.dbid, o.objid));
+    });
+    return n;
+  };
+
+  // 1.
+  for (aa_oid_t i = 0; i < 3000; i++)
+    aa_set_object(s, 1, table(20000 + i, 16500));
+  other.dbid = 2;
+  aa_set_object(s, 1, other);
+  commit(s);
+  auto before = aa_objects(h.aa());
+  REQUIRE(3001 == before->size());
+
+  // 2.
+  aa_object_t o = table(21000, 16501);
+  o.has_acl = true;
+  o.acl = aa_acl_text({{16501, 16501, AA_SELECT | AA_UPDATE}});
+  aa_set_object(s, 1, o);
+  commit(s);
+
+  // 3.
+  auto after = aa_objects(h.aa());
+  CHECK(16500 == before->find(aa_key_t(1, 21000))->owner);
+  CHECK(16501 == after->find(aa_key_t(1, 21000))->owner);
+  CHECK(3001 == after->size());
+
+  // 4.
+  CHECK(1 <= moved(*before, *after));
+  CHECK(256 >= moved(*before, *after));
+
+  // 5.
+  o.acl = aa_acl_text({{16501, 16501, AA_SELECT}});
+  aa_set_object(s, 1, o);
+  commit(s);
+  auto last = aa_objects(h.aa());
+  CHECK(o.acl == last->find(aa_key_t(1, 21000))->acl);
+  CHECK(256 >= moved(*after, *last));
+  aa_session_free(s);
+}
+
+// Verify that a database's drop removes its entries from every page, in
+// memory and on disk, and no other database's.
+// 1. Commit 1,000 tables of each of three databases, and the entries of the
+//    databases themselves.
+// 2. Drop the second database, and confirm what is left.
+// 3. Restart; confirm the same.
+TEST_CASE("objects: a dropped database has many pages") {
+  home_t h;
+  aa_session_t *s = aa_session_new(h.aa());
+  auto check = [&] {
+    auto all = aa_objects(h.aa());
+    CHECK(2002 == all->size());
+    CHECK(1001 == all->keys_of(1).size());
+    CHECK(0 == all->keys_of(2).size());
+    CHECK(1001 == all->keys_of(3).size());
+    CHECK(nullptr == all->find(aa_key_t(2, 20500)));
+  };
+
+  // 1.
+  for (uint64_t dbid = 1; dbid <= 3; dbid++)
+    for (aa_oid_t i = 0; i <= 1000; i++) {
+      aa_object_t o = table(0 == i ? 0 : 20000 + i, 16500);
+      o.dbid = dbid;
+      o.classid = 0 == i ? AA_CLASS_DATABASE : AA_CLASS_RELATION;
+      aa_set_object(s, 1, o);
+    }
+  commit(s);
+  REQUIRE(3003 == aa_objects(h.aa())->size());
+
+  // 2.
+  aa_forget_database(s, 2);
+  commit(s);
+  aa_session_free(s);
+  check();
+
+  // 3.
+  h.restart();
+  check();
+}
+
+// Verify that a reader without a lock sees a commit's changes to entries in
+// different pages all at once, while commits replace the pages.
+// 1. Commit 1,000 tables of one owner.
+// 2. Start three readers, which take a state again and again, and check
+//    that the first, the middle and the last table have one owner, and that
+//    the state has every table.
+// 3. Commit 60 changes of the owner of those three tables.
+// 4. Join the readers, and confirm that none saw a mix.
+TEST_CASE("objects: readers while pages are replaced") {
+  home_t h;
+  aa_session_t *s = aa_session_new(h.aa());
+  const aa_oid_t three[] = {20000, 20500, 20999};
+  std::atomic<bool> stop{false};
+  std::atomic<int> bad{0};
+  std::vector<std::thread> readers;
+
+  // 1.
+  for (aa_oid_t i = 0; i < 1000; i++)
+    aa_set_object(s, 1, table(20000 + i, 16500));
+  commit(s);
+
+  // 2.
+  for (int t = 0; t < 3; t++)
+    readers.emplace_back([&] {
+      while (!stop.load()) {
+        auto all = aa_objects(h.aa());
+        size_t n = 0;
+        all->each([&](const aa_object_t &o) { n += 0 != o.owner; });
+        aa_oid_t owner = all->find(aa_key_t(1, three[0]))->owner;
+        for (aa_oid_t oid : three)
+          if (1000 != n || owner != all->find(aa_key_t(1, oid))->owner)
+            bad++;
+      }
+    });
+
+  // 3.
+  for (int i = 1; i <= 60; i++) {
+    for (aa_oid_t oid : three)
+      aa_set_object(s, 1, table(oid, 16500 + i));
+    // aa_commit() takes the owner away first, of all three at once.
+    commit(s);
+  }
+
+  // 4.
+  stop = true;
+  for (std::thread &t : readers)
+    t.join();
+  aa_session_free(s);
+  CHECK(0 == bad.load());
+}
+
 // Verify that a commit based on an entry another commit has changed since
 // fails, so a change never restores a right a committed one revoked.
 // 1. Commit a table granting role B SELECT and UPDATE.
@@ -813,7 +1053,7 @@ TEST_CASE("objects: temporary") {
   CHECK("16500,16500,3" == acl);
   CHECK(!aa_temp_owner(s2, 30000, &owner));
   commit(s1);
-  CHECK(aa_objects(h.aa())->empty());
+  CHECK(0 == aa_objects(h.aa())->size());
 
   // 3.
   aa_forget_temp(s1, 1, 30000);

@@ -4605,13 +4605,39 @@ The bytes of the file stay the same.
 
 ### 2.31 A commit that changes a privilege copies every entry
 
-**In progress (P3), measured 2026-12-31 at `aa62cf48`.** A commit
-that changes an entry of aa copies the entries of every object of
-every database. With 200,000 objects in `pg_global`, one commit
-with a new entry takes 20 ms, against 0.4 ms with none.
-[`AA_REPORT.md`](AA_REPORT.md) §4 has the table.
+**Fixed 2027-01-01 (was P3).** A commit that changed an entry of
+aa copied the entries of every object of every database. It did
+so for each `CREATE TABLE` too, as a new table has an owner. It
+copied them twice if it took a privilege away. The copy ran under
+the commit order, so other commits of entries waited for it.
 
-**What closes it.** Not decided: §4 of the report gives the ways.
+**Fix.** The snapshot of the entries is now in pages of 256
+neighboring oids of a database
+([`aa_objects.cc`](aa/src/aa_objects.cc)). A commit copies the
+pages it changes and the list of pages, and shares the others
+with the snapshot before. [`AA_REPORT.md`](AA_REPORT.md) §4
+proposes one map for each database. That does not help a database
+that has most of the objects.
+
+**Memory**, for 200,000 entries of one database, by heap use:
+
+| | Before | After |
+|---|--:|--:|
+| The entries | 24.8 MB | 13.9 MB |
+| One commit adds | 24.8 MB | 0.1 MB |
+
+The oids are 4 apart in the table. If they are 50 apart, a commit
+adds 1.3 MB, as the list of pages is longer.
+
+**Speed before the fix**, 2026-12-31 at `aa62cf48`. With 200,000
+objects in `pg_global`, one commit with a new entry took 20 ms,
+against 0.4 ms with none. The speed after the fix is not
+measured.
+
+Tests: four in `test_objects.cc`: the pages against a plain map,
+what a commit shares, a dropped database of many pages, and
+readers while pages are replaced. SQL gives the same answers as
+before, so dg has no new test. sm and mvcc do not reach aa.
 
 ## 3. digres: known issues
 

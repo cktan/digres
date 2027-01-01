@@ -256,10 +256,10 @@ bool aa_find_object(aa_env_t *env, aa_session_t *s, const aa_key_t &key,
         return true;
       }
   all = aa_objects(env);
-  auto found = all->find(key);
-  if (all->end() == found)
+  const aa_object_t *found = all->find(key);
+  if (NULL == found)
     return false;
-  *out = found->second;
+  *out = *found;
   return true;
 }
 
@@ -397,19 +397,19 @@ void aa_objects_of(aa_env_t *env, aa_session_t *s, aa_oid_t roleid,
                    std::vector<aa_object_t> *granted) {
   aa_objects_t all = *aa_objects(env);
 
-  if (NULL != s)
-    for (const aa_change_t &c : s->changes) {
-      if (c.present)
-        all[c.key] = c.object;
-      else
-        all.erase(c.key);
-    }
-  for (const auto &[key, o] : all) {
+  if (NULL != s) {
+    aa_entry_changes_t changes;
+    // In order, so the last change of an entry stands.
+    for (const aa_change_t &c : s->changes)
+      changes[c.key] = c.present ? &c.object : NULL;
+    all.apply(changes);
+  }
+  all.each([&](const aa_object_t &o) {
     if (NULL != owned && o.owner == roleid)
       owned->push_back(o);
     if (NULL != granted && acl_names(o, roleid))
       granted->push_back(o);
-  }
+  });
 }
 
 /* A subtransaction at level commits: its changes are its parent's. */
@@ -467,9 +467,8 @@ static bool implied(const aa_objects_t &all, aa_key_t key, aa_oid_t classid,
   o.objid = key.second;
   o.classid = classid;
   o.has_acl = false;
-  auto db = all.find(aa_key_t(key.first, 0));
-  o.owner = 0 == key.second || all.end() == db ? AA_BOOTSTRAP_SUPERUSER
-                                               : db->second.owner;
+  const aa_object_t *db = all.find(aa_key_t(key.first, 0));
+  o.owner = 0 == key.second || NULL == db ? AA_BOOTSTRAP_SUPERUSER : db->owner;
   *out = o;
   return true;
 }
@@ -489,14 +488,14 @@ static std::vector<intermediate_t> intermediates(aa_session_t *s) {
     return out;
   all = aa_objects(s->env);
   for (const auto &[key, c] : last_changes(s)) {
-    auto found = all->find(key);
+    const aa_object_t *found = all->find(key);
     aa_object_t base, middle;
-    bool present = all->end() != found;
+    bool present = NULL != found;
 
     if (!c->present)
       continue;
     if (present) {
-      base = found->second;
+      base = *found;
     } else if (!implied(*all, key, c->object.classid, &base)) {
       continue;
     }
@@ -723,9 +722,8 @@ static bool drops_named_role(aa_session_t *s,
     for (const aa_changed_t &c : s->env->changed) {
       if (c.epoch <= checked)
         continue;
-      auto found = all->find(c.key);
-      if (all->end() != found &&
-          (found->second.owner == oid || acl_names(found->second, oid)))
+      const aa_object_t *found = all->find(c.key);
+      if (NULL != found && (found->owner == oid || acl_names(*found, oid)))
         return true;
     }
   }
@@ -899,7 +897,8 @@ int aa_abort(aa_session_t *s) {
 /*
  * Replace the objects' snapshot with it as committed, with the changes
  * last and the databases dropped applied, under the lock; record which
- * objects changed, for other sessions' caches.
+ * objects changed, for other sessions' caches. The new snapshot shares
+ * with the old one the pages that do not change.
  */
 static void publish_objects(aa_env_t *env,
                             const std::map<aa_key_t, const aa_change_t *> &last,
@@ -909,18 +908,16 @@ static void publish_objects(aa_env_t *env,
   auto next = std::make_shared<aa_objects_t>(
       *env->objects.load(std::memory_order_relaxed));
   uint64_t epoch = env->objects_epoch.load() + 1;
+  aa_entry_changes_t changes;
 
   for (const auto &[key, c] : last) {
-    if (c->present)
-      (*next)[key] = c->object;
-    else
-      next->erase(key);
+    changes[key] = c->present ? &c->object : NULL;
     env->changed.push_back(
         {epoch, key, c->present || c->level < 0 ? c->object.classid : 0});
   }
+  next->apply(changes);
   for (uint64_t dbid : dropped) {
-    next->erase(next->lower_bound(aa_key_t(dbid, 0)),
-                next->lower_bound(aa_key_t(dbid + 1, 0)));
+    next->drop_database(dbid);
     env->changed.push_back({epoch, aa_key_t(dbid, 0), AA_CLASS_DATABASE});
   }
   // Trim to what is kept, noting the newest epoch that lost an entry:
@@ -989,9 +986,8 @@ int aa_post_commit(aa_session_t *s) {
       if (0 != aa_store_write_object(tbl, key, c->present ? &c->object : NULL))
         return -1;
     for (uint64_t dbid : s->dropped_dbs)
-      for (auto it = all->lower_bound(aa_key_t(dbid, 0));
-           all->end() != it && it->first.first == dbid; ++it)
-        if (0 != aa_store_write_object(tbl, it->first, NULL))
+      for (const aa_key_t &key : all->keys_of(dbid))
+        if (0 != aa_store_write_object(tbl, key, NULL))
           return -1;
     return 0;
   });

@@ -116,8 +116,42 @@ struct aa_object_t {
 /* An object's key: the database's id and the object's oid there. */
 typedef std::pair<uint64_t, aa_oid_t> aa_key_t;
 
-/* Every object's entry, by key: a state of pg_global. */
-typedef std::map<aa_key_t, aa_object_t> aa_objects_t;
+/* Changes to objects' entries: each key's new entry, or NULL if it goes. */
+typedef std::map<aa_key_t, const aa_object_t *> aa_entry_changes_t;
+
+/*
+ * Every object's entry, by key: a state of pg_global. The entries are in
+ * pages, one for each run of neighboring oids of a database. A copy of a
+ * state shares its pages, and a change replaces the pages it changes, so
+ * it costs the pages changed and the list of pages, not every entry.
+ */
+class aa_objects_t {
+public:
+  /* The entry of key, or NULL if it has none. It is valid while this state
+   * is, or a copy that shares its page. */
+  const aa_object_t *find(const aa_key_t &key) const;
+  size_t size() const;
+  /* The keys of the entries of the database dbid, in order. */
+  std::vector<aa_key_t> keys_of(uint64_t dbid) const;
+  /* Call f with each entry, in the order of the keys. */
+  template <typename F> void each(F f) const {
+    for (const page_t &page : m_pages)
+      for (const aa_object_t &o : *page.entries)
+        f(o);
+  }
+  /* Make the changes, or remove every entry of a database, here alone: a
+   * copy made before is as it was. */
+  void apply(const aa_entry_changes_t &changes);
+  void drop_database(uint64_t dbid);
+
+private:
+  /* A page, which is never modified: entries in order of oid, never none. */
+  struct page_t {
+    aa_key_t key; /* the database, and the page's number there */
+    std::shared_ptr<const std::vector<aa_object_t>> entries;
+  };
+  std::vector<page_t> m_pages; /* in order of key */
+};
 
 /*
  * An item of an ACL: its privilege bits, grant options among them, as
