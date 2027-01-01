@@ -5656,14 +5656,45 @@ threshold. Record throughput and peak memory.
 
 ### 2.47 ty copies exact filter keys for each lookup
 
-**In progress, for profiling.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** Found by [TY_REPORT.md](TY_REPORT.md) at
+`485813cb`. `filter_may_hold()` in [`chunk.cc`](ty/src/chunk.cc)
+copied each key that it visited into a string. Each value of an
+`IN` list began again at the first key.
 
-`filter_may_hold()` in `ty/src/chunk.cc` copies each visited key
-into a string. Each value of an `IN` list starts a new search.
+**Fix.** The keys are read where they lie. For a list of two
+values or more, `ty_chunk_may_match()` reads the set once into an
+array of views, and looks up each value with a binary search. The
+format of the filter is as before, and a caller need not sort its
+list.
 
-**What closes it.** Compare views and a single pass over sorted
-keys. Vary key width and list length. Check that pruning keeps
-every matching chunk.
+**Measured** as instructions for one test of a chunk, with
+callgrind on aarch64, on the optimized code. The set has 4 KB of
+keys. No value of the list is in it, so the test reads the whole
+list:
+
+| Key bytes, keys | `IN` values | Before | Views alone | Fixed |
+| --- | --: | --: | --: | --: |
+| 5 bytes, 819 keys | 1 | 35,188 | 22,625 | 22,657 |
+| | 2 | 76,015 | 48,846 | 17,370 |
+| | 10 | 368,866 | 236,956 | 22,309 |
+| | 100 | 3,801,420 | 2,441,684 | 77,975 |
+| 30 bytes, 136 keys | 1 | 17,192 | 5,107 | 5,139 |
+| | 10 | 156,580 | 46,265 | 8,232 |
+| | 1,000 | 14,698,263 | 4,345,046 | 523,214 |
+
+A single pass over two sorted lists was not built. It needs the
+caller to sort the `IN` list, and could save only the binary
+searches. A list whose first value is in the set now costs more,
+up to one read of the set; the scan then reads the chunk.
+
+**What is left.** No time was measured: the machine at hand is
+not one for speed runs.
+
+**Tests.** `ty/test/test_chunk.cc` checks that an exact set
+answers random lists exactly, and that a filter cut short, or
+with a bad count, skips no match. The old code passes both, so no
+answer changed. sm2's `test_cg.cc` and dg's column store tests
+prune through the same call. mvcc has no part in it.
 
 ### 2.48 ty searches byte strings one position at a time
 

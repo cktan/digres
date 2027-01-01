@@ -185,8 +185,8 @@ void put_value(std::string &out, std::string_view d, int len) {
   }
 }
 
-/* Read put_str's bytes from the front of in; false if cut short. */
-bool get_str(std::string_view &in, std::string &s) {
+/* View put_str's bytes at the front of in; false if cut short. */
+bool get_view(std::string_view &in, std::string_view &s) {
   if (in.size() < 4) {
     return false;
   }
@@ -194,8 +194,18 @@ bool get_str(std::string_view &in, std::string &s) {
   if (in.size() - 4 < n) {
     return false;
   }
-  s.assign(in.data() + 4, n);
+  s = in.substr(4, n);
   in.remove_prefix(4 + n);
+  return true;
+}
+
+/* Read put_str's bytes from the front of in; false if cut short. */
+bool get_str(std::string_view &in, std::string &s) {
+  std::string_view v;
+  if (!get_view(in, v)) {
+    return false;
+  }
+  s = v;
   return true;
 }
 
@@ -394,11 +404,11 @@ bool filter_may_hold(std::string_view filter, std::string_view k) {
       return true;
     }
     for (uint32_t i = 0; i < n; i++) {
-      std::string e;
-      if (!get_str(in, e)) {
+      std::string_view e;
+      if (!get_view(in, e)) {
         return true;
       }
-      int c = std::string_view(e).compare(k);
+      int c = e.compare(k);
       if (c == 0) {
         return true;
       }
@@ -428,6 +438,30 @@ bool filter_may_hold(std::string_view filter, std::string_view k) {
       }
     }
     return true;
+  }
+  return true;
+}
+
+/*
+ * View the keys of filter, an exact set, in keys, in their order. Returns
+ * false if it is of another kind, or cut short.
+ */
+bool exact_keys(std::string_view filter, std::vector<std::string_view> &keys) {
+  if (filter.empty() || filter_exact != static_cast<uint8_t>(filter[0])) {
+    return false;
+  }
+  filter.remove_prefix(1);
+  uint32_t n;
+  // A key takes 4 bytes or more, its length: no count asks for more memory
+  // than the filter may fill.
+  if (!get_u32(filter, n) || n > filter.size() / 4) {
+    return false;
+  }
+  keys.resize(n);
+  for (std::string_view &k : keys) {
+    if (!get_view(filter, k)) {
+      return false;
+    }
   }
   return true;
 }
@@ -1173,8 +1207,8 @@ int ty_chunk_get(const ty_chunk_t *chunk, uint32_t i, std::string_view &datum) {
 }
 
 /*
- * Whether a chunk may hold a row meeting b; see ty_chunk.h. It copies a
- * key of the filter at a time: if memory runs out, it says it may.
+ * Whether a chunk may hold a row meeting b; see ty_chunk.h. For a list it
+ * makes an array of the filter's keys: if memory runs out, it says it may.
  */
 bool ty_chunk_may_match(const ty_chunk_desc_t &desc, const ty_chunk_stats_t &st,
                         std::string_view filter,
@@ -1207,9 +1241,23 @@ bool ty_chunk_may_match(const ty_chunk_desc_t &desc, const ty_chunk_stats_t &st,
     return false;
   }
   if (b.has_in) {
+    // An exact set is read once for a list, at the first value between the
+    // min and the max, and each such value is then a binary search in it. One
+    // value, as an equality has, reads the set up to its place.
+    std::vector<std::string_view> keys;
+    bool read = b.in.size() < 2, exact = false;
     for (const std::string &k : b.in) {
-      if (may_be_above(st, desc, k, true) && may_be_below(st, desc, k, true) &&
-          filter_may_hold(filter, k)) {
+      if (!may_be_above(st, desc, k, true) ||
+          !may_be_below(st, desc, k, true)) {
+        continue;
+      }
+      if (!read) {
+        exact = exact_keys(filter, keys);
+        read = true;
+      }
+      if (exact ? std::binary_search(keys.begin(), keys.end(),
+                                     std::string_view(k))
+                : filter_may_hold(filter, k)) {
         return true;
       }
     }

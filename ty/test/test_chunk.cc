@@ -1194,6 +1194,98 @@ TEST_CASE("pruning never skips a match") {
   }
 }
 
+// Verify that an exact set answers a list of values exactly, whatever the
+// list's length and order.
+// 1. Build random chunks of short texts, whose keys have many lengths and
+//    are often the start of one another.
+// 2. Make random lists of 0 to 60 values, in no order and with repeats, most
+//    of them in no row.
+// 3. Confirm the chunk may match if, and only if, a row has one of them.
+TEST_CASE("an exact set answers a list exactly") {
+  std::mt19937 rng(11);
+  const ty_chunk_desc_t col = column(type_text);
+  const auto word = [&] {
+    std::string w;
+    for (size_t n = rng() % 5; n > 0; n--) {
+      w.push_back("ab\xC3"[rng() % 3]);
+    }
+    return w;
+  };
+  int yes = 0, no = 0;
+  for (int round = 0; round < 200; round++) {
+    // 1. A random chunk.
+    std::vector<std::string> d;
+    std::set<std::string> keys;
+    for (size_t n = 1 + rng() % 40; n > 0; n--) {
+      const std::string w = word();
+      d.push_back(datum(type_text, w));
+      keys.insert(key(type_text, w));
+    }
+    ty_chunk_built_t b;
+    REQUIRE(ty_chunk_build(col, values(d), b) == 0);
+    REQUIRE(filter_kind(b.filter) == 1);
+    for (size_t len : {0, 1, 2, 3, 8, 60}) {
+      // 2. A random list: a value of a row one time in 50.
+      ty_chunk_bound_t in;
+      in.has_in = true;
+      bool match = false;
+      while (in.in.size() < len) {
+        const std::string k = key(type_text, word());
+        if (keys.contains(k) && 0 != rng() % 50) {
+          continue;
+        }
+        match = match || keys.contains(k);
+        in.in.push_back(k);
+      }
+      // 3. The answer.
+      CHECK(match == ty_chunk_may_match(col, b.stats, b.filter, in));
+      ++(match ? yes : no);
+    }
+  }
+  CHECK(yes > 100);
+  CHECK(no > 100);
+}
+
+// Verify that a filter cut short, or with a bad count, skips no match.
+// 1. A chunk of 20 int4 values, an exact set.
+// 2. Cut the filter at each length: an equality, and a list, of the last
+//    value may match.
+// 3. Give it a count of 2^32 - 1, and one of one key too many: the same.
+TEST_CASE("a filter that is cut short skips no match") {
+  // 1. The chunk.
+  std::vector<std::string> d;
+  for (int i = 0; i < 20; i++) {
+    d.push_back(datum(type_int4, std::to_string(i)));
+  }
+  const ty_chunk_desc_t col = column(type_int4);
+  ty_chunk_built_t b;
+  REQUIRE(ty_chunk_build(col, values(d), b) == 0);
+  REQUIRE(filter_kind(b.filter) == 1);
+  ty_chunk_bound_t list;
+  list.has_in = true;
+  list.in = {key(type_int4, "19"), key(type_int4, "19")};
+  const ty_chunk_bound_t one = equal_to(key(type_int4, "19"));
+  // 2. Each length.
+  for (size_t n = 0; n <= b.filter.size(); n++) {
+    // A copy of its own size, so that a read past it is seen by asan.
+    const std::vector<char> cut(b.filter.begin(), b.filter.begin() + n);
+    const std::string_view f(cut.data(), n);
+    CHECK(ty_chunk_may_match(col, b.stats, f, one));
+    CHECK(ty_chunk_may_match(col, b.stats, f, list));
+  }
+  // 3. Bad counts, for a value of no row.
+  ty_chunk_stats_t st = b.stats;
+  st.max = key(type_int4, "99");
+  list.in = {key(type_int4, "50"), key(type_int4, "51")};
+  CHECK_FALSE(ty_chunk_may_match(col, st, b.filter, list));
+  for (const char *count : {"\xFF\xFF\xFF\xFF", "\0\0\0\x15"}) {
+    std::string f = b.filter;
+    f.replace(1, 4, count, 4);
+    CHECK(ty_chunk_may_match(col, st, f, equal_to(key(type_int4, "50"))));
+    CHECK(ty_chunk_may_match(col, st, f, list));
+  }
+}
+
 // Verify a chunk of short texts and external pointers: plain, a bloom
 // filter of the whole keys' hashes, sorted false, and a cut max that
 // prunes right.

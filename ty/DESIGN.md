@@ -1438,6 +1438,13 @@ indexes, and the key of text needs its collation. ty has neither
 today (`../sm/NEXT.md` section 3). Reading a chunk needs only the
 width and the integer flag, so a reader links no sm and no ICU.
 
+**The filter** is the set of the distinct keys, sorted, if they
+total 4 KB or less, and else a bloom filter. The pruning test
+reads the keys where they lie. An equality reads the set up to
+its value's place. A list of two values or more reads the set
+once into an array of views, and looks up each value with a
+binary search.
+
 **A pointer in place of a value.** A host can keep a large value
 outside the chunk, and put a pointer in its place. ty keeps the
 pointer and hands it back. It reads only the first two bytes and
