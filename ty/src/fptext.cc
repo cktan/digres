@@ -8,91 +8,78 @@
  */
 #include "fptext.h"
 
-#include <errno.h>
+#include <locale.h>
+#include <stdlib.h>
 
 #include <limits>
 #include <system_error>
 
 namespace {
 
-/* True for a byte that a number's text may have, its names included. */
-bool is_number_char(char c) {
-  char lower = (char)(c | 0x20);
+/* The end of the decimal number at p, which has no sign; p if there is none. */
+const char *decimal_end(const char *p) {
+  auto skip_digits = [&p] {
+    while (*p >= '0' && *p <= '9') {
+      p++;
+    }
+  };
 
-  return (c >= '0' && c <= '9') || '.' == c || (lower >= 'a' && lower <= 'z') ||
-         '-' == c || '+' == c || '(' == c || ')' == c || '_' == c;
-}
-
-/* True if a hexadecimal number may begin at s, after its 0x. */
-bool begins_hex(const char *s) {
-  char lower = (char)(*s | 0x20);
-
-  return (*s >= '0' && *s <= '9') || '.' == *s ||
-         (lower >= 'a' && lower <= 'f');
+  skip_digits();
+  if ('.' == *p) {
+    p++;
+    skip_digits();
+  }
+  if ('e' == (*p | 0x20)) {
+    p++;
+    if ('-' == *p || '+' == *p) {
+      p++;
+    }
+    skip_digits();
+  }
+  return p;
 }
 
 /*
- * strtod() of the C locale, for a float of type T, by from_chars().
- * 1. Take the sign: from_chars() takes no +, and a second sign is no number.
- * 2. Find a bound for from_chars(), which does not stop at a NUL. It is the
- *    end of the bytes a number may have, not of the text: a caller reads
- *    many numbers from one long text.
- * 3. Read what follows 0x as hexadecimal. If nothing does, the number is
- *    the 0 before the x.
- * 4. Else read a decimal, or a name.
- * 5. Set errno as strtod() does.
+ * strtod() of the C locale, for a float of type T; STRTO_L is strtod_l or
+ * strtof_l. from_chars() is the faster, and STRTO_L knows the rest.
+ * 1. Take the sign: from_chars() takes no +.
+ * 2. Read a decimal by from_chars(), up to its end: from_chars() does not
+ *    stop at a NUL, and a caller reads many numbers from one long text.
+ *    Skip this for 0x, which would read as the 0 before the x.
+ * 3. Take the value if it is 0 or above the smallest normal number.
+ * 4. Else leave the text to STRTO_L: a hexadecimal number, a name, the
+ *    payload of a NaN, no number, and ERANGE, which depends on how the
+ *    number was rounded.
  */
-template <typename T> T read_fp(const char *s, char **end) {
-  const char *p = s;
-  const char *last;
+template <typename T, T (*STRTO_L)(const char *, char **, locale_t)>
+T read_fp(const char *s, char **end) {
+  // The C locale is built into glibc: this allocates nothing, and cannot fail.
+  static const locale_t c_locale = newlocale(LC_ALL_MASK, "C", (locale_t)0);
   bool neg = '-' == *s;
-  T v = 0;
-  std::from_chars_result r{s, std::errc::invalid_argument};
+  const char *p = neg || '+' == *s ? s + 1 : s;
 
-  // 1. Take the sign.
-  if (neg || '+' == *s) {
-    p++;
+  if (!('0' == p[0] && 'x' == (p[1] | 0x20))) {
+    T v = 0;
+    std::from_chars_result r = std::from_chars(p, decimal_end(p), v);
+
+    if (std::errc() == r.ec && (0 == v || v > std::numeric_limits<T>::min())) {
+      *end = (char *)r.ptr;
+      return neg ? -v : v;
+    }
   }
-  *end = (char *)s;
-  if ('-' == *p) {
-    return 0;
-  }
-  // 2. Find a bound.
-  for (last = p; is_number_char(*last); last++) {
-  }
-  // 3. Read what follows 0x as hexadecimal.
-  if ('0' == p[0] && 'x' == (p[1] | 0x20) && begins_hex(p + 2)) {
-    r = std::from_chars(p + 2, last, v, std::chars_format::hex);
-  }
-  // 4. Else read a decimal, or a name.
-  if (std::errc::invalid_argument == r.ec) {
-    r = std::from_chars(p, last, v);
-  }
-  if (std::errc::invalid_argument == r.ec) {
-    return 0;
-  }
-  // 5. Set errno as strtod() does.
-  *end = (char *)r.ptr;
-  if (std::errc::result_out_of_range == r.ec) {
-    errno = ERANGE;
-    return 0;
-  }
-  if (0 != v && v < std::numeric_limits<T>::min()) {
-    errno = ERANGE;
-  }
-  return neg ? -v : v;
+  return STRTO_L(s, end, c_locale);
 }
 
 } // namespace
 
 /* strtod() of the C locale. */
 double ty_internal::read_fp64(const char *s, char **end) {
-  return read_fp<double>(s, end);
+  return read_fp<double, strtod_l>(s, end);
 }
 
 /* strtof() of the C locale. */
 float ty_internal::read_fp32(const char *s, char **end) {
-  return read_fp<float>(s, end);
+  return read_fp<float, strtof_l>(s, end);
 }
 
 /* printf's %.*e, %.*f or %.*g of the C locale. */

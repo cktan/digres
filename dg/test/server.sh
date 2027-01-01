@@ -5331,6 +5331,7 @@ for c in "'\\x6g'::bytea|invalid hexadecimal digit: \"g\"" \
   "'9223372036854775807 microseconds'::interval(0)|interval out of range" \
   "'x'::interval|invalid input syntax for type interval" \
   "''::interval|invalid input syntax for type interval" \
+  "'PT2.2250738585072012e-308S'::interval|invalid input syntax for type interval" \
   "'2147483648 months'::interval|interval field value out of range" \
   "'9223372036854775808 microseconds'::interval|interval field value out of range" \
   "'178956971 years'::interval|interval out of range" \

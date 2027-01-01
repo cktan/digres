@@ -6,7 +6,8 @@
 -- 2. NaN equals NaN and sorts last; max and min; every compare.
 -- 3. round, ceil, floor, trunc and sign; a tie rounds to the even.
 -- 4. Casts between the floats and the integers.
--- 5. Text out at extra_float_digits 3, 1, 0 and -3, and text in.
+-- 5. Text out at extra_float_digits 3, 1, 0 and -3, and text in; a NaN
+--    keeps the payload in its text.
 -- 6. sqrt, cbrt, exp, ln, log and power, with the cases POSIX leaves open.
 -- 7. width_bucket, in both directions.
 -- 8. The hash: zero and -0 alike, every NaN alike, float4 as float8.
@@ -87,6 +88,12 @@ SELECT ' 1.5 '::float8 AS a, '+Infinity'::float8 AS b, '-inf'::float8 AS c, 'nan
   a  |    b     |     c     |  d  |   e    |  f  | g |  h   | i  | j  
 -----+----------+-----------+-----+--------+-----+---+------+----+----
  1.5 | Infinity | -Infinity | NaN | 1e-320 | 0.5 | 5 | 1000 | -2 | 16
+(1 row)
+
+SELECT float8send('nan(12)'::float8) AS a, float8send('-nan(0x42)'::float8) AS b, float4send('nan(12)'::float4) AS c, 'nan(12)'::float8 = 'NaN'::float8 AS eq;
+         a          |         b          |     c      | eq 
+--------------------+--------------------+------------+----
+ \x7ff800000000000c | \xfff8000000000042 | \x7fc0000c | t
 (1 row)
 
 SELECT sqrt(2::float8) AS a, cbrt(27::float8) AS b, exp(1::float8) AS c, ln(10::float8) AS d, log(100::float8) AS e, power(2::float8, 0.5) AS f, power(0::float8, 0) AS g, power('NaN'::float8, 0) AS h, power(1, 'NaN'::float8) AS i, exp('-Infinity'::float8) AS j, power(-2::float8, 3) AS k, power(2::float8, '-Infinity') AS l;

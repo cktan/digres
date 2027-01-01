@@ -6,7 +6,8 @@
 -- 2. NaN equals NaN and sorts last; max and min; every compare.
 -- 3. round, ceil, floor, trunc and sign; a tie rounds to the even.
 -- 4. Casts between the floats and the integers.
--- 5. Text out at extra_float_digits 3, 1, 0 and -3, and text in.
+-- 5. Text out at extra_float_digits 3, 1, 0 and -3, and text in; a NaN
+--    keeps the payload in its text.
 -- 6. sqrt, cbrt, exp, ln, log and power, with the cases POSIX leaves open.
 -- 7. width_bucket, in both directions.
 -- 8. The hash: zero and -0 alike, every NaN alike, float4 as float8.
@@ -33,6 +34,7 @@ SET extra_float_digits = -3;
 SELECT (1::float8 / 3) AS a, (1::float4 / 3::float4) AS b, 123456789.125::float8 AS c;
 RESET extra_float_digits;
 SELECT ' 1.5 '::float8 AS a, '+Infinity'::float8 AS b, '-inf'::float8 AS c, 'nan'::float8 AS d, '1e-320'::float8 AS e, '.5'::float8 AS f, '5.'::float8 AS g, '1E+3'::float4 AS h, E'\t-2\n'::float8 AS i, '0x10'::float8 AS j;
+SELECT float8send('nan(12)'::float8) AS a, float8send('-nan(0x42)'::float8) AS b, float4send('nan(12)'::float4) AS c, 'nan(12)'::float8 = 'NaN'::float8 AS eq;
 SELECT sqrt(2::float8) AS a, cbrt(27::float8) AS b, exp(1::float8) AS c, ln(10::float8) AS d, log(100::float8) AS e, power(2::float8, 0.5) AS f, power(0::float8, 0) AS g, power('NaN'::float8, 0) AS h, power(1, 'NaN'::float8) AS i, exp('-Infinity'::float8) AS j, power(-2::float8, 3) AS k, power(2::float8, '-Infinity') AS l;
 SELECT width_bucket(5.35::float8, 0.024, 10.06, 5) AS a, width_bucket(-1::float8, 0, 10, 5) AS b, width_bucket(11::float8, 0, 10, 5) AS c, width_bucket(5::float8, 10, 0, 5) AS d, width_bucket(10::float8, 0, 10, 5) AS e, width_bucket('Infinity'::float8, 0, 10, 5) AS f;
 SELECT hashfloat8(0.0::float8) = hashfloat8(-0.0::float8) AS zero, hashfloat8('NaN'::float8) = hashfloat8('-NaN'::float8) AS nan, hashfloat4(1.5::float4) = hashfloat8(1.5::float8) AS widened, hashfloat8(1.5::float8) <> hashfloat8(2.5::float8) AS differs, hashfloat8extended(0.0::float8, 7) = 7 AS seed, (hashfloat8extended(1.5::float8, 0) & 4294967295) = (hashfloat8(1.5::float8)::int8 & 4294967295) AS low32;

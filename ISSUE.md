@@ -3397,53 +3397,63 @@ issue 1.101. Only the test changed.
 
 ### 1.105 Parsing an interval takes quadratic time in the number of fields
 
-**In progress (P2), reproduced 2027-01-01 at `48d0443a`.** The
-fix of 1.106 and 1.107 changes the same lines. Give
-`ty_interval_parse()` a `P` followed by 4,000 copies of `1D`.
-Both versions return 4,000 days. Mean CPU time per parse over
-ten calls rose from 0.077 ms to 15.344 ms with `-O2`.
+**Fixed 2027-01-01 (was P2), reproduced 2027-01-01 at
+`48d0443a`, caused by the fix of 1.99.** `read_fp()` in
+[`fptext.cc`](ty/src/fptext.cc) scanned ahead for the end of the
+number. It accepted every letter, so each field of `P1D1D1D`
+scanned all the fields after it.
 
-`read_fp()` in [`fptext.cc`](ty/src/fptext.cc#L61) scans ahead
-to find the end of the number. It accepts every letter, so
-each call scans all remaining fields, including each `D`.
+**Fix.** The scan stops at the end of the decimal number. The
+fix of 1.106 and 1.107 is the same change.
 
-**What closes it.** Pass the end of the text to the reader
-once per interval. Check that the time grows linearly as the
-number of fields doubles.
+| Fields | Before | After |
+|--:|--:|--:|
+| 1,000 | 0.898 ms | 0.015 ms |
+| 4,000 | 14.2 ms | 0.058 ms |
+| 8,000 | 56.8 ms | 0.115 ms |
+
+**Tests.** `test_fptext.cc` in ty reads an interval of 200,000
+fields and limits its processor time. `select_interval_in.sql` in
+dg reads 4,000 fields and checks the value.
 
 ### 1.106 The interval parser changes which tiny numbers it accepts
 
-**In progress (P3), reproduced 2027-01-01 at `48d0443a`.**
-`ty_interval_parse()` rejects a number if the reader sets
-`ERANGE`. The new reader disagrees with glibc's `strtod()` in
-the C locale in both directions.
+**Fixed 2027-01-01 (was P3), reproduced 2027-01-01 at
+`48d0443a`, caused by the fix of 1.99.** `ty_interval_parse()`
+rejects a number if the reader sets `ERANGE`. The reader and
+glibc's `strtod()` set it for different numbers. So
+`PT0x1p-1023S` failed, which must be 0 seconds, and
+`PT2.2250738585072012e-308S` passed, which must fail.
 
-| Input | Before | After |
-| --- | --- | --- |
-| `PT0x1p-1023S` | 0 seconds | Invalid interval |
-| `PT2.2250738585072012e-308S` | Invalid interval | 0 seconds |
+**Cause.** `ERANGE` depends on whether the number was exact and
+how it was rounded. `std::from_chars()` does not say.
 
-[`fptext.cc`](ty/src/fptext.cc#L80) sets `ERANGE` for every
-subnormal result, even when the value is exact. It misses
-underflow when the value rounds to the smallest normal double.
+**Fix.** `std::from_chars()` reads a decimal, and its value is
+taken if it is 0 or above the smallest normal number. Every other
+text goes to `strtod_l()` or `strtof_l()` with the C locale.
 
-**What closes it.** Match the C locale's range errors for
-both inputs. Add both cases to the interval tests.
+**Speed.** On the optimized library, a read of a decimal takes 10
+to 24 ns, and took 11 to 31. `NaN` takes 16 ns, and took 12. A
+subnormal number takes 162 ns, and took 22.
+
+**Tests.** `test_fptext.cc` compares more numbers near the limits
+with `strtod()` and `strtof()`, and now compares the value of a
+number out of range too. dg has both inputs, in
+`select_interval_in.sql` and `server.sh`.
 
 ### 1.107 The float reader loses numeric NaN payloads
 
-**In progress (P3), reproduced 2027-01-01 at `48d0443a`.** A NaN
-payload is the data in the low bits of a NaN. For `nan(12)`,
-`ty_fp64_parse()` consumes all seven bytes but returns
-`0x7ff8000000000000`. It returned `0x7ff800000000000c` before.
+**Fixed 2027-01-01 (was P3), reproduced 2027-01-01 at
+`48d0443a`, caused by the fix of 1.99.** A NaN payload is the
+data in the low bits of a NaN. `ty_fp64_parse()` of `nan(12)`
+returned `0x7ff8000000000000`, and must return
+`0x7ff800000000000c`. `std::from_chars()` drops the payload.
 
-`std::from_chars()` in [`fptext.cc`](ty/src/fptext.cc#L69)
-discards the payload on this platform. The comparison in
-[`test_fptext.cc`](ty/test/test_fptext.cc#L42) treats all
-NaNs alike, so it misses the change.
+**Fix.** A name goes to `strtod_l()`: see 1.106.
 
-**What closes it.** Preserve the payload as glibc does in the
-C locale. Compare the bits for `nan(12)` and `-nan(0x42)`.
+**Tests.** `test_fptext.cc` now compares the bits of a NaN, with
+and without a payload. `select_float.sql` in dg checks the bytes
+that `float8send()` and `float4send()` give.
 
 ## 2. Costs to profile
 
