@@ -10345,6 +10345,30 @@ the same port.
 
 **Test.** `dg/test/free_port.sh`, a stage of `make test`.
 
+### dg issue 149: a test can read the output of an earlier session
+
+**In progress 2027-01-01 (P3), found at `b8c66988`** by a run of
+the full suite. `dg/test/toast_latest.sh` failed: `toast, key
+share: B has not read the row`, and then `got '2|f'`. Only the
+test is wrong.
+
+**Cause.** `held_start()` of `dg/test/server.sh` starts a psql in
+the background, and the shell there empties the session's output
+file. The test uses the names `tl_h1` and `tl_h2` in two rounds.
+
+1. The second round starts `tl_h1`. Its output file still has the
+   line `held` of the first round.
+2. `held_wait()` finds that line, and returns at once.
+3. B starts before `tl_h1` and `tl_h2` have their advisory locks,
+   and does not wait for them.
+
+In the failed run, B's session had a lower pid than both. In a
+run that passes, B's is the highest.
+
+**Reproduction.** A script with the same redirections, on the
+disk of the tests, while 8 processes write and sync: 2 of 400
+rounds read the old line. With no load on the disk, none did.
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
