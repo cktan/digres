@@ -789,6 +789,9 @@ struct db_t {
    */
   std::function<void()> test_before_xact_wait;
 
+  /* Test hook, as test_before_commit, for the drop of a column family. */
+  std::function<rocksdb::Status()> test_before_cf_drop;
+
   /* Test hook: called by xct_fail_retryable before it aborts. */
   std::function<void()> test_in_fail_retryable;
 

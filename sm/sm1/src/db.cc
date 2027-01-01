@@ -1112,34 +1112,48 @@ int db_create_store_cf(db_t *db, uint64_t storeid, sm1::session_t *owner,
 /*
  * Drop store.<storeid> and unregister its handle. With gone, *gone is
  * set once the handle's last copy is destroyed; it stays empty if the
- * store was already gone.
+ * store was already gone, or if another thread is dropping it.
+ * 1. Take the store out of the map, under store_mu. It comes first, so a
+ *    store in the map is never one RocksDB has dropped.
+ * 2. Drop the column family with no lock held: RocksDB writes and syncs
+ *    its manifest, and lookups of other stores go on meanwhile.
+ * 3. Remove the store's file sets. After a crash before this, the open
+ *    removes them.
+ * 4. Our copy of the handle goes as we return. The handle goes with its
+ *    last copy: a sweep, statistics or a session may hold one, with no
+ *    lock.
  */
 int db_drop_store_cf(db_t *db, uint64_t storeid,
                      std::shared_ptr<std::atomic<bool>> *gone) {
-  // Hold store_mu exclusively while dropping.
-  std::unique_lock<std::shared_mutex> guard(db->store_mu);
-  // Look up storeid's handle.
-  auto it = db->stores.find(storeid);
-  // Already gone: nothing to do.
-  if (it == db->stores.end()) {
-    return 0;
+  store_t st;
+  {
+    // Hold store_mu exclusively while taking the store out of the map.
+    std::unique_lock<std::shared_mutex> guard(db->store_mu);
+    auto it = db->stores.find(storeid);
+    // Already gone: nothing to do.
+    if (it == db->stores.end()) {
+      return 0;
+    }
+    st = std::move(it->second);
+    // It goes whether the drop below succeeds or not.
+    db->stores.erase(it);
+    // Sessions read their handles again, before this one goes.
+    db->stores_version.fetch_add(1, std::memory_order_release);
   }
-  // Drop the store's column family, and stop counting its memtables.
-  store_t st = it->second;
   if (gone && st.hold) {
     *gone = st.hold->gone;
   }
+  // Stop counting the store's memtables.
   const std::string name = st.cf->GetName();
   (st.owner ? db->tmp_listener : db->listener.get())->remove(name);
-  rocksdb::Status s = st.rdb->DropColumnFamily(st.cf);
-  // Sessions read their handles again, before this one goes.
-  db->stores_version.fetch_add(1, std::memory_order_release);
-  // Unregister it either way. The handle goes with its last copy: a
-  // sweep, statistics or a session may hold one, with no lock.
-  db->stores.erase(it);
-  // Its file sets go with it, outside store_mu; after a crash before
-  // this, the open removes them.
-  guard.unlock();
+  rocksdb::Status s;
+  // Let a test stall or fail the drop.
+  if (db->test_before_cf_drop) {
+    s = db->test_before_cf_drop();
+  }
+  if (s.ok()) {
+    s = st.rdb->DropColumnFamily(st.cf);
+  }
   if (s.ok()) {
     fileset_drop_store(db, st.rdb, storeid);
   }

@@ -21,6 +21,7 @@
 
 #include <stdio.h>
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <future>
@@ -884,6 +885,126 @@ TEST_CASE("a drop under the caller's lock deletes its files before "
   CHECK_FALSE(any_exists(files));
   CHECK(db_store(f.db(), ustoreid).cf == nullptr);
   holder.join();
+  sm1::closedb(s);
+}
+
+TEST_CASE("a store's drop holds up no other store") {
+  // Verify that while RocksDB drops a column family, sessions look up
+  // and make other stores (ISSUE.md 2.36).
+  // 1. Make store U. Stall the next column family's drop.
+  // 2. Drop U, and wait until its drop is in RocksDB's hands.
+  // 3. On a thread, a new session reads store 1, makes a store, writes
+  //    it, and finds no store U. All of it ends, U's drop stalled.
+  // 4. Let the drop go: U's files are gone.
+  gc_fixture_t f;
+  sm1::session_t *s = f.open();
+  commit_put(s, "k", "v");
+  const uint64_t u = flushed_store(f, s);
+  const std::vector<std::string> files = sst_files(f.db(), u);
+  // 1.
+  std::promise<void> begun, go;
+  std::shared_future<void> gone = go.get_future().share();
+  std::atomic<int> drops{0};
+  f.db()->test_before_cf_drop = [&, gone] {
+    if (0 == drops.fetch_add(1)) {
+      begun.set_value();
+      gone.wait();
+    }
+    return rocksdb::Status::OK();
+  };
+  // 2. finish_drops drops it, or the GC worker, if it is first.
+  drop_locked(s, u);
+  std::future<int> dropped =
+      std::async(std::launch::async, [&] { return sm1::finish_drops(s); });
+  begun.get_future().wait();
+  // 3.
+  std::future<bool> others = std::async(std::launch::async, [&] {
+    sm1::session_t *o = f.open();
+    bool ok = sm1::begin(o, sm1::xctlevel_t::read_committed) == 0;
+    std::string_view data;
+    ok = ok && sm1::read(o, g_store, "k", data) == 0 && data == "v";
+    uint64_t made = 0;
+    ok =
+        ok && sm1::mkstore(o, made) == 0 && sm1::insert(o, made, "a", "1") == 0;
+    ok = ok && sm1::commit(o) == 0 && !db_store(f.db(), u).cf;
+    return sm1::closedb(o) == 0 && ok;
+  });
+  CHECK(std::future_status::ready == others.wait_for(std::chrono::seconds(5)));
+  CHECK(any_exists(files));
+  // 4.
+  go.set_value();
+  CHECK(others.get());
+  CHECK(dropped.get() == 0);
+  CHECK_FALSE(any_exists(files));
+  f.db()->test_before_cf_drop = nullptr;
+  sm1::closedb(s);
+}
+
+TEST_CASE("finish_drops waits for a drop the GC has begun") {
+  // Verify finish_drops returns only once the files are gone, though the
+  // GC took the store out of the map first, and is not done with it
+  // (../GC.md §6).
+  // 1. Make store U, stall the next column family's drop, and drop U.
+  // 2. A GC run begins U's drop, and stalls.
+  // 3. S calls finish_drops, which waits.
+  // 4. Let the GC go: finish_drops returns, and U's files are gone.
+  gc_fixture_t f;
+  sm1::session_t *s = f.open();
+  const uint64_t u = flushed_store(f, s);
+  const std::vector<std::string> files = sst_files(f.db(), u);
+  // 1.
+  std::promise<void> begun, go;
+  std::shared_future<void> gone = go.get_future().share();
+  std::atomic<int> drops{0};
+  f.db()->test_before_cf_drop = [&, gone] {
+    if (0 == drops.fetch_add(1)) {
+      begun.set_value();
+      gone.wait();
+    }
+    return rocksdb::Status::OK();
+  };
+  drop_locked(s, u);
+  // 2. This run, or the worker's, if it is first.
+  std::future<void> gc =
+      std::async(std::launch::async, [&] { gc_run_once(f.db()); });
+  begun.get_future().wait();
+  // 3.
+  std::future<int> done =
+      std::async(std::launch::async, [&] { return sm1::finish_drops(s); });
+  CHECK(std::future_status::timeout ==
+        done.wait_for(std::chrono::milliseconds(300)));
+  CHECK(any_exists(files));
+  // 4.
+  go.set_value();
+  CHECK(done.get() == 0);
+  CHECK_FALSE(any_exists(files));
+  gc.get();
+  CHECK(drops.load() == 1);
+  f.db()->test_before_cf_drop = nullptr;
+  sm1::closedb(s);
+}
+
+TEST_CASE("a drop that fails takes the store out of the map") {
+  // Verify a column family RocksDB does not drop is reported, and is no
+  // store of the database's any more; the next open drops it.
+  // 1. Make store U. Fail its drop: db_drop_store_cf() says so.
+  // 2. U is not found, and another store is read and written.
+  gc_fixture_t f;
+  sm1::session_t *s = f.open();
+  const uint64_t u = flushed_store(f, s);
+  // 1.
+  f.db()->test_before_cf_drop = [] {
+    return rocksdb::Status::IOError("injected");
+  };
+  CHECK(db_drop_store_cf(f.db(), u) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_IO);
+  f.db()->test_before_cf_drop = nullptr;
+  // 2.
+  CHECK(nullptr == db_store(f.db(), u).cf);
+  commit_put(s, "k", "v");
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  CHECK(get(s, g_store, "k") == "v");
+  REQUIRE(sm1::commit(s) == 0);
   sm1::closedb(s);
 }
 

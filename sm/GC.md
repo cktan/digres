@@ -475,9 +475,12 @@ the caller broke its promise.
 - **A store made and aborted** is dropped by the abort or the
   rollback, and never reaches this queue.
 
-`db_drop_store_cf()` drops the CF and takes the store out of
-`db_t::stores` either way. A failed drop is logged, and the
-orphan sweep catches the CF.
+`db_drop_store_cf()` takes the store out of `db_t::stores` under
+`store_mu`, and then drops the CF with no lock held (DBMGR.md
+§7.6). A failed drop is logged, and the orphan sweep catches the
+CF. Two threads can drop one store: the GC worker, and
+`finish_drops`. The second finds no store and drops nothing.
+`finish_drops` then waits for the `gone` flag below.
 
 **When the files go.** RocksDB keeps a dropped CF's files until
 its last handle is destroyed, and the last copy of `store_t`
@@ -887,7 +890,9 @@ Paths are relative to `sm1/`.
   caller's lock deletes its files before `finish_drops` returns,
   past an idle session's cache and an older snapshot, and one
   rolled back to a savepoint stays. Such a drop does not wait for
-  a sweep. The sweep deletes
+  a sweep, but waits for one the GC has begun. A drop that stalls
+  in RocksDB holds up no lookup or creation of another store. The
+  sweep deletes
   records only once every version is stamped, leaves every
   committed row readable, keeps records a snapshot may need, and
   starts past its threshold. A cursor from before the pass holds

@@ -794,6 +794,11 @@ work. So a session keeps its own handles:
   order in `db_create_store_cf()`, and in `db_drop_store_cf()`
   before the handle goes. A reader loads it with acquire order,
   and takes no lock.
+- **RocksDB makes and drops a column family outside `store_mu`**,
+  as it syncs its manifest. A new store enters the map after it
+  is made, and a dropped one leaves the map before its drop. So a
+  store in the map always has its column family, and lookups of
+  other stores do not wait.
 - **A session keeps the handles it read.**
   `session_t::store_handles` maps a storeid to a `store_t` and
   the version it was read at. `session_store()` returns a
