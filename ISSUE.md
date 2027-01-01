@@ -3130,7 +3130,7 @@ delete `sm_idx_scan_seek()`.
 
 ### 1.94 A session can abort another session's prepared transaction
 
-**Open (P3), found 2026-12-31 by a review of `sm/` at `aa62cf48`,
+**In progress (P3), found 2026-12-31 by a review of `sm/` at `aa62cf48`,
 reproduced in rel.** digres calls no `sm_prepare()`. A session
 remembers only the gid of its prepared transaction, in
 [`xct.cc`](sm/sm1/src/xct.cc):
