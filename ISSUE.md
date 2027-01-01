@@ -3272,6 +3272,35 @@ with the other library was made.
 as sm3's does, and repeat the 60 runs. If the race still shows,
 it is RocksDB's own: move this issue to the RocksDB section.
 
+### 1.103 A year and a day of the year overflow an `int` in the date parser
+
+**Open (P3), found 2026-12-31 by a review of the date and time
+code, under the undefined behavior sanitizer.** The parser reads
+`YYYY.DDD` as a year and a day of the year. `ValidateDate()` adds
+the day to the Julian day of 1 January in an `int`
+([`dtparse.cc`](ty/src/dtparse.cc#L1948), line 1948). For the
+year 5874898 that day is 2147483494, so each day of the year from
+154 on overflows:
+
+```sql
+select '5874898.154'::date;
+select '5874898.265'::timestamp;
+```
+
+The answer is right today: both are out of range, as in
+PostgreSQL. No other year was seen to overflow. PostgreSQL
+compiles the same line with `-fwrapv`, and
+[`ty/Makefile`](ty/Makefile) does not, so a new compiler may
+change the answer. `to_char()` had the same kind of fault (issue
+1.98).
+
+**What closes it.** Add in `int64_t`, and report a day that does
+not fit an `int` as out of range. Or add `-fwrapv` to ty's flags,
+after a benchmark of its loops, which also covers the other code
+that ty took from PostgreSQL. A test on the two texts above
+passes today: only the sanitizer sees the fault, and no make
+target builds ty with it.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
