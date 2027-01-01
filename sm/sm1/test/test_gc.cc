@@ -14,6 +14,7 @@
 
 #include "db.h"
 #include "session.h"
+#include "sm0_defer.h"
 #include "sm1.h"
 #include "sm_sys.h"
 #include "version.h"
@@ -1141,7 +1142,8 @@ TEST_CASE("a drop waits for no CF:txn sweep") {
   // 3. S drops U and calls finish_drops: both return, and U and its
   //    files are gone, while the sweep is still open.
   // 4. The sweep goes on and passes over U: its pass completes, and
-  //    flips the read epoch.
+  //    flips the read epoch. A failed step lets the worker go too, and
+  //    waits for it, as its hook uses this test's variables.
   gc_fixture_t f;
   gc_stop(f.db());
   sm1::session_t *s = f.open();
@@ -1149,38 +1151,45 @@ TEST_CASE("a drop waits for no CF:txn sweep") {
   std::vector<std::string> files = sst_files(f.db(), ustoreid);
   f.db()->purges.push(ustoreid, 0, "k");
 
-  // 2. The run stops in the sweep.
+  const uint64_t epoch = f.db()->read_epoch.load();
   std::promise<void> in_sweep, go_on;
   bool fired = false;
-  f.db()->test_gc_in_sweep = [&] {
-    if (!fired) {
-      fired = true;
-      in_sweep.set_value();
-      go_on.get_future().wait();
-    }
-  };
-  f.db()->txn_sweep_records = 0;
-  const uint64_t epoch = f.db()->read_epoch.load();
-  idle_worker(f.db());
-  gc_kick(f.db());
-  REQUIRE(in_sweep.get_future().wait_for(std::chrono::seconds(10)) ==
-          std::future_status::ready);
+  std::future<bool> drop;
+  {
+    // However this block ends, let the worker go and wait for it.
+    defer {
+      go_on.set_value();
+      gc_stop(f.db());
+      f.db()->test_gc_in_sweep = nullptr;
+    };
 
-  // 3. The drop ends while the sweep is open.
-  std::future<bool> drop = std::async(std::launch::async, [&] {
-    return sm1::begin(s, sm1::xctlevel_t::repeatable_read) == 0 &&
-           sm1::rmstore(s, ustoreid, true) == 0 && sm1::commit(s) == 0 &&
-           sm1::finish_drops(s) == 0;
-  });
-  CHECK(drop.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
-  CHECK(db_store(f.db(), ustoreid).cf == nullptr);
-  CHECK_FALSE(any_exists(files));
+    // 2. The run stops in the sweep.
+    f.db()->test_gc_in_sweep = [&] {
+      if (!fired) {
+        fired = true;
+        in_sweep.set_value();
+        go_on.get_future().wait();
+      }
+    };
+    f.db()->txn_sweep_records = 0;
+    idle_worker(f.db());
+    gc_kick(f.db());
+    REQUIRE(in_sweep.get_future().wait_for(std::chrono::seconds(10)) ==
+            std::future_status::ready);
 
-  // 4. The sweep goes on to its end.
-  go_on.set_value();
+    // 3. The drop ends while the sweep is open.
+    drop = std::async(std::launch::async, [&] {
+      return sm1::begin(s, sm1::xctlevel_t::repeatable_read) == 0 &&
+             sm1::rmstore(s, ustoreid, true) == 0 && sm1::commit(s) == 0 &&
+             sm1::finish_drops(s) == 0;
+    });
+    CHECK(drop.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    CHECK(db_store(f.db(), ustoreid).cf == nullptr);
+    CHECK_FALSE(any_exists(files));
+  }
+
+  // 4. The sweep went on to its end.
   CHECK(drop.get());
-  gc_stop(f.db());
-  f.db()->test_gc_in_sweep = nullptr;
   CHECK(f.db()->read_epoch.load() > epoch);
   sm1::closedb(s);
 }

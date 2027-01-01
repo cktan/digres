@@ -3345,22 +3345,22 @@ text.
 
 ### 1.104 The store drop test can hang if the sweep starts late
 
-**In progress (P3), reproduced twice on 2026-12-31 at `f864203c`.**
-The test for the drop delay in issue 1.101 can hang after
-`REQUIRE` fails in [`test_gc.cc`](sm/sm1/test/test_gc.cc#L1166).
+**Fixed 2026-12-31 (was P3), reproduced twice on 2026-12-31 at
+`f864203c`.** The test for the drop delay in issue 1.101 could
+hang after `REQUIRE` failed in
+[`test_gc.cc`](sm/sm1/test/test_gc.cc). The test waits 10 s for
+the sweep to start. On timeout, `REQUIRE` ended the test before
+it signaled `go_on` or joined the worker. The test destroyed the
+variables that the worker's hook still used.
 
-1. Delay the GC worker for 11 s just before it calls
-   `test_gc_in_sweep()` in [`gc.cc`](sm/sm1/src/gc.cc#L483).
-2. Run the debug test `a drop waits for no CF:txn sweep`.
+**Fix.** A scope guard signals `go_on`, joins the worker and
+removes the hook, however the steps before it end. The variables
+that the hook uses outlive the guard.
 
-The test waits 10 s for `in_sweep`. On timeout, `REQUIRE` ends
-the test before it signals `go_on` or joins the worker. The
-test destroys both promises and `fired` while the hook still
-holds references to them. An external timeout stopped both runs.
-
-**What closes it.** Use a scope guard to signal `go_on` and
-join the worker before the captured variables go out of scope.
-With the delay, the test must report the failure and exit.
+**Checked by hand.** With a delay of 11 s before the hook in
+[`gc.cc`](sm/sm1/src/gc.cc), the old test hangs. The new one
+reports the failure and exits. It still fails on the code before
+issue 1.101. Only the test changed.
 
 ## 2. Costs to profile
 
