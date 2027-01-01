@@ -4071,7 +4071,7 @@ write. Test lengths 11, 12 and 13 with and without a trailing
 
 ### 1.125 sm1: erasing a pending key can write to a dropped column family
 
-**Open (P1), found 2027-01-01 with issue 1.121, reproduced at
+**In progress (P1), found 2027-01-01 with issue 1.121, reproduced at
 `2a4033c5`.** After a commit, `fileset_committed()` in
 [`fileset.cc`](sm/sm1/src/fileset.cc) calls `pending_erase()`. It
 looks each store up, then writes a `Delete` to it.
