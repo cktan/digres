@@ -3260,7 +3260,7 @@ another host of sm would meet this. With `de_DE.utf8`,
 
 ### 1.100 A scenario with no expected transcript passes
 
-**Open (P3), found 2026-12-31 while fixing issue 1.88.** `make
+**In progress (P3), found 2026-12-31 while fixing issue 1.88.** `make
 scenarios` in `sm/sm1` passes a new script that has no file in
 `mvcc/good/`. The log shows only `diff: ... No such file or
 directory`, and the run ends with "scripts match". A forgotten or
