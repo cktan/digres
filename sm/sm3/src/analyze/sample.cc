@@ -43,9 +43,10 @@ constexpr uint64_t page_bytes = 8192;
 /*
  * The rows a keyed sample reads, as a multiple of the rows it keeps:
  * the slots cannot be made short, as sm1's size estimates place their
- * ends to a data block, so it reads more of them.
+ * ends to a data block, so it reads more of them. For rows of 1.6 KB it
+ * reads about the 300 pages for each unit of target that PostgreSQL does.
  */
-constexpr uint64_t keyed_read_factor = 3;
+constexpr uint64_t keyed_read_factor = 5;
 
 /* The slots of a keyed table's bytes a pilot reads first. */
 constexpr uint64_t pilot_slots = 30;
@@ -128,50 +129,6 @@ int read_runs(sm3::table_t *table, uint64_t n, const std::vector<run_t> &runs,
     }
   }
   return 0;
-}
-
-/*
- * k more slots of 0..slots-1, none in chosen, drawn uniformly and
- * sorted. When they are most of what is left, what is left is
- * listed and drawn from; otherwise a draw that hits a slot taken is
- * drawn again, which takes under two draws a slot on average.
- * Returns 0, or -1 if an interrupt stops it.
- */
-int more_slots(uint64_t slots, const std::unordered_set<uint64_t> &chosen,
-               uint64_t k, std::mt19937_64 &rng, std::vector<uint64_t> &out) {
-  out.clear();
-  if ((chosen.size() + k) * 2 > slots) {
-    // Few slots: the budget bounds them, so listing them is cheap.
-    std::vector<uint64_t> left;
-    for (uint64_t s = 0; s < slots; s++) {
-      if (0 != sm3::analyze_check_stop()) {
-        return -1;
-      }
-      if (!chosen.count(s)) {
-        left.push_back(s);
-      }
-    }
-    if (0 != sm3::floyd_or_stop(left.size(), k, rng, out)) {
-      return -1;
-    }
-    for (uint64_t &i : out) {
-      i = left[i];
-    }
-    return 0;
-  }
-  std::unordered_set<uint64_t> drawn;
-  std::uniform_int_distribution<uint64_t> d(0, slots - 1);
-  while (drawn.size() < k) {
-    if (0 != sm3::analyze_check_stop()) {
-      return -1;
-    }
-    uint64_t s = d(rng);
-    if (!chosen.count(s)) {
-      drawn.insert(s);
-    }
-  }
-  out.assign(drawn.begin(), drawn.end());
-  return sm3::analyze_sort(out, std::less<uint64_t>());
 }
 
 /*
@@ -317,15 +274,15 @@ int sample_by_key(sm3::table_t *table, uint64_t want, std::mt19937_64 &rng,
     out.live_rows = static_cast<double>(out.rows_read);
     out.runs = s;
   } else {
-    // 3. More slots by Floyd until the rows read are target_rows,
+    // 3. More slots, spread evenly, until the rows read are target_rows,
     // while the budget lasts, as many as the rows a slot says.
     while (out.rows_read < target_rows && chosen.size() < max_slots) {
       uint64_t more = static_cast<uint64_t>(std::ceil(
           1.2 * static_cast<double>(target_rows - out.rows_read) / per_slot()));
-      if (0 !=
-          more_slots(s, chosen,
-                     std::clamp<uint64_t>(more, 1, max_slots - chosen.size()),
-                     rng, next)) {
+      if (0 != sm3::more_slots(
+                   s, chosen,
+                   std::clamp<uint64_t>(more, 1, max_slots - chosen.size()),
+                   rng, next)) {
         return -1;
       }
       chosen.insert(next.begin(), next.end());
@@ -407,6 +364,40 @@ int floyd_or_stop(uint64_t n, uint64_t k, std::mt19937_64 &rng,
     return -1;
   }
   return analyze_sort(out, std::less<uint64_t>());
+}
+
+/*
+ * The spread draw of slots; see analyze.h.
+ * 1. Number the slots left, those not in chosen, in order.
+ * 2. Cut the numbers into k parts of the same size, to one.
+ * 3. Draw a number uniformly from each part.
+ * 4. Turn it into its slot, past the chosen ones before it.
+ */
+int more_slots(uint64_t slots, const std::unordered_set<uint64_t> &chosen,
+               uint64_t k, std::mt19937_64 &rng, std::vector<uint64_t> &out) {
+  out.clear();
+  std::vector<uint64_t> taken(chosen.begin(), chosen.end());
+  if (0 != analyze_sort(taken, std::less<uint64_t>())) {
+    return -1;
+  }
+  const uint64_t left = slots - taken.size();
+  // The first number of part i, in 128 bits as the product can pass 64.
+  auto part = [&](uint64_t i) {
+    return static_cast<uint64_t>(static_cast<unsigned __int128>(left) * i / k);
+  };
+  size_t before = 0;
+  for (uint64_t i = 0; i < k; i++) {
+    if (0 != analyze_check_stop()) {
+      return -1;
+    }
+    std::uniform_int_distribution<uint64_t> d(part(i), part(i + 1) - 1);
+    const uint64_t n = d(rng);
+    while (before < taken.size() && taken[before] <= n + before) {
+      before++;
+    }
+    out.push_back(n + before);
+  }
+  return 0;
 }
 
 namespace {

@@ -7514,11 +7514,11 @@ the run before.
 
 ### dg issue 96: a range of a clustered column is estimated badly
 
-**In progress for a row store table with a primary key (P3).
-Fixed for a column store table on 2026-12-21, and for a row store
-table with no primary key on 2026-12-25.** The planner's estimate
-of a range can be far from the true rows, for a column that grows
-with the row number.
+**Fixed 2027-01-01 (was P3): for a column store table on
+2026-12-21, for a row store table with no primary key on
+2026-12-25, and with one on 2027-01-01.** The planner's estimate
+of a range could be far from the true rows, for a column that
+grows with the row number.
 
 **Reproduction.** Make a table of 3,000,000 rows with a column
 that grows at a rate that changes every 10,000 rows. Run `ANALYZE`
@@ -7542,11 +7542,10 @@ this size.
 **The fix.** Each row group stores 30 random rows, and `ANALYZE`
 samples those of every row group
 ([`sm/COLSTATS_PLAN.md`](sm/COLSTATS_PLAN.md)). A row store's run
-is now 512 bytes of rows, not 8 KB. A table with a primary key
-now reads three times the rows that its sample keeps
+is now 512 bytes of rows, not 8 KB
 ([`sm/STATISTICS.md`](sm/STATISTICS.md#94-the-sample) §9.4).
 
-**What is left.** Measured on 2026-12-25 on a release build, with
+**Measured** on 2026-12-25 on a release build, with
 warm caches, with and without a primary key:
 
 | Row store table | 5th percentile | Median | 95th percentile | `ANALYZE` |
@@ -7556,21 +7555,43 @@ warm caches, with and without a primary key:
 | primary key, before | 0.12 | 0.62 | 3.09 | 83 ms |
 | primary key, fixed | 0.28 | 0.95 | 2.13 | 239 ms |
 
-A slot of a keyed table cannot be shorter than a data block, and
-each slot costs a search for its ends. Reading ten times the rows
-gave 0.44 and 1.62, at 600 ms.
+**The fix for a primary key.** A slot of a keyed table cannot be
+shorter than a data block, so its sample has few slots, and slots
+drawn at random leave gaps. Two changes close it, once the slots
+became cheap to place (1.110):
 
-**What closes it.** A cheaper way to place the slots of a keyed
-table, or a finer one. Since 2027-01-01 the slots are cheaper to
-place (1.110), so a sample can read more of them in the same
-time. That is not done, and the table above is from before.
+1. The slots left are cut into equal parts, and one is drawn from
+   each (`more_slots()` in
+   [`sample.cc`](sm/sm3/src/analyze/sample.cc)).
+2. The sample reads five times the rows it keeps, where it read
+   three.
+
+Measured on 2027-01-01 on a table made as in the reproduction,
+with its own rates, 8 runs of `ANALYZE`, on a release build. The
+digres rows are the median of 3 such measures:
+
+| System | 5th percentile | Median | 95th percentile | `ANALYZE` |
+| --- | --- | --- | --- | --- |
+| primary key, before | 0.34 | 0.90 | 1.94 | 65 ms |
+| primary key, fixed | 0.63 | 0.99 | 1.45 | 79 ms |
+| PostgreSQL 18.6, which reads the whole table | 0.76 | 1.00 | 1.33 | 118 ms |
+
+Even slots alone, at three times the rows, gave 0.58 and 1.60.
+Random slots at ten times gave 0.55 and 1.64, in 100 ms.
+
+**What stays.** The distinct values of such a column are still
+far too low: 2,200 recorded of 30,000, in the same table. The
+rows of one slot repeat the same few values
+([`ROWSTORE_STATS_PLAN.md`](ROWSTORE_STATS_PLAN.md)).
 
 **Tests.** `sm/sm3/test/test_colstore.cc`, "ANALYZE's histogram of
 a clustered column has no gap", and the ranges of
 `dg/test/estimate_drift.sh`. For a row store,
 `sm/sm3/test/test_sample.cc`, "a sample without a primary key
-leaves few gaps" and "a keyed table's sample reads three times
-the rows it keeps".
+leaves few gaps", "a keyed table's sample is spread evenly over
+the table" and "more slots are spread evenly, and none is drawn
+twice". rel and dg cannot express it: an `ANALYZE` there draws
+from a new seed each time.
 ### dg issue 97: a failed seal retry can discard a commit's count later
 
 **Closed 2026-12-25 (was P3).** After both attempts of a seal

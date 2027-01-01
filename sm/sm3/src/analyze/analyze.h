@@ -19,6 +19,7 @@
 #include <random>
 #include <span>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace sm3 {
@@ -148,13 +149,13 @@ struct sample_t {
  *
  * A table with a primary key has its slots in key order instead
  * (../ROWSTORE.md §2.6): each a page's share of its bytes, the
- * rows between the keys at its two ends (tbl_keys_at), chosen by
- * Floyd's algorithm as runs are, after a pilot of a few that
- * measures the rows a slot. It reads three times the rows it keeps,
- * within the budget. Its rows are estimated as the rows
- * read per byte the slots read span, by sm1's estimate, times the
- * bytes of all of them: a slot spans whole data blocks, as the
- * estimate resolves its ends, not a page's share exactly.
+ * rows between the keys at its two ends (tbl_keys_at), one drawn
+ * from each of equal parts of the table, after a pilot of a few, by
+ * Floyd's algorithm, that measures the rows a slot. It reads five
+ * times the rows it keeps, within the budget. Its rows are estimated as the
+ * rows read per byte the slots read span, by sm1's estimate, times the bytes of
+ * all of them: a slot spans whole data blocks, as the estimate resolves its
+ * ends, not a page's share exactly.
  *
  * A column store table's sample is of the rows its row groups store for
  * it instead (../COLSTATS_PLAN.md §3): live_rows is exact, runs is the
@@ -176,6 +177,16 @@ std::vector<uint64_t> floyd(uint64_t n, uint64_t k, std::mt19937_64 &rng);
  */
 int floyd_or_stop(uint64_t n, uint64_t k, std::mt19937_64 &rng,
                   std::vector<uint64_t> &out);
+
+/*
+ * k more slots of 0..slots-1, none in chosen, spread evenly: one drawn
+ * uniformly from each of k equal parts of the slots left, into out,
+ * sorted. At least k are left. Slots drawn far and wide at random leave
+ * gaps in the histogram of a column that follows the rows' order. Returns
+ * 0, or -1 if an interrupt stops it.
+ */
+int more_slots(uint64_t slots, const std::unordered_set<uint64_t> &chosen,
+               uint64_t k, std::mt19937_64 &rng, std::vector<uint64_t> &out);
 
 /*
  * The statistics of one column or expression, from its values over a

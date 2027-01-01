@@ -335,8 +335,9 @@ page's worth, as PostgreSQL's block is.
   to a data block or so, with no row read and no flush
   (`sm2::rel_keys_at`).
 - A pilot of 30 slots gives the rows a slot; slots are then
-  drawn at random within the same budget as runs, until they
-  give three times the rows wanted, and read in key order
+  drawn, one from each of equal parts of the table, within the
+  same budget as runs, until they give five times the rows
+  wanted, and read in key order
   through one forward cursor that seeks each slot's start. A
   table the budget covers is read whole.
 - The rows read over the bytes the slots span gives the row
@@ -1188,10 +1189,13 @@ A table with a primary key is sampled so:
    slots. A table the budget covers is read whole, by one scan
    that keeps every row in the reservoir's draw, and counted
    exactly.
-4. **Draw more slots** until the rows read are three times the
+4. **Draw more slots** until the rows read are five times the
    rows wanted, while the budget lasts. A slot cannot be made
    shorter than a data block, so the sample reads more slots to
-   spread over the table (dg issue 96). They are read through
+   spread over the table. `more_slots()` cuts the slots left
+   into equal parts, and draws one from each: slots drawn at
+   random leave gaps in the histogram of a column that follows
+   the key (dg issue 96). They are read through
    one forward cursor in key order, which seeks each slot's
    start.
 5. **Count the rows.** The row count is the rows read per byte

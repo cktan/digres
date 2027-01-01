@@ -1,12 +1,12 @@
 # Plan for approximate rowstore statistics
 
-**Start with a cheaper ANALYZE.** Then improve the planner's
-row estimate between analyses. Measure the remaining cost
-before adding work to a bulk load or maintaining sketches.
+**The cheaper ANALYZE is built**, and its samples are spread
+evenly over the table. What is left is the planner's row
+estimate between analyses.
 
 The [study](ROWSTORE_STATS_STUDY.md) and [measurements][data]
 cover sm and digres at `8730d7ad`. This plan concerns row
-stores only. Each phase can ship independently.
+stores only. Each part can ship independently.
 
 [data]: bench/results/rowstore-stats-8730d7ad.csv
 
@@ -25,63 +25,26 @@ stores only. Each phase can ship independently.
   count, a shared counter update per row or a persistent
   copy of sampled tuples.
 
-## Phase A. Reduce the cost of sampling
+## Phase A. Reduce the cost of sampling: built
 
-### Stop the primary-key search earlier
+- **The search for a slot's ends stops at a block's end**
+  ([`ISSUE.md`](ISSUE.md) 1.110 and 1.111). It stops at 4 KiB,
+  or after 24 halvings in a row that leave all of 20 KiB or less
+  in one half. A flat limit of 16 KiB, as the study tried, is
+  not enough. A row of 2,030 bytes takes
+  a block past it, and then the search runs to its limit again.
+  In a table that compresses well, it also made the keys 5 times
+  less exact.
+- **The slots are spread evenly** (`ISSUE.md`, dg issue 96). One
+  is drawn from each of equal parts of the table, and the sample
+  reads five times the rows it keeps. That is better for the
+  ranges of a clustered column, and adds about 20 ms to an
+  ANALYZE of 3 million rows.
 
-The sampler divides the heap into estimated 8 KiB slots.
-It bisects key ranges to find each slot's boundaries. The
-search currently stops at 4 KiB or after 256 halvings.
-More divisions can cost many size probes without finding
-a better boundary.
-
-1. Pass a stopping size from [`read_slots()`][sample] through
-   `tbl_keys_at()` to [`rel_keys_at()`][rel]. Give the
-   bisection routine the same size at every depth.
-2. Use 16 KiB for rowstore ANALYZE. Keep the 4 KiB default
-   for all other callers, including [ordinary scans][scan].
-3. Keep the 8 KiB slots, pilot size, depth limit, target
-   and reservoir algorithm. Preserve the measurement of
-   the actual bytes spanned by each chosen range.
-4. Test repeated endpoints, empty slots, long shared
-   prefixes, sparse keys, memtables and concurrent flushes.
-   Check that the cursor counts no row twice within a pass.
-
-| Median sm time at target 100 | Current | Trial at 16 KiB |
-| --- | ---: | ---: |
-| Narrow rows, integer key | 273 ms | 56 ms |
-| Wider rows, integer key | 847 ms | 98 ms |
-| Text key with a shared prefix | 80 ms | 75 ms |
-
-These figures measure elapsed time on one machine.
-The trial did not consistently reduce block reads. Keep
-the change if it reduces time on integer keys without
-a material loss in plan quality on the other layouts.
-
-[sample]: sm/sm3/src/analyze/sample.cc
-[rel]: sm/sm2/src/rel/rel.cc
-[scan]: dg/src/backend/access/sm/smstore.c#L4525
-
-### Skip a pilot that cannot change the decision
-
-Make this a separate change after measuring the search.
-
-1. For at most 30 keyed slots, go straight to the existing
-   full scan. The pilot would select every slot and then
-   discard its work.
-2. For generated IDs, let `N` be the last ID issued and
-   `budget = 10 * 300 * target`. Skip the pilot when
-   `N + 511 <= budget`. Use an overflow-safe comparison.
-3. Derive the generated-ID run length from the average
-   width found by the scan for reporting. Preserve the
-   full-scan count, sample order and interrupt checks.
-4. Test both sides of each cutoff. Include empty tables,
-   deleted rows and a large statistics target.
-
-The longest generated-ID run is 512 IDs. Rounding the last
-run up can add at most 511 IDs. The conservative test keeps
-the existing pilot when rounding could affect the choice.
-Avoid drawing every slot before a full scan.
+**Not done: a skip of the pilot.** The plan was to read a table
+of at most 30 slots, 240 KiB, with no pilot. The pilot of such a
+table costs little. The study's table of 100,000 rows has about
+360 slots, so the skip would not reach it.
 
 ## Phase B. Estimate live rows independently of bytes
 
@@ -108,8 +71,11 @@ The study saw estimates from 5,984 to 417,871 in this case.
 ### Collect and publish the estimate
 
 1. Count successful logical writes in [sm3][table]. Keep
-   the increments local to the transaction. Avoid a map
-   lookup or shared lock per row on the common path.
+   the increments local to the transaction. Extend the counts
+   that a column store table keeps (`col_counts_t`): they
+   already follow savepoints, aborts and prepared
+   transactions. Do not take their map lookup for each row, or
+   the sealer's global lock at each commit.
 2. Add one for an insert and subtract one for a delete.
    An update, including a key move, contributes zero.
    Ignore index maintenance, the reaper and compaction.
@@ -134,8 +100,15 @@ Keep the counter and baseline in memory with the table's
 store identity. Readers must see a matched sample and
 baseline. Reuse the existing statistics publication path.
 On store replacement or truncate, discard the old state.
-On reopen, start from the last analyzed estimate and zero
-deltas. An explicit ANALYZE corrects drift.
+An explicit ANALYZE corrects drift.
+
+**On reopen, start from today's estimate by bytes**, and add the
+changes from there. Do not start from the last analyzed rows
+with no change. Nothing in digres runs ANALYZE by itself. So a
+table analyzed at 1,000 rows, and grown to 10 million, would
+count as 1,000 rows after a restart, until someone analyzes it.
+A low estimate is the dangerous one: the planner then picks a
+nested loop over a large table.
 
 Do not pay for exact ordering between the counter and
 the sample snapshot. In particular, a transaction that
@@ -158,43 +131,21 @@ last until the next refresh.
    and p99 latency. Include one-row transactions, bulk
    operations and many writers on one table.
 
-Keep the delta only if it prevents large estimate errors
-without a material cost on ordinary writes. A rough count
-does not justify a new recovery protocol.
+The count adds work to each insert, delete and commit, so it
+needs the user's approval before it is built. Keep it only if it
+prevents large estimate errors without a material cost on
+ordinary writes. A rough count does not justify a new recovery
+protocol.
 
-## Phase C. Reuse the stream of an empty-table load
+## Dropped: a sample drawn by an empty-table load
 
-Compare against the faster sampler from phase A. The study
-saved 34% on combined load and analysis time with integer
-keys. The load itself took 12% longer. Tables with generated
-IDs broke even. These results used the original sampler.
-
-1. Prototype an opt-in load with analysis requested.
-   Start at the sm3 API. Defer the SQL interface until
-   the combined cost justifies it.
-2. Use only the exclusive empty-table path in
-   [`tbl_load_open()`][table]. Draw from accepted heap
-   tuples where [`rel_load()`][rel] has the key and value.
-   Skip secondary index streams.
-3. Keep a uniform reservoir of up to `300 * target` rows.
-   Bound bytes as well as rows. Include keys and allocation
-   costs. On overflow, abandon the entire sample. Skipping
-   only wide rows biases it.
-4. Finish the load and its index checks first. Sort the
-   sample by storage key to preserve correlation. Pass it
-   and the accepted row count to the existing
-   [estimators](sm/sm3/src/analyze/analyze.cc).
-5. Publish through the normal transactional statistics
-   path. Release the sample on completion or error.
-   If coverage is incomplete, run the ordinary sampler
-   for the requested analysis.
-6. Check duplicate keys, fallback to ordinary inserts,
-   partial and expression indexes, cancellation and abort.
-   Verify that later explicit ANALYZE still samples afresh.
-
-Measure load time, analysis time, peak memory, total time
-and heap reads. Test both key layouts. Retain this option
-only where it improves combined cost or plan quality.
+The study loaded and analyzed a table in 754 ms, and in 495 ms
+with the sample drawn by the load. Nearly all of that gain was
+the search of phase A. With the search fixed, the load and the
+ANALYZE are estimated at 480 ms, and the load needs no change.
+What the load's sample still does better is the distinct count
+of a clustered column. That needs a fix that works for every
+table, not only for a new one: see below.
 
 ## Later work driven by measurements
 
@@ -203,10 +154,12 @@ only where it improves combined cost or plan quality.
   change fraction to prioritize maintenance. Net growth
   alone misses a table whose values all changed. First
   log which tables would qualify. Defer a new worker.
-- **Clustered values.** Compare shorter, dispersed runs
-  with the existing sampler at equal read cost. Use the
-  same rows for all columns. Check cold block reads and
-  range estimates before reducing the target.
+- **Distinct values of a clustered column.** This is the largest
+  error left. A column that repeats each of 6,000 values 100
+  times in a row is recorded with about 1,200. Even slots do not
+  help, as the rows of one slot repeat the same few values.
+  Compare an estimator that counts the values a slot, and not
+  only those seen once, at equal read cost.
 - **Sketches.** Try [HyperLogLog](ty/include/ty_hll.h)
   only for selected columns whose distinct estimates
   remain poor. Build it on an existing complete stream.

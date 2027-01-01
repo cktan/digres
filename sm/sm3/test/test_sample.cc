@@ -19,6 +19,7 @@
 #include <map>
 #include <random>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -132,6 +133,23 @@ public:
     return s;
   }
 
+  /* The value of a in each row that s kept. */
+  std::vector<int32_t> values(const sm3::sample_t &s) {
+    std::vector<int32_t> out;
+    begin();
+    sm3::table_t *t = nullptr;
+    REQUIRE(sm3::tbl_open(ss, oid, sm1::SM_LOCKMODE_IS, t) == 0);
+    for (const sm3::sample_row_t &r : s.rows) {
+      sm2::datum_t a;
+      bool null = false;
+      REQUIRE(sm2::tup_decode(sm3::tbl_def(t).desc, r.tuple, 0, a, null) == 0);
+      out.push_back(sm2::datum_to_int32(a));
+    }
+    sm3::tbl_close(t);
+    commit();
+    return out;
+  }
+
   /* Compact t's store into sorted files, as VACUUM does. */
   void compact() {
     begin();
@@ -178,6 +196,53 @@ TEST_CASE("Floyd draws k distinct numbers uniformly, and no others") {
   }
   for (uint64_t v = 0; v < 10; v++) {
     CHECK(std::abs(count[v] - 9000) < 450);
+  }
+}
+
+TEST_CASE("more slots are spread evenly, and none is drawn twice") {
+  // Verify more_slots.
+  // 1. Ten more of 0..99, with 0..9 and 50 chosen: one is in each tenth
+  //    of the 89 left, in order, and none is a chosen one.
+  // 2. All of those left, when k is as many.
+  // 3. Two of 2^63, drawn at once, as nothing of the range is walked: one
+  //    in each half.
+  // 4. Three of 0..9 with 4 chosen, 30,000 times: each of the other nine
+  //    comes up 10,000 times, within 5%.
+  std::mt19937_64 rng(7);
+  std::unordered_set<uint64_t> chosen = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 50};
+  std::vector<uint64_t> left, out;
+  for (uint64_t x = 0; x < 100; x++) {
+    if (!chosen.count(x)) {
+      left.push_back(x);
+    }
+  }
+  REQUIRE(sm3::more_slots(100, chosen, 10, rng, out) == 0);
+  REQUIRE(out.size() == 10);
+  for (size_t i = 0; i < 10; i++) {
+    CHECK(out[i] >= left[89 * i / 10]);
+    CHECK(out[i] <= left[89 * (i + 1) / 10 - 1]);
+    CHECK_FALSE(chosen.count(out[i]));
+  }
+  REQUIRE(sm3::more_slots(100, chosen, 89, rng, out) == 0);
+  CHECK(out == left);
+  const uint64_t half = 1ULL << 62;
+  REQUIRE(sm3::more_slots(2 * half, {}, 2, rng, out) == 0);
+  REQUIRE(out.size() == 2);
+  CHECK(out[0] < half);
+  CHECK(out[1] >= half);
+  CHECK(out[1] < 2 * half);
+  std::map<uint64_t, int> count;
+  for (int i = 0; i < 30000; i++) {
+    REQUIRE(sm3::more_slots(10, {4}, 3, rng, out) == 0);
+    for (uint64_t v : out) {
+      count[v]++;
+    }
+  }
+  CHECK(count.size() == 9);
+  CHECK(count.count(4) == 0);
+  for (const auto &[v, c] : count) {
+    CAPTURE(v);
+    CHECK(std::abs(c - 10000) < 500);
   }
 }
 
@@ -243,20 +308,31 @@ TEST_CASE("a sample without a primary key leaves few gaps") {
   CHECK(std::count(part.begin(), part.end(), 0) < 30);
 }
 
-TEST_CASE("a keyed table's sample reads three times the rows it keeps") {
+TEST_CASE("a keyed table's sample is spread evenly over the table") {
   // Verify a sample by slots draws its rows from more of the table than
-  // it needs to fill itself (dg issue 96).
+  // it needs to fill itself, and from every part of it, so that the
+  // histogram of a column that follows the key has no gap (dg issue 96).
   // 1. Fill 200,000 rows, and compact them into sorted files.
-  // 2. Sample for target 30, 9,000 rows: it reads 27,000 rows or more,
+  // 2. Sample for target 30, 9,000 rows: it reads 45,000 rows or more,
   //    within the budget, and keeps 9,000.
+  // 3. Each tenth of the rows holds its 900 of them, give or take half.
+  //    Slots drawn at random leave a tenth with far fewer.
   sample_db_t db(true);
   db.fill(200000);
   db.compact();
   sm3::sample_t s = db.sample(30);
   CHECK_FALSE(s.whole);
-  CHECK(s.rows_read >= 27000);
+  CHECK(s.rows_read >= 45000);
   CHECK(s.rows_read <= budget(30));
   CHECK(s.rows.size() == 9000);
+  std::vector<int> tenth(10, 0);
+  for (int32_t a : db.values(s)) {
+    tenth[(a - 1) / 20000]++;
+  }
+  for (int c : tenth) {
+    CHECK(c >= 450);
+    CHECK(c <= 1350);
+  }
 }
 
 TEST_CASE("a table the budget covers is read whole, its sample uniform") {
