@@ -5553,13 +5553,46 @@ pages, and rel and dg see only the time.
 
 ### 2.43 fx copies spill data one field at a time
 
-**In progress, for profiling.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** Found by [FX_REPORT.md](FX_REPORT.md) at
+`485813cb`. `fx_spill_layout_t::pack()` and `reader_next()` in
+[`fx_spill.cc`](fx/src/fx_spill.cc) copied each field of each row
+with a call of `memcpy()`.
 
-`fx_spill_layout_t::pack()` and `reader_next()` in
-`fx/src/fx_spill.cc` copy fields inside a row loop.
+**Fix.** The reader copies all the whole rows in its buffer, a
+column at a time. The aggregation packs up to 256 rows the same
+way (`put_rows()`). Each copy has the width of its type as a
+constant, so it is a load and a store. The join still packs its
+rows one by one, with the same copies. The bytes of a file are as
+before.
 
-**What closes it.** Compare throughput with copies by column and
-width. Verify identical rows, flags and file layout.
+**Measured** as instructions, with callgrind on aarch64, on the
+optimized library. 200,000 rows went to 16 files and back:
+
+| Columns, no nulls | Write, by rows | Write, one by one | Read |
+| --- | --: | --: | --: |
+| int4, int8 | 249 to 105 | 249 to 208 | 134 to 18 |
+| four int4 | 334 to 116 | 334 to 247 | 232 to 35 |
+| twelve, int4 and int8 | 669 to 173 | 669 to 438 | 614 to 106 |
+
+Two whole plans ran with a limit of 1 MB, on 200,000 rows a side,
+with an int8 key and four int4 columns. All counts are in
+millions of instructions:
+
+| Plan | Before | After | With no spill |
+| --- | --: | --: | --: |
+| `GROUP BY`, four sums | 225 | 140 | 81 |
+| Inner join | 665 | 513 | 366 |
+
+**What is left.** No time was measured: the machine at hand is
+not one for speed runs. The rows of a join could go by column
+too, if its loops kept a list of the rows to spill.
+
+**Tests.** `fx/test/test_spill.cc` checks the bytes of packed
+rows and of the file against the layout, for every width, with
+nulls and dead rows, and then the rows read back. The old code
+passes it too, so the file layout did not change. Plans that
+spill are in `test_spill.cc`, `test_join.cc` and
+`dg/test/fx_scan.sh`. sm and mvcc have no part in it.
 
 ### 2.44 fx spills repeated join keys twice before detecting skew
 

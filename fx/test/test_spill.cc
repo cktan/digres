@@ -17,6 +17,8 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <string>
@@ -175,6 +177,128 @@ TEST_CASE("spill: a file gives back its rows") {
     CHECK(100 * lay.width == fake.granted);
   }
   CHECK(1 == fake.gone.size()); /* the writer had no file left */
+}
+
+// Verify rows packed by column, and one by one, have the layout's bytes, and
+// a file of them reads back the same, for every width and for nulls.
+// 1. Make 1,000 rows of 11 columns, of every width, so that the null bits take
+//    two bytes: a column has no flags, the others nulls, and dead rows, which
+//    are written as nulls.
+// 2. Choose rows, with gaps, and make the bytes of each by the layout.
+// 3. Confirm pack and pack_rows make these bytes, and no byte past them.
+// 4. Write them with put_rows, by 1, 255 and 256 rows, and with put, to one
+//    bucket: the file has the bytes of all, in order.
+// 5. Read it in batches of 1, 300 and the most, so that rows lie across the
+//    buffer's ends and the batches': each value and flag is right, and a
+//    null's value is zero.
+TEST_CASE("spill: the bytes of a row, by column") {
+  const std::vector<fx_type_t> types = {
+      TY_EVAL_BOOL, TY_EVAL_I16, TY_EVAL_I32, TY_EVAL_I64,
+      TY_EVAL_D128, TY_EVAL_F32, TY_EVAL_F64, TY_EVAL_D64,
+      TY_EVAL_BOOL, TY_EVAL_I64, TY_EVAL_I16};
+  const size_t nc = types.size();
+  fx_spill_layout_t lay;
+  lay.init(types);
+  CHECK(2 + 1 + 2 + 4 + 8 + 16 + 4 + 8 + 8 + 1 + 8 + 2 == lay.width);
+
+  // 1.
+  constexpr uint32_t N = 1000;
+  rng_t rng;
+  std::vector<std::vector<uint8_t>> v(nc), f(nc);
+  std::vector<const void *> values;
+  std::vector<const uint8_t *> flags;
+  for (size_t c = 0; c < nc; ++c) {
+    v[c].resize(static_cast<size_t>(N) * fx_type_width(types[c]));
+    for (uint8_t &b : v[c])
+      b = static_cast<uint8_t>(rng.next() >> 24);
+    f[c].resize(N);
+    for (uint8_t &b : f[c]) {
+      const uint64_t k = (rng.next() >> 24) % 10;
+      b = 0 == k ? TY_VEC_NULL : 1 == k ? TY_VEC_NOTVALID : 0;
+    }
+    values.push_back(v[c].data());
+    flags.push_back(2 == c ? nullptr : f[c].data());
+  }
+
+  // 2.
+  std::vector<uint32_t> rows;
+  for (uint32_t r = 0; r < N; r += 1 + (rng.next() >> 24) % 2)
+    rows.push_back(r);
+  REQUIRE(rows.size() > 2 * FX_SPILL_PACK);
+  const auto is_null = [&](size_t c, uint32_t r) {
+    return nullptr != flags[c] && 0 != flags[c][r];
+  };
+  std::string want;
+  for (uint32_t r : rows) {
+    std::string row(2, '\0');
+    for (size_t c = 0; c < nc; ++c) {
+      const uint32_t w = fx_type_width(types[c]);
+      if (is_null(c, r)) {
+        row[c / 8] = static_cast<char>(row[c / 8] | 1 << c % 8);
+        row.append(w, '\0');
+      } else {
+        row.append(reinterpret_cast<const char *>(v[c].data()) + r * w, w);
+      }
+    }
+    want += row;
+  }
+  const size_t width = lay.width;
+
+  // 3.
+  std::string got(FX_SPILL_PACK * width + 1, 'x');
+  uint8_t *dest = reinterpret_cast<uint8_t *>(got.data());
+  lay.pack_rows(values.data(), flags.data(), rows.data(), FX_SPILL_PACK, dest);
+  CHECK(got == want.substr(0, FX_SPILL_PACK * width) + "x");
+  got.assign(width + 1, 'x');
+  for (size_t i = 0; i < 100; ++i) {
+    lay.pack(values.data(), flags.data(), rows[i],
+             reinterpret_cast<uint8_t *>(got.data()));
+    CHECK(got == want.substr(i * width, width) + "x");
+  }
+
+  for (uint32_t max_n : {1u, 300u, 1u << 30}) {
+    // 4.
+    fake_spill_t fake;
+    auto reg = registry_of(fake, 1000);
+    fx_spill_writer_t w;
+    REQUIRE(0 == w.init(reg, lay));
+    const std::vector<uint32_t> buckets(FX_SPILL_PACK, 3);
+    uint32_t done = 0;
+    for (uint32_t n : {1u, 255u, 256u}) {
+      REQUIRE(0 == w.put_rows(buckets.data(), values.data(), flags.data(),
+                              rows.data() + done, n));
+      done += n;
+    }
+    for (; done < rows.size(); ++done)
+      REQUIRE(0 == w.put(3, values.data(), flags.data(), rows[done]));
+    CHECK(rows.size() == w.rows_in(3));
+    REQUIRE(0 == w.finish());
+    std::ifstream file(fake.only(), std::ios::binary);
+    CHECK(want == std::string(std::istreambuf_iterator<char>(file), {}));
+
+    // 5.
+    fx_source_t src;
+    REQUIRE(0 == fx_spill_open_source(reg, lay, w.take(3), src));
+    fx_batch_t batch;
+    batch.cols.assign(nc, ty_chunk_vec_t{});
+    size_t seen = 0, bad = 0;
+    while (0 == src.next(src.ctx, max_n, batch)) {
+      CHECK(batch.n == std::min<size_t>(max_n, rows.size() - seen));
+      for (uint32_t i = 0; i < batch.n; ++i, ++seen) {
+        for (size_t c = 0; c < nc; ++c) {
+          const ty_chunk_vec_t &col = batch.cols[c];
+          const uint32_t wc = fx_type_width(types[c]);
+          const uint8_t flag = nullptr == col.flags ? 0 : col.flags[i];
+          bad += (is_null(c, rows[seen]) ? TY_VEC_NULL : 0) != flag;
+          bad += 0 != memcmp(static_cast<const uint8_t *>(col.values) + i * wc,
+                             want.data() + seen * width + lay.off[c], wc);
+        }
+      }
+    }
+    CHECK(rows.size() == seen);
+    CHECK(0 == bad);
+    src.close(src.ctx);
+  }
 }
 
 // Verify 16 files written in step keep their own rows in order, as hop's

@@ -633,10 +633,16 @@ int spill_misses(fx_exec_t &x, uint32_t nmiss) {
     x.sp_values[j] = x.cols[x.sp_cols[j]].values;
     x.sp_flags[j] = x.cols[x.sp_cols[j]].flags;
   }
-  for (uint32_t i = 0; i < nmiss; ++i) {
-    const uint32_t idx = x.miss[i];
-    if (0 != x.sp_writer.put(fx_spill_bucket(x.groups.hash(idx)),
-                             x.sp_values.data(), x.sp_flags.data(), x.sel[idx]))
+  uint32_t buckets[FX_SPILL_PACK], rows[FX_SPILL_PACK];
+  for (uint32_t i = 0; i < nmiss;) {
+    uint32_t n = 0;
+    for (; n < FX_SPILL_PACK && i < nmiss; ++n, ++i) {
+      const uint32_t idx = x.miss[i];
+      buckets[n] = fx_spill_bucket(x.groups.hash(idx));
+      rows[n] = x.sel[idx];
+    }
+    if (0 != x.sp_writer.put_rows(buckets, x.sp_values.data(),
+                                  x.sp_flags.data(), rows, n))
       return -1;
   }
   return 0;

@@ -30,6 +30,9 @@ constexpr uint32_t FX_SPILL_FILES = 16;
 /* The bytes a file's buffer holds before it is written. */
 constexpr uint32_t FX_SPILL_BUFFER = 64 * 1024;
 
+/* The most rows the writer packs at once. */
+constexpr uint32_t FX_SPILL_PACK = 256;
+
 /* The deepest level that may spill: the next would need an 11th. */
 constexpr int FX_SPILL_MAX_LEVEL = 10;
 
@@ -63,6 +66,13 @@ struct fx_spill_layout_t {
    */
   void pack(const void *const *values, const uint8_t *const *flags, uint32_t r,
             uint8_t *dest) const;
+
+  /*
+   * Write the n rows of rows into dest, one after another, each as pack
+   * writes it. It copies a column at a time, which is faster.
+   */
+  void pack_rows(const void *const *values, const uint8_t *const *flags,
+                 const uint32_t *rows, uint32_t n, uint8_t *dest) const;
 };
 
 /*
@@ -105,6 +115,14 @@ public:
           const uint8_t *const *flags, uint32_t r);
 
   /*
+   * Add the n rows of rows, at most FX_SPILL_PACK, in their order, as put
+   * adds one: row rows[i] to the file of buckets[i]. Returns 0, or -1 with
+   * the error set.
+   */
+  int put_rows(const uint32_t *buckets, const void *const *values,
+               const uint8_t *const *flags, const uint32_t *rows, uint32_t n);
+
+  /*
    * Add a row that is already in the layout's bytes, the layout's width of
    * them at row, to the file of bucket. Returns 0, or -1 with the error set.
    */
@@ -128,8 +146,8 @@ public:
 private:
   std::shared_ptr<fx_spill_registry_t> m_reg;
   fx_spill_layout_t m_layout;
-  sm0::spill_ptr_t m_spill;   /* its files go with it */
-  std::vector<uint8_t> m_row; /* the row being made */
+  sm0::spill_ptr_t m_spill;    /* its files go with it */
+  std::vector<uint8_t> m_rows; /* the rows being made: FX_SPILL_PACK */
 };
 
 /*

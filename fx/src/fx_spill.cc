@@ -9,7 +9,9 @@
  */
 #include <string.h>
 
+#include <algorithm>
 #include <new>
+#include <type_traits>
 
 #include "fx_spill.h"
 #include "sm0.h"
@@ -25,6 +27,25 @@ void fx_spill_layout_t::init(const std::vector<fx_type_t> &types) {
   width = o;
 }
 
+/*
+ * Call f with the width w of a type as a constant, so that the memcpy() of a
+ * value in f is a load and a store, and not a call.
+ */
+template <class F> static inline void with_width(uint32_t w, F f) {
+  switch (w) {
+  case 1:
+    return f(std::integral_constant<uint32_t, 1>());
+  case 2:
+    return f(std::integral_constant<uint32_t, 2>());
+  case 4:
+    return f(std::integral_constant<uint32_t, 4>());
+  case 8:
+    return f(std::integral_constant<uint32_t, 8>());
+  default:
+    return f(std::integral_constant<uint32_t, 16>());
+  }
+}
+
 void fx_spill_layout_t::pack(const void *const *values,
                              const uint8_t *const *flags, uint32_t r,
                              uint8_t *dest) const {
@@ -34,10 +55,38 @@ void fx_spill_layout_t::pack(const void *const *values,
       dest[c >> 3] |= static_cast<uint8_t>(1u << (c & 7));
       continue;
     }
-    const uint32_t w = fx_type_width(type[c]);
-    memcpy(dest + off[c],
-           static_cast<const uint8_t *>(values[c]) + static_cast<size_t>(r) * w,
-           w);
+    const uint8_t *src = static_cast<const uint8_t *>(values[c]);
+    with_width(fx_type_width(type[c]), [&](auto w) {
+      memcpy(dest + off[c], src + static_cast<size_t>(r) * w(), w());
+    });
+  }
+}
+
+void fx_spill_layout_t::pack_rows(const void *const *values,
+                                  const uint8_t *const *flags,
+                                  const uint32_t *rows, uint32_t n,
+                                  uint8_t *dest) const {
+  const size_t step = width;
+  memset(dest, 0, n * step);
+  for (size_t c = 0; c < type.size(); ++c) {
+    const uint8_t *src = static_cast<const uint8_t *>(values[c]);
+    const uint8_t *f = flags[c];
+    uint8_t *to = dest + off[c];
+    uint8_t *bits = dest + (c >> 3);
+    const uint8_t bit = static_cast<uint8_t>(1u << (c & 7));
+    with_width(fx_type_width(type[c]), [&](auto w) {
+      if (nullptr == f) {
+        for (uint32_t i = 0; i < n; ++i)
+          memcpy(to + i * step, src + static_cast<size_t>(rows[i]) * w(), w());
+        return;
+      }
+      for (uint32_t i = 0; i < n; ++i) {
+        if (f[rows[i]] & TY_VEC_SKIP)
+          bits[i * step] |= bit;
+        else
+          memcpy(to + i * step, src + static_cast<size_t>(rows[i]) * w(), w());
+      }
+    });
   }
 }
 
@@ -78,7 +127,7 @@ int fx_spill_writer_t::init(const std::shared_ptr<fx_spill_registry_t> &reg,
                             const fx_spill_layout_t &layout) {
   m_reg = reg;
   m_layout = layout;
-  m_row.resize(layout.width);
+  m_rows.resize(static_cast<size_t>(FX_SPILL_PACK) * layout.width);
   sm0::spill_options_t opt;
   opt.buckets = FX_SPILL_FILES;
   if (0 != sm0::spill_open(reg->reg.get(), opt, m_spill))
@@ -88,11 +137,25 @@ int fx_spill_writer_t::init(const std::shared_ptr<fx_spill_registry_t> &reg,
 
 int fx_spill_writer_t::put(uint32_t bucket, const void *const *values,
                            const uint8_t *const *flags, uint32_t r) {
-  uint8_t *row = m_row.data();
+  uint8_t *row = m_rows.data();
   m_layout.pack(values, flags, r, row);
   // The bucket is the hash: the spill routes by hash % 16.
   if (0 != sm0::spill_write(m_spill.get(), bucket, row, m_layout.width))
     return sm0_failed();
+  return 0;
+}
+
+int fx_spill_writer_t::put_rows(const uint32_t *buckets,
+                                const void *const *values,
+                                const uint8_t *const *flags,
+                                const uint32_t *rows, uint32_t n) {
+  const size_t width = m_layout.width;
+  m_layout.pack_rows(values, flags, rows, n, m_rows.data());
+  for (uint32_t i = 0; i < n; ++i) {
+    if (0 != sm0::spill_write(m_spill.get(), buckets[i],
+                              m_rows.data() + i * width, width))
+      return sm0_failed();
+  }
   return 0;
 }
 
@@ -143,6 +206,27 @@ struct reader_t {
   ~reader_t() { sm0::rfilescan_close(scan, true); }
 };
 
+/* Copy column c of the n rows at rows, in layout's bytes, to values and to
+ * flags. Returns whether one of them is null. */
+bool unpack_column(const fx_spill_layout_t &layout, size_t c,
+                   const uint8_t *rows, uint32_t n, uint8_t *values,
+                   uint8_t *flags) {
+  const size_t step = layout.width;
+  const uint8_t *from = rows + layout.off[c];
+  with_width(fx_type_width(layout.type[c]), [&](auto w) {
+    for (uint32_t i = 0; i < n; ++i)
+      memcpy(values + static_cast<size_t>(i) * w(), from + i * step, w());
+  });
+  const uint8_t *bits = rows + (c >> 3);
+  uint8_t any = 0;
+  for (uint32_t i = 0; i < n; ++i) {
+    const uint8_t null = (bits[i * step] >> (c & 7)) & 1;
+    flags[i] = null ? TY_VEC_NULL : 0;
+    any |= null;
+  }
+  return 0 != any;
+}
+
 /* The source's next: up to max_n rows of the file, as flat columns. */
 int reader_next(void *ctx, uint32_t max_n, fx_batch_t &batch) {
   reader_t &rd = *static_cast<reader_t *>(ctx);
@@ -162,17 +246,20 @@ int reader_next(void *ctx, uint32_t max_n, fx_batch_t &batch) {
       break;
     if (avail < rd.layout.width)
       return fx_set_error(FX_ERR_SPILL, "a spill file ends within a row");
-    const uint8_t *row = static_cast<const uint8_t *>(data);
+    // The whole rows in the scan's buffer, as many as the batch has room
+    // for, a column at a time.
+    const size_t width = rd.layout.width;
+    const uint32_t k =
+        static_cast<uint32_t>(std::min<size_t>(avail / width, max_n - n));
+    const uint8_t *rows = static_cast<const uint8_t *>(data);
     for (size_t c = 0; c < nc; ++c) {
-      const uint32_t w = fx_type_width(rd.layout.type[c]);
-      const bool null = (row[c >> 3] >> (c & 7)) & 1;
-      rd.flags[c][n] = null ? TY_VEC_NULL : 0;
-      any_null |= null;
-      memcpy(rd.values[c].data() + static_cast<size_t>(n) * w,
-             row + rd.layout.off[c], w);
+      const size_t at =
+          static_cast<size_t>(n) * fx_type_width(rd.layout.type[c]);
+      any_null |= unpack_column(rd.layout, c, rows, k, rd.values[c].data() + at,
+                                rd.flags[c].data() + n);
     }
-    sm0::rfilescan_consume(rd.scan, rd.layout.width);
-    ++n;
+    sm0::rfilescan_consume(rd.scan, k * width);
+    n += k;
   }
   if (0 == n)
     return 1;

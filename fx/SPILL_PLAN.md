@@ -137,6 +137,11 @@ plan gets an optional `fx_spill_t`, which says where they go:
   hash is not stored: a child level hashes the keys again with
   its seed. The bucket of a row is its hash bits 32 to 35, and
   fx gives the spill that number as the hash.
+- fx copies the rows a column at a time. The aggregation packs up
+  to 256 rows (`FX_SPILL_PACK`), and then gives each row to its
+  file. The reader takes all the whole rows in the read buffer.
+  The join packs its rows one by one, as its loop sends some to
+  a file and keeps the others.
 - A file's buffer is 64 KB, for each of the 16 files. These 1 MB
   are not in the limit. A read buffer is the same.
 - fx deletes each file it made: when a child has read it, and
