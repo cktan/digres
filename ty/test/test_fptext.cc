@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <random>
 #include <string>
@@ -33,18 +34,14 @@ template <typename T, T (*READ)(const char *, char **)>
 std::string outcome(const std::string &s) {
   char out[96];
   char *end;
+  uint64_t bits = 0;
 
   errno = 0;
   T v = READ(s.c_str(), &end);
   int e = errno;
-  /* a number out of range has no value that a caller may use */
-  bool none = ERANGE == e && (0 == v || isinf(v));
-  snprintf(out, sizeof out, "%s%a end %d errno %d",
-           none         ? "none "
-           : isnan(v)   ? "nan "
-           : signbit(v) ? "-"
-                        : "+",
-           none || isnan(v) ? 0.0 : fabs((double)v), (int)(end - s.c_str()), e);
+  memcpy(&bits, &v, sizeof v);
+  snprintf(out, sizeof out, "%016llx end %d errno %d", (unsigned long long)bits,
+           (int)(end - s.c_str()), e);
   return out;
 }
 
@@ -89,6 +86,11 @@ std::vector<std::string> all_results() {
   out.push_back(result(rc, std::to_string((int)(d * 10))));
   rc = ty_fp32_parse("-2.25", &f, nullptr, nullptr);
   out.push_back(result(rc, std::to_string((int)(f * 100))));
+  /* two that strtod_l() reads: a hexadecimal number, and a subnormal */
+  rc = ty_fp64_parse("0x1.8p3", &d, nullptr, nullptr);
+  out.push_back(result(rc, std::to_string((int)d)));
+  rc = ty_fp64_parse("1.5e-310", &d, nullptr, nullptr);
+  out.push_back(result(rc, std::to_string((int)(d * 1e300 * 1e11))));
   ty_fp64_format(1.5, 0, buf);
   out.push_back(buf);
   ty_fp32_format(1.5f, 0, buf);
@@ -142,7 +144,15 @@ TEST_CASE("the text of a float reads as strtod reads it") {
         "inf",    "+inf",  "-Infinity", "INFINIT",   "infinityx", "nan",
         "-nan",   "+NaN",  "nan(12)",   "nan(a_1)z", "nan(",      "nan(-)",
         "e5",     "x1",    "1_000",     "0x1p99999", "0x1p-99999"}) {
-    CAPTURE(s);
+    CAPTURE(std::string(s));
+    CHECK(same_read(s));
+  }
+  // A NaN keeps the payload in its text.
+  for (const char *s :
+       {"-nan(0x42)", "+nan(12)", "nan()", "nan(0)", "nan(077)", "nan(0xg)",
+        "nan(4194303)", "nan(4194304)", "nan(0x7ffffffffffff)",
+        "nan(0xffffffffffffffff)", "nan(99999999999999999999999)"}) {
+    CAPTURE(std::string(s));
     CHECK(same_read(s));
   }
 
@@ -161,6 +171,28 @@ TEST_CASE("the text of a float reads as strtod reads it") {
                         "2.5e-324",
                         "1e-310",
                         "2.2250738585072014e-308",
+                        "2.2250738585072013e-308",
+                        "2.2250738585072012e-308",
+                        "-2.2250738585072012e-308",
+                        "2.2250738585072011e-308",
+                        "2.2250738585072009e-308",
+                        "0x1p-1022",
+                        "0x1p-1023",
+                        "0x1p-1074",
+                        "0x1p-1075",
+                        "0x1.8p-1075",
+                        "0x1.fffffffffffffp-1023",
+                        "0x1.fffffffffffff8p-1023",
+                        "0x1p1023",
+                        "0x1p1024",
+                        "1.17549435e-38",
+                        "1.1754943e-38",
+                        "1.17549434e-38",
+                        "0x1p-126",
+                        "0x1p-127",
+                        "0x1p-149",
+                        "0x1p-150",
+                        "0x1.ffffffp-127",
                         "1e-45",
                         "7e-46",
                         "1e-40",
@@ -170,7 +202,7 @@ TEST_CASE("the text of a float reads as strtod reads it") {
                         "1e99999999999999999999",
                         "1e-99999999999999999999",
                         "0e99999999999999999999"}) {
-    CAPTURE(s);
+    CAPTURE(std::string(s));
     CHECK(same_read(s));
   }
 
@@ -212,6 +244,64 @@ TEST_CASE("the text of a float reads as strtod reads it") {
     }
   }
   CHECK(0 == bad);
+}
+
+// Verify that the callers see the same: a parsed float keeps its NaN's
+// payload, and an interval takes a tiny number only if strtod() does.
+// 1. Parse two NaNs with a payload, and check their bits.
+// 2. Parse an interval of a subnormal that is exact: no error.
+// 3. Parse one of a number that is rounded to the smallest normal: refused.
+TEST_CASE("a NaN's payload, and the tiny numbers of an interval") {
+  // 1. Parse two NaNs with a payload, and check their bits.
+  double d = 0;
+  float f = 0;
+  uint64_t bits;
+  uint32_t bits32;
+
+  REQUIRE(0 == ty_fp64_parse("nan(12)", &d, nullptr, nullptr));
+  memcpy(&bits, &d, sizeof bits);
+  CHECK(0x7ff800000000000cULL == bits);
+  REQUIRE(0 == ty_fp32_parse("-nan(0x42)", &f, nullptr, nullptr));
+  memcpy(&bits32, &f, sizeof bits32);
+  CHECK(0xffc00042U == bits32);
+
+  // 2. Parse an interval of a subnormal that is exact: no error.
+  ty_interval_t iv = {};
+  int dterr = 0;
+
+  CHECK(0 == ty_interval_parse("PT0x1p-1023S", TY_INTERVAL_FULL_RANGE,
+                               TY_INTSTYLE_POSTGRES, &iv, &dterr));
+  CHECK(0 == iv.time);
+
+  // 3. Parse one of a number that is rounded to the smallest normal: refused.
+  CHECK(0 != ty_interval_parse("PT2.2250738585072012e-308S",
+                               TY_INTERVAL_FULL_RANGE, TY_INTSTYLE_POSTGRES,
+                               &iv, &dterr));
+}
+
+// Verify that a number is read without looking at the rest of the text, so
+// an interval of many fields takes time linear in them.
+// 1. Parse an interval of 200,000 fields.
+// 2. Check its value, and that it took less than 2 s of processor time. It
+//    takes milliseconds; a scan of the rest for each field takes 30 s.
+TEST_CASE("an interval of many fields is read in linear time") {
+  // 1. Parse an interval of 200,000 fields.
+  std::string s = "P";
+  ty_interval_t iv = {};
+  int dterr = 0;
+
+  for (int i = 0; i < 200000; i++) {
+    s += "1D";
+  }
+  clock_t start = clock();
+  int rc = ty_interval_parse(s.c_str(), TY_INTERVAL_FULL_RANGE,
+                             TY_INTSTYLE_POSTGRES, &iv, &dterr);
+  clock_t took = clock() - start;
+
+  // 2. Check its value, and that it took less than 2 s of processor time.
+  CHECK(0 == rc);
+  CHECK(200000 == iv.day);
+  CHECK(took < 2 * CLOCKS_PER_SEC);
 }
 
 // Verify that the writer does what printf() does in the C locale.
@@ -275,8 +365,10 @@ TEST_CASE("a locale with a decimal comma changes no result") {
   std::vector<std::string> want = all_results();
 
   CHECK("15" == want[0]);
-  CHECK("1.5" == want[2]);
-  CHECK("2.5" == want[4]);
+  CHECK("12" == want[2]);
+  CHECK("15" == want[3]);
+  CHECK("1.5" == want[4]);
+  CHECK("2.5" == want[6]);
 
   // 2. Give this thread a German LC_NUMERIC; skip if the machine has none.
   locale_t de = newlocale(LC_NUMERIC_MASK, "de_DE.UTF-8", (locale_t)0);

@@ -36,6 +36,12 @@ SELECT i, i::interval AS v FROM (VALUES ('1 year 2 months 3 days 04:05:06'), ('@
  @ 1 day ago                      | -1 days
 (30 rows)
 
+SELECT 'PT0x1p-1023S'::interval AS tiny, ('P' || repeat('1D', 4000))::interval AS many_fields;
+   tiny   | many_fields 
+----------+-------------
+ 00:00:00 | 4000 days
+(1 row)
+
 SELECT '1 day 2 hours 3 minutes 4.5 seconds'::interval(0) AS a, '1 day 2 hours 3 minutes 4.5 seconds'::interval(1) AS b, '1 year 2 months 3 days'::interval year AS c, '1 year 2 months 3 days'::interval year to month AS d, '1 day 2 hours 3 minutes 4 seconds'::interval day AS e, '1 day 2 hours 3 minutes 4 seconds'::interval hour to minute AS f, '1 day 2 hours 3 minutes 4.123456 seconds'::interval second(3) AS g, '3 minutes 4 seconds'::interval minute to second AS h;
        a        |        b         |   c    |       d       |   e   |       f        |         g          |    h     
 ----------------+------------------+--------+---------------+-------+----------------+--------------------+----------

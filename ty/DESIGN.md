@@ -486,11 +486,17 @@ cases and the errors are PostgreSQL's, from `float.c` and
   the host passes it (the plan's question of hooks,
   `TYPEMOVE_PLAN` section 8).
 - **The process's locale changes no number.** `src/fptext.h` reads
-  and writes a float's text by `std::from_chars()` and
-  `std::to_chars()`, which read no locale, and gives what
-  `strtod()` and `printf()` give in the C locale. The rest of ty
-  calls it, and never `strtod()`, or `printf()` with `%e`, `%f` or
-  `%g`. `test/test_fptext.cc` compares the two.
+  and writes a float's text as `strtod()` and `printf()` do in
+  the C locale. The rest of ty calls it, and never `strtod()`, or
+  `printf()` with `%e`, `%f` or `%g`.
+  `test/test_fptext.cc` compares the two.
+	- It writes by `std::to_chars()`, and reads a decimal by
+	  `std::from_chars()`: both are fast, and read no locale.
+	- It leaves every other text to `strtod_l()` with the C
+	  locale: a hexadecimal number, a name, the payload of a
+	  NaN, and a number at or below the smallest normal one.
+	  `std::from_chars()` drops a payload, and does not say how
+	  it rounded, on which `ERANGE` depends.
 - **Ryu.** `src/ryu/` is PostgreSQL's copy of the Ryu printers,
   with its notices, as sm2 has one. Its functions are renamed
   (`ty_rename.h`) so that a host with functions of the old names,

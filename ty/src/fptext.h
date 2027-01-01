@@ -19,9 +19,7 @@ namespace ty_internal {
 
 /*
  * strtod() and strtof() of the C locale, for a text that does not begin
- * with a space. *end is where the number stops, or s if there is none.
- * They set errno to ERANGE for a number that overflows or underflows, which
- * then reads as 0, and for a subnormal one, which is returned.
+ * with a space: the value to the bit, *end and errno are theirs.
  */
 double read_fp64(const char *s, char **end);
 float read_fp32(const char *s, char **end);
