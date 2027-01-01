@@ -5759,7 +5759,7 @@ time to read a filter. Then choose the bits, or keep 10.
 
 ### 2.51 A constant of another type skips no row group
 
-**Open (P2), reproduced 2027-01-01 on `0201091d`.** A sequential
+**In progress (P2), reproduced 2027-01-01 on `0201091d`.** A sequential
 scan of a column store table takes a bound only if the operator
 has the column's type on both sides, and a list only if its
 elements have that type (`bound_strategy()` and `qual_bounds()`
