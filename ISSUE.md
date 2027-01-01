@@ -4539,8 +4539,8 @@ in a file.
 
 ### 2.28 A filter in fx copies every row, also where none passes
 
-**Open (P3), measured 2026-12-31 at `aa62cf48`.** For 50 million
-rows of ten `int8` columns, a filter with all columns out takes
+**In progress (P3), measured 2026-12-31 at `aa62cf48`.** For 50
+million rows of ten `int8` columns, a filter with all columns out takes
 0.19 to 0.22 s, whether 0 or 10,000 rows of a batch pass. The
 filter alone takes 0.05 s. digres runs such a plan on each side
 of a join that has a qual. The cause is `gather_rows()` in
