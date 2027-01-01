@@ -27,6 +27,13 @@
  * id to commit timestamp that spares readers a status-table
  * lookup; a slot is 16 bytes, and it must be at least 1.
  *
+ * ssi_max_entries is about how many reads, of a row or a range, a
+ * database keeps of its SERIALIZABLE transactions; an entry takes some
+ * 250 bytes. Past it, the largest transactions' reads are tracked as one
+ * range a table, and then finished transactions are merged: no anomaly is
+ * missed, but more transactions fail with SM_ERR_SERIALIZATION. It must be
+ * at least 1.
+ *
  * savepoint_undo_bytes caps what one transaction keeps in
  * memory to roll back to its savepoints. A transaction that
  * writes more than that while a savepoint is set keeps
@@ -52,7 +59,7 @@ typedef struct sm_options_t {
     int         durability_sync;
     int         group_commit_us;       /* unused */
     int         deadlock_ms;
-    int         ssi_max_entries;       /* unused: ISSUE.md 1.113 */
+    int         ssi_max_entries;
     long long   ts_lease;
     const char* rocksdb_options;       /* NULL = defaults */
     int         commit_cache_entries;

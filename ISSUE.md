@@ -3699,20 +3699,19 @@ sm cannot express it: it has no roles.
 
 ### 1.113 sm1: SERIALIZABLE reads take memory with no limit
 
-**In progress (P3), for the limit, found 2026-12-31 at
-`aa62cf48`, by reading, and measured 2027-01-01. A leak of finished readers is
-fixed on 2027-01-01.** The option `ssi_max_entries` does nothing.
-sm1 keeps an entry for each row and range that a SERIALIZABLE
-transaction reads, and for those that commit while an older one
-still runs. Nothing bounds them.
+**Fixed 2027-01-01 (was P3), found 2026-12-31 at `aa62cf48`, by
+reading, and measured 2027-01-01.** The option `ssi_max_entries`
+did nothing. sm1 keeps an entry for each row and range that a
+SERIALIZABLE transaction reads, and for those that commit while
+an older one still runs. Nothing bounded them.
 
 **Fixed: readers piled up where none wrote.** A transaction that
 wrote nothing was taken to end at `visible_ts + 1`. Its node went
 once the watermark passed that, which waits for the next write.
-Each transaction's end also walks every node. Now such a node goes
-once the watermark reaches its snapshot: it can only be the T1 of
-a structure whose T2 has an older snapshot (`sm/XCTMGR.md` §7.7).
-It adds no serialization failure.
+Each transaction's end also walks every node. Now such a node
+goes once the watermark reaches its snapshot: it can only be the
+T1 of a structure whose T2 has an older snapshot (`sm/XCTMGR.md`
+§7.7). It adds no serialization failure.
 
 On the optimized build, 15,000 selects of one row, each a
 SERIALIZABLE transaction, in one session:
@@ -3727,20 +3726,48 @@ SERIALIZABLE transaction, in one session:
 code. The scenarios of `sm/sm1/mvcc` fail if every reader goes at
 its end. rel and dg see only the time and the memory.
 
-**What is left.**
+**Fixed: a cleanup freed the node of a reader still ending.** The
+fix above, `7049d9d9`, brought this in. Between a reader's commit
+check and its end, the watermark can be the reader's own
+snapshot. Another session's cleanup then freed the node, and the
+reader's session used it after. A node now goes only once its
+session has let go of it.
 
-- A transaction that reads rows by key keeps some 170 bytes a row:
-  1,000,000 rows took 172 MB.
-- A transaction that writes, and commits while an older
-  SERIALIZABLE one is open, keeps some 1 KB. With 15,000 of them
-  held, the selects above took 3.5 s.
+**Fixed: the limit** (`sm/XCTMGR.md` §7.8). Past
+`ssi_max_entries`, 1,048,576 by default, sm1 makes the reads of
+the largest transactions one range a table. If that is not
+enough, it merges finished transactions into one, and keeps 16
+bytes for each that wrote. Heap of the tracker:
 
-**What closes it.** For the first, past the limit, turn the row
-entries of a transaction in a store into one range. For the
-second, the summary of `sm/XCTMGR.md` §7.7: merge the entries of
-old transactions, past the limit, into coarse ones. Both can only
-add serialization failures. The summary is a design of its own.
+| Case | No limit | Default | Limit of 100,000 |
+| --- | --: | --: | --: |
+| 3,000,000 rows read by key, peak | 808 MB | 254 MB | 14 MB |
+| 300,000 writers, held by an older transaction | 207 MB | 98 MB | 9 MB |
 
+- No anomaly is missed, but more transactions fail with
+  `SM_ERR_SERIALIZATION`, and only past the limit.
+- The limit is soft: a running transaction keeps a node, and a
+  range for each table it reads.
+- The pass that makes entries coarser holds `ssi_mu`, so other
+  SERIALIZABLE transactions wait for it. It runs at most once for
+  each half a limit of new entries. Its time was not measured.
+- A transaction's end walks every node only if the watermark
+  rose. With 15,000 writers held, each end did, and 15,000
+  selects took 3.5 s. Their time was not measured again.
+
+**Tests.** `sm/sm1/test/test_ssi.cc`:
+
+- The cleanup runs between the check and the end of a reader. The
+  test fails on `7049d9d9`.
+- Each part that a merged transaction plays, and a cursor open
+  past the limit.
+- Random histories, at limits of 1, 60 and 100,000. The graph of
+  what committed has no cycle. With each of 11 parts of the code
+  broken in turn, a test fails.
+
+The scenarios of `sm/sm1/mvcc` match with the limit at 1 too, in
+a build made for that. Their driver, rel and dg do not pass the
+option, so they cannot express the limit.
 ### 1.114 Retrying sm_init with a missing root can destroy databases
 
 **Fixed 2027-01-01 (was P1), reproduced, caused by

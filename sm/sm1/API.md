@@ -354,7 +354,7 @@ typedef struct sm_options_t {
     int         durability_sync;       /* default 1 */
     int         group_commit_us;       /* default 200; unused */
     int         deadlock_ms;           /* default 50 */
-    int         ssi_max_entries;       /* default 1 << 20; unused */
+    int         ssi_max_entries;       /* default 1 << 20 */
     long long   ts_lease;              /* default 1000000 */
     const char* rocksdb_options;       /* default NULL: RocksDB's */
     int         commit_cache_entries;  /* default 65536 */
@@ -390,6 +390,12 @@ crash-*durable*. It does not weaken isolation.
 `group_commit_us` is accepted but currently unused: a leader
 does not wait for followers, as the commits behind a sync
 make the next group (../DBMGR.md §8.2).
+
+`ssi_max_entries` is about how many reads, of a row or a range,
+the database keeps of its SERIALIZABLE transactions. Past it,
+they are tracked coarsely ([`XCTMGR.md`](../XCTMGR.md) §7.8). No
+anomaly is missed, but more transactions fail with
+`SM_ERR_SERIALIZATION`. It must be at least 1.
 
 `commit_cache_entries` is the number of slots, rounded up to
 even, in the in-memory cache from transaction id to commit

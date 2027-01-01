@@ -504,6 +504,11 @@ db_t *db_open(const std::string &path, const char *dbname,
     set_error(sm1::SM_ERR_INVALID, "savepoint_undo_bytes must be at least 1");
     return nullptr;
   }
+  // Reject an SSI tracker that could hold nothing.
+  if (opt->ssi_max_entries < 1) {
+    set_error(sm1::SM_ERR_INVALID, "ssi_max_entries must be at least 1");
+    return nullptr;
+  }
   // Reject a load that could buffer, sort or file nothing.
   if (opt->load_small_bytes < 1 || opt->load_sort_bytes < 1 ||
       opt->load_file_bytes < 1) {
@@ -649,6 +654,9 @@ db_t *db_open(const std::string &path, const char *dbname,
   db->cache.assign(2 * db->cache_sets, db_t::cache_slot_t{});
   // Cap each transaction's undo list.
   db->undo_max_bytes = static_cast<size_t>(opt->savepoint_undo_bytes);
+  // Cap the SSI tracker's entries.
+  db->ssi_max = static_cast<size_t>(opt->ssi_max_entries);
+  db->ssi_trip = db->ssi_max;
   // And the sizes of a bulk load.
   db->load_small_bytes = static_cast<size_t>(opt->load_small_bytes);
   db->load_sort_bytes = static_cast<size_t>(opt->load_sort_bytes);

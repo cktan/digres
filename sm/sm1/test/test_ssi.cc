@@ -20,8 +20,13 @@
 #include "session.h"
 #include "sm1.h"
 
+#include <algorithm>
+#include <map>
 #include <mutex>
+#include <random>
+#include <set>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -68,6 +73,31 @@ public:
 private:
   home_t m_home;
 };
+
+/* The SSI tracker's size in entries, points and ranges. */
+size_t entries(sm1_internal::db_t *db) {
+  std::lock_guard<std::mutex> guard(db->ssi_mu);
+  size_t n = 0;
+  for (const auto *node : db->ssi_nodes) {
+    n += node->points.size() + node->ranges.size();
+  }
+  // The count that the limit goes by is this one.
+  CHECK(n == db->ssi_entries);
+  return n;
+}
+
+/* The SSI nodes of db. */
+size_t nodes_of(sm1_internal::db_t *db) {
+  std::lock_guard<std::mutex> guard(db->ssi_mu);
+  return db->ssi_nodes.size();
+}
+
+/* Set db's limit, as the option ssi_max_entries does at its open. */
+void set_limit(sm1_internal::db_t *db, size_t max) {
+  std::lock_guard<std::mutex> guard(db->ssi_mu);
+  db->ssi_max = max;
+  db->ssi_trip = max;
+}
 
 /* Commit s, returning 0 or the error number. */
 int finish(sm1::session_t *s) {
@@ -501,6 +531,29 @@ TEST_CASE("read-only transactions leave nothing where none writes") {
   CHECK(nodes() == 0);
 }
 
+TEST_CASE("a cleanup spares the node of a transaction still ending") {
+  // Verify that another session's cleanup, run between a reader's commit
+  // check and its end, does not free the node the session still uses
+  // (ISSUE.md 1.113).
+  // 1. A reads x, and passes its commit check: its node is committed, and
+  //    the watermark is A's own snapshot, still registered.
+  // 2. Run a cleanup, as another transaction's end does: the node stays.
+  // 3. A commits, and its node goes.
+  ssi_fixture_t f;
+  sm1_internal::db_t *db = f.a->db;
+  REQUIRE(sm1::begin(f.a, SER) == 0);
+  f.read(f.a, "x");
+  REQUIRE(sm1_internal::ssi_precommit(f.a, db->visible_ts.load() + 1) == 0);
+  sm1_internal::ssi_cleanup(db);
+  {
+    std::lock_guard<std::mutex> guard(db->ssi_mu);
+    REQUIRE(db->ssi_nodes.count(f.a->ssi) == 1);
+  }
+  CHECK(finish(f.a) == 0);
+  std::lock_guard<std::mutex> guard(db->ssi_mu);
+  CHECK(db->ssi_nodes.empty());
+}
+
 TEST_CASE("a failed prepare leaves no SSI node behind") {
   // Verify a prepare that fails once the SSI check could pass frees
   // the node: a leaked, committed node never ends (ISSUE.md).
@@ -527,4 +580,370 @@ TEST_CASE("a failed prepare leaves no SSI node behind") {
   f.write(f.a, "y", "2");
   REQUIRE(sm1::prepare(f.a, "g1") == 0);
   REQUIRE(sm1::commit_prepared(f.b, "g1") == 0);
+}
+
+TEST_CASE("ssi_max_entries must be at least 1, and sets the limit") {
+  // Verify the option is checked, and taken, when the database opens.
+  // 1. Open with 0: it fails with SM_ERR_INVALID.
+  // 2. Open with 7: the database has that limit.
+  home_t home;
+  REQUIRE(sm1::mkdb(home.env(), "db", nullptr) == 0);
+  sm1::options_t opt;
+  opt.ssi_max_entries = 0;
+  CHECK(opendb(home.env(), "db", &opt) == nullptr);
+  CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+  opt.ssi_max_entries = 7;
+  sm1::session_t *s = opendb(home.env(), "db", &opt);
+  REQUIRE(s);
+  CHECK(s->db->ssi_max == 7);
+  sm1::closedb(s);
+}
+
+TEST_CASE("past the limit a reader's rows become one range a table") {
+  // Verify that ssi_max_entries bounds the entries of a transaction that
+  // reads many rows, and that the range they become still meets a write
+  // (../XCTMGR.md §7.8).
+  // 1. With a limit of 100, A reads 1,000 keys of table "t1" and 1,000 of
+  //    "t5", found or not. It never holds more than the limit.
+  // 2. B, who reads a row that A writes, writes a key that A read: a write
+  //    skew. A commits, and B fails.
+  // 3. Again with B writing a key of "t3", between the two tables, that A
+  //    did not read: both commit.
+  for (const char *key : {"t10500", "t30500"}) {
+    CAPTURE(key);
+    ssi_fixture_t f;
+    sm1_internal::db_t *db = f.a->db;
+    set_limit(db, 100);
+    REQUIRE(sm1::begin(f.a, SER) == 0);
+    REQUIRE(sm1::begin(f.b, SER) == 0);
+    size_t most = 0;
+    for (const char *table : {"t1", "t5"}) {
+      for (int i = 0; i < 1000; i++) {
+        std::string k = std::to_string(10000 + i).replace(0, 1, table);
+        std::string_view v;
+        REQUIRE(sm1::read(f.a, f.store, k, v) != 0);
+        most = std::max(most, entries(db));
+      }
+    }
+    CHECK(most <= 100);
+    CHECK(f.read(f.b, "x") == "0");
+    f.write(f.a, "x", "a");
+    REQUIRE(sm1::insert(f.b, f.store, key, "b") == 0);
+    CHECK(finish(f.a) == 0);
+    CHECK(finish(f.b) ==
+          (std::string(key) == "t10500" ? sm1::SM_ERR_SERIALIZATION : 0));
+  }
+}
+
+TEST_CASE("past the limit an open cursor still narrows its range") {
+  // Verify that the limit leaves alone a range that a cursor holds.
+  // 1. A opens a cursor on all rows, and reads x with it. Then it reads 50
+  //    keys, past a limit of 20.
+  // 2. A closes the cursor, which narrows the range to end at x.
+  // 3. B, whose read of z A overwrites, writes y: past the range, so no
+  //    edge, and both commit.
+  ssi_fixture_t f;
+  REQUIRE(sm1::begin(f.a, sm1::xctlevel_t::repeatable_read) == 0);
+  put(f.a, f.store, "z", "0");
+  REQUIRE(sm1::commit(f.a) == 0);
+  set_limit(f.a->db, 20);
+  REQUIRE(sm1::begin(f.a, SER) == 0);
+  REQUIRE(sm1::begin(f.b, SER) == 0);
+  sm1::scan_t *cur = nullptr;
+  REQUIRE(sm1::scan(f.a, f.store, nullptr, 0, 1, nullptr, 0, 1, cur) == 0);
+  std::string_view k, v;
+  REQUIRE(sm1::scannxt(cur, k, v) == 0);
+  CHECK(k == "x");
+  for (int i = 0; i < 50; i++) {
+    REQUIRE(sm1::read(f.a, f.store, "aa" + std::to_string(i), v) != 0);
+  }
+  sm1::scanend(cur);
+  CHECK(entries(f.a->db) <= 20);
+  CHECK(f.read(f.b, "z") == "0");
+  f.write(f.a, "z", "a");
+  f.write(f.b, "y", "b");
+  CHECK(finish(f.a) == 0);
+  CHECK(finish(f.b) == 0);
+}
+
+TEST_CASE("past the limit finished writers are merged, and still count") {
+  // Verify that writers held by an older transaction do not pile up
+  // (ISSUE.md 1.113), and that one merged away still plays each part of a
+  // dangerous structure (../XCTMGR.md §7.8).
+  // 1. A begins, and reads x. B commits 500 transactions, each of which
+  //    reads a key of its own and writes another. With a limit of 100 the
+  //    tracker never has more than 30 nodes.
+  // 2. Go on in one of four ways:
+  //    - T3: C, begun before the 500, wrote q, which D reads, and reads a key
+  //      a merged one wrote. D --rw--> C --rw--> merged, so C fails.
+  //    - T1: A reads, past it, the write of F, committed after the 500, and
+  //      writes a key that a merged one read. merged --rw--> A --rw--> F,
+  //      but F committed after the merged one. The summary counts as ending
+  //      with its last one, before F too: A commits.
+  //    - both: A reads a key a merged one wrote, and writes the key it
+  //      read, a write skew: A fails.
+  //    - none: A reads a key a merged one wrote, and no more: A commits.
+  enum part_t { t3, t1, both, none };
+  for (part_t part : {t3, t1, both, none}) {
+    CAPTURE(part);
+    ssi_fixture_t f;
+    sm1_internal::db_t *db = f.a->db;
+    set_limit(db, 100);
+    REQUIRE(sm1::begin(f.a, SER) == 0);
+    CHECK(f.read(f.a, "x") == "0");
+    size_t most = 0;
+    std::string_view v;
+    for (int i = 0; i < 500; i++) {
+      const std::string n = std::to_string(1000 + i);
+      REQUIRE(sm1::begin(f.b, SER) == 0);
+      REQUIRE(sm1::read(f.b, f.store, "r" + n, v) != 0);
+      REQUIRE(sm1::insert(f.b, f.store, "w" + n, "b") == 0);
+      REQUIRE_MESSAGE(finish(f.b) == 0, sm1::errmsg());
+      most = std::max(most, nodes_of(db));
+    }
+    CHECK(most <= 30);
+    int want = 0;
+    if (part == t3) {
+      // A is C here: D reads what it writes.
+      REQUIRE(sm1::insert(f.a, f.store, "q", "a") == 0);
+      REQUIRE(sm1::begin(f.c, SER) == 0);
+      REQUIRE(sm1::read(f.c, f.store, "q", v) != 0);
+      REQUIRE(sm1::read(f.a, f.store, "w1000", v) != 0);
+      want = sm1::SM_ERR_SERIALIZATION;
+    } else if (part == t1) {
+      REQUIRE(sm1::begin(f.b, SER) == 0);
+      REQUIRE(sm1::insert(f.b, f.store, "zz", "f") == 0);
+      CHECK(finish(f.b) == 0);
+      REQUIRE(sm1::read(f.a, f.store, "zz", v) != 0);
+      REQUIRE(sm1::insert(f.a, f.store, "r1000", "a") == 0);
+    } else {
+      REQUIRE(sm1::read(f.a, f.store, "w1000", v) != 0);
+      if (part == both) {
+        REQUIRE(sm1::insert(f.a, f.store, "r1000", "a") == 0);
+        want = sm1::SM_ERR_SERIALIZATION;
+      }
+    }
+    CHECK(finish(f.a) == want);
+    if (part == t3) {
+      CHECK(finish(f.c) == 0);
+    }
+    // Nothing is left once no transaction runs.
+    sm1_internal::gc_run_once(db);
+    CHECK(nodes_of(db) == 0);
+    CHECK(entries(db) == 0);
+    std::lock_guard<std::mutex> guard(db->ssi_mu);
+    CHECK(db->ssi_merged.empty());
+  }
+}
+
+namespace {
+
+/* A transaction of the random history below. */
+struct random_xct_t {
+  int id = 0;
+  bool read_only = false;
+  std::map<int, int> reads; /* key -> the writer whose version it read */
+  std::set<int> writes;
+};
+
+/* Whether the graph of edges, from each node to those it must precede, has a
+   cycle. */
+bool has_cycle(const std::map<int, std::set<int>> &edges) {
+  // 1. Count the edges into each node.
+  std::map<int, int> in;
+  for (const auto &[from, to] : edges) {
+    in[from];
+    for (int t : to) {
+      in[t]++;
+    }
+  }
+  // 2. Take away nodes with none, until there are no such.
+  std::vector<int> ready;
+  for (const auto &[n, c] : in) {
+    if (c == 0) {
+      ready.push_back(n);
+    }
+  }
+  size_t taken = 0;
+  while (!ready.empty()) {
+    int n = ready.back();
+    ready.pop_back();
+    taken++;
+    auto it = edges.find(n);
+    if (it == edges.end()) {
+      continue;
+    }
+    for (int t : it->second) {
+      if (--in[t] == 0) {
+        ready.push_back(t);
+      }
+    }
+  }
+  // 3. What is left is on a cycle, or after one.
+  return taken != in.size();
+}
+
+} // namespace
+
+TEST_CASE("a random history is serializable, whatever the limit") {
+  // Verify that making entries coarser and merging transactions loses no
+  // conflict: a lost one lets a history commit that no serial order gives.
+  // 1. Run a random interleaving of transactions in 6 sessions over 12 keys:
+  //    each step begins one, reads a key or scans a few, writes, or ends. A
+  //    write's value is its transaction's id. A key that another running
+  //    transaction wrote is not written, as that would wait.
+  // 2. Keep what each committed one read and wrote.
+  // 3. Draw the graph: a version's writer precedes its readers and the next
+  //    writer, and its readers precede the next writer.
+  // 4. Check that it has no cycle.
+  // 5. Do it with limits of 1, 60 and 100,000, the last out of reach.
+  for (size_t max : {size_t{1}, size_t{60}, size_t{100000}}) {
+    CAPTURE(max);
+    int cycles = 0, committed = 0, failed = 0, merged = 0;
+    for (unsigned seed = 0; seed < 12; seed++) {
+      std::mt19937 rng(seed);
+      const int nkeys = 12;
+      home_t home;
+      REQUIRE(sm1::mkdb(home.env(), "db", nullptr) == 0);
+      sm1::options_t opt;
+      opt.durability_sync = 0;
+      opt.ssi_max_entries = static_cast<int>(max);
+      std::vector<sm1::session_t *> s;
+      for (int i = 0; i < 6; i++) {
+        s.push_back(opendb(home.env(), "db", &opt));
+        REQUIRE(s.back());
+      }
+      const auto name = [](int k) { return "k" + std::to_string(100 + k); };
+      REQUIRE(sm1::begin(s[0], sm1::xctlevel_t::repeatable_read) == 0);
+      const uint64_t store = mkstore(s[0]);
+      // Every other key is absent at the start: writer 0 wrote it, or none.
+      for (int k = 0; k < nkeys; k += 2) {
+        put(s[0], store, name(k).c_str(), "0");
+      }
+      REQUIRE(sm1::commit(s[0]) == 0);
+      std::vector<random_xct_t> now(s.size());
+      std::vector<random_xct_t> done;
+      std::vector<std::vector<int>> versions(nkeys, {0});
+      std::map<int, int> writer; /* key -> the running one that wrote it */
+      int next_id = 1;
+      const auto forget = [&](size_t i) {
+        for (int k : now[i].writes) {
+          writer.erase(k);
+        }
+        now[i] = {};
+      };
+      for (int step = 0; step < 2500; step++) {
+        // Session 0 is slow: its transactions overlap many others.
+        size_t i = rng() % 40 == 0 ? 0 : 1 + rng() % (s.size() - 1);
+        random_xct_t &t = now[i];
+        if (t.id == 0) {
+          t.id = next_id++;
+          t.read_only = rng() % 5 == 0;
+          REQUIRE(sm1::begin(s[i], SER, t.read_only) == 0);
+          continue;
+        }
+        const int k = static_cast<int>(rng() % nkeys);
+        const unsigned what = rng() % 10;
+        if (what < 3) {
+          std::string_view v;
+          const int rc = sm1::read(s[i], store, name(k), v);
+          REQUIRE_MESSAGE(rc >= 0, sm1::errmsg()); // 1 is no row
+          const int id = rc == 0 ? std::stoi(std::string(v)) : 0;
+          if (id != t.id) {
+            t.reads[k] = id;
+          }
+        } else if (what < 5) {
+          // A scan of up to 3 keys: those absent are read too.
+          const int to = std::min(nkeys - 1, k + 2);
+          const std::string lo = name(k), hi = name(to);
+          sm1::scan_t *c = nullptr;
+          REQUIRE(sm1::scan(s[i], store, lo.data(), lo.size(), 1, hi.data(),
+                            hi.size(), 1, c) == 0);
+          std::map<int, int> got;
+          std::string_view key, v;
+          while (sm1::scannxt(c, key, v) == 0) {
+            got[std::stoi(std::string(key.substr(1))) - 100] =
+                std::stoi(std::string(v));
+          }
+          sm1::scanend(c);
+          for (int j = k; j <= to; j++) {
+            if (!got.count(j) || got[j] != t.id) {
+              t.reads[j] = got.count(j) ? got[j] : 0;
+            }
+          }
+        } else if (what < 8 && !t.read_only) {
+          if (writer.count(k) && writer[k] != t.id) {
+            continue;
+          }
+          const std::string v = std::to_string(t.id);
+          int rc = sm1::update(s[i], store, name(k), v);
+          if (rc != 0 && sm1::errnum() == sm1::SM_ERR_NOTFOUND) {
+            rc = sm1::insert(s[i], store, name(k), v);
+          }
+          if (rc != 0) {
+            // First committer wins: the engine ended the transaction, or it
+            // is to be aborted.
+            REQUIRE_MESSAGE(sm1::retryable(), sm1::errmsg());
+            if (s[i]->active) {
+              REQUIRE(sm1::abort(s[i]) == 0);
+            }
+            forget(i);
+            continue;
+          }
+          t.writes.insert(k);
+          writer[k] = t.id;
+        } else if (what == 8 || rng() % 3 == 0) {
+          if (sm1::commit(s[i]) == 0) {
+            committed++;
+            for (int w : t.writes) {
+              versions[w].push_back(t.id);
+            }
+            done.push_back(t);
+          } else {
+            REQUIRE_MESSAGE(sm1::errnum() == sm1::SM_ERR_SERIALIZATION,
+                            sm1::errmsg());
+            failed++;
+          }
+          forget(i);
+          std::lock_guard<std::mutex> guard(s[0]->db->ssi_mu);
+          merged += !s[0]->db->ssi_merged.empty();
+        }
+        entries(s[0]->db);
+      }
+      for (size_t i = 0; i < s.size(); i++) {
+        if (s[i]->active) {
+          REQUIRE(sm1::abort(s[i]) == 0);
+        }
+      }
+      // 3. The graph. Writer 0 is the start, and precedes all.
+      std::map<int, std::set<int>> edges;
+      for (const auto &v : versions) {
+        for (size_t j = 1; j < v.size(); j++) {
+          edges[v[j - 1]].insert(v[j]);
+        }
+      }
+      for (const random_xct_t &t : done) {
+        for (const auto &[k, id] : t.reads) {
+          if (id != 0) {
+            edges[id].insert(t.id);
+          }
+          const auto &v = versions[k];
+          const auto at = std::find(v.begin(), v.end(), id);
+          REQUIRE(at != v.end());
+          if (at + 1 != v.end() && *(at + 1) != t.id) {
+            edges[t.id].insert(*(at + 1));
+          }
+        }
+      }
+      cycles += has_cycle(edges);
+      for (sm1::session_t *x : s) {
+        sm1::closedb(x);
+      }
+    }
+    MESSAGE("limit " << max << ": " << committed << " committed, " << failed
+                     << " failed, " << merged << " ends with merged writers");
+    CHECK(cycles == 0);
+    CHECK(committed > 1000);
+    CHECK((merged > 0) == (max < 100000));
+  }
 }

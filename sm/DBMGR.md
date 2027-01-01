@@ -1303,7 +1303,7 @@ Recovery at attach uses the defaults.
 | `durability_sync` | 1 | §8.1 |
 | `group_commit_us` | 200 | unused (§8.2) |
 | `deadlock_ms` | 50 | LOCKMGR.md |
-| `ssi_max_entries` | 1 << 20 | unused |
+| `ssi_max_entries` | 1 << 20 | the size past which SSI tracks reads coarsely, at least 1 (XCTMGR.md §7.8) |
 | `ts_lease` | 1000000 | the size of each lease; a larger one is the first lever on the cost of a renewal (XCTMGR.md) |
 | `rocksdb_options` | NULL | a RocksDB `DBOptions` string, such as `manual_wal_flush=true`; column family options do not pass |
 | `commit_cache_entries` | 65536 | slots, rounded up to even; at least 1 (XCTMGR.md) |

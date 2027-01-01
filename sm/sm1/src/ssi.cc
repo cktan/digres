@@ -37,14 +37,16 @@
  * to the rules from its begin, and its SIREAD entries go once its
  * snapshot is safe: when every writer concurrent with it has
  * ended without an edge out to a transaction committed before
- * its snapshot (../XCTMGR.md §7.5). Not yet: the ssi_max_entries summary
- * (../XCTMGR.md §7.7).
+ * its snapshot (../XCTMGR.md §7.5). Past ssi_max_entries the
+ * SIREAD entries are made coarser, and committed nodes are merged into
+ * summaries (../XCTMGR.md §7.8).
  */
 
 #include "session.h"
 #include "sm0_codec.h"
 
 #include <algorithm>
+#include <map>
 
 using namespace sm1_internal;
 
@@ -111,6 +113,20 @@ uint64_t commit_late(const ssi_node_t *n) {
 }
 
 /*
+ * Whether t1 -> t2 -> t3 is dangerous, for some t2 that commits after t3,
+ * where t3 committed at e3 and is not t1: t3 committed before t1 too, and,
+ * if t1 is read-only, before t1's snapshot.
+ */
+bool dangerous_at(const ssi_node_t *t1, uint64_t e3) {
+  // T1 committed before T3: no anomaly runs through here.
+  if (commit_late(t1) < e3) {
+    return false;
+  }
+  // A read-only T1 that did not see T3: T1, T2, T3 is an order.
+  return !(t1->read_only && e3 > t1->snapshot_ts);
+}
+
+/*
  * Whether t1 -> t2 -> t3 is dangerous, for some t2 that commits
  * after t3 (../XCTMGR.md §7.4): t3 committed first, before t1 too, and, if t1
  * committed having written nothing, before t1's snapshot. Where
@@ -125,16 +141,21 @@ bool dangerous(const ssi_node_t *t1, const ssi_node_t *t3) {
   if (t1 == t3) {
     return true;
   }
-  uint64_t e3 = commit_early(t3);
-  // T1 committed before T3: no anomaly runs through here.
-  if (commit_late(t1) < e3) {
-    return false;
+  return dangerous_at(t1, commit_early(t3));
+}
+
+/*
+ * The earliest commit, before committed node w's own, of a transaction w has
+ * an edge out to, or UINT64_MAX: what makes w a pivot for a reader to come.
+ */
+uint64_t earliest_out(const ssi_node_t *w) {
+  uint64_t ts = w->gone_out_ts;
+  for (const ssi_node_t *t3 : w->out_edges) {
+    if (t3->committed) {
+      ts = std::min(ts, commit_early(t3));
+    }
   }
-  // A read-only T1 that did not see T3: T1, T2, T3 is an order.
-  if (t1->read_only && e3 > t1->snapshot_ts) {
-    return false;
-  }
-  return true;
+  return ts < commit_late(w) ? ts : UINT64_MAX;
 }
 
 /* Add n to v unless it is there; false if it was. */
@@ -159,20 +180,12 @@ void add_edge(ssi_node_t *reader, ssi_node_t *writer, ssi_node_t *self) {
   }
   // A committed writer is a T2 that will not be checked again.
   if (self == reader && writer->committed) {
-    // A T3 freed since committed first of the three, and before the
-    // reader's snapshot: dangerous, whatever the reader is.
-    if (writer->out_freed) {
+    // The T3 that committed first is the most dangerous, and self, still
+    // running, is none of them.
+    uint64_t e3 = earliest_out(writer);
+    if (e3 != UINT64_MAX && dangerous_at(reader, e3)) {
+      // Doom self: it fails at its commit.
       self->doomed = true;
-      return;
-    }
-    for (ssi_node_t *t3 : writer->out_edges) {
-      // T3 must have committed before T2 did.
-      if (t3->committed && commit_early(t3) < commit_late(writer) &&
-          dangerous(reader, t3)) {
-        // Doom self: it fails at its commit.
-        self->doomed = true;
-        return;
-      }
     }
   }
 }
@@ -182,23 +195,26 @@ void remove_from(std::vector<ssi_node_t *> &v, ssi_node_t *n) {
   v.erase(std::remove(v.begin(), v.end(), n), v.end());
 }
 
+/* Remove n from the readers of point key k. */
+void drop_point(db_t *db, ssi_node_t *n, const std::string &k) {
+  auto it = db->ssi_points.find(k);
+  // Skip a point already gone.
+  if (it == db->ssi_points.end()) {
+    return;
+  }
+  remove_from(it->second, n);
+  // Drop a list left empty.
+  if (it->second.empty()) {
+    db->ssi_points.erase(it);
+  }
+}
+
 /* Remove n's SIREAD entries from the indexes, with ssi_mu held. */
 void drop_reads(db_t *db, ssi_node_t *n) {
+  db->ssi_entries -= n->points.size() + n->ranges.size();
   // Remove the node from each of its point entries.
   for (const std::string &k : n->points) {
-    // Find the point's reader list.
-    auto it = db->ssi_points.find(k);
-    // Skip a point already gone.
-    if (it == db->ssi_points.end()) {
-      continue;
-    }
-    std::vector<ssi_node_t *> &v = it->second;
-    // Drop this node from the list.
-    v.erase(std::remove(v.begin(), v.end(), n), v.end());
-    // Drop a list left empty.
-    if (v.empty()) {
-      db->ssi_points.erase(it);
-    }
+    drop_point(db, n, k);
   }
   // Remove each of its ranges from its store's list.
   for (auto &r : n->ranges) {
@@ -214,8 +230,8 @@ void drop_reads(db_t *db, ssi_node_t *n) {
  * A prepared one counts as committed first.
  */
 bool out_to_earlier(const ssi_node_t *w, const ssi_node_t *ro) {
-  // One freed since committed before every live snapshot, ro's among them.
-  if (w->out_freed) {
+  // One whose node is gone.
+  if (w->gone_out_ts <= ro->snapshot_ts) {
     return true;
   }
   for (const ssi_node_t *t3 : w->out_edges) {
@@ -321,17 +337,19 @@ void index_commit_ts(db_t *db, ssi_node_t *n) {
 }
 
 /*
- * Whether committed node n can matter to no transaction now or later, where
- * no live snapshot is older than watermark.
- * 1. One that ended at or below the watermark overlaps none.
- * 2. One that wrote nothing can only be a T1, whose T3 committed at or
+ * Whether node n can matter to no transaction now or later, where no live
+ * snapshot is older than watermark.
+ * 1. One that a session still holds can: the session reads it at its end.
+ *    The watermark does not tell, as it can be that node's own snapshot.
+ * 2. One that ended at or below the watermark overlaps none.
+ * 3. One that wrote nothing can only be a T1, whose T3 committed at or
  *    before its snapshot. The T2 between them overlaps that T3, so its
  *    snapshot is older still: below the watermark there is none. Its end,
  *    visible_ts + 1, would wait for the next write (ISSUE.md 1.113).
  */
 bool past(const ssi_node_t *n, uint64_t watermark) {
-  return n->end_ts <= watermark ||
-         (n->read_only && n->snapshot_ts <= watermark);
+  return n->ended && (n->end_ts <= watermark ||
+                      (n->read_only && n->snapshot_ts <= watermark));
 }
 
 /* Unlink node from every index and free it, with ssi_mu held. */
@@ -370,6 +388,252 @@ void free_node(db_t *db, ssi_node_t *n) {
   delete n;
 }
 
+/*
+ * Free node n, committed, which a reader may still have as the T3 of a
+ * structure: each node with an edge out to it remembers when it committed.
+ */
+void retire_node(db_t *db, ssi_node_t *n) {
+  for (ssi_node_t *m : n->in_edges) {
+    m->gone_out_ts = std::min(m->gone_out_ts, n->end_ts);
+  }
+  free_node(db, n);
+}
+
+/*
+ * What an SSI node costs beside its entries, in entries: a committed writer
+ * takes some 700 bytes, and an entry some 170 to 270.
+ */
+constexpr size_t node_cost = 4;
+
+/* The size of the tracker, in entries, for the limit. */
+size_t tracker_size(const db_t *db) {
+  return db->ssi_entries + node_cost * db->ssi_nodes.size();
+}
+
+/* The entries that coarsen() makes one of: those of a store whose keys, or
+   lower bounds, begin with the same two bytes, which are a table's or an
+   index's id. A reader of two tables then covers nothing between them. */
+using group_t = std::pair<uint64_t, uint16_t>;
+
+/* The group of a range. */
+group_t group_of(uint64_t storeid, const ssi_range_t &r) {
+  return {storeid, r.has_lo ? key_prefix(r.lo) : uint16_t{0}};
+}
+
+/* The group of a point key. */
+group_t group_of(const std::string &point) {
+  return {sm0::get_be64(point.data()),
+          key_prefix(std::string_view(point).substr(8))};
+}
+
+/* Widen hull h to cover range r too. */
+void widen(ssi_range_t &h, const ssi_range_t &r) {
+  if (!r.has_lo) {
+    h.has_lo = false;
+  } else if (h.has_lo) {
+    int c = r.lo.compare(h.lo);
+    if (c < 0) {
+      h.lo = r.lo;
+      h.lo_incl = r.lo_incl;
+    } else if (c == 0) {
+      h.lo_incl = h.lo_incl || r.lo_incl;
+    }
+  }
+  if (!r.has_hi) {
+    h.has_hi = false;
+  } else if (h.has_hi) {
+    int c = r.hi.compare(h.hi);
+    if (c > 0) {
+      h.hi = r.hi;
+      h.hi_incl = r.hi_incl;
+    } else if (c == 0) {
+      h.hi_incl = h.hi_incl || r.hi_incl;
+    }
+  }
+}
+
+/* The range that holds a point key alone. */
+ssi_range_t range_of(ssi_node_t *n, const std::string &point) {
+  std::string key = point.substr(8);
+  return {n, false, true, true, key, true, true, key};
+}
+
+/*
+ * Make one range of each group of n's SIREAD entries (group_t), with ssi_mu
+ * held. The range covers all that the entries did, and more: it can only
+ * add edges, and so failures. A range that a cursor will narrow stays.
+ * 1. Find each group's hull, and count its entries.
+ * 2. Take out the entries of each group that has two or more.
+ * 3. Put in the hull of each such group.
+ */
+void coarsen(db_t *db, ssi_node_t *n) {
+  struct hull_t {
+    size_t count = 0;
+    ssi_range_t range;
+  };
+  std::map<group_t, hull_t> hulls;
+  const auto add = [&hulls](const group_t &g, const ssi_range_t &r) {
+    hull_t &h = hulls[g];
+    if (h.count++ == 0) {
+      h.range = r;
+    } else {
+      widen(h.range, r);
+    }
+  };
+  // 1. Find the hulls.
+  for (const std::string &k : n->points) {
+    add(group_of(k), range_of(n, k));
+  }
+  for (const auto &r : n->ranges) {
+    if (!r.second->open) {
+      add(group_of(r.first, *r.second), *r.second);
+    }
+  }
+  // 2. Take out what they cover.
+  std::vector<std::string> points;
+  for (std::string &k : n->points) {
+    if (hulls[group_of(k)].count < 2) {
+      points.push_back(std::move(k));
+      continue;
+    }
+    drop_point(db, n, k);
+    db->ssi_entries--;
+  }
+  n->points.swap(points);
+  decltype(n->ranges) ranges;
+  for (const auto &r : n->ranges) {
+    if (r.second->open || hulls[group_of(r.first, *r.second)].count < 2) {
+      ranges.push_back(r);
+      continue;
+    }
+    db->ssi_ranges[r.first].erase(r.second);
+    db->ssi_entries--;
+  }
+  // 3. Put in the hulls.
+  for (auto &[group, h] : hulls) {
+    if (h.count >= 2) {
+      std::list<ssi_range_t> &list = db->ssi_ranges[group.first];
+      ranges.emplace_back(group.first,
+                          list.insert(list.end(), std::move(h.range)));
+      db->ssi_entries++;
+    }
+  }
+  n->ranges.swap(ranges);
+}
+
+/*
+ * Merge the committed nodes that are read-only, or those that are not, into
+ * one, with ssi_mu held (../XCTMGR.md §7.8). The one counts as the last of
+ * them to end and the newest of their snapshots, which can only add
+ * failures. A committed transaction still has three parts to play:
+ * 1. T1, by its SIREAD entries: the summary takes them over.
+ * 2. T1, by an edge out to a transaction still running: the summary takes
+ *    that over too.
+ * 3. T2 or T3, for a reader that steps past its version: ssi_merged keeps
+ *    its commit_ts and its earliest_out(), and the nodes that have an edge
+ *    out to it remember its commit.
+ */
+void summarize(db_t *db, bool read_only) {
+  std::vector<ssi_node_t *> old;
+  for (ssi_node_t *n : db->ssi_nodes) {
+    // A prepared one has no end yet, and its session is there.
+    if (n->ended && n->read_only == read_only) {
+      old.push_back(n);
+    }
+  }
+  if (old.size() < 2) {
+    return;
+  }
+  ssi_node_t *sum = new ssi_node_t;
+  sum->committed = true;
+  sum->ended = true;
+  sum->read_only = read_only;
+  db->ssi_nodes.insert(sum);
+  // Every earliest_out() before any node goes.
+  for (ssi_node_t *n : old) {
+    uint64_t out = earliest_out(n);
+    sum->gone_out_ts = std::min(sum->gone_out_ts, out);
+    // A summary wrote nothing itself: its writers are listed already.
+    if (n->xid != 0) {
+      db->ssi_merged.push_back({n->end_ts, out});
+    }
+  }
+  for (ssi_node_t *n : old) {
+    sum->end_ts = std::max(sum->end_ts, n->end_ts);
+    sum->snapshot_ts = std::max(sum->snapshot_ts, n->snapshot_ts);
+    // 1. Its entries, a range to a group: the summary's groups are merged
+    //    below.
+    coarsen(db, n);
+    for (const std::string &k : n->points) {
+      std::list<ssi_range_t> &list = db->ssi_ranges[sm0::get_be64(k.data())];
+      sum->ranges.emplace_back(sm0::get_be64(k.data()),
+                               list.insert(list.end(), range_of(sum, k)));
+      drop_point(db, n, k);
+    }
+    n->points.clear();
+    for (const auto &r : n->ranges) {
+      r.second->owner = sum;
+      sum->ranges.push_back(r);
+    }
+    n->ranges.clear();
+    // 2. Its edges out to those still running.
+    for (ssi_node_t *m : n->out_edges) {
+      if (!m->committed && add_once(sum->out_edges, m)) {
+        m->in_edges.push_back(sum);
+      }
+    }
+    // 3. Its edges in.
+    retire_node(db, n);
+  }
+  coarsen(db, sum);
+  std::sort(db->ssi_merged.begin(), db->ssi_merged.end(),
+            [](const ssi_merged_t &a, const ssi_merged_t &b) {
+              return a.commit_ts < b.commit_ts;
+            });
+}
+
+/*
+ * Keep the tracker to about ssi_max entries, with ssi_mu held, after an
+ * entry or a node went in (../XCTMGR.md §7.8).
+ * 1. Return if it is no larger than ssi_trip.
+ * 2. Make the entries of the transactions coarser, those with the most
+ *    first, until it is half of ssi_max: the small ones stay exact.
+ * 3. If that is not enough, merge the committed transactions.
+ * 4. Set the next trip. Running transactions that cannot be made smaller
+ *    can hold more than ssi_max, and then it is twice what is left, so
+ *    that the work here stays in proportion to the entries made.
+ */
+void limit(db_t *db) {
+  if (tracker_size(db) <= db->ssi_trip) {
+    return;
+  }
+  const size_t target = db->ssi_max / 2;
+  const auto entries = [](const ssi_node_t *n) {
+    return n->points.size() + n->ranges.size();
+  };
+  std::vector<ssi_node_t *> nodes;
+  for (ssi_node_t *n : db->ssi_nodes) {
+    if (entries(n) > 1) {
+      nodes.push_back(n);
+    }
+  }
+  std::sort(nodes.begin(), nodes.end(),
+            [&](const ssi_node_t *a, const ssi_node_t *b) {
+              return entries(a) > entries(b);
+            });
+  for (ssi_node_t *n : nodes) {
+    if (tracker_size(db) <= target) {
+      break;
+    }
+    coarsen(db, n);
+  }
+  if (tracker_size(db) > target) {
+    summarize(db, false);
+    summarize(db, true);
+  }
+  db->ssi_trip = std::max(db->ssi_max, 2 * tracker_size(db));
+}
+
 } // namespace
 
 namespace sm1_internal {
@@ -391,6 +655,7 @@ void ssi_begin(sm1::session_t *s) {
   s->db->ssi_nodes.insert(n);
   // Attach it to the session.
   s->ssi = n;
+  limit(s->db);
   // A declared read-only node waits for its snapshot to be safe.
   if (n->read_only) {
     watch_writers(s->db, n);
@@ -433,6 +698,8 @@ void ssi_on_read(sm1::session_t *s, uint64_t storeid, rocksdb::Slice key) {
     v.push_back(s->ssi);
     // Remember the key on the node, for freeing.
     s->ssi->points.push_back(std::move(k));
+    s->db->ssi_entries++;
+    limit(s->db);
   }
 }
 
@@ -440,36 +707,74 @@ void ssi_on_read(sm1::session_t *s, uint64_t storeid, rocksdb::Slice key) {
  * A read stepped past a version of a concurrent writer (../XCTMGR.md
  * §7.3): writer_xid names it, or, for a stamped version, which
  * carries no xid, writer_xid is 0 and commit_ts names it.
+ * 1. Doom the reader if the writer is a restored transaction.
+ * 2. If the writer has a node, record the edge.
+ * 3. Else a summary may have taken its node, and ssi_merged has it by its
+ *    commit_ts. Find that, with ssi_mu let go: it can read CF:txn.
+ * 4. If ssi_merged has it, record its commit as a T3's, and doom the
+ *    reader if the writer is the middle of a dangerous structure.
  */
 void ssi_on_skip(sm1::session_t *s, uint64_t writer_xid, uint64_t commit_ts) {
   // Non-SERIALIZABLE readers make no edges.
   if (!s->ssi) {
     return;
   }
+  db_t *db = s->db;
   // Hold ssi_mu while reading and changing flags.
-  std::lock_guard<std::mutex> guard(s->db->ssi_mu);
+  std::unique_lock<std::mutex> guard(db->ssi_mu);
   // A safe snapshot makes no edge.
   if (s->ssi->safe) {
     return;
   }
-  // Stepping past a restored transaction's version dooms the reader:
+  // 1. Stepping past a restored transaction's version dooms the reader:
   // it lost its SIREAD entries and flags at the restart, so its edges
   // out are unknowable (../XCTMGR.md §10).
-  for (const auto &kv : s->db->ssi_restored) {
+  for (const auto &kv : db->ssi_restored) {
     if (writer_xid != 0 ? kv.first == writer_xid : kv.second == commit_ts) {
       s->ssi->doomed = true;
       return;
     }
   }
-  // Find the writer's node, by its xid or by its commit_ts.
-  const auto &index =
-      writer_xid != 0 ? s->db->ssi_by_xid : s->db->ssi_by_commit_ts;
+  // 2. Find the writer's node, by its xid or by its commit_ts.
+  const auto &index = writer_xid != 0 ? db->ssi_by_xid : db->ssi_by_commit_ts;
   auto it = index.find(writer_xid != 0 ? writer_xid : commit_ts);
-  if (it == index.end() || it->second == s->ssi) {
-    return; // not a SERIALIZABLE writer, or ourselves
+  if (it != index.end()) {
+    // Record the edge reader -> writer, unless it is ourselves.
+    if (it->second != s->ssi) {
+      add_edge(s->ssi, it->second, s->ssi);
+    }
+    return;
   }
-  // Record the edge reader -> writer.
-  add_edge(s->ssi, it->second, s->ssi);
+  // No writer's node was ever merged: it is not a SERIALIZABLE one.
+  if (db->ssi_merged.empty()) {
+    return;
+  }
+  // 3. A node merged before step 2 was committed then, and stays listed
+  // while this reader's snapshot, older than its commit, lives.
+  if (writer_xid != 0) {
+    guard.unlock();
+    xct_state_t state = xct_status(db, writer_xid, &commit_ts);
+    guard.lock();
+    if (state == XCT_ERROR) {
+      // It may be one: the reader fails, rather than miss an edge.
+      s->ssi->doomed = true;
+      return;
+    }
+    if (state != XCT_COMMITTED) {
+      return;
+    }
+  }
+  // 4. Look it up.
+  auto m = std::lower_bound(
+      db->ssi_merged.begin(), db->ssi_merged.end(), commit_ts,
+      [](const ssi_merged_t &a, uint64_t ts) { return a.commit_ts < ts; });
+  if (m == db->ssi_merged.end() || m->commit_ts != commit_ts) {
+    return; // not a SERIALIZABLE writer
+  }
+  s->ssi->gone_out_ts = std::min(s->ssi->gone_out_ts, commit_ts);
+  if (m->gone_out_ts != UINT64_MAX && dangerous_at(s->ssi, m->gone_out_ts)) {
+    s->ssi->doomed = true;
+  }
 }
 
 /* A write of (storeid, key): an edge from every concurrent reader of it. */
@@ -525,6 +830,8 @@ void ssi_range_open(sm1::scan_t *c, uint64_t storeid, const char *skey,
   ssi_range_t r;
   // The range belongs to this transaction.
   r.owner = s->ssi;
+  // The cursor narrows it at its close: it stays apart until then.
+  r.open = true;
   // Record the lower bound, if any.
   r.has_lo = skey != nullptr;
   r.lo_incl = skey_inclusive != 0;
@@ -555,6 +862,8 @@ void ssi_range_open(sm1::scan_t *c, uint64_t storeid, const char *skey,
   c->has_ssi_range = true;
   // Remember the range on the node, for freeing.
   s->ssi->ranges.emplace_back(storeid, c->ssi_range);
+  s->db->ssi_entries++;
+  limit(s->db);
 }
 
 } // namespace sm1_internal
@@ -592,6 +901,8 @@ int sm1::ssi_read_range(sm1::session_t *s, uint64_t storeid, const char *lo,
   auto it = list.insert(list.end(), std::move(r));
   // Remember the range on the node, for freeing.
   s->ssi->ranges.emplace_back(storeid, it);
+  s->db->ssi_entries++;
+  limit(s->db);
   return 0;
 }
 
@@ -627,6 +938,9 @@ void ssi_range_close(sm1::scan_t *c) {
   }
   // The range this cursor registered.
   ssi_range_t &r = *c->ssi_range;
+  // The cursor lets go of it: coarsen() may take it from now on.
+  r.open = false;
+  c->has_ssi_range = false;
   // A scan that reached the end read the whole range.
   if (c->state == 1) {
     return; // reached the end: the whole range was read
@@ -652,8 +966,7 @@ void ssi_range_close(sm1::scan_t *c) {
   }
   // Drop it from the store's index.
   s->db->ssi_ranges[c->ssi_storeid].erase(c->ssi_range);
-  // The cursor no longer owns a range.
-  c->has_ssi_range = false;
+  s->db->ssi_entries--;
 }
 
 /*
@@ -678,14 +991,16 @@ int ssi_precommit(sm1::session_t *s, uint64_t end_ts) {
   // Fail the middle of a dangerous structure: a T3 it read past
   // has committed, before it, and a T1 that read past it makes
   // the structure dangerous.
-  for (ssi_node_t *t3 : n->out_edges) {
-    if (!t3->committed) {
-      continue;
-    }
-    for (ssi_node_t *t1 : n->in_edges) {
+  for (ssi_node_t *t1 : n->in_edges) {
+    for (ssi_node_t *t3 : n->out_edges) {
       if (dangerous(t1, t3)) {
         return -1;
       }
+    }
+    // A T3 whose node is gone. If it is T1 too, T1 is the summary that took
+    // it, which counts as ending no earlier.
+    if (n->gone_out_ts != UINT64_MAX && dangerous_at(t1, n->gone_out_ts)) {
+      return -1;
     }
   }
   // Mark the node committed; the rules can no longer fail it.
@@ -705,24 +1020,40 @@ int ssi_precommit(sm1::session_t *s, uint64_t end_ts) {
  * Detach the session from its node at transaction end. A
  * committed node stays for ssi_cleanup; an aborted one goes now:
  * its reads constrain nobody.
+ * 1. Free the node, if it is aborted, or already past().
+ * 2. Look at the other nodes only if the watermark rose since they were
+ *    last looked at: else none of them can go, and a long transaction that
+ *    holds the watermark down would make each end walk every node it keeps.
  */
 void ssi_end(sm1::session_t *s) {
   // No node, nothing to detach.
   if (!s->ssi) {
     return;
   }
+  db_t *db = s->db;
+  uint64_t watermark = db_watermark(db);
   {
     // Hold ssi_mu while detaching.
-    std::lock_guard<std::mutex> guard(s->db->ssi_mu);
-    // An aborted node constrains nobody: free it now.
-    if (!s->ssi->committed) {
-      free_node(s->db, s->ssi);
-    }
+    std::lock_guard<std::mutex> guard(db->ssi_mu);
+    ssi_node_t *n = s->ssi;
     // Detach the node from the session.
     s->ssi = nullptr;
+    if (!n->committed) {
+      // An aborted node constrains nobody: free it now.
+      free_node(db, n);
+    } else {
+      // From now on a cleanup, any session's, may free it.
+      n->ended = true;
+      if (past(n, watermark)) {
+        retire_node(db, n);
+      }
+    }
+    if (watermark <= db->ssi_cleaned_ts) {
+      return;
+    }
   }
   // Free nodes the watermark has passed.
-  ssi_cleanup(s->db);
+  ssi_cleanup(db);
 }
 
 /*
@@ -782,6 +1113,7 @@ void ssi_cleanup(db_t *db) {
   uint64_t watermark = db_watermark(db);
   // Hold ssi_mu while freeing.
   std::lock_guard<std::mutex> guard(db->ssi_mu);
+  db->ssi_cleaned_ts = std::max(db->ssi_cleaned_ts, watermark);
   // Forget restored transactions the watermark has passed.
   for (auto it = db->ssi_restored.begin(); it != db->ssi_restored.end();) {
     // Committed at or below the watermark: drop it.
@@ -791,20 +1123,27 @@ void ssi_cleanup(db_t *db) {
       ++it;
     }
   }
+  // And the merged writers.
+  db->ssi_merged.erase(db->ssi_merged.begin(),
+                       std::find_if(db->ssi_merged.begin(),
+                                    db->ssi_merged.end(),
+                                    [&](const ssi_merged_t &m) {
+                                      return m.commit_ts > watermark;
+                                    }));
   // Collect committed nodes the watermark has passed.
   std::vector<ssi_node_t *> done;
   for (ssi_node_t *n : db->ssi_nodes) {
-    if (n->committed && past(n, watermark)) {
+    if (past(n, watermark)) {
       done.push_back(n);
     }
   }
   // Free them.
   for (ssi_node_t *n : done) {
-    for (ssi_node_t *m : n->in_edges) {
-      m->out_freed = true;
-    }
-    free_node(db, n);
+    retire_node(db, n);
   }
+  // A trip set high by transactions now gone comes down (limit()).
+  db->ssi_trip =
+      std::min(db->ssi_trip, std::max(db->ssi_max, 2 * tracker_size(db)));
 }
 
 } // namespace sm1_internal
