@@ -4,6 +4,25 @@ One entry for each benchmark run, the newest first. An entry
 says what ran, what came out, and what to do next. The full
 figures are in the results file that the entry links.
 
+## 2027-01-01: a covering index for a secondary range
+
+- **Code:** `main` at `196a9418`.
+- **Figures:**
+  [`results/20270101-covering-index.md`](results/20270101-covering-index.md).
+
+### What we learned
+
+- `INCLUDE (n, filler)` on `k1` made `read-range` 3.2 to 3.4
+  times as fast, with no row fetch.
+- A mix with 40% range reads rose 46% to 97%.
+- `update` of `n`, an included column, lost 20% to 31%.
+- The index grew from 312 MB to 1,282 MB.
+
+### Next
+
+- Decide on a space and update budget for coverage. It needs no
+  engine change.
+
 ## 2027-01-01: the row reaper under tpcb-like
 
 - **Code:** `main` at `8929618f`, with and without row hints.
