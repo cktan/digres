@@ -3457,7 +3457,7 @@ that `float8send()` and `float4send()` give.
 
 ### 1.108 A sign changes whether ty accepts an oversized NaN payload
 
-**Open (P3), reproduced 2027-01-01 at `5a384c6b`.** Both
+**In progress (P3), reproduced 2027-01-01 at `5a384c6b`.** Both
 `ty_fp32_parse()` and `ty_fp64_parse()` give these results
 when the caller passes a null end pointer.
 
