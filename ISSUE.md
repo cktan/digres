@@ -3215,8 +3215,8 @@ by reading alone.** The faults were in the reports of the review:
   and does not fire.
 - `group_commit_us`, which `sm.h` already calls unused.
 
-**Of their own:** the savepoint fault of aa (1.110), and the limit
-of SERIALIZABLE reads (1.111).
+**Of their own:** the savepoint fault of aa (1.112), and the limit
+of SERIALIZABLE reads (1.113).
 
 **Tests.** ty, fx, sm1 and sm3 have new cases for the chunk build,
 a silent source, the seek, `sm_init` and the builder of 0 workers,
@@ -3642,7 +3642,7 @@ and undo them in `aa_subabort()`, as the objects' changes are.
 To refuse such a change is not enough: `DROP OWNED` must work in a
 savepoint.
 
-### 1.111 sm1: SERIALIZABLE reads take memory with no limit
+### 1.113 sm1: SERIALIZABLE reads take memory with no limit
 
 **Open (P3), found 2026-12-31 at `aa62cf48`, by reading.** The
 option `ssi_max_entries` does nothing. sm1 keeps an entry for each

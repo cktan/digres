@@ -252,7 +252,7 @@ Issue 1.96 settled the 14 faults of this section on 2027-01-01.
 ### 3.10 Gaps between the code and its contract
 
 Issue 1.96 settled the 4 gaps of this section: `sm.h` states the
-rules, and the limit of SERIALIZABLE reads is issue 1.111.
+rules, and the limit of SERIALIZABLE reads is issue 1.113.
 
 ## 4. Performance and memory
 

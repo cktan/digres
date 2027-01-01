@@ -52,7 +52,7 @@ typedef struct sm_options_t {
     int         durability_sync;
     int         group_commit_us;       /* unused */
     int         deadlock_ms;
-    int         ssi_max_entries;       /* unused: ISSUE.md 1.111 */
+    int         ssi_max_entries;       /* unused: ISSUE.md 1.113 */
     long long   ts_lease;
     const char* rocksdb_options;       /* NULL = defaults */
     int         commit_cache_entries;
