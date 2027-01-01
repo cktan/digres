@@ -3192,7 +3192,7 @@ that sets a version, and digres makes no such collation.
 
 ### 1.96 Smaller faults of the review of `sm/`, `aa/`, `fx/` and `ty/`
 
-**Open (P3), found 2026-12-31 at `aa62cf48`, most by reading
+**In progress (P3), found 2026-12-31 at `aa62cf48`, most by reading
 alone.** Each is small, and digres meets few of them. The reports
 list them with the place and the harm:
 
