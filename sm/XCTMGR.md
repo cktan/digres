@@ -861,10 +861,12 @@ at commit of T:
         abort T with SM_ERR_SERIALIZATION
 
 edge R --rw--> W, made by R, onto a committed W:
-    if W.out_freed (§7.7), or
-       for some T3 in W.out_edges that committed before W,
+    if, for some T3 in W.out_edges that committed before W,
        dangerous(R, T3):
         doom R
+
+a T3 whose node is gone (§7.7, §7.8) counts in both, by the
+commit_ts that the node with the edge keeps of it, gone_out_ts
 ```
 
 - A committed pivot cannot be told "no". So an edge that makes it
@@ -971,29 +973,76 @@ An interval tree for each store would answer in `O(log n + m)`
 for `m` matches. It is the replacement once a benchmark shows
 many live ranges on one store, and it is not built.
 
-A committed node goes once the GC watermark passes its `end_ts`
-(`ssi_cleanup`). No transaction concurrent with it is then left.
-One that wrote nothing goes sooner, once the watermark reaches
-its snapshot. It can only be a T1, whose T3 committed before its
-snapshot. The T2 of that structure overlaps T3, so its snapshot
-is older still, and no live one is. Its `end_ts`, `visible_ts +
-1`, would wait for the next write, and readers alone would pile
-up.
+A committed node goes once its session has let go of it (`ended`)
+and the GC watermark passes its `end_ts` (`ssi_cleanup`). No
+transaction concurrent with it is then left. One that wrote
+nothing goes sooner, once the watermark reaches its snapshot. It
+can only be a T1, whose T3 committed before its snapshot. The T2
+of that structure overlaps T3, so its snapshot is older still,
+and no live one is. Its `end_ts`, `visible_ts + 1`, would wait
+for the next write, and readers alone would pile up.
 
 A pivot that had an edge out to a freed node may still be there,
 and a running reader may still make that pivot dangerous. So
-`ssi_cleanup` sets `out_freed` on each node that has an edge out
-to one it frees (`c37`). A flag is enough. The freed node
-committed before the pivot, or the pivot would go too, and before
-each live snapshot. So it is always the T3 that committed first.
-`ssi_cleanup` runs at each SERIALIZABLE transaction's end and in
-the GC worker. So a long-running reader makes the tracker grow.
+each node that has an edge out to one that goes keeps the
+earliest `end_ts` of those, `gone_out_ts` (`c37`). The rules ask
+of a T3 only when it committed, and the earliest is the most
+dangerous.
 
-The standard escape is to summarize the oldest committed
-transactions, past `ssi_max_entries`, into a coarse "something
-committed in this range" entry. That is safe, and costs false
-failures. It is not built: `ssi_max_entries` is accepted and
-unused.
+`ssi_cleanup` runs in the GC worker, and at a SERIALIZABLE
+transaction's end if the watermark rose since the last one. If it
+did not, no other node can go, and a long transaction would make
+each end walk every node that it holds.
+
+### 7.8 The limit
+
+A long transaction holds the watermark, and the tracker grows
+behind it. `ssi_max_entries` bounds it, at the cost of false
+failures. Below the limit nothing is lost. The size is the number
+of SIREAD entries, and 4 for each node. An entry takes some 250
+bytes, and a committed writer's node some 700.
+
+When an entry or a node takes the size past the limit (`limit`):
+
+1. **Make entries coarser** (`coarsen`), a transaction at a time,
+   those with the most entries first. Stop at half the limit, so
+   small transactions stay exact. The entries of one store whose
+   keys begin with the same two bytes become one range, from the
+   lowest key to the highest. Those bytes are the id of a table
+   or an index, so a reader of two covers nothing between them. A
+   range that an open cursor holds is left alone, as its close
+   narrows it.
+2. **Merge committed transactions** (`summarize`), if step 1 did
+   not reach half the limit. Those that are read-only become one
+   node, and the others another. That node takes their entries,
+   made coarser again. It counts as ending with the last of them,
+   at the newest of their snapshots.
+3. **Set the next trip** to the limit, or to twice what is left
+   if that is more.
+
+So the limit is soft. Running transactions keep a node each, and
+a range for each table they read, and nothing makes those
+smaller.
+
+A merged transaction M can still be each part of a structure:
+
+- **T1, by what it read.** The merged node has its entries. Its
+  later end can only fail more.
+- **T1, by an edge out to a running transaction.** The merged
+  node takes the edge over.
+- **T2 or T3, for a reader that steps past its version.**
+  `ssi_merged` keeps, for each merged writer, its `commit_ts` and
+  the earliest commit before it of a T3 it has an edge out to.
+  That is 16 bytes, and exact. A version with an xid gives its
+  `commit_ts` by the writer's status.
+- **T3, by an edge made before.** The node with the edge has M's
+  `commit_ts` in its `gone_out_ts`.
+
+A merged node goes as any other does, once the watermark passes
+its end, and so does a record of `ssi_merged`.
+
+`sm1/test/test_ssi.cc` runs random histories with a limit of 1,
+and checks that the graph of what committed has no cycle.
 
 ---
 

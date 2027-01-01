@@ -171,9 +171,10 @@ struct ssi_node_t {
      of what it wrote, and writers of what it read. */
   std::vector<ssi_node_t *> in_edges;
   std::vector<ssi_node_t *> out_edges;
-  /* It had an edge out to a node ssi_cleanup freed: a T3 that committed
-     before it did, and before every snapshot still live (../XCTMGR.md §7.7). */
-  bool out_freed = false;
+  /* Of the edges out to nodes that are gone, freed or merged into a summary,
+     the earliest commit: a T3 whose time is all the rules need
+     (../XCTMGR.md §7.7). UINT64_MAX if there is none. */
+  uint64_t gone_out_ts = UINT64_MAX;
   /* The safe-snapshot watch (../XCTMGR.md §7.5): a declared read-only node
      waits on the writers concurrent with its snapshot, each of
      which lists it among its watchers. Once safe, the node holds
@@ -191,10 +192,21 @@ struct ssi_node_t {
 /* A range SIREAD entry: [lo, hi] with inclusive flags; empty = open. */
 struct ssi_range_t {
   ssi_node_t *owner;
+  bool open = false; /* a cursor will still narrow it */
   bool has_lo, lo_incl;
   std::string lo;
   bool has_hi, hi_incl;
   std::string hi;
+};
+
+/*
+ * A writer whose node a summary took (../XCTMGR.md §7.8): what a reader that
+ * steps past a version of it must know. gone_out_ts is the earliest commit,
+ * before its own, of a transaction it had an edge out to, or UINT64_MAX.
+ */
+struct ssi_merged_t {
+  uint64_t commit_ts;
+  uint64_t gone_out_ts;
 };
 
 /*
@@ -662,6 +674,18 @@ struct db_t {
   /* A committed writer's node by its commit_ts, for a reader that
      steps past a stamped version, which carries no xid. */
   std::unordered_map<uint64_t, ssi_node_t *> ssi_by_commit_ts;
+  /*
+   * The limit on the above (../XCTMGR.md §7.8): ssi_entries counts the
+   * SIREAD entries, points and ranges. Past ssi_trip, which starts at
+   * ssi_max, they are made coarser. ssi_merged lists the writers whose
+   * nodes went into a summary, in commit_ts order.
+   */
+  size_t ssi_entries = 0;
+  size_t ssi_max = 0;
+  size_t ssi_trip = 0;
+  std::vector<ssi_merged_t> ssi_merged;
+  /* The watermark of the last ssi_cleanup that looked at every node. */
+  uint64_t ssi_cleaned_ts = 0;
 
   /*
    * Restored prepared transactions, xid -> commit_ts (0 while

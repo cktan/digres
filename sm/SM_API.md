@@ -556,7 +556,7 @@ call removes the database. The database is not opened.
 | `durability_sync` | 1 | 0 trades a bounded window of committed transactions on power failure for throughput; the database stays crash-consistent |
 | `group_commit_us` | 200 | unused |
 | `deadlock_ms` | 50 | how long a wait lasts before a deadlock check |
-| `ssi_max_entries` | 1 << 20 | unused |
+| `ssi_max_entries` | 1 << 20 | what a database keeps of the reads of SERIALIZABLE transactions, some 250 bytes each, at least 1; past it, reads are tracked as ranges, and more transactions fail with `SM_ERR_SERIALIZATION` ([`XCTMGR.md`](XCTMGR.md) §7.8) |
 | `ts_lease` | 1000000 | the size of each lease, of timestamps and of a sequence's values ([`XCTMGR.md`](XCTMGR.md)) |
 | `rocksdb_options` | NULL | a RocksDB `DBOptions` string; NULL means RocksDB's defaults |
 | `commit_cache_entries` | 65536 | slots in the commit cache, at least 1; a slot is 16 bytes |
