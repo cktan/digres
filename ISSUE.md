@@ -4605,8 +4605,8 @@ The bytes of the file stay the same.
 
 ### 2.31 A commit that changes a privilege copies every entry
 
-**Open (P3), measured 2026-12-31 at `aa62cf48`.** A commit that
-changes an entry of aa copies the entries of every object of
+**In progress (P3), measured 2026-12-31 at `aa62cf48`.** A commit
+that changes an entry of aa copies the entries of every object of
 every database. With 200,000 objects in `pg_global`, one commit
 with a new entry takes 20 ms, against 0.4 ms with none.
 [`AA_REPORT.md`](AA_REPORT.md) §4 has the table.
