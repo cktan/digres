@@ -3602,6 +3602,30 @@ Add a `test_cluster.cc` case with compressible rows (`<= 20 KB`
 on disk and larger tables with ASCII text keys) checking that
 each fraction's key stays within 1% of its target row count.
 
+### 1.112 aa: a savepoint's rollback keeps a dropped membership
+
+**Open (P2), found 2027-01-01, reproduced in SQL.** `DROP OWNED
+BY` deletes the role memberships that the role granted, and digres
+allows it in a transaction block. aa's role and membership changes
+carry no nesting level, so `aa_subabort()` keeps them. The
+session then commits a deletion that it rolled back.
+
+```sql
+CREATE ROLE a; CREATE ROLE b; CREATE ROLE c;
+GRANT c TO a WITH ADMIN TRUE;
+GRANT c TO b GRANTED BY a;
+BEGIN;
+SAVEPOINT s;
+DROP OWNED BY a;
+ROLLBACK TO s;
+COMMIT;                  -- b is no longer a member of c
+```
+
+**What closes it.** Give the role and membership changes a level,
+and undo them in `aa_subabort()`, as the objects' changes are.
+To refuse such a change is not enough: `DROP OWNED` must work in a
+savepoint.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.

@@ -159,7 +159,8 @@ std::shared_ptr<const aa_roles_t> aa_session_roles(aa_session_t *s) {
 
 /* The session's sm session on pg_global, opened at its first need. */
 static int write_session(aa_session_t *s, sm_session_t **out) {
-  /* For as long as the session lasts: it hands out oids, and commits. */
+  /* For as long as the session lasts: it hands out oids, and commits.
+   * Kept after one GRANT too: to close it would cost the next one. */
   if (NULL == s->session &&
       0 != sm_opendb(s->env->env, AA_DBNAME, NULL, &s->session))
     return aa_sm_failed("open the database");

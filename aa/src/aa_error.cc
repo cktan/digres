@@ -24,14 +24,18 @@ const char *aa_errmsg(void) { return last_errmsg.c_str(); }
 
 /* Record the error code, with a message made of fmt; returns -1. */
 int aa_seterr(aa_errnum_t code, const char *fmt, ...) {
-  char buf[1024];
   va_list ap;
 
+  /* Measured first, so that no message is cut. */
   va_start(ap, fmt);
-  vsnprintf(buf, sizeof buf, fmt, ap);
+  const int len = vsnprintf(NULL, 0, fmt, ap);
+  va_end(ap);
+  std::string msg(len > 0 ? len : 0, '\0');
+  va_start(ap, fmt);
+  vsnprintf(msg.data(), msg.size() + 1, fmt, ap);
   va_end(ap);
   last_errnum = code;
-  last_errmsg = buf;
+  last_errmsg = std::move(msg);
   return -1;
 }
 

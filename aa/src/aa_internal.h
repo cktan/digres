@@ -73,7 +73,8 @@ struct aa_env_t {
    * a session behind it may have missed an object, and drops all. */
   uint64_t changed_lost = 0;
   /* The roles dropped since the load, guarded by mutex; an oid is never
-   * reused. A commit that names one fails (aa_commit()). */
+   * reused. A commit that names one fails (aa_commit()). Never cut: a
+   * DROP ROLE is rare, and an oid takes a few bytes. */
   std::unordered_set<aa_oid_t> dropped_roles;
 };
 

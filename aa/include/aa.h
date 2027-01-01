@@ -259,7 +259,8 @@ int aa_new_oid(aa_session_t *s, aa_oid_t *out);
 /*
  * Role DDL: add or replace a role or a membership, or remove one by
  * oid, in the session's transaction; it sees them at once, and every
- * other session after aa_commit().
+ * other session after aa_commit(). These carry no nesting level:
+ * aa_subabort() does not undo them (ISSUE.md 1.112).
  */
 void aa_put_role(aa_session_t *s, const aa_role_t &role);
 void aa_delete_role(aa_session_t *s, aa_oid_t oid);
@@ -300,7 +301,10 @@ void aa_forget_object(aa_session_t *s, int level, const aa_key_t &key);
  */
 int aa_object_settled(aa_session_t *s);
 
-/* Remove every entry of the database dbid, after the commit. */
+/*
+ * Remove every entry of the database dbid, after the commit. aa_subabort()
+ * does not undo it: call it outside a subtransaction alone.
+ */
 void aa_forget_database(aa_session_t *s, uint64_t dbid);
 
 /*
@@ -396,10 +400,12 @@ enum aa_method_t {
 /*
  * What a client connecting as rolname must prove, before the exchange:
  * on the local socket (local), peer if os_user, the OS user at its other
- * end, is rolname, or if os_owner, that user owns the data directory and
- * rolname is the bootstrap superuser's name, *as_owner then set; else
- * the password. Over TCP, the password. os_user is NULL if the kernel
+ * end, is rolname, or if os_owner, that user owns the data
+ * directory and rolname is the bootstrap superuser's name, *as_owner then set;
+ * else the password. Over TCP, the password. os_user is NULL if the kernel
  * cannot say, or over TCP.
+ * Peer does not mean that the role exists: the login then fails on that,
+ * with its own message, as PostgreSQL's does.
  */
 aa_method_t aa_auth_method(aa_env_t *env, const char *rolname, bool local,
                            const char *os_user, bool os_owner, bool *as_owner);
@@ -514,7 +520,9 @@ void aa_select_best_grantor(aa_env_t *env, aa_session_t *s, uint64_t dbid,
  * object's, its entry's, or else its database's (aa_acl_mask()). Every
  * privilege the role holds on the object is computed once, and kept in
  * s until a role, a membership, an owner or an ACL changes: a check
- * repeated is a lookup, with no lock taken.
+ * repeated is a lookup, with no lock taken. It is what the ACL gives
+ * alone: a superuser's privileges, and those of pg_read_all_data and
+ * pg_write_all_data, are the caller's to add (aa_is_superuser()).
  */
 uint64_t aa_object_mask(aa_env_t *env, aa_session_t *s, uint64_t dbid,
                         aa_oid_t objid, aa_oid_t classid, aa_oid_t roleid,
@@ -527,7 +535,7 @@ uint64_t aa_object_mask(aa_env_t *env, aa_session_t *s, uint64_t dbid,
  * *all, every privilege roleid holds on objid of class classid, as
  * aa_keep_mask() put it after aa_kept_mask() missed it. Each holds until a
  * role, a membership or an object's entry changes, or aa_forget_kept_masks(),
- * the host's ACLs having changed.
+ * the host's ACLs having changed. A NULL s keeps nothing.
  */
 bool aa_kept_mask(aa_session_t *s, aa_oid_t classid, aa_oid_t objid,
                   aa_oid_t roleid, uint64_t *all);
