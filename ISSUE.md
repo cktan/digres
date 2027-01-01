@@ -10673,26 +10673,45 @@ Check existing callers and defaults.
 
 ### 7.3 sm accepts interchangeable arguments in catalog calls
 
-**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 `sm_cat_create_index()` ends in three Boolean parameters. Several
 catalog fields use letters for identity, generated columns and
 foreign key actions.
 
-**What closes it.** Give table and index creation named options.
-Use enums for the letter codes. Test catalog round trips with
-each option.
+- **Options**: `sm_index_options_t` and `sm_table_options_t` in
+  `sm.h`, and `index_options_t` and `table_options_t` in
+  `sm3.h`, hold the options by name. Nothing is positional after
+  the oid.
+- **Enums**: [`sm_catalog.h`](sm/include/sm_catalog.h) has
+  `sm_identity_t`, `sm_generated_t`, `sm_fk_action_t` and
+  `sm_fk_match_t`. Both levels use them. The stored bytes are
+  the same letters, and digres asserts that they are
+  PostgreSQL's.
+- **Tests**: each option of an index and of a table, each
+  identity kind, each action and each match type is read back
+  after a restart
+  ([`test_ddl.cc`](sm/sm3/test/test_ddl.cc),
+  [`test_fkey.cc`](sm/sm3/test/test_fkey.cc)). The generated
+  kinds had such a test.
 
 ### 7.4 sm has three ways to scan columns
 
-**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 Row, filter and vector scans use different predicate types. A
 bound that prunes a row group need not filter individual rows.
 
-**What closes it.** Share the scan logic and specify which
-predicates callers must recheck. Compare results on sealed and
-delta rows, including nulls and deleted rows.
+- **One type**: the three scans take `sm_pred_t`, and
+  `sm_col_bound_t` is gone. `preds_to_filters()` in
+  [`sm.cc`](sm/src/sm.cc) converts and checks the predicates of
+  all three. The rows each scan gives are as before.
+- **What to test again** is in `sm.h`, at `sm_pred_t`, and in
+  [`SM_API.md`](sm/SM_API.md#sm_row_scanopen_columns).
+- **Test**: [`test_colscan.rel`](sm/rel/test/test_colscan.rel)
+  runs each operator through the three scans, on sealed and
+  delta rows with nulls and deleted rows. Each scan gives the
+  rows that the script finds by its own test.
 
 ### 7.5 sm uses several row identifiers and return conventions
 

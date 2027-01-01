@@ -4,8 +4,9 @@
 and compiled as C++. digres calls it, and the `rel` test driver
 calls it too. The declarations are in `include/sm.h` and the code
 is in `src/sm.cc`. `include/sm_error.h`, `sm_lock.h`,
-`sm_options.h` and `sm_stats.h` hold its error codes, lock modes,
-options and statistics. Each call converts its arguments, calls
+`sm_catalog.h`, `sm_options.h` and `sm_stats.h` hold its error
+codes, lock modes, kinds of columns and foreign keys, options and
+statistics. Each call converts its arguments, calls
 the sm1, sm2 or sm3 call of the same name, and converts the
 results back. The wrapper adds no concept of its own: it keeps
 each database's sm3 catalog and each session's sm3 session.
@@ -1378,55 +1379,72 @@ sequential scan reads this.
 ### `sm_row_scanopen_columns`
 
 ```cpp
-struct sm_col_bound_t {
+enum sm_op_t : uint8_t {
+    SM_OP_EQ, SM_OP_NE, SM_OP_LT, SM_OP_LE, SM_OP_GT, SM_OP_GE,
+    SM_OP_IN, SM_OP_IS_NULL, SM_OP_NOT_NULL,
+};
+
+struct sm_pred_t {
     int32_t           attnum;
-    bool              is_null = false;  /* IS NULL */
-    bool              not_null = false; /* any other test */
-    bool              has_lo = false;
-    bool              lo_incl = true;
-    sm_datum_t        lo = 0;
-    bool              has_hi = false;
-    bool              hi_incl = true;
-    sm_datum_t        hi = 0;
-    bool              has_in = false; /* = or IN: in[0..n_in) */
-    const sm_datum_t* in = nullptr;
+    sm_op_t           op;
+    sm_datum_t        value = 0;      /* EQ to GE */
+    const sm_datum_t* in = nullptr;   /* IN: in[0..n_in) */
     size_t            n_in = 0;
 };
 
 int sm_row_scanopen_columns(sm_tbl_t* tbl, const bool* cols, size_t ncols,
-                            const sm_col_bound_t* bounds, size_t nbounds,
+                            const sm_pred_t* preds, size_t npreds,
                             sm_row_scan_t** out);
 ```
 
-Opens a cursor over each row of a column store table, as
-`sm_row_scanopen` does ([`COLSTORE.md`](COLSTORE.md#12-scans)
-§12):
+`sm_pred_t` is a predicate on one column. The three scans of a
+column store table take a list of them: this one,
+`sm_vec_scanopen` and `sm_filter_open`. A row meets the list if
+it meets each predicate. A comparison with a null is false, and
+an `SM_OP_IN` of no values is false for every row.
+
+No scan leaves out a row that meets the predicates. They differ
+in the rows that fail, so in what the caller must test again:
+
+| Scan | A row that fails | The caller tests again |
+| --- | --- | --- |
+| `sm_row_scanopen_columns` | may come | every predicate, on each row |
+| `sm_vec_scanopen` | comes, if its row group is read | every predicate, on each row that is not deleted |
+| `sm_filter_open`, batch `exact` | is marked 0 | nothing |
+| `sm_filter_open`, batch not `exact` | may be marked 1 | every predicate, on each row marked 1 |
+
+`SM_OP_NE` skips no row group in any of them.
+
+`sm_row_scanopen_columns` opens a cursor over each row of a
+column store table, as `sm_row_scanopen` does
+([`COLSTORE.md`](COLSTORE.md#12-scans) §12):
 
 - **Of the row groups, it reads only the columns `cols` marks**,
   `ncols` of them; with `ncols` 0, every column. A column not
   read is null in a row group's row. The delta store's rows are
   whole.
 - **It skips each row group whose zonemaps and filters cannot
-  hold a row that meets every bound.** A bound's values are
-  datums of its column's type, from 0, as a row's are.
+  hold a row that meets every predicate.** A predicate's values
+  are datums of its column's type, as a row's are.
 - **It drops the rows of the other row groups that fail a
-  bound**, by the filter of
+  predicate**, by the filter of
   [`COLSTORE.md`](COLSTORE.md#122-the-filter) §12.2, on a
-  number or on the codes of a dictionary. A bound
-  may be wider than the caller's test, so the caller tests each
-  row. A column of a bound is read too. A row of the delta store
-  is tested by its values, as it is read.
+  number or on the codes of a dictionary. It hands out a row it
+  cannot test cheaply, such as a text with no dictionary. A
+  column of a predicate is read too. A row of the delta store is
+  tested by its values, as it is read.
 
 On any other table it is `sm_row_scanopen`: every column, every
 row.
 
-Errors: `SM_ERR_INVALID` (a bound on no live column).
+Errors: `SM_ERR_INVALID` (a predicate on no live column, of no
+op, or an IN list with a positive count and a null pointer).
 
 ### `sm_vec_scanopen`, `sm_vec_scannxt`, `sm_vec_scanclose`
 
 ```cpp
 int sm_vec_scanopen(sm_tbl_t* tbl, const int32_t* attnums, size_t nattnums,
-                    const sm_col_bound_t* bounds, size_t nbounds,
+                    const sm_pred_t* preds, size_t npreds,
                     sm_vec_scan_t** out);
 int sm_vec_scannxt(sm_vec_scan_t* scan, uint32_t max_delta,
                    ty_chunk_vec_t* vecs, std::shared_ptr<const void>* owners,
@@ -1459,33 +1477,21 @@ after a row group was sealed gives its missing value, or
 null, in each row of the group. The cursor follows the same
 transaction rules as a row scan.
 
-`sm_vec_scanopen` takes bounds, as `sm_row_scanopen_columns`
+`sm_vec_scanopen` takes predicates, as `sm_row_scanopen_columns`
 does, and uses them to prune row groups by their zonemaps. A
-bound drops no row: a batch of a row group it reads has every
-row of the group, and a batch of delta rows is not tested. The
-caller tests each row. A "not equal" bound prunes nothing. Pass
-no bound for every row group.
+predicate drops no row: a batch of a row group it reads has
+every row of the group, and a batch of delta rows is not tested.
+The caller tests each row. Pass no predicate for every row
+group.
 
-Errors: `SM_ERR_INVALID` (a bound on no live column, or a column
+Errors: `SM_ERR_INVALID` (a predicate that
+`sm_row_scanopen_columns` refuses, or a column
 that is dropped, twice in the list, or of a type the cursor does
 not know).
 
 ### `sm_filter_open`, `sm_filter_next`, `sm_filter_close`
 
 ```cpp
-enum sm_op_t : uint8_t {
-    SM_OP_EQ, SM_OP_NE, SM_OP_LT, SM_OP_LE, SM_OP_GT, SM_OP_GE,
-    SM_OP_IN, SM_OP_IS_NULL, SM_OP_NOT_NULL,
-};
-
-struct sm_pred_t {
-    int32_t           attnum;
-    sm_op_t           op;
-    sm_datum_t        value = 0;      /* EQ to GE */
-    const sm_datum_t* in = nullptr;   /* IN: in[0..n_in) */
-    size_t            n_in = 0;
-};
-
 struct sm_batch_t {
     uint32_t        n = 0;
     uint64_t        rg_id = 0;
@@ -2018,13 +2024,13 @@ struct sm_column_def_t {
     bool        dropped;
     bool        has_default;
     std::string default_expr;   /* the host's, opaque; "" if none */
-    char        identity;       /* 'a', 'd' or 0 */
+    sm_identity_t identity;     /* see sm_cat_create_table */
     uint64_t    identity_seq;   /* an identity column's sequence */
     bool        has_on_update;
     std::string on_update_expr; /* the host's update default; "" if none */
     uint64_t    not_null_oid;   /* its NOT NULL constraint; 0 if none */
     std::string not_null_name;  /* its name (NOTNULL.md) */
-    char        generated = 0;  /* 's', 'v' or 0 (GENERATED.md) */
+    sm_generated_t generated = SM_GENERATED_NONE; /* (GENERATED.md) */
     std::vector<int32_t> generated_reads; /* the columns it reads */
 };
 
@@ -3443,29 +3449,46 @@ there is `SM_ERR_NOTFOUND`.
 ### `sm_cat_create_table`
 
 ```cpp
+enum sm_identity_t : char {
+    SM_IDENTITY_NONE       = 0,
+    SM_IDENTITY_ALWAYS     = 'a', /* GENERATED ALWAYS AS IDENTITY */
+    SM_IDENTITY_BY_DEFAULT = 'd'  /* GENERATED BY DEFAULT AS IDENTITY */
+};
+
+enum sm_generated_t : char {
+    SM_GENERATED_NONE    = 0,
+    SM_GENERATED_STORED  = 's', /* in the row */
+    SM_GENERATED_VIRTUAL = 'v'  /* made when it is read */
+};
+
 struct sm_column_spec_t {
     const char* name;
     uint8_t     type_code;  /* sm2/TYPE.md section 3 */
     int32_t     typmod;
     bool        not_null;
     const char* default_expr = nullptr; /* the host's default, opaque */
-    char        identity = 0;     /* 'a', 'd' or 0 */
+    sm_identity_t identity = SM_IDENTITY_NONE;
     uint64_t    identity_seq = 0; /* an identity column's sequence */
     const char* on_update_expr = nullptr; /* the host's update default */
     const char* not_null_name = nullptr;  /* nullptr: sm3 names it */
-    char        generated = 0;            /* 's', 'v' or 0 */
+    sm_generated_t generated = SM_GENERATED_NONE;
     std::vector<int32_t> generated_reads = {}; /* columns it reads */
+};
+
+struct sm_table_options_t {
+    bool column_store = false; /* its rows in row groups (COLSTORE.md) */
 };
 
 int sm_cat_create_table(sm_session_t* session, uint64_t nspoid,
                         const char* name,
                         const std::vector<sm_column_spec_t>& columns,
-                        uint64_t* oid, bool column_store = false);
+                        uint64_t* oid,
+                        const sm_table_options_t& opts = {});
 ```
 
 Creates the table `name` in `nspoid` with these columns: its
 store, its `_id` sequence and its definition. With
-`column_store`, a column store table
+`opts.column_store`, a column store table
 ([`COLSTORE.md`](COLSTORE.md)): no index, no SERIALIZABLE
 transaction, varlena values longer than 2,048 bytes stored in
 the row group annex up to 1 GB (an `ADD COLUMN ... DEFAULT`
@@ -3478,8 +3501,11 @@ A NOT NULL column gets a NOT NULL constraint. `not_null_name` is
 its name. With `nullptr`, sm3 makes the name
 `<table>_<column>_not_null`.
 
-A generated column has `generated` `'s'` (stored) or `'v'`
-(virtual). Its `default_expr` is its expression.
+The values of the two enums are letters. The catalog stores them,
+so they never change. They are PostgreSQL's.
+
+A generated column has a `generated` that is not
+`SM_GENERATED_NONE`. Its `default_expr` is its expression.
 `generated_reads` holds the 0-based places of the columns that
 the expression reads.
 
@@ -3491,8 +3517,8 @@ Errors:
   one; a type code sm2 lacks, or a typmod its type refuses; an
   identity column that is not a NOT NULL smallint, integer or
   bigint with a sequence of this namespace, owned by none, and no
-  default; a generated column with a kind other than `'s'` or
-  `'v'`, no expression, an update default, or an identity; a
+  default; a generated column with a kind not in the enum, no
+  expression, an update default, or an identity; a
   virtual column that is NOT NULL; a generated column that reads
   itself, a generated column, or a column that is not there
 
@@ -3501,13 +3527,14 @@ Errors:
 ```cpp
 int sm_cat_create_temp_table(sm_session_t* session, const char* name,
                              const std::vector<sm_column_spec_t>& columns,
-                             uint64_t* oid, bool column_store = false);
+                             uint64_t* oid,
+                             const sm_table_options_t& opts = {});
 ```
 
 Creates the temporary table `name` with these columns
 ([`TEMPTABLE.md`](TEMPTABLE.md)), a column store table if
-`column_store` is true ([`COLSTORE.md`](COLSTORE.md)). It is the session's alone, seen
-by no other, and gone when the session closes. It is in no
+`opts.column_store` is true ([`COLSTORE.md`](COLSTORE.md)). It is
+the session's alone, seen by no other, and gone when the session closes. It is in no
 namespace, and is found by name with `SM_NSP_TEMP`. Its rows are
 never logged and take no locks, but follow the session's
 transactions as any table's do. The other calls take its oid as
@@ -3633,19 +3660,21 @@ identity column, or a generated column).
 
 ```cpp
 int sm_cat_set_generated(sm_session_t* session, uint64_t oid,
-                         const char* name, char kind, const char* expr,
+                         const char* name, sm_generated_t kind,
+                         const char* expr,
                          const std::vector<int32_t>& reads);
 ```
 
 Makes the column `name` of the table `oid` a generated column of
-`kind`, `'s'` or `'v'` ([`GENERATED.md`](GENERATED.md)). Its
+`kind`, stored or virtual ([`GENERATED.md`](GENERATED.md)). Its
 expression is the host's `expr`, and `reads` holds the 0-based
 places of the columns that the expression reads.
 
 Errors:
 
 - `SM_ERR_NOTFOUND` (no such column)
-- `SM_ERR_INVALID`: a kind other than `'s'` or `'v'`; a column
+- `SM_ERR_INVALID`: `SM_GENERATED_NONE`, or a kind not in the
+  enum; a column
   that is generated, an identity column, or has a default or an
   update default; a virtual kind for a NOT NULL column; a column
   in `reads` that is not there, is generated, or is the column
@@ -3755,14 +3784,16 @@ at least `from_typmod`.
 
 ```cpp
 int sm_cat_set_identity(sm_session_t* session, uint64_t oid,
-                        const char* name, char identity, uint64_t seq);
+                        const char* name, sm_identity_t identity,
+                        uint64_t seq);
 ```
 
 Makes the column `name` of the table `oid` an identity column,
-`'a'` or `'d'`, that owns the sequence `seq`.
+ALWAYS or BY DEFAULT, that owns the sequence `seq`.
 
 Errors: `SM_ERR_NOTFOUND` (no such column or sequence),
-`SM_ERR_INVALID` (a column that is not a NOT NULL smallint,
+`SM_ERR_INVALID` (`SM_IDENTITY_NONE`, or a kind not in the enum;
+a column that is not a NOT NULL smallint,
 integer or bigint with no default and no identity; a temporary
 table; a sequence in another namespace, or owned).
 
@@ -3803,14 +3834,20 @@ struct sm_index_key_spec_t {
     int32_t typmod;         /* an expression's */
 };
 
+struct sm_index_options_t {
+    bool                 unique = false;
+    bool                 primary = false;    /* the table's primary key */
+    bool                 constraint = false; /* of a UNIQUE or PRIMARY KEY */
+    bool                 tree = false;       /* a B+tree (BTREEINDEX.md) */
+    std::vector<int32_t> includes = {};      /* the INCLUDE columns */
+    std::string          eval = {};
+    std::vector<int32_t> reads = {};
+};
+
 int sm_cat_create_index(sm_session_t* session, uint64_t table,
                         const char* name,
                         const std::vector<sm_index_key_spec_t>& keys,
-                        const std::vector<int32_t>& includes, bool unique,
-                        const std::string& eval,
-                        const std::vector<int32_t>& reads, uint64_t* oid,
-                        bool primary = false, bool constraint = false,
-                        bool tree = false);
+                        uint64_t* oid, const sm_index_options_t& opts = {});
 ```
 
 `sm_index_key_spec_t` is a key column as an index is created with
@@ -3819,7 +3856,10 @@ which has no column behind it and gives its own type code and
 typmod.
 
 `sm_cat_create_index` creates the index `name` on `table`, keyed
-by `keys`, with the INCLUDE columns `includes` by 0-based place.
+by `keys`, with the options `opts`. A caller names the options it
+gives: `{.unique = true, .includes = {2}}`. With none, the index
+is a plain one that is not unique. `includes` holds the INCLUDE
+columns by 0-based place.
 
 - On a table this transaction made, the index is filled and valid
   at once.
@@ -3863,6 +3903,19 @@ foreign key uses it).
 ### `sm_cat_create_fkey`
 
 ```cpp
+enum sm_fk_action_t : char {
+    SM_FK_NO_ACTION   = 'a',
+    SM_FK_RESTRICT    = 'r',
+    SM_FK_CASCADE     = 'c',
+    SM_FK_SET_NULL    = 'n',
+    SM_FK_SET_DEFAULT = 'd'
+};
+
+enum sm_fk_match_t : char {
+    SM_FK_MATCH_SIMPLE = 's', /* one null, and the row needs no parent */
+    SM_FK_MATCH_FULL   = 'f'  /* all null, or none */
+};
+
 struct sm_fkey_def_t {
     uint64_t             oid = 0;
     std::string          name;
@@ -3870,9 +3923,9 @@ struct sm_fkey_def_t {
     uint64_t             ref_index = 0;
     std::vector<int32_t> columns;
     std::vector<int32_t> ref_columns;
-    char                 on_update = 'a';
-    char                 on_delete = 'a';
-    char                 match = 's';
+    sm_fk_action_t       on_update = SM_FK_NO_ACTION;
+    sm_fk_action_t       on_delete = SM_FK_NO_ACTION;
+    sm_fk_match_t        match = SM_FK_MATCH_SIMPLE;
     bool                 deferrable = false;
     bool                 deferred = false;
     bool                 validated = true; /* the rows there were checked */
@@ -3886,11 +3939,9 @@ int sm_cat_create_fkey(sm_session_t* session, uint64_t table,
 `sm_fkey_def_t` is a foreign key of a table, its child
 ([`FOREIGNKEY.md`](FOREIGNKEY.md)): the parent `ref_table`, its
 unique index `ref_index` on `ref_columns`, and the column pairs
-by 0-based place. The actions are `'a'` no action, `'r'`
-restrict, `'c'` cascade, `'n'` set null and `'d'` set default.
-The match types are `'s'` simple and `'f'` full. These,
-`deferrable`, `deferred` and `host` are the host's to act on: sm
-only keeps them.
+by 0-based place. The actions, the match type, `deferrable`,
+`deferred` and `host` are the host's to act on: sm only keeps
+them.
 
 `sm_cat_create_fkey` adds `def` to `table`
 ([`FOREIGNKEY.md`](FOREIGNKEY.md#5-what-ddl-does) §5),

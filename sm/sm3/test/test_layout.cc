@@ -33,12 +33,12 @@ sm3::table_rec_t sample_table() {
   t.id_seq = "orders_rowno";
   t.next_relid = 3;
   t.columns = {
-      {"id", 36, -1, true, false, std::nullopt, std::nullopt, std::nullopt, 0,
-       0, std::nullopt},
+      {"id", 36, -1, true, false, std::nullopt, std::nullopt, std::nullopt,
+       SM_IDENTITY_NONE, 0, std::nullopt},
       {"note", 64, -1, false, false, sm2::make_varlena("n/a"), 1000,
-       std::nullopt, 0, 0, std::nullopt},
-      {"gone", 27, -1, false, true, std::nullopt, std::nullopt, std::nullopt, 0,
-       0, std::nullopt},
+       std::nullopt, SM_IDENTITY_NONE, 0, std::nullopt},
+      {"gone", 27, -1, false, true, std::nullopt, std::nullopt, std::nullopt,
+       SM_IDENTITY_NONE, 0, std::nullopt},
   };
   t.indexes = {
       {1100,

@@ -121,6 +121,7 @@ belong to no level, and that a level includes:
 | --- | --- | --- |
 | `sm_error.h` | the stack's error codes; sm0 includes it too | C |
 | `sm_lock.h` | the lock modes | C |
+| `sm_catalog.h` | the kinds of columns and of foreign keys the catalog stores; sm3 includes it | C++ |
 | `sm_options.h` | sm1's database options | C |
 | `sm_stats.h` | a table's statistics; sm3 includes it | C++ |
 

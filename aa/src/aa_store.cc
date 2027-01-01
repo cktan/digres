@@ -383,24 +383,24 @@ static int create_tables(sm_session_t *session, uint64_t *authid,
   if (0 != sm_cat_create_table(session, SM_NSP_PUBLIC, AUTHID_TABLE,
                                authid_columns(), authid) ||
       0 != sm_cat_create_index(session, *authid, "pg_authid_oid_index",
-                               key_on({A_OID}), {}, true, "", {}, &index,
-                               true /* primary */) ||
+                               key_on({A_OID}), &index,
+                               {.unique = true, .primary = true}) ||
       0 != sm_cat_create_index(session, *authid, "pg_authid_rolname_index",
-                               key_on({A_ROLNAME}), {}, true, "", {}, &index) ||
+                               key_on({A_ROLNAME}), &index, {.unique = true}) ||
       0 != sm_cat_create_table(session, SM_NSP_PUBLIC, MEMBERS_TABLE,
                                members_columns(), members) ||
       0 != sm_cat_create_index(session, *members, "pg_auth_members_oid_index",
-                               key_on({M_OID}), {}, true, "", {}, &index,
-                               true /* primary */) ||
+                               key_on({M_OID}), &index,
+                               {.unique = true, .primary = true}) ||
       0 != sm_cat_create_index(session, *members,
                                "pg_auth_members_role_member_index",
-                               key_on({M_ROLEID, M_MEMBER, M_GRANTOR}), {},
-                               true, "", {}, &index) ||
+                               key_on({M_ROLEID, M_MEMBER, M_GRANTOR}), &index,
+                               {.unique = true}) ||
       0 != sm_cat_create_table(session, SM_NSP_PUBLIC, PG_OBJECT_TABLE,
                                object_columns(), &objects) ||
       0 != sm_cat_create_index(session, objects, "pg_object_index",
-                               key_on({O_DBID, O_OBJID}), {}, true, "", {},
-                               &index, true /* primary */) ||
+                               key_on({O_DBID, O_OBJID}), &index,
+                               {.unique = true, .primary = true}) ||
       /* A role's oid, and a membership's, are above the built-in ones. */
       0 != sm_mkseq(session, OID_SEQUENCE, AA_FIRST_NORMAL_OID, 1))
     return aa_sm_failed("create a table");

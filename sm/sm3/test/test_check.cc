@@ -157,7 +157,7 @@ TEST_CASE("create_check refuses a column not there and a name taken") {
   // t as a parent: a unique index on a, and a foreign key of t to it.
   std::vector<sm3::index_key_spec_t> keys = {{0, false, false, std::nullopt}};
   uint64_t t_a = 0, fk = 0;
-  REQUIRE(sm3::create_index(db.ss, t, "t_a", keys, {}, true, t_a) == 0);
+  REQUIRE(sm3::create_index(db.ss, t, "t_a", keys, t_a, {.unique = true}) == 0);
   sm3::fkey_rec_t f;
   f.name = "t_fk";
   f.ref_table = t;
@@ -173,10 +173,10 @@ TEST_CASE("create_check refuses a column not there and a name taken") {
 
   // A unique constraint's index cannot take a check's name; a plain
   // unique index, no constraint, can.
-  CHECK(sm3::create_index(db.ss, t, "k1", keys, {}, true, oid, false, true) ==
-        -1);
+  CHECK(sm3::create_index(db.ss, t, "k1", keys, oid,
+                          {.unique = true, .constraint = true}) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_DUPKEY);
-  CHECK(sm3::create_index(db.ss, t, "k1", keys, {}, true, oid) == 0);
+  CHECK(sm3::create_index(db.ss, t, "k1", keys, oid, {.unique = true}) == 0);
   db.commit();
 }
 

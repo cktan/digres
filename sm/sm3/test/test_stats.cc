@@ -87,9 +87,8 @@ void make_t(cat_db_t &db, uint64_t &oid, uint64_t &index) {
       {"c", sm2::type_int8.code, -1, false}};
   REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "t", cols, oid) == 0);
   std::vector<sm3::index_key_spec_t> keys = {{0, false, false, std::nullopt}};
-  REQUIRE_MESSAGE(
-      sm3::create_index(db.ss, oid, "t_a", keys, {}, false, index) == 0,
-      sm1::errmsg());
+  REQUIRE_MESSAGE(sm3::create_index(db.ss, oid, "t_a", keys, index) == 0,
+                  sm1::errmsg());
 }
 
 /* Statistics for t: a's, with values, and b's, and the index's. */

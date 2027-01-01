@@ -68,8 +68,8 @@ public:
     std::vector<int32_t> n = {2};
     REQUIRE(sm3::begin(a, sm1::xctlevel_t::read_committed) == 0);
     REQUIRE(sm3::create_table(a, sm3::nsp_public, "acct", cols, acct) == 0);
-    REQUIRE(sm3::create_index(a, acct, "acct_owner", by_owner, n, false,
-                              owner) == 0);
+    REQUIRE(sm3::create_index(a, acct, "acct_owner", by_owner, owner,
+                              {.includes = n}) == 0);
     if (keyed) {
       uint64_t store = sm3::cat_get_table(a, acct)->storeid;
       add_pkey(a);
@@ -91,9 +91,11 @@ public:
   void add_pkey(sm3::session_t *s) {
     std::vector<sm3::index_key_spec_t> by_id = {
         {0, false, false, std::nullopt}};
-    REQUIRE_MESSAGE(sm3::create_index(s, acct, "acct_pkey", by_id, {}, true,
-                                      pkey, true, true) == 0,
-                    sm1::errmsg());
+    REQUIRE_MESSAGE(
+        sm3::create_index(
+            s, acct, "acct_pkey", by_id, pkey,
+            {.unique = true, .primary = true, .constraint = true}) == 0,
+        sm1::errmsg());
   }
 
   /* acct, opened to write in s's transaction; it must open. */
@@ -478,8 +480,9 @@ TEST_CASE("adding or dropping a primary key rewrites the table") {
   start(f.a);
   std::vector<sm3::index_key_spec_t> by_id = {{0, false, false, std::nullopt}};
   uint64_t oid = 0;
-  CHECK(sm3::create_index(f.a, f.acct, "acct_pkey", by_id, {}, true, oid, true,
-                          true) == -1);
+  CHECK(sm3::create_index(
+            f.a, f.acct, "acct_pkey", by_id, oid,
+            {.unique = true, .primary = true, .constraint = true}) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_DUPKEY);
   CHECK(sm1::errdup().index != 0);
   CHECK(sm1::errdup().row == sm2::id_key(7));
@@ -564,8 +567,8 @@ TEST_CASE("a load and an index build on a keyed table name rows by key") {
   std::vector<sm3::index_key_spec_t> by_n = {{2, false, false, std::nullopt}};
   uint64_t acct_n = 0;
   start(f.a);
-  REQUIRE(sm3::create_index(f.a, f.acct, "acct_n", by_n, {}, true, acct_n) ==
-          0);
+  REQUIRE(sm3::create_index(f.a, f.acct, "acct_n", by_n, acct_n,
+                            {.unique = true}) == 0);
   REQUIRE(sm3::commit(f.a) == 0);
   start(f.b);
   t = f.write(f.b);
@@ -769,8 +772,7 @@ TEST_CASE("an index build goes on past a row moved meanwhile") {
   std::vector<sm3::index_key_spec_t> by_n = {{2, false, false, std::nullopt}};
   uint64_t ix = 0;
   start(f.a);
-  REQUIRE_MESSAGE(sm3::create_index(f.a, f.acct, "by_n", by_n, {}, false, ix) ==
-                      0,
+  REQUIRE_MESSAGE(sm3::create_index(f.a, f.acct, "by_n", by_n, ix) == 0,
                   sm1::errmsg());
   REQUIRE(sm3::commit(f.a) == 0);
   std::atomic<int> moved{0}, failed{0};
@@ -851,10 +853,11 @@ TEST_CASE(
     uint64_t tb = 0, pk = 0, uq = 0;
     start(f.a);
     REQUIRE(sm3::create_table(f.a, sm3::nsp_public, "m", cols, tb) == 0);
-    REQUIRE(sm3::create_index(f.a, tb, "m_pkey", by_id, {}, true, pk, true,
-                              true) == 0);
-    REQUIRE(sm3::create_index(f.a, tb, "m_owner", by_owner, {}, true, uq, false,
-                              false, tree) == 0);
+    REQUIRE(sm3::create_index(
+                f.a, tb, "m_pkey", by_id, pk,
+                {.unique = true, .primary = true, .constraint = true}) == 0);
+    REQUIRE(sm3::create_index(f.a, tb, "m_owner", by_owner, uq,
+                              {.unique = true, .tree = tree}) == 0);
     REQUIRE(sm3::commit(f.a) == 0);
     auto open = [&](sm3::session_t *s) {
       sm3::table_t *t = nullptr;

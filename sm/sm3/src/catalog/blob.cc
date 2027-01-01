@@ -535,12 +535,12 @@ int decode_column(std::string_view blob, column_rec_t &c) {
   c.missing = r.opt_bytes(5);
   c.collation = r.opt_i8(6);
   c.default_expr = r.opt_bytes(7);
-  c.identity = static_cast<char>(r.opt_i2(8).value_or(0));
+  c.identity = static_cast<sm_identity_t>(r.opt_i2(8).value_or(0));
   c.identity_seq = r.opt_i8(9).value_or(0);
   c.on_update_expr = r.opt_bytes(10);
   c.not_null_oid = r.opt_i8(11).value_or(0);
   c.not_null_name = r.opt_bytes(12).value_or("");
-  c.generated = static_cast<char>(r.opt_i2(13).value_or(0));
+  c.generated = static_cast<sm_generated_t>(r.opt_i2(13).value_or(0));
   std::string reads = r.opt_bytes(14).value_or("");
   if (reads.size() % sizeof(int32_t) != 0) {
     return corrupt("a generated column's reads cut short");
@@ -866,9 +866,9 @@ int decode_constraint(std::string_view blob, fkey_rec_t &rec) {
   rec.ref_table = f.i8(0);
   rec.ref_index = f.i8(1);
   int32_t npairs = f.i4(2);
-  rec.on_update = static_cast<char>(f.i2(3));
-  rec.on_delete = static_cast<char>(f.i2(4));
-  rec.match = static_cast<char>(f.i2(5));
+  rec.on_update = static_cast<sm_fk_action_t>(f.i2(3));
+  rec.on_delete = static_cast<sm_fk_action_t>(f.i2(4));
+  rec.match = static_cast<sm_fk_match_t>(f.i2(5));
   rec.deferrable = f.b(6);
   rec.deferred = f.b(7);
   if (!f.ok || npairs < 1) {

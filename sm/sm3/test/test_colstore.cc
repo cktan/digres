@@ -155,7 +155,7 @@ uint64_t make(col_db_t &db, const char *name, bool column_store) {
       {"b", sm2::type_text.code, -1, false}};
   uint64_t oid = 0;
   REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, name, cols, oid,
-                            column_store) == 0);
+                            {.column_store = column_store}) == 0);
   return oid;
 }
 
@@ -209,10 +209,10 @@ TEST_CASE("a column store table refuses an index") {
   std::vector<sm3::index_key_spec_t> keys = {{0, false, false, std::nullopt}};
   uint64_t ix = 0;
   // 1. Refused.
-  CHECK(sm3::create_index(db.ss, c, "c_a", keys, {}, false, ix) == -1);
+  CHECK(sm3::create_index(db.ss, c, "c_a", keys, ix) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
   // 2. Made.
-  CHECK_MESSAGE(sm3::create_index(db.ss, r, "r_a", keys, {}, false, ix) == 0,
+  CHECK_MESSAGE(sm3::create_index(db.ss, r, "r_a", keys, ix) == 0,
                 sm1::errmsg());
   db.commit();
 }
@@ -669,7 +669,8 @@ uint64_t make_kinds(col_db_t &db) {
       {"g", sm2::type_bytea.code, -1, false},
       {"h", sm2::type_text.code, -1, false}};
   uint64_t oid = 0;
-  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "w", cols, oid, true) == 0);
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "w", cols, oid,
+                            {.column_store = true}) == 0);
   return oid;
 }
 
@@ -3230,8 +3231,8 @@ TEST_CASE("ANALYZE counts NaN and the infinities once") {
       {"a", sm2::type_int4.code, -1, true},
       {"v", sm2::type_float8.code, -1, false}};
   uint64_t c = 0;
-  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "special", cols, c, true) ==
-          0);
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "special", cols, c,
+                            {.column_store = true}) == 0);
   db.commit();
   const double inf = std::numeric_limits<double>::infinity();
   const double got =
@@ -3257,8 +3258,8 @@ TEST_CASE("ANALYZE does not add the values of overlapping row groups") {
   std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true},
                                           {"b", sm2::type_int4.code, -1, true}};
   uint64_t c = 0;
-  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "overlap", cols, c, true) ==
-          0);
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "overlap", cols, c,
+                            {.column_store = true}) == 0);
   db.commit();
   const double got =
       analyzed_distinct(db, c, 10000, [](int i, sm2::datum_t *d, bool *) {
@@ -3282,8 +3283,8 @@ TEST_CASE("ANALYZE finds a column's sketch after a dropped column") {
                                           {"x", sm2::type_int4.code, -1, false},
                                           {"b", sm2::type_int4.code, -1, true}};
   uint64_t c = 0;
-  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "dropped", cols, c, true) ==
-          0);
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "dropped", cols, c,
+                            {.column_store = true}) == 0);
   REQUIRE_MESSAGE(sm3::drop_column(db.ss, c, "x") == 0, sm1::errmsg());
   db.commit();
   const double got = analyzed_distinct(
@@ -3310,8 +3311,8 @@ TEST_CASE("ANALYZE of a row budget over the table counts every row group") {
   std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true},
                                           {"b", sm2::type_int4.code, -1, true}};
   uint64_t c = 0;
-  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "budget", cols, c, true) ==
-          0);
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "budget", cols, c,
+                            {.column_store = true}) == 0);
   db.commit();
   const double got = analyzed_distinct(
       db, c, 20000,
@@ -3337,8 +3338,8 @@ TEST_CASE("ANALYZE's count leaves out deleted values after a compaction") {
   std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true},
                                           {"b", sm2::type_int4.code, -1, true}};
   uint64_t c = 0;
-  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "deleted", cols, c, true) ==
-          0);
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "deleted", cols, c,
+                            {.column_store = true}) == 0);
   db.commit();
   // 1. The row groups: the load, with no ANALYZE yet.
   db.begin();
@@ -3387,7 +3388,7 @@ TEST_CASE("ANALYZE's count keeps a value a delete leaves") {
                                           {"b", sm2::type_int4.code, -1, true}};
   uint64_t c = 0;
   REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "one_left", cols, c,
-                            true) == 0);
+                            {.column_store = true}) == 0);
   db.commit();
   // 1. The row groups: the load, with no ANALYZE yet.
   db.begin();
@@ -3431,8 +3432,8 @@ TEST_CASE("ANALYZE's count is not hidden by a stale range") {
   std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true},
                                           {"b", sm2::type_int4.code, -1, true}};
   uint64_t c = 0;
-  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "stale", cols, c, true) ==
-          0);
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "stale", cols, c,
+                            {.column_store = true}) == 0);
   db.commit();
   // 1. The row groups: the load, with no ANALYZE yet.
   db.begin();
@@ -3474,8 +3475,8 @@ TEST_CASE("ANALYZE's count keeps a float after a delete") {
       {"a", sm2::type_int4.code, -1, true},
       {"b", sm2::type_float8.code, -1, true}};
   uint64_t c = 0;
-  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "floats", cols, c, true) ==
-          0);
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "floats", cols, c,
+                            {.column_store = true}) == 0);
   db.commit();
   // 1. The row groups: the load, with no ANALYZE yet.
   db.begin();
@@ -3520,8 +3521,8 @@ TEST_CASE("ANALYZE's count adds stale and fresh ranges") {
   std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true},
                                           {"b", sm2::type_int4.code, -1, true}};
   uint64_t c = 0;
-  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "halves", cols, c, true) ==
-          0);
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "halves", cols, c,
+                            {.column_store = true}) == 0);
   db.commit();
   // 1. The row groups: the load, with no ANALYZE yet.
   db.begin();
@@ -3672,7 +3673,7 @@ TEST_CASE("ANALYZE's count has NaN and infinity alone") {
       {"b", sm2::type_float8.code, -1, true}};
   uint64_t c = 0;
   REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "specials", cols, c,
-                            true) == 0);
+                            {.column_store = true}) == 0);
   db.commit();
   // 1. The row groups: the load, with no ANALYZE yet.
   db.begin();
@@ -3716,8 +3717,8 @@ TEST_CASE("ANALYZE's count is not hidden by a wide range") {
   std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true},
                                           {"b", sm2::type_int4.code, -1, true}};
   uint64_t c = 0;
-  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "wide", cols, c, true) ==
-          0);
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "wide", cols, c,
+                            {.column_store = true}) == 0);
   db.commit();
   // 1. The row groups: the load, with no ANALYZE yet.
   db.begin();
@@ -3760,7 +3761,7 @@ TEST_CASE("ANALYZE's count is not hidden when all are stale") {
                                           {"b", sm2::type_int4.code, -1, true}};
   uint64_t c = 0;
   REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "allstale", cols, c,
-                            true) == 0);
+                            {.column_store = true}) == 0);
   db.commit();
   // 1. The row groups.
   db.begin();
@@ -3805,8 +3806,8 @@ TEST_CASE("ANALYZE's count is not hidden by a float range") {
       {"a", sm2::type_int4.code, -1, true},
       {"b", sm2::type_float8.code, -1, true}};
   uint64_t c = 0;
-  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "fwide", cols, c, true) ==
-          0);
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "fwide", cols, c,
+                            {.column_store = true}) == 0);
   db.commit();
   // 1. The row groups.
   db.begin();
@@ -3909,8 +3910,8 @@ uint64_t make_ab(col_db_t &db, const char *name, uint8_t code,
                                           {"b", code, -1, false}};
   uint64_t oid = 0;
   db.begin();
-  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, name, cols, oid, true) ==
-          0);
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, name, cols, oid,
+                            {.column_store = true}) == 0);
   // A column takes its collation in the table's record.
   if (collation) {
     sm3::table_rec_t rec;
@@ -4219,8 +4220,8 @@ TEST_CASE("a bulk load of rows too wide for a tuple stores them for ANALYZE") {
   }
   uint64_t oid = 0;
   db.begin();
-  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "wide", cols, oid, true) ==
-          0);
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "wide", cols, oid,
+                            {.column_store = true}) == 0);
   db.commit();
   // 2. The load.
   std::vector<std::string> v;
@@ -4301,8 +4302,8 @@ TEST_CASE("a row too wide for a tuple is written in its row group") {
   };
   uint64_t oid = 0;
   db.begin();
-  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "wide", cols, oid, true) ==
-          0);
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "wide", cols, oid,
+                            {.column_store = true}) == 0);
   db.commit();
   db.begin();
   sm3::table_t *t = nullptr;
@@ -5934,7 +5935,8 @@ TEST_CASE("a temporary table's bulk load leaves no annex of its delta") {
       {"a", sm2::type_int4.code, -1, true},
       {"b", sm2::type_text.code, -1, false}};
   uint64_t t = 0;
-  REQUIRE(sm3::create_temp_table(db.ss, "t", cols, t, true) == 0);
+  REQUIRE(sm3::create_temp_table(db.ss, "t", cols, t, {.column_store = true}) ==
+          0);
   db.commit();
   // 1. The load.
   auto value = [](int32_t a) {
@@ -8468,7 +8470,8 @@ TEST_CASE("a row group's small by-value datums read back as written") {
       {"c", sm2::type_bool.code, -1, false},
       {"d", sm2::type_float4.code, -1, false}};
   uint64_t c = 0;
-  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "s", cols, c, true) == 0);
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "s", cols, c,
+                            {.column_store = true}) == 0);
   db.commit();
   // 1. The load.
   db.begin();
@@ -9449,7 +9452,8 @@ uint64_t make_nulls(col_db_t &db) {
       {"x", sm2::type_int4.code, -1, false},
       {"y", sm2::type_int8.code, -1, false}};
   uint64_t oid = 0;
-  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "n", cols, oid, true) == 0);
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "n", cols, oid,
+                            {.column_store = true}) == 0);
   return oid;
 }
 
@@ -9748,7 +9752,8 @@ uint64_t make_four(col_db_t &db) {
       {"c", sm2::type_int8.code, -1, true},
       {"d", sm2::type_float8.code, -1, true}};
   uint64_t oid = 0;
-  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "q", cols, oid, true) == 0);
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "q", cols, oid,
+                            {.column_store = true}) == 0);
   return oid;
 }
 
@@ -11265,7 +11270,8 @@ TEST_CASE("the sealer forgets a dropped table") {
   const std::vector<sm3::column_spec_t> cols = {
       {"a", sm2::type_int4.code, -1, true},
       {"b", sm2::type_text.code, -1, false}};
-  REQUIRE(sm3::create_temp_table(db.ss, "t", cols, temp, true) == 0);
+  REQUIRE(sm3::create_temp_table(db.ss, "t", cols, temp,
+                                 {.column_store = true}) == 0);
   db.commit();
   insert_rows(db, temp, 0, 60);
   delete_rows(db, temp, 0, 30);

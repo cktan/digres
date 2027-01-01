@@ -107,6 +107,19 @@
 #include "utils/tuplestore.h"
 #include "utils/typcache.h"
 
+/* sm's kinds are cast from and to PostgreSQL's letters (sm_catalog.h). */
+static_assert(SM_IDENTITY_ALWAYS == ATTRIBUTE_IDENTITY_ALWAYS &&
+              SM_IDENTITY_BY_DEFAULT == ATTRIBUTE_IDENTITY_BY_DEFAULT);
+static_assert(SM_GENERATED_STORED == ATTRIBUTE_GENERATED_STORED &&
+              SM_GENERATED_VIRTUAL == ATTRIBUTE_GENERATED_VIRTUAL);
+static_assert(SM_FK_NO_ACTION == FKCONSTR_ACTION_NOACTION &&
+              SM_FK_RESTRICT == FKCONSTR_ACTION_RESTRICT &&
+              SM_FK_CASCADE == FKCONSTR_ACTION_CASCADE &&
+              SM_FK_SET_NULL == FKCONSTR_ACTION_SETNULL &&
+              SM_FK_SET_DEFAULT == FKCONSTR_ACTION_SETDEFAULT);
+static_assert(SM_FK_MATCH_SIMPLE == FKCONSTR_MATCH_SIMPLE &&
+              SM_FK_MATCH_FULL == FKCONSTR_MATCH_FULL);
+
 /* Whether this session's PostgreSQL transaction has begun an sm one. */
 static thread_local /*LOCAL*/ bool sm_xact_open = false;
 
@@ -2495,8 +2508,8 @@ static void set_generated(Oid relid, ColumnDef *col,
   const char *bin = nodeToString(expr);
 
   if (0 != waiting([&] {
-        return sm_cat_set_generated(s, relid, col->colname, col->generated, bin,
-                                    reads);
+        return sm_cat_set_generated(s, relid, col->colname,
+                                    (sm_generated_t)col->generated, bin, reads);
       }))
     sm_error("make a generated column");
   forget_table(relid);
@@ -2574,7 +2587,7 @@ ObjectAddress smstore_create_table(CreateStmt *stmt) {
      * analysis; sm makes the column own it as it makes the table.
      */
     if (col->identity != 0) {
-      columns.back().identity = col->identity;
+      columns.back().identity = (sm_identity_t)col->identity;
       columns.back().identity_seq =
           RangeVarGetRelid(col->identitySequence, NoLock, false);
     }
@@ -2583,12 +2596,14 @@ ObjectAddress smstore_create_table(CreateStmt *stmt) {
                  temp ? PG_TEMP_NAMESPACE : nspoid, columns, defs);
   sm_session_t *s = xact_session();
 
+  sm_table_options_t opts = {.column_store = columnar};
+
   /* A temporary table is the session's alone, in no namespace of sm's. */
   if (waiting([&] {
         return temp ? sm_cat_create_temp_table(s, stmt->relation->relname,
-                                               columns, &oid, columnar)
+                                               columns, &oid, opts)
                     : sm_cat_create_table(s, nspoid, stmt->relation->relname,
-                                          columns, &oid, columnar);
+                                          columns, &oid, opts);
       }) != 0) {
     if (sm_errnum() == SM_ERR_DUPKEY)
       ereport(ERROR, (errcode(ERRCODE_DUPLICATE_TABLE),
@@ -4272,101 +4287,91 @@ static sm_datum_t interval_beside(const Interval *v, int d) {
   return (sm_datum_t)IntervalPGetDatum(out);
 }
 
+/* The predicate op of column att, from 1, on v, a datum of its type. */
+static sm_pred_t column_pred(AttrNumber att, sm_op_t op, sm_datum_t v = 0) {
+  return {.attnum = att - 1, .op = op, .value = v};
+}
+
 /*
- * The bound of an interval column att, from 1, against v, by the btree
- * strategy s.  sm bounds a key, which orders intervals of one length, as
- * '1 mon' and '30 days', by their months and days
+ * Add to preds the predicates of an interval column att, from 1, against v,
+ * by the btree strategy s.  sm compares a key, which orders intervals of one
+ * length, as '1 mon' and '30 days', by their months and days
  * (../sm/sm2/TYPE.md section 3.10), where PostgreSQL calls them equal.  So
  * an end that takes in v's length is an exclusive one a microsecond past
  * it: it takes in each interval of that length, and the qual rejects what
  * it takes in beyond.  An end past the range of the time is left open.
  */
-static sm_col_bound_t interval_bound(AttrNumber att, int s, const Interval *v) {
+static void interval_preds(AttrNumber att, int s, const Interval *v,
+                           std::vector<sm_pred_t> &preds) {
   const bool below =
       BTLessEqualStrategyNumber == s || BTEqualStrategyNumber == s;
   const bool above =
       BTGreaterEqualStrategyNumber == s || BTEqualStrategyNumber == s;
-  sm_col_bound_t b = {};
+  const size_t had = preds.size();
 
-  b.attnum = att - 1;
-  b.not_null = true;
-  if (BTLessStrategyNumber == s || (below && v->time < PG_INT64_MAX)) {
-    b.has_hi = true;
-    b.hi_incl = false;
-    b.hi = interval_beside(v, below ? 1 : 0);
-  }
-  if (BTGreaterStrategyNumber == s || (above && v->time > PG_INT64_MIN)) {
-    b.has_lo = true;
-    b.lo_incl = false;
-    b.lo = interval_beside(v, above ? -1 : 0);
-  }
-  return b;
+  if (BTLessStrategyNumber == s || (below && v->time < PG_INT64_MAX))
+    preds.push_back(
+        column_pred(att, SM_OP_LT, interval_beside(v, below ? 1 : 0)));
+  if (BTGreaterStrategyNumber == s || (above && v->time > PG_INT64_MIN))
+    preds.push_back(
+        column_pred(att, SM_OP_GT, interval_beside(v, above ? -1 : 0)));
+  /* With each end open, only a null fails. */
+  if (preds.size() == had)
+    preds.push_back(column_pred(att, SM_OP_NOT_NULL));
 }
 
 /*
- * The bound of column att, from 1, against v, a datum of its type, by the
- * btree strategy s. A decimal column's bound is always inclusive:
- * numeric_bound() moves a constant outside the column's range to its end,
- * and an exclusive bound there would drop the rows at that end.  An
- * interval column's is interval_bound()'s.  The datum of an equality is
- * palloc'd.
+ * Add to preds the predicates of column att, from 1, against v, a datum of
+ * its type, by the btree strategy s. A decimal column's range is always
+ * inclusive: numeric_bound() moves a constant outside the column's range to
+ * its end, and an exclusive test there would drop the rows at that end.  An
+ * interval column's are interval_preds()'s.
  *
  * side says where v is if the qual's constant is of another type
  * (move_constant()).  No value of the column is between the two.  So v below
  * the constant is itself below it: an upper end takes v in, and a lower one
  * does not.  Above it, the other way round.  No value equals the constant.
  */
-static sm_col_bound_t strategy_bound(Form_pg_attribute form, AttrNumber att,
-                                     int s, sm_datum_t v, int side = 0) {
-  sm_col_bound_t b = {};
+static void strategy_preds(Form_pg_attribute form, AttrNumber att, int s,
+                           sm_datum_t v, std::vector<sm_pred_t> &preds,
+                           int side = 0) {
+  const bool decimal = is_decimal(form->atttypid);
 
-  if (INTERVALOID == form->atttypid)
-    return interval_bound(att, s, DatumGetIntervalP(v));
-  b.attnum = att - 1;
-  b.not_null = true;
-  if (BTEqualStrategyNumber == s) {
-    sm_datum_t *in = (sm_datum_t *)palloc(sizeof(sm_datum_t));
-
-    in[0] = v;
-    b.has_in = true;
-    b.in = in;
-    b.n_in = 0 == side ? 1 : 0;
+  if (INTERVALOID == form->atttypid) {
+    interval_preds(att, s, DatumGetIntervalP(v), preds);
+  } else if (BTEqualStrategyNumber == s) {
+    /* An IN of no values is false for every row. */
+    preds.push_back(column_pred(att, 0 == side ? SM_OP_EQ : SM_OP_IN, v));
   } else if (BTLessStrategyNumber == s || BTLessEqualStrategyNumber == s) {
-    b.has_hi = true;
-    b.hi_incl = 0 != side ? side < 0
-                          : BTLessEqualStrategyNumber == s ||
-                                is_decimal(form->atttypid);
-    b.hi = v;
+    const bool incl =
+        0 != side ? side < 0 : BTLessEqualStrategyNumber == s || decimal;
+    preds.push_back(column_pred(att, incl ? SM_OP_LE : SM_OP_LT, v));
   } else {
-    b.has_lo = true;
-    b.lo_incl = 0 != side ? side > 0
-                          : BTGreaterEqualStrategyNumber == s ||
-                                is_decimal(form->atttypid);
-    b.lo = v;
+    const bool incl =
+        0 != side ? side > 0 : BTGreaterEqualStrategyNumber == s || decimal;
+    preds.push_back(column_pred(att, incl ? SM_OP_GE : SM_OP_GT, v));
   }
-  return b;
 }
 
 /*
- * The bounds a column store table's scan prunes its row groups by, from
+ * The predicates a column store table's scan takes, from
  * its quals (../sm/COLSTORE.md section 12): each qual of one live column of
  * rel, varno's, against a constant, by the btree operator of the column's
  * type and collation -- <, <=, =, >= or > -- or = ANY of an array, IS NULL
  * or IS NOT NULL.  A constant of another type of the family, as the int4 of
  * b = 10 on a bigint b, is moved to the column's (move_constant()).  A qual
  * of another shape gives none, nor does = ANY on an interval, whose equal
- * values have many keys (interval_bound()).  A bound prunes; the qual still
+ * values have many keys (interval_preds()).  A predicate prunes; the qual still
  * tests each row.  The datums are palloc'd, or the plan's.
  */
-static std::vector<sm_col_bound_t> qual_bounds(Relation rel, List *qual,
-                                               Index varno) {
-  std::vector<sm_col_bound_t> out;
+static std::vector<sm_pred_t> qual_preds(Relation rel, List *qual,
+                                         Index varno) {
+  std::vector<sm_pred_t> out;
   TupleDesc desc = RelationGetDescr(rel);
   ListCell *l;
 
   foreach (l, qual) {
     Node *q = (Node *)lfirst(l);
-    sm_col_bound_t b = {};
 
     if (IsA(q, NullTest)) {
       NullTest *t = (NullTest *)q;
@@ -4375,10 +4380,8 @@ static std::vector<sm_col_bound_t> qual_bounds(Relation rel, List *qual,
 
       if (0 == att)
         continue;
-      b.attnum = att - 1;
-      b.is_null = IS_NULL == t->nulltesttype;
-      b.not_null = !b.is_null;
-      out.push_back(b);
+      out.push_back(column_pred(
+          att, IS_NULL == t->nulltesttype ? SM_OP_IS_NULL : SM_OP_NOT_NULL));
     } else if (IsA(q, OpExpr) && 2 == list_length(((OpExpr *)q)->args)) {
       OpExpr *op = (OpExpr *)q;
       Node *left = (Node *)linitial(op->args);
@@ -4405,8 +4408,7 @@ static std::vector<sm_col_bound_t> qual_bounds(Relation rel, List *qual,
       sm_datum_t v = bound_datum(form, c,
                                  BTLessStrategyNumber == s ||
                                      BTLessEqualStrategyNumber == s);
-      b = strategy_bound(form, att, s, v, side);
-      out.push_back(b);
+      strategy_preds(form, att, s, v, out, side);
     } else if (IsA(q, ScalarArrayOpExpr)) {
       ScalarArrayOpExpr *op = (ScalarArrayOpExpr *)q;
       AttrNumber att =
@@ -4450,12 +4452,8 @@ static std::vector<sm_col_bound_t> qual_bounds(Relation rel, List *qual,
         }
       if (!known)
         continue;
-      b.attnum = att - 1;
-      b.not_null = true;
-      b.has_in = true;
-      b.in = in;
-      b.n_in = k;
-      out.push_back(b);
+      out.push_back(
+          {.attnum = att - 1, .op = SM_OP_IN, .in = in, .n_in = (size_t)k});
     }
   }
   return out;
@@ -4465,8 +4463,8 @@ static std::vector<sm_col_bound_t> qual_bounds(Relation rel, List *qual,
  * Begin a sequential scan of rel, a table in sm, by plan, its scan of the
  * range table's scanrelid.  A column store table's reads of its row groups
  * only the columns the plan names, unless the statement writes or locks
- * its rows (may_read_some()), and only the row groups the bounds of its
- * quals may match (qual_bounds()).  Any other table's is
+ * its rows (may_read_some()), and only the row groups its quals may
+ * match (qual_preds()).  Any other table's is
  * smstore_beginscan()'s.
  */
 smstore_scan_t *smstore_beginscan_seq(Relation rel, Plan *plan, Index scanrelid,
@@ -4498,7 +4496,7 @@ smstore_scan_t *smstore_beginscan_seq(Relation rel, Plan *plan, Index scanrelid,
         cols[att - 1] = true;
     }
   }
-  std::vector<sm_col_bound_t> bounds = qual_bounds(rel, plan->qual, scanrelid);
+  std::vector<sm_pred_t> preds = qual_preds(rel, plan->qual, scanrelid);
   smstore_scan_t *scan = (smstore_scan_t *)palloc0(sizeof(smstore_scan_t));
 
   hold_table(scan, tbl);
@@ -4507,8 +4505,8 @@ smstore_scan_t *smstore_beginscan_seq(Relation rel, Plan *plan, Index scanrelid,
   scan->partial = some && std::find(cols.get(), cols.get() + natts, false) !=
                               cols.get() + natts;
   reserve_cursor();
-  if (sm_row_scanopen_columns(tbl, cols.get(), some ? natts : 0, bounds.data(),
-                              bounds.size(), &scan->cursor) != 0)
+  if (sm_row_scanopen_columns(tbl, cols.get(), some ? natts : 0, preds.data(),
+                              preds.size(), &scan->cursor) != 0)
     sm_error("scan a table");
   hold_cursor(scan->cursor, false);
   open_scans.push_back(scan);
@@ -4805,12 +4803,12 @@ sm_vec_scan_t *smstore_begin_vec_scan(Relation rel, const AttrNumber *attnums,
                                       int n, const List *bounds) {
   sm_vec_scan_t *scan = nullptr;
   std::vector<int32_t> cols;
-  std::vector<sm_col_bound_t> pruned;
+  std::vector<sm_pred_t> preds;
   ListCell *l;
 
   for (int i = 0; i < n; i++)
     cols.push_back(attnums[i] - 1);
-  /* A bound only prunes row groups: fx tests each row it is given. */
+  /* A predicate only prunes row groups: fx tests each row it is given. */
   foreach (l, bounds) {
     const List *bound = (const List *)lfirst(l);
     const AttrNumber att = intVal(linitial(bound));
@@ -4829,10 +4827,10 @@ sm_vec_scan_t *smstore_begin_vec_scan(Relation rel, const AttrNumber *attnums,
       v = (sm_datum_t)Int32GetDatum((int32)DatumGetInt64(c->constvalue));
     else
       v = (sm_datum_t)c->constvalue;
-    pruned.push_back(strategy_bound(form, att, s, v));
+    strategy_preds(form, att, s, v, preds);
   }
   if (0 != sm_vec_scanopen(open_count_table(rel), cols.data(), cols.size(),
-                           pruned.data(), pruned.size(), &scan))
+                           preds.data(), preds.size(), &scan))
     sm_error("open a batch scan");
   return scan;
 }
@@ -5686,7 +5684,8 @@ static bool add_column(Oid relid, const char *relname, ColumnDef *col,
       CommandCounterIncrement();
       s = xact_session();
       if (0 != waiting([&] {
-            return sm_cat_set_identity(s, relid, col->colname, col->identity,
+            return sm_cat_set_identity(s, relid, col->colname,
+                                       (sm_identity_t)col->identity,
                                        identity_seq);
           }))
         sm_error("make a column an identity column");
@@ -7045,9 +7044,9 @@ static void add_fkey(Oid relid, const char *relname, Constraint *con) {
     def.columns.push_back(fkattnum[i] - 1);
     def.ref_columns.push_back(pkattnum[i] - 1);
   }
-  def.on_update = con->fk_upd_action;
-  def.on_delete = con->fk_del_action;
-  def.match = con->fk_matchtype;
+  def.on_update = (sm_fk_action_t)con->fk_upd_action;
+  def.on_delete = (sm_fk_action_t)con->fk_del_action;
+  def.match = (sm_fk_match_t)con->fk_matchtype;
   def.validated = con->initially_valid;
   def.host = fkey_host(&fk);
   relation_close(rel, NoLock);
@@ -9522,9 +9521,14 @@ ObjectAddress smstore_create_index(Oid relid, IndexStmt *stmt) {
   sm_session_t *s = xact_session();
 
   if (waiting([&] {
-        return sm_cat_create_index(s, relid, name, keys, includes, stmt->unique,
-                                   eval, reads, &oid, stmt->primary,
-                                   stmt->isconstraint, tree_kind(stmt));
+        return sm_cat_create_index(s, relid, name, keys, &oid,
+                                   {.unique = stmt->unique,
+                                    .primary = stmt->primary,
+                                    .constraint = stmt->isconstraint,
+                                    .tree = tree_kind(stmt),
+                                    .includes = includes,
+                                    .eval = eval,
+                                    .reads = reads});
       }) != 0) {
     /* A name taken since it was looked up, or a unique key duplicated. */
     if (sm_errnum() == SM_ERR_DUPKEY && !stmt->unique)

@@ -114,10 +114,10 @@ public:
     std::vector<int32_t> body = {2};
     REQUIRE(sm3::begin(a, sm1::xctlevel_t::read_committed) == 0);
     REQUIRE(sm3::create_table(a, sm3::nsp_public, "docs", cols, docs) == 0);
-    REQUIRE(sm3::create_index(a, docs, "docs_title", by_title, body, false,
-                              docs_title) == 0);
-    REQUIRE_MESSAGE(sm3::create_index(a, docs, "docs_pre", by_expr, {}, false,
-                                      "prefix", body, docs_pre) == 0,
+    REQUIRE(sm3::create_index(a, docs, "docs_title", by_title, docs_title,
+                              {.includes = body}) == 0);
+    REQUIRE_MESSAGE(sm3::create_index(a, docs, "docs_pre", by_expr, docs_pre,
+                                      {.eval = "prefix", .reads = body}) == 0,
                     sm1::errmsg());
     REQUIRE(sm3::commit(a) == 0);
   }
@@ -379,8 +379,8 @@ TEST_CASE(
       {2, false, false, std::nullopt}};
   uint64_t tree = 0;
   start(f.a);
-  REQUIRE_MESSAGE(sm3::create_index(f.a, f.docs, "docs_body", by_body, {},
-                                    false, tree, false, false, true) == 0,
+  REQUIRE_MESSAGE(sm3::create_index(f.a, f.docs, "docs_body", by_body, tree,
+                                    {.tree = true}) == 0,
                   sm1::errmsg());
   REQUIRE(sm3::commit(f.a) == 0);
   start(f.a);
@@ -443,8 +443,7 @@ TEST_CASE("an index built after its rows reads their values out of line") {
       {1, false, false, std::nullopt}};
   uint64_t late = 0;
   start(f.a);
-  REQUIRE(sm3::create_index(f.a, f.docs, "docs_late", by_title, {}, false,
-                            late) == 0);
+  REQUIRE(sm3::create_index(f.a, f.docs, "docs_late", by_title, late) == 0);
   REQUIRE(sm3::commit(f.a) == 0);
 
   std::string next;
@@ -528,8 +527,8 @@ TEST_CASE("a failed update leaves the old row's datums out of line") {
   std::vector<sm3::index_key_spec_t> by_id = {{0, false, false, std::nullopt}};
   uint64_t docs_id = 0;
   start(d.a);
-  REQUIRE(sm3::create_index(d.a, d.docs, "docs_id", by_id, {}, true, docs_id) ==
-          0);
+  REQUIRE(sm3::create_index(d.a, d.docs, "docs_id", by_id, docs_id,
+                            {.unique = true}) == 0);
   REQUIRE(sm3::commit(d.a) == 0);
   std::string body1 = text_of(20000, "one"), body2 = text_of(20000, "two");
   start(d.a);

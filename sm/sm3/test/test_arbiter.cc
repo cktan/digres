@@ -68,11 +68,11 @@ public:
     };
     REQUIRE(sm3::begin(a, sm1::xctlevel_t::read_committed) == 0);
     REQUIRE(sm3::create_table(a, sm3::nsp_public, "kv", cols, kv) == 0);
-    REQUIRE(sm3::create_index(a, kv, "kv_id", on(0), {}, true, kv_id, false,
-                              false, tree) == 0);
-    REQUIRE(sm3::create_index(a, kv, "kv_name", on(1), {}, true, kv_name, false,
-                              false, tree) == 0);
-    REQUIRE(sm3::create_index(a, kv, "kv_v", on(2), {}, false, kv_v) == 0);
+    REQUIRE(sm3::create_index(a, kv, "kv_id", on(0), kv_id,
+                              {.unique = true, .tree = tree}) == 0);
+    REQUIRE(sm3::create_index(a, kv, "kv_name", on(1), kv_name,
+                              {.unique = true, .tree = tree}) == 0);
+    REQUIRE(sm3::create_index(a, kv, "kv_v", on(2), kv_v) == 0);
     REQUIRE(sm3::commit(a) == 0);
   }
 

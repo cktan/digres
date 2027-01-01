@@ -1,0 +1,133 @@
+# test_colscan.rel -- the three scans of a column store table give the
+# same rows for the same predicates, once the caller has tested again
+# what each scan says it must (sm_pred_t in ../../include/sm.h).
+# Its row groups are of 1,000 rows, set after each open: a debug
+# build's, and a tenth of a release build's (../../../BUILDING.md).
+#
+# 1. Load 2,500 rows (a = i, x = i % 100, b = "n" + i % 7), x null on
+#    each 5th row and b on each 9th: two row groups and 500 delta rows.
+# 2. Delete rows of each row group and of the delta store.
+# 3. For each list of predicates, find the rows that meet it by testing
+#    each live row here: the answer.
+# 4. The filter marks exactly the answer, and its batches are exact.
+# 5. The row scan gives live rows only, each row of the answer among
+#    them; those that pass the test here are the answer.
+# 6. The same of the batch scan.
+# 7. The row scan gives no more rows than the batch scan: both skip the
+#    same row groups, and only the row scan drops rows.
+# 8. A predicate that no row group meets leaves the batch scan only
+#    delta rows; "not equal" skips no row group.
+
+(def test-dir (string (or (os/getenv "REL_TMP") "/tmp") "/sm_rel_test_colscan"))
+(rm-rf test-dir)
+(env-init test-dir)
+(env-attach test-dir :toast true)
+
+(db-create "csdb")
+(db-open "csdb")
+(set-rg-rows 1000)
+
+(begin :rc)
+    (table-create ev
+      (columns (a :int4 :not-null) (x :int4) (b :text))
+      :column-store)
+(commit)
+
+# 1. The rows.
+(defn row-of [i]
+  [i
+   (if (= 0 (% i 5)) nil (% i 100))
+   (if (= 0 (% i 9)) nil (string "n" (% i 7)))])
+(begin :rc)
+    (def ids (load ev (map row-of (range 2500))))
+(commit)
+
+# 2. Each 10th row from 3, in the row groups and in the delta store.
+(defn dead? [i] (= 3 (% i 10)))
+(begin :rc)
+    (each i (filter dead? (range 2500))
+      (def id (get ids i))
+      (delete-at ev (place-of ev id) id))
+(commit)
+(def live (map row-of (filter |(not (dead? $)) (range 2500))))
+(def a-of (zipcoll ids (range 2500)))
+
+# Whether row meets every test. A comparison with a null is false.
+(def place {:a 0 :x 1 :b 2})
+(defn meets [row tests]
+  (all (fn [[col op v]]
+         (def have (get row (place col)))
+         (case op
+           :null (nil? have)
+           :not-null (not (nil? have))
+           (and (not (nil? have))
+                (case op
+                  := (= have v)
+                  :<> (not= have v)
+                  :< (< have v)
+                  :<= (<= have v)
+                  :>= (>= have v)
+                  :> (> have v)
+                  :in (truthy? (find |(= have $) v))))))
+       tests))
+
+(defn as-of [rows] (sorted (map first rows)))
+
+# 3. Predicates on each column, by each operator, alone and together.
+(def cases
+  [[[:a := 10]] [[:a := 2400]] [[:a := 13]] [[:a := 9999]]
+   [[:a :<> 7]] [[:a :< 100]] [[:a :<= 1000]] [[:a :>= 1999]] [[:a :> 2100]]
+   [[:a :>= 990] [:a :< 1010]]
+   [[:a :in [1 13 1500 2499 9999]]] [[:a :in []]]
+   [[:a :not-null]] [[:a :null]]
+   [[:x := 7]] [[:x :<> 7]] [[:x :< 3]] [[:x :>= 98]]
+   [[:x :in [1 2 3]]] [[:x :null]] [[:x :not-null]]
+   [[:x :null] [:x :not-null]]
+   [[:b := "n3"]] [[:b :<> "n3"]] [[:b :< "n2"]] [[:b :<= "n2"]]
+   [[:b :> "n5"]] [[:b :>= "n5"]] [[:b :in ["n1" "n6" "zz"]]]
+   [[:b :null]] [[:b :not-null]]
+   [[:a :< 1200] [:x :> 50] [:b := "n4"]]
+   [[:x :null] [:b :null]]
+   []])
+
+(begin :rr)
+    (each tests cases
+      (def name (string/format "%q" tests))
+      (def want (as-of (filter |(meets $ tests) live)))
+
+      # 4. The filter's marks are the whole answer.
+      (def fs (scan-filter ev tests))
+      (assert-eq (all |(get $ 3) fs) true (string name ": exact"))
+      (assert-eq (sorted (mapcat (fn [b] (map |(a-of $) (get b 4))) fs)) want
+                 (string name ": the filter"))
+
+      # 5. The row scan, tested again.
+      (def rs (map last (scan-columns ev [] tests)))
+      (assert-eq (length (filter |(dead? (first $)) rs)) 0
+                 (string name ": the row scan gives no deleted row"))
+      (assert-eq (as-of (filter |(meets $ tests) rs)) want
+                 (string name ": the row scan"))
+
+      # 6. The batch scan, tested again.
+      (def vs (mapcat identity (scan-vec ev [:a :x :b] tests)))
+      (assert-eq (length (filter |(dead? (first $)) vs)) 0
+                 (string name ": the batch scan's deleted rows are marked"))
+      (assert-eq (as-of (filter |(meets $ tests) vs)) want
+                 (string name ": the batch scan"))
+
+      # 7. Only the row scan drops rows.
+      (assert-eq (<= (length want) (length rs) (length vs)) true
+                 (string name ": the row scan drops rows")))
+
+    # 8. What the predicates skip.
+    (def live-delta (length (filter |(>= (first $) 2000) live)))
+    (defn vec-rows [tests] (sum (map length (scan-vec ev [:a] tests))))
+    (assert-eq (vec-rows [[:a := 9999]]) live-delta "only the delta rows")
+    (assert-eq (vec-rows [[:a := 10]]) (+ 900 live-delta)
+               "one row group, whole, and the delta rows")
+    (assert-eq (vec-rows [[:a :<> 7]]) (length live) "<> skips none")
+(commit)
+
+(db-close)
+(env-detach :force true)
+(print "test_colscan passed")

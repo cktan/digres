@@ -18,6 +18,7 @@
 
 #include "sm1.h"
 #include "sm2.h"
+#include "sm_catalog.h"
 #include "sm_stats.h"
 
 #include <cstdint>
@@ -77,11 +78,11 @@ struct column_spec_t {
     /* The host's default for the column, opaque to sm: kept, not run. */
     std::optional<std::string> default_expr = std::nullopt;
     /*
-     * An identity column's kind, the host's, 'a' (ALWAYS) or 'd' (BY
-     * DEFAULT), or 0 for none; and the sequence its values come from.
+     * Whether it is an identity column, and the sequence its values come
+     * from.
      */
-    char        identity = 0;
-    uint64_t    identity_seq = 0;
+    sm_identity_t identity = SM_IDENTITY_NONE;
+    uint64_t      identity_seq = 0;
     /*
      * The host's update default, opaque to sm: what an UPDATE that
      * does not assign the column writes in it. Kept, not run.
@@ -93,12 +94,11 @@ struct column_spec_t {
      */
     std::string not_null_name = {};
     /*
-     * A generated column's kind, the host's, 's' (STORED) or 'v'
-     * (VIRTUAL), or 0 for none (../GENERATED.md): default_expr is its
-     * expression, and generated_reads the 0-based places of the
-     * columns it reads, none of them generated.
+     * Whether it is a generated column (../GENERATED.md): default_expr
+     * is then its expression, and generated_reads the 0-based places
+     * of the columns it reads, none of them generated.
      */
-    char generated = 0;
+    sm_generated_t generated = SM_GENERATED_NONE;
     std::vector<int32_t> generated_reads = {};
 };
 
@@ -166,12 +166,13 @@ struct column_rec_t {
   std::optional<std::string> missing; /* its bytes; a varlena if variable */
   std::optional<uint64_t> collation;
   std::optional<std::string> default_expr; /* the host's, opaque */
-  char identity = 0;         /* 'a', 'd', or 0: column_spec_t's */
+  sm_identity_t identity = SM_IDENTITY_NONE; /* column_spec_t's */
   uint64_t identity_seq = 0; /* its sequence, with an identity */
   std::optional<std::string> on_update_expr; /* the host's, opaque */
   uint64_t not_null_oid = 0;  /* its NOT NULL constraint; 0 if none */
   std::string not_null_name;  /* its name (../NOTNULL.md §2) */
-  char generated = 0;         /* column_spec_t's (../GENERATED.md §2) */
+  /* column_spec_t's (../GENERATED.md §2) */
+  sm_generated_t generated = SM_GENERATED_NONE;
   std::vector<int32_t> generated_reads; /* column_spec_t's */
   bool operator==(const column_rec_t&) const = default;
 };
@@ -217,9 +218,9 @@ struct fkey_rec_t {
   uint64_t ref_index;
   std::vector<int32_t> attnums;     /* the child's, 0-based */
   std::vector<int32_t> ref_attnums; /* the parent's, pair by pair */
-  char on_update = 'a';             /* 'a','r','c','n','d' */
-  char on_delete = 'a';
-  char match = 's'; /* 's' simple, 'f' full */
+  sm_fk_action_t on_update = SM_FK_NO_ACTION;
+  sm_fk_action_t on_delete = SM_FK_NO_ACTION;
+  sm_fk_match_t match = SM_FK_MATCH_SIMPLE;
   bool deferrable = false;
   bool deferred = false;
   bool validated = true; /* the rows there were checked */
@@ -285,12 +286,12 @@ struct column_def_t {
     std::optional<std::string> missing;   /* its bytes, as sm2 holds it */
     const sm2::collation_t*    collation; /* nullptr: none */
     std::optional<std::string> default_expr; /* the host's, opaque */
-    char                       identity = 0;     /* column_spec_t's */
+    sm_identity_t identity = SM_IDENTITY_NONE; /* column_spec_t's */
     uint64_t                   identity_seq = 0; /* its sequence */
     std::optional<std::string> on_update_expr; /* the host's, opaque */
     uint64_t    not_null_oid = 0; /* its NOT NULL constraint; 0 if none */
     std::string not_null_name;    /* its name (../NOTNULL.md §2) */
-    char        generated = 0;    /* column_spec_t's */
+    sm_generated_t generated = SM_GENERATED_NONE; /* column_spec_t's */
     std::vector<int32_t> generated_reads; /* column_spec_t's */
 };
 
@@ -812,6 +813,11 @@ int cat_list_sequences(session_t* s, uint64_t nspoid,
  * it.
  */
 
+/* What create_table takes beside the columns. */
+struct table_options_t {
+    bool column_store = false; /* its rows in row groups (../COLSTORE.md) */
+};
+
 /*
  * Create a table named name in namespace nspoid, with columns,
  * in session's transaction: its store, its _id sequence, its
@@ -830,7 +836,7 @@ int cat_list_sequences(session_t* s, uint64_t nspoid,
  */
 int create_table(session_t* session, uint64_t nspoid, std::string_view name,
                  std::span<const column_spec_t> columns, uint64_t& oid,
-                 bool column_store = false);
+                 const table_options_t& opts = {});
 
 /*
  * Create a temporary table named name (TEMPTABLE.md §4), as
@@ -845,7 +851,7 @@ int create_table(session_t* session, uint64_t nspoid, std::string_view name,
  */
 int create_temp_table(session_t* session, std::string_view name,
                       std::span<const column_spec_t> columns, uint64_t& oid,
-                      bool column_store = false);
+                      const table_options_t& opts = {});
 
 /*
  * The rest of the DDL, each in session's transaction and, as
@@ -942,8 +948,8 @@ int set_default(session_t* session, uint64_t oid, std::string_view name,
                 std::optional<std::string_view> expr);
 
 /*
- * Make the live column name of the table oid generated, of kind 's' or
- * 'v', its expression expr, the host's, reading the columns reads
+ * Make the live column name of the table oid generated, of kind, which
+ * is not none, its expression expr, the host's, reading the columns reads
  * (../GENERATED.md): what CREATE TABLE and ADD COLUMN do once the
  * host has cooked the expression against the table. The column must
  * be plain, with no default and no identity, and a virtual one
@@ -952,7 +958,7 @@ int set_default(session_t* session, uint64_t oid, std::string_view name,
  * values, and a virtual one's place holds a null.
  */
 int set_generated(session_t* session, uint64_t oid, std::string_view name,
-                  char kind, std::string_view expr,
+                  sm_generated_t kind, std::string_view expr,
                   std::span<const int32_t> reads);
 
 /*
@@ -1040,7 +1046,7 @@ bool retype_keeps_values(uint8_t from_code, int32_t from_typmod,
 
 /*
  * Make the live column name of the table oid an identity column,
- * GENERATED ALWAYS ('a') or BY DEFAULT ('d'), whose values come
+ * GENERATED ALWAYS or BY DEFAULT, not none, whose values come
  * from the sequence seq, which it then owns for good, as
  * create_table makes one. The column must be a NOT NULL
  * smallint, integer or bigint with no default, the sequence in
@@ -1050,7 +1056,7 @@ bool retype_keeps_values(uint8_t from_code, int32_t from_typmod,
  * NOT NULL, and then calls this.
  */
 int set_identity(session_t* session, uint64_t oid, std::string_view name,
-                 char identity, uint64_t seq);
+                 sm_identity_t identity, uint64_t seq);
 
 /*
  * Rename the live column name of the table oid to new_name. Its
@@ -1091,8 +1097,27 @@ int create_namespace(session_t* session, std::string_view name,
 int drop_namespace(session_t* session, uint64_t oid);
 
 /*
+ * What create_index takes beside the key: none of it, and the index is a
+ * plain one that is not unique.
+ */
+struct index_options_t {
+    bool unique = false;
+    bool primary = false;    /* the table's primary key */
+    bool constraint = false; /* of a UNIQUE or PRIMARY KEY constraint */
+    bool tree = false;       /* a B+tree of its own pages (../BTREEINDEX.md) */
+    std::span<const int32_t> includes = {}; /* the INCLUDE columns, 0-based */
+    /*
+     * A partial or an expression index's (../INDEXBUILD.md §2): eval is its
+     * predicate and its expressions, serialized as the host likes, and
+     * reads the columns they read, 0-based.
+     */
+    std::string_view         eval = {};
+    std::span<const int32_t> reads = {};
+};
+
+/*
  * Create an index named name on the table, keyed by keys, with the
- * INCLUDE columns includes, taking the table's next relid; its
+ * options opts, taking the table's next relid; its
  * oid is set in oid. It records the index as pending, for the
  * build to fill from the table's rows and then mark valid
  * (../INDEXBUILD.md §2). On a table this transaction created, which
@@ -1112,33 +1137,19 @@ int drop_namespace(session_t* session, uint64_t oid);
  * UNIQUE or PRIMARY KEY constraint's, another mark the host reads:
  * it must be unique and on columns alone, and its name free among
  * the table's constraints, else SM_ERR_DUPKEY.
- */
-int create_index(session_t* session, uint64_t table,
-                 std::string_view name,
-                 std::span<const index_key_spec_t> keys,
-                 std::span<const int32_t> includes, bool unique,
-                 uint64_t& oid, bool primary = false,
-                 bool constraint = false, bool tree = false);
-
-/*
- * As create_index, for a partial or an expression index
- * (../INDEXBUILD.md §2). eval is its predicate and its expressions,
- * serialized as the host likes: sm3 keeps the bytes and hands them
+ *
+ * With an eval, sm3 keeps the bytes and hands them
  * to the catalog's evaluator, which decides whether a row belongs
  * in the index and computes each key column that is an expression,
- * one with attnum -1. reads lists the columns the predicate and
- * the expressions read, so an update that changes none of them can
- * leave the index alone. An empty eval is a plain index, which
+ * one with attnum -1. An update that changes none of the columns reads
+ * can leave the index alone. An empty eval is a plain index, which
  * then may have neither. Fails with SM_ERR_INVALID if the catalog
  * has no evaluator.
  */
 int create_index(session_t* session, uint64_t table,
                  std::string_view name,
-                 std::span<const index_key_spec_t> keys,
-                 std::span<const int32_t> includes, bool unique,
-                 std::string_view eval, std::span<const int32_t> reads,
-                 uint64_t& oid, bool primary = false,
-                 bool constraint = false, bool tree = false);
+                 std::span<const index_key_spec_t> keys, uint64_t& oid,
+                 const index_options_t& opts = {});
 
 /*
  * The host's evaluator of partial and expression indexes

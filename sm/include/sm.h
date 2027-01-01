@@ -80,6 +80,7 @@
 #include <string>
 #include <vector>
 
+#include "sm_catalog.h"
 #include "sm_error.h"
 #include "sm_lock.h"
 #include "sm_options.h"
@@ -683,30 +684,48 @@ struct sm_tbl_t;
  */
 int sm_row_scanopen(sm_tbl_t* tbl, sm_row_scan_t** out);
 
+/* What a predicate tests of its column's value. */
+enum sm_op_t : uint8_t {
+    SM_OP_EQ,       /* = value */
+    SM_OP_NE,       /* <> value */
+    SM_OP_LT,       /* < value */
+    SM_OP_LE,       /* <= value */
+    SM_OP_GT,       /* > value */
+    SM_OP_GE,       /* >= value */
+    SM_OP_IN,       /* = ANY (in[0..n_in)) */
+    SM_OP_IS_NULL,  /* IS NULL */
+    SM_OP_NOT_NULL, /* IS NOT NULL */
+};
+
 /*
- * A bound on one column of a scan of a column store table
- * (../COLSTORE.md section 12): the rows' values of column attnum,
- * from 0, meet it. Each value is a datum of the column's type, and
- * a bound compares keys: two datums that a SQL type calls equal but
+ * A predicate on the column attnum, from 0, for the three scans of a
+ * column store table: sm_row_scanopen_columns, sm_vec_scanopen and
+ * sm_filter_open. Its datums are of the column's type, as a row's are:
+ * value for EQ to GE, in for IN. An IN of no values is false for every
+ * row. A comparison with a null is false for every row, so only IS NULL
+ * is true of a null. A row meets a list of predicates if it meets each.
+ *
+ * A predicate compares keys: two datums that a SQL type calls equal but
  * that have two keys, as the intervals '1 mon' and '30 days', are two
- * values here (../sm2/TYPE.md section 3.10). A
- * bound prunes row groups, and the scan does not hand out a row that
- * fails it, if it can tell: in a row group, from the column's
- * dictionary or its number, and a delta row by its value. It is a
- * filter of rows that may be wider than the caller's test, which the
- * caller makes of each row.
+ * values here (../sm2/TYPE.md section 3.10).
+ *
+ * Each scan skips a row group whose zonemaps and filters show that no
+ * row meets the predicates; NE skips none. No scan leaves out a row that
+ * meets them. The scans differ in the rows that fail, and so in what the
+ * caller must test again:
+ *
+ *   sm_row_scanopen_columns  drops a row that fails, if it can tell
+ *                            cheaply. Test every predicate on each row.
+ *   sm_vec_scanopen          drops no row of a batch. Test every
+ *                            predicate on each row, and skip the deleted.
+ *   sm_filter_open           marks each row 1 or 0. Test nothing again if
+ *                            the batch is exact; else test every
+ *                            predicate on each row marked 1.
  */
-struct sm_col_bound_t {
+struct sm_pred_t {
     int32_t           attnum;
-    bool              is_null = false;  /* IS NULL */
-    bool              not_null = false; /* any other test */
-    bool              has_lo = false;
-    bool              lo_incl = true;
-    sm_datum_t        lo = 0;
-    bool              has_hi = false;
-    bool              hi_incl = true;
-    sm_datum_t        hi = 0;
-    bool              has_in = false; /* = or IN: in[0..n_in) */
+    sm_op_t           op;
+    sm_datum_t        value = 0;
     const sm_datum_t* in = nullptr;
     size_t            n_in = 0;
 };
@@ -714,15 +733,16 @@ struct sm_col_bound_t {
 /*
  * Open a cursor over every row of a column store table, as
  * sm_row_scanopen does, reading of its row groups only the columns
- * that cols marks, ncols of them (every one with ncols 0), and only
- * the row groups that may hold a row meeting every bound. A column
- * not read is null in a row group's row, and a row meeting no bound
- * may come: the caller tests each row. A column of a bound is read. On any other table,
- * sm_row_scanopen: every column, every row. A bound on no live
+ * that cols marks, ncols of them (every one with ncols 0), and the
+ * columns of preds, and only the row groups that may hold a row meeting
+ * every predicate of preds, npreds of them. A column not read is null in
+ * a row group's row. A row that fails a predicate may come: the caller
+ * tests each row (see sm_pred_t). On any other table,
+ * sm_row_scanopen: every column, every row. A predicate on no live
  * column is SM_ERR_INVALID.
  */
 int sm_row_scanopen_columns(sm_tbl_t* tbl, const bool* cols, size_t ncols,
-                            const sm_col_bound_t* bounds, size_t nbounds,
+                            const sm_pred_t* preds, size_t npreds,
                             sm_row_scan_t** out);
 
 struct ty_chunk_vec_t;
@@ -734,13 +754,14 @@ struct sm_vec_scan_t;
  * type the scan knows: bool, int2, int4, int8, float4, float8, date,
  * decimal64 (its vector is the datums, (value << 5) | scale), or bpchar,
  * varchar or text (its vector is a pointer to a varlena a row, a TOAST
- * pointer for a value out of line), and none is twice. Each bound, nbounds of them (see sm_col_bound_t), prunes the
- * row groups whose zonemaps hold no row that meets it, and drops no row:
- * the caller tests each row of the batches. A column that is not as above
- * or a bound on no live column is SM_ERR_INVALID.
+ * pointer for a value out of line), and none is twice. The predicates
+ * preds, npreds of them, prune the row groups that hold no row that meets
+ * them, and drop no row: the caller tests each row of the batches (see
+ * sm_pred_t). A column that is not as above, or a predicate on no live
+ * column, is SM_ERR_INVALID.
  */
 int sm_vec_scanopen(sm_tbl_t* tbl, const int32_t* attnums, size_t nattnums,
-                    const sm_col_bound_t* bounds, size_t nbounds,
+                    const sm_pred_t* preds, size_t npreds,
                     sm_vec_scan_t** out);
 
 /*
@@ -886,33 +907,6 @@ void sm_row_scanclose(sm_row_scan_t* scan);
  */
 typedef struct sm_filter_t sm_filter_t;
 
-/* What a predicate tests of its column's value. */
-enum sm_op_t : uint8_t {
-    SM_OP_EQ,       /* = value */
-    SM_OP_NE,       /* <> value */
-    SM_OP_LT,       /* < value */
-    SM_OP_LE,       /* <= value */
-    SM_OP_GT,       /* > value */
-    SM_OP_GE,       /* >= value */
-    SM_OP_IN,       /* = ANY (in[0..n_in)) */
-    SM_OP_IS_NULL,  /* IS NULL */
-    SM_OP_NOT_NULL, /* IS NOT NULL */
-};
-
-/*
- * A predicate on the column attnum, from 0. Its datums are of the
- * column's type, as a row's are: value for EQ to GE, in for IN. A
- * comparison with a null is false for every row, so only IS NULL is
- * true of a null.
- */
-struct sm_pred_t {
-    int32_t           attnum;
-    sm_op_t           op;
-    sm_datum_t        value = 0;
-    const sm_datum_t* in = nullptr;
-    size_t            n_in = 0;
-};
-
 /*
  * A batch of rows of a filter. Row i has _id ids[i] and match[i] is
  * 1 if it meets every predicate, else 0: a row deleted, outside
@@ -1049,17 +1043,17 @@ struct sm_column_spec_t {
     int32_t     typmod;
     bool        not_null;
     const char* default_expr = nullptr; /* the host's default, opaque */
-    char        identity = 0;     /* 'a', 'd' or 0 (sm3::column_spec_t) */
+    sm_identity_t identity = SM_IDENTITY_NONE;
     uint64_t    identity_seq = 0; /* an identity column's sequence */
     const char* on_update_expr = nullptr; /* the host's update default */
     /* Its NOT NULL constraint's name; nullptr: sm3 makes one. */
     const char* not_null_name = nullptr;
     /*
-     * A generated column's kind, 's' or 'v', or 0 (GENERATED.md):
-     * default_expr is its expression, generated_reads the 0-based
-     * places of the columns it reads.
+     * A generated column (GENERATED.md): default_expr is its
+     * expression, generated_reads the 0-based places of the columns
+     * it reads.
      */
-    char                 generated = 0;
+    sm_generated_t       generated = SM_GENERATED_NONE;
     std::vector<int32_t> generated_reads = {};
 };
 
@@ -1085,13 +1079,13 @@ struct sm_column_def_t {
     bool        dropped;
     bool        has_default;
     std::string default_expr; /* the host's, opaque; "" if none */
-    char        identity;     /* 'a', 'd' or 0 */
+    sm_identity_t identity;
     uint64_t    identity_seq; /* an identity column's sequence */
     bool        has_on_update;
     std::string on_update_expr; /* the host's update default; "" if none */
     uint64_t    not_null_oid;   /* its NOT NULL constraint; 0 if none */
     std::string not_null_name;  /* its name (NOTNULL.md) */
-    char        generated = 0;  /* 's', 'v' or 0 (GENERATED.md) */
+    sm_generated_t generated = SM_GENERATED_NONE; /* (GENERATED.md) */
     std::vector<int32_t> generated_reads; /* the columns it reads */
 };
 
@@ -1136,10 +1130,9 @@ struct sm_index_def_t {
 /*
  * A foreign key of a table, its child (FOREIGNKEY.md): the parent,
  * ref_table, its unique index on ref_columns, and the column pairs
- * by 0-based place. The actions ('a' no action, 'r' restrict, 'c'
- * cascade, 'n' set null, 'd' set default), the match type ('s'
- * simple, 'f' full) and deferrable are the host's to act on; sm only
- * keeps them, and host, the host's bytes.
+ * by 0-based place. The actions, the match type and deferrable are
+ * the host's to act on; sm only keeps them, and host, the host's
+ * bytes.
  */
 struct sm_fkey_def_t {
     uint64_t             oid = 0;
@@ -1148,9 +1141,9 @@ struct sm_fkey_def_t {
     uint64_t             ref_index = 0;
     std::vector<int32_t> columns;
     std::vector<int32_t> ref_columns;
-    char                 on_update = 'a';
-    char                 on_delete = 'a';
-    char                 match = 's';
+    sm_fk_action_t       on_update = SM_FK_NO_ACTION;
+    sm_fk_action_t       on_delete = SM_FK_NO_ACTION;
+    sm_fk_match_t        match = SM_FK_MATCH_SIMPLE;
     bool                 deferrable = false;
     bool                 deferred = false;
     bool                 validated = true; /* the rows there were checked */
@@ -2227,6 +2220,11 @@ int sm_tbl_tryanalyze(sm_tbl_t* tbl, int32_t target);
 int sm_tbl_stats(sm_session_t* session, uint64_t oid,
                  std::shared_ptr<const sm_stats_t>& out);
 
+/* What a table's creation takes beside the columns. */
+struct sm_table_options_t {
+    bool column_store = false; /* its rows in row groups (COLSTORE.md) */
+};
+
 /*
  * Create the table name in nspoid with these columns: its store,
  * its _id sequence and its definition, seen by the session's
@@ -2236,7 +2234,8 @@ int sm_tbl_stats(sm_session_t* session, uint64_t oid,
 int sm_cat_create_table(sm_session_t* session, uint64_t nspoid,
                         const char* name,
                         const std::vector<sm_column_spec_t>& columns,
-                        uint64_t* oid, bool column_store = false);
+                        uint64_t* oid,
+                        const sm_table_options_t& opts = {});
 
 /*
  * Create the temporary table name with these columns
@@ -2252,7 +2251,8 @@ int sm_cat_create_table(sm_session_t* session, uint64_t nspoid,
  */
 int sm_cat_create_temp_table(sm_session_t* session, const char* name,
                              const std::vector<sm_column_spec_t>& columns,
-                             uint64_t* oid, bool column_store = false);
+                             uint64_t* oid,
+                        const sm_table_options_t& opts = {});
 
 /*
  * Drop the table oid: its store, rows, indexes and sequence. One a
@@ -2307,11 +2307,12 @@ int sm_cat_set_default(sm_session_t* session, uint64_t oid, const char* name,
                        const char* expr);
 
 /*
- * Make the column name of the table oid generated, kind 's' or 'v',
+ * Make the column name of the table oid generated, of kind, not none,
  * its expression expr reading the columns reads (sm3::set_generated).
  */
 int sm_cat_set_generated(sm_session_t* session, uint64_t oid,
-                         const char* name, char kind, const char* expr,
+                         const char* name, sm_generated_t kind,
+                         const char* expr,
                          const std::vector<int32_t>& reads);
 
 /*
@@ -2403,11 +2404,12 @@ bool sm_retype_keeps_values(uint8_t from_code, int32_t from_typmod,
                             uint8_t to_code, int32_t to_typmod);
 
 /*
- * Make the column name of the table oid an identity column, 'a' or
- * 'd', owning the sequence seq (sm3::set_identity).
+ * Make the column name of the table oid an identity column, identity
+ * not none, owning the sequence seq (sm3::set_identity).
  */
 int sm_cat_set_identity(sm_session_t* session, uint64_t oid,
-                        const char* name, char identity, uint64_t seq);
+                        const char* name, sm_identity_t identity,
+                        uint64_t seq);
 
 /* Rename the column name of the table oid (sm3::rename_column). */
 int sm_cat_rename_column(sm_session_t* session, uint64_t oid,
@@ -2423,8 +2425,23 @@ int sm_cat_drop_column(sm_session_t* session, uint64_t oid,
                        const char* name);
 
 /*
+ * What an index's creation takes beside its key: none of it, and the
+ * index is a plain one that is not unique.
+ */
+struct sm_index_options_t {
+    bool                 unique = false;
+    bool                 primary = false;    /* the table's primary key */
+    bool                 constraint = false; /* of a UNIQUE or PRIMARY KEY */
+    bool                 tree = false;       /* a B+tree (BTREEINDEX.md) */
+    std::vector<int32_t> includes = {};      /* the INCLUDE columns, 0-based */
+    /* A partial or an expression index's: see sm_cat_create_index. */
+    std::string          eval = {};
+    std::vector<int32_t> reads = {};
+};
+
+/*
  * Create the index name on the table, keyed by keys, with the
- * INCLUDE columns includes by 0-based place. On a table this
+ * options opts. On a table this
  * transaction made it is filled and valid at once, and so is a
  * primary index on any table. On any other it is recorded as
  * pending, and filled in the background once the transaction
@@ -2449,11 +2466,7 @@ int sm_cat_drop_column(sm_session_t* session, uint64_t oid,
 int sm_cat_create_index(sm_session_t* session, uint64_t table,
                         const char* name,
                         const std::vector<sm_index_key_spec_t>& keys,
-                        const std::vector<int32_t>& includes, bool unique,
-                        const std::string& eval,
-                        const std::vector<int32_t>& reads, uint64_t* oid,
-                        bool primary = false, bool constraint = false,
-                        bool tree = false);
+                        uint64_t* oid, const sm_index_options_t& opts = {});
 
 /* Drop the index oid of the table, and its entries. */
 int sm_cat_drop_index(sm_session_t* session, uint64_t table, uint64_t index);

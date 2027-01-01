@@ -8,6 +8,8 @@
  */
 
 #include "rel.h"
+#include "ty_chunk.h"
+#include "ty_vec.h"
 
 #include <algorithm>
 #include <cinttypes>
@@ -714,8 +716,9 @@ static void create_primary_key(session_ctx_t *s, uint64_t oid,
     keys.push_back({att, false, false, 0, -1});
   }
   uint64_t index = 0;
-  if (sm_cat_create_index(s->session, oid, (name + "_pkey").c_str(), keys, {},
-                          true, "", {}, &index, true, true) != 0) {
+  if (sm_cat_create_index(
+          s->session, oid, (name + "_pkey").c_str(), keys, &index,
+          {.unique = true, .primary = true, .constraint = true}) != 0) {
     panic_sm_error(op);
   }
 }
@@ -919,14 +922,15 @@ static Janet table_create(int32_t argc, Janet *argv, bool temp) {
   std::vector<sm_column_spec_t> specs;
   for (const col_def_t &c : columns) {
     specs.push_back({c.name.c_str(), c.type_code, c.typmod, c.not_null,
-                     c.default_expr ? c.default_expr->c_str() : nullptr, 0, 0,
+                     c.default_expr ? c.default_expr->c_str() : nullptr,
+                     SM_IDENTITY_NONE, 0,
                      c.on_update_expr ? c.on_update_expr->c_str() : nullptr});
   }
   uint64_t oid = 0;
   int rc =
       temp ? sm_cat_create_temp_table(s->session, tbl_name.c_str(), specs, &oid)
            : sm_cat_create_table(s->session, nspoid, tbl_name.c_str(), specs,
-                                 &oid, column_store);
+                                 &oid, {.column_store = column_store});
   if (rc != 0) {
     panic_sm_error(op);
   }
@@ -1485,8 +1489,12 @@ static Janet cfun_index_create(int32_t argc, Janet *argv) {
   }
   uint64_t oid = 0;
   if (sm_cat_create_index(s->session, p_tdef->def->oid, idx_name.c_str(), keys,
-                          includes, idef.unique, format_index_eval(ev), reads,
-                          &oid, false, false, tree) != 0) {
+                          &oid,
+                          {.unique = idef.unique,
+                           .tree = tree,
+                           .includes = includes,
+                           .eval = format_index_eval(ev),
+                           .reads = reads}) != 0) {
     panic_sm_error("index-create");
   }
   return janet_wrap_nil();
@@ -1690,30 +1698,30 @@ static Janet cfun_index_drop(int32_t argc, Janet *argv) {
 }
 
 /* The action fkey-create's :on-delete or :on-update names, as sm keeps it. */
-static char fkey_action(const std::string &name) {
+static sm_fk_action_t fkey_action(const std::string &name) {
   if (name == "no-action")
-    return 'a';
+    return SM_FK_NO_ACTION;
   if (name == "restrict")
-    return 'r';
+    return SM_FK_RESTRICT;
   if (name == "cascade")
-    return 'c';
+    return SM_FK_CASCADE;
   if (name == "set-null")
-    return 'n';
+    return SM_FK_SET_NULL;
   if (name == "set-default")
-    return 'd';
+    return SM_FK_SET_DEFAULT;
   janet_panicf("fkey-create: no action '%s'", name.c_str());
 }
 
 /* An action as fkeys prints it. */
-static const char *fkey_action_name(char a) {
+static const char *fkey_action_name(sm_fk_action_t a) {
   switch (a) {
-  case 'r':
+  case SM_FK_RESTRICT:
     return "restrict";
-  case 'c':
+  case SM_FK_CASCADE:
     return "cascade";
-  case 'n':
+  case SM_FK_SET_NULL:
     return "set-null";
-  case 'd':
+  case SM_FK_SET_DEFAULT:
     return "set-default";
   default:
     return "no-action";
@@ -1780,7 +1788,8 @@ static Janet cfun_fkey_create(int32_t argc, Janet *argv) {
       } else if (kw == "on-update") {
         def.on_update = fkey_action(identifier_of(v));
       } else if (kw == "match") {
-        def.match = identifier_of(v) == "full" ? 'f' : 's';
+        def.match =
+            identifier_of(v) == "full" ? SM_FK_MATCH_FULL : SM_FK_MATCH_SIMPLE;
       } else if (kw == "not-valid") {
         def.validated = !janet_truthy(v);
       } else {
@@ -1950,8 +1959,9 @@ static Janet cfun_fkeys(int32_t argc, Janet *argv) {
                      janet_ckeywordv(fkey_action_name(f.on_delete)));
     janet_struct_put(st, janet_ckeywordv("on-update"),
                      janet_ckeywordv(fkey_action_name(f.on_update)));
-    janet_struct_put(st, janet_ckeywordv("match"),
-                     janet_ckeywordv(f.match == 'f' ? "full" : "simple"));
+    janet_struct_put(
+        st, janet_ckeywordv("match"),
+        janet_ckeywordv(f.match == SM_FK_MATCH_FULL ? "full" : "simple"));
     janet_struct_put(st, janet_ckeywordv("validated"),
                      janet_wrap_boolean(f.validated));
     out.push_back(janet_wrap_struct(janet_struct_end(st)));
@@ -3283,144 +3293,22 @@ static size_t column_place(const table_def_t *p_tdef, Janet v, const char *op) {
 }
 
 /*
- * (scan-columns table [col ...] [[col op value] ...]): the rows of a
- * scan that reads only the columns named, every one with none, of
- * the row groups the bounds may match (sm_row_scanopen_columns), as
- * (scan) gives them. op is :< :<= := :>= :> :null :not-null, or :in
- * with a tuple of values.
+ * The predicates that tests, a tuple of [col op value], makes on the
+ * table, for the command cmd. op is := :<> :< :<= :>= :> :null :not-null,
+ * or :in with a tuple of values. held keeps the values the predicates
+ * point to.
  */
-static Janet cfun_scan_columns(int32_t argc, Janet *argv) {
-  janet_fixarity(argc, 3);
-  session_ctx_t *s = require_session();
-  table_def_t *p_tdef =
-      need_table(s, identifier_of(argv[0]), SM_LOCKMODE_IS, "scan-columns");
-  sm_tbl_t *tbl = p_tdef->tbl;
-  const size_t ncols = p_tdef->columns.size();
-  JanetView names = janet_getindexed(argv, 1);
-  std::unique_ptr<bool[]> cols(new bool[ncols]());
-  for (int32_t i = 0; i < names.len; i++) {
-    cols[column_place(p_tdef, names.items[i], "scan-columns")] = true;
-  }
-  JanetView tests = janet_getindexed(argv, 2);
-  std::vector<sm_col_bound_t> bounds;
-  std::vector<row_values_t> held;
-  held.reserve(tests.len);
-  for (int32_t i = 0; i < tests.len; i++) {
-    JanetView t = janet_getindexed(&tests.items[i], 0);
-    if (t.len < 2) {
-      janet_panicf("scan-columns: a bound is [col op value]");
-    }
-    size_t at = column_place(p_tdef, t.items[0], "scan-columns");
-    std::string op =
-        reinterpret_cast<const char *>(janet_getkeyword(&t.items[1], 0));
-    sm_col_bound_t b{};
-    b.attnum = static_cast<int32_t>(at);
-    if (op == "null") {
-      b.is_null = true;
-      bounds.push_back(b);
-      continue;
-    }
-    b.not_null = true;
-    if (op == "not-null") {
-      bounds.push_back(b);
-      continue;
-    }
-    if (t.len < 3) {
-      janet_panicf("scan-columns: %s needs a value", op.c_str());
-    }
-    const Janet *items = &t.items[2];
-    int32_t n = 1;
-    if (op == "in") {
-      JanetView v = janet_getindexed(&t.items[2], 0);
-      items = v.items;
-      n = v.len;
-    }
-    held.emplace_back(static_cast<size_t>(n));
-    row_values_t &vals = held.back();
-    for (int32_t j = 0; j < n; j++) {
-      if (janet_to_value(items[j], p_tdef->columns[at], vals.bufs[j],
-                         &vals.values[j], &vals.isnull[j]) != 0) {
-        janet_panicf("scan-columns: a value not of the column's type");
-      }
-    }
-    if (op == "in" || op == "=") {
-      b.has_in = true;
-      b.in = vals.values.data();
-      b.n_in = static_cast<size_t>(n);
-    } else if (op == ">" || op == ">=") {
-      b.has_lo = true;
-      b.lo_incl = op == ">=";
-      b.lo = vals.values[0];
-    } else if (op == "<" || op == "<=") {
-      b.has_hi = true;
-      b.hi_incl = op == "<=";
-      b.hi = vals.values[0];
-    } else {
-      janet_panicf("scan-columns: no op %s", op.c_str());
-    }
-    bounds.push_back(b);
-  }
-  sm_row_scan_t *rscan = nullptr;
-  if (sm_row_scanopen_columns(tbl, cols.get(), names.len > 0 ? ncols : 0,
-                              bounds.data(), bounds.size(), &rscan) != 0) {
-    panic_sm_error("scan-columns sm_row_scanopen_columns");
-  }
-  JanetArray *rows = janet_array(16);
-  uint64_t rowno = 0;
-  const void *tuple = nullptr;
-  size_t len = 0;
-  int rc;
-  while ((rc = sm_row_scannxt(rscan, &rowno, &tuple, &len)) == 0) {
-    Janet *vals = janet_tuple_begin(ncols);
-    for (size_t i = 0; i < ncols; i++) {
-      sm_datum_t val = 0;
-      bool isnull = false;
-      if (sm_tbl_decode(tbl, tuple, len, i, &val, &isnull) != 0) {
-        sm_row_scanclose(rscan);
-        panic_sm_error("scan-columns sm_tbl_decode");
-      }
-      vals[i] = value_to_janet(val, isnull, p_tdef->columns[i].type_code,
-                               p_tdef->columns[i].typmod, tbl);
-    }
-    Janet *pair = janet_tuple_begin(2);
-    pair[0] = janet_wrap_number(static_cast<double>(rowno));
-    pair[1] = janet_wrap_tuple(janet_tuple_end(vals));
-    janet_array_push(rows, janet_wrap_tuple(janet_tuple_end(pair)));
-  }
-  if (rc < 0) {
-    if (!engine_aborted()) {
-      sm_row_scanclose(rscan);
-    }
-    panic_sm_error("scan-columns sm_row_scannxt");
-  }
-  sm_row_scanclose(rscan);
-  return janet_wrap_array(rows);
-}
-
-/*
- * (scan-filter table [[col op value] ...] [:from first] [:to last]): the
- * batches of a filter of a column store table (sm_filter_open), each
- * [rg_id ver n exact ids]: ids those of its rows that match, in order, and
- * rg_id 0 the delta store's rows. op is := :<> :< :<= :>= :> :null
- * :not-null, or :in with a tuple of values; a column's tests are
- * all met.
- */
-static Janet cfun_scan_filter(int32_t argc, Janet *argv) {
-  janet_arity(argc, 2, -1);
-  session_ctx_t *s = require_session();
-  table_def_t *p_tdef =
-      need_table(s, identifier_of(argv[0]), SM_LOCKMODE_IS, "scan-filter");
-  sm_tbl_t *tbl = p_tdef->tbl;
-  JanetView tests = janet_getindexed(argv, 1);
+static std::vector<sm_pred_t> preds_of(table_def_t *p_tdef, JanetView tests,
+                                       std::vector<row_values_t> &held,
+                                       const char *cmd) {
   std::vector<sm_pred_t> preds;
-  std::vector<row_values_t> held;
   held.reserve(tests.len);
   for (int32_t i = 0; i < tests.len; i++) {
     JanetView t = janet_getindexed(&tests.items[i], 0);
     if (t.len < 2) {
-      janet_panicf("scan-filter: a test is [col op value]");
+      janet_panicf("%s: a test is [col op value]", cmd);
     }
-    size_t at = column_place(p_tdef, t.items[0], "scan-filter");
+    size_t at = column_place(p_tdef, t.items[0], cmd);
     std::string op =
         reinterpret_cast<const char *>(janet_getkeyword(&t.items[1], 0));
     sm_pred_t p{};
@@ -3431,13 +3319,13 @@ static Janet cfun_scan_filter(int32_t argc, Janet *argv) {
       continue;
     }
     if (t.len < 3) {
-      janet_panicf("scan-filter: %s needs a value", op.c_str());
+      janet_panicf("%s: %s needs a value", cmd, op.c_str());
     }
     // An unknown operator is refused here, before a nil operand can
     // skip the check below.
     if (op != "in" && op != "=" && op != "<>" && op != "<" && op != "<=" &&
         op != ">" && op != ">=") {
-      janet_panicf("scan-filter: no op %s", op.c_str());
+      janet_panicf("%s: no op %s", cmd, op.c_str());
     }
     const Janet *items = &t.items[2];
     int32_t n = 1;
@@ -3451,7 +3339,7 @@ static Janet cfun_scan_filter(int32_t argc, Janet *argv) {
     for (int32_t j = 0; j < n; j++) {
       if (janet_to_value(items[j], p_tdef->columns[at], vals.bufs[j],
                          &vals.values[j], &vals.isnull[j]) != 0) {
-        janet_panicf("scan-filter: a value not of the column's type");
+        janet_panicf("%s: a value not of the column's type", cmd);
       }
     }
     // A datum has no null flag: a comparison with nil is false for
@@ -3496,11 +3384,162 @@ static Janet cfun_scan_filter(int32_t argc, Janet *argv) {
       } else if (op == ">=") {
         p.op = SM_OP_GE;
       } else {
-        janet_panicf("scan-filter: no op %s", op.c_str());
+        janet_panicf("%s: no op %s", cmd, op.c_str());
       }
     }
     preds.push_back(p);
   }
+  return preds;
+}
+
+/*
+ * (scan-columns table [col ...] [[col op value] ...]): the rows of a
+ * scan that reads only the columns named, every one with none, of
+ * the row groups the tests may match (sm_row_scanopen_columns), as
+ * (scan) gives them. The tests are preds_of()'s; a row that fails one
+ * may come.
+ */
+static Janet cfun_scan_columns(int32_t argc, Janet *argv) {
+  janet_fixarity(argc, 3);
+  session_ctx_t *s = require_session();
+  table_def_t *p_tdef =
+      need_table(s, identifier_of(argv[0]), SM_LOCKMODE_IS, "scan-columns");
+  sm_tbl_t *tbl = p_tdef->tbl;
+  const size_t ncols = p_tdef->columns.size();
+  JanetView names = janet_getindexed(argv, 1);
+  std::unique_ptr<bool[]> cols(new bool[ncols]());
+  for (int32_t i = 0; i < names.len; i++) {
+    cols[column_place(p_tdef, names.items[i], "scan-columns")] = true;
+  }
+  std::vector<row_values_t> held;
+  std::vector<sm_pred_t> preds =
+      preds_of(p_tdef, janet_getindexed(argv, 2), held, "scan-columns");
+  sm_row_scan_t *rscan = nullptr;
+  if (sm_row_scanopen_columns(tbl, cols.get(), names.len > 0 ? ncols : 0,
+                              preds.data(), preds.size(), &rscan) != 0) {
+    panic_sm_error("scan-columns sm_row_scanopen_columns");
+  }
+  JanetArray *rows = janet_array(16);
+  uint64_t rowno = 0;
+  const void *tuple = nullptr;
+  size_t len = 0;
+  int rc;
+  while ((rc = sm_row_scannxt(rscan, &rowno, &tuple, &len)) == 0) {
+    Janet *vals = janet_tuple_begin(ncols);
+    for (size_t i = 0; i < ncols; i++) {
+      sm_datum_t val = 0;
+      bool isnull = false;
+      if (sm_tbl_decode(tbl, tuple, len, i, &val, &isnull) != 0) {
+        sm_row_scanclose(rscan);
+        panic_sm_error("scan-columns sm_tbl_decode");
+      }
+      vals[i] = value_to_janet(val, isnull, p_tdef->columns[i].type_code,
+                               p_tdef->columns[i].typmod, tbl);
+    }
+    Janet *pair = janet_tuple_begin(2);
+    pair[0] = janet_wrap_number(static_cast<double>(rowno));
+    pair[1] = janet_wrap_tuple(janet_tuple_end(vals));
+    janet_array_push(rows, janet_wrap_tuple(janet_tuple_end(pair)));
+  }
+  if (rc < 0) {
+    if (!engine_aborted()) {
+      sm_row_scanclose(rscan);
+    }
+    panic_sm_error("scan-columns sm_row_scannxt");
+  }
+  sm_row_scanclose(rscan);
+  return janet_wrap_array(rows);
+}
+
+/* Row i of vec, a vector of a column of c's type, as rel prints it. */
+static Janet vec_value(sm_tbl_t *tbl, const col_def_t &c,
+                       const ty_chunk_vec_t &vec, uint32_t i) {
+  const bool isnull = vec.flags && 0 != (vec.flags[i] & TY_VEC_NULL);
+  const uint32_t at = vec.codes ? vec.codes[i] : i;
+  // The scan gives a by-value type, or a varlena's address.
+  const sm_type_t *type = sm_type(c.type_code);
+  const size_t width = sm_type_byval_width(type);
+  const sm_datum_t v =
+      width > 0
+          ? sm_datum_of_bytes(
+                type,
+                std::string(static_cast<const char *>(vec.values) + at * width,
+                            width))
+          : SM_DATUM_FROM_PTR(static_cast<const char *const *>(vec.values)[at]);
+  return value_to_janet(v, isnull, c.type_code, c.typmod, tbl);
+}
+
+/*
+ * (scan-vec table [col ...] [[col op value] ...]): the batches of a batch
+ * scan of the columns (sm_vec_scanopen), each the rows of it that are not
+ * deleted, a tuple of the columns' values each. The tests are preds_of()'s:
+ * they skip row groups, and drop no row of a batch.
+ */
+static Janet cfun_scan_vec(int32_t argc, Janet *argv) {
+  janet_fixarity(argc, 3);
+  session_ctx_t *s = require_session();
+  table_def_t *p_tdef =
+      need_table(s, identifier_of(argv[0]), SM_LOCKMODE_IS, "scan-vec");
+  sm_tbl_t *tbl = p_tdef->tbl;
+  JanetView names = janet_getindexed(argv, 1);
+  std::vector<int32_t> cols;
+  for (int32_t i = 0; i < names.len; i++) {
+    cols.push_back(
+        static_cast<int32_t>(column_place(p_tdef, names.items[i], "scan-vec")));
+  }
+  std::vector<row_values_t> held;
+  std::vector<sm_pred_t> preds =
+      preds_of(p_tdef, janet_getindexed(argv, 2), held, "scan-vec");
+  sm_vec_scan_t *scan = nullptr;
+  if (sm_vec_scanopen(tbl, cols.data(), cols.size(), preds.data(), preds.size(),
+                      &scan) != 0) {
+    panic_sm_error("scan-vec sm_vec_scanopen");
+  }
+  JanetArray *out = janet_array(4);
+  std::vector<ty_chunk_vec_t> vecs(cols.size());
+  std::vector<std::shared_ptr<const void>> owners(cols.size());
+  std::vector<uint8_t> deleted;
+  int rc;
+  while ((rc = sm_vec_scannxt(scan, 100, vecs.data(), owners.data(),
+                              deleted)) == 0) {
+    JanetArray *rows = janet_array(16);
+    for (uint32_t i = 0; i < vecs[0].n; i++) {
+      if (!deleted.empty() && 0 != deleted[i]) {
+        continue;
+      }
+      Janet *row = janet_tuple_begin(names.len);
+      for (size_t c = 0; c < cols.size(); c++) {
+        row[c] = vec_value(tbl, p_tdef->columns[cols[c]], vecs[c], i);
+      }
+      janet_array_push(rows, janet_wrap_tuple(janet_tuple_end(row)));
+    }
+    janet_array_push(out, janet_wrap_array(rows));
+  }
+  if (rc < 0) {
+    if (!engine_aborted()) {
+      sm_vec_scanclose(scan);
+    }
+    panic_sm_error("scan-vec sm_vec_scannxt");
+  }
+  sm_vec_scanclose(scan);
+  return janet_wrap_array(out);
+}
+
+/*
+ * (scan-filter table [[col op value] ...] [:from first] [:to last]): the
+ * batches of a filter of a column store table (sm_filter_open), each
+ * [rg_id ver n exact ids]: ids those of its rows that match, in order, and
+ * rg_id 0 the delta store's rows. The tests are preds_of()'s.
+ */
+static Janet cfun_scan_filter(int32_t argc, Janet *argv) {
+  janet_arity(argc, 2, -1);
+  session_ctx_t *s = require_session();
+  table_def_t *p_tdef =
+      need_table(s, identifier_of(argv[0]), SM_LOCKMODE_IS, "scan-filter");
+  sm_tbl_t *tbl = p_tdef->tbl;
+  std::vector<row_values_t> held;
+  std::vector<sm_pred_t> preds =
+      preds_of(p_tdef, janet_getindexed(argv, 1), held, "scan-filter");
   uint64_t first = 0, last = UINT64_MAX;
   for (int32_t i = 2; i + 1 < argc; i += 2) {
     std::string key = reinterpret_cast<const char *>(janet_getkeyword(argv, i));
@@ -4199,6 +4238,7 @@ static const JanetReg s_rel_cfuns[] = {
     {"_scan-count", cfun_scan_count, "internal"},
     {"_scan-columns", cfun_scan_columns, "internal"},
     {"_scan-filter", cfun_scan_filter, "internal"},
+    {"_scan-vec", cfun_scan_vec, "internal"},
     {"_idx-scan", cfun_idx_scan, "internal"},
     {"_idx-rows", cfun_idx_rows, "internal"},
     {"_idx-entries", cfun_idx_entries, "internal"},
@@ -4369,6 +4409,8 @@ static const char *s_prelude = R"janet(
   ~(_scan-columns (string ',tbl) ,;rest))
 (defmacro scan-filter [tbl & rest]
   ~(_scan-filter (string ',tbl) ,;rest))
+(defmacro scan-vec [tbl & rest]
+  ~(_scan-vec (string ',tbl) ,;rest))
 
 (defmacro seal [tbl]
   ~(_seal (string ',tbl)))

@@ -49,8 +49,9 @@ public:
       std::vector<sm3::index_key_spec_t> by_a = {
           {0, false, false, std::nullopt}};
       uint64_t pkey;
-      REQUIRE(sm3::create_index(ss, oid, "t_pkey", by_a, {}, true, pkey, true,
-                                true) == 0);
+      REQUIRE(sm3::create_index(
+                  ss, oid, "t_pkey", by_a, pkey,
+                  {.unique = true, .primary = true, .constraint = true}) == 0);
     }
     commit();
   }

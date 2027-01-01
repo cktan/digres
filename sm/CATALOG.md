@@ -965,8 +965,8 @@ the table's oid lock X to the end of its transaction.
 
 ### 8.1 Tables
 
-- **`create_table(session, nspoid, name, columns, oid)`** checks
-  the name, the column names, and each column's type code and
+- **`create_table(session, nspoid, name, columns, oid, opts)`**
+  checks the name, the column names, and each column's type code and
   typmod (`SM_ERR_INVALID`). It takes an oid, makes the table's
   store, its `_id` sequence and its TOAST sequence, and puts its
   record. If the put fails, a taken name or no such namespace, it
@@ -974,7 +974,7 @@ the table's oid lock X to the end of its transaction.
   goes on leaves none behind. After a retryable error the
   transaction has been aborted, and they have gone with it.
   `nsp_temp` is `SM_ERR_NOTFOUND`.
-- **`create_temp_table(session, name, columns, oid)`** is
+- **`create_temp_table(session, name, columns, oid, opts)`** is
   `create_table` in no namespace: a temporary store and
   sequences, and a definition in the session's temporary catalog
   alone ([`TEMPTABLE.md`](TEMPTABLE.md)). An identity column is
@@ -1036,12 +1036,12 @@ the table's oid lock X to the end of its transaction.
 
 ### 8.3 Indexes, collations, foreign keys and views
 
-- **`create_index(session, table, name, keys, includes, unique,
-  oid, primary, constraint, tree)`** adds an index to the record,
-  with its key columns, their direction, null order and
-  collation. A collation is taken only on `text`, `varchar` or
-  `bpchar`. It takes the table's next relid, which is never
-  handed out again.
+- **`create_index(session, table, name, keys, oid, opts)`** adds
+  an index to the record, with its key columns, their direction,
+  null order and collation. `opts` names the rest: `unique`,
+  `primary`, `constraint`, `tree`, `includes`, `eval` and `reads`.
+  A collation is taken only on `text`, `varchar` or `bpchar`. It
+  takes the table's next relid, which is never handed out again.
 - **The index starts pending.** `create_index` does not fill it.
   A table with no definition in the shared catalog has no other
   reader, so the call builds the index itself, over the rows the
@@ -1058,9 +1058,9 @@ the table's oid lock X to the end of its transaction.
 - **`tree`** makes a B+tree of its own pages
   ([`BTREEINDEX.md`](BTREEINDEX.md)). A tree that is a primary
   key is `SM_ERR_INVALID`.
-- **`create_index(…, eval, reads, oid, …)`** is the same for a
-  partial or an expression index: `eval` is its blob, `reads` the
-  columns it reads. It needs the Catalog to have an evaluator.
+- **`eval` and `reads`** make a partial or an expression index:
+  `eval` is its blob, `reads` the columns it reads. It needs the
+  Catalog to have an evaluator.
 - **`set_index_state(session, table, oid, state, error, reason,
   dup)`** puts an index's state, as the build does when it ends,
   with the error and its message for a failed one, and the key of
