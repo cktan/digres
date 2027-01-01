@@ -4109,7 +4109,7 @@ drop between the look and the write.
 
 ### 1.126 A quotient of two short `numeric` values is rounded twice
 
-**Open, P2.** Found by the checks of issue 8.11 (independent
+**In progress (P2).** Found by the checks of issue 8.11 (independent
 checks of decimal results), at `fdd0fcf9`, and reproduced in SQL.
 The 17th digit can be 1 too high.
 
