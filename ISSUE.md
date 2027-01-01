@@ -5461,7 +5461,7 @@ serialization failures.
 
 ### 2.42 sm1 scans the buffer pool to drop pages
 
-**Open for profiling.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**In progress, for profiling.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 `page_drop()` calls `bufpool_t::purge()` on a key prefix. The
 loop visits every frame even for a single page.
