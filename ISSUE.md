@@ -3238,8 +3238,8 @@ no make target builds ty with it. mvcc and rel have no
 
 ### 1.99 ty reads and writes decimals by the locale of the process
 
-**Open (P3), found 2026-12-31 by a review of `ty/` at `aa62cf48`,
-reproduced with a program.** digres keeps `LC_NUMERIC` at `C`, so
+**In progress (P3), found 2026-12-31 by a review of `ty/` at
+`aa62cf48`, reproduced with a program.** digres keeps `LC_NUMERIC` at `C`, so
 another host of sm would meet this. With `de_DE.utf8`,
 `ty_fp64_parse("1.5")` gives 1, and `ty_dec128_from_double(2.5,
 1)` gives 166, both with no error. The cause is `strtod()`,
