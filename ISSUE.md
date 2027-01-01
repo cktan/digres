@@ -10808,13 +10808,14 @@ can make one `sm_begin()` fail, and no other call of sm. What
 
 ### 8.16 ty: two decimal overflow tests use invalid operands
 
-**In progress (P3), reproduced at `aa02be71`.** With `f = 1`,
-[`gen_dec_edges()`](ty/test/gen_vectors.py#L3028) multiplies
-`maxv + 1` by `-1`. The first operand already exceeds the
-[type's limit](ty/include/ty_decimal.h#L15). These are the only
+**Fixed 2027-01-01 (was P3), reproduced at `aa02be71`.** With
+`f = 1`, `gen_dec_edges()` in
+[`gen_vectors.py`](ty/test/gen_vectors.py) multiplied `maxv + 1`
+by `-1`. The first operand already exceeded the
+[type's limit](ty/include/ty_decimal.h#L15). These were the only
 products in `vectors.txt` exactly one past the limit in
-magnitude for `d64` and `d128` (lines 152778 and 152988).
+magnitude for `d64` and `d128`.
 
-**What closes it.** Use valid factors and regenerate the two
-vectors. In a local copy, `10^16 * -10` and `10^35 * -10`
-both gave the expected `TY_ERR_RANGE`.
+**Fix.** They are `10^16 * -10` and `10^35 * -10` now, and both
+give `TY_ERR_RANGE`. No other vector changed. No operand of a
+decimal vector is past its type's limit.

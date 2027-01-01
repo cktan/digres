@@ -3035,10 +3035,13 @@ def gen_dec_edges():
             a, b, sa = some(maxs // 2), some(maxs // 2), rng.randint(1, maxs)
             for sb in (maxs - sa, maxs - sa + 1):
                 emit(pre + ".mul", (a, sa, b, sb), do_mul(a, sa, b, sb, maxv, maxs))
-        # A product of the largest value, and of the next.
-        for f in (1, 3, 9, 11, 101):
-            for a in (maxv // f, maxv // f + 1):
-                emit(pre + ".mul", (a, 0, -f, 0), do_mul(a, 0, -f, 0, maxv, maxs))
+        # A product of the largest value, of the next, and of some beside.
+        # Each factor is itself a decimal of the type.
+        factors = [(maxv, 1), ((maxv + 1) // 10, 10)]
+        for f in (3, 9, 11, 101):
+            factors += [(maxv // f, f), (maxv // f + 1, f)]
+        for a, f in factors:
+            emit(pre + ".mul", (a, 0, -f, 0), do_mul(a, 0, -f, 0, maxv, maxs))
     # A value that fits 17 digits by a half, or by one less; a carry into an
     # 18th digit; and a half that only a second rounding would see.
     for _ in range(60):
