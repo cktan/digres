@@ -19,7 +19,8 @@ namespace ty_internal {
 
 /*
  * strtod() and strtof() of the C locale, for a text that does not begin
- * with a space: the value to the bit, *end and errno are theirs.
+ * with a space: the value to the bit, *end and errno are theirs. A NaN
+ * sets no errno, as in glibc 2.41 and later.
  */
 double read_fp64(const char *s, char **end);
 float read_fp32(const char *s, char **end);

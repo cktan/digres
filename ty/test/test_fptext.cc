@@ -148,10 +148,9 @@ TEST_CASE("the text of a float reads as strtod reads it") {
     CHECK(same_read(s));
   }
   // A NaN keeps the payload in its text.
-  for (const char *s :
-       {"-nan(0x42)", "+nan(12)", "nan()", "nan(0)", "nan(077)", "nan(0xg)",
-        "nan(4194303)", "nan(4194304)", "nan(0x7ffffffffffff)",
-        "nan(0xffffffffffffffff)", "nan(99999999999999999999999)"}) {
+  for (const char *s : {"-nan(0x42)", "+nan(12)", "nan()", "nan(0)", "nan(077)",
+                        "nan(0xg)", "nan(4194303)", "nan(4194304)",
+                        "nan(0x7ffffffffffff)", "nan(0xffffffffffffffff)"}) {
     CAPTURE(std::string(s));
     CHECK(same_read(s));
   }
@@ -277,6 +276,58 @@ TEST_CASE("a NaN's payload, and the tiny numbers of an interval") {
   CHECK(0 != ty_interval_parse("PT2.2250738585072012e-308S",
                                TY_INTERVAL_FULL_RANGE, TY_INTSTYLE_POSTGRES,
                                &iv, &dterr));
+}
+
+// Verify that a NaN whose payload is too large is read alike with any sign.
+// This fails without the fix of issue 1.108 on a glibc before 2.41 only,
+// which sets ERANGE for such a payload; so strtod() is not asked here.
+// 1. Read each form by the two readers: no errno, and all the text read.
+// 2. Parse it by the two public parsers, without an end pointer and with
+//    one: a NaN with every bit of the payload set, and all the text read.
+// 3. Parse it with a text after it: the end is after the parenthesis.
+TEST_CASE("a NaN's payload that is too large is read alike with any sign") {
+  for (const char *sign : {"", "+", "-"}) {
+    std::string s = std::string(sign) + "nan(99999999999999999999999)";
+    uint64_t want = '-' == *sign ? ~0ULL : ~0ULL >> 1;
+    uint32_t want32 = '-' == *sign ? ~0U : ~0U >> 1;
+    char *stop;
+
+    CAPTURE(s);
+    // 1. Read each form by the two readers.
+    errno = 0;
+    ty_internal::read_fp64(s.c_str(), &stop);
+    CHECK(0 == errno);
+    CHECK('\0' == *stop);
+    ty_internal::read_fp32(s.c_str(), &stop);
+    CHECK(0 == errno);
+    CHECK('\0' == *stop);
+
+    // 2. Parse it by the two public parsers, 3. and with a text after it.
+    for (const char *after : {"", ",1)"}) {
+      std::string text = s + after;
+      const char *end = nullptr;
+      const char **endp = '\0' == *after ? nullptr : &end;
+
+      for (int i = 0; i < 2; i++, endp = &end) {
+        double d = 0;
+        float f = 0;
+        uint64_t bits;
+        uint32_t bits32;
+        size_t len = 0;
+
+        REQUIRE(0 == ty_fp64_parse(text.c_str(), &d, endp, &len));
+        memcpy(&bits, &d, sizeof bits);
+        CHECK(want == bits);
+        CHECK(s.size() == len);
+        CHECK((nullptr == endp || text.c_str() + s.size() == end));
+        REQUIRE(0 == ty_fp32_parse(text.c_str(), &f, endp, &len));
+        memcpy(&bits32, &f, sizeof bits32);
+        CHECK(want32 == bits32);
+        CHECK(s.size() == len);
+        CHECK((nullptr == endp || text.c_str() + s.size() == end));
+      }
+    }
+  }
 }
 
 // Verify that a number is read without looking at the rest of the text, so

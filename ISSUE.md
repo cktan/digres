@@ -3467,31 +3467,33 @@ that `float8send()` and `float4send()` give.
 
 ### 1.108 A sign changes whether ty accepts an oversized NaN payload
 
-**In progress (P3), reproduced 2027-01-01 at `5a384c6b`.** Both
-`ty_fp32_parse()` and `ty_fp64_parse()` give these results
-when the caller passes a null end pointer.
+**Fixed 2027-01-01 (was P3), reproduced 2027-01-01 at
+`5a384c6b`, on a glibc before 2.41.** There, `ty_fp32_parse()`
+and `ty_fp64_parse()` refused `nan(99999999999999999999999)`, and
+read it as NaN with a `+` or a `-`. With an end pointer, the form
+with no sign left the caller at the parenthesis.
 
-| Input | Result | Bytes consumed |
-| --- | --- | ---: |
-| `nan(12)` | NaN | 7 |
-| `nan(99999999999999999999999)` | Invalid float text | 3 |
-| `+nan(99999999999999999999999)` | NaN | 29 |
-| `-nan(99999999999999999999999)` | NaN | 29 |
+**Cause.** glibc before 2.41 sets `ERANGE` for a payload that is
+too large. This is glibc's bug 32045. `parse_float()` then looks
+for `nan` at the start of the text, and finds only the form with
+no sign. On glibc 2.44 all three forms read as NaN, in ty and in
+PostgreSQL 18.6. So the result depended on the machine.
 
-With an end pointer, the unsigned form with the large payload
-succeeds but leaves the caller at the opening parenthesis.
-The float64 reader already gave the results in the table at
-`c4d8ef64`, before the locale change.
+**Fix.** `read_fp()` in [`fptext.cc`](ty/src/fptext.cc) leaves
+`errno` as it was when the number is a NaN. ty now gives what it
+gives on a new glibc, on every glibc.
 
-**Cause.** For an oversized payload, glibc consumes the whole
-text and sets `ERANGE`. In [`float.cc`](ty/src/float.cc#L410),
-`parse_float()` checks for `nan` at the start of the text.
-Only the unsigned form matches. The fallback moves the end
-pointer back to the byte after `nan`.
+**What differs from PostgreSQL.** PostgreSQL has the same check
+for `nan` and calls `strtod()` itself. So on a glibc before 2.41
+it must refuse the form with no sign. This was read in its code,
+not run.
 
-**What closes it.** Apply the same rule to all three forms.
-Test both public parsers with and without an end pointer.
-Check the result and the number of bytes consumed.
+**Tests.** `test_fptext.cc` reads the three forms by both public
+parsers, with and without an end pointer, and checks the bits and
+the length. `select_float.sql` in dg reads them too. Both fail
+without the fix on a glibc before 2.41 only. The fix was checked
+on glibc 2.39, and by running ty's tests with a `strtod_l()` that
+sets `ERANGE` as the old one does.
 
 ## 2. Costs to profile
 

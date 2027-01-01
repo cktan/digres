@@ -8,7 +8,9 @@
  */
 #include "fptext.h"
 
+#include <errno.h>
 #include <locale.h>
+#include <math.h>
 #include <stdlib.h>
 
 #include <limits>
@@ -67,7 +69,15 @@ T read_fp(const char *s, char **end) {
       return neg ? -v : v;
     }
   }
-  return STRTO_L(s, end, c_locale);
+  // A NaN sets no errno. glibc before 2.41 sets ERANGE for a payload that
+  // is too large (its bug 32045), and the caller would refuse the text.
+  int before = errno;
+  T v = STRTO_L(s, end, c_locale);
+
+  if (isnan(v)) {
+    errno = before;
+  }
+  return v;
 }
 
 } // namespace
