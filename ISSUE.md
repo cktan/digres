@@ -3842,7 +3842,7 @@ and dg cannot make such a home.
 
 ### 1.118 aa: `aa_commit()` leaves `role_undo` populated after a role commit
 
-**Open (P2), found 2027-01-01 at `b9a0767f`, by reading.**
+**In progress (P2), found 2027-01-01 at `b9a0767f`, by reading.**
 [commit_changes()](aa/src/aa.cc#L882-L885) resets `s->base`,
 `s->working` and `s->drop_epochs` when role changes commit, but
 only [aa_post_commit()](aa/src/aa.cc#L1031) and `aa_abort()`
