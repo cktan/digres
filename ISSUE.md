@@ -4197,6 +4197,29 @@ write failing, it never ended.
 fails with the message of that error. The test waits 30 s at most
 for each commit.
 
+### 1.129 sm1: a test of sequences fails about one run in five
+
+**In progress (P3), found 2027-01-01 at `cafe4482` by a run of
+the sm1 suite.** The test case `sequences that renew at once
+repeat no value after a kill` in
+[`test_seq.cc`](sm/sm1/test/test_seq.cc) fails now and then:
+
+```
+test_seq.cc:871: ERROR: CHECK( highest[i] > 0 ) is NOT correct!
+```
+
+It failed 4 of 20 runs at `936607d0`, on a debug build. Issue
+2.35 added the test.
+
+**Cause.** A child process draws from four sequences, with a
+thread for each. The test kills it after 2,000 values in total.
+The first threads can draw them all before the last ones report a
+value. The checks for a repeated value passed in each failed run,
+so this is a fault of the test, not of sm1.
+
+**What closes it.** Kill the child only once each sequence has
+reported values.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
