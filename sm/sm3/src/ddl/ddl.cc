@@ -216,9 +216,10 @@ int check_columns(std::span<const sm3::column_spec_t> columns) {
     // default, no identity, and a virtual one nullable, as sm keeps a
     // null in its place (../GENERATED.md §6).
     if (c.generated != 0 &&
-        ((c.generated != 's' && c.generated != 'v') || !c.default_expr ||
-         c.on_update_expr || c.identity != 0 ||
-         (c.generated == 'v' && c.not_null))) {
+        ((c.generated != SM_GENERATED_STORED &&
+          c.generated != SM_GENERATED_VIRTUAL) ||
+         !c.default_expr || c.on_update_expr || c.identity != 0 ||
+         (c.generated == SM_GENERATED_VIRTUAL && c.not_null))) {
       return invalid("create table: generated column " + c.name +
                      " is not STORED or VIRTUAL with an expression, or is "
                      "an identity column, or a VIRTUAL one NOT NULL");
@@ -228,8 +229,10 @@ int check_columns(std::span<const sm3::column_spec_t> columns) {
     }
     // An identity column: a NOT NULL integer with a sequence and
     // no default, insert or update, as PostgreSQL's is.
-    if ((c.identity != 'a' && c.identity != 'd') || c.identity_seq == 0 ||
-        !c.not_null || c.default_expr || c.on_update_expr ||
+    if ((c.identity != SM_IDENTITY_ALWAYS &&
+         c.identity != SM_IDENTITY_BY_DEFAULT) ||
+        c.identity_seq == 0 || !c.not_null || c.default_expr ||
+        c.on_update_expr ||
         (type != &sm2::type_int2 && type != &sm2::type_int4 &&
          type != &sm2::type_int8)) {
       return invalid("create table: identity column " + c.name +
@@ -399,19 +402,19 @@ static int make_table(session_t *session, uint64_t nspoid,
 /* Create a table; see sm3.h. */
 int create_table(session_t *session, uint64_t nspoid, std::string_view name,
                  std::span<const column_spec_t> columns, uint64_t &oid,
-                 bool column_store) {
+                 const table_options_t &opts) {
   // No namespace is the temporary tables' alone (create_temp_table).
   if (nspoid == nsp_temp) {
     return sm1::seterr(sm1::SM_ERR_NOTFOUND, "namespace 0 does not exist");
   }
-  return make_table(session, nspoid, name, columns, oid, column_store);
+  return make_table(session, nspoid, name, columns, oid, opts.column_store);
 }
 
 /* Create a temporary table; see sm3.h. */
 int create_temp_table(session_t *session, std::string_view name,
                       std::span<const column_spec_t> columns, uint64_t &oid,
-                      bool column_store) {
-  return make_table(session, nsp_temp, name, columns, oid, column_store);
+                      const table_options_t &opts) {
+  return make_table(session, nsp_temp, name, columns, oid, opts.column_store);
 }
 
 /*
@@ -679,7 +682,7 @@ int add_column(session_t *session, uint64_t oid, const column_spec_t &col,
        missing ? std::optional<std::string>(*missing) : std::nullopt,
        std::nullopt,
        col.default_expr,
-       0,
+       SM_IDENTITY_NONE,
        0,
        col.on_update_expr,
        0,
@@ -690,7 +693,7 @@ int add_column(session_t *session, uint64_t oid, const column_spec_t &col,
     return -1;
   }
   // A virtual column keeps no value, so no missing one.
-  if ('v' == col.generated && missing) {
+  if (SM_GENERATED_VIRTUAL == col.generated && missing) {
     return invalid("add column: " + col.name + " is virtual, with a value");
   }
   if (col.not_null && name_not_null(session, rec, rec.columns.size() - 1,
@@ -716,7 +719,7 @@ int set_not_null(session_t *session, uint64_t oid, std::string_view name,
     return 0;
   }
   // A virtual column's place holds a null (../GENERATED.md §6).
-  if ('v' == rec.columns[at].generated) {
+  if (SM_GENERATED_VIRTUAL == rec.columns[at].generated) {
     return invalid("set not null: " + std::string(name) +
                    " is a virtual generated column");
   }
@@ -825,7 +828,7 @@ int drop_not_null(session_t *session, uint64_t oid, std::string_view name) {
 
 /* Make a column generated; see sm3.h. */
 int set_generated(session_t *session, uint64_t oid, std::string_view name,
-                  char kind, std::string_view expr,
+                  sm_generated_t kind, std::string_view expr,
                   std::span<const int32_t> reads) {
   table_rec_t rec;
   if (0 != cat_get_table_rec(session, oid, rec)) {
@@ -837,8 +840,9 @@ int set_generated(session_t *session, uint64_t oid, std::string_view name,
                        "set generated: no column " + std::string(name));
   }
   column_rec_t &c = rec.columns[at];
-  if (('s' != kind && 'v' != kind) || 0 != c.generated || c.default_expr ||
-      c.on_update_expr || 0 != c.identity || ('v' == kind && c.not_null)) {
+  if ((SM_GENERATED_STORED != kind && SM_GENERATED_VIRTUAL != kind) ||
+      0 != c.generated || c.default_expr || c.on_update_expr ||
+      0 != c.identity || (SM_GENERATED_VIRTUAL == kind && c.not_null)) {
     return invalid("set generated: " + c.name +
                    " is not a plain nullable column with no default");
   }
@@ -1056,7 +1060,7 @@ int alter_column_type(session_t *session, uint64_t oid, std::string_view name,
 
 /* Make a column an identity column, owning its sequence; see sm3.h. */
 int set_identity(session_t *session, uint64_t oid, std::string_view name,
-                 char identity, uint64_t seq) {
+                 sm_identity_t identity, uint64_t seq) {
   table_rec_t rec;
   if (0 != cat_get_table_rec(session, oid, rec)) {
     return -1;
@@ -1069,8 +1073,8 @@ int set_identity(session_t *session, uint64_t oid, std::string_view name,
   column_rec_t &c = rec.columns[at];
   const sm2::type_t *type = sm2::type_by_code(c.type_code);
   // As create_table checks an identity column (check_columns).
-  if (('a' != identity && 'd' != identity) || 0 == seq || 0 != c.identity ||
-      !c.not_null || c.default_expr ||
+  if ((SM_IDENTITY_ALWAYS != identity && SM_IDENTITY_BY_DEFAULT != identity) ||
+      0 == seq || 0 != c.identity || !c.not_null || c.default_expr ||
       (type != &sm2::type_int2 && type != &sm2::type_int4 &&
        type != &sm2::type_int8)) {
     return invalid("set identity: column " + std::string(name) +
@@ -1195,13 +1199,13 @@ int drop_column(session_t *session, uint64_t oid, std::string_view name) {
   c.not_null = false;
   c.not_null_oid = 0;
   c.not_null_name.clear();
-  c.generated = 0;
+  c.generated = SM_GENERATED_NONE;
   c.generated_reads.clear();
   c.missing = std::nullopt;
   c.collation = std::nullopt;
   c.default_expr = std::nullopt;
   c.on_update_expr = std::nullopt;
-  c.identity = 0;
+  c.identity = SM_IDENTITY_NONE;
   c.identity_seq = 0;
   return cat_put_table(session, oid, rec);
 }
@@ -1224,29 +1228,18 @@ static int rekey(session_t *session, uint64_t oid, table_rec_t rec) {
                : rewrite_table(session, oid, std::move(rec));
 }
 
-/* Create a plain index; see sm3.h. */
-int create_index(session_t *session, uint64_t table, std::string_view name,
-                 std::span<const index_key_spec_t> keys,
-                 std::span<const int32_t> includes, bool unique, uint64_t &oid,
-                 bool primary, bool constraint, bool tree) {
-  return create_index(session, table, name, keys, includes, unique, {}, {}, oid,
-                      primary, constraint, tree);
-}
-
 /* Create an index, plain, partial or of expressions; see sm3.h. */
 int create_index(session_t *session, uint64_t table, std::string_view name,
-                 std::span<const index_key_spec_t> keys,
-                 std::span<const int32_t> includes, bool unique,
-                 std::string_view eval, std::span<const int32_t> reads,
-                 uint64_t &oid, bool primary, bool constraint, bool tree) {
+                 std::span<const index_key_spec_t> keys, uint64_t &oid,
+                 const index_options_t &opts) {
   if (name.empty() || keys.empty()) {
     return invalid("create index: no name, or no key column");
   }
   // A blob is what makes an index one the host evaluates.
-  if (eval.empty() && !reads.empty()) {
+  if (opts.eval.empty() && !opts.reads.empty()) {
     return invalid("create index: columns read, and nothing to evaluate");
   }
-  if (!eval.empty() && !session->cat->eval) {
+  if (!opts.eval.empty() && !session->cat->eval) {
     return invalid("create index: the catalog has no evaluator");
   }
   table_rec_t rec;
@@ -1261,36 +1254,37 @@ int create_index(session_t *session, uint64_t table, std::string_view name,
   x.oid = 0;
   x.name = std::string(name);
   x.relid = rec.next_relid;
-  x.unique = unique;
-  x.primary = primary;
-  x.constraint = constraint;
-  x.tree = tree;
-  x.eval = std::string(eval);
+  x.unique = opts.unique;
+  x.primary = opts.primary;
+  x.constraint = opts.constraint;
+  x.tree = opts.tree;
+  x.eval = std::string(opts.eval);
   // A primary key's entries are the rows, which a tree's are not.
-  if (tree && primary) {
+  if (opts.tree && opts.primary) {
     return invalid("create index: a tree that is a primary key");
   }
-  if (constraint && (!unique || !eval.empty())) {
+  if (opts.constraint && (!opts.unique || !opts.eval.empty())) {
     return invalid("create index: a constraint's index not unique, or not "
                    "on columns alone");
   }
-  if (primary && (!unique || !eval.empty())) {
+  if (opts.primary && (!opts.unique || !opts.eval.empty())) {
     return invalid("create index: a primary key not unique, or not on "
                    "columns alone");
   }
   for (const index_rec_t &other : rec.indexes) {
-    if (primary && other.primary) {
+    if (opts.primary && other.primary) {
       return invalid("create index: the table has a primary key, " +
                      other.name);
     }
   }
   // A constraint's name is unique among the table's constraints.
-  if (constraint && constraint_name_taken(rec, name, 0)) {
+  if (opts.constraint && constraint_name_taken(rec, name, 0)) {
     return sm1::seterr(sm1::SM_ERR_DUPKEY,
                        "create index: constraint " + x.name + " is taken");
   }
-  for (int32_t a : reads) {
-    if (!live_attnum(rec, a) || 'v' == rec.columns[a].generated) {
+  for (int32_t a : opts.reads) {
+    if (!live_attnum(rec, a) ||
+        SM_GENERATED_VIRTUAL == rec.columns[a].generated) {
       return invalid("create index: it reads no live column, or a virtual "
                      "generated one");
     }
@@ -1301,15 +1295,15 @@ int create_index(session_t *session, uint64_t table, std::string_view name,
     if (expr) {
       // An expression gives its own type, and needs the blob.
       const sm2::type_t *type = sm2::type_by_code(k.type_code);
-      if (eval.empty() || !type || sm2::datum_width(type, k.typmod) == 0) {
+      if (opts.eval.empty() || !type || sm2::datum_width(type, k.typmod) == 0) {
         return invalid("create index: an expression with nothing to "
                        "evaluate, or of no type sm2 has");
       }
     } else if (!live_attnum(rec, k.attnum) ||
-               'v' == rec.columns[k.attnum].generated) {
+               SM_GENERATED_VIRTUAL == rec.columns[k.attnum].generated) {
       return invalid("create index: a key names no live column, or a "
                      "virtual generated one");
-    } else if (primary && !rec.columns[k.attnum].not_null) {
+    } else if (opts.primary && !rec.columns[k.attnum].not_null) {
       return invalid("create index: a primary key on " +
                      rec.columns[k.attnum].name + ", which may be null");
     }
@@ -1328,8 +1322,9 @@ int create_index(session_t *session, uint64_t table, std::string_view name,
     x.keys.push_back({k.attnum, k.desc, k.nulls_first, k.collation,
                       expr ? k.type_code : uint8_t{0}, expr ? k.typmod : -1});
   }
-  for (int32_t a : includes) {
-    if (!live_attnum(rec, a) || 'v' == rec.columns[a].generated) {
+  for (int32_t a : opts.includes) {
+    if (!live_attnum(rec, a) ||
+        SM_GENERATED_VIRTUAL == rec.columns[a].generated) {
       return invalid("create index: an INCLUDE names no live column, or a "
                      "virtual generated one");
     }
@@ -1349,7 +1344,7 @@ int create_index(session_t *session, uint64_t table, std::string_view name,
   rec.indexes.push_back(std::move(x));
   // The rows are keyed by a primary key, which has no entries to
   // build: they are its entries (../CLUSTER.md §2).
-  if (primary) {
+  if (opts.primary) {
     if (rekey(session, table, std::move(rec)) != 0 ||
         cat_put_index_state(session, table, i,
                             {index_state_t::valid, sm1::SM_OK, {}, {}}) != 0) {
@@ -1365,8 +1360,8 @@ int create_index(session_t *session, uint64_t table, std::string_view name,
   // A tree's pages, empty, before any writer or the build adds to
   // them; written outside the transaction, they are left by a
   // rollback, under a relid never given again (../BTREEINDEX.md §2).
-  if (tree && sm2::idx_create_tree(session->sm1, rec.storeid,
-                                   rec.indexes.back().relid) != 0) {
+  if (opts.tree && sm2::idx_create_tree(session->sm1, rec.storeid,
+                                        rec.indexes.back().relid) != 0) {
     return -1;
   }
   // No other transaction sees a table this one made, so the build
@@ -1662,7 +1657,7 @@ int create_fkey(session_t *session, uint64_t table, const fkey_rec_t &def,
   }
   if (std::string_view("arcnd").find(def.on_update) == std::string_view::npos ||
       std::string_view("arcnd").find(def.on_delete) == std::string_view::npos ||
-      (def.match != 's' && def.match != 'f')) {
+      (def.match != SM_FK_MATCH_SIMPLE && def.match != SM_FK_MATCH_FULL)) {
     return invalid("create foreign key: an action or a match type unknown");
   }
   // The child's lock X, then the parent's (../FOREIGNKEY.md §7).

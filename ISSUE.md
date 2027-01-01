@@ -10548,15 +10548,27 @@ Check existing callers and defaults.
 
 ### 7.3 sm accepts interchangeable arguments in catalog calls
 
-**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 `sm_cat_create_index()` ends in three Boolean parameters. Several
 catalog fields use letters for identity, generated columns and
 foreign key actions.
 
-**What closes it.** Give table and index creation named options.
-Use enums for the letter codes. Test catalog round trips with
-each option.
+- **Options**: `sm_index_options_t` and `sm_table_options_t` in
+  `sm.h`, and `index_options_t` and `table_options_t` in
+  `sm3.h`, hold the options by name. Nothing is positional after
+  the oid.
+- **Enums**: [`sm_catalog.h`](sm/include/sm_catalog.h) has
+  `sm_identity_t`, `sm_generated_t`, `sm_fk_action_t` and
+  `sm_fk_match_t`. Both levels use them. The stored bytes are
+  the same letters, and digres asserts that they are
+  PostgreSQL's.
+- **Tests**: each option of an index and of a table, each
+  identity kind, each action and each match type is read back
+  after a restart
+  ([`test_ddl.cc`](sm/sm3/test/test_ddl.cc),
+  [`test_fkey.cc`](sm/sm3/test/test_fkey.cc)). The generated
+  kinds had such a test.
 
 ### 7.4 sm has three ways to scan columns
 

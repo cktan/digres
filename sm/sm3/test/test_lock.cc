@@ -196,9 +196,9 @@ TEST_CASE("an index's state is set without waiting for the table's users") {
   std::vector<sm3::index_key_spec_t> on_x = {{0, false, false, std::nullopt}};
   uint64_t x1 = 0, x2 = 0, x3 = 0;
   REQUIRE(sm3::begin(f.c, sm1::xctlevel_t::read_committed) == 0);
-  REQUIRE(sm3::create_index(f.c, f.t, "t_x1", on_x, {}, false, x1) == 0);
-  REQUIRE(sm3::create_index(f.c, f.t, "t_x2", on_x, {}, false, x2) == 0);
-  REQUIRE(sm3::create_index(f.c, f.t, "t_x3", on_x, {}, false, x3) == 0);
+  REQUIRE(sm3::create_index(f.c, f.t, "t_x1", on_x, x1) == 0);
+  REQUIRE(sm3::create_index(f.c, f.t, "t_x2", on_x, x2) == 0);
+  REQUIRE(sm3::create_index(f.c, f.t, "t_x3", on_x, x3) == 0);
   REQUIRE(sm3::commit(f.c) == 0);
   using sm3::index_state_t;
   CHECK(sm3::cat_get_index_state(f.cat, x1).state == index_state_t::pending);
@@ -259,7 +259,7 @@ TEST_CASE("an index's state is set once, by whoever is first") {
   std::vector<sm3::index_key_spec_t> on_x = {{0, false, false, std::nullopt}};
   uint64_t x = 0;
   REQUIRE(sm3::begin(f.c, sm1::xctlevel_t::read_committed) == 0);
-  REQUIRE(sm3::create_index(f.c, f.t, "t_x", on_x, {}, false, x) == 0);
+  REQUIRE(sm3::create_index(f.c, f.t, "t_x", on_x, x) == 0);
   REQUIRE(sm3::commit(f.c) == 0);
 
   using sm3::index_state_t;
@@ -630,7 +630,7 @@ TEST_CASE("a parked table opens again with all that changed since") {
   std::vector<sm3::index_key_spec_t> on_x = {{0, false, false, std::nullopt}};
   uint64_t x = 0;
   REQUIRE(sm3::begin(f.c, sm1::xctlevel_t::read_committed) == 0);
-  REQUIRE(sm3::create_index(f.c, f.t, "t_x", on_x, {}, false, x) == 0);
+  REQUIRE(sm3::create_index(f.c, f.t, "t_x", on_x, x) == 0);
   REQUIRE(sm3::commit(f.c) == 0);
   REQUIRE(sm3::begin(f.a, sm1::xctlevel_t::read_committed) == 0);
   CHECK(sm3::tbl_def(ta).indexes.empty());
@@ -685,8 +685,8 @@ TEST_CASE("a table opens an index at its first use") {
   std::vector<sm3::index_key_spec_t> on_x = {{0, false, false, std::nullopt}};
   uint64_t x1 = 0, x2 = 0, x3 = 0;
   REQUIRE(sm3::begin(f.c, sm1::xctlevel_t::read_committed) == 0);
-  REQUIRE(sm3::create_index(f.c, f.t, "t_x1", on_x, {}, false, x1) == 0);
-  REQUIRE(sm3::create_index(f.c, f.t, "t_x2", on_x, {}, false, x2) == 0);
+  REQUIRE(sm3::create_index(f.c, f.t, "t_x1", on_x, x1) == 0);
+  REQUIRE(sm3::create_index(f.c, f.t, "t_x2", on_x, x2) == 0);
   REQUIRE(sm3::commit(f.c) == 0);
   REQUIRE(sm3::begin(f.c, sm1::xctlevel_t::read_committed) == 0);
   REQUIRE(sm3::set_index_state(f.c, f.t, x1, index_state_t::valid) == 0);
@@ -720,7 +720,7 @@ TEST_CASE("a table opens an index at its first use") {
   REQUIRE(sm3::commit(f.a) == 0);
 
   REQUIRE(sm3::begin(f.c, sm1::xctlevel_t::read_committed) == 0);
-  REQUIRE(sm3::create_index(f.c, f.t, "t_x3", on_x, {}, false, x3) == 0);
+  REQUIRE(sm3::create_index(f.c, f.t, "t_x3", on_x, x3) == 0);
   REQUIRE(sm3::commit(f.c) == 0);
   REQUIRE(sm3::begin(f.a, sm1::xctlevel_t::read_committed) == 0);
   REQUIRE(sm3::tbl_reopen(t, sm1::SM_LOCKMODE_IX, true) == 0);

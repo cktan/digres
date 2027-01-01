@@ -108,7 +108,8 @@ TEST_CASE("columns, indexes and collations are added and load back") {
                   sm1::errmsg());
   std::vector<sm3::index_key_spec_t> keys = {{1, true, true, ci}};
   std::vector<int32_t> inc = {0};
-  REQUIRE(sm3::create_index(db.ss, t, "t_b", keys, inc, true, ix) == 0);
+  REQUIRE(sm3::create_index(db.ss, t, "t_b", keys, ix,
+                            {.unique = true, .includes = inc}) == 0);
   db.commit();
 
   sm3::catalog_t *cat = db.reload();
@@ -212,7 +213,7 @@ TEST_CASE("a catalog opens with a warning after an ICU upgrade") {
   REQUIRE(sm3::create_collation(db.ss, sm3::nsp_public, "plain", "C", true,
                                 plain) == 0);
   std::vector<sm3::index_key_spec_t> keys = {{1, false, false, ci}};
-  REQUIRE(sm3::create_index(db.ss, t, "t_b", keys, {}, false, ix) == 0);
+  REQUIRE(sm3::create_index(db.ss, t, "t_b", keys, ix) == 0);
   db.commit();
   auto version = [&] {
     auto d = sm3::cat_get_table(db.cat, t);
@@ -271,8 +272,8 @@ TEST_CASE("the catalog stores a table's record and makes nothing else") {
                        {},
                        {}};
   rec.columns.push_back({"x", sm2::type_int4.code, -1, false, false,
-                         std::nullopt, std::nullopt, std::nullopt, 0, 0,
-                         std::nullopt});
+                         std::nullopt, std::nullopt, std::nullopt,
+                         SM_IDENTITY_NONE, 0, std::nullopt});
   db.begin();
   REQUIRE(sm3::cat_new_oid(db.ss, oid) == 0);
   REQUIRE(sm3::cat_new_oid(db.ss, other) == 0);
@@ -640,12 +641,12 @@ TEST_CASE("columns, indexes and tables are dropped and renamed") {
   db.begin();
   uint64_t t = make_t(db), ix = 0, ix2 = 0;
   std::vector<sm3::index_key_spec_t> keys = {{0, false, false, std::nullopt}};
-  REQUIRE(sm3::create_index(db.ss, t, "t_a", keys, {}, false, ix) == 0);
+  REQUIRE(sm3::create_index(db.ss, t, "t_a", keys, ix) == 0);
   REQUIRE(sm3::drop_column(db.ss, t, "b") == 0);
   REQUIRE(sm3::add_column(db.ss, t, {"b", sm2::type_int8.code, -1, false},
                           std::nullopt) == 0);
   REQUIRE(sm3::drop_index(db.ss, t, ix) == 0);
-  REQUIRE(sm3::create_index(db.ss, t, "t_a", keys, {}, false, ix2) == 0);
+  REQUIRE(sm3::create_index(db.ss, t, "t_a", keys, ix2) == 0);
   REQUIRE(sm3::rename_table(db.ss, t, "t2") == 0);
   db.commit();
 
@@ -694,8 +695,8 @@ TEST_CASE("dropping an index erases its entries and nothing else") {
   db.begin();
   uint64_t t = make_t(db), i1 = 0, i2 = 0;
   std::vector<sm3::index_key_spec_t> keys = {{0, false, false, std::nullopt}};
-  REQUIRE(sm3::create_index(db.ss, t, "i1", keys, {}, false, i1) == 0);
-  REQUIRE(sm3::create_index(db.ss, t, "i2", keys, {}, false, i2) == 0);
+  REQUIRE(sm3::create_index(db.ss, t, "i1", keys, i1) == 0);
+  REQUIRE(sm3::create_index(db.ss, t, "i2", keys, i2) == 0);
   db.commit();
   sm3::catalog_t *cat = db.reload();
   uint64_t storeid = sm3::cat_get_table(cat, t)->storeid;
@@ -762,7 +763,7 @@ TEST_CASE("a dropped index comes back whole from a rollback of any size") {
   std::vector<sm3::index_key_spec_t> keys = {{0, false, false, std::nullopt}};
   uint64_t t = 0, ix = 0;
   REQUIRE(0 == sm3::create_table(ss, sm3::nsp_public, "t", cols, t));
-  REQUIRE(0 == sm3::create_index(ss, t, "i", keys, {}, false, ix));
+  REQUIRE(0 == sm3::create_index(ss, t, "i", keys, ix));
   sm3::table_t *x = nullptr;
   REQUIRE(0 == sm3::tbl_open(ss, t, sm1::SM_LOCKMODE_IX, x));
   for (int32_t i = 0; i < 500; i++) {
@@ -905,7 +906,7 @@ TEST_CASE("a drop erases an entry committed after its transaction began") {
   db.begin();
   uint64_t t = make_t(db), ix = 0;
   std::vector<sm3::index_key_spec_t> keys = {{0, false, false, std::nullopt}};
-  REQUIRE(sm3::create_index(db.ss, t, "i1", keys, {}, false, ix) == 0);
+  REQUIRE(sm3::create_index(db.ss, t, "i1", keys, ix) == 0);
   db.commit();
   uint64_t storeid = sm3::cat_get_table(db.cat, t)->storeid;
   uint16_t relid = sm3::cat_get_table(db.cat, t)->indexes[0].relid;
@@ -937,7 +938,7 @@ TEST_CASE("a column is renamed, and its index goes on using it") {
   db.begin();
   uint64_t t = make_t(db), ix = 0;
   std::vector<sm3::index_key_spec_t> on_b = {{1, false, false, std::nullopt}};
-  REQUIRE(sm3::create_index(db.ss, t, "t_b", on_b, {}, false, ix) == 0);
+  REQUIRE(sm3::create_index(db.ss, t, "t_b", on_b, ix) == 0);
   REQUIRE(sm3::rename_column(db.ss, t, "b", "c") == 0);
   db.commit();
 
@@ -980,16 +981,17 @@ TEST_CASE("a primary key is marked, one a table, on NOT NULL columns") {
   uint64_t t = make_t(db), pk = 0, ib = 0, other = 0;
   std::vector<sm3::index_key_spec_t> on_a = {{0, false, false, std::nullopt}};
   std::vector<sm3::index_key_spec_t> on_b = {{1, false, false, std::nullopt}};
-  REQUIRE(sm3::create_index(db.ss, t, "t_pkey", on_a, {}, true, pk, true) == 0);
-  REQUIRE(sm3::create_index(db.ss, t, "t_b", on_b, {}, false, ib) == 0);
+  REQUIRE(sm3::create_index(db.ss, t, "t_pkey", on_a, pk,
+                            {.unique = true, .primary = true}) == 0);
+  REQUIRE(sm3::create_index(db.ss, t, "t_b", on_b, ib) == 0);
 
-  CHECK(sm3::create_index(db.ss, t, "t_pk2", on_a, {}, true, other, true) ==
-        -1);
+  CHECK(sm3::create_index(db.ss, t, "t_pk2", on_a, other,
+                          {.unique = true, .primary = true}) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
-  CHECK(sm3::create_index(db.ss, t, "t_pk3", on_b, {}, true, other, true) ==
-        -1);
+  CHECK(sm3::create_index(db.ss, t, "t_pk3", on_b, other,
+                          {.unique = true, .primary = true}) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
-  CHECK(sm3::create_index(db.ss, t, "t_pk4", on_a, {}, false, other, true) ==
+  CHECK(sm3::create_index(db.ss, t, "t_pk4", on_a, other, {.primary = true}) ==
         -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
   db.commit();
@@ -1016,12 +1018,12 @@ TEST_CASE("a constraint's index is marked, unique and on columns") {
   uint64_t t = make_t(db), ub = 0, ua = 0, other = 0;
   std::vector<sm3::index_key_spec_t> on_a = {{0, false, false, std::nullopt}};
   std::vector<sm3::index_key_spec_t> on_b = {{1, false, false, std::nullopt}};
-  REQUIRE(sm3::create_index(db.ss, t, "t_b_key", on_b, {}, true, ub, false,
-                            true) == 0);
-  REQUIRE(sm3::create_index(db.ss, t, "t_a", on_a, {}, true, ua) == 0);
+  REQUIRE(sm3::create_index(db.ss, t, "t_b_key", on_b, ub,
+                            {.unique = true, .constraint = true}) == 0);
+  REQUIRE(sm3::create_index(db.ss, t, "t_a", on_a, ua, {.unique = true}) == 0);
 
-  CHECK(sm3::create_index(db.ss, t, "t_b_key2", on_b, {}, false, other, false,
-                          true) == -1);
+  CHECK(sm3::create_index(db.ss, t, "t_b_key2", on_b, other,
+                          {.constraint = true}) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
   db.commit();
 
@@ -1068,7 +1070,7 @@ TEST_CASE("the DDL refuses what the catalog cannot hold") {
   CHECK(sm1::errnum() == sm1::SM_ERR_NOTFOUND);
 
   std::vector<sm3::index_key_spec_t> on_a = {{0, false, false, std::nullopt}};
-  REQUIRE(sm3::create_index(db.ss, t, "t_a", on_a, {}, false, ix) == 0);
+  REQUIRE(sm3::create_index(db.ss, t, "t_a", on_a, ix) == 0);
   CHECK(sm3::drop_column(db.ss, t, "zz") == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_NOTFOUND);
   CHECK(sm3::drop_column(db.ss, t, "a") == -1);
@@ -1078,18 +1080,18 @@ TEST_CASE("the DDL refuses what the catalog cannot hold") {
   std::vector<sm3::index_key_spec_t> on_b = {{1, false, false, std::nullopt}};
   std::vector<sm3::index_key_spec_t> on_7 = {{7, false, false, std::nullopt}};
   std::vector<sm3::index_key_spec_t> a_coll = {{0, false, false, 1000}};
-  CHECK(sm3::create_index(db.ss, t, "x", on_b, {}, false, other) == -1);
+  CHECK(sm3::create_index(db.ss, t, "x", on_b, other) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
-  CHECK(sm3::create_index(db.ss, t, "x", on_7, {}, false, other) == -1);
+  CHECK(sm3::create_index(db.ss, t, "x", on_7, other) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
-  CHECK(sm3::create_index(db.ss, t, "x", a_coll, {}, false, other) == -1);
+  CHECK(sm3::create_index(db.ss, t, "x", a_coll, other) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
-  CHECK(sm3::create_index(db.ss, t, "t_a", on_a, {}, false, other) == -1);
+  CHECK(sm3::create_index(db.ss, t, "t_a", on_a, other) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_DUPKEY);
   REQUIRE(sm3::add_column(db.ss, t, col{"s", sm2::type_text.code, -1, false},
                           std::nullopt) == 0);
   std::vector<sm3::index_key_spec_t> s_unknown = {{2, false, false, 999999}};
-  CHECK(sm3::create_index(db.ss, t, "x", s_unknown, {}, false, other) == -1);
+  CHECK(sm3::create_index(db.ss, t, "x", s_unknown, other) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_NOTFOUND);
 
   CHECK(sm3::drop_index(db.ss, t, 999999) == -1);
@@ -1124,12 +1126,12 @@ TEST_CASE("an index's state is recorded, and survives a restart") {
   uint64_t fresh = 0, late = 0, bad = 0, idle = 0;
   db.begin();
   uint64_t t = make_t(db);
-  REQUIRE(sm3::create_index(db.ss, t, "fresh", on_a, {}, false, fresh) == 0);
+  REQUIRE(sm3::create_index(db.ss, t, "fresh", on_a, fresh) == 0);
   db.commit();
   db.begin();
-  REQUIRE(sm3::create_index(db.ss, t, "late", on_a, {}, false, late) == 0);
-  REQUIRE(sm3::create_index(db.ss, t, "bad", on_a, {}, false, bad) == 0);
-  REQUIRE(sm3::create_index(db.ss, t, "idle", on_a, {}, false, idle) == 0);
+  REQUIRE(sm3::create_index(db.ss, t, "late", on_a, late) == 0);
+  REQUIRE(sm3::create_index(db.ss, t, "bad", on_a, bad) == 0);
+  REQUIRE(sm3::create_index(db.ss, t, "idle", on_a, idle) == 0);
   db.commit();
 
   using sm3::index_state_t;
@@ -1218,12 +1220,14 @@ TEST_CASE("an evaluated index keeps its blob, its columns and its types") {
   std::vector<int32_t> reads = {1, 0}, reads_b = {1};
   uint64_t expr = 0, partial = 0, plain = 0;
   db.begin();
-  REQUIRE_MESSAGE(sm3::create_index(db.ss, t, "t_expr", expr_then_a, {}, false,
-                                    blob, reads, expr) == 0,
+  REQUIRE_MESSAGE(sm3::create_index(db.ss, t, "t_expr", expr_then_a, expr,
+                                    {.eval = blob, .reads = reads}) == 0,
                   sm1::errmsg());
-  REQUIRE(sm3::create_index(db.ss, t, "t_partial", on_a, {}, true,
-                            "b is not null", reads_b, partial) == 0);
-  REQUIRE(sm3::create_index(db.ss, t, "t_plain", on_a, {}, false, plain) == 0);
+  REQUIRE(sm3::create_index(
+              db.ss, t, "t_partial", on_a, partial,
+              {.unique = true, .eval = "b is not null", .reads = reads_b}) ==
+          0);
+  REQUIRE(sm3::create_index(db.ss, t, "t_plain", on_a, plain) == 0);
   db.commit();
 
   auto d = sm3::cat_get_table(db.reload(), t);
@@ -1273,7 +1277,8 @@ TEST_CASE("the catalog refuses an evaluated index it cannot keep") {
   std::vector<int32_t> reads_b = {1}, reads_far = {7};
   auto refused = [&](std::span<const sm3::index_key_spec_t> keys,
                      std::string_view blob, std::span<const int32_t> reads) {
-    int rc = sm3::create_index(db.ss, t, "x", keys, {}, false, blob, reads, ix);
+    int rc = sm3::create_index(db.ss, t, "x", keys, ix,
+                               {.eval = blob, .reads = reads});
     return rc == -1 && sm1::errnum() == sm1::SM_ERR_INVALID;
   };
 
@@ -1291,9 +1296,10 @@ TEST_CASE("the catalog refuses an evaluated index it cannot keep") {
   CHECK(refused(int_expr_coll, "f(b)", reads_b));
   CHECK(refused(on_a, "c > 0", reads_far));
 
-  REQUIRE_MESSAGE(sm3::create_index(db.ss, t, "t_partial", on_a, {}, false,
-                                    "b is not null", reads_b, ix) == 0,
-                  sm1::errmsg());
+  REQUIRE_MESSAGE(
+      sm3::create_index(db.ss, t, "t_partial", on_a, ix,
+                        {.eval = "b is not null", .reads = reads_b}) == 0,
+      sm1::errmsg());
   CHECK(sm3::drop_column(db.ss, t, "b") == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
   db.commit();
@@ -1549,7 +1555,7 @@ TEST_CASE("an index's name follows its commits, and loads back") {
   db.begin();
   t = make_t(db);
   REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "u", cols, u) == 0);
-  REQUIRE(sm3::create_index(db.ss, t, "i", keys, {}, false, ti) == 0);
+  REQUIRE(sm3::create_index(db.ss, t, "i", keys, ti) == 0);
   db.commit();
   db.begin();
   CHECK(sm3::cat_get_index(db.ss, sm3::nsp_public, "i", table, index));
@@ -1560,7 +1566,7 @@ TEST_CASE("an index's name follows its commits, and loads back") {
   // 2. Move the name from t to u.
   db.begin();
   REQUIRE_MESSAGE(sm3::drop_index(db.ss, t, ti) == 0, sm1::errmsg());
-  REQUIRE(sm3::create_index(db.ss, u, "i", keys, {}, false, ui) == 0);
+  REQUIRE(sm3::create_index(db.ss, u, "i", keys, ui) == 0);
   db.commit();
   db.begin();
   CHECK(sm3::cat_get_index(db.ss, sm3::nsp_public, "i", table, index));
@@ -1734,8 +1740,8 @@ TEST_CASE("a column keeps its update default; an identity column has none") {
   // 2. No update default on an identity column.
   db.begin();
   REQUIRE(sm3::create_sequence(db.ss, sm3::nsp_public, "q", 1, 1, q) == 0);
-  sm3::column_spec_t id{"id", sm2::type_int8.code, -1, true, std::nullopt, 'a',
-                        q};
+  sm3::column_spec_t id{"id",         sm2::type_int8.code, -1, true,
+                        std::nullopt, SM_IDENTITY_ALWAYS,  q};
   id.on_update_expr = "1";
   std::vector<sm3::column_spec_t> cols = {id};
   CHECK(-1 == sm3::create_table(db.ss, sm3::nsp_public, "t2", cols, t2));
@@ -1764,7 +1770,8 @@ TEST_CASE("an identity column owns its sequence from its CREATE TABLE") {
   REQUIRE(sm3::create_sequence(db.ss, sm3::nsp_public, "q2", 1, 1, q2) == 0);
   REQUIRE(sm3::create_sequence(db.ss, app, "o", 1, 1, other) == 0);
   std::vector<sm3::column_spec_t> cols = {
-      {"id", sm2::type_int4.code, -1, true, std::nullopt, 'a', q},
+      {"id", sm2::type_int4.code, -1, true, std::nullopt, SM_IDENTITY_ALWAYS,
+       q},
       {"v", sm2::type_text.code, -1, false}};
   REQUIRE_MESSAGE(sm3::create_table(db.ss, sm3::nsp_public, "t", cols, t) == 0,
                   sm1::errmsg());
@@ -1773,7 +1780,7 @@ TEST_CASE("an identity column owns its sequence from its CREATE TABLE") {
   db.begin();
   auto def = sm3::cat_get_table(db.ss, t);
   REQUIRE(def);
-  CHECK(def->columns[0].identity == 'a');
+  CHECK(def->columns[0].identity == SM_IDENTITY_ALWAYS);
   CHECK(def->columns[0].identity_seq == q);
   CHECK(def->columns[1].identity == 0);
   CHECK(sm3::drop_sequence(db.ss, q) == -1);
@@ -1788,12 +1795,18 @@ TEST_CASE("an identity column owns its sequence from its CREATE TABLE") {
   }
 
   std::vector<sm3::column_spec_t> bad[] = {
-      {{"id", sm2::type_int4.code, -1, false, std::nullopt, 'a', q2}},
-      {{"id", sm2::type_text.code, -1, true, std::nullopt, 'a', q2}},
-      {{"id", sm2::type_int4.code, -1, true, std::string("x"), 'd', q2}},
-      {{"id", sm2::type_int4.code, -1, true, std::nullopt, 'x', q2}},
-      {{"id", sm2::type_int4.code, -1, true, std::nullopt, 'd', q}},
-      {{"id", sm2::type_int4.code, -1, true, std::nullopt, 'd', other}}};
+      {{"id", sm2::type_int4.code, -1, false, std::nullopt, SM_IDENTITY_ALWAYS,
+        q2}},
+      {{"id", sm2::type_text.code, -1, true, std::nullopt, SM_IDENTITY_ALWAYS,
+        q2}},
+      {{"id", sm2::type_int4.code, -1, true, std::string("x"),
+        SM_IDENTITY_BY_DEFAULT, q2}},
+      {{"id", sm2::type_int4.code, -1, true, std::nullopt,
+        static_cast<sm_identity_t>('x'), q2}},
+      {{"id", sm2::type_int4.code, -1, true, std::nullopt,
+        SM_IDENTITY_BY_DEFAULT, q}},
+      {{"id", sm2::type_int4.code, -1, true, std::nullopt,
+        SM_IDENTITY_BY_DEFAULT, other}}};
   for (const auto &c : bad) {
     db.begin();
     CHECK(sm3::create_table(db.ss, sm3::nsp_public, "u", c, oid) == -1);
@@ -1805,10 +1818,10 @@ TEST_CASE("an identity column owns its sequence from its CREATE TABLE") {
   CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
   REQUIRE(sm3::abort(db.ss) == 0);
   db.begin();
-  CHECK(sm3::add_column(
-            db.ss, t,
-            {"w", sm2::type_int8.code, -1, false, std::nullopt, 'd', q2},
-            std::nullopt) == -1);
+  CHECK(sm3::add_column(db.ss, t,
+                        {"w", sm2::type_int8.code, -1, false, std::nullopt,
+                         SM_IDENTITY_BY_DEFAULT, q2},
+                        std::nullopt) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
   REQUIRE(sm3::abort(db.ss) == 0);
 
@@ -1835,4 +1848,98 @@ TEST_CASE("a dropped column keeps no default") {
   REQUIRE(sm3::cat_get_table_rec(db.ss, t, rec) == 0);
   CHECK_FALSE(rec.columns[0].default_expr);
   db.commit();
+}
+
+TEST_CASE("each option of an index and a table loads back alone") {
+  // Verify that create_index and create_table put each named option in
+  // its own field of the record, and that it loads back.
+  // 1. On a table a transaction makes, create one index for each option:
+  //    none, unique, constraint, tree, includes, and eval with reads;
+  //    and, on a second table, the primary key.
+  // 2. Make a column store table, and one with no option.
+  // 3. After a restart, each index has the options it was given, and
+  //    every other one at its default.
+  // 4. Only the column store table is one.
+  cat_db_t db;
+  REQUIRE(sm3::cat_set_evaluator(db.cat, no_eval) == 0);
+  std::vector<sm3::index_key_spec_t> on_a = {{0, false, false, std::nullopt}};
+  std::vector<int32_t> b = {1};
+  const std::pair<const char *, sm3::index_options_t> given[] = {
+      {"plain", {}},
+      {"unique", {.unique = true}},
+      {"constraint", {.unique = true, .constraint = true}},
+      {"tree", {.tree = true}},
+      {"includes", {.includes = b}},
+      {"eval", {.eval = "b is not null", .reads = b}}};
+  std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true}};
+  uint64_t keyed = 0, columnar = 0, ix = 0;
+  db.begin();
+  uint64_t t = make_t(db);
+  for (const auto &[name, opts] : given) {
+    REQUIRE_MESSAGE(sm3::create_index(db.ss, t, name, on_a, ix, opts) == 0,
+                    sm1::errmsg());
+  }
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "keyed", cols, keyed) == 0);
+  REQUIRE(sm3::create_index(db.ss, keyed, "keyed_pkey", on_a, ix,
+                            {.unique = true, .primary = true}) == 0);
+  REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "columnar", cols, columnar,
+                            {.column_store = true}) == 0);
+  db.commit();
+
+  sm3::catalog_t *cat = db.reload();
+  auto same = [](const sm3::index_rec_t &x, const sm3::index_options_t &o) {
+    CAPTURE(x.name);
+    CHECK(x.unique == o.unique);
+    CHECK(x.primary == o.primary);
+    CHECK(x.constraint == o.constraint);
+    CHECK(x.tree == o.tree);
+    CHECK(x.includes ==
+          std::vector<int32_t>(o.includes.begin(), o.includes.end()));
+    CHECK(x.eval == o.eval);
+    CHECK(x.reads == std::vector<int32_t>(o.reads.begin(), o.reads.end()));
+  };
+  auto d = sm3::cat_get_table(cat, t);
+  REQUIRE(d != nullptr);
+  REQUIRE(d->rec.indexes.size() == std::size(given));
+  for (size_t i = 0; i < std::size(given); i++) {
+    CHECK(d->rec.indexes[i].name == given[i].first);
+    same(d->rec.indexes[i], given[i].second);
+  }
+  CHECK_FALSE(d->rec.column_store);
+  d = sm3::cat_get_table(cat, keyed);
+  REQUIRE(d != nullptr);
+  REQUIRE(d->rec.indexes.size() == 1);
+  same(d->rec.indexes[0], {.unique = true, .primary = true});
+  CHECK_FALSE(d->rec.column_store);
+  d = sm3::cat_get_table(cat, columnar);
+  REQUIRE(d != nullptr);
+  CHECK(d->rec.column_store);
+}
+
+TEST_CASE("each kind of identity column loads back") {
+  // Verify the stored letter of each sm_identity_t.
+  // 1. Make a table with an ALWAYS and a BY DEFAULT identity column, and
+  //    one that is not.
+  // 2. After a restart, each has the kind and the sequence given.
+  cat_db_t db;
+  uint64_t q = 0, r = 0, t = 0;
+  db.begin();
+  REQUIRE(sm3::create_sequence(db.ss, sm3::nsp_public, "q", 1, 1, q) == 0);
+  REQUIRE(sm3::create_sequence(db.ss, sm3::nsp_public, "r", 1, 1, r) == 0);
+  std::vector<sm3::column_spec_t> cols = {
+      {"a", sm2::type_int4.code, -1, true, std::nullopt, SM_IDENTITY_ALWAYS, q},
+      {"d", sm2::type_int4.code, -1, true, std::nullopt, SM_IDENTITY_BY_DEFAULT,
+       r},
+      {"n", sm2::type_int4.code, -1, true}};
+  REQUIRE_MESSAGE(sm3::create_table(db.ss, sm3::nsp_public, "ids", cols, t) ==
+                      0,
+                  sm1::errmsg());
+  db.commit();
+  auto d = sm3::cat_get_table(db.reload(), t);
+  REQUIRE(d != nullptr);
+  CHECK(d->columns[0].identity == SM_IDENTITY_ALWAYS);
+  CHECK(d->columns[0].identity_seq == q);
+  CHECK(d->columns[1].identity == SM_IDENTITY_BY_DEFAULT);
+  CHECK(d->columns[1].identity_seq == r);
+  CHECK(d->columns[2].identity == SM_IDENTITY_NONE);
 }

@@ -80,6 +80,7 @@
 #include <string>
 #include <vector>
 
+#include "sm_catalog.h"
 #include "sm_error.h"
 #include "sm_lock.h"
 #include "sm_options.h"
@@ -1049,17 +1050,17 @@ struct sm_column_spec_t {
     int32_t     typmod;
     bool        not_null;
     const char* default_expr = nullptr; /* the host's default, opaque */
-    char        identity = 0;     /* 'a', 'd' or 0 (sm3::column_spec_t) */
+    sm_identity_t identity = SM_IDENTITY_NONE;
     uint64_t    identity_seq = 0; /* an identity column's sequence */
     const char* on_update_expr = nullptr; /* the host's update default */
     /* Its NOT NULL constraint's name; nullptr: sm3 makes one. */
     const char* not_null_name = nullptr;
     /*
-     * A generated column's kind, 's' or 'v', or 0 (GENERATED.md):
-     * default_expr is its expression, generated_reads the 0-based
-     * places of the columns it reads.
+     * A generated column (GENERATED.md): default_expr is its
+     * expression, generated_reads the 0-based places of the columns
+     * it reads.
      */
-    char                 generated = 0;
+    sm_generated_t       generated = SM_GENERATED_NONE;
     std::vector<int32_t> generated_reads = {};
 };
 
@@ -1085,13 +1086,13 @@ struct sm_column_def_t {
     bool        dropped;
     bool        has_default;
     std::string default_expr; /* the host's, opaque; "" if none */
-    char        identity;     /* 'a', 'd' or 0 */
+    sm_identity_t identity;
     uint64_t    identity_seq; /* an identity column's sequence */
     bool        has_on_update;
     std::string on_update_expr; /* the host's update default; "" if none */
     uint64_t    not_null_oid;   /* its NOT NULL constraint; 0 if none */
     std::string not_null_name;  /* its name (NOTNULL.md) */
-    char        generated = 0;  /* 's', 'v' or 0 (GENERATED.md) */
+    sm_generated_t generated = SM_GENERATED_NONE; /* (GENERATED.md) */
     std::vector<int32_t> generated_reads; /* the columns it reads */
 };
 
@@ -1136,10 +1137,9 @@ struct sm_index_def_t {
 /*
  * A foreign key of a table, its child (FOREIGNKEY.md): the parent,
  * ref_table, its unique index on ref_columns, and the column pairs
- * by 0-based place. The actions ('a' no action, 'r' restrict, 'c'
- * cascade, 'n' set null, 'd' set default), the match type ('s'
- * simple, 'f' full) and deferrable are the host's to act on; sm only
- * keeps them, and host, the host's bytes.
+ * by 0-based place. The actions, the match type and deferrable are
+ * the host's to act on; sm only keeps them, and host, the host's
+ * bytes.
  */
 struct sm_fkey_def_t {
     uint64_t             oid = 0;
@@ -1148,9 +1148,9 @@ struct sm_fkey_def_t {
     uint64_t             ref_index = 0;
     std::vector<int32_t> columns;
     std::vector<int32_t> ref_columns;
-    char                 on_update = 'a';
-    char                 on_delete = 'a';
-    char                 match = 's';
+    sm_fk_action_t       on_update = SM_FK_NO_ACTION;
+    sm_fk_action_t       on_delete = SM_FK_NO_ACTION;
+    sm_fk_match_t        match = SM_FK_MATCH_SIMPLE;
     bool                 deferrable = false;
     bool                 deferred = false;
     bool                 validated = true; /* the rows there were checked */
@@ -2227,6 +2227,11 @@ int sm_tbl_tryanalyze(sm_tbl_t* tbl, int32_t target);
 int sm_tbl_stats(sm_session_t* session, uint64_t oid,
                  std::shared_ptr<const sm_stats_t>& out);
 
+/* What a table's creation takes beside the columns. */
+struct sm_table_options_t {
+    bool column_store = false; /* its rows in row groups (COLSTORE.md) */
+};
+
 /*
  * Create the table name in nspoid with these columns: its store,
  * its _id sequence and its definition, seen by the session's
@@ -2236,7 +2241,8 @@ int sm_tbl_stats(sm_session_t* session, uint64_t oid,
 int sm_cat_create_table(sm_session_t* session, uint64_t nspoid,
                         const char* name,
                         const std::vector<sm_column_spec_t>& columns,
-                        uint64_t* oid, bool column_store = false);
+                        uint64_t* oid,
+                        const sm_table_options_t& opts = {});
 
 /*
  * Create the temporary table name with these columns
@@ -2252,7 +2258,8 @@ int sm_cat_create_table(sm_session_t* session, uint64_t nspoid,
  */
 int sm_cat_create_temp_table(sm_session_t* session, const char* name,
                              const std::vector<sm_column_spec_t>& columns,
-                             uint64_t* oid, bool column_store = false);
+                             uint64_t* oid,
+                        const sm_table_options_t& opts = {});
 
 /*
  * Drop the table oid: its store, rows, indexes and sequence. One a
@@ -2307,11 +2314,12 @@ int sm_cat_set_default(sm_session_t* session, uint64_t oid, const char* name,
                        const char* expr);
 
 /*
- * Make the column name of the table oid generated, kind 's' or 'v',
+ * Make the column name of the table oid generated, of kind, not none,
  * its expression expr reading the columns reads (sm3::set_generated).
  */
 int sm_cat_set_generated(sm_session_t* session, uint64_t oid,
-                         const char* name, char kind, const char* expr,
+                         const char* name, sm_generated_t kind,
+                         const char* expr,
                          const std::vector<int32_t>& reads);
 
 /*
@@ -2403,11 +2411,12 @@ bool sm_retype_keeps_values(uint8_t from_code, int32_t from_typmod,
                             uint8_t to_code, int32_t to_typmod);
 
 /*
- * Make the column name of the table oid an identity column, 'a' or
- * 'd', owning the sequence seq (sm3::set_identity).
+ * Make the column name of the table oid an identity column, identity
+ * not none, owning the sequence seq (sm3::set_identity).
  */
 int sm_cat_set_identity(sm_session_t* session, uint64_t oid,
-                        const char* name, char identity, uint64_t seq);
+                        const char* name, sm_identity_t identity,
+                        uint64_t seq);
 
 /* Rename the column name of the table oid (sm3::rename_column). */
 int sm_cat_rename_column(sm_session_t* session, uint64_t oid,
@@ -2423,8 +2432,23 @@ int sm_cat_drop_column(sm_session_t* session, uint64_t oid,
                        const char* name);
 
 /*
+ * What an index's creation takes beside its key: none of it, and the
+ * index is a plain one that is not unique.
+ */
+struct sm_index_options_t {
+    bool                 unique = false;
+    bool                 primary = false;    /* the table's primary key */
+    bool                 constraint = false; /* of a UNIQUE or PRIMARY KEY */
+    bool                 tree = false;       /* a B+tree (BTREEINDEX.md) */
+    std::vector<int32_t> includes = {};      /* the INCLUDE columns, 0-based */
+    /* A partial or an expression index's: see sm_cat_create_index. */
+    std::string          eval = {};
+    std::vector<int32_t> reads = {};
+};
+
+/*
  * Create the index name on the table, keyed by keys, with the
- * INCLUDE columns includes by 0-based place. On a table this
+ * options opts. On a table this
  * transaction made it is filled and valid at once, and so is a
  * primary index on any table. On any other it is recorded as
  * pending, and filled in the background once the transaction
@@ -2449,11 +2473,7 @@ int sm_cat_drop_column(sm_session_t* session, uint64_t oid,
 int sm_cat_create_index(sm_session_t* session, uint64_t table,
                         const char* name,
                         const std::vector<sm_index_key_spec_t>& keys,
-                        const std::vector<int32_t>& includes, bool unique,
-                        const std::string& eval,
-                        const std::vector<int32_t>& reads, uint64_t* oid,
-                        bool primary = false, bool constraint = false,
-                        bool tree = false);
+                        uint64_t* oid, const sm_index_options_t& opts = {});
 
 /* Drop the index oid of the table, and its entries. */
 int sm_cat_drop_index(sm_session_t* session, uint64_t table, uint64_t index);

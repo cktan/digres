@@ -89,7 +89,8 @@ pair_t make_pair(fk_db_t &db) {
       {"pid", sm2::type_int4.code, -1, false}};
   REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "p", pcols, t.p) == 0);
   std::vector<sm3::index_key_spec_t> keys = {{0, false, false, std::nullopt}};
-  REQUIRE(sm3::create_index(db.ss, t.p, "p_id", keys, {}, true, t.p_id) == 0);
+  REQUIRE(sm3::create_index(db.ss, t.p, "p_id", keys, t.p_id,
+                            {.unique = true}) == 0);
   REQUIRE(sm3::create_table(db.ss, sm3::nsp_public, "c", ccols, t.c) == 0);
   return t;
 }
@@ -102,8 +103,8 @@ sm3::fkey_rec_t c_to_p(const pair_t &t, const std::string &name = "c_pid") {
   fk.ref_index = t.p_id;
   fk.attnums = {1};
   fk.ref_attnums = {0};
-  fk.on_delete = 'c';
-  fk.match = 'f';
+  fk.on_delete = SM_FK_CASCADE;
+  fk.match = SM_FK_MATCH_FULL;
   fk.deferrable = true;
   fk.host = "operators";
   return fk;
@@ -139,9 +140,9 @@ TEST_CASE("a foreign key is kept, and loads back with its parent's referrer") {
   CHECK(k.ref_index == t.p_id);
   CHECK(k.attnums == std::vector<int32_t>{1});
   CHECK(k.ref_attnums == std::vector<int32_t>{0});
-  CHECK(k.on_update == 'a');
-  CHECK(k.on_delete == 'c');
-  CHECK(k.match == 'f');
+  CHECK(k.on_update == SM_FK_NO_ACTION);
+  CHECK(k.on_delete == SM_FK_CASCADE);
+  CHECK(k.match == SM_FK_MATCH_FULL);
   CHECK(k.deferrable);
   CHECK_FALSE(k.deferred);
   CHECK(k.validated);
@@ -171,7 +172,7 @@ TEST_CASE("create_fkey refuses a foreign key that does not fit its tables") {
   CHECK(sm3::create_fkey(db.ss, t.c, c_to_p(t), fk) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_DUPKEY);
   std::vector<sm3::index_key_spec_t> keys = {{1, false, false, std::nullopt}};
-  REQUIRE(sm3::create_index(db.ss, t.p, "p_x", keys, {}, false, ix) == 0);
+  REQUIRE(sm3::create_index(db.ss, t.p, "p_x", keys, ix) == 0);
   std::vector<sm3::column_spec_t> cols = {
       {"pid", sm2::type_int4.code, -1, false}};
   REQUIRE(sm3::create_temp_table(db.ss, "tc", cols, tmp) == 0);
@@ -192,7 +193,7 @@ TEST_CASE("create_fkey refuses a foreign key that does not fit its tables") {
   k.attnums = {5};
   refused(t.c, k);
   k = c_to_p(t);
-  k.on_update = 'z';
+  k.on_update = static_cast<sm_fk_action_t>('z');
   refused(t.c, k);
   k = c_to_p(t);
   k.ref_index = t.p_id + 1000;
@@ -384,4 +385,41 @@ TEST_CASE("adding a foreign key moves the parent's version") {
   REQUIRE(sm3::create_fkey(db.ss, t.c, c_to_p(t), fk) == 0);
   db.commit();
   CHECK(sm3::cat_table_version(db.ss, t.p) > before);
+}
+
+TEST_CASE("each action and match type of a foreign key loads back") {
+  // Verify the stored letter of each sm_fk_action_t and sm_fk_match_t.
+  // 1. Make one foreign key for each action, on_delete's the next one
+  //    after on_update's, and the match types in turn.
+  // 2. After a restart, each has the actions and the match type given.
+  const sm_fk_action_t actions[] = {SM_FK_NO_ACTION, SM_FK_RESTRICT,
+                                    SM_FK_CASCADE, SM_FK_SET_NULL,
+                                    SM_FK_SET_DEFAULT};
+  const size_t n = std::size(actions);
+  auto given = [&](const pair_t &t, size_t i) {
+    sm3::fkey_rec_t k = c_to_p(t, "fk" + std::to_string(i));
+    k.on_update = actions[i];
+    k.on_delete = actions[(i + 1) % n];
+    k.match = 0 == i % 2 ? SM_FK_MATCH_SIMPLE : SM_FK_MATCH_FULL;
+    return k;
+  };
+  fk_db_t db;
+  db.begin();
+  pair_t t = make_pair(db);
+  for (size_t i = 0; i < n; i++) {
+    uint64_t oid = 0;
+    REQUIRE_MESSAGE(sm3::create_fkey(db.ss, t.c, given(t, i), oid) == 0,
+                    sm1::errmsg());
+  }
+  db.commit();
+  auto c = sm3::cat_get_table(db.reload(), t.c);
+  REQUIRE(c != nullptr);
+  REQUIRE(c->rec.fkeys.size() == n);
+  for (size_t i = 0; i < n; i++) {
+    CAPTURE(i);
+    sm3::fkey_rec_t want = given(t, i);
+    CHECK(c->rec.fkeys[i].on_update == want.on_update);
+    CHECK(c->rec.fkeys[i].on_delete == want.on_delete);
+    CHECK(c->rec.fkeys[i].match == want.match);
+  }
 }

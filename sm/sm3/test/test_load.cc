@@ -78,10 +78,10 @@ public:
     std::vector<int32_t> note = {2};
     REQUIRE(sm3::begin(a, sm1::xctlevel_t::read_committed) == 0);
     REQUIRE(sm3::create_table(a, sm3::nsp_public, "items", cols, items) == 0);
-    REQUIRE(sm3::create_index(a, items, "items_id", by_id, {}, true,
-                              items_id) == 0);
-    REQUIRE(sm3::create_index(a, items, "items_name", by_name, note, false,
-                              items_name) == 0);
+    REQUIRE(sm3::create_index(a, items, "items_id", by_id, items_id,
+                              {.unique = true}) == 0);
+    REQUIRE(sm3::create_index(a, items, "items_name", by_name, items_name,
+                              {.includes = note}) == 0);
     REQUIRE(sm3::commit(a) == 0);
   }
 
@@ -420,12 +420,12 @@ TEST_CASE("a load into an empty table builds its unique tree whole") {
     start(f.a);
     REQUIRE(sm3::create_table(f.a, sm3::nsp_public, "uitems", cols, table) ==
             0);
-    REQUIRE_MESSAGE(sm3::create_index(f.a, table, "uitems_name", key, {}, true,
-                                      tree, false, false, true) == 0,
+    REQUIRE_MESSAGE(sm3::create_index(f.a, table, "uitems_name", key, tree,
+                                      {.unique = true, .tree = true}) == 0,
                     sm1::errmsg());
     REQUIRE(sm3::create_table(f.a, sm3::nsp_public, "other", cols, other) == 0);
-    REQUIRE_MESSAGE(sm3::create_index(f.a, other, "other_name", key, {}, true,
-                                      tree2, false, false, true) == 0,
+    REQUIRE_MESSAGE(sm3::create_index(f.a, other, "other_name", key, tree2,
+                                      {.unique = true, .tree = true}) == 0,
                     sm1::errmsg());
     REQUIRE(sm3::commit(f.a) == 0);
 

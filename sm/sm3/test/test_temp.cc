@@ -192,8 +192,9 @@ TEST_CASE("a temporary table writes nothing to the catalog's store") {
   start(db.a, sm1::xctlevel_t::read_committed, true);
   uint64_t t = create(db.a, "t"), ix = 0;
   std::vector<sm3::index_key_spec_t> keys = {{0, false, false, std::nullopt}};
-  REQUIRE_MESSAGE(sm3::create_index(db.a, t, "t_i", keys, {}, true, ix) == 0,
-                  sm1::errmsg());
+  REQUIRE_MESSAGE(
+      sm3::create_index(db.a, t, "t_i", keys, ix, {.unique = true}) == 0,
+      sm1::errmsg());
   insert(db.a, t, 1);
   finish(db.a);
 
@@ -263,7 +264,7 @@ TEST_CASE("a temporary name is taken once in its session") {
   start(db.a);
   uint64_t t = create(db.a, "t"), ix = 0, oid = 0;
   std::vector<sm3::index_key_spec_t> keys = {{0, false, false, std::nullopt}};
-  REQUIRE(sm3::create_index(db.a, t, "t_i", keys, {}, false, ix) == 0);
+  REQUIRE(sm3::create_index(db.a, t, "t_i", keys, ix) == 0);
   finish(db.a);
 
   start(db.a);
@@ -273,7 +274,7 @@ TEST_CASE("a temporary name is taken once in its session") {
   CHECK(sm1::errnum() == sm1::SM_ERR_DUPKEY);
   CHECK(sm3::create_temp_table(db.a, "t_i", cols, oid) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_DUPKEY);
-  CHECK(sm3::create_index(db.a, t, "t", keys, {}, false, oid) == -1);
+  CHECK(sm3::create_index(db.a, t, "t", keys, oid) == -1);
   CHECK(sm1::errnum() == sm1::SM_ERR_DUPKEY);
   CHECK(sm3::create_table(db.a, sm3::nsp_public, "t", cols, oid) == 0);
   finish(db.a);
@@ -298,8 +299,9 @@ TEST_CASE("an index on a temporary table is built at once, in the session") {
 
   start(db.a);
   std::vector<sm3::index_key_spec_t> keys = {{0, false, false, std::nullopt}};
-  REQUIRE_MESSAGE(sm3::create_index(db.a, t, "t_i", keys, {}, true, ix) == 0,
-                  sm1::errmsg());
+  REQUIRE_MESSAGE(
+      sm3::create_index(db.a, t, "t_i", keys, ix, {.unique = true}) == 0,
+      sm1::errmsg());
   CHECK(sm3::cat_get_index_state(db.a, ix).state == sm3::index_state_t::valid);
   CHECK(count_index(db.a, t, ix) == 3);
   finish(db.a);

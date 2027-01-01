@@ -308,7 +308,7 @@ TEST_CASE("a table's columns and indexes each have a key of their own") {
   std::vector<sm3::index_key_spec_t> on_id = {{0, false, false, std::nullopt}};
   REQUIRE(sm3::add_column(ss, t, {"extra", sm2::type_int4.code, -1, false},
                           std::nullopt) == 0);
-  REQUIRE(sm3::create_index(ss, t, "orders_id", on_id, {}, false, x) == 0);
+  REQUIRE(sm3::create_index(ss, t, "orders_id", on_id, x) == 0);
   CHECK(count_keys(s, sm3::kind_t::column) == 4);
   CHECK(count_keys(s, sm3::kind_t::index) == 1);
 

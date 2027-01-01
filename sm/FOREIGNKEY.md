@@ -192,8 +192,8 @@ struct sm_fkey_def_t {
     uint64_t             ref_index;   /* its unique index on ref_columns */
     std::vector<int32_t> columns;     /* the child's, 0-based places */
     std::vector<int32_t> ref_columns; /* the parent's, pair by pair */
-    char                 on_update, on_delete; /* 'a','r','c','n','d' */
-    char                 match;                /* 's', 'f' */
+    sm_fk_action_t       on_update, on_delete; /* sm_catalog.h */
+    sm_fk_match_t        match;
     bool                 deferrable, deferred;
     bool                 validated;
     std::string          host;        /* the host's: operators, ... */

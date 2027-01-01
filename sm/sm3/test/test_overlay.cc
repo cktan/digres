@@ -209,7 +209,7 @@ TEST_CASE("a collation made in a transaction serves its DDL at once") {
         {"s", sm2::type_text.code, -1, false}};
     REQUIRE(sm3::create_table(db.a, sm3::nsp_public, "w", cols, t) == 0);
     std::vector<sm3::index_key_spec_t> keys = {{0, false, false, ci}};
-    REQUIRE(sm3::create_index(db.a, t, "w_s", keys, {}, false, ix) == 0);
+    REQUIRE(sm3::create_index(db.a, t, "w_s", keys, ix) == 0);
     auto def = sm3::cat_get_table(db.a, t);
     REQUIRE(def->indexes.size() == 1);
     CHECK(def->indexes[0].key[0].collation != nullptr);
@@ -255,7 +255,7 @@ TEST_CASE("an index is found by name and oid as the session sees it") {
   begin(db.a);
   uint64_t t = create(db.a, "x"), ix = 0, table = 0, index = 0;
   std::vector<sm3::index_key_spec_t> keys = {{0, false, false, std::nullopt}};
-  REQUIRE(sm3::create_index(db.a, t, "x_i", keys, {}, false, ix) == 0);
+  REQUIRE(sm3::create_index(db.a, t, "x_i", keys, ix) == 0);
   CHECK(sm3::cat_get_index(db.a, sm3::nsp_public, "x_i", table, index));
   CHECK(table == t);
   CHECK(index == ix);

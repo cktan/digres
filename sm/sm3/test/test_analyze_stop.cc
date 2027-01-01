@@ -126,17 +126,18 @@ public:
     uint64_t oid = 0, ix = 0;
     REQUIRE(sm3::begin(ss, sm1::xctlevel_t::read_committed) == 0);
     REQUIRE(sm3::create_table(ss, sm3::nsp_public, name, cols, oid,
-                              column_store) == 0);
+                              {.column_store = column_store}) == 0);
     if (keyed) {
       std::vector<sm3::index_key_spec_t> on_a = {
           {0, false, false, std::nullopt}};
       std::vector<sm3::index_key_spec_t> expr = {
           {-1, false, false, std::nullopt, sm2::type_int4.code, -1}};
       std::vector<int32_t> reads = {0};
-      REQUIRE(sm3::create_index(ss, oid, "k_pkey", on_a, {}, true, ix, true,
-                                true) == 0);
-      REQUIRE(sm3::create_index(ss, oid, "k_mod10", expr, {}, false, "mod10",
-                                reads, ix) == 0);
+      REQUIRE(sm3::create_index(
+                  ss, oid, "k_pkey", on_a, ix,
+                  {.unique = true, .primary = true, .constraint = true}) == 0);
+      REQUIRE(sm3::create_index(ss, oid, "k_mod10", expr, ix,
+                                {.eval = "mod10", .reads = reads}) == 0);
     }
     REQUIRE(sm3::commit(ss) == 0);
     return oid;

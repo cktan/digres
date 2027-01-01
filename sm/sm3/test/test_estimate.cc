@@ -215,7 +215,7 @@ TEST_CASE("tbl_analyze records each column's statistics and the sizes") {
   REQUIRE(sm3::begin(ss, sm1::xctlevel_t::read_committed) == 0);
   REQUIRE(sm3::create_table(ss, sm3::nsp_public, "t", cols, oid) == 0);
   std::vector<sm3::index_key_spec_t> keys = {{0, false, false, std::nullopt}};
-  REQUIRE(sm3::create_index(ss, oid, "t_a", keys, {}, false, ix) == 0);
+  REQUIRE(sm3::create_index(ss, oid, "t_a", keys, ix) == 0);
   sm3::table_t *t = nullptr;
   REQUIRE(sm3::tbl_open(ss, oid, sm1::SM_LOCKMODE_IX, t) == 0);
   std::vector<std::string> words;
@@ -384,10 +384,10 @@ TEST_CASE("tbl_analyze asks the evaluator of partial and expression indexes") {
   std::vector<int32_t> reads = {0};
   REQUIRE(sm3::begin(ss, sm1::xctlevel_t::read_committed) == 0);
   REQUIRE(sm3::create_table(ss, sm3::nsp_public, "t", cols, oid) == 0);
-  REQUIRE(sm3::create_index(ss, oid, "t_even", on_a, {}, false, "even", reads,
-                            even) == 0);
-  REQUIRE(sm3::create_index(ss, oid, "t_mod10", expr, {}, false, "mod10", reads,
-                            mod10) == 0);
+  REQUIRE(sm3::create_index(ss, oid, "t_even", on_a, even,
+                            {.eval = "even", .reads = reads}) == 0);
+  REQUIRE(sm3::create_index(ss, oid, "t_mod10", expr, mod10,
+                            {.eval = "mod10", .reads = reads}) == 0);
   sm3::table_t *t = nullptr;
   REQUIRE(sm3::tbl_open(ss, oid, sm1::SM_LOCKMODE_IX, t) == 0);
   for (int32_t i = 1; i <= 20000; i++) {

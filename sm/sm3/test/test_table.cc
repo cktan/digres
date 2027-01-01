@@ -118,10 +118,10 @@ public:
     std::vector<int32_t> owner = {2};
     REQUIRE(sm3::begin(a, sm1::xctlevel_t::read_committed) == 0);
     REQUIRE(sm3::create_table(a, sm3::nsp_public, "jobs", cols, jobs) == 0);
-    REQUIRE(sm3::create_index(a, jobs, "jobs_state", by_state, owner, false,
-                              jobs_state) == 0);
-    REQUIRE(sm3::create_index(a, jobs, "jobs_id", by_id, {}, true, jobs_id) ==
-            0);
+    REQUIRE(sm3::create_index(a, jobs, "jobs_state", by_state, jobs_state,
+                              {.includes = owner}) == 0);
+    REQUIRE(sm3::create_index(a, jobs, "jobs_id", by_id, jobs_id,
+                              {.unique = true}) == 0);
     REQUIRE(sm3::commit(a) == 0);
   }
 
@@ -1020,7 +1020,7 @@ TEST_CASE("set_identity makes a filled NOT NULL column an identity column") {
                                {"g", sm2::type_int8.code, -1, false},
                                std::nullopt));
   REQUIRE(0 == sm3::create_sequence(f.a, sm3::nsp_public, "s", 1, 1, seq));
-  CHECK(-1 == sm3::set_identity(f.a, f.jobs, "g", 'a', seq));
+  CHECK(-1 == sm3::set_identity(f.a, f.jobs, "g", SM_IDENTITY_ALWAYS, seq));
   CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
 
   t = f.write(f.a);
@@ -1032,18 +1032,19 @@ TEST_CASE("set_identity makes a filled NOT NULL column an identity column") {
   REQUIRE_MESSAGE(0 == sm3::tbl_update(t, r1, v, some), sm1::errmsg());
   sm3::tbl_close(t);
   REQUIRE(0 == sm3::set_not_null(f.a, f.jobs, "g"));
-  REQUIRE_MESSAGE(0 == sm3::set_identity(f.a, f.jobs, "g", 'a', seq),
-                  sm1::errmsg());
+  REQUIRE_MESSAGE(
+      0 == sm3::set_identity(f.a, f.jobs, "g", SM_IDENTITY_ALWAYS, seq),
+      sm1::errmsg());
   t = f.write(f.a);
-  CHECK('a' == sm3::tbl_def(t).columns[3].identity);
+  CHECK(SM_IDENTITY_ALWAYS == sm3::tbl_def(t).columns[3].identity);
   CHECK(seq == sm3::tbl_def(t).columns[3].identity_seq);
   sm3::tbl_close(t);
   CHECK(-1 == sm3::own_sequence(f.a, seq, 0, -1));
   CHECK(sm1::SM_ERR_INUSE == sm1::errnum());
 
-  CHECK(-1 == sm3::set_identity(f.a, f.jobs, "g", 'a', seq));
+  CHECK(-1 == sm3::set_identity(f.a, f.jobs, "g", SM_IDENTITY_ALWAYS, seq));
   CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
-  CHECK(-1 == sm3::set_identity(f.a, f.jobs, "nope", 'a', seq));
+  CHECK(-1 == sm3::set_identity(f.a, f.jobs, "nope", SM_IDENTITY_ALWAYS, seq));
   CHECK(sm1::SM_ERR_NOTFOUND == sm1::errnum());
   REQUIRE(0 == sm3::commit(f.a));
 }
@@ -1062,7 +1063,7 @@ TEST_CASE("a generated column keeps its kind and the columns it reads") {
   //    would read a generated column is SM_ERR_INVALID.
   // 7. A generated column dropped keeps no kind and no reads.
   jobs_t f;
-  auto col = [](std::string name, uint8_t code, char kind,
+  auto col = [](std::string name, uint8_t code, sm_generated_t kind,
                 std::vector<int32_t> reads) {
     sm3::column_spec_t c{name, code, -1, false};
     if (kind != 0) {
@@ -1073,10 +1074,10 @@ TEST_CASE("a generated column keeps its kind and the columns it reads") {
     return c;
   };
   std::vector<sm3::column_spec_t> cols = {
-      col("a", sm2::type_int4.code, 0, {}),
-      col("b", sm2::type_int4.code, 0, {}),
-      col("g", sm2::type_int8.code, 's', {0, 1}),
-      col("v", sm2::type_text.code, 'v', {0})};
+      col("a", sm2::type_int4.code, SM_GENERATED_NONE, {}),
+      col("b", sm2::type_int4.code, SM_GENERATED_NONE, {}),
+      col("g", sm2::type_int8.code, SM_GENERATED_STORED, {0, 1}),
+      col("v", sm2::type_text.code, SM_GENERATED_VIRTUAL, {0})};
   uint64_t gt = 0;
   start(f.a);
   REQUIRE_MESSAGE(0 == sm3::create_table(f.a, sm3::nsp_public, "gt", cols, gt),
@@ -1087,25 +1088,26 @@ TEST_CASE("a generated column keeps its kind and the columns it reads") {
   {
     sm3::table_rec_t rec;
     REQUIRE(0 == sm3::cat_get_table_rec(f.a, gt, rec));
-    CHECK('s' == rec.columns[2].generated);
+    CHECK(SM_GENERATED_STORED == rec.columns[2].generated);
     CHECK(std::vector<int32_t>{0, 1} == rec.columns[2].generated_reads);
-    CHECK('v' == rec.columns[3].generated);
+    CHECK(SM_GENERATED_VIRTUAL == rec.columns[3].generated);
     CHECK(std::vector<int32_t>{0} == rec.columns[3].generated_reads);
     CHECK(0 == rec.columns[0].generated);
   }
 
   uint64_t bad = 0;
-  for (auto bad_cols : {std::vector<sm3::column_spec_t>{
-                            col("a", sm2::type_int4.code, 0, {}),
-                            col("v", sm2::type_int4.code, 'v', {0})},
-                        std::vector<sm3::column_spec_t>{
-                            col("a", sm2::type_int4.code, 's', {0})},
-                        std::vector<sm3::column_spec_t>{
-                            col("a", sm2::type_int4.code, 's', {}),
-                            col("b", sm2::type_int4.code, 's', {0})},
-                        std::vector<sm3::column_spec_t>{
-                            col("a", sm2::type_int4.code, 's', {5})}}) {
-    if (bad_cols.size() == 2 && bad_cols[1].generated == 'v') {
+  for (auto bad_cols :
+       {std::vector<sm3::column_spec_t>{
+            col("a", sm2::type_int4.code, SM_GENERATED_NONE, {}),
+            col("v", sm2::type_int4.code, SM_GENERATED_VIRTUAL, {0})},
+        std::vector<sm3::column_spec_t>{
+            col("a", sm2::type_int4.code, SM_GENERATED_STORED, {0})},
+        std::vector<sm3::column_spec_t>{
+            col("a", sm2::type_int4.code, SM_GENERATED_STORED, {}),
+            col("b", sm2::type_int4.code, SM_GENERATED_STORED, {0})},
+        std::vector<sm3::column_spec_t>{
+            col("a", sm2::type_int4.code, SM_GENERATED_STORED, {5})}}) {
+    if (bad_cols.size() == 2 && bad_cols[1].generated == SM_GENERATED_VIRTUAL) {
       bad_cols[1].not_null = true;
     }
     CHECK(-1 == sm3::create_table(f.a, sm3::nsp_public, "bad", bad_cols, bad));
@@ -1118,7 +1120,7 @@ TEST_CASE("a generated column keeps its kind and the columns it reads") {
   CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
   std::vector<sm3::index_key_spec_t> on_v = {{3, false, false, std::nullopt}};
   uint64_t ix = 0;
-  CHECK(-1 == sm3::create_index(f.a, gt, "gt_v", on_v, {}, false, ix));
+  CHECK(-1 == sm3::create_index(f.a, gt, "gt_v", on_v, ix));
   CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
 
   CHECK(-1 == sm3::drop_column(f.a, gt, "a"));
@@ -1131,7 +1133,8 @@ TEST_CASE("a generated column keeps its kind and the columns it reads") {
   CHECK(sm3::column_use_t::generated == use);
   CHECK("g" == by);
 
-  sm3::column_spec_t w = col("w", sm2::type_int4.code, 'v', {1});
+  sm3::column_spec_t w =
+      col("w", sm2::type_int4.code, SM_GENERATED_VIRTUAL, {1});
   std::string four(4, '\0');
   CHECK(-1 == sm3::add_column(f.a, gt, w, four));
   CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
@@ -1139,14 +1142,18 @@ TEST_CASE("a generated column keeps its kind and the columns it reads") {
                   sm1::errmsg());
 
   // set_generated makes a plain column generated, once.
-  REQUIRE(0 == sm3::add_column(f.a, gt, col("p", sm2::type_int4.code, 0, {}),
-                               std::nullopt));
+  REQUIRE(0 ==
+          sm3::add_column(f.a, gt,
+                          col("p", sm2::type_int4.code, SM_GENERATED_NONE, {}),
+                          std::nullopt));
   const int32_t on_a[] = {0}, on_g[] = {2};
-  REQUIRE_MESSAGE(0 == sm3::set_generated(f.a, gt, "p", 's', "e", on_a),
-                  sm1::errmsg());
-  CHECK(-1 == sm3::set_generated(f.a, gt, "p", 's', "e", on_a));
+  REQUIRE_MESSAGE(
+      0 == sm3::set_generated(f.a, gt, "p", SM_GENERATED_STORED, "e", on_a),
+      sm1::errmsg());
+  CHECK(-1 == sm3::set_generated(f.a, gt, "p", SM_GENERATED_STORED, "e", on_a));
   CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
-  CHECK(-1 == sm3::set_generated(f.a, gt, "b", 'v', "e", on_g));
+  CHECK(-1 ==
+        sm3::set_generated(f.a, gt, "b", SM_GENERATED_VIRTUAL, "e", on_g));
   CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
 
   // A generated column dropped keeps no kind.
@@ -1272,15 +1279,18 @@ TEST_CASE("drop_not_null and set_default change a column's record") {
   std::vector<sm3::index_key_spec_t> on_k = {{0, false, false, std::nullopt}};
   uint64_t keyed = 0, pk = 0, seq = 0;
   REQUIRE(0 == sm3::create_table(f.a, sm3::nsp_public, "keyed", cols, keyed));
-  REQUIRE_MESSAGE(0 == sm3::create_index(f.a, keyed, "keyed_pkey", on_k, {},
-                                         true, pk, true, true),
-                  sm1::errmsg());
+  REQUIRE_MESSAGE(
+      0 == sm3::create_index(
+               f.a, keyed, "keyed_pkey", on_k, pk,
+               {.unique = true, .primary = true, .constraint = true}),
+      sm1::errmsg());
   CHECK(-1 == sm3::drop_not_null(f.a, keyed, "k"));
   CHECK(sm1::SM_ERR_INUSE == sm1::errnum());
 
   REQUIRE(0 == sm3::create_sequence(f.a, sm3::nsp_public, "s", 1, 1, seq));
-  REQUIRE_MESSAGE(0 == sm3::set_identity(f.a, keyed, "g", 'a', seq),
-                  sm1::errmsg());
+  REQUIRE_MESSAGE(
+      0 == sm3::set_identity(f.a, keyed, "g", SM_IDENTITY_ALWAYS, seq),
+      sm1::errmsg());
   CHECK(-1 == sm3::drop_not_null(f.a, keyed, "g"));
   CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
   CHECK(-1 == sm3::set_default(f.a, keyed, "g", "1"));
@@ -1402,8 +1412,8 @@ TEST_CASE("a cursor outlives the commit of a dropped index") {
     std::vector<sm3::column_spec_t> cols = {
         {"k", sm2::type_int4.code, -1, true}};
     REQUIRE(0 == sm3::create_table(f.a, sm3::nsp_public, "other", cols, other));
-    REQUIRE_MESSAGE(0 == sm3::create_index(f.a, other, "other_ix", keys, {},
-                                           false, ix, false, false, tree),
+    REQUIRE_MESSAGE(0 == sm3::create_index(f.a, other, "other_ix", keys, ix,
+                                           {.tree = tree}),
                     sm1::errmsg());
     REQUIRE(0 == sm3::commit(f.a));
 
@@ -1500,8 +1510,8 @@ TEST_CASE("while an index is pending, rows it has not reached are written") {
       {2, false, false, std::nullopt}};
   uint64_t jobs_owner = 0;
   start(f.a);
-  REQUIRE(sm3::create_index(f.a, f.jobs, "jobs_owner", by_owner, {}, false,
-                            jobs_owner) == 0);
+  REQUIRE(sm3::create_index(f.a, f.jobs, "jobs_owner", by_owner, jobs_owner) ==
+          0);
   REQUIRE(sm3::commit(f.a) == 0);
 
   start(f.a);
@@ -1547,8 +1557,8 @@ TEST_CASE("a failed index is not maintained, and cannot be scanned") {
       {2, false, false, std::nullopt}};
   uint64_t owner_u = 0;
   start(f.a);
-  REQUIRE(sm3::create_index(f.a, f.jobs, "jobs_owner_u", by_owner, {}, true,
-                            owner_u) == 0);
+  REQUIRE(sm3::create_index(f.a, f.jobs, "jobs_owner_u", by_owner, owner_u,
+                            {.unique = true}) == 0);
   REQUIRE(sm3::set_index_state(f.a, f.jobs, owner_u,
                                sm3::index_state_t::failed) == 0);
   REQUIRE(sm3::commit(f.a) == 0);
@@ -1576,8 +1586,8 @@ uint64_t late_index(jobs_t &f, bool unique = false) {
       {2, false, false, std::nullopt}};
   uint64_t oid = 0;
   start(f.a);
-  REQUIRE(sm3::create_index(f.a, f.jobs, "jobs_owner", by_owner, {}, unique,
-                            oid) == 0);
+  REQUIRE(sm3::create_index(f.a, f.jobs, "jobs_owner", by_owner, oid,
+                            {.unique = unique}) == 0);
   REQUIRE(sm3::commit(f.a) == 0);
   return oid;
 }
@@ -1838,11 +1848,11 @@ TEST_CASE("an index made in its table's transaction is filled at once") {
     put(t, 2, "free", "b");
     put(t, 3, "done", "c");
     sm3::tbl_close(t);
-    REQUIRE_MESSAGE(sm3::create_index(f.a, tasks, "tasks_owner", by_owner, {},
-                                      true, tasks_owner) == 0,
+    REQUIRE_MESSAGE(sm3::create_index(f.a, tasks, "tasks_owner", by_owner,
+                                      tasks_owner, {.unique = true}) == 0,
                     sm1::errmsg());
-    CHECK(sm3::create_index(f.a, tasks, "tasks_state", by_state, {}, true,
-                            tasks_state) == -1);
+    CHECK(sm3::create_index(f.a, tasks, "tasks_state", by_state, tasks_state,
+                            {.unique = true}) == -1);
     CHECK(sm1::errnum() == sm1::SM_ERR_DUPKEY);
   }
   for (sm1::xctlevel_t level : all_levels) {
@@ -1862,8 +1872,8 @@ TEST_CASE("an index made in its table's transaction is filled at once") {
     put(t, 1, "free", "a");
     put(t, 2, "free", "b");
     sm3::tbl_close(t);
-    REQUIRE(sm3::create_index(f.a, tasks, "tasks_owner", by_owner, {}, true,
-                              tasks_owner) == 0);
+    REQUIRE(sm3::create_index(f.a, tasks, "tasks_owner", by_owner, tasks_owner,
+                              {.unique = true}) == 0);
     REQUIRE(sm3::tbl_open(f.a, tasks, sm1::SM_LOCKMODE_IX, t) == 0);
     CHECK(sm3::tbl_index_state(t, sm3::tbl_def(t).indexes[0].oid) ==
           sm3::index_state_t::valid);
@@ -2240,8 +2250,7 @@ TEST_CASE("an index is usable by its state, and by who made it valid") {
       {1, false, false, std::nullopt}};
   uint64_t bad = 0;
   start(f.b);
-  REQUIRE(sm3::create_index(f.b, f.jobs, "jobs_state2", by_state, {}, false,
-                            bad) == 0);
+  REQUIRE(sm3::create_index(f.b, f.jobs, "jobs_state2", by_state, bad) == 0);
   REQUIRE(sm3::set_index_state(f.b, f.jobs, bad, sm3::index_state_t::failed) ==
           0);
   t = f.write(f.b);
@@ -2266,7 +2275,7 @@ TEST_CASE("an index is usable by its state, and by who made it valid") {
     REQUIRE(sm3::tbl_open(g.a, tasks, sm1::SM_LOCKMODE_IX, t) == 0);
     put(t, 1, "free", "a");
     sm3::tbl_close(t);
-    REQUIRE(sm3::create_index(g.a, tasks, "tasks_owner", by_owner, {}, false,
+    REQUIRE(sm3::create_index(g.a, tasks, "tasks_owner", by_owner,
                               tasks_owner) == 0);
     REQUIRE(sm3::tbl_open(g.a, tasks, sm1::SM_LOCKMODE_IX, t) == 0);
     CHECK(sm3::tbl_index_usable(t, tasks_owner));
@@ -2309,7 +2318,8 @@ uint64_t late_on(jobs_t &f, const std::string &name, int32_t att,
   std::vector<sm3::index_key_spec_t> key = {{att, false, false, std::nullopt}};
   uint64_t oid = 0;
   start(f.a);
-  REQUIRE(sm3::create_index(f.a, f.jobs, name, key, {}, unique, oid) == 0);
+  REQUIRE(sm3::create_index(f.a, f.jobs, name, key, oid, {.unique = unique}) ==
+          0);
   REQUIRE(sm3::commit(f.a) == 0);
   return oid;
 }
@@ -2780,9 +2790,10 @@ uint64_t late_eval(jobs_t &f, const std::string &name, const std::string &blob,
                    std::vector<int32_t> reads, bool unique = false) {
   uint64_t oid = 0;
   start(f.a);
-  REQUIRE_MESSAGE(sm3::create_index(f.a, f.jobs, name, keys, {}, unique, blob,
-                                    reads, oid) == 0,
-                  sm1::errmsg());
+  REQUIRE_MESSAGE(
+      sm3::create_index(f.a, f.jobs, name, keys, oid,
+                        {.unique = unique, .eval = blob, .reads = reads}) == 0,
+      sm1::errmsg());
   REQUIRE(sm3::commit(f.a) == 0);
   return oid;
 }
@@ -3002,9 +3013,10 @@ TEST_CASE("an evaluated index is built in the background, and inline") {
   put(t, 2, "free", "Eve");
   put(t, 3, "free", std::nullopt);
   sm3::tbl_close(t);
-  REQUIRE_MESSAGE(sm3::create_index(f.a, tasks, "tasks_lower", by_lower_key, {},
-                                    true, "lower", {{2}}, tasks_lower) == 0,
-                  sm1::errmsg());
+  REQUIRE_MESSAGE(
+      sm3::create_index(f.a, tasks, "tasks_lower", by_lower_key, tasks_lower,
+                        {.unique = true, .eval = "lower", .reads = {{2}}}) == 0,
+      sm1::errmsg());
   REQUIRE(sm3::tbl_open(f.a, tasks, sm1::SM_LOCKMODE_IX, t) == 0);
   CHECK(sm3::tbl_index_state(t, sm3::tbl_def(t).indexes[0].oid) ==
         sm3::index_state_t::valid);

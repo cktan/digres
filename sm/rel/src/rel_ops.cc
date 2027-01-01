@@ -714,8 +714,9 @@ static void create_primary_key(session_ctx_t *s, uint64_t oid,
     keys.push_back({att, false, false, 0, -1});
   }
   uint64_t index = 0;
-  if (sm_cat_create_index(s->session, oid, (name + "_pkey").c_str(), keys, {},
-                          true, "", {}, &index, true, true) != 0) {
+  if (sm_cat_create_index(
+          s->session, oid, (name + "_pkey").c_str(), keys, &index,
+          {.unique = true, .primary = true, .constraint = true}) != 0) {
     panic_sm_error(op);
   }
 }
@@ -919,14 +920,15 @@ static Janet table_create(int32_t argc, Janet *argv, bool temp) {
   std::vector<sm_column_spec_t> specs;
   for (const col_def_t &c : columns) {
     specs.push_back({c.name.c_str(), c.type_code, c.typmod, c.not_null,
-                     c.default_expr ? c.default_expr->c_str() : nullptr, 0, 0,
+                     c.default_expr ? c.default_expr->c_str() : nullptr,
+                     SM_IDENTITY_NONE, 0,
                      c.on_update_expr ? c.on_update_expr->c_str() : nullptr});
   }
   uint64_t oid = 0;
   int rc =
       temp ? sm_cat_create_temp_table(s->session, tbl_name.c_str(), specs, &oid)
            : sm_cat_create_table(s->session, nspoid, tbl_name.c_str(), specs,
-                                 &oid, column_store);
+                                 &oid, {.column_store = column_store});
   if (rc != 0) {
     panic_sm_error(op);
   }
@@ -1485,8 +1487,12 @@ static Janet cfun_index_create(int32_t argc, Janet *argv) {
   }
   uint64_t oid = 0;
   if (sm_cat_create_index(s->session, p_tdef->def->oid, idx_name.c_str(), keys,
-                          includes, idef.unique, format_index_eval(ev), reads,
-                          &oid, false, false, tree) != 0) {
+                          &oid,
+                          {.unique = idef.unique,
+                           .tree = tree,
+                           .includes = includes,
+                           .eval = format_index_eval(ev),
+                           .reads = reads}) != 0) {
     panic_sm_error("index-create");
   }
   return janet_wrap_nil();
@@ -1690,30 +1696,30 @@ static Janet cfun_index_drop(int32_t argc, Janet *argv) {
 }
 
 /* The action fkey-create's :on-delete or :on-update names, as sm keeps it. */
-static char fkey_action(const std::string &name) {
+static sm_fk_action_t fkey_action(const std::string &name) {
   if (name == "no-action")
-    return 'a';
+    return SM_FK_NO_ACTION;
   if (name == "restrict")
-    return 'r';
+    return SM_FK_RESTRICT;
   if (name == "cascade")
-    return 'c';
+    return SM_FK_CASCADE;
   if (name == "set-null")
-    return 'n';
+    return SM_FK_SET_NULL;
   if (name == "set-default")
-    return 'd';
+    return SM_FK_SET_DEFAULT;
   janet_panicf("fkey-create: no action '%s'", name.c_str());
 }
 
 /* An action as fkeys prints it. */
-static const char *fkey_action_name(char a) {
+static const char *fkey_action_name(sm_fk_action_t a) {
   switch (a) {
-  case 'r':
+  case SM_FK_RESTRICT:
     return "restrict";
-  case 'c':
+  case SM_FK_CASCADE:
     return "cascade";
-  case 'n':
+  case SM_FK_SET_NULL:
     return "set-null";
-  case 'd':
+  case SM_FK_SET_DEFAULT:
     return "set-default";
   default:
     return "no-action";
@@ -1780,7 +1786,8 @@ static Janet cfun_fkey_create(int32_t argc, Janet *argv) {
       } else if (kw == "on-update") {
         def.on_update = fkey_action(identifier_of(v));
       } else if (kw == "match") {
-        def.match = identifier_of(v) == "full" ? 'f' : 's';
+        def.match =
+            identifier_of(v) == "full" ? SM_FK_MATCH_FULL : SM_FK_MATCH_SIMPLE;
       } else if (kw == "not-valid") {
         def.validated = !janet_truthy(v);
       } else {
@@ -1950,8 +1957,9 @@ static Janet cfun_fkeys(int32_t argc, Janet *argv) {
                      janet_ckeywordv(fkey_action_name(f.on_delete)));
     janet_struct_put(st, janet_ckeywordv("on-update"),
                      janet_ckeywordv(fkey_action_name(f.on_update)));
-    janet_struct_put(st, janet_ckeywordv("match"),
-                     janet_ckeywordv(f.match == 'f' ? "full" : "simple"));
+    janet_struct_put(
+        st, janet_ckeywordv("match"),
+        janet_ckeywordv(f.match == SM_FK_MATCH_FULL ? "full" : "simple"));
     janet_struct_put(st, janet_ckeywordv("validated"),
                      janet_wrap_boolean(f.validated));
     out.push_back(janet_wrap_struct(janet_struct_end(st)));

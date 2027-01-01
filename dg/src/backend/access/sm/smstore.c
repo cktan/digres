@@ -107,6 +107,19 @@
 #include "utils/tuplestore.h"
 #include "utils/typcache.h"
 
+/* sm's kinds are cast from and to PostgreSQL's letters (sm_catalog.h). */
+static_assert(SM_IDENTITY_ALWAYS == ATTRIBUTE_IDENTITY_ALWAYS &&
+              SM_IDENTITY_BY_DEFAULT == ATTRIBUTE_IDENTITY_BY_DEFAULT);
+static_assert(SM_GENERATED_STORED == ATTRIBUTE_GENERATED_STORED &&
+              SM_GENERATED_VIRTUAL == ATTRIBUTE_GENERATED_VIRTUAL);
+static_assert(SM_FK_NO_ACTION == FKCONSTR_ACTION_NOACTION &&
+              SM_FK_RESTRICT == FKCONSTR_ACTION_RESTRICT &&
+              SM_FK_CASCADE == FKCONSTR_ACTION_CASCADE &&
+              SM_FK_SET_NULL == FKCONSTR_ACTION_SETNULL &&
+              SM_FK_SET_DEFAULT == FKCONSTR_ACTION_SETDEFAULT);
+static_assert(SM_FK_MATCH_SIMPLE == FKCONSTR_MATCH_SIMPLE &&
+              SM_FK_MATCH_FULL == FKCONSTR_MATCH_FULL);
+
 /* Whether this session's PostgreSQL transaction has begun an sm one. */
 static thread_local /*LOCAL*/ bool sm_xact_open = false;
 
@@ -2495,8 +2508,8 @@ static void set_generated(Oid relid, ColumnDef *col,
   const char *bin = nodeToString(expr);
 
   if (0 != waiting([&] {
-        return sm_cat_set_generated(s, relid, col->colname, col->generated, bin,
-                                    reads);
+        return sm_cat_set_generated(s, relid, col->colname,
+                                    (sm_generated_t)col->generated, bin, reads);
       }))
     sm_error("make a generated column");
   forget_table(relid);
@@ -2574,7 +2587,7 @@ ObjectAddress smstore_create_table(CreateStmt *stmt) {
      * analysis; sm makes the column own it as it makes the table.
      */
     if (col->identity != 0) {
-      columns.back().identity = col->identity;
+      columns.back().identity = (sm_identity_t)col->identity;
       columns.back().identity_seq =
           RangeVarGetRelid(col->identitySequence, NoLock, false);
     }
@@ -2583,12 +2596,14 @@ ObjectAddress smstore_create_table(CreateStmt *stmt) {
                  temp ? PG_TEMP_NAMESPACE : nspoid, columns, defs);
   sm_session_t *s = xact_session();
 
+  sm_table_options_t opts = {.column_store = columnar};
+
   /* A temporary table is the session's alone, in no namespace of sm's. */
   if (waiting([&] {
         return temp ? sm_cat_create_temp_table(s, stmt->relation->relname,
-                                               columns, &oid, columnar)
+                                               columns, &oid, opts)
                     : sm_cat_create_table(s, nspoid, stmt->relation->relname,
-                                          columns, &oid, columnar);
+                                          columns, &oid, opts);
       }) != 0) {
     if (sm_errnum() == SM_ERR_DUPKEY)
       ereport(ERROR, (errcode(ERRCODE_DUPLICATE_TABLE),
@@ -5686,7 +5701,8 @@ static bool add_column(Oid relid, const char *relname, ColumnDef *col,
       CommandCounterIncrement();
       s = xact_session();
       if (0 != waiting([&] {
-            return sm_cat_set_identity(s, relid, col->colname, col->identity,
+            return sm_cat_set_identity(s, relid, col->colname,
+                                       (sm_identity_t)col->identity,
                                        identity_seq);
           }))
         sm_error("make a column an identity column");
@@ -7045,9 +7061,9 @@ static void add_fkey(Oid relid, const char *relname, Constraint *con) {
     def.columns.push_back(fkattnum[i] - 1);
     def.ref_columns.push_back(pkattnum[i] - 1);
   }
-  def.on_update = con->fk_upd_action;
-  def.on_delete = con->fk_del_action;
-  def.match = con->fk_matchtype;
+  def.on_update = (sm_fk_action_t)con->fk_upd_action;
+  def.on_delete = (sm_fk_action_t)con->fk_del_action;
+  def.match = (sm_fk_match_t)con->fk_matchtype;
   def.validated = con->initially_valid;
   def.host = fkey_host(&fk);
   relation_close(rel, NoLock);
@@ -9522,9 +9538,14 @@ ObjectAddress smstore_create_index(Oid relid, IndexStmt *stmt) {
   sm_session_t *s = xact_session();
 
   if (waiting([&] {
-        return sm_cat_create_index(s, relid, name, keys, includes, stmt->unique,
-                                   eval, reads, &oid, stmt->primary,
-                                   stmt->isconstraint, tree_kind(stmt));
+        return sm_cat_create_index(s, relid, name, keys, &oid,
+                                   {.unique = stmt->unique,
+                                    .primary = stmt->primary,
+                                    .constraint = stmt->isconstraint,
+                                    .tree = tree_kind(stmt),
+                                    .includes = includes,
+                                    .eval = eval,
+                                    .reads = reads});
       }) != 0) {
     /* A name taken since it was looked up, or a unique key duplicated. */
     if (sm_errnum() == SM_ERR_DUPKEY && !stmt->unique)

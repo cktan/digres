@@ -182,7 +182,8 @@ TEST_CASE("a foreign key and a store find their table through its changes") {
   begin(db.a);
   REQUIRE(sm3::create_table(db.a, sm3::nsp_public, "p", cols, p) == 0);
   std::vector<sm3::index_key_spec_t> keys = {{0, false, false, std::nullopt}};
-  REQUIRE(sm3::create_index(db.a, p, "p_id", keys, {}, true, p_id) == 0);
+  REQUIRE(sm3::create_index(db.a, p, "p_id", keys, p_id, {.unique = true}) ==
+          0);
   REQUIRE(sm3::create_table(db.a, sm3::nsp_public, "c", cols, c) == 0);
   sm3::fkey_rec_t def;
   def.name = "c_id";

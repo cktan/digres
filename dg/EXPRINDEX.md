@@ -118,8 +118,8 @@ Refused by sm, as PostgreSQL does too:
 
 ## 3. What sm has
 
-- `sm_cat_create_index(..., eval, reads, ...)`: `eval` is the
-  host's bytes, `reads` the table columns they read. A key
+- `sm_cat_create_index(..., {.eval = ..., .reads = ...})`: `eval`
+  is the host's bytes, `reads` the table columns they read. A key
   column that is an expression has `attnum = -1` and gives its
   own `type_code` and `typmod`.
 - The evaluator, `sm_index_eval_fn`: given the table and index

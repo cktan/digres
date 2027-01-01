@@ -3260,7 +3260,7 @@ int sm_tbl_stats(sm_session_t *session, uint64_t oid,
 int sm_cat_create_table(sm_session_t *session, uint64_t nspoid,
                         const char *name,
                         const std::vector<sm_column_spec_t> &columns,
-                        uint64_t *oid, bool column_store) {
+                        uint64_t *oid, const sm_table_options_t &opts) {
   return guard(session, [&] {
     if (!oid) {
       return null_arg("sm_cat_create_table", "oid");
@@ -3278,14 +3278,14 @@ int sm_cat_create_table(sm_session_t *session, uint64_t nspoid,
            c.generated_reads});
     }
     return sm3::create_table(session->sm3, nspoid, name_of(name), cols, *oid,
-                             column_store);
+                             {.column_store = opts.column_store});
   });
 }
 
 /* Create a temporary table in the session's transaction. */
 int sm_cat_create_temp_table(sm_session_t *session, const char *name,
                              const std::vector<sm_column_spec_t> &columns,
-                             uint64_t *oid, bool column_store) {
+                             uint64_t *oid, const sm_table_options_t &opts) {
   return guard(session, [&] {
     if (!oid) {
       return null_arg("sm_cat_create_temp_table", "oid");
@@ -3303,7 +3303,7 @@ int sm_cat_create_temp_table(sm_session_t *session, const char *name,
            c.generated_reads});
     }
     return sm3::create_temp_table(session->sm3, name_of(name), cols, *oid,
-                                  column_store);
+                                  {.column_store = opts.column_store});
   });
 }
 
@@ -3417,7 +3417,7 @@ int sm_cat_drop_not_null(sm_session_t *session, uint64_t oid,
 
 /* Make a column generated in the session's transaction. */
 int sm_cat_set_generated(sm_session_t *session, uint64_t oid, const char *name,
-                         char kind, const char *expr,
+                         sm_generated_t kind, const char *expr,
                          const std::vector<int32_t> &reads) {
   return guard(session, [&] {
     return sm3::set_generated(session->sm3, oid, name_of(name), kind,
@@ -3508,7 +3508,7 @@ bool sm_retype_keeps_values(uint8_t from_code, int32_t from_typmod,
 
 /* Make a column an identity column in the session's transaction. */
 int sm_cat_set_identity(sm_session_t *session, uint64_t oid, const char *name,
-                        char identity, uint64_t seq) {
+                        sm_identity_t identity, uint64_t seq) {
   return guard(session, [&] {
     return sm3::set_identity(session->sm3, oid, name_of(name), identity, seq);
   });
@@ -3524,10 +3524,7 @@ int sm_cat_drop_column(sm_session_t *session, uint64_t oid, const char *name) {
 /* Create an index in the session's transaction. */
 int sm_cat_create_index(sm_session_t *session, uint64_t table, const char *name,
                         const std::vector<sm_index_key_spec_t> &keys,
-                        const std::vector<int32_t> &includes, bool unique,
-                        const std::string &eval,
-                        const std::vector<int32_t> &reads, uint64_t *oid,
-                        bool primary, bool constraint, bool tree) {
+                        uint64_t *oid, const sm_index_options_t &opts) {
   return guard(session, [&] {
     if (!oid) {
       return null_arg("sm_cat_create_index", "oid");
@@ -3537,9 +3534,14 @@ int sm_cat_create_index(sm_session_t *session, uint64_t table, const char *name,
       k.push_back({key.attnum, key.desc, key.nulls_first, std::nullopt,
                    key.type_code, key.typmod});
     }
-    return sm3::create_index(session->sm3, table, name_of(name), k, includes,
-                             unique, eval, reads, *oid, primary, constraint,
-                             tree);
+    return sm3::create_index(session->sm3, table, name_of(name), k, *oid,
+                             {.unique = opts.unique,
+                              .primary = opts.primary,
+                              .constraint = opts.constraint,
+                              .tree = opts.tree,
+                              .includes = opts.includes,
+                              .eval = opts.eval,
+                              .reads = opts.reads});
   });
 }
 

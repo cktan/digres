@@ -103,12 +103,13 @@ public:
     std::vector<int32_t> reads = {1, 2};
     REQUIRE(sm3::begin(a, sm1::xctlevel_t::read_committed) == 0);
     REQUIRE(sm3::create_table(a, sm3::nsp_public, "jobs", cols, jobs) == 0);
-    REQUIRE_MESSAGE(sm3::create_index(a, jobs, "by_state", state, {}, false,
-                                      by_state, false, false, true) == 0,
+    REQUIRE_MESSAGE(sm3::create_index(a, jobs, "by_state", state, by_state,
+                                      {.tree = true}) == 0,
                     sm1::errmsg());
-    REQUIRE_MESSAGE(sm3::create_index(a, jobs, "by_owner", owner, {}, false,
-                                      "free lower", reads, by_owner, false,
-                                      false, true) == 0,
+    REQUIRE_MESSAGE(sm3::create_index(
+                        a, jobs, "by_owner", owner, by_owner,
+                        {.tree = true, .eval = "free lower", .reads = reads}) ==
+                        0,
                     sm1::errmsg());
     REQUIRE(sm3::commit(a) == 0);
   }
@@ -388,9 +389,9 @@ TEST_CASE("tree: made on rows, emptied by a truncate, refused as a pkey") {
   std::vector<sm3::index_key_spec_t> by_id = {{0, false, false, std::nullopt}};
   uint64_t tid = 0;
   REQUIRE(sm3::begin(f.a, sm1::xctlevel_t::read_committed) == 0);
-  REQUIRE_MESSAGE(sm3::create_index(f.a, f.jobs, "by_id", by_id, {}, false, tid,
-                                    false, false, true) == 0,
-                  sm1::errmsg());
+  REQUIRE_MESSAGE(
+      sm3::create_index(f.a, f.jobs, "by_id", by_id, tid, {.tree = true}) == 0,
+      sm1::errmsg());
   REQUIRE(sm3::commit(f.a) == 0);
   f.builder(1, 7);
   REQUIRE_MESSAGE(sm3::builder_wait(f.a, f.jobs, tid) == 0, sm1::errmsg());
@@ -414,8 +415,9 @@ TEST_CASE("tree: made on rows, emptied by a truncate, refused as a pkey") {
 
   REQUIRE(sm3::begin(f.a, sm1::xctlevel_t::read_committed) == 0);
   uint64_t u = 0;
-  CHECK(-1 == sm3::create_index(f.a, f.jobs, "u", by_id, {}, true, u, true,
-                                false, true));
+  CHECK(-1 ==
+        sm3::create_index(f.a, f.jobs, "u", by_id, u,
+                          {.unique = true, .primary = true, .tree = true}));
   CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
   REQUIRE(sm3::abort(f.a) == 0);
 }
@@ -591,8 +593,8 @@ TEST_CASE("tree: a unique tree refuses a key a live row has") {
   std::vector<sm3::index_key_spec_t> owner = {{2, false, false, std::nullopt}};
   uint64_t u = 0;
   REQUIRE(sm3::begin(f.a, sm1::xctlevel_t::read_committed) == 0);
-  REQUIRE_MESSAGE(sm3::create_index(f.a, f.jobs, "u_owner", owner, {}, true, u,
-                                    false, false, true) == 0,
+  REQUIRE_MESSAGE(sm3::create_index(f.a, f.jobs, "u_owner", owner, u,
+                                    {.unique = true, .tree = true}) == 0,
                   sm1::errmsg());
   REQUIRE(sm3::commit(f.a) == 0);
   f.builder(1, 10);
@@ -660,8 +662,8 @@ TEST_CASE("tree: a unique tree waits for the writer of an equal key") {
         {2, false, false, std::nullopt}};
     uint64_t u = 0;
     REQUIRE(sm3::begin(f.a, sm1::xctlevel_t::read_committed) == 0);
-    REQUIRE(sm3::create_index(f.a, f.jobs, "u_owner", owner, {}, true, u, false,
-                              false, true) == 0);
+    REQUIRE(sm3::create_index(f.a, f.jobs, "u_owner", owner, u,
+                              {.unique = true, .tree = true}) == 0);
     REQUIRE(sm3::commit(f.a) == 0);
     f.builder(1, 10);
     REQUIRE_MESSAGE(sm3::builder_wait(f.a, f.jobs, u) == 0, sm1::errmsg());
@@ -718,8 +720,8 @@ TEST_CASE("tree: a unique tree is an ON CONFLICT arbiter") {
   std::vector<sm3::index_key_spec_t> owner = {{2, false, false, std::nullopt}};
   uint64_t u = 0;
   REQUIRE(sm3::begin(f.a, sm1::xctlevel_t::read_committed) == 0);
-  REQUIRE(sm3::create_index(f.a, f.jobs, "u_owner", owner, {}, true, u, false,
-                            false, true) == 0);
+  REQUIRE(sm3::create_index(f.a, f.jobs, "u_owner", owner, u,
+                            {.unique = true, .tree = true}) == 0);
   REQUIRE(sm3::commit(f.a) == 0);
   f.builder(1, 10);
   REQUIRE(sm3::builder_wait(f.a, f.jobs, u) == 0);
@@ -965,8 +967,8 @@ TEST_CASE("tree: a unique tree keeps one live row a key under writers") {
   std::vector<sm3::index_key_spec_t> owner = {{2, false, false, std::nullopt}};
   uint64_t u = 0;
   REQUIRE(sm3::begin(f.a, sm1::xctlevel_t::read_committed) == 0);
-  REQUIRE(sm3::create_index(f.a, f.jobs, "u_owner", owner, {}, true, u, false,
-                            false, true) == 0);
+  REQUIRE(sm3::create_index(f.a, f.jobs, "u_owner", owner, u,
+                            {.unique = true, .tree = true}) == 0);
   REQUIRE(sm3::commit(f.a) == 0);
   f.builder(1, 10);
   REQUIRE(sm3::builder_wait(f.a, f.jobs, u) == 0);
@@ -1316,8 +1318,8 @@ TEST_CASE("tree: an LSM index's rows read in batches keep one iterator, "
   sm3::tbl_close(t);
   REQUIRE(sm3::commit(f.a) == 0);
   REQUIRE(sm3::begin(f.a, sm1::xctlevel_t::read_committed) == 0);
-  REQUIRE_MESSAGE(sm3::create_index(f.a, f.jobs, "by_state_lsm", state, {},
-                                    false, lsm) == 0,
+  REQUIRE_MESSAGE(sm3::create_index(f.a, f.jobs, "by_state_lsm", state, lsm) ==
+                      0,
                   sm1::errmsg());
   REQUIRE(sm3::commit(f.a) == 0);
   // The builder fills the index, which is usable once built.
@@ -1433,8 +1435,10 @@ TEST_CASE("tree: a table rewritten keyed anew keeps its trees") {
   REQUIRE(sm3::begin(f.a, sm1::xctlevel_t::read_committed) == 0);
   std::vector<sm3::index_key_spec_t> by_id = {{0, false, false, std::nullopt}};
   uint64_t pkey = 0;
-  REQUIRE_MESSAGE(sm3::create_index(f.a, f.jobs, "pkey", by_id, {}, true, pkey,
-                                    true, true) == 0,
+  REQUIRE_MESSAGE(sm3::create_index(
+                      f.a, f.jobs, "pkey", by_id, pkey,
+                      {.unique = true, .primary = true, .constraint = true}) ==
+                      0,
                   sm1::errmsg());
   REQUIRE(sm3::commit(f.a) == 0);
   REQUIRE(sm3::begin(f.a, sm1::xctlevel_t::read_committed) == 0);
@@ -1474,9 +1478,9 @@ TEST_CASE("tree: a temporary table's tree") {
                   sm1::errmsg());
   std::vector<sm3::index_key_spec_t> state = {{1, false, false, std::nullopt}};
   uint64_t ts = 0;
-  REQUIRE_MESSAGE(sm3::create_index(f.a, tmp, "tmp_state", state, {}, false, ts,
-                                    false, false, true) == 0,
-                  sm1::errmsg());
+  REQUIRE_MESSAGE(
+      sm3::create_index(f.a, tmp, "tmp_state", state, ts, {.tree = true}) == 0,
+      sm1::errmsg());
   sm3::table_t *t = nullptr;
   REQUIRE(sm3::tbl_open(f.a, tmp, sm1::SM_LOCKMODE_IX, t) == 0);
   uint64_t rid[10];
@@ -1997,8 +2001,8 @@ TEST_CASE("tree: a temporary table's leaf is not queued") {
   REQUIRE(sm3::create_temp_table(f.a, "tmp", cols, tmp) == 0);
   std::vector<sm3::index_key_spec_t> state = {{1, false, false, std::nullopt}};
   uint64_t ts = 0;
-  REQUIRE(sm3::create_index(f.a, tmp, "tmp_state", state, {}, false, ts, false,
-                            false, true) == 0);
+  REQUIRE(sm3::create_index(f.a, tmp, "tmp_state", state, ts, {.tree = true}) ==
+          0);
   sm3::table_t *t = nullptr;
   REQUIRE(sm3::tbl_open(f.a, tmp, sm1::SM_LOCKMODE_IX, t) == 0);
   row_t r(1, "x", "O"), moved(1, "y", "O");
@@ -2557,8 +2561,11 @@ TEST_CASE("tree: an arbiter rechecks its row after waiting for a lock") {
           {2, false, false, std::nullopt}};
       std::vector<int32_t> reads = {1};
       REQUIRE(0 == sm3::begin(f.a, sm1::xctlevel_t::read_committed));
-      REQUIRE(0 == sm3::create_index(f.a, f.jobs, "u_owner", owner, {}, true,
-                                     "free", reads, u, false, false, true));
+      REQUIRE(
+          0 ==
+          sm3::create_index(
+              f.a, f.jobs, "u_owner", owner, u,
+              {.unique = true, .tree = true, .eval = "free", .reads = reads}));
       REQUIRE(0 == sm3::commit(f.a));
       f.builder(1, 10);
       REQUIRE(0 == sm3::builder_wait(f.a, f.jobs, u));

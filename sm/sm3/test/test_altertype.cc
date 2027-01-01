@@ -51,9 +51,10 @@ public:
     std::vector<sm3::index_key_spec_t> by_b = {{1, false, false, std::nullopt}};
     begin();
     REQUIRE(sm3::create_table(s, sm3::nsp_public, "t", cols, t) == 0);
-    REQUIRE(sm3::create_index(s, t, "t_pkey", by_a, {}, true, pkey, true,
-                              true) == 0);
-    REQUIRE(sm3::create_index(s, t, "t_b", by_b, {}, false, by_b_oid) == 0);
+    REQUIRE(sm3::create_index(
+                s, t, "t_pkey", by_a, pkey,
+                {.unique = true, .primary = true, .constraint = true}) == 0);
+    REQUIRE(sm3::create_index(s, t, "t_b", by_b, by_b_oid) == 0);
     REQUIRE(sm3::commit(s) == 0);
   }
 
@@ -327,9 +328,10 @@ TEST_CASE("a duplicate in a unique index names that index and the row") {
   uint64_t u = 0, u_pkey = 0, t_c = 0;
   f.begin();
   REQUIRE(sm3::create_table(f.s, sm3::nsp_public, "u", cols, u) == 0);
-  REQUIRE(sm3::create_index(f.s, u, "u_pkey", by_a, {}, true, u_pkey, true,
-                            true) == 0);
-  REQUIRE(sm3::create_index(f.s, u, "u_c", by_c, {}, true, t_c) == 0);
+  REQUIRE(sm3::create_index(
+              f.s, u, "u_pkey", by_a, u_pkey,
+              {.unique = true, .primary = true, .constraint = true}) == 0);
+  REQUIRE(sm3::create_index(f.s, u, "u_c", by_c, t_c, {.unique = true}) == 0);
   sm3::table_t *x = nullptr;
   REQUIRE(sm3::tbl_open(f.s, u, sm1::SM_LOCKMODE_IX, x) == 0);
   for (int32_t i : {1, 2}) {
@@ -376,7 +378,7 @@ TEST_CASE("a column retyped to one with no collation drops its keys' too") {
                                         "und-u-ks-level2", false, ci) == 0,
                   sm1::errmsg());
   by_b[0].collation = ci;
-  REQUIRE(sm3::create_index(f.s, f.t, "t_bc", by_b, {}, false, bc) == 0);
+  REQUIRE(sm3::create_index(f.s, f.t, "t_bc", by_b, bc) == 0);
   REQUIRE(sm3::commit(f.s) == 0);
   // The collation of t_bc's key in the record s's transaction sees.
   auto key_collation = [&f, bc]() {
@@ -556,8 +558,8 @@ TEST_CASE("a column something would read stale keeps its type") {
   std::vector<sm3::index_key_spec_t> by_b = {{1, false, false, std::nullopt}};
   uint64_t part = 0;
   f.begin();
-  REQUIRE_MESSAGE(sm3::create_index(f.s, f.t, "t_part", by_b, {}, false,
-                                    "c > 0", reads_c, part) == 0,
+  REQUIRE_MESSAGE(sm3::create_index(f.s, f.t, "t_part", by_b, part,
+                                    {.eval = "c > 0", .reads = reads_c}) == 0,
                   sm1::errmsg());
   CHECK(sm3::alter_column_type(f.s, f.t, "c", {sm2::type_int8.code, -1},
                                nullptr) == -1);
