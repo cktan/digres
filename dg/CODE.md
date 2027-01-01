@@ -66,7 +66,8 @@ The import itself is not built yet
   --parse`, the `.sql` files in `test/` alone and in sessions
   (86 files: 81 in 8 sessions, 5 in 2), `initdb`,
   `test/server.sh`, `fx_scan.sh`, `fx_decimal.sh`,
-  `fx_log_cancel.sh`, `colcursor.sh`, `estimate_drift`, the
+  `fx_log_cancel.sh`, `colcursor.sh`, `free_port.sh`,
+  `estimate_drift`, the
   sqllogictest files (66 quick files), and PostgreSQL 18's
   ported regression files (231 files, `make pgregress`). Each
   stage logs `<stage>: PASSED (N s)` to `build/test/stages/`.

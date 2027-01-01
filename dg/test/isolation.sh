@@ -13,7 +13,7 @@
 # is not set. Each spec runs in a database of its own; a step that waits
 # longer than 20 seconds is cancelled, a spec that runs past 180 seconds
 # stopped. The server runs on a data directory initdb makes in
-# build/test/isolation, at port DG_TEST_PORT or one the kernel finds free;
+# build/test/isolation, at port DG_TEST_PORT or one free_port.py gives;
 # DIGRES names the server, build/digres if it is not set. What each spec
 # printed and its diff are in build/test/isolation/SPEC/.
 cd "$(dirname "$0")/.." || exit 1
@@ -22,8 +22,7 @@ cd "$(dirname "$0")/.." || exit 1
 export PATH=$PWD/../ext/pg18.6/install/bin:$PATH
 src=${PG18_SRC:-$PWD/../ext/pg18.6}/src/test/isolation
 work=$PWD/build/test/isolation
-port=${DG_TEST_PORT:-$(python3 -c 'import socket; s = socket.socket()
-s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')}
+port=${DG_TEST_PORT:-$(python3 test/free_port.py)}
 digres=${DIGRES:-build/digres}
 if [ ! -x "$src/pg_isolation_regress" ]; then
   echo "isolation: SKIPPED (no PostgreSQL 18 build in $src; set PG18_SRC)"

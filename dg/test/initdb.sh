@@ -58,8 +58,7 @@ echo "secret" > "$work/pw"
 $initdb -D "$work/named" -U alice --pwfile="$work/pw" -E UTF8 \
   --locale=C.UTF-8 > "$work/named.out" 2>&1 || fail "named run"
 if command -v psql > /dev/null; then
-  port=${DG_TEST_PORT:-$(python3 -c 'import socket; s = socket.socket()
-s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')}
+  port=${DG_TEST_PORT:-$(python3 test/free_port.py)}
   build/digres -D "$work/named" -k "$PWD/$work" -p "$port" \
     > "$work/named.log" 2>&1 &
   server=$!

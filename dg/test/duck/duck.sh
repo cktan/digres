@@ -92,12 +92,8 @@ done
 # files each writes for {TEST_DIR}.
 rm -rf "$dk"
 mkdir -p "$report" "$dk/tmp/pg" "$dk/tmp/dg"
-free_port() {
-  python3 -c 'import socket; s = socket.socket()
-s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
-}
-pg_port=$(free_port)
-dg_port=$(free_port)
+pg_port=$(python3 test/free_port.py)
+dg_port=$(python3 test/free_port.py)
 "$pg18/bin/initdb" -D "$dk/pg" -A trust > "$dk/pg.initdb" 2>&1 ||
   die "PostgreSQL 18's initdb; see $dk/pg.initdb"
 build/digres --init "$dk/dg" > "$dk/dg.initdb" 2>&1 ||

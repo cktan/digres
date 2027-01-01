@@ -17,8 +17,8 @@
 #   SERVER_SERIAL=1 test/server.sh   every check on one server, as before
 #   SERVER_GROUP=N test/server.sh    the group N alone
 # A server listens on 127.0.0.1 and on a socket in build/test/serverN, N the
-# group's number, at port DG_TEST_PORT + N, or if that is not set one the
-# kernel finds free, so runs side by side, by one user or two, do not meet.
+# group's number, at port DG_TEST_PORT + N, or if that is not set one
+# free_port.py gives, so runs side by side, by one user or two, do not meet.
 # Its log and each check's output are left in build/test/serverN/, and the
 # group's output in build/test/serverN.log. Two runs that would share a
 # directory do not run at once: the one that starts second fails at once,
@@ -138,10 +138,8 @@ work=$PWD/build/test/server${SERVER_GROUP:-}
 if [ -n "${DG_TEST_PORT:-}" ]; then
   port=$((DG_TEST_PORT + ${SERVER_GROUP:-0}))
 else
-  # A free port: the kernel's pick for a socket bound to port 0, released
-  # before the server binds it.
-  port=$(python3 -c 'import socket; s = socket.socket()
-s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  # A port that no other program takes before the server binds it.
+  port=$(python3 test/free_port.py)
 fi
 digres=${DIGRES:-build/digres}
 rm -rf "$work"

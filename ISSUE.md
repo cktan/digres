@@ -10103,20 +10103,37 @@ no partitioned table.
 
 ### dg issue 148: a test's server can lose its port before it starts
 
-**In progress (P3), found 2027-01-01 on `d0036fd7`** by a run of
+**Fixed 2027-01-01 (was P3), found on `d0036fd7`** by a run of
 the full suite. Group 3 of `server.sh` failed, and its checks did
 not run: `could not bind IPv4 address "127.0.0.1": Address
 already in use`.
 
-**Cause.** With no `DG_TEST_PORT`, a script of `dg/test` binds
-port 0, takes the port the kernel gives, and releases it. Its
-server binds the port after `initdb`. The kernel gives ports of
-the same range, 32768 to 60999, to each client connection and to
-the other suites meanwhile.
+**Cause.** With no `DG_TEST_PORT`, a script of `dg/test` bound
+port 0, took the port the kernel gave, and released it. Its
+server binds the port later, after `initdb`. Meanwhile the kernel
+can give the port to another program that binds port 0, as the
+other suites do. dg issue 76 fixed only the runs with
+`DG_TEST_PORT` set.
 
-**What closes it.** Take the port from below that range, and give
-no port to two scripts at once. dg issue 76 fixed only the runs
-with `DG_TEST_PORT` set.
+**Reproduction.** 640 times, take a port, wait 1 second, and bind
+it, while other threads bind port 0 about 4,000 times a second in
+all and hold each port 1 second. The old way lost the port 214
+times. The fix lost none.
+
+**The fix.** [`free_port.py`](dg/test/free_port.py) gives every
+script its port:
+
+- The port is from 20000 up to the kernel's own range, which
+  starts at 32768 by default.
+- Calls take the ports in turn, by a file in `/tmp` that the
+  user's checkouts share. So two scripts at once do not get the
+  same port.
+
+**Left.** A program that asks for a port of that range by its
+number can still take it. Two users have a file each, and can get
+the same port.
+
+**Test.** `dg/test/free_port.sh`, a stage of `make test`.
 
 ## 4. RocksDB: known issues
 

@@ -35,7 +35,6 @@ import os
 import re
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
@@ -48,6 +47,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, '..', 'regress'))
 sys.path.insert(0, os.path.join(HERE, '..'))
+from free_port import free_port  # noqa: E402
 from split import split, CONDITIONALS  # noqa: E402
 from report import normalize  # noqa: E402
 from rowset import rowset, RULE, COUNT  # noqa: E402
@@ -80,15 +80,6 @@ LSM = re.compile(r'(USING |, |" )lsm \(')
 INTRINSIC = re.compile(r'not supported|digres has no catalog tables|'
                        r'cannot be made: digres|unrecognized configuration '
                        r'parameter|^language "\?" does not exist')
-
-
-def free_port():
-    """A TCP port nothing listens on now."""
-    s = socket.socket()
-    s.bind(('127.0.0.1', 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
 
 
 class server_t:

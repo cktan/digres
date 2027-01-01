@@ -15417,3 +15417,13 @@ measures of the moves into ty, steps 458 to 464.
   committed ([`../sm/LSMINDEX.md`](../sm/LSMINDEX.md) §7.9).
   digres needs no change.
 - **Test**: `test/drop_index.sql`.
+
+## 576. A test's server takes its port from `free_port.py`
+
+- **Was**: each script bound port 0, and released the port the
+  kernel gave, for its server to bind later. Another program
+  could take it meanwhile (ISSUE.md, dg issue 148).
+- **Now**: `test/free_port.py` gives a port below the kernel's
+  own range, and no port twice until all were given.
+- **Left**: `DG_TEST_PORT` works as before (step 502).
+- **Test**: `test/free_port.sh`, a new stage.

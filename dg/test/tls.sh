@@ -63,8 +63,7 @@ done
 [ -s "$tw/s1.crt" ] && [ -s "$tw/s2.crt" ] || fail "tls: certificates made"
 
 # 3. A server with ssl on.
-tport=$(python3 -c 'import socket; s = socket.socket()
-s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+tport=$(python3 test/free_port.py)
 build/digres --init --pwfile="$work/pw" "$tw/data" > "$tw/initdb.out" 2>&1 ||
   fail "tls: initdb"
 # In postgresql.conf, not on the command line, which ALTER SYSTEM cannot

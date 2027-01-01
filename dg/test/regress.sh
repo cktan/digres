@@ -14,8 +14,8 @@
 # not set. Each file runs, one at a time, in a database of its own, after
 # test_setup, which makes the tables most files read; a file that runs
 # past 180 seconds is stopped. The server runs on a data directory initdb
-# makes in build/test/regress, at port DG_TEST_PORT or one the kernel finds
-# free; DIGRES names the server, build/digres if it is not set. A crash
+# makes in build/test/regress, at port DG_TEST_PORT or one free_port.py
+# gives; DIGRES names the server, build/digres if it is not set. A crash
 # stops the server, and it is started again for the next file.
 #
 # build/test/regress/ holds, per file, pg_regress's output, its diff and
@@ -25,8 +25,7 @@ cd "$(dirname "$0")/.." || exit 1
 pg=${PG18_SRC:-$PWD/../ext/pg18.6}
 src=$pg/src/test/regress
 work=$PWD/build/test/regress
-port=${DG_TEST_PORT:-$(python3 -c 'import socket; s = socket.socket()
-s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')}
+port=${DG_TEST_PORT:-$(python3 test/free_port.py)}
 digres=${DIGRES:-build/digres}
 if [ ! -x "$src/pg_regress" ]; then
   echo "regress: SKIPPED (no PostgreSQL 18 build in $src; set PG18_SRC)"

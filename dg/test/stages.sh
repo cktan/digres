@@ -61,6 +61,7 @@ stage slt row test/slt.sh "$@"
 stage initdb row test/initdb.sh
 stage colcursor col test/colcursor.sh
 stage fx_log_cancel col test/fx_log_cancel.sh
+stage free_port row test/free_port.sh
 stage sq_parse row env SQ_PARSE="$PWD/build/digres --parse" "$sq_dir/test/run.sh"
 
 # 2. Each stage as it ends.

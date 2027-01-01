@@ -12,8 +12,8 @@
 #
 # psql stops at a file's first error, and prints each statement before
 # what it gave. The server runs on a data directory initdb makes in
-# build/test/run, at port DG_TEST_PORT, or if that is not set one the
-# kernel finds free, as server.sh's does. DIGRES names the server to run,
+# build/test/run, at port DG_TEST_PORT, or if that is not set one
+# free_port.py gives, as server.sh's does. DIGRES names the server to run,
 # build/digres if it is not set: "make tsan" sets it to the build under
 # the thread sanitizer, and then a report in the log fails.
 #
@@ -28,10 +28,8 @@ if ! command -v psql > /dev/null; then
   exit 0
 fi
 work=$PWD/build/test/run
-# A free port: the kernel's pick for a socket bound to port 0, released
-# before the server binds it.
-port=${DG_TEST_PORT:-$(python3 -c 'import socket; s = socket.socket()
-s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')}
+# A port that no other program takes before the server binds it.
+port=${DG_TEST_PORT:-$(python3 test/free_port.py)}
 digres=${DIGRES:-build/digres}
 rm -rf "$work"
 mkdir -p "$work"
