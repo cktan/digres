@@ -268,6 +268,7 @@ struct fx_join_t {
   uint32_t next_bucket = 0;
   fx_join_t *child = nullptr;
   bool failed = false; /* fx_join_next failed: only fx_join_close is allowed */
+  fx_stats_t stats;    /* but for the spill's, which are in sp_reg */
 
   /* The result being made. */
   uint32_t out_n = 0;
@@ -383,7 +384,8 @@ int ensure_spill(fx_join_t &j) {
                         "memory limit");
   if (!j.sp_reg && 0 != fx_spill_registry_open(j.plan.spill, j.sp_reg))
     return -1;
-  if (0 != j.bw.init(j.sp_reg, j.blay) || 0 != j.pw.init(j.sp_reg, j.play))
+  if (0 != j.bw.init(j.sp_reg, j.blay, j.level) ||
+      0 != j.pw.init(j.sp_reg, j.play, j.level))
     return -1;
   j.sp_started = true;
   return 0;
@@ -562,6 +564,7 @@ int build_all(fx_join_t &j) {
       if (j.sp_reg && 0 != fx_spill_check(*j.sp_reg))
         return -1;
       prepare(j, j.bside, j.plan.build_keys);
+      j.stats.build_rows += j.nsel;
       j.bk = 0;
       j.have_bbatch = true;
     }
@@ -1007,6 +1010,7 @@ int join_next(fx_join_t &j, fx_result_t &r) {
         if (j.sp_reg && 0 != fx_spill_check(*j.sp_reg))
           return -1;
         prepare(j, j.pside, j.plan.probe_keys);
+        j.stats.rows_in += j.nsel;
         find_heads(j);
         j.have_batch = true;
         j.pk = 0;
@@ -1084,6 +1088,8 @@ int fx_join_next(fx_join_t *join, fx_result_t &r) {
     const int rc = join_next(*join, r);
     if (rc < 0)
       join->failed = true;
+    if (0 == rc)
+      join->stats.rows_out += r.n;
     return rc;
   } catch (const std::bad_alloc &) {
     join->failed = true;
@@ -1095,6 +1101,14 @@ int fx_join_next(fx_join_t *join, fx_result_t &r) {
 }
 
 void fx_join_close(fx_join_t *join) { delete join; }
+
+void fx_join_stats(const fx_join_t *join, fx_stats_t &out) {
+  out = {};
+  if (nullptr == join)
+    return;
+  out = join->stats;
+  fx_spill_stats(join->sp_reg.get(), out);
+}
 
 int fx_join_result_types(const fx_join_plan_t &plan,
                          std::vector<fx_type_t> &out) {

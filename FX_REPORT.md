@@ -29,8 +29,6 @@ API changes in 7.9–7.15 and tests in 8.5–8.9.
 - Add a cancellation check to plans with spilling disabled.
 - Let the plan own the spill directory and prefix strings.
 - Document that each Boolean value in a batch must be 0 or 1.
-- Expose row counts, group counts, spill bytes and spill depth
-  to `EXPLAIN ANALYZE`.
 
 ## Missing tests
 

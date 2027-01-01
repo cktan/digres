@@ -37,6 +37,7 @@ The caller gives two things and takes results.
 | `fx_source_t` | three fields: `next`, `close`, `ctx`; hands out `fx_batch_t` |
 | `fx_exec_t` | a running plan: `fx_open`, `fx_next`, `fx_close` |
 | `fx_result_t` | one batch of results: ty vectors and flags |
+| `fx_stats_t` | what an execution did: `fx_exec_stats`, `fx_join_stats` |
 
 1. The caller fills an `fx_plan_t`.
 2. The caller asks `fx_result_types()` for the result's
@@ -53,6 +54,11 @@ Rules of the interface:
 - No C++ exception leaves fx.
 - A result is valid until the next call on its execution.
 - An execution belongs to one thread at a time.
+- `fx_exec_stats()` and `fx_join_stats()` give the rows in, the
+  rows the filter dropped, the rows out, and the rows, bytes and
+  levels of spill. Call them before the close. fx counts once a
+  batch. The rows that a level of spill reads again are not rows
+  in.
 - An error from ty is `FX_ERR_EVAL`. `fx_errty()` gives its
   ty code, and `fx_eval_row()` its row. dg maps the code to
   a SQLSTATE.
@@ -371,7 +377,10 @@ executor.
    skips each row group whose zonemap holds no row that meets
    it. The bound only prunes: fx still tests each row of a
    batch with the filter. `EXPLAIN ANALYZE` shows the batches
-   the source read, as `FX batches read`.
+   and the rows the source read, the rows the filter removed and
+   the groups. If the groups spilled, it shows the rows, the
+   size and the depth of the spill. After a rescan, the numbers
+   are those of the last run.
 3. **The source** reads `sm_vec_scannxt` and fills a batch:
    a ty vector for each column, and a dead byte for each
    deleted row. A decimal64 column of sm holds
@@ -450,6 +459,11 @@ statement of another shape stays on PostgreSQL's executor.
    hooks of the aggregate.
 4. **EXPLAIN.** The node is `Custom Scan (FX colstore join
    aggregate)`. It shows `FX probe table` and `FX build table`.
+   `EXPLAIN ANALYZE` also shows the rows that each side gives
+   the join, the rows that the filters removed and the joined
+   rows. The join and the aggregate each show their own spill.
+   The join closes within the aggregate, so each feed keeps the
+   counts of its execution as it closes.
 5. **Plan.** The node has no one table: its `custom_relids` are
    the two tables, set by the scan itself, and `createplan.c`
    keeps them.

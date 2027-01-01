@@ -175,10 +175,12 @@ fx_join_plan_t plan_of(fx_join_kind_t kind, int nkeys) {
 
 /*
  * Run a join to its end: the rows, as bytes, sorted, in out, and the
- * number of results in batches. Returns 0, or -1 with fx's error as it was.
+ * number of results in batches. The join's counts go to *stats. Returns 0,
+ * or -1 with fx's error as it was.
  */
 int run(const fx_join_plan_t &plan, mem_source_t &build, mem_source_t &probe,
-        std::vector<std::string> &out, int *batches = nullptr) {
+        std::vector<std::string> &out, int *batches = nullptr,
+        fx_stats_t *stats = nullptr) {
   fx_join_t *j = nullptr;
   if (0 != fx_join_open(plan, mem_src(build), mem_src(probe), j))
     return -1;
@@ -203,6 +205,8 @@ int run(const fx_join_plan_t &plan, mem_source_t &build, mem_source_t &probe,
       out.push_back(std::move(row));
     }
   }
+  if (stats)
+    fx_join_stats(j, *stats);
   fx_join_close(j);
   if (batches)
     *batches = nb;
@@ -269,6 +273,46 @@ TEST_CASE("join: each kind, past the limit") {
       CHECK(1 == sp.closed);
       CHECK(1 == sb.closed);
     }
+  }
+}
+
+// Verify a join counts the rows of its two sides and of its result, the same
+// whether it spills or not, and what it spills.
+// 1. Run each kind with no limit, and confirm the counts, and no spill.
+// 2. Run it with limits that take one level of spill, and more.
+// 3. Confirm the same counts of rows, the children's left out.
+// 4. Confirm the bytes are those of the files the host heard of, and a
+//    smaller limit goes no less deep.
+TEST_CASE("join: the counts") {
+  const data_t p = make_data(3000, 1500, 11), b = make_data(2000, 2000, 29);
+  for (fx_join_kind_t kind : KINDS) {
+    uint32_t depth = 0;
+    for (uint64_t limit : {0, 60000, 25000, 9000}) {
+      INFO("kind ", kind, ", limit ", limit);
+      fake_spill_t fake;
+      fx_join_plan_t plan = plan_of(kind, 1);
+      if (limit) {
+        plan.memory_limit = limit;
+        plan.spill = spill_of(fake);
+      }
+      mem_source_t sp = source_of(p, 700), sb = source_of(b, 311);
+      std::vector<std::string> got;
+      fx_stats_t st;
+      REQUIRE(0 == run(plan, sb, sp, got, nullptr, &st));
+      CHECK(3000 == st.rows_in);
+      CHECK(2000 == st.build_rows);
+      CHECK(got.size() == st.rows_out);
+      CHECK(0 == st.rows_removed);
+      uint64_t file_bytes = 0;
+      for (const auto &g : fake.gone)
+        file_bytes += g.second;
+      CHECK(file_bytes == st.spill_bytes);
+      CHECK((limit > 0) == (st.spill_rows > 0));
+      CHECK((limit > 0) == (st.spill_depth > 0));
+      CHECK(st.spill_depth >= depth);
+      depth = st.spill_depth;
+    }
+    CHECK(depth > 1);
   }
 }
 

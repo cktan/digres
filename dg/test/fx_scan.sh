@@ -17,6 +17,7 @@
 # 10. Verify aggregates over a join of two column store tables.
 # 11. Verify the planner's rows and cost for an aggregate on fx.
 # 12. Verify an aggregate on fx does not read the _id files.
+# 13. Verify EXPLAIN ANALYZE shows the rows through fx, and its spill.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 digres=${DIGRES:-$root/dg/build/digres}
@@ -682,5 +683,84 @@ if q -c "SELECT sum(a) FROM fx_est HAVING count(*) > 0" > /dev/null; then
   echo "a row scan did not need the _id files"
   exit 1
 fi
+
+# 13. EXPLAIN ANALYZE shows the rows through each operator of fx, and what it
+#     spilled (ISSUE 7.15).
+# 1. Explain a GROUP BY with a filter: the rows read less those the filter
+#    dropped are the rows that pass on the row store twin, and the groups
+#    are its groups. An aggregate with no key shows no groups.
+# 2. Explain a join with a filter on each table: the rows of each side, of
+#    the join and of the filters are the counts of the row store twins.
+# 3. Explain an aggregate that fits in memory: no spill is shown in text, and
+#    a depth of 0 in JSON.
+# 4. Explain it with little memory: the same rows and groups, and a spill
+#    whose size is that of fx's files in the log.
+# 5. Explain a join that spills, and with memory for all: the same rows, and
+#    the spill of the join only in the first.
+analyze() { # settings, statement: its plan, run
+  q -c "$1 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) $2"
+}
+shown() { # label: its number in the plan of stdin, or none
+  sed -n "s/^ *$1: \([0-9]*\).*/\1/p"
+}
+is() { # label, number, plan: the plan shows the number
+  local n
+  n=$(shown "$1" <<< "$3")
+  [[ $n == "$2" ]] || { echo "$1: '$n', not '$2' in"; echo "$3"; exit 1; }
+}
+# 1.
+by_x="GROUP BY x"
+plan=$(analyze "" "SELECT x, count(*), sum(id) FROM fx_rows WHERE x < 3000 $by_x")
+read_n=$(shown 'FX rows read' <<< "$plan")
+cut_n=$(shown 'FX rows removed by filter' <<< "$plan")
+[[ $((read_n - cut_n)) -eq $(q -c "SELECT count(*) FROM rs_rows WHERE x < 3000") ]]
+is 'FX groups' "$(q -c "SELECT count(DISTINCT x) FROM rs_rows WHERE x < 3000")" "$plan"
+plan=$(analyze "" "SELECT count(*), sum(x) FROM fx_rows")
+is 'FX rows read' "$(q -c "SELECT count(*) FROM rs_rows")" "$plan"
+is 'FX rows removed by filter' 0 "$plan"
+is 'FX groups' '' "$plan"
+# 2.
+on="ON fx_ja.k = fx_jb.k WHERE fx_ja.v >= 0 AND fx_jb.g < 3"
+plan=$(analyze "" "SELECT g, count(*), sum(v) FROM fx_ja JOIN fx_jb $on GROUP BY g")
+ja=$(q -c "SELECT count(*) FROM rs_ja WHERE v >= 0")
+jb=$(q -c "SELECT count(*) FROM rs_jb WHERE g < 3")
+both=$(q -c "SELECT (SELECT count(*) FROM rs_ja) + (SELECT count(*) FROM rs_jb)")
+is 'FX probe rows' "$ja" "$plan"
+is 'FX build rows' "$jb" "$plan"
+is 'FX rows removed by filter' "$((both - ja - jb))" "$plan"
+is 'FX joined rows' "$(q -c "SELECT count(*) FROM rs_ja JOIN rs_jb ${on//fx_/rs_}")" "$plan"
+is 'FX groups' 3 "$plan"
+# 3.
+stmt="SELECT x, count(*), sum(id) FROM fx_rows $by_x"
+fits=$(analyze "" "$stmt")
+is 'FX aggregate spill depth' '' "$fits"
+json=$(q -c "EXPLAIN (ANALYZE, COSTS OFF, FORMAT JSON) $stmt")
+grep -q '"FX aggregate spill depth": 0' <<< "$json"
+# 4. The log's lines of this statement alone: the sizes of fx's files.
+before=$(wc -l < "$work/server.log")
+plan=$(analyze "SET work_mem = '64kB'; SET log_temp_files = 0;" "$stmt")
+bytes=$(tail -n "+$((before + 1))" "$work/server.log" |
+  sed -n 's/.*temporary file: path .*pgsql_tmp-.*size \([0-9]*\).*/\1/p' |
+  awk '{ n += $1 } END { printf "%d", n }')
+((bytes > 0))
+is 'FX aggregate spill size' "$(((bytes + 1023) / 1024))" "$plan"
+for label in 'FX rows read' 'FX groups'; do
+  is "$label" "$(shown "$label" <<< "$fits")" "$plan"
+done
+(($(shown 'FX aggregate spilled rows' <<< "$plan") > 0))
+(($(shown 'FX aggregate spill depth' <<< "$plan") > 0))
+# 5.
+stmt="SELECT count(*) FROM fx_est x JOIN fx_est y ON x.id = y.id"
+fits=$(analyze "" "$stmt")
+plan=$(analyze "SET work_mem = '64kB';" "$stmt")
+for p in "$fits" "$plan"; do
+  is 'FX probe rows' 24000 "$p"
+  is 'FX build rows' 24000 "$p"
+  is 'FX joined rows' 24000 "$p"
+  is 'FX aggregate spill depth' '' "$p"
+done
+is 'FX join spill depth' '' "$fits"
+(($(shown 'FX join spill depth' <<< "$plan") > 0))
+(($(shown 'FX join spilled rows' <<< "$plan") > 0))
 
 echo "fx_scan: PASSED"

@@ -75,6 +75,7 @@ struct fx_exec_t {
   bool source_done = false;
   bool done = false; /* every row is in: an aggregate's row is ready */
   bool grouped = false;
+  fx_stats_t stats;       /* but for the spill's, which are in sp_reg */
   uint64_t emit_next = 0; /* the next group to give */
   fx_group_table_t groups;
   std::vector<uint32_t> sel;   /* the live rows of a batch */
@@ -445,12 +446,13 @@ const uint8_t *merge_flags(fx_exec_t &x, int32_t c) {
   return col.merged.data();
 }
 
-/* Run the filter on the batch, and drop the rows it does not pass. */
-int run_filter(fx_exec_t &x) {
+/* Run the filter on the batch, of which nlive rows are live, and drop the
+ * rows it does not pass. */
+int run_filter(fx_exec_t &x, uint32_t nlive) {
   // A value that no column gives, such as a constant, carries no mark that a
   // row is dead, so ty would compute it for the dead rows too. With no row
   // live there is nothing to keep, and nothing that may fail.
-  if (0 == count_live(x.live.data(), x.batch.n))
+  if (0 == nlive)
     return 0;
   const size_t np = x.plan.filter_cols.size();
   std::vector<ty_arg_t> args(np);
@@ -472,6 +474,7 @@ int run_filter(fx_exec_t &x) {
     if ((rf && (rf[r] & TY_VEC_SKIP)) || 0 == rv[r])
       x.live[r] = TY_VEC_NOTVALID;
   }
+  x.stats.rows_removed += nlive - count_live(x.live.data(), x.batch.n);
   return 0;
 }
 
@@ -536,16 +539,19 @@ int pull_batch(fx_exec_t &x) {
 /* Make the rows of the batch: live bytes, columns, and the filter. Return
  * 0, or -1 with the error set. */
 int prepare_batch(fx_exec_t &x) {
+  uint32_t nlive = x.batch.n;
   if (x.batch.dead) {
     memcpy(x.live.data(), x.batch.dead, x.batch.n);
+    nlive = count_live(x.live.data(), x.batch.n);
   } else {
     memset(x.live.data(), 0, x.batch.n);
   }
+  x.stats.rows_in += nlive;
   for (size_t c = 0; c < x.plan.columns.size(); ++c) {
     if (x.cols[c].used && 0 != load_column(x, static_cast<int32_t>(c)))
       return -1;
   }
-  if (x.run && 0 != run_filter(x))
+  if (x.run && 0 != run_filter(x, nlive))
     return -1;
   return run_calcs(x);
 }
@@ -623,7 +629,7 @@ int spill_misses(fx_exec_t &x, uint32_t nmiss) {
   if (!x.sp_started) {
     // The root makes the registry at its first spill, and a child has it.
     if ((!x.sp_reg && 0 != fx_spill_registry_open(x.plan.spill, x.sp_reg)) ||
-        0 != x.sp_writer.init(x.sp_reg, x.sp_layout))
+        0 != x.sp_writer.init(x.sp_reg, x.sp_layout, x.level))
       return -1;
     x.sp_started = true;
   }
@@ -1192,6 +1198,8 @@ int fx_next(fx_exec_t *exec, fx_result_t &r) {
                                         : next_aggregate(*exec, r);
     if (rc < 0)
       exec->failed = true;
+    if (0 == rc)
+      exec->stats.rows_out += r.n;
     return rc;
   } catch (const std::bad_alloc &) {
     exec->failed = true;
@@ -1204,3 +1212,12 @@ int fx_next(fx_exec_t *exec, fx_result_t &r) {
 
 /* Free an execution and close its source. */
 void fx_close(fx_exec_t *exec) { delete exec; }
+
+/* What an execution has done so far. */
+void fx_exec_stats(const fx_exec_t *exec, fx_stats_t &out) {
+  out = {};
+  if (nullptr == exec)
+    return;
+  out = exec->stats;
+  fx_spill_stats(exec->sp_reg.get(), out);
+}

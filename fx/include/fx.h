@@ -294,6 +294,35 @@ int fx_next(fx_exec_t *exec, fx_result_t &r);
 /* Free an execution and close its source; nullptr is nothing. */
 void fx_close(fx_exec_t *exec);
 
+/*
+ * What an execution, or a join, has done so far, for a host to show. It is
+ * complete once the last call of next gave 1.
+ *
+ * rows_in       the rows the source gave, but for the dead; of a join, those
+ *               of the probe side.
+ * build_rows    the same, of a join's build side; else 0.
+ * rows_removed  the rows of rows_in that the filter dropped.
+ * rows_out      the rows given: of a plan with keys, its groups.
+ * spill_rows    the rows written to spill files, at every level: a row
+ *               that goes down two levels counts twice. Of a join, the rows
+ *               of both sides.
+ * spill_bytes   the bytes of those rows.
+ * spill_depth   the levels of spill: 0 for none, 2 if the rows of a file
+ *               spilled again.
+ */
+typedef struct fx_stats_t {
+  uint64_t rows_in = 0;
+  uint64_t build_rows = 0;
+  uint64_t rows_removed = 0;
+  uint64_t rows_out = 0;
+  uint64_t spill_rows = 0;
+  uint64_t spill_bytes = 0;
+  uint32_t spill_depth = 0;
+} fx_stats_t;
+
+/* What exec has done so far into out: nothing, for nullptr. */
+void fx_exec_stats(const fx_exec_t *exec, fx_stats_t &out);
+
 /* The type of each column a plan's execution gives, in order. */
 int fx_result_types(const fx_plan_t &plan, std::vector<fx_type_t> &out);
 
@@ -374,6 +403,9 @@ int fx_join_next(fx_join_t *join, fx_result_t &r);
 
 /* Free a join and close its sources; nullptr is nothing. */
 void fx_join_close(fx_join_t *join);
+
+/* What join has done so far into out: nothing, for nullptr. */
+void fx_join_stats(const fx_join_t *join, fx_stats_t &out);
 
 /* The type of each column a join gives, in order. */
 int fx_join_result_types(const fx_join_plan_t &plan,

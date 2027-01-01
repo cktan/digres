@@ -1212,3 +1212,68 @@ TEST_CASE("fx: the limit at a resize") {
   CHECK(30000 == rows);
   fx_close(x);
 }
+
+// Verify the counts of an execution: the rows read, those the filter dropped,
+// and the rows given, for each form of a plan.
+// 1. Make three batches: 6 rows of which 2 are dead, 1 is null and 1 fails
+//    the filter; 2 rows, both dead; and 3 rows of which 1 fails.
+// 2. Run a filter alone, an aggregate, and a GROUP BY: each reads the 7 live
+//    rows and drops 3 of them, the null too.
+// 3. Confirm the rows given: the 4 that pass, one, and the 3 groups.
+// 4. Confirm an execution that did not run, and none, count nothing.
+TEST_CASE("fx: the counts of an execution") {
+  // 1.
+  auto source = [] {
+    mem_source_t s;
+    s.batches.push_back(
+        batch_of({col_of(std::vector<int32_t>{1, 30000, 2, 3, 4, 5}, {2})},
+                 {0, 0, 0, TY_VEC_NOTVALID, TY_VEC_NOTVALID, 0}));
+    s.batches.push_back(batch_of({col_of(std::vector<int32_t>{1, 30000})},
+                                 {TY_VEC_NOTVALID, TY_VEC_NOTVALID}));
+    s.batches.push_back(batch_of({col_of(std::vector<int32_t>{1, 40000, 7})}));
+    return s;
+  };
+  for (int form = 0; form < 3; ++form) {
+    INFO("form ", form);
+    fx_plan_t plan;
+    plan.columns = {TY_EVAL_I32};
+    plan.filter = LT_20000;
+    plan.filter_cols = {0};
+    if (0 == form)
+      plan.out_cols = {0};
+    else
+      plan.aggs = {{FX_AGG_COUNT_STAR, -1}};
+    if (2 == form)
+      plan.group_cols = {0};
+
+    // 2.
+    mem_source_t src = source();
+    fx_exec_t *x;
+    fx_result_t r;
+    fx_stats_t st;
+    REQUIRE(0 == fx_open(plan, mem_src(src), x));
+    fx_exec_stats(x, st);
+    CHECK(0 == st.rows_in);
+    CHECK(0 == st.rows_out);
+    uint64_t given = 0;
+    int rc;
+    while (0 == (rc = fx_next(x, r)))
+      given += r.n;
+    CHECK(1 == rc);
+    fx_exec_stats(x, st);
+    CHECK(7 == st.rows_in);
+    CHECK(3 == st.rows_removed);
+
+    // 3.
+    CHECK((0 == form ? 4u : 1 == form ? 1u : 3u) == given);
+    CHECK(given == st.rows_out);
+    CHECK(0 == st.build_rows);
+    CHECK(0 == st.spill_depth);
+    fx_close(x);
+
+    // 4.
+    fx_exec_stats(nullptr, st);
+    CHECK(0 == st.rows_in);
+    CHECK(0 == st.rows_out);
+  }
+}

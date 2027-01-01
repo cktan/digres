@@ -10147,15 +10147,37 @@ grouping and joins with both values and nulls.
 
 ### 7.15 fx supplies too few execution statistics
 
-**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**Fixed 2027-01-01 (was an open proposal)**, filed from
+[FX_REPORT.md](FX_REPORT.md) at `485813cb`. digres counted the
+batches of the source, and `EXPLAIN ANALYZE` showed nothing of
+the rows, the groups or the spill.
 
-digres counts batches in the source. `EXPLAIN ANALYZE` lacks the
-operator's input and output counts, group count, spill bytes and
-maximum depth.
+**Fix.**
 
-**What closes it.** Expose the counters to the host. Check known
-row counts and compare plans that spill with plans that fit in
-memory.
+- `fx_exec_stats()` and `fx_join_stats()`
+  ([`fx.h`](fx/include/fx.h)) give the rows in, the rows the
+  filter dropped, the rows out, and the rows, bytes and levels of
+  spill. The rows that a level of spill reads again are not rows
+  in.
+- `EXPLAIN ANALYZE` shows them
+  ([`dg/WORKNOTE.md`](dg/WORKNOTE.md) step 573).
+
+**Cost**, by callgrind on a batch of 10,000 rows, release flags.
+No time was measured:
+
+| Plan of one int4 column | Before | After |
+| --- | --: | --: |
+| `count`, `sum` | 190,366 | 190,371 |
+| the same, with deleted rows | 188,379 | 195,904 |
+| the same, with a filter | 284,768 | 269,772 |
+| the same, with a key | 1,674,769 | 1,674,774 |
+
+**Tests.** `test_fx.cc`, `test_spill.cc` and `test_join.cc` check
+known counts. Plans that spill give the counts of plans that fit,
+and the bytes are those of the files. `dg/test/fx_scan.sh` checks
+`EXPLAIN ANALYZE` against the row store and the server's log. The
+mvcc scenarios and the `.rel` tests cannot express it: neither
+runs fx.
 
 ### 7.16 ty reports error details through several interfaces
 

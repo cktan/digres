@@ -210,6 +210,9 @@ struct fx_state_t {
   CustomScanState scan;
   bool done;
   uint64 batches;        /* the batches the source read, for EXPLAIN ANALYZE */
+  /* What each execution of fx did, for EXPLAIN ANALYZE: the aggregate, and
+   * of a join, the join and the filters of its two tables. */
+  fx_stats_t agg, join, probe, build;
   Tuplestorestate *rows; /* the groups' rows, once they are made */
   TupleTableSlot *out;   /* a slot that can hold the tuplestore's rows */
 };
@@ -485,6 +488,7 @@ namespace {
    */
   struct fx_feed_t {
     source_error_t *error; /* the run's, which outlives the source */
+    fx_stats_t *stats;     /* the node's: the close writes what fx did here */
     fx_exec_t *exec = nullptr;
     fx_join_t *join = nullptr; /* one of the two is set */
     fx_result_t result;        /* the batch given last */
@@ -532,9 +536,14 @@ static int fx_feed_next(void *ctx, uint32_t max_n, fx_batch_t &batch) {
   return 0;
 }
 
-/* The feed's close: fx calls it once. It closes the execution under it. */
+/* The feed's close: fx calls it once. It keeps the counts of the execution
+ * under it, and closes that. */
 static void fx_feed_close(void *ctx) {
   auto *feed = static_cast<fx_feed_t *>(ctx);
+  if (nullptr != feed->exec)
+    fx_exec_stats(feed->exec, *feed->stats);
+  else
+    fx_join_stats(feed->join, *feed->stats);
   fx_close(feed->exec);
   fx_join_close(feed->join);
   delete feed;
@@ -543,11 +552,11 @@ static void fx_feed_close(void *ctx) {
 /*
  * The source of one table of a join: an sm scan of its columns. If the table
  * has a filter, fx runs it over the scan, and the source is that execution's
- * rows.
+ * rows, whose counts go to *stats.
  */
-static fx_source_t open_side(fx_run_t *run, uint64 *batches, Relation rel,
-                             const List *attnums, const List *bounds,
-                             const char *text) {
+static fx_source_t open_side(fx_run_t *run, uint64 *batches, fx_stats_t *stats,
+                             Relation rel, const List *attnums,
+                             const List *bounds, const char *text) {
   if ('\0' == *text)
     return {fx_sm_next, fx_sm_close,
             open_sm_source(run, batches, rel, attnums, bounds)};
@@ -556,7 +565,7 @@ static fx_source_t open_side(fx_run_t *run, uint64 *batches, Relation rel,
     ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
                     errmsg("fx plan: %s", fx_errmsg())));
   sm_source_t *src = open_sm_source(run, batches, rel, attnums, bounds);
-  auto feed = std::make_unique<fx_feed_t>(&run->error);
+  auto feed = std::make_unique<fx_feed_t>(&run->error, stats);
   // fx owns the scan from this call, and closes it, on failure too.
   if (0 !=
       fx_open(side_plan, fx_source_t{fx_sm_next, fx_sm_close, src}, feed->exec))
@@ -604,7 +613,8 @@ static void join_tables_of(const CustomScan *plan, Index &probe, Index &build) {
 static void open_join_run(CustomScanState *scan, fx_run_t *run) {
   auto *plan = castNode(CustomScan, scan->ss.ps.plan);
   const List *priv = plan->custom_private;
-  uint64 *batches = &reinterpret_cast<fx_state_t *>(scan)->batches;
+  auto *state = reinterpret_cast<fx_state_t *>(scan);
+  uint64 *batches = &state->batches;
   auto text_of = [priv](int at) { return strVal(list_nth(priv, at)); };
   auto list_of = [priv](int at) {
     return static_cast<const List *>(list_nth(priv, at));
@@ -619,10 +629,12 @@ static void open_join_run(CustomScanState *scan, fx_run_t *run) {
 
   // 2. A guard closes the first source if the second fails to open.
   source_guard_t probe, build;
-  probe.src = open_side(run, batches, probe_rel, list_of(JP_PROBE_ATTNUMS),
-                        list_of(JP_PROBE_BOUNDS), text_of(JP_PROBE_TEXT));
-  build.src = open_side(run, batches, build_rel, list_of(JP_BUILD_ATTNUMS),
-                        list_of(JP_BUILD_BOUNDS), text_of(JP_BUILD_TEXT));
+  probe.src = open_side(run, batches, &state->probe, probe_rel,
+                        list_of(JP_PROBE_ATTNUMS), list_of(JP_PROBE_BOUNDS),
+                        text_of(JP_PROBE_TEXT));
+  build.src = open_side(run, batches, &state->build, build_rel,
+                        list_of(JP_BUILD_ATTNUMS), list_of(JP_BUILD_BOUNDS),
+                        text_of(JP_BUILD_TEXT));
 
   // 3. Inner joins only, for now.
   fx_join_plan_t join_plan;
@@ -633,7 +645,7 @@ static void open_join_run(CustomScanState *scan, fx_run_t *run) {
   join_plan.build_keys = ints_of(list_of(JP_BUILD_KEYS));
   join_plan.memory_limit = scan_memory() / 2;
   join_plan.spill = open_spill(run);
-  auto feed = std::make_unique<fx_feed_t>(&run->error);
+  auto feed = std::make_unique<fx_feed_t>(&run->error, &state->join);
   // fx owns both sources from this call, and closes them, on failure too.
   if (0 !=
       fx_join_open(join_plan, build.release(), probe.release(), feed->join))
@@ -817,6 +829,7 @@ static void run_fx(CustomScanState *scan, fx_state_t *state) {
       static_cast<char *>(palloc0(TEXT_KEY_MAX * (list_length(map) + 1)));
   auto run = std::make_unique<fx_run_t>();
   state->batches = 0;
+  state->agg = state->join = state->probe = state->build = {};
   if (0 == plan->scan.scanrelid)
     open_join_run(scan, run.get());
   else
@@ -840,6 +853,7 @@ static void run_fx(CustomScanState *scan, fx_state_t *state) {
   }
   if (rc < 0)
     raise_fx_error(run.get());
+  fx_exec_stats(run->exec, state->agg);
   // The sm scan is released here, before a row goes up.
   fx_close(run->exec);
   run->exec = nullptr;
@@ -876,8 +890,24 @@ static void end_fx(CustomScanState *scan) {
   state->rows = NULL;
 }
 
-/* Show the tables of a join, probe and build, and how many batches the scan
- * read: row groups it prunes are not read. */
+/* Show what an operator of fx spilled: in text, nothing if it did not. */
+static void explain_spill(const char *what, const fx_stats_t &st,
+                          ExplainState *es) {
+  if (0 == st.spill_depth && EXPLAIN_FORMAT_TEXT == es->format)
+    return;
+  ExplainPropertyUInteger(psprintf("%s spilled rows", what), NULL,
+                          st.spill_rows, es);
+  ExplainPropertyUInteger(psprintf("%s spill size", what), "kB",
+                          (st.spill_bytes + 1023) / 1024, es);
+  ExplainPropertyUInteger(psprintf("%s spill depth", what), NULL,
+                          st.spill_depth, es);
+}
+
+/*
+ * Show the tables of a join, probe and build, and of EXPLAIN ANALYZE, what
+ * the last run did: the batches the scan read, without the row groups it
+ * prunes, and the rows through each operator of fx.
+ */
 static void explain_fx(CustomScanState *scan, List *, ExplainState *es) {
   auto *plan = castNode(CustomScan, scan->ss.ps.plan);
   if (0 == plan->scan.scanrelid) {
@@ -889,9 +919,28 @@ static void explain_fx(CustomScanState *scan, List *, ExplainState *es) {
     ExplainPropertyText("FX build table",
                         get_rel_name(exec_rt_fetch(build, estate)->relid), es);
   }
-  if (es->analyze)
-    ExplainPropertyUInteger("FX batches read", NULL,
-                            reinterpret_cast<fx_state_t *>(scan)->batches, es);
+  if (!es->analyze)
+    return;
+  const auto *state = reinterpret_cast<fx_state_t *>(scan);
+  ExplainPropertyUInteger("FX batches read", NULL, state->batches, es);
+  const bool joins = 0 == plan->scan.scanrelid;
+  if (joins) {
+    ExplainPropertyUInteger("FX probe rows", NULL, state->join.rows_in, es);
+    ExplainPropertyUInteger("FX build rows", NULL, state->join.build_rows, es);
+  } else {
+    ExplainPropertyUInteger("FX rows read", NULL, state->agg.rows_in, es);
+  }
+  ExplainPropertyUInteger("FX rows removed by filter", NULL,
+                          state->agg.rows_removed + state->probe.rows_removed +
+                              state->build.rows_removed,
+                          es);
+  if (joins)
+    ExplainPropertyUInteger("FX joined rows", NULL, state->join.rows_out, es);
+  if (0 != intVal(list_nth(plan->custom_private, 4)))
+    ExplainPropertyUInteger("FX groups", NULL, state->agg.rows_out, es);
+  if (joins)
+    explain_spill("FX join", state->join, es);
+  explain_spill("FX aggregate", state->agg, es);
 }
 
 /* A rescan gives the rows again: the groups' rows are kept, an aggregate's

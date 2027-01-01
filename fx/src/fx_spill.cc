@@ -100,6 +100,14 @@ int fx_spill_check(const fx_spill_registry_t &reg) {
   return 0;
 }
 
+void fx_spill_stats(const fx_spill_registry_t *reg, fx_stats_t &out) {
+  if (nullptr == reg)
+    return;
+  out.spill_rows = reg->rows;
+  out.spill_bytes = reg->bytes;
+  out.spill_depth = reg->depth;
+}
+
 int fx_spill_registry_open(const fx_spill_t &cfg,
                            std::shared_ptr<fx_spill_registry_t> &out,
                            uint32_t buffer_bytes) {
@@ -124,7 +132,7 @@ int fx_spill_registry_open(const fx_spill_t &cfg,
 }
 
 int fx_spill_writer_t::init(const std::shared_ptr<fx_spill_registry_t> &reg,
-                            const fx_spill_layout_t &layout) {
+                            const fx_spill_layout_t &layout, int level) {
   m_reg = reg;
   m_layout = layout;
   m_rows.resize(static_cast<size_t>(FX_SPILL_PACK) * layout.width);
@@ -132,6 +140,7 @@ int fx_spill_writer_t::init(const std::shared_ptr<fx_spill_registry_t> &reg,
   opt.buckets = FX_SPILL_FILES;
   if (0 != sm0::spill_open(reg->reg.get(), opt, m_spill))
     return sm0_failed();
+  reg->depth = std::max(reg->depth, static_cast<uint32_t>(level) + 1);
   return 0;
 }
 
@@ -168,6 +177,8 @@ int fx_spill_writer_t::put_row(uint32_t bucket, const uint8_t *row) {
 int fx_spill_writer_t::finish() {
   if (0 != sm0::spill_close(m_spill.get()))
     return sm0_failed();
+  m_reg->rows += sm0::spill_rows(m_spill.get());
+  m_reg->bytes += sm0::spill_bytes(m_spill.get());
   return 0;
 }
 

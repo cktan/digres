@@ -66,10 +66,11 @@ using groups_t = std::map<std::string, std::string>;
 
 /*
  * Run a plan to its end, and put the groups in out, by their keys' bytes
- * and flags. A group that comes twice is an error. Returns 0, or -1 with
- * fx's error as it was.
+ * and flags. A group that comes twice is an error. The plan's counts go to
+ * *stats. Returns 0, or -1 with fx's error as it was.
  */
-int collect(const fx_plan_t &plan, mem_source_t &src, groups_t &out) {
+int collect(const fx_plan_t &plan, mem_source_t &src, groups_t &out,
+            fx_stats_t *stats = nullptr) {
   fx_exec_t *x;
   if (0 != fx_open(plan, mem_src(src), x))
     return -1;
@@ -90,6 +91,8 @@ int collect(const fx_plan_t &plan, mem_source_t &src, groups_t &out) {
       CHECK(out.emplace(key, val).second); /* a group is given once */
     }
   }
+  if (stats)
+    fx_exec_stats(x, *stats);
   if (rc < 0) {
     fx_close(x);
     return -1;
@@ -690,6 +693,58 @@ TEST_CASE("spill: past the limit, the same groups") {
   CHECK(fake.granted == gone_bytes);
   CHECK(0 == fake.live());
   CHECK(1 == s1.closed);
+}
+
+// Verify a plan counts the rows it spills, at every level, and that the
+// counts of its input and its groups are those of the plan that fits.
+// 1. Run 100,000 rows with no limit: the groups are counted, and no spill.
+// 2. Run 6,000 keys with a limit of 300 KB: one level of spill.
+// 3. Run 30,000 keys with it: two levels.
+// 4. Confirm each counts the same rows in and groups out as the plan that
+//    fits, the children's rows left out.
+// 5. Confirm the bytes are those of the files the host heard of, and the
+//    rows are those bytes over the width of a row: a bitmap of the nulls,
+//    an int4, an int2, an int8 and a double.
+TEST_CASE("spill: the counts of a plan") {
+  for (uint32_t nkeys : {6000, 30000}) {
+    INFO("keys ", nkeys);
+    const data_t d = make_data(100000, nkeys);
+    groups_t want, got;
+    fx_stats_t fits, st;
+
+    // 1.
+    mem_source_t s0 = source_of(d);
+    REQUIRE(0 == collect(group_plan(), s0, want, &fits));
+    CHECK(100000 == fits.rows_in);
+    CHECK(want.size() == fits.rows_out);
+    CHECK(0 == fits.rows_removed);
+    CHECK(0 == fits.build_rows);
+    CHECK(0 == fits.spill_rows);
+    CHECK(0 == fits.spill_bytes);
+    CHECK(0 == fits.spill_depth);
+
+    // 2. and 3.
+    fake_spill_t fake;
+    fx_plan_t plan = group_plan();
+    plan.memory_limit = 300 * 1024;
+    plan.spill = spill_of(fake);
+    mem_source_t s1 = source_of(d);
+    REQUIRE(0 == collect(plan, s1, got, &st));
+    CHECK((6000 == nkeys ? 1 : 2) == st.spill_depth);
+
+    // 4.
+    CHECK(fits.rows_in == st.rows_in);
+    CHECK(fits.rows_out == st.rows_out);
+    CHECK(0 == st.rows_removed);
+
+    // 5.
+    uint64_t file_bytes = 0;
+    for (const auto &g : fake.gone)
+      file_bytes += g.second;
+    CHECK(file_bytes > 0);
+    CHECK(file_bytes == st.spill_bytes);
+    CHECK(file_bytes == st.spill_rows * (1 + 4 + 2 + 8 + 8));
+  }
 }
 
 // Verify a child deletes its file when it has read it, before its own

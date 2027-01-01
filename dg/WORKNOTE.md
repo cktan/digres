@@ -15380,3 +15380,14 @@ measures of the moves into ty, steps 458 to 464.
   `waiting()`, which raises what the cancel or the timeout calls
   for.
 - **Test**: `test/vacuum_timeout.sh`, sourced by `server.sh`.
+
+## 573. `EXPLAIN ANALYZE` shows the rows, groups and spill of fx
+
+- **Was**: a scan on fx showed `FX batches read` alone (issue 7.15
+  in ISSUE.md).
+- **Now**: it also shows the rows read, the rows the filter
+  removed, and the groups. A join shows the rows of each side and
+  the joined rows. An operator that spilled shows the rows, the
+  size and the depth. In a format that is not text, the spill is
+  always shown.
+- **Test**: `test/fx_scan.sh`.

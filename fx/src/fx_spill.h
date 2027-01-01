@@ -79,12 +79,18 @@ struct fx_spill_layout_t {
  * The registry of the row files of one execution and its children, which
  * share it: the last one to let go frees it, and with it every file left.
  * The sm0 registry is itself shared; this adds the plan's spill, for the
- * host's check.
+ * host's check, and what every level wrote, for fx_stats_t.
  */
 struct fx_spill_registry_t {
   sm0::rfile_registry_ptr_t reg;
   fx_spill_t cfg;
+  uint64_t rows = 0;  /* of the writers that have finished */
+  uint64_t bytes = 0; /* of those rows */
+  uint32_t depth = 0; /* the levels that have spilled */
 };
+
+/* Put what the files of reg took into out; reg may be empty. */
+void fx_spill_stats(const fx_spill_registry_t *reg, fx_stats_t &out);
 
 /*
  * Make a registry for the plan's spill, with buffers of buffer_bytes. Returns
@@ -103,9 +109,10 @@ int fx_spill_check(const fx_spill_registry_t &reg);
  */
 class fx_spill_writer_t {
 public:
-  /* Use the registry and the layout. Returns 0, or -1 with the error set. */
+  /* Use the registry and the layout, for the spill of an execution level
+   * spills deep. Returns 0, or -1 with the error set. */
   int init(const std::shared_ptr<fx_spill_registry_t> &reg,
-           const fx_spill_layout_t &layout);
+           const fx_spill_layout_t &layout, int level = 0);
 
   /*
    * Add row r of the columns to the file of bucket: values[c] and flags[c]
@@ -128,7 +135,8 @@ public:
    */
   int put_row(uint32_t bucket, const uint8_t *row);
 
-  /* End the writes, and flush every file. Returns 0, or -1. */
+  /* End the writes, flush every file, and count them in the registry.
+   * Returns 0, or -1. */
   int finish();
 
   /* The rows put, in all the files. */
