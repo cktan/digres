@@ -6194,7 +6194,7 @@ prune through the same call. mvcc has no part in it.
 
 ### 2.48 ty searches byte strings one position at a time
 
-**Open for profiling.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
 
 `tyr_bytea_position()` tries `memcmp()` at each matching first
 byte. The text search already has a skip table.
@@ -6205,7 +6205,7 @@ zeros and the first match.
 
 ### 2.49 aa: a `CREATE TABLE` empties every session's caches
 
-**Open (P3), found by the review of `aa/` at `aa62cf48`, by
+**In progress (P3), found by the review of `aa/` at `aa62cf48`, by
 reading. Nothing was measured.** In
 [`aa_authz.cc`](aa/src/aa_authz.cc):
 
