@@ -5773,7 +5773,7 @@ the lifetime of cached handles if the lock scope changes.
 
 ### 2.37 sm1 wakes all waiting writers on one transaction's end
 
-**Open for profiling.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 `lock_wake()` in `sm/sm1/src/lockmgr.cc` uses one condition
 variable for the database.
