@@ -5854,7 +5854,7 @@ scenarios, `rel` and dg cannot hold a lease write back.
 
 ### 2.36 sm1 holds the store map lock during a column family drop
 
-**Open for profiling.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 `db_drop_store_cf()` calls RocksDB under `store_mu`. Lookups of
 unrelated stores can wait.
