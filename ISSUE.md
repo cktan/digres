@@ -3690,7 +3690,7 @@ can only add serialization failures. It is a design of its own.
 
 ### 1.114 Retrying sm_init with a missing root can destroy databases
 
-**Open (P1), reproduced 2027-01-01 at `76b1df49`.**
+**In progress (P1), reproduced 2027-01-01 at `76b1df49`.**
 **Use a disposable home only. The last step deletes data.**
 
 1. Initialize a fresh home with `sm1::init()`.
@@ -3717,7 +3717,7 @@ intact and that a fresh home still recovers from a partial init.
 
 ### 1.115 Parsing a float in a global initializer can crash before main
 
-**Open (P2), reproduced 2027-01-01 at `76b1df49`.**
+**In progress (P2), reproduced 2027-01-01 at `76b1df49`.**
 Since `4741eba2`, [fptext.cc](ty/src/fptext.cc#L26) creates
 the C locale in a global initializer. Another translation unit
 can call the parser first. A hexadecimal number takes the
@@ -3745,7 +3745,7 @@ float8. Keep the concurrent first read from changing `errno`
 
 ### 1.116 Composite keys collapse sample boundaries after the first split
 
-**Open (P3), reproduced 2027-01-01 at `76b1df49`.**
+**In progress (P3), reproduced 2027-01-01 at `76b1df49`.**
 The fix for issue 1.111 skips the common prefix of the table.
 After the first split, [the search](sm/sm2/src/rel/rel.cc#L1403)
 can still mistake a group of compressed blocks for one block.
@@ -3783,7 +3783,7 @@ tests for issues 1.110 and 1.111.
 
 ### 1.117 sm_init succeeds when base is a regular file
 
-**Open (P3), reproduced 2027-01-01 at `76b1df49`.**
+**In progress (P3), reproduced 2027-01-01 at `76b1df49`.**
 Since `fb1a2f9b`, [init](sm/sm1/src/env.cc#L720) accepts
 `EEXIST` from `mkdir` without checking that `base` is a
 directory.
