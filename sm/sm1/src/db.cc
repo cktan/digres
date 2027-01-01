@@ -17,6 +17,7 @@
 #include "session.h"
 #include "sm0_codec.h"
 #include "sm0_defer.h"
+#include "sm_sys.h"
 #include "version.h"
 #include "walfs.h"
 
@@ -837,78 +838,151 @@ static int recover_seq(db_t *db, uint64_t seqid, uint64_t start,
   return rc;
 }
 
-/* Hand out seqid's next value, persisting a new lease first if needed. */
-int db_next_seq(db_t *db, uint64_t seqid, uint64_t start, uint64_t increment,
-                uint64_t *out) {
-  // Hold seq_mu, which guards the sequences and their leases.
-  std::lock_guard<std::mutex> guard(db->seq_mu);
-  auto it = db->seqs.find(seqid);
-  // First use in this process: recover the sequence's state.
-  if (it == db->seqs.end()) {
-    db_t::seq_state_t st;
-    if (recover_seq(db, seqid, start, increment, &st) < 0) {
-      return -1;
-    }
-    it = db->seqs.emplace(seqid, st).first;
+/* A wait for the end of sequence seqid's renewal. */
+struct seq_wait_t {
+  db_t *db;
+  uint64_t seqid;
+};
+
+/*
+ * Whether no draw is renewing the sequence of arg, a seq_wait_t; seq_mu is
+ * held. It looks the state up each time: a drop may have erased the one the
+ * waiter saw.
+ */
+static bool seq_settled(void *arg) {
+  const seq_wait_t *w = static_cast<const seq_wait_t *>(arg);
+  auto it = w->db->seqs.find(w->seqid);
+  return it == w->db->seqs.end() || !it->second.renewing;
+}
+
+/*
+ * Write st's next lease, seqid's, and adopt it: 0 or -1. guard holds
+ * seq_mu, and holds it again at the return.
+ * 1. Mark the state, so that no other draw renews it and no drop erases
+ *    it, and let seq_mu go: other sequences do not wait for the disk.
+ * 2. Write the lease, synced: it must be durable before any value under it.
+ * 3. Take seq_mu, clear the mark, and wake who waits for this sequence.
+ * 4. Adopt the lease, if it was written.
+ */
+static int renew_seq(db_t *db, std::unique_lock<std::mutex> &guard,
+                     uint64_t seqid, db_t::seq_state_t &st) {
+  // Extend by a whole block, stopping at the largest value.
+  uint64_t room = (UINT64_MAX - st.next) / st.increment;
+  uint64_t blocks = room < db->lease ? room : db->lease;
+  uint64_t new_limit = st.next + blocks * st.increment;
+  // No room left for a whole step: this block is the last one.
+  if (new_limit == st.next) {
+    new_limit = UINT64_MAX;
   }
-  db_t::seq_state_t &st = it->second;
-  // Refuse a sequence whose last value is already handed out.
-  if (st.exhausted) {
-    return set_error(sm1::SM_ERR_INVALID, "sequence is exhausted");
-  }
-  // Lease used up: persist a new limit before handing out more.
-  if (st.next >= st.limit) {
-    // Extend by a whole block, stopping at the largest value.
-    uint64_t room = (UINT64_MAX - st.next) / st.increment;
-    uint64_t blocks = room < db->lease ? room : db->lease;
-    uint64_t new_limit = st.next + blocks * st.increment;
-    // No room left for a whole step: this block is the last one.
-    if (new_limit == st.next) {
-      new_limit = UINT64_MAX;
-    }
-    std::string val;
-    sm0::put_be64(val, new_limit);
-    // The lease must be durable before any value under it.
-    rocksdb::WriteOptions wo;
-    wo.sync = true;
-    // Let a test look at what the renewal holds.
-    rocksdb::Status s;
+  std::string val;
+  sm0::put_be64(val, new_limit);
+  rocksdb::WriteOptions wo;
+  wo.sync = true;
+  rocksdb::Status s;
+  {
+    // 1. Mark the state, and let seq_mu go.
+    st.renewing = true;
+    guard.unlock();
+    // 3. However the write ends, the mark goes.
+    defer {
+      guard.lock();
+      st.renewing = false;
+      db->seq_cv.notify_all();
+    };
+    // 2. Write the lease, unless a test's hook fails it.
     if (db->test_before_seq_lease) {
       s = db->test_before_seq_lease();
     }
-    // Persist the new lease unless the hook failed it.
     if (s.ok()) {
       s = db->rdb->Put(wo, db->cf_meta, seq_meta_key(seqid), val);
     }
-    // Fail if the new lease did not persist.
-    if (!s.ok()) {
-      return set_status_error(s, "persist sequence lease");
-    }
-    st.limit = new_limit;
   }
-  // Hand out the next value.
-  *out = st.next;
-  // Stop here if another step would wrap.
-  if (st.next > UINT64_MAX - st.increment) {
-    st.exhausted = true;
-  } else {
-    st.next += st.increment;
+  if (!s.ok()) {
+    return set_status_error(s, "persist sequence lease");
   }
+  // 4. Adopt the lease.
+  st.limit = new_limit;
   return 0;
+}
+
+/*
+ * Hand out seqid's next value.
+ * 1. On first use in this process, recover the sequence's state, with
+ *    seq_mu let go: another draw may have put it in the map meanwhile,
+ *    and its state is the one to use.
+ * 2. Refuse a sequence whose last value is already handed out.
+ * 3. With the lease used up, renew it. If another draw is renewing it,
+ *    wait, and look again from the start: a drop may have taken the
+ *    state, and the renewal may have failed.
+ * 4. Hand out the value, and step.
+ */
+int db_next_seq(db_t *db, uint64_t seqid, uint64_t start, uint64_t increment,
+                uint64_t *out) {
+  // Hold seq_mu, which guards the sequences' states.
+  std::unique_lock<std::mutex> guard(db->seq_mu);
+  for (;;) {
+    auto it = db->seqs.find(seqid);
+    // 1. First use in this process: recover the sequence's state.
+    if (it == db->seqs.end()) {
+      db_t::seq_state_t recovered;
+      guard.unlock();
+      if (recover_seq(db, seqid, start, increment, &recovered) < 0) {
+        return -1;
+      }
+      guard.lock();
+      it = db->seqs.emplace(seqid, recovered).first;
+    }
+    db_t::seq_state_t &st = it->second;
+    // 2. Refuse a sequence whose last value is already handed out.
+    if (st.exhausted) {
+      return set_error(sm1::SM_ERR_INVALID, "sequence is exhausted");
+    }
+    // 3. Lease used up: renew it, or wait for the draw that does.
+    if (st.next >= st.limit) {
+      if (st.renewing) {
+        seq_wait_t wait{db, seqid};
+        if (SM_WAIT_INTERRUPTED ==
+            sm_wait_work(&guard, &db->seq_cv, seq_settled, &wait, SM_FOREVER)) {
+          return set_error(sm1::SM_ERR_INTERRUPTED,
+                           "interrupted while waiting for a sequence's lease");
+        }
+        continue;
+      }
+      if (renew_seq(db, guard, seqid, st) != 0) {
+        return -1;
+      }
+    }
+    // 4. Hand out the value, and stop here if another step would wrap.
+    *out = st.next;
+    if (st.next > UINT64_MAX - st.increment) {
+      st.exhausted = true;
+    } else {
+      st.next += st.increment;
+    }
+    return 0;
+  }
 }
 
 /* The last value seqid handed out, or its upper bound. */
 int db_last_seq(db_t *db, uint64_t seqid, uint64_t start, uint64_t increment,
                 uint64_t *out) {
-  // Hold seq_mu, which guards the sequences and their leases.
-  std::lock_guard<std::mutex> guard(db->seq_mu);
+  // Hold seq_mu, which guards the sequences' states.
+  std::unique_lock<std::mutex> guard(db->seq_mu);
   auto it = db->seqs.find(seqid);
   db_t::seq_state_t st;
+  if (it == db->seqs.end()) {
+    // Not in use: read its lease, with seq_mu let go. A draw may have
+    // put it in use meanwhile.
+    guard.unlock();
+    if (recover_seq(db, seqid, start, increment, &st) < 0) {
+      return -1;
+    }
+    guard.lock();
+    it = db->seqs.find(seqid);
+  }
   if (it != db->seqs.end()) {
     // In use in this process: the state knows exactly.
     st = it->second;
-  } else if (recover_seq(db, seqid, start, increment, &st) < 0) {
-    return -1;
   }
   // An exhausted sequence's next is the last value it gave.
   if (st.exhausted) {
@@ -926,9 +1000,15 @@ int db_last_seq(db_t *db, uint64_t seqid, uint64_t start, uint64_t increment,
 
 /* Drop seqid's in-memory state and its persisted lease. */
 void db_forget_seq(db_t *db, uint64_t seqid) {
-  // Hold seq_mu while dropping the state.
-  std::lock_guard<std::mutex> guard(db->seq_mu);
-  db->seqs.erase(seqid);
+  {
+    std::unique_lock<std::mutex> guard(db->seq_mu);
+    // Wait for a renewal under way, one synced write: it uses the state,
+    // and its lease would outlive the delete below. The drop has
+    // committed, so no interrupt ends this wait.
+    seq_wait_t wait{db, seqid};
+    db->seq_cv.wait(guard, [&] { return seq_settled(&wait); });
+    db->seqs.erase(seqid);
+  }
   // Delete the lease; nobody waits on this, so log a failure.
   rocksdb::Status s = db->rdb->Delete(rocksdb::WriteOptions(), db->cf_meta,
                                       seq_meta_key(seqid));

@@ -394,17 +394,19 @@ struct db_t {
   /*
    * A sequence in use, by seqid (../DBMGR.md §7). The state is built on
    * the first sm1::nextseq and kept until the database closes;
-   * it is guarded by seq_mu, not alloc_mu: a block's renewal is a
-   * synced write, and must not hold up a timestamp lease's renewal,
-   * which a commit waits for.
+   * it is guarded by seq_mu, not alloc_mu. A block's renewal is a
+   * synced write, made with neither held: only the draws on that
+   * sequence, and its drop, wait for it, on seq_cv.
    */
   struct seq_state_t {
     uint64_t increment = 1;
     uint64_t next = 0;      /* next value to hand out */
     uint64_t limit = 0;     /* persisted; never handed out */
     bool exhausted = false; /* the last value is handed out */
+    bool renewing = false;  /* a draw is writing the next lease */
   };
   std::mutex seq_mu;
+  std::condition_variable seq_cv; /* a renewal ended; with seq_mu */
   std::unordered_map<uint64_t, seq_state_t> seqs;
 
   /* Every commit_ts at or below this is published (../XCTMGR.md §3.2). */
@@ -784,7 +786,10 @@ int db_next_seq(db_t *db, uint64_t seqid, uint64_t start, uint64_t increment,
 int db_last_seq(db_t *db, uint64_t seqid, uint64_t start, uint64_t increment,
                 uint64_t *out);
 
-/* Forget sequence seqid and delete its lease from CF:meta. */
+/*
+ * Forget sequence seqid and delete its lease from CF:meta, after a
+ * renewal of it that is under way.
+ */
 void db_forget_seq(db_t *db, uint64_t seqid);
 
 /* The store storeid, its cf NULL if there is none. */

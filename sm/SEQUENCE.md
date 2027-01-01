@@ -140,13 +140,20 @@ A Sequence's position has two homes.
 It is the scheme of the timestamp lease, with the Sequence's
 increment as its step. The block is `ts_lease` values, 1,000,000
 by default. `alloc_mu` guards the timestamp and object-id
-leases. `seq_mu` guards the Sequences and their leases.
+leases. `seq_mu` guards the Sequences' states.
 
-**Caution:** a renewal holds `seq_mu` across a synced write, so
-draws on every Sequence wait while a block is renewed. It happens
-once a block, and at the first draw of each Sequence after an
-open. A renewal does not hold `alloc_mu`: a commit that renews
-the timestamp lease does not wait for it.
+A renewal is a synced write, and holds neither mutex across it.
+It marks the state `renewing` instead. Only these wait for it, on
+`seq_cv`:
+
+- the other draws on that Sequence, which an interrupt can end
+  with `SM_ERR_INTERRUPTED`;
+- the commit of that Sequence's drop, which nothing ends: the
+  wait is one synced write.
+
+Draws on other Sequences, `sm1::lastseq`, and a commit that
+renews the timestamp lease do not wait. A renewal happens once a
+block, and at the first draw of each Sequence after an open.
 
 ### 2.3 A draw
 
@@ -168,10 +175,11 @@ is ([`XCTMGR.md`](XCTMGR.md)). Under SERIALIZABLE the lookup is a
 read, and takes a SIREAD entry on the `"S"` row. It never waits.
 
 `db_next_seq(db, seqid, start, increment,
-out)`, under `seq_mu`:
+out)`, under `seq_mu` but for the reads and writes of a lease:
 
 1. On first use in this process, set `next` and `limit` to the
-   lease if there is one, else to `start` (`recover_seq`).
+   lease if there is one, else to `start` (`recover_seq`). If
+   two draws do this at once, the first state in the map stays.
    Resuming at the lease skips the rest of that block. A lease of
    `UINT64_MAX` with no byte after it makes the state exhausted.
    Only a confirmed missing lease starts anew. A malformed lease
@@ -180,7 +188,8 @@ out)`, under `seq_mu`:
 2. Refuse an exhausted Sequence with `SM_ERR_INVALID`.
 3. If `next` has reached `limit`, extend by a whole block,
    stopping at the largest value. If no whole step fits, the new
-   limit is `UINT64_MAX`.
+   limit is `UINT64_MAX`. If another draw is already renewing
+   the lease, wait for it, and start again from step 1.
 4. Persist the new limit with a synced write, before any value
    under it is handed out. A failure is `SM_ERR_IO` or
    `SM_ERR_DISKFULL`, and nothing is handed out.
@@ -244,7 +253,8 @@ estimate.
   `idle_close_ms` after its last session closes, so sessions that
   come and go do not close and reopen it.
 - **A committed `sm1::rmseq`** calls `db_forget_seq`, which
-  erases the state and deletes the lease, best effort. Nothing
+  waits for a renewal of it under way, erases the state, and
+  deletes the lease, best effort. Nothing
   reads the lease once the row is gone. A lease left by a crash,
   by an abort after a draw, or by a prepared transaction's drop
   is garbage and no hazard: the name's next Sequence has a new
@@ -513,6 +523,8 @@ the host.
 | Clean close | the next open resumes at the exact next value, `UINT64_MAX` too |
 | Two-phase commit | a draw inside is spent whatever the outcome; a prepared session cannot draw; a prepared drop leaves its lease behind |
 | Two sessions drawing | `seq_mu` orders them; no value is given twice |
+| Two sessions drawing at the end of a block | one renews the lease, the other waits; if the write fails, the first draw fails and the other writes it |
+| A drop that commits during a renewal | the commit waits for the write, then deletes the lease |
 | Two sessions making one sm1 name | the second waits, then fails with `SM_ERR_EXISTS` or sm1's `SM_ERR_CONFLICT` |
 | A name dropped and made again | a new seqid, from its own `start` |
 | A statement that made the Sequence | it draws only after `sm1::stmt_advance` |

@@ -179,11 +179,13 @@ two differ, [`CLAUDE.md`](../CLAUDE.md) wins.
   mask stops the work, as the host says. sm takes no bit: the
   host does
   ([`sm1/SM1_DESIGN.md`](sm1/SM1_DESIGN.md),
-  [`sm0/INTERRUPT.md`](sm0/INTERRUPT.md)). One wait in sm1
-  is an exception, past a commit's claim: a queued commit's wait
-  for its batch (`finish_commit()` in `sm1/src/xct.cc`). It is
-  bounded by two syncs, each of which finishes or aborts the
-  process.
+  [`sm0/INTERRUPT.md`](sm0/INTERRUPT.md)). Two waits in sm1
+  are exceptions, past a commit's claim. Each is bounded:
+  - a queued commit's wait for its batch (`finish_commit()` in
+    `sm1/src/xct.cc`), by two syncs, each of which finishes or
+    aborts the process;
+  - a committed drop's wait for a renewal of its Sequence's lease
+    (`db_forget_seq()` in `sm1/src/db.cc`), by one sync.
 - **Work that cannot be retried polls `sm_should_stop()`**, not
   the pending bits: the host says whether what is pending stops
   it ([`sm0/INTERRUPT.md`](sm0/INTERRUPT.md) §5.1). A call a

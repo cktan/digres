@@ -17,6 +17,7 @@
 #include "sm0_codec.h"
 #include "sm0_defer.h"
 #include "sm1.h"
+#include "sm_sys.h"
 
 #include <rocksdb/utilities/stackable_db.h>
 
@@ -24,6 +25,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <atomic>
+#include <chrono>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -82,6 +86,33 @@ int meta_seq_keys(sm1::session_t *s) {
   return n;
 }
 
+/* Whether done() comes true within 10 seconds, asked each millisecond. */
+template <typename F> bool eventually(F done) {
+  for (int i = 0; i < 10000; i++) {
+    if (done()) {
+      return true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return false;
+}
+
+/* The sequences "m0" to "m3", each drawn by a thread of its own. */
+constexpr int MANY = 4;
+
+/* A value drawn from sequence "m<seq>", as the child reports it. */
+struct drawn_t {
+  uint64_t seq;
+  uint64_t value;
+};
+
+/* The options of a database that renews a sequence's lease often. */
+sm1::options_t small_lease() {
+  sm1::options_t opt;
+  opt.ts_lease = 3;
+  return opt;
+}
+
 /* The sequence every test uses unless it makes its own. */
 const char *const SEQ = "s";
 
@@ -118,6 +149,34 @@ int seq_child_main(const char *homedir) {
       return 3;
     }
   }
+}
+
+/*
+ * Child: draw from "m0" to "m3" forever, in a thread each, with a small
+ * lease, writing each value to stdout once it is drawn.
+ */
+int seq_many_child_main(const char *homedir) {
+  sm1::options_t opt = small_lease();
+  sm1::env_t *env = attach(homedir);
+  std::vector<std::thread> threads;
+  for (uint64_t i = 0; i < MANY; i++) {
+    sm1::session_t *s = env ? opendb(env, "db", &opt) : nullptr;
+    if (!s) {
+      _exit(2);
+    }
+    threads.emplace_back([s, i] {
+      std::string name = "m" + std::to_string(i);
+      drawn_t d{i, 0};
+      while (0 == sm1::nextseq(s, name.c_str(), d.value) &&
+             sizeof(d) == write(1, &d, sizeof(d))) {
+      }
+      _exit(3);
+    });
+  }
+  for (std::thread &t : threads) {
+    t.join();
+  }
+  return 3;
 }
 
 /*
@@ -192,6 +251,219 @@ TEST_CASE(
   CHECK(next(s) == 1);
   s->db->test_before_seq_lease = nullptr;
   CHECK_FALSE(held);
+}
+
+namespace {
+
+/*
+ * A test_before_seq_lease hook that holds the first lease write back until
+ * open() is called, and then gives it status; later writes go on at once.
+ */
+class lease_gate_t {
+public:
+  /* Hold the next lease write in db, which then gets status. */
+  explicit lease_gate_t(sm1_internal::db_t *db,
+                        rocksdb::Status status = rocksdb::Status::OK())
+      : m_db(db) {
+    db->test_before_seq_lease = [this, status] {
+      if (m_writes.fetch_add(1) != 0) {
+        return rocksdb::Status::OK();
+      }
+      m_open.get_future().wait();
+      return status;
+    };
+  }
+
+  /* Take the hook out; no draw may be running. */
+  ~lease_gate_t() { m_db->test_before_seq_lease = nullptr; }
+
+  /* Wait until a write is held back. */
+  void wait_held() const {
+    REQUIRE(eventually([&] { return m_writes.load() > 0; }));
+  }
+
+  /* Let the held write go on. */
+  void open() { m_open.set_value(); }
+
+  /* The lease writes begun. */
+  int writes() const { return m_writes.load(); }
+
+private:
+  sm1_internal::db_t *m_db;
+  std::promise<void> m_open;
+  std::atomic<int> m_writes{0};
+};
+
+} // namespace
+
+TEST_CASE("a sequence's lease renewal holds up no other sequence") {
+  // Verify a renewal's synced write is made without seq_mu (issue 2.35).
+  // 1. Draw once from sequence "b", so that it has a lease.
+  // 2. Hold the first lease write of "s" back, in a thread's draw.
+  // 3. Draw from "b", read its last value, and draw first from "c": each
+  //    ends while the write is held.
+  // 4. Let the write go: the draw of "s" gets its start.
+  seq_fixture_t f;
+  sm1::session_t *s = f.s();
+  sm1::session_t *o = f.open();
+  commit_mkseq(s, SEQ, 100, 1);
+  commit_mkseq(s, "b", 1, 1);
+  commit_mkseq(s, "c", 7, 1);
+  CHECK(next(s, "b") == 1);
+  uint64_t v = 0;
+  {
+    lease_gate_t gate(s->db);
+    std::thread t([&] { sm1::nextseq(o, SEQ, v); });
+    gate.wait_held();
+    uint64_t b = 0, last = 0, c = 0;
+    std::future<void> others = std::async(std::launch::async, [&] {
+      sm1::nextseq(s, "b", b);
+      sm1::lastseq(s, "b", last);
+      sm1::nextseq(s, "c", c);
+    });
+    CHECK(others.wait_for(std::chrono::seconds(10)) ==
+          std::future_status::ready);
+    gate.open();
+    others.wait();
+    t.join();
+    CHECK(b == 2);
+    CHECK(last == 2);
+    CHECK(c == 7);
+  }
+  CHECK(v == 100);
+  sm1::closedb(o);
+}
+
+TEST_CASE("draws on a sequence wait for its renewal") {
+  // Verify two draws that meet at a renewal: one write, or a write each if
+  // the first fails, and no value twice.
+  // 1. Hold the first lease write of "s" back, in one thread's draw.
+  // 2. A second thread's draw of "s" waits, and begins no write.
+  // 3. Let the write go: with it done, the draws get 100 and 101 from one
+  //    write. With it failed, the first draw fails, and the second writes
+  //    the lease itself and gets 100.
+  rocksdb::Status status;
+  SUBCASE("the write is done") {}
+  SUBCASE("the write fails") { status = rocksdb::Status::IOError("no"); }
+  seq_fixture_t f;
+  sm1::session_t *s = f.s();
+  sm1::session_t *o = f.open();
+  commit_mkseq(s, SEQ, 100, 1);
+  int rc = -2;
+  uint64_t v = 0, w = 0;
+  {
+    lease_gate_t gate(s->db, status);
+    std::thread t([&] { rc = sm1::nextseq(o, SEQ, v); });
+    gate.wait_held();
+    std::atomic<int> second{-2};
+    std::thread u([&] { second = sm1::nextseq(s, SEQ, w); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(second == -2);
+    CHECK(gate.writes() == 1);
+    gate.open();
+    t.join();
+    u.join();
+    CHECK(second == 0);
+    CHECK(gate.writes() == (status.ok() ? 1 : 2));
+  }
+  if (status.ok()) {
+    CHECK(rc == 0);
+    CHECK(std::set<uint64_t>{v, w} == std::set<uint64_t>{100, 101});
+  } else {
+    CHECK(rc == -1);
+    CHECK(w == 100);
+  }
+  sm1::closedb(o);
+}
+
+TEST_CASE("a draw that waits for a sequence's renewal can be interrupted") {
+  // Verify the wait ends on an interrupt, and spends no value.
+  // 1. Hold the first lease write of "s" back, in one thread's draw.
+  // 2. Interrupt a second thread's draw of "s": SM_ERR_INTERRUPTED.
+  // 3. Let the write go: the first draw gets 100, and the next one 101.
+  seq_fixture_t f;
+  sm1::session_t *s = f.s();
+  sm1::session_t *o = f.open();
+  commit_mkseq(s, SEQ, 100, 1);
+  uint64_t v = 0;
+  {
+    lease_gate_t gate(s->db);
+    std::thread t([&] { sm1::nextseq(o, SEQ, v); });
+    gate.wait_held();
+    std::atomic<bool> started{false};
+    int rc = 0, err = 0;
+    sm_thread_ref_t waiter;
+    std::thread u([&] {
+      waiter = sm_thread_self();
+      started = true;
+      uint64_t w = 0;
+      rc = sm1::nextseq(s, SEQ, w);
+      err = sm1::errnum();
+      sm_take(1);
+    });
+    REQUIRE(eventually([&] { return started.load(); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    sm_interrupt(waiter, 1);
+    u.join();
+    CHECK(rc == -1);
+    CHECK(err == sm1::SM_ERR_INTERRUPTED);
+    gate.open();
+    t.join();
+  }
+  CHECK(v == 100);
+  CHECK(next(s) == 101);
+  sm1::closedb(o);
+}
+
+TEST_CASE("a sequence's drop waits for its renewal, and leaves no lease") {
+  // Verify a drop that meets a renewal: the lease does not outlive it.
+  // 1. Take refs of "s", which need no look-up, in two sessions. Hold the
+  //    first lease write back in a draw by the one; the other waits.
+  // 2. Drop "s" and commit: the commit does not end, as the write is held.
+  // 3. Let the write go: the drop ends, and the draws end, with a value
+  //    each or with an error, and touch no erased state.
+  // 4. With no draw after it, the lease and the state are gone.
+  bool waiter = false;
+  SUBCASE("no other draw") {}
+  SUBCASE("another draw waits") { waiter = true; }
+  seq_fixture_t f;
+  sm1::session_t *s = f.s();
+  sm1::session_t *o = f.open();
+  sm1::session_t *p = f.open();
+  commit_mkseq(s, SEQ, 100, 1);
+  sm1::seqref_t ref;
+  REQUIRE(sm1::seqref(s, SEQ, ref) == 0);
+  {
+    lease_gate_t gate(s->db);
+    uint64_t v = 0, w = 0;
+    int rc = -2;
+    std::thread t([&] { rc = sm1::nextseq(o, ref, v); });
+    gate.wait_held();
+    std::thread u([&] {
+      if (waiter) {
+        sm1::nextseq(p, ref, w);
+      }
+    });
+    REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+    REQUIRE(sm1::rmseq(s, SEQ) == 0);
+    std::atomic<int> dropped{-2};
+    std::thread d([&] { dropped = sm1::commit(s); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(dropped == -2);
+    gate.open();
+    t.join();
+    u.join();
+    d.join();
+    CHECK(dropped == 0);
+    CHECK(rc == 0);
+    CHECK(v >= 100);
+  }
+  if (!waiter) {
+    CHECK(meta_seq_keys(s) == 0);
+    CHECK(s->db->seqs.count(ref.seqid) == 0);
+  }
+  sm1::closedb(o);
+  sm1::closedb(p);
 }
 
 TEST_CASE("a sequence refuses a malformed or unreadable lease") {
@@ -546,6 +818,59 @@ TEST_CASE("values handed out before a kill are never handed out again") {
   f.home().attach();
   sm1::session_t *s = f.open();
   CHECK(next(s) > highest);
+  sm1::closedb(s);
+}
+
+TEST_CASE("sequences that renew at once repeat no value after a kill") {
+  // Verify persistence against SIGKILL while four sequences renew their
+  // leases side by side (issue 2.35).
+  // 1. A child draws from four sequences, a thread each, with a lease of 3
+  //    values, and reports each value; kill it after 2000.
+  // 2. Reattach: each sequence's next value is above every one reported.
+  sm1::options_t opt = small_lease();
+  seq_fixture_t f(&opt);
+  for (int i = 0; i < MANY; i++) {
+    commit_mkseq(f.s(), ("m" + std::to_string(i)).c_str(), 1, 1);
+  }
+  REQUIRE(sm1::closedb(f.s()) == 0);
+  f.home().detach();
+  int fds[2];
+  REQUIRE(pipe(fds) == 0);
+  pid_t pid = fork();
+  REQUIRE(pid >= 0);
+  if (pid == 0) {
+    // In the child: stdout becomes the pipe, then exec.
+    dup2(fds[1], 1);
+    close(fds[0]);
+    close(fds[1]);
+    execl("/proc/self/exe", "test_sm1", "--seq-many-child", f.home().path(),
+          (char *)nullptr);
+    _exit(127);
+  }
+  close(fds[1]);
+  uint64_t highest[MANY] = {};
+  int got = 0, repeated = 0;
+  drawn_t d;
+  while (read(fds[0], &d, sizeof(d)) == sizeof(d)) {
+    REQUIRE(d.seq < MANY);
+    repeated += d.value <= highest[d.seq];
+    highest[d.seq] = d.value;
+    if (++got == 2000) {
+      kill(pid, SIGKILL);
+    }
+  }
+  close(fds[0]);
+  int status;
+  REQUIRE(waitpid(pid, &status, 0) == pid);
+  CHECK(got >= 2000);
+  CHECK(repeated == 0);
+
+  f.home().attach();
+  sm1::session_t *s = f.open();
+  for (int i = 0; i < MANY; i++) {
+    CHECK(highest[i] > 0);
+    CHECK(next(s, ("m" + std::to_string(i)).c_str()) > highest[i]);
+  }
   sm1::closedb(s);
 }
 

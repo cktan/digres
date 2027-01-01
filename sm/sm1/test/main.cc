@@ -39,6 +39,9 @@ int abort_fail_child_main(const char *homedir);
 /* test_seq.cc's child workload: reports each value, until killed. */
 int seq_child_main(const char *homedir);
 
+/* In test_seq.cc: draw from four sequences at once, until killed. */
+int seq_many_child_main(const char *homedir);
+
 /* In test_seq.cc: draw a sequence to its end, then die. */
 int seq_end_child_main(const char *homedir);
 
@@ -70,6 +73,9 @@ int main(int argc, char **argv) {
   }
   if (argc == 3 && strcmp(argv[1], "--seq-child") == 0) {
     return seq_child_main(argv[2]);
+  }
+  if (argc == 3 && strcmp(argv[1], "--seq-many-child") == 0) {
+    return seq_many_child_main(argv[2]);
   }
   if (argc == 3 && strcmp(argv[1], "--seq-end-child") == 0) {
     return seq_end_child_main(argv[2]);

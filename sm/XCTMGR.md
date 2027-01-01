@@ -1660,7 +1660,7 @@ each `PREPARED` record:
 | Mutex | Guards |
 | --- | --- |
 | `alloc_mu` | the timestamp and object-id leases |
-| `seq_mu` | the Sequences' state and their leases; never held with `alloc_mu` |
+| `seq_mu` | the Sequences' states; never held with `alloc_mu`, nor across a read or write of a lease ([`SEQUENCE.md`](SEQUENCE.md) §2.2) |
 | `commit_mu` | the commit queue and `commit_leading`; a commit's claim of `commit_ts` and SSI check; `visible_ts`'s raise, with `txn_mu` taken inside it |
 | `snap_mu` | `snapshots`, the registered begin snapshots |
 | `txn_mu` | `active`, `xid_owner`, the commit cache |

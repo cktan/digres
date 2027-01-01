@@ -5386,13 +5386,38 @@ catalog publication.
 
 ### 2.35 sm1 serializes lease writes across sequences
 
-**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-01 (was open for profiling)**, filed from
+[SM_REPORT.md](SM_REPORT.md) at `485813cb`. `db_next_seq()` held
+`seq_mu` while it persisted a new lease, a synced write. Draws on
+every other sequence waited for the same mutex.
 
-`db_next_seq()` holds `seq_mu` while it persists a new lease.
-Other sequences wait for the same mutex.
+**Fix.** A renewal marks its sequence and lets `seq_mu` go for
+the write. Only the other draws on that sequence and its drop
+wait, on `seq_cv`
+([`sm/SEQUENCE.md`](sm/SEQUENCE.md#22-the-position) §2.2). A draw
+with no renewal takes one mutex, as before. An interrupt can end
+a draw's wait; it could not before.
 
-**What closes it.** Measure independent sequences under frequent
-renewals. Check that a restart never reuses a value.
+Draws a second, each thread on its own sequence, optimized build,
+the range of two runs on 4 cores:
+
+| `ts_lease` | Threads | Before | After |
+|--:|--:|--:|--:|
+| 1,000,000 (the default) | 1 | 1.24-1.26 M | 1.23-1.26 M |
+| 1,000,000 | 4 | 2.20-2.27 M | 2.15-2.21 M |
+| 1,000 | 4 | 1.00-1.06 M | 1.66-1.74 M |
+| 10 | 4 | 23-25 K | 42-43 K |
+
+With a lease of 10, the longest draw of 4 threads was 35 to 38 ms
+before, and 3 to 4 ms after. At the default lease, a renewal is
+rare, and the gain is within the noise.
+
+**Tests.** `test_seq.cc` in sm1 holds a lease write back. It
+checks that other sequences go on, that a second draw on the same
+sequence waits, that an interrupt ends that wait, and that a drop
+waits and leaves no lease. It also kills a process in which four
+sequences renew at once: a restart repeats no value. The mvcc
+scenarios, `rel` and dg cannot hold a lease write back.
 
 ### 2.36 sm1 holds the store map lock during a column family drop
 
