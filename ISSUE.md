@@ -3840,6 +3840,46 @@ fail, removes the file, and then inits and attaches. It fails on
 the old code. rel makes the same call, so it adds nothing. mvcc
 and dg cannot make such a home.
 
+### 1.118 aa: `aa_commit()` leaves `role_undo` populated after a role commit
+
+**Open (P2), found 2027-01-01 at `b9a0767f`, by reading.**
+[commit_changes()](aa/src/aa.cc#L882-L885) resets `s->base`,
+`s->working` and `s->drop_epochs` when role changes commit, but
+only [aa_post_commit()](aa/src/aa.cc#L1031) and `aa_abort()`
+clear `s->role_undo`.
+
+`aa_commit()` treats a role-only commit as done without
+`aa_post_commit()`, and `aa/test/` calls it that way. Reusing
+the session after such a commit leaves stale undo closures in
+`s->role_undo`:
+
+1. Call `aa_put_role(s, 1, role)` and `aa_commit(s)` without
+   `aa_post_commit(s)`. `s->working` is now `nullptr`, while
+   `s->role_undo` keeps the undo closure.
+2. Call `aa_subabort(s, 1)`. The closure dereferences
+   `*ss->working` and crashes with a null pointer.
+3. If a new transaction first allocates `s->working` and calls
+   `aa_subabort(s, 1)`, the stale closure undoes the previous
+   committed role change in `s->working`.
+
+In addition, [aa_forget_database()](aa/src/aa.cc#L339-L343)
+pushes onto `s->role_undo`. If a transaction calls
+`aa_forget_database(s, 1, dbid)`, changes a role at level 2,
+and calls `aa_subabort(s, 2)`, `s->role_undo` stays non-empty.
+[aa_subabort()](aa/src/aa.cc#L479-L482) then leaves
+`s->working` and `s->base` allocated, so the session keeps a
+stale role snapshot and runs a no-op role commit.
+
+Digres always calls `pg_global_post_commit()` after
+`pg_global_commit()` and disallows `DROP DATABASE` in a
+transaction block, so SQL does not hit either path.
+
+**What closes it.** Clear `s->role_undo` when role changes
+commit in `commit_changes()`, and track `dropped_dbs` levels
+separately from role undos so `aa_subabort()` resets
+`s->working` and `s->base` when no role change remains. Add unit
+tests in `aa/test/test_roles.cc` for both cases.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
