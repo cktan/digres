@@ -217,7 +217,8 @@ transaction at a time. So, for a temporary store:
 - **`sm1::prepare` refuses** a transaction that made, dropped
   or wrote a temporary store, with `SM_ERR_INVALID`: the
   transaction would outlive the session, and the store would
-  not.
+  not. To write a file of one of its file sets is to write the
+  store, before the set's key is put.
 - **A temporary sequence** is asked of `sm1::mkseq` by the
   same flag. It is an entry in the session's memory: no row
   in store 0, no lease in `CF:meta`, nothing written at all.

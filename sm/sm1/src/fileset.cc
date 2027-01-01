@@ -182,9 +182,9 @@ std::string pending_key(uint64_t rg_id, uint32_t ver) {
  * first file is made (../COLSTORE.md §13), and list it in the
  * transaction. A temporary store's set is listed with no key, as a
  * crash takes its instance: a commit still unlinks it if no put names
- * it. A set is listed once, at its first file: listed again past a
- * savepoint, a rollback to it would erase the key of the set's files
- * from before it. Returns 0 or -1.
+ * it. It bars a prepare from here, as the put may never come. A set is listed
+ * once, at its first file: listed again past a savepoint, a rollback to it
+ * would erase the key of the set's files from before it. Returns 0 or -1.
  */
 int pending_put(sm1::session_t *s, const store_t &st, uint64_t storeid,
                 uint64_t rg_id, uint32_t ver) {
@@ -192,6 +192,7 @@ int pending_put(sm1::session_t *s, const store_t &st, uint64_t storeid,
     return 0;
   }
   if (st.owner) {
+    s->temp_touched = true;
     s->fs_pending.push_back({storeid, rg_id, ver});
     return 0;
   }

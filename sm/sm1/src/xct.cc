@@ -850,6 +850,11 @@ int commit(sm1::session_t *s, const commit_publish_t *publish) {
     // It may have dropped a temporary store, which writes nothing:
     // under its X, so no work on the store meets the drop.
     drop_temp_dropped(s);
+    // It may have written files of a temporary store's file sets and put
+    // no key, which takes no xid: they go.
+    if (!s->fs_pending.empty()) {
+      fileset_committed(s);
+    }
     // Release its locks: a transaction that never wrote can
     // still hold them, through sm1::lock_row or
     // sm1::lock_oid (../LOCKMGR.md §3.2).

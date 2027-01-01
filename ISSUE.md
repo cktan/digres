@@ -4228,40 +4228,48 @@ side.
 
 ### 1.130 sm1: a commit without an xid leaks a temporary file
 
-**In progress (P3), reproduced at `a81f064f` and `7050e263`.** The
-[commit path](sm/sm1/src/xct.cc#L835) for a transaction
-without a transaction ID (xid) skips
-`fileset_committed()`. It clears the list of pending sets
-without unlinking their files.
+**Fixed 2027-01-01 (was P3), reproduced at `a81f064f`,
+`7050e263` and `e8d6d899`.** The commit path for a transaction
+without a transaction ID (xid) skipped `fileset_committed()`. It
+cleared the list of pending sets without unlinking their files.
 
 1. Create a temporary store and commit.
 2. In a new transaction, call `fileset_append()` once.
-3. Commit without calling `fileset_put()`. The file remains.
+3. Commit without calling `fileset_put()`. The file remained.
 
-An abort removes the file. The [test for issue 1.9][tmp-put]
+An abort removed the file. The [test for issue 1.9][tmp-put]
 puts another set. That put assigns an xid, so the commit
-removes the file too.
+removed the file too.
 
-**What closes it.** Clean up pending sets even when the xid
-is zero. Test that the file is gone before the session ends.
+**Fix.** That path of [`commit()`](sm/sm1/src/xct.cc) calls
+`fileset_committed()` if a set is pending. Any other commit
+without an xid does no more work than before.
 
-[tmp-put]: sm/sm1/test/test_fileset.cc#L761
+**Test.** `sm/sm1/test/test_fileset.cc`: the files are gone while
+the session is open, at each level, and when the transaction
+drops the store.
+
+[tmp-put]: sm/sm1/test/test_fileset.cc
 
 ### 1.131 sm1: prepare accepts a write to a temporary file set
 
-**In progress (P3), reproduced at `a81f064f` and `7050e263`.**
-[`prepare()`](sm/sm1/src/xct.cc#L1347) checks `temp_touched`.
-Writing a [temporary file](sm/sm1/src/fileset.cc#L194) leaves
-that flag clear until the transaction puts the set's key.
+**Fixed 2027-01-01 (was P3), reproduced at `a81f064f`,
+`7050e263` and `e8d6d899`.** `prepare()` checks `temp_touched`.
+A write of a temporary file left that flag clear until the
+transaction put the set's key.
 
 1. Create a temporary store and commit.
 2. In a new transaction, call `fileset_write()` once.
-3. Call `prepare()`. It succeeds. If the transaction first
-   calls `fileset_put()`, prepare returns `SM_ERR_INVALID`.
+3. Call `prepare()`. It succeeded. After a `fileset_put()`, it
+   returned `SM_ERR_INVALID`.
 
-**What closes it.** Enforce the [temporary store rule][tmp-prep]
-on the first file write. Test that prepare refuses the write
-even without a put, and that the caller can still abort.
+**Fix.** `pending_put()` in [`fileset.cc`](sm/sm1/src/fileset.cc)
+sets the flag at the set's first file, as the
+[temporary store rule][tmp-prep] says.
+
+**Test.** `sm/sm1/test/test_fileset.cc`: the prepare is refused
+after a write and after an append, the caller can abort, and a
+transaction that only reads the store is prepared.
 
 [tmp-prep]: sm/TEMPTABLE.md#35-what-else-differs
 

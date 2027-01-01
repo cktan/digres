@@ -844,6 +844,105 @@ TEST_CASE("a commit unlinks a temporary store's file set it did not put") {
   REQUIRE(sm1::commit(s) == 0);
 }
 
+// Verify a commit of a transaction that wrote nothing but the files of a
+// temporary store's file sets, and so has no xid, unlinks them
+// (ISSUE.md 1.130).
+// 1. Make a temporary store, and commit.
+// 2. At each level, append to a file of one set and write a file of
+//    another, one of them before a savepoint that stays; put neither.
+//    The transaction has no xid.
+// 3. Commit: both files are gone, with the session still open.
+// 4. Write a file of a set, drop the store, and commit: the directory of
+//    its file sets is gone.
+TEST_CASE("a commit with no xid unlinks a temporary store's files") {
+  fs_fixture_t f;
+  sm1::session_t *s = f.s();
+  // 1. The store.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  uint64_t temp = 0;
+  REQUIRE(sm1::mkstore(s, temp, true) == 0);
+  REQUIRE(sm1::commit(s) == 0);
+  uint64_t rg = 1;
+  for (const sm1::xctlevel_t level :
+       {sm1::xctlevel_t::read_committed, sm1::xctlevel_t::repeatable_read,
+        sm1::xctlevel_t::serializable}) {
+    CAPTURE(int(level));
+    // 2. The files.
+    REQUIRE(sm1::begin(s, level) == 0);
+    REQUIRE(sm1::fileset_append(s, temp, rg, 0, "annex.0", "ab") == 0);
+    REQUIRE(sm1::savepoint(s) == 1);
+    REQUIRE(sm1::fileset_write(s, temp, rg + 1, 0, "1", "one") == 0);
+    CHECK(s->xid == 0);
+    const fs::path annex = f.path_of(temp, rg, 0, "annex.0");
+    const fs::path one = f.path_of(temp, rg + 1, 0, "1");
+    REQUIRE(fs::exists(annex));
+    REQUIRE(fs::exists(one));
+    // 3. The commit.
+    REQUIRE(sm1::commit(s) == 0);
+    CHECK_FALSE(fs::exists(annex));
+    CHECK_FALSE(fs::exists(one));
+    rg += 2;
+  }
+  // 4. The store goes too.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::fileset_append(s, temp, rg, 0, "annex.0", "ab") == 0);
+  const fs::path last = f.path_of(temp, rg, 0, "annex.0");
+  const fs::path dir = last.parent_path().parent_path().parent_path();
+  REQUIRE(dir.filename() == std::to_string(temp));
+  REQUIRE(fs::exists(last));
+  REQUIRE(sm1::rmstore(s, temp) == 0);
+  REQUIRE(sm1::commit(s) == 0);
+  CHECK_FALSE(fs::exists(dir));
+}
+
+// Verify a transaction that wrote a file of a temporary store's file set
+// cannot be prepared, though it put no key (ISSUE.md 1.131).
+// 1. Make a temporary store, and commit.
+// 2. In a new transaction, write a file, or append to one: the prepare
+//    fails with SM_ERR_INVALID, and "g" is not listed.
+// 3. The caller can still abort: the file is gone.
+// 4. So it is after a rollback to a savepoint set before the file.
+// 5. A transaction that reads the temporary store alone is prepared.
+TEST_CASE("a write of a temporary store's file bars a prepare") {
+  fs_fixture_t f;
+  sm1::session_t *s = f.s();
+  // 1. The store.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  uint64_t temp = 0;
+  REQUIRE(sm1::mkstore(s, temp, true) == 0);
+  REQUIRE(sm1::commit(s) == 0);
+  std::vector<sm1::prepared_t> in_doubt;
+  for (const bool append : {false, true}) {
+    CAPTURE(append);
+    // 2. The write, and the prepare.
+    REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+    REQUIRE((append ? sm1::fileset_append(s, temp, 1, 0, "1", "one")
+                    : sm1::fileset_write(s, temp, 1, 0, "1", "one")) == 0);
+    CHECK(sm1::prepare(s, "g") == -1);
+    CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+    REQUIRE(sm1::list_prepared(s, in_doubt) == 0);
+    CHECK(in_doubt.empty());
+    // 3. The abort.
+    CHECK(fs::exists(f.path_of(temp, 1, 0, "1")));
+    REQUIRE(sm1::abort(s) == 0);
+    CHECK_FALSE(fs::exists(f.path_of(temp, 1, 0, "1")));
+  }
+  // 4. After a rollback to a savepoint.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  const int depth = sm1::savepoint(s);
+  REQUIRE(depth == 1);
+  REQUIRE(sm1::fileset_write(s, temp, 1, 0, "1", "one") == 0);
+  REQUIRE(sm1::rollback(s, depth) == 0);
+  CHECK(sm1::prepare(s, "g") == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+  REQUIRE(sm1::abort(s) == 0);
+  // 5. A read alone.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  CHECK(listed(s, temp).empty());
+  REQUIRE(sm1::prepare(s, "g") == 0);
+  REQUIRE(sm1::commit_prepared(s, "g") == 0);
+}
+
 // Verify a prepared transaction's set that it never put goes at the
 // open, as it can put none from then, and its set it put stays.
 // 1. W writes files of (1, 0) and puts its key, writes files of (2, 0)
