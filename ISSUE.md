@@ -8635,6 +8635,25 @@ same slow log, 0 of 16 timeouts were lost.
 spill three times, and lets one time out, with a slow log. It
 fails on the old code.
 
+### dg issue 146: the `vacuum_timeout` test fails now and then
+
+**Open (P3), found 2027-01-01 while fixing issue 1.99, reproduced.**
+`dg/test/vacuum_timeout.sql` sets a `statement_timeout` of 1 ms,
+and expects each `VACUUM` of its 20,000 rows to fail. Under load,
+one sometimes succeeds, and the error is missing from the output.
+
+**Cause.** Not known. Either the `VACUUM` ends before the timer
+fires, which is a fault of the test, or the timeout is lost,
+which is a fault of digres.
+
+**Measured** on the debug build, 8 sessions at a time, with the
+machine busy: 30 of 528 runs fail. With ty as it was before the
+fix of issue 1.99, and with ty after it, 15 of 264 fail. In one
+full run of the suite, one session of `run` failed so.
+
+**What closes it.** Find which of the two it is. For the first,
+make the timeout certain to come first, as by more rows.
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds
