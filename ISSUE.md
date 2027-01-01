@@ -3678,8 +3678,8 @@ sm cannot express it: it has no roles.
 
 ### 1.113 sm1: SERIALIZABLE reads take memory with no limit
 
-**Open (P3) for the limit, found 2026-12-31 at `aa62cf48`, by
-reading, and measured 2027-01-01. A leak of finished readers is
+**In progress (P3), for the limit, found 2026-12-31 at
+`aa62cf48`, by reading, and measured 2027-01-01. A leak of finished readers is
 fixed on 2027-01-01.** The option `ssi_max_entries` does nothing.
 sm1 keeps an entry for each row and range that a SERIALIZABLE
 transaction reads, and for those that commit while an older one
