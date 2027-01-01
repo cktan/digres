@@ -7205,6 +7205,8 @@ source test/stamped_ssi.sh
 source test/guc_local.sh
 # A stale timer ends no bulk load.
 source test/copy_alarm.sh
+# A statement timeout fails a VACUUM of one table.
+source test/vacuum_timeout.sh
 # An interrupt that ends nothing leaves a waiting write whole.
 source test/interrupt_write.sh
 # An interrupt held off while COPY reads ends the wait that comes next.

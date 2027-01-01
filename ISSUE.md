@@ -7756,9 +7756,10 @@ issue.
 after each table, as `smstore_analyze()` does. The table in
 progress still runs to its end.
 
-**Test.** `dg/test/vacuum_timeout.sql`: a `statement_timeout`
-fails a `VACUUM` of several tables, and of one. `sm` and
-`sm/sm1/mvcc` cannot express it, as the check is digres's.
+**Test.** `dg/test/vacuum_timeout.sql` and `vacuum_timeout.sh`: a
+`statement_timeout` fails a `VACUUM` of many tables, and of one.
+`sm` and `sm/sm1/mvcc` cannot express it, as the check is
+digres's.
 
 [vac-dg]: dg/src/backend/access/sm/smstore.c#L7777
 
@@ -8765,23 +8766,34 @@ fails on the old code.
 
 ### dg issue 146: the `vacuum_timeout` test fails now and then
 
-**In progress (P3), found 2027-01-01 while fixing issue 1.99,
-reproduced.**
-`dg/test/vacuum_timeout.sql` sets a `statement_timeout` of 1 ms,
-and expects each `VACUUM` of its 20,000 rows to fail. Under load,
-one sometimes succeeds, and the error is missing from the output.
+**Fixed 2027-01-01 (was P3), found 2027-01-01 while fixing issue
+1.99.** `dg/test/vacuum_timeout.sql` set a `statement_timeout` of
+1 ms, and expected a `VACUUM` of four tables and one of a single
+table to fail. Under load, one sometimes succeeded: 30 of 528
+runs on a busy machine.
 
-**Cause.** Not known. Either the `VACUUM` ends before the timer
-fires, which is a fault of the test, or the timeout is lost,
-which is a fault of digres.
+**Cause.** The test, not digres. A busy machine fires the timer
+late, and the `VACUUM` can end before it. digres loses no
+timeout: a build that logs each statement's end ran 3,200
+statements with a timeout of 1 ms. None ended with no error after
+its timer had fired. The misses of the test itself did not repeat
+on the machine used, where its `VACUUM` takes 13 ms or more. With
+a table of 20 rows, 16 busy loops and no disk syncs, 23 of 400
+succeeded, each before its timer fired. The timer was up to 17 ms
+late.
 
-**Measured** on the debug build, 8 sessions at a time, with the
-machine busy: 30 of 528 runs fail. With ty as it was before the
-fix of issue 1.99, and with ty after it, 15 of 264 fail. In one
-full run of the suite, one session of `run` failed so.
+**Fix.** Only the tests changed.
 
-**What closes it.** Find which of the two it is. For the first,
-make the timeout certain to come first, as by more rows.
+- `vacuum_timeout.sql` names one table 100 times. The statement
+  ends at the first table after the timer fires, so the length
+  costs nothing. It is one table, as the open of another looks
+  for a timeout too, and hid a missing check.
+- `vacuum_timeout.sh`, sourced by `server.sh`, has the `VACUUM`
+  of one table. It tries until one fails, 100 times at most.
+
+**Checked** on builds of digres with the check after each table
+removed, and with only the one after the last table removed. The
+first fails both tests, and the second fails `vacuum_timeout.sh`.
 
 ## 4. RocksDB: known issues
 
