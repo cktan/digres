@@ -299,15 +299,24 @@ or not. This keeps one variable's move small.
   the move adds a load of `tcb` there; that cost is not
   measured. `trace_sort` is read once for each sort event, not
   for each tuple, as an earlier note said.
-- **Two settings are plain `thread_local` variables that other
-  files read:** `current_role_is_superuser` and
-  `data_sync_retry`.
+- **Two settings are plain `thread_local` variables with
+  external linkage:** `data_sync_retry`, which `fd.c` defines and
+  reads, and `current_role_is_superuser`. `guc.h` declares the
+  second, but only `guc_tables.c` names it.
 - **The table binds 70 more settings to `static thread_local`
   variables of `guc_tables.c`.** No other file can read them.
-  `publish_shared_settings()` and the assign hooks copy the
-  values that other files read to `pcb`, `shmem` or
-  `postmaster_tcb`. `SelectConfigFiles()` does so for
-  `config_file`. Nothing reads `oauth_validator_libraries` yet.
+  The values that other files read are copied for them:
+  - `publish_postmaster_settings()` copies settings that change
+    only with a restart, once, at startup. `cluster_name` goes to
+    `pcb`, and `MaxConnections` to `postmaster_tcb`.
+  - `publish_shared_settings()` copies settings that a reload can
+    change, at startup and on each reload, to `shmem`, `pcb` or
+    `postmaster_tcb`.
+  - `log_file_settings()` gives the log file's settings to
+    `logfile.c`, at startup and on each reload.
+  - Assign hooks copy some others, as `log_timezone` to `pcb`.
+  - `SelectConfigFiles()` copies `config_file` to `pcb`.
+  - Nothing reads `oauth_validator_libraries` yet.
 - **`log_min_messages` and `log_min_error_statement` are in
   `pcb`**, as atomic ints. They became `PGC_SIGHUP`, so a
   session cannot `SET` them (`DG-vs-PG.md`). The postmaster

@@ -9328,41 +9328,44 @@ benchmark, `64493dd9`. The formatting list has fx in
 
 ### 6.7 The covering index report puts all 18 medians on one line
 
-**In progress (P3), found 2027-01-01 at `76b1df49`.**
-The [report](bench/results/20270101-covering-index.md#L20)
-uses literal `\n` between rows. Markdown renders one data row.
-The medians agree with the raw runs.
+**Fixed 2027-01-01 (was P3), found at `76b1df49`.**
+The [report](bench/results/20270101-covering-index.md#medians)
+used literal `\n` between rows, so Markdown rendered one data
+row.
 
-**What closes it.** Replace the separators with line breaks.
-Verify that the table shows six workloads at three client
-counts each.
+**The fix.** The separators are line breaks. The table shows six
+workloads at three client counts each, and a script found each
+of the 18 rows equal to the medians of the raw runs.
 
 ### 6.8 The GUC plan misstates who reads and copies settings
 
-**In progress (P3), found 2027-01-01 at `00013c08`.**
-The [plan](dg/GUCPLAN.md#L302) says other files read
+**Fixed 2027-01-01 (was P3), found at `00013c08`.**
+The [plan](dg/GUCPLAN.md) said that other files read
 `current_role_is_superuser`. The header declares it, but only
 [guc_tables.c](dg/src/backend/utils/misc/guc_tables.c#L874)
 references the variable.
 [fd.c](dg/src/backend/storage/file/fd.c#L2200)
 reads `data_sync_retry` directly.
 
-The summary also omits `publish_postmaster_settings()`. At
+The summary also omitted `publish_postmaster_settings()`. At
 startup, it copies settings such as `MaxConnections` to
 `postmaster_tcb` and `cluster_name` to `pcb`.
 
-**What closes it.** Distinguish external linkage from direct
-reads. Include the startup copies in the summary.
+**The fix.** The plan says which file reads each of the two
+settings, and lists each way that a setting is copied, with its
+time and its destination. That includes `log_file_settings()`,
+which the plan also omitted.
 
 ### 6.9 The soak guide gives the wrong window for the final comparison
 
-**In progress (P3), found 2027-01-01 at `00013c08`.**
-The [pass criteria](bench/leak/SOAK.md#L21) use the last 10%
-of the entire run. The [report](bench/leak/soak/report.py#L153)
+**Fixed 2027-01-01 (was P3), found at `00013c08`.**
+The [pass criteria](bench/leak/SOAK.md) used the last 10% of
+the entire run. The [report](bench/leak/soak/report.py#L153)
 excludes warm-up before it selects both the first and last
 tenths.
 
-**What closes it.** Specify both windows as tenths of the
-scored part. For throughput, compare the medians of the total
-transactions per second across all client groups. For latency,
-compare the 99th percentile for each persistent group.
+**The fix.** The guide gives both windows as tenths of the
+scored part, as the report does. For throughput, it compares the
+medians of the total transactions per second across all client
+groups. For latency, it compares the 99th percentile of each
+persistent group.
