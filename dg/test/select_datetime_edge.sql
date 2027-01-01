@@ -9,11 +9,11 @@
 -- 5. date_trunc, date_part and date_bin.
 -- 6. timestamptz at the changes of New York's offset.
 -- 7. in_range() of time.
--- 8. sum() and avg() of intervals: the infinities, and a sum that
---    overflows.
+-- 8. sum() and avg() of intervals: infinities, and an overflow.
 -- 9. A series that ends at the end of the range, and one over a gap.
 -- 10. The order, the groups and the filters of stored edges, in a row
 --    table, through an index, and in a column store table.
+-- 11. A year and a day of the year, up to the end of the ranges.
 \set ON_ERROR_STOP off
 SET datestyle = 'ISO, MDY';
 SET timezone = 'America/New_York';
@@ -735,3 +735,11 @@ SELECT id FROM edge_c WHERE iv = '30 days' ORDER BY id;
 SELECT id FROM edge_c WHERE iv < '1 mon' ORDER BY id;
 SELECT id FROM edge_c WHERE iv >= 'infinity' OR iv <= '-infinity' ORDER BY id;
 DROP TABLE edge_r, edge_c;
+
+-- 11. A year and a day of the year, up to the end of the ranges.
+SELECT '5874897.365'::date AS d, '294276.366'::timestamp AS ts;
+SELECT '5874898.153'::date;
+SELECT '5874898.154'::date;
+SELECT '5874898.366'::date;
+SELECT '294277.001'::timestamp;
+SELECT '5874898.265'::timestamp;

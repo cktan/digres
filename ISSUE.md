@@ -3311,32 +3311,35 @@ it is RocksDB's own: move this issue to the RocksDB section.
 
 ### 1.103 A year and a day of the year overflow an `int` in the date parser
 
-**In progress (P3), found 2026-12-31 by a review of the date and time
-code, under the undefined behavior sanitizer.** The parser reads
-`YYYY.DDD` as a year and a day of the year. `ValidateDate()` adds
-the day to the Julian day of 1 January in an `int`
-([`dtparse.cc`](ty/src/dtparse.cc#L1948), line 1948). For the
-year 5874898 that day is 2147483494, so each day of the year from
-154 on overflows:
+**Fixed 2026-12-31 (was P3), found 2026-12-31 by a review of the
+date and time code, under the undefined behavior sanitizer.** The
+parser reads `YYYY.DDD` as a year and a day of the year.
+`ValidateDate()` in [`dtparse.cc`](ty/src/dtparse.cc) added the
+day to the Julian day of 1 January in an `int`. For the year
+5874898 that day is 2147483494, so each day of the year from 154
+on overflowed:
 
 ```sql
 select '5874898.154'::date;
 select '5874898.265'::timestamp;
 ```
 
-The answer is right today: both are out of range, as in
-PostgreSQL. No other year was seen to overflow. PostgreSQL
-compiles the same line with `-fwrapv`, and
-[`ty/Makefile`](ty/Makefile) does not, so a new compiler may
-change the answer. `to_char()` had the same kind of fault (issue
-1.98).
+The answer was right: both are out of range, as in PostgreSQL.
+PostgreSQL compiles the same line with `-fwrapv`, and
+[`ty/Makefile`](ty/Makefile) does not, so a new compiler could
+change the answer.
 
-**What closes it.** Add in `int64_t`, and report a day that does
-not fit an `int` as out of range. Or add `-fwrapv` to ty's flags,
-after a benchmark of its loops, which also covers the other code
-that ty took from PostgreSQL. A test on the two texts above
-passes today: only the sanitizer sees the fault, and no make
-target builds ty with it.
+**Fix.** The sum is unsigned, as `ty_j2date()` computes. The
+caller then refuses the date with the same message as
+PostgreSQL.
+
+**Tests.** `ty/test/test_datetime_edge.cc` and
+`dg/test/select_datetime_edge.sql` read a day of the year at the
+end of both ranges, with the answers of PostgreSQL 18.6. They
+also pass on the old code: only the sanitizer sees the fault, and
+no make target builds ty with it. By hand, it reports the old
+code and not the new. mvcc, sm and `rel` do not parse such a
+text.
 
 ## 2. Costs to profile
 

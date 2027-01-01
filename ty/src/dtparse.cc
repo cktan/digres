@@ -1945,8 +1945,14 @@ int ValidateDate(int fmask, bool isjulian, bool is2digits, bool bc,
 
   /* now that we have correct year, decode DOY */
   if (fmask & DTK_M(DOY)) {
-    ty_j2date(ty_date2j(tm->tm_year, 1, 1) + tm->tm_yday - 1, &tm->tm_year,
-              &tm->tm_mon, &tm->tm_mday);
+    /*
+     * Add in unsigned, as ty_j2date() computes: late in the year 5874898 the
+     * Julian day does not fit an int.  The caller refuses that date.
+     */
+    unsigned int jday =
+        (unsigned int)ty_date2j(tm->tm_year, 1, 1) + tm->tm_yday - 1;
+
+    ty_j2date((int)jday, &tm->tm_year, &tm->tm_mon, &tm->tm_mday);
   }
 
   /* check for valid month */
