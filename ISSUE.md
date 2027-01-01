@@ -3111,7 +3111,7 @@ cannot hold a GC run open, so they cannot express it.
 
 ### 1.93 A seek of a tree index cursor can miss rows
 
-**Open (P3), found 2026-12-31 by a review of `sm/` at `aa62cf48`,
+**In progress (P3), found 2026-12-31 by a review of `sm/` at `aa62cf48`,
 reproduced in a unit test.** Nothing in dg, aa or rel calls
 `sm_idx_scan_seek()`. `cursor_seek()` in
 [`tree.cc`](sm/sm2/src/tree/tree.cc) does not reset `done`:
