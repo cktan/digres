@@ -209,10 +209,11 @@ int ty_dec128_div(const ty_dec128_t *a, const ty_dec128_t *b, int rscale,
                   bool cut, ty_dec128_t *result);
 
 /*
- * *result = a / b of two decimal64, at rscale places and then fitted to a
- * decimal64: places past 17, and places that digits past 17 push out, are
- * rounded away, half away from zero; it fails with TY_ERR_RANGE only if
- * the integer part has more than 17 digits.
+ * *result = a / b of two decimal64, at rscale places, or at the most places
+ * below that, and not above 17, that leave 17 digits. It is rounded once,
+ * half away from zero. Fails with TY_ERR_DIVZERO if b is zero, and with
+ * TY_ERR_RANGE if the integer part has more than 17 digits, or if the
+ * quotient has more than 36 at rscale places.
  */
 int ty_dec64_div(const ty_dec64_t *a, const ty_dec64_t *b, int rscale,
                  ty_dec64_t *result);

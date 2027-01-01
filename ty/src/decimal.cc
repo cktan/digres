@@ -629,7 +629,8 @@ int ty_dec128_lcm(const ty_dec128_t *a, const ty_dec128_t *b,
 }
 
 /*
- * *result = a / b at rscale places.
+ * *result = a / b, cut at rscale places, and *up whether rounding half away
+ * from zero would add one to its magnitude.
  * 1. If b is zero, fail.
  * 2. The quotient is |a| * 10^e / |b|, with e = rscale + sb - sa.
  * 3. If e is not below 0: take |a| / |b| and its remainder, then bring
@@ -638,11 +639,11 @@ int ty_dec128_lcm(const ty_dec128_t *a, const ty_dec128_t *b,
  *    If the quotient passes 36 digits, fail.
  * 4. Else divide |a| by |b| * 10^-e; if that passes 128 bits, the quotient
  *    is 0, as |a| is below it.
- * 5. Round up, unless cut, if the remainder is half of the divisor or more.
+ * 5. Set *up if the remainder is half of the divisor or more.
  * 6. Give the quotient the sign of a times the sign of b.
  */
-int ty_dec128_div(const ty_dec128_t *a, const ty_dec128_t *b, int rscale,
-                  bool cut, ty_dec128_t *result) {
+static int div_cut128(const ty_dec128_t *a, const ty_dec128_t *b, int rscale,
+                      ty_dec128_t *result, bool *up) {
   u128 x = magnitude(a->value);
   u128 y = magnitude(b->value);
   int e = rscale + b->scale - a->scale;
@@ -691,36 +692,36 @@ int ty_dec128_div(const ty_dec128_t *a, const ty_dec128_t *b, int rscale,
       }
     }
   }
-  if (!cut && rem >= den - rem) {
-    q++;
-    if (q > (u128)d128_max) {
-      return range_error128();
-    }
-  }
-  bool neg = (a->value < 0) != (b->value < 0) && q != 0;
+  *up = rem >= den - rem;
+  bool neg = (a->value < 0) != (b->value < 0);
   result->value = neg ? -(ty_int128_t)q : (ty_int128_t)q;
   result->scale = rscale;
   return 0;
 }
 
 /*
- * *result = a / b of two decimal64, fitted to a decimal64.
- * 1. Divide in 128 bits at rscale places.
- * 2. If the scale is above 17, round to 17 places.
- * 3. If there are more than 17 digits and places to spare, round away the
- *    extra digits as places, and one place more if rounding up adds a digit.
- * 4. If there are still more than 17 digits, fail.
+ * *result = a / b at rscale places.
+ * 1. Cut the quotient at rscale places.
+ * 2. Round it away from zero, unless cut, if what was cut is half of its
+ *    last place or more; if it then has 37 digits, fail.
  */
-int ty_dec64_div(const ty_dec64_t *a, const ty_dec64_t *b, int rscale,
-                 ty_dec64_t *result) {
-  ty_dec128_t x = {a->value, a->scale};
-  ty_dec128_t y = {b->value, b->scale};
+int ty_dec128_div(const ty_dec128_t *a, const ty_dec128_t *b, int rscale,
+                  bool cut, ty_dec128_t *result) {
   ty_dec128_t q;
+  bool up;
 
-  if (ty_dec128_div(&x, &y, rscale, false, &q) != 0) {
+  if (div_cut128(a, b, rscale, &q, &up) != 0) {
     return -1;
   }
-  return ty_dec64_from_dec128(&q, result);
+  if (!cut && up) {
+    /* The cut quotient may be 0, which has no sign. */
+    q.value += (a->value < 0) != (b->value < 0) ? -1 : 1;
+    if (q.value > d128_max || q.value < -d128_max) {
+      return range_error128();
+    }
+  }
+  *result = q;
+  return 0;
 }
 
 /* The number of decimal digits of v; 0 has one. */
@@ -731,6 +732,31 @@ static int digits128(ty_int128_t v) {
     digits++;
   }
   return digits;
+}
+
+/*
+ * *result = a / b of two decimal64, fitted to a decimal64.
+ * 1. Divide in 128 bits, cut at rscale places.
+ * 2. If the quotient loses no place to fit, round it at rscale places.
+ * 3. Else the fit rounds it, once. What the cut dropped does not count: a
+ *    half at fewer places is a whole number at rscale places, so the cut
+ *    value is at or above it exactly where the quotient is.
+ */
+int ty_dec64_div(const ty_dec64_t *a, const ty_dec64_t *b, int rscale,
+                 ty_dec64_t *result) {
+  ty_dec128_t x = {a->value, a->scale};
+  ty_dec128_t y = {b->value, b->scale};
+  ty_dec128_t q;
+  bool up;
+
+  if (div_cut128(&x, &y, rscale, &q, &up) != 0) {
+    return -1;
+  }
+  if (up && rscale <= TY_DEC64_MAX_SCALE && q.value <= d64_max &&
+      q.value >= -d64_max) {
+    q.value += (a->value < 0) != (b->value < 0) ? -1 : 1;
+  }
+  return ty_dec64_from_dec128(&q, result);
 }
 
 /*

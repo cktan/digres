@@ -95,6 +95,11 @@ SELECT * FROM round_once ORDER BY id;
 DROP TABLE round_once;
 SELECT decimal64(1.0000049999999999999::decimal128) AS a;
 
+-- A quotient of two decimal64 is rounded once (issue 1.126): a / b ends in
+-- 843, 159 and 126, where rounding it at numeric's scale first, as the
+-- quotient of a decimal128 is, and then to 17 digits gives 844, 160 and 127.
+SELECT a / b AS once, a::decimal128 / b AS wide, -a / b AS minus FROM (VALUES (894738::numeric(6,0), 36203::numeric(6,0)), (825245, 47975), (737068, 52462)) v(a, b);
+
 -- decimal64 + decimal64 past 17 digits is an error: the last statement, as
 -- psql stops at a file's first error.
 SELECT 99999999999999999::numeric(17,0) + 99999999999999999::numeric(17,0);

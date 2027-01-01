@@ -312,7 +312,18 @@ SELECT decimal64(1.0000049999999999999::decimal128) AS a;
  1.0000050000000000
 (1 row)
 
+-- A quotient of two decimal64 is rounded once (issue 1.126): a / b ends in
+-- 843, 159 and 126, where rounding it at numeric's scale first, as the
+-- quotient of a decimal128 is, and then to 17 digits gives 844, 160 and 127.
+SELECT a / b AS once, a::decimal128 / b AS wide, -a / b AS minus FROM (VALUES (894738::numeric(6,0), 36203::numeric(6,0)), (825245, 47975), (737068, 52462)) v(a, b);
+        once        |        wide         |        minus        
+--------------------+---------------------+---------------------
+ 24.714471176421843 | 24.7144711764218435 | -24.714471176421843
+ 17.201563314226159 | 17.2015633142261595 | -17.201563314226159
+ 14.049559681293126 | 14.0495596812931265 | -14.049559681293126
+(3 rows)
+
 -- decimal64 + decimal64 past 17 digits is an error: the last statement, as
 -- psql stops at a file's first error.
 SELECT 99999999999999999::numeric(17,0) + 99999999999999999::numeric(17,0);
-psql:test/select_numeric.sql:100: ERROR:  numeric field overflow
+psql:test/select_numeric.sql:105: ERROR:  numeric field overflow

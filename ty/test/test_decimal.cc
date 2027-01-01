@@ -777,6 +777,13 @@ TEST_CASE("decimal128 div is made a place at a time, in 128 bits") {
 // 2. Divide 70.0 by 70 at 16 places: 1.0000000000000000.
 // 3. Divide 100 by 3 at 20 places: 33.333333333333333, 17 digits.
 // 4. Divide by zero: TY_ERR_DIVZERO.
+// 5. Divide 894738 by 36203 at 16 places: 24.71447117642184349..., whose
+//    last place at 16 places is a 5 by rounding. Rounded once, it ends in
+//    843, of either sign (ISSUE.md 1.126).
+// 6. Divide 2 by 3 at 3 places, where nothing is left to fit: 0.667; and
+//    -1 by 2 at 0 places: -1.
+// 7. Divide so that rounding makes an 18th digit: 10^17 - 1 by 10 at 1
+//    place is exact, and by 10.0 at 0 places is 10^16.
 TEST_CASE("decimal64 div is rounded to fit 17 digits") {
   ty_dec64_t r;
 
@@ -798,6 +805,27 @@ TEST_CASE("decimal64 div is rounded to fit 17 digits") {
   // 4. Divide by zero: TY_ERR_DIVZERO.
   CHECK(-1 == div64_of(1, 0, 0, 0, 2, &r));
   CHECK(TY_ERR_DIVZERO == ty_errnum());
+
+  // 5. A quotient that two roundings make 1 too high.
+  CHECK(0 == div64_of(894738, 0, 36203, 0, 16, &r));
+  CHECK(24714471176421843 == r.value);
+  CHECK(15 == r.scale);
+  CHECK(0 == div64_of(-894738, 0, 36203, 0, 16, &r));
+  CHECK(-24714471176421843 == r.value);
+
+  // 6. Nothing is left to fit: rounded at rscale places.
+  CHECK(0 == div64_of(2, 0, 3, 0, 3, &r));
+  CHECK(667 == r.value);
+  CHECK(0 == div64_of(-1, 0, 2, 0, 0, &r));
+  CHECK(-1 == r.value);
+
+  // 7. Rounding makes one digit more.
+  CHECK(0 == div64_of(99999999999999999, 0, 10, 0, 1, &r));
+  CHECK(99999999999999999 == r.value);
+  CHECK(1 == r.scale);
+  CHECK(0 == div64_of(99999999999999999, 0, 100, 1, 0, &r));
+  CHECK(10000000000000000 == r.value);
+  CHECK(0 == r.scale);
 }
 
 // Verify the square root: a digit at a time, rounded half up.

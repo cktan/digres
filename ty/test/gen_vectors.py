@@ -207,6 +207,19 @@ def fit64(v, s):
     return ("E", "RANGE")
 
 
+def do_div64(a, sa, b, sb, rscale):
+    """A quotient fitted to a decimal64: the exact one, rounded once, at the
+    most places, not above rscale or 17, that leave 17 digits."""
+    q = do_div128(a, sa, b, sb, rscale, True)
+    if q[0] == "E":
+        return q
+    for t in range(min(rscale, 17), -1, -1):
+        r = do_div128(a, sa, b, sb, t, False)
+        if r[0] != "E" and abs(r[0]) <= D64:
+            return r
+    return ("E", "RANGE")
+
+
 def do_sqrt(v, s, rscale):
     if v < 0:
         return ("E", "INVALID")
@@ -298,9 +311,7 @@ def main():
     for _ in range(300):
         (a, sa), (b, sb) = gen_pair(D64, 17)
         r = random.choice([0, 1, 5, 16, 20, 30, 36, random.randint(0, 36)])
-        q = do_div128(a, sa, b, sb, r, False)
-        res = q if q[0] == "E" else fit64(q[0], q[1])
-        emit("d64.div", (a, sa, b, sb, r), res)
+        emit("d64.div", (a, sa, b, sb, r), do_div64(a, sa, b, sb, r))
     for _ in range(200):
         v, s = gen_value(D128, 36)
         emit("d64.fit", (v, s), fit64(v, s) if abs(v) <= D128 else ("E", "RANGE"))
@@ -3076,6 +3087,17 @@ def gen_dec_edges():
                 r = rnd(v, 10 ** s)
                 emit("d128.int8", (v, s),
                      r if -2 ** 63 <= r < 2 ** 63 else ("E", "RANGE"))
+    # A quotient that is 1 too high if it is rounded at r places first, and
+    # one beside each that is not: a short dividend and divisor.
+    found = 0
+    while found < 60:
+        a, b = some(6), some(6) or 1
+        r = 20 if abs(a) < abs(b) else 16
+        once = do_div64(a, 0, b, 0, r)
+        if once != fit64(*do_div128(a, 0, b, 0, r, False)):
+            found += 1
+            for v in (a, -a, a + 1):
+                emit("d64.div", (v, 0, b, 0, r), do_div64(v, 0, b, 0, r))
 
 
 main()

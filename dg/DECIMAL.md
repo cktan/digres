@@ -255,8 +255,10 @@ Results are exact or an error, never silently wrong.
     digits only for `gcd(0, x)` at a scale that puts `x` past
     them, and is then an error.
   - `/` is not exact in any decimal, so its places past 17
-    digits are rounded away, half away from zero, as a cast to
-    `decimal64` rounds them. It is an error only if the integer
+    digits are rounded away, half away from zero. The exact
+    quotient is rounded once. So `a / b` can be 1 lower in the
+    17th digit than `(a::decimal128 / b)::decimal64`, which
+    rounds twice. It is an error only if the integer
     part has more than 17 digits. It is `ty_dec64_div`, in
     128 bits. So `70.0 / 70` prints `1.0000000000000000`, where
     PostgreSQL prints 20 places; the ported `numeric` file marks

@@ -4109,30 +4109,39 @@ drop between the look and the write.
 
 ### 1.126 A quotient of two short `numeric` values is rounded twice
 
-**In progress (P2).** Found by the checks of issue 8.11 (independent
-checks of decimal results), at `fdd0fcf9`, and reproduced in SQL.
-The 17th digit can be 1 too high.
+**Fixed 2027-01-01 (was P2).** Found by the checks of issue 8.11
+(independent checks of decimal results), at `fdd0fcf9`, and
+reproduced in SQL. The 17th digit could be 1 too high.
 
 ```sql
 CREATE TABLE t(a numeric(6,0), b numeric(6,0));
 INSERT INTO t VALUES (894738, 36203);
 SELECT a / b FROM t;
-  -- gives 24.714471176421844
-  -- the quotient is 24.71447117642184349..., which ends in 843
+  -- gave 24.714471176421844
+  -- the quotient is 24.71447117642184349..., so it is now ...843
 ```
 
-**Cause.** `ty_dec64_div()` rounds the quotient to PostgreSQL's
-scale, and `ty_dec64_from_dec128()` rounds that to 17 digits. If
-the first rounding makes a half, the second rounds it up. Issue
+**Cause.** `ty_dec64_div()` rounded the quotient to PostgreSQL's
+scale, and `ty_dec64_from_dec128()` rounded that to 17 digits. If
+the first rounding made a half, the second rounded it up. Issue
 1.64 (a cut `numeric` is rounded twice) fixed the same fault in
 the casts. About 1 in 400 quotients of two random 6-digit numbers
-is wrong.
+was wrong.
 
-**What closes it.** When the quotient must lose places, cut it at
-PostgreSQL's scale, and round only in the fit. A cut never changes
-on which side of a half the value is. Change the rule of
-`d64.div` in `ty/test/gen_vectors.py` with it, and the comment of
-`ty_dec64_div()`.
+**Fix.** `ty_dec64_div()` cuts the quotient at PostgreSQL's
+scale, and only the fit to 17 digits rounds it. A cut never
+changes on which side of a half the value is. A quotient that
+loses no place in the fit is rounded at PostgreSQL's scale, as
+before. The speed is the same.
+
+**Left.** `(a::decimal128 / b)::decimal64` still rounds twice, as
+the cast sees a quotient that is rounded already. Values that are
+stored already do not change.
+
+**Tests.** `ty/test/test_decimal.cc`,
+`dg/test/select_numeric.sql`, and 180 vectors of
+`ty/test/gen_vectors.py`, whose rule is now the exact quotient
+rounded once. The sm layers do not divide decimals.
 
 ### 1.127 sm1: DROP INDEX frees unrelated cursors too early
 
