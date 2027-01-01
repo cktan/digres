@@ -404,8 +404,8 @@ int  ty_run(ty_run_t *run, uint32_t n, const ty_arg_t *args,
    that row: its value, its null, and its error. → verify: some
    millions of rows, with nulls and with values that fail. Built:
    `test/test_eval_random.cc`, 3,000 programs of depth 4 at most,
-   over the six non-decimal types, on batches of 1 to 40 rows;
-   1,177 of them fail, and none differs. A row not valid is left
+   over every type, on batches of 1 to 40 rows;
+   885 of them fail, and none differs. A row not valid is left
    out: its
    validity comes from the inputs a program reads, and a program
    of constants alone reads none.

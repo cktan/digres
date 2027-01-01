@@ -11,6 +11,7 @@
  * null, and its error.
  */
 #include "doctest.h"
+#include "ty_decimal.h"
 #include "ty_eval.h"
 #include "ty_vec.h"
 
@@ -24,9 +25,13 @@
 namespace {
 
 /* The types, by their names in the language. */
-enum ty_t { I16, I32, I64, F32, F64, BOOL, NTYPES };
-const char *const tname[] = {"i16", "i32", "i64", "f32", "f64", "bool"};
-const size_t tsize[] = {2, 4, 8, 4, 8, 1};
+enum ty_t { I16, I32, I64, F32, F64, BOOL, D64, D128, NTYPES };
+const char *const tname[] = {"i16", "i32",  "i64", "f32",
+                             "f64", "bool", "d64", "d128"};
+const size_t tsize[] = {2, 4, 8, 4, 8, 1, 8, 16};
+
+/* Whether t is a decimal's value. */
+bool is_dec(ty_t t) { return D64 == t || D128 == t; }
 
 /* A program's two texts: of vectors, and its scalar twin. */
 struct twin_t {
@@ -35,8 +40,8 @@ struct twin_t {
 
 /*
  * A random program over the parameters a16, a32, b32, a64, af32, af64, ab,
- * one of each type and two of i32, all vectors in the vector program, and k,
- * a scalar i32 in both.
+ * ad64 and ad128, one of each type and two of i32, all vectors in the vector
+ * program, and k, kd64 and kd128, scalars of i32, d64 and d128 in both.
  */
 struct gen_t {
   std::mt19937_64 rng;
@@ -77,6 +82,20 @@ struct gen_t {
                                       "-0.5", "1e30", "3",  "1e-30"};
       return f[pick(8)];
     }
+    case D64:
+    case D128: {
+      // The edges: the most digits, and for a d128 more than 64 bits.
+      static const char *const e64[] = {"99999999999999999",
+                                        "-99999999999999999", "0", "-1"};
+      static const char *const e128[] = {
+          "999999999999999999999999999999999999",
+          "-999999999999999999999999999999999999", "18446744073709551616",
+          "-1"};
+      if (0 == pick(6)) {
+        return (D64 == t ? e64 : e128)[pick(4)];
+      }
+      return std::to_string(int(pick(21)) - 10);
+    }
     default: {
       static const char *const edge[] = {"-32768", "32767", "0", "-1"};
       if (0 == pick(6)) {
@@ -94,8 +113,8 @@ struct gen_t {
    */
   twin_t leaf(ty_t t, bool typed) {
     std::vector<std::string> of_t;
-    static const char *const param[] = {"a16",  "a32",  "a64",
-                                        "af32", "af64", "ab"};
+    static const char *const param[] = {"a16",  "a32", "a64",  "af32",
+                                        "af64", "ab",  "ad64", "ad128"};
     of_t.push_back(param[t]);
     if (I32 == t) {
       of_t.push_back("b32");
@@ -120,12 +139,26 @@ struct gen_t {
 
   /*
    * A scalar of t, the same in both programs: a constant, or an expression
-   * of k, which may be null, and which fails where it divides by 0.
+   * of k, which may be null, and which fails where it divides by 0. Of a
+   * decimal, an expression of kd64 or kd128, which fails past its digits.
    */
   twin_t scalar(ty_t t) {
     if (0 == pick(2)) {
       const std::string c = constant(t);
       return {c, c};
+    }
+    if (is_dec(t)) {
+      static const char *const op[] = {"add", "sub", "mul"};
+      const std::string n = tname[t];
+      std::string d = "k" + n;
+      if (D128 == t && 0 == pick(3)) {
+        d = pick(2) ? "(cast.d64.d128 kd64)" : "(widemul.d64 kd64 kd64)";
+      }
+      if (0 == pick(3)) {
+        d = "(" + std::string(op[pick(3)]) + "." + n + " " + constant(t) + " " +
+            d + ")";
+      }
+      return {d, d};
     }
     std::string s = "k";
     if (0 == pick(3)) {
@@ -182,8 +215,10 @@ struct gen_t {
     }
     if (3 == k) {
       // A cast from another type that may be cast to t.
-      ty_t f = ty_t(pick(NTYPES));
-      if (f == t || ((BOOL == f || BOOL == t) && I32 != f && I32 != t)) {
+      // d64 to d128 is the one cast of a decimal.
+      ty_t f = D128 == t ? D64 : ty_t(pick(NTYPES));
+      if (f == t || D64 == t || (is_dec(f) && D128 != t) ||
+          ((BOOL == f || BOOL == t) && I32 != f && I32 != t)) {
         return leaf(t, typed);
       }
       return form("cast", f, {expr(f, depth - 1)}, std::string(".") + tname[t]);
@@ -211,6 +246,13 @@ struct gen_t {
     }
     static const char *const arith[] = {"add", "sub", "mul", "div", "mod"};
     const bool is_int = I16 == t || I32 == t || I64 == t;
+    // A decimal has no div or mod; a d128 may be the product of two d64.
+    if (D128 == t && 0 == pick(4)) {
+      return pair("widemul", D64, depth - 1);
+    }
+    if (is_dec(t)) {
+      return pair(arith[pick(3)], t, depth - 1);
+    }
     return pair(arith[pick(is_int ? 5 : 4)], t, depth - 1);
   }
 };
@@ -224,10 +266,14 @@ struct rows_t {
   std::vector<float> af32;
   std::vector<double> af64;
   std::vector<uint8_t> ab;
-  std::vector<uint8_t> flag[7]; /* a16, a32, b32, a64, af32, af64, ab */
-  bool no_flags[7];             /* given as NULL: no row is null */
+  std::vector<int64_t> ad64;
+  std::vector<ty_int128_t> ad128;
+  std::vector<uint8_t> flag[9]; /* in the order of args_of */
+  bool no_flags[9];             /* given as NULL: no row is null */
   int32_t k;
-  uint8_t kflag;
+  int64_t kd64;
+  ty_int128_t kd128;
+  uint8_t kflag, kd64_flag, kd128_flag;
 };
 
 /*
@@ -249,12 +295,14 @@ rows_t random_rows(std::mt19937_64 &rng, uint32_t n) {
     r.af32.push_back(edge ? 3e38f : float(small()) / 2);
     r.af64.push_back(edge ? 1e308 : double(small()) / 4);
     r.ab.push_back(rng() % 2);
+    r.ad64.push_back(edge ? TY_DEC64_MAX_VALUE : small());
+    r.ad128.push_back(edge ? -TY_DEC128_MAX_VALUE : small());
     for (auto &f : r.flag) {
       f.push_back(0 == rng() % 10 ? TY_VEC_NULL : 0);
     }
   }
   // A third of the parameters have no null, and are given no flags.
-  for (int p = 0; p < 7; p++) {
+  for (int p = 0; p < 9; p++) {
     r.no_flags[p] = 0 == rng() % 3;
     if (r.no_flags[p]) {
       std::fill(r.flag[p].begin(), r.flag[p].end(), 0);
@@ -262,31 +310,39 @@ rows_t random_rows(std::mt19937_64 &rng, uint32_t n) {
   }
   r.k = int32_t(small());
   r.kflag = 0 == rng() % 8 ? TY_VEC_NULL : 0;
+  r.kd64 = 0 == rng() % 9 ? -TY_DEC64_MAX_VALUE : small();
+  r.kd64_flag = 0 == rng() % 8 ? TY_VEC_NULL : 0;
+  r.kd128 = 0 == rng() % 9 ? TY_DEC128_MAX_VALUE : small();
+  r.kd128_flag = 0 == rng() % 8 ? TY_VEC_NULL : 0;
   return r;
 }
 
 /* The args of the vector program, of all n rows; or of one row, i. */
 std::vector<ty_arg_t> args_of(const rows_t &r, int64_t i) {
-  const void *v[] = {r.a16.data(),  r.a32.data(),  r.b32.data(), r.a64.data(),
-                     r.af32.data(), r.af64.data(), r.ab.data()};
-  const size_t size[] = {2, 4, 4, 8, 4, 8, 1};
+  const void *v[] = {r.a16.data(), r.a32.data(),  r.b32.data(),
+                     r.a64.data(), r.af32.data(), r.af64.data(),
+                     r.ab.data(),  r.ad64.data(), r.ad128.data()};
+  const size_t size[] = {2, 4, 4, 8, 4, 8, 1, 8, 16};
   std::vector<ty_arg_t> a;
-  for (int p = 0; p < 7; p++) {
+  for (int p = 0; p < 9; p++) {
     const char *base = static_cast<const char *>(v[p]);
     const uint8_t *f = r.no_flags[p] ? nullptr : r.flag[p].data();
     a.push_back(i < 0 ? ty_arg_t{base, f}
                       : ty_arg_t{base + i * size[p], f ? f + i : nullptr});
   }
   a.push_back({&r.k, &r.kflag});
+  a.push_back({&r.kd64, &r.kd64_flag});
+  a.push_back({&r.kd128, &r.kd128_flag});
   return a;
 }
 
 /* The parameters of each program: vectors, or scalars. */
 const char *const params_vec =
     "[a16:i16.v a32:i32.v b32:i32.v a64:i64.v af32:f32.v af64:f64.v "
-    "ab:bool.v k:i32]";
+    "ab:bool.v ad64:d64.v ad128:d128.v k:i32 kd64:d64 kd128:d128]";
 const char *const params_sc =
-    "[a16:i16 a32:i32 b32:i32 a64:i64 af32:f32 af64:f64 ab:bool k:i32]";
+    "[a16:i16 a32:i32 b32:i32 a64:i64 af32:f32 af64:f64 ab:bool "
+    "ad64:d64 ad128:d128 k:i32 kd64:d64 kd128:d128]";
 
 /* Whether two values of size bytes are the same: two NaNs are. */
 bool same_value(ty_t t, const void *a, const void *b) {
@@ -394,7 +450,8 @@ bool check_twin(uint64_t seed, std::string &why, bool &failed) {
 // scalar twin gives on that row alone.
 // 1. For each of 3,000 seeds, a program of every operator, of depth 4 at
 //    most, and its twin. An operand of two is a scalar in half the cases,
-//    on either side; it may be null, or fail.
+//    on either side; it may be null, or fail. The types are the integers,
+//    the floats, bool, and the decimals' d64 and d128.
 // 2. Rows of small values and edges, and a null in each tenth; a third of
 //    the parameters have no null, and are given no flags.
 // 3. Some programs fail, and some do not; no program differs.

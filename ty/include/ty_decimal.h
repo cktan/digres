@@ -225,7 +225,9 @@ int ty_dec64_div(const ty_dec64_t *a, const ty_dec64_t *b, int rscale,
  * the point is TY_ERR_RANGE. A result that has more than 36 digits at
  * rscale places has fewer places, rounded. *result is not set on an error.
  *
- *   - sqrt fails with TY_ERR_INVALID if a is negative.
+ *   - sqrt fails with TY_ERR_INVALID if a is negative, and with
+ *     TY_ERR_RANGE, not fewer places, if the root has more than 36 digits
+ *     at rscale places.
  *   - exp and the powers fail with TY_ERR_RANGE where a double overflows,
  *     and with TY_ERR_UNDERFLOW where it underflows: a result that is
  *     not zero, but is zero or below the smallest normal double.

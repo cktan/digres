@@ -33,8 +33,6 @@ This list covers the review at `aa62cf48`, checked again at
 
 - Keep the SQL comparisons with PostgreSQL and between the row
   and column stores. Run them nightly and record the seed.
-- Compare `numeric` results with exact fractions. Cover scalar
-  decimal comparisons in the expression engine.
 - Test concurrent time zone lookups while another thread uses
   a zone it found earlier.
 - Check every error name through `TY_ERR_LAST`. Test allocation

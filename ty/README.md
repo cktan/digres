@@ -69,7 +69,7 @@ A thread that calls `ty_set_alloc` for nothing gets `malloc` and
 | `src/` | the library; `text_raw.h` and `bytea_raw.h` are the operations on a pointer and a length that `text.cc` and `bytea.cc` call |
 | `test/` | the unit tests, in doctest, and the vectors |
 | `test/gen_vectors.py` | a reference of plain Python integers that writes `test/vectors.txt` |
-| `test/vectors.txt` | about 152,000 vectors of the operations of every type, with the result or the error kind |
+| `test/vectors.txt` | about 154,000 vectors of the operations of every type, with the result or the error kind |
 | `test/known.txt` | about 20,400 reference cases with recorded results |
 
 `ty/` follows [`../sm/CODE.md`](../sm/CODE.md).

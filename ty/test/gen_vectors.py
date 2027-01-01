@@ -198,22 +198,13 @@ def do_div128(a, sa, b, sb, rscale, is_cut):
 
 
 def fit64(v, s):
-    """A decimal128 fitted to a decimal64, as ty does."""
-    if s > 17:
-        v = rnd(v, 10 ** (s - 17))
-        s = 17
-    d = digits(v)
-    if d > 17 and d - 17 <= s:
-        ex = d - 17
-        v = rnd(v, 10 ** ex)
-        s -= ex
-        d = digits(v)
-        if d > 17 and s > 0:
-            v = rnd(v, 10)
-            s -= 1
-    if abs(v) > D64:
-        return ("E", "RANGE")
-    return (v, s)
+    """A decimal128 fitted to a decimal64: rounded once, at the most places,
+    not above s or 17, that leave 17 digits."""
+    for t in range(min(s, 17), -1, -1):
+        r = rnd(v, 10 ** (s - t))
+        if abs(r) <= D64:
+            return (r, t)
+    return ("E", "RANGE")
 
 
 def do_sqrt(v, s, rscale):
@@ -418,6 +409,7 @@ def main():
     gen_timetz()
     gen_overlaps()
     gen_dateconv()
+    gen_dec_edges()
     sys.stdout.write("\n".join(out) + "\n")
 
 
@@ -3001,6 +2993,89 @@ def gen_ints():
             n = round(d)
             res = n if -(1 << 63) <= n < (1 << 63) else ("E", "RANGE")
         emit("i64.fromdouble", (repr(d),), res)
+
+
+def gen_dec_edges():
+    """The decimals at the edges that the random values of main() seldom
+    meet, and two casts. Its random numbers are its own, so that the lines
+    before stay as they are."""
+    rng = random.Random(811)
+
+    def some(nd):
+        """A number of at most nd digits, of either sign."""
+        return rng.choice([1, -1]) * rng.randint(0, 10 ** rng.randint(1, nd) - 1)
+
+    for pre, maxv, maxs in (("d64", D64, 17), ("d128", D128, 36)):
+        # A sum and a difference of 10^17 or 10^36, which is one too many,
+        # and one on each side; at one scale, and at two.
+        for _ in range(20):
+            s, up = rng.randint(0, maxs // 2), rng.randint(0, 3)
+            b = some(maxs - 4)
+            for want in (maxv - 1, maxv, maxv + 1, maxv + 2):
+                for w in (want, -want):
+                    a = w - b * 10 ** up
+                    if abs(a) <= maxv:
+                        emit(pre + ".add", (a, s + up, b, s),
+                             do_add(a, s + up, b, s, maxv, maxs))
+                        emit(pre + ".sub", (a, s + up, -b, s),
+                             do_add(a, s + up, -b, s, maxv, maxs, True))
+        # A product at the most places, and at one more.
+        for _ in range(20):
+            a, b, sa = some(maxs // 2), some(maxs // 2), rng.randint(1, maxs)
+            for sb in (maxs - sa, maxs - sa + 1):
+                emit(pre + ".mul", (a, sa, b, sb), do_mul(a, sa, b, sb, maxv, maxs))
+        # A product of the largest value, and of the next.
+        for f in (1, 3, 9, 11, 101):
+            for a in (maxv // f, maxv // f + 1):
+                emit(pre + ".mul", (a, 0, -f, 0), do_mul(a, 0, -f, 0, maxv, maxs))
+    # A value that fits 17 digits by a half, or by one less; a carry into an
+    # 18th digit; and a half that only a second rounding would see.
+    for _ in range(60):
+        drop, s = rng.randint(1, 19), rng.randint(0, 36)
+        head = rng.choice([D64, rng.randint(10 ** 16, D64)])
+        for tail in (5 * 10 ** (drop - 1), 5 * 10 ** (drop - 1) - 1):
+            v = rng.choice([1, -1]) * (head * 10 ** drop + tail)
+            emit("d64.fit", (v, s), fit64(v, s))
+    # An exact power, rounded to r places or to as many as 36 digits leave.
+    for _ in range(150):
+        v, s, n = some(9) or 1, rng.randint(0, 6), rng.randint(-8, 8)
+        if abs(v) ** abs(n) > D128 or s * abs(n) > 36:
+            continue
+        num, den = abs(v) ** abs(n), 10 ** (s * abs(n))
+        if n < 0:
+            num, den = den, num
+        whole = num // den
+        r = rng.choice([36, rng.randint(0, 36)])
+        most = min(r, 36 - (digits(whole) if whole else 0))
+        sign = -1 if v < 0 and n % 2 else 1
+        emit("d128.powi", (v, s, n, r), (sign * rnd(num * 10 ** most, den), most))
+    # An operand on the edge of a bucket, and beside it.
+    for _ in range(40):
+        lo, cnt = some(12), rng.choice([1, 3, 7, 10, 1000, 2147483647])
+        step = rng.choice([1, -1]) * rng.randint(1, 10 ** 6)
+        k = rng.choice([0, 1, cnt // 2, cnt - 1, cnt])
+        for off in (-1, 0, 1):
+            x = (lo + step * k) * 100 + off
+            emit("d128.wb", (x, 5, lo, 3, lo + step * cnt, 3, cnt),
+                 do_width_bucket(x, 5, lo, 3, lo + step * cnt, 3, cnt))
+    # numeric(p, t): t places, and then at most p - t digits before the point.
+    for _ in range(100):
+        p = rng.randint(1, 36)
+        t, d = rng.randint(0, p), rng.randint(1, 3)
+        top = 10 ** (p + d) - 5 * 10 ** (d - 1)
+        for v in (top, -top, top - 1, 1 - top, some(min(p + d, 36))):
+            if abs(v) <= D128 and t + d <= 36:
+                r = rnd(v, 10 ** d)
+                emit("d128.typmod", (v, t + d, p, t),
+                     (r, t) if abs(r) < 10 ** p else ("E", "RANGE"))
+    # The cast to an int8: the nearest, half away from zero.
+    for m in (0, 1, -1, 2, 2 ** 63 - 1, -2 ** 63, 2 ** 64, some(18), some(18)):
+        for s in (0, 1, 5, 16):
+            for tenths in (-6, -5, -4, 0, 4, 5, 6):
+                v = m * 10 ** s + tenths * 10 ** s // 10
+                r = rnd(v, 10 ** s)
+                emit("d128.int8", (v, s),
+                     r if -2 ** 63 <= r < 2 ** 63 else ("E", "RANGE"))
 
 
 main()

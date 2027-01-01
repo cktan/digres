@@ -2058,6 +2058,15 @@ bool run128(const vec_t &v) {
     ty_dec128_t base = d128(v, 0), e = d128(v, 2);
     rc = ty_dec128_pow_real(&base, &e, std::stoi(v.args[4]), &r);
     check_number(v, rc, r.value, r.scale);
+  } else if (op == "d128.typmod") {
+    r = d128(v, 0);
+    rc = ty_dec128_typmod(&r, std::stoi(v.args[2]), std::stoi(v.args[3]));
+    check_number(v, rc, r.value, r.scale);
+  } else if (op == "d128.int8") {
+    ty_dec128_t a = d128(v, 0);
+    int64_t i = 0;
+    rc = ty_dec128_to_int64(&a, INT64_MIN, INT64_MAX, &i);
+    check_int(v, rc, i);
   } else if (op == "d128.fact") {
     rc = ty_dec128_factorial(std::stoll(v.args[0]), &r);
     check_number(v, rc, r.value, r.scale);

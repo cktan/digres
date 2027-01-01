@@ -4063,6 +4063,33 @@ write. Test lengths 11, 12 and 13 with and without a trailing
 
 [lsm-drop]: sm/sm2/src/rel/index.cc#L393
 
+### 1.126 A quotient of two short `numeric` values is rounded twice
+
+**Open, P2.** Found by the checks of issue 8.11 (independent
+checks of decimal results), at `fdd0fcf9`, and reproduced in SQL.
+The 17th digit can be 1 too high.
+
+```sql
+CREATE TABLE t(a numeric(6,0), b numeric(6,0));
+INSERT INTO t VALUES (894738, 36203);
+SELECT a / b FROM t;
+  -- gives 24.714471176421844
+  -- the quotient is 24.71447117642184349..., which ends in 843
+```
+
+**Cause.** `ty_dec64_div()` rounds the quotient to PostgreSQL's
+scale, and `ty_dec64_from_dec128()` rounds that to 17 digits. If
+the first rounding makes a half, the second rounds it up. Issue
+1.64 (a cut `numeric` is rounded twice) fixed the same fault in
+the casts. About 1 in 400 quotients of two random 6-digit numbers
+is wrong.
+
+**What closes it.** When the quotient must lose places, cut it at
+PostgreSQL's scale, and round only in the fit. A cut never changes
+on which side of a half the value is. Change the rule of
+`d64.div` in `ty/test/gen_vectors.py` with it, and the comment of
+`ty_dec64_div()`.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
@@ -10586,14 +10613,28 @@ Record the seed, SQL and expected differences for replay.
 
 ### 8.11 ty needs independent checks of decimal results
 
-**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** Tests only. The checks found issue 1.126 (a
+quotient is rounded twice).
 
-The review compared `numeric` with exact fractions outside the
-suite. The random expression test omits decimals.
-
-**What closes it.** Keep a seeded fraction comparison with
-explicit precision and rounding rules. Test scalar comparisons of
-`d64` and `d128` in the expression engine.
+- [`gen_vectors.py`](ty/test/gen_vectors.py) already worked out
+  decimal results from Python integers, with a seed and with its
+  rules stated. It calls neither ty nor digres. It now has 1,484
+  more vectors: results at the largest value and one past it,
+  products at the most places, ties of a fit to 17 digits, exact
+  powers, the edges of a bucket, typmods, and the cast to an
+  int8.
+- Its rule for a fit to 17 digits rounded twice, as ty did before
+  issue 1.64 (a cut `numeric` is rounded twice). It rounds once
+  now. No older vector changed.
+- [`test_eval_run.cc`](ty/test/test_eval_run.cc) compares values of
+  `d64` and `d128` whose order is known, in every form: two
+  scalars, two constants, two vectors, and a vector with a scalar
+  on either side.
+- The random programs take `d64` and `d128` too.
+- 26 faults put into the code one at a time are all found. The
+  tests before this change missed 6 of them.
+- `exp`, `ln`, `log` and the real powers are computed in double,
+  so they are checked to 12 digits only, as before.
 
 ### 8.12 ty lacks concurrent tests of time zone lookups
 

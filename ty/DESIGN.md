@@ -1411,7 +1411,10 @@ The tests: `test/test_decscale.cc`, by hand, and by
 `test/decscale_known.txt`, 5,333 lines that
 `test/gen_decscale.py` took from a digres built before the move.
 A variance is checked by its count of places: the sum of squares
-is the host's. `test/test_rest.cc` and `test/rest_known.txt`
+is the host's. `test/gen_vectors.py` computes the same power,
+typmod and cast to an int8 from Python integers, with the edges
+of the other operations, and calls neither digres nor ty.
+`test/test_rest.cc` and `test/rest_known.txt`
 (`test/gen_rest.py`) do the same for `date_bin`, `in_range`,
 `to_timestamp`, the pattern operators, `quote_literal` and
 `extract` of a timetz.

@@ -377,6 +377,100 @@ TEST_CASE("a run compares decimals and takes 128-bit constants") {
   CHECK(run<uint8_t>(b, 5, {{y, nullptr}}) == "0 f\n1 t\n2 f\n3 t\n4 f\n");
 }
 
+/*
+ * Compare each two of v, which ascends and repeats nothing, by each relation
+ * in the engine: the order of their places in v is the right answer.
+ * 1. Two scalars; two constants of the program's text, which are text.
+ * 2. Two vectors, and a vector with a scalar on either side: all of v with
+ *    one value.
+ * Returns the number of answers that are wrong.
+ */
+template <typename T, size_t N>
+int wrong_compares(const std::string &type, const T (&v)[N],
+                   const char *const (&text)[N]) {
+  const char *const rels[] = {"eq", "ne", "lt", "le", "gt", "ge"};
+  int wrong = 0;
+  for (int rel = 0; rel < 6; rel++) {
+    auto holds = [rel](size_t i, size_t j) {
+      const bool is[] = {i == j, i != j, i<j, i <= j, i> j, i >= j};
+      return is[rel];
+    };
+    const std::string op = std::string("cmp.") + rels[rel] + "." + type;
+    const std::string s = type, vec = type + ".v";
+    prog_run_t ss("(fn [x:" + s + " y:" + s + "] (" + op + " x y))");
+    prog_run_t vv("(fn [x:" + vec + " y:" + vec + "] (" + op + ".vv x y))");
+    prog_run_t vs("(fn [x:" + vec + " y:" + s + "] (" + op + ".vs x y))");
+    prog_run_t sv("(fn [x:" + s + " y:" + vec + "] (" + op + ".sv x y))");
+    for (size_t j = 0; j < N; j++) {
+      const std::vector<T> same(N, v[j]);
+      std::string left, right; /* of each i: i rel j, and j rel i */
+      for (size_t i = 0; i < N; i++) {
+        // 1. Two scalars, and two constants.
+        const std::string want = holds(i, j) ? "scalar t" : "scalar f";
+        prog_run_t k("(fn [] (" + op + " " + text[i] + " " + text[j] + "))");
+        wrong +=
+            want !=
+            run<uint8_t>(ss, 1, {{&v[i], nullptr}, {&v[j], nullptr}}, false);
+        wrong += want != run<uint8_t>(k, 1, {}, false);
+        left += std::to_string(i) + (holds(i, j) ? " t\n" : " f\n");
+        right += std::to_string(i) + (holds(j, i) ? " t\n" : " f\n");
+      }
+      // 2. Two vectors, and a vector with a scalar.
+      const ty_arg_t all = {v, nullptr}, one = {&v[j], nullptr};
+      wrong += left != run<uint8_t>(vv, N, {all, {same.data(), nullptr}});
+      wrong += left != run<uint8_t>(vs, N, {all, one});
+      wrong += right != run<uint8_t>(sv, N, {one, all});
+    }
+  }
+  return wrong;
+}
+
+// Verify the six compares of two decimals, scalars above all, by values
+// whose order is known: a scalar of the engine is compared by code of its
+// own, and not by the vectors' kernels.
+// 1. d64: the largest value of each sign, and values whose low 32 bits
+//    order them wrongly.
+// 2. d128: the same, by the low 64 bits.
+// 3. A null scalar: the result is null.
+TEST_CASE("a run compares two decimals in every form") {
+  // 1. d64.
+  const int64_t v[] = {
+      -99999999999999999LL, -4294967297LL,      -2, -1, 0, 1, 5, 4294967296LL,
+      4294967298LL,         99999999999999999LL};
+  const char *const vt[] = {"-99999999999999999",
+                            "-4294967297",
+                            "-2",
+                            "-1",
+                            "0",
+                            "1",
+                            "5",
+                            "4294967296",
+                            "4294967298",
+                            "99999999999999999"};
+  CHECK(0 == wrong_compares("d64", v, vt));
+  // 2. d128.
+  const ty_int128_t two64 = (ty_int128_t)1 << 64, top = TY_DEC128_MAX_VALUE;
+  const ty_int128_t w[] = {-top, -two64 - 1, -2,    -1,        0,
+                           1,    5,          two64, two64 + 2, top};
+  const char *const wt[] = {"-999999999999999999999999999999999999",
+                            "-18446744073709551617",
+                            "-2",
+                            "-1",
+                            "0",
+                            "1",
+                            "5",
+                            "18446744073709551616",
+                            "18446744073709551618",
+                            "999999999999999999999999999999999999"};
+  CHECK(0 == wrong_compares("d128", w, wt));
+  // 3. A null scalar.
+  const uint8_t null = TY_VEC_NULL;
+  prog_run_t a("(fn [x:d64 y:d64] (cmp.lt.d64 x y))");
+  CHECK(run<uint8_t>(a, 1, {{v, nullptr}, {v, &null}}, false) == "scalar null");
+  prog_run_t b("(fn [x:d128 y:d128] (cmp.ge.d128 x y))");
+  CHECK(run<uint8_t>(b, 1, {{w, &null}, {w, nullptr}}, false) == "scalar null");
+}
+
 // Verify that a decimal that leaves its type is an error only where a row
 // needs it, as the integers' are.
 // 1. d64: 99999999999999999 + 1 fails in row 3; a null row there is no error.
