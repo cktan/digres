@@ -333,8 +333,69 @@ TEST_CASE("a NaN's payload that is too large is read alike with any sign") {
   }
 }
 
+namespace {
+
+/* Set in a process that reads floats before main(). */
+const char k_early_env[] = "TY_TEST_READ_BEFORE_MAIN";
+
+/* Floats read in a global initializer, if k_early_env is set. */
+struct early_read_t {
+  bool ran = false;
+  int rc64 = -1;
+  int rc32 = -1;
+  double d = 0;
+  float f = 0;
+
+  /* Read the two hexadecimal numbers, which need the C locale. */
+  early_read_t() {
+    if (getenv(k_early_env)) {
+      ran = true;
+      rc64 = ty_fp64_parse("0x1.8p0", &d, nullptr, nullptr);
+      rc32 = ty_fp32_parse("-0x1.4p1", &f, nullptr, nullptr);
+    }
+  }
+};
+
+/* The priority runs it before every initializer of ty, in any link order. */
+early_read_t g_early __attribute__((init_priority(101)));
+
+/* Run the skipped test case that name matches in a new process of this
+   program, with env set before it: its exit status. */
+int run_child(const std::string &env, const std::string &name) {
+  char self[4096];
+  ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+
+  REQUIRE(0 < n);
+  self[n] = '\0';
+  return system((env + " '" + self + "' --no-skip --test-case='" + name +
+                 "' > /dev/null 2>&1")
+                    .c_str());
+}
+
+} // namespace
+
+// The child of the next test. It is skipped unless that test runs it.
+// 1. Check the values that a global initializer read.
+TEST_CASE("child: floats read before main" * doctest::skip()) {
+  REQUIRE(g_early.ran);
+  CHECK(0 == g_early.rc64);
+  CHECK(0 == g_early.rc32);
+  CHECK(1.5 == g_early.d);
+  CHECK(-2.5f == g_early.f);
+}
+
+// Verify that a global initializer can read a float before ty's own
+// initializers have run (ISSUE.md 1.115).
+// 1. Run the test above in a process of its own, as a fault ends it.
+// 2. Check that it passed.
+TEST_CASE("a global initializer reads a float") {
+  CHECK(0 == run_child(std::string(k_early_env) + "=1", "child: floats read*"));
+}
+
 // The child of the next test: 16 threads read the first float of a process
 // at once, and none is refused. It is skipped unless that test runs it.
+// The number is hexadecimal, as from_chars() reads a decimal, and no
+// decimal of common size needs the C locale.
 // 1. Start the threads, which wait for a flag.
 // 2. Set the flag, and count the reads that fail.
 TEST_CASE("child: the first float of a process, by threads" * doctest::skip()) {
@@ -349,7 +410,7 @@ TEST_CASE("child: the first float of a process, by threads" * doctest::skip()) {
 
       while (!go) {
       }
-      if (0 != ty_fp64_parse("1e9", &d, nullptr, nullptr) || 1e9 != d) {
+      if (0 != ty_fp64_parse("0x1p9", &d, nullptr, nullptr) || 512 != d) {
         bad++;
       }
     });
@@ -368,17 +429,10 @@ TEST_CASE("child: the first float of a process, by threads" * doctest::skip()) {
 //    1 in 27 failed when the C locale was made at the first read.
 // 2. Check that each passed.
 TEST_CASE("threads read the first float of a process at once") {
-  char self[4096];
-  ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
   int failed = 0;
 
-  REQUIRE(0 < n);
-  self[n] = '\0';
-  std::string cmd = "'" + std::string(self) +
-                    "' --no-skip --test-case='child: the first float*' "
-                    "> /dev/null 2>&1";
   for (int i = 0; i < 300; i++) {
-    failed += 0 != system(cmd.c_str());
+    failed += 0 != run_child("", "child: the first float*");
   }
   CHECK(0 == failed);
 }

@@ -20,10 +20,17 @@ namespace {
 
 /*
  * The C locale. It is built into glibc: this allocates nothing, and cannot
- * fail. It is made before main(), not at the first read: the threads that
- * wait for a static of a function can find errno set after it.
+ * fail. It is made at the first use, which can come before main(), from a
+ * global initializer of another file. The threads that wait for the static
+ * can find errno set after it, so errno is put back.
  */
-const locale_t c_locale = newlocale(LC_ALL_MASK, "C", (locale_t)0);
+locale_t c_locale() {
+  int before = errno;
+  static const locale_t loc = newlocale(LC_ALL_MASK, "C", (locale_t)0);
+
+  errno = before;
+  return loc;
+}
 
 /* The end of the decimal number at p, which has no sign; p if there is none. */
 const char *decimal_end(const char *p) {
@@ -77,7 +84,7 @@ T read_fp(const char *s, char **end) {
   // A NaN sets no errno. glibc before 2.41 sets ERANGE for a payload that
   // is too large (its bug 32045), and the caller would refuse the text.
   int before = errno;
-  T v = STRTO_L(s, end, c_locale);
+  T v = STRTO_L(s, end, c_locale());
 
   if (isnan(v)) {
     errno = before;

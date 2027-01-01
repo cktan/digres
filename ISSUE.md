@@ -3750,31 +3750,27 @@ intact and that a fresh home still recovers from a partial init.
 
 ### 1.115 Parsing a float in a global initializer can crash before main
 
-**In progress (P2), reproduced 2027-01-01 at `76b1df49`.**
-Since `4741eba2`, [fptext.cc](ty/src/fptext.cc#L26) creates
-the C locale in a global initializer. Another translation unit
-can call the parser first. A hexadecimal number takes the
-`strtod_l()` path with a null locale.
+**Fixed 2027-01-01 (was P2), reproduced, caused by the fix of
+1.109.** A global initializer that read a hexadecimal `float8` or
+`float4` with ty ended the process with SIGSEGV, if its file came
+before `libty.a` on the link line. Nothing in digres does so.
 
-1. Build this program with the caller before `libty.a` on the
-   link line.
-2. Run it. It exits with SIGSEGV before `main()`.
+**Cause.** [`fptext.cc`](ty/src/fptext.cc) made the C locale in a
+global initializer of its own. `strtod_l()` got a null locale
+from a caller that ran before it.
 
-```cpp
-#include "ty_float.h"
-static double value;
-static int rc = ty_fp64_parse("0x1p0", &value, nullptr, nullptr);
+**Fix.** The C locale is made at its first use, in a static of a
+function. That function puts `errno` back, as a wait for the
+static can set it (issue 1.109).
 
-// Check the value parsed before main.
-int main() { return rc || value != 1; }
-```
+**Tests.** `test_fptext.cc` in ty runs a process that reads both
+types in an initializer that runs before all of ty's. It fails on
+the old code. A program linked by hand in both orders passes.
 
-Linking the object for `fptext.cc` first succeeds. The reader
-at `00013c08` also succeeds with the caller first.
-
-**What closes it.** Verify both link orders for float4 and
-float8. Keep the concurrent first read from changing `errno`
-(issue 1.109).
+The test for 1.109 read `1e9`, which needs no C locale since ty
+reads decimals with `from_chars()`. It tested nothing. It now
+reads `0x1p9`, and 17 of 300 processes fail if `errno` is not
+put back. sm, aa and dg cannot express either fault.
 
 ### 1.116 Composite keys collapse sample boundaries after the first split
 
