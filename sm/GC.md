@@ -796,7 +796,7 @@ State in `db_t`:
 | `purges`, `repairs` | their own mutex | `hint_queue_t` (§4.6) |
 | `drops` | `gc_mu` | a multimap from `commit_ts` to storeid |
 | `drops_next` | atomic; stored under `gc_mu` | the oldest `commit_ts` in `drops`, for the kick (§7) |
-| `gc_run_mu` | itself | one GC run at a time; `gc_sweep_txn()`, the sweep for tests, takes it too |
+| `gc_run_mu` | itself | one GC run at a time; `gc_sweep_txn()`, the sweep for tests, takes it too, unless its caller holds it. Taken before a key's latch |
 | `read_epoch`, `readers[2]` | atomic | §8.3 |
 | `sweep_pending`, `sweep_w0`, `sweep_epoch` | `gc_run_mu` | §8.2 |
 | `gc_filter_errors` | atomic | §4.3 |

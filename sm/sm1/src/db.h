@@ -976,9 +976,11 @@ void gc_run_once(db_t *db);
  * one pending, delete the swept COMMITTED records once the old
  * epoch's readers are gone. Returns the number of records
  * deleted when a sweep completes, 0 if one is still pending,
- * and -1 if the pass failed or could not be trusted.
+ * and -1 if the pass failed or could not be trusted. It takes gc_run_mu,
+ * unless the caller holds it: a caller that has a key's latch must take
+ * gc_run_mu before the latch, as a GC run does.
  */
-int64_t gc_sweep_txn(db_t *db, bool start);
+int64_t gc_sweep_txn(db_t *db, bool start, bool held = false);
 
 /*
  * Apply opt->rocksdb_options, if any, on top of *out. Returns 0,

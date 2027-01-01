@@ -3998,20 +3998,27 @@ aborts. No SQL test can force the race.
 
 ### 1.122 sm1: a test hook takes two mutexes in the reverse order
 
-**In progress (P3), found 2027-01-01 by the nightly's `tsan-sm1` at
-`ec67be9f`.** `sweep_in_copy()` in
-[`test_chain.cc`](sm/sm1/test/test_chain.cc) calls
-`gc_sweep_txn()` while its thread holds a key's latch. So it
-takes `gc_run_mu` under the latch. A GC run takes the latch
-under `gc_run_mu` in `chain_repair()`. ThreadSanitizer reports
-two lock-order inversions, and `tsan-sm1` fails.
+**Fixed 2027-01-01.** Found by the nightly's `tsan-sm1` at
+`ec67be9f`. `sweep_in_copy()` in
+[`test_chain.cc`](sm/sm1/test/test_chain.cc) called
+`gc_sweep_txn()` while its thread held a key's latch. So it took
+`gc_run_mu` under the latch. A GC run takes the latch under
+`gc_run_mu` in `chain_repair()`. ThreadSanitizer reported two
+lock-order inversions, and `tsan-sm1` failed. `sweep_in_reap()`
+took the same order, but was not reported.
 
-Only the hook takes this order, and no other build has the
-hook. So no server can deadlock on it.
+Only the hooks took this order, and no other build has them. So
+no server could deadlock on it. A test could, as its database
+has a GC worker.
 
-**What closes it.** The hook runs the sweep on a thread of its
-own and joins it. `DEBUG=1 ./nightly.sh tsan-sm1` then reports
-no inversion.
+**Fix.** The tests take `gc_run_mu` before the write, as a GC run
+does, and the hooks sweep under it. A sweep on a thread of its
+own, as first proposed, would hide the report but not the
+deadlock: the test would hold the latch while it joins a thread
+that can wait for the GC run.
+
+**Test.** The cases of `test_chain.cc` report no inversion under
+ThreadSanitizer. They reported two before.
 
 ### 1.123 sm1: `keys_drop()` can write to a dropped column family
 

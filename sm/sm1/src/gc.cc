@@ -894,9 +894,12 @@ void gc_run_once(db_t *db) {
 }
 
 /* gc_sweep_txn under gc_run_mu, which serializes it with the drops. */
-int64_t gc_sweep_txn(db_t *db, bool start) {
+int64_t gc_sweep_txn(db_t *db, bool start, bool held) {
   // Hold gc_run_mu, as a GC run does.
-  std::lock_guard<std::mutex> run(db->gc_run_mu);
+  std::unique_lock<std::mutex> run(db->gc_run_mu, std::defer_lock);
+  if (!held) {
+    run.lock();
+  }
   return sweep_txn_locked(db, start);
 }
 

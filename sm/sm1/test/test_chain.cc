@@ -23,6 +23,7 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1804,8 +1805,11 @@ namespace {
 /* What the sweep started in the reap hook returned; -2 before it ran. */
 std::atomic<int64_t> g_hook_sweep{-2};
 
-/* A reap hook that starts a CF:txn sweep where a race would run it. */
-void sweep_in_reap(db_t *db) { g_hook_sweep = gc_sweep_txn(db, true); }
+/*
+ * A reap hook that starts a CF:txn sweep where a race would run it. The
+ * reaper has the key's latch, so the test holds gc_run_mu from before.
+ */
+void sweep_in_reap(db_t *db) { g_hook_sweep = gc_sweep_txn(db, true, true); }
 
 /* Empty the commit cache, as eviction or a restart would. */
 void evict_commit_cache(db_t *db) {
@@ -1852,7 +1856,12 @@ TEST_CASE(
 
   g_hook_sweep = -2;
   g_reap_hook = sweep_in_reap;
-  int64_t reaped = sm1::row_reap_pass(f.s);
+  int64_t reaped;
+  {
+    // For the hook's sweep: before the key's latch, as a GC run has it.
+    std::lock_guard<std::mutex> run(f.s->db->gc_run_mu);
+    reaped = sm1::row_reap_pass(f.s);
+  }
   g_reap_hook = nullptr;
   REQUIRE(reaped == 1);
   CHECK(g_hook_sweep == 0);
@@ -1869,12 +1878,13 @@ std::atomic<int64_t> g_copy_sweep{-2};
 
 /*
  * Simulate a sweep and cache eviction at a copy. The sweep can stay
- * pending while a rollback holds its read epoch.
+ * pending while a rollback holds its read epoch. The write has the key's
+ * latch, so the test holds gc_run_mu from before.
  */
 void sweep_in_copy(db_t *db) {
   g_copy_hook = nullptr;
   if (g_copy_sweeps) {
-    g_copy_sweep = gc_sweep_txn(db, true);
+    g_copy_sweep = gc_sweep_txn(db, true, true);
   }
   if (g_copy_evicts) {
     evict_commit_cache(db);
@@ -1891,8 +1901,13 @@ void write_past_sweep(sm1::session_t *s, uint64_t c, bool sweeps, bool evicts,
   g_copy_evicts = evicts;
   g_copy_sweep = -2;
   g_copy_hook = sweep_in_copy;
-  int rc =
-      value ? sm1::chain_update(s, c, "k", value) : sm1::chain_erase(s, c, "k");
+  int rc;
+  {
+    // For the hook's sweep: before the key's latch, as a GC run has it.
+    std::lock_guard<std::mutex> run(s->db->gc_run_mu);
+    rc = value ? sm1::chain_update(s, c, "k", value)
+               : sm1::chain_erase(s, c, "k");
+  }
   const bool ran = nullptr == g_copy_hook;
   g_copy_hook = nullptr;
   REQUIRE_MESSAGE(rc == 0, sm1::errmsg());
@@ -2007,7 +2022,12 @@ TEST_CASE("a rollback stamps both copies of the version it puts back, or "
     g_copy_evicts = true;
     g_copy_sweep = -2;
     g_copy_hook = sweep_in_copy;
-    const int rc = sm1::rollback(f.s, depth);
+    int rc;
+    {
+      // For the hook's sweep: before the key's latch, as a GC run has it.
+      std::lock_guard<std::mutex> run(f.s->db->gc_run_mu);
+      rc = sm1::rollback(f.s, depth);
+    }
     g_copy_hook = nullptr;
     REQUIRE_MESSAGE(0 == rc, sm1::errmsg());
     CHECK(0 == g_copy_sweep.load());
