@@ -375,6 +375,16 @@ temporary objects. A cached answer is used while its stamp
 matches the current values. When the stamp does not match, the
 cache is emptied and the answer is computed again.
 
+An object's change, such as a `CREATE TABLE`, leaves the roles
+as they are. So the caches on roles outlive it:
+
+- The roles snapshot and the superuser answer have a stamp of
+  the roles alone: the roles epoch, and a counter of the
+  session's own changes to roles and memberships.
+- A membership list also depends on the database's owner, who is
+  in `pg_database_owner`. When only the objects changed, aa
+  finds the owner, and keeps the list if the owner is the same.
+
 **The hot path.** "May this role access this object?" is one
 call, `aa_object_mask()`. When the answer is cached, the call
 reads the three numbers of the stamp, and finds the object in a

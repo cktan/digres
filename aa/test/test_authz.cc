@@ -324,6 +324,75 @@ TEST_CASE("authz: caches go stale") {
   aa_session_free(s2);
 }
 
+// Verify that the answers on roles, which an object's change leaves cached,
+// go stale at each change to the roles.
+// 1. In s1, cache that A is no superuser, and has B's privileges.
+// 2. In s2, commit an entry of a table: confirm s1's answers stand.
+// 3. In s1, make A a superuser, and take A out of B, at level 2: confirm
+//    both show; abort level 2, and confirm both are back.
+// 4. The same at level 1, then abort the transaction: confirm the same.
+// 5. In s2, commit both: confirm s1 sees them, and s2 too.
+// 6. In s1, commit that A is no superuser: confirm s1 sees it.
+TEST_CASE("authz: role caches go stale at a role's change alone") {
+  home_t h;
+  make_roles(h);
+  aa_session_t *s1 = aa_session_new(h.aa());
+  aa_session_t *s2 = aa_session_new(h.aa());
+  aa_object_t table;
+  aa_role_t a;
+  // Whether A is a superuser, and is in B, whoever is a superuser.
+  auto sees = [&](aa_session_t *s, bool super, bool in_b) {
+    return super == aa_is_superuser(h.aa(), s, A) &&
+           in_b == aa_is_member_of_role(h.aa(), s, DB, A, B, true);
+  };
+  auto change = [&](aa_session_t *s, int level) {
+    aa_put_role(s, level, a);
+    aa_delete_member(s, level, 16500);
+  };
+
+  // 1.
+  CHECK(sees(s1, false, true));
+
+  // 2.
+  table.dbid = DB;
+  table.objid = 20000;
+  table.classid = AA_CLASS_RELATION;
+  table.owner = C;
+  aa_set_object(s2, 1, table);
+  REQUIRE(0 == aa_commit(s2));
+  REQUIRE(0 == aa_post_commit(s2));
+  CHECK(sees(s1, false, true));
+
+  // 3.
+  a.oid = A;
+  a.rolname = "a";
+  a.rolsuper = true;
+  change(s1, 2);
+  CHECK(sees(s1, true, false));
+  aa_subabort(s1, 2);
+  CHECK(sees(s1, false, true));
+
+  // 4.
+  change(s1, 1);
+  CHECK(sees(s1, true, false));
+  REQUIRE(0 == aa_abort(s1));
+  CHECK(sees(s1, false, true));
+
+  // 5.
+  change(s2, 1);
+  REQUIRE(0 == aa_commit(s2));
+  CHECK(sees(s1, true, false));
+  CHECK(sees(s2, true, false));
+
+  // 6.
+  a.rolsuper = false;
+  aa_put_role(s1, 1, a);
+  REQUIRE(0 == aa_commit(s1));
+  CHECK(sees(s1, false, false));
+  aa_session_free(s1);
+  aa_session_free(s2);
+}
+
 // Verify an object's mask, cached: privileges by the object's ACL, its
 // default, its owner (its entry's, a temporary object's, its
 // database's), through memberships, and a cached answer made stale by

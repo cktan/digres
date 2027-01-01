@@ -6203,9 +6203,25 @@ prune through the same call. mvcc has no part in it.
 
 ### 2.48 ty searches byte strings one position at a time
 
-**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
 
-`tyr_bytea_position()` tries `memcmp()` at each matching first
+**The fix.** `tyr_bytea_position()` calls glibc's `memmem()`. In
+ns, the old search, `memmem()`, and the skip table of the text
+search:
+
+| Input | Old | `memmem()` | Skip table |
+| --- | ---: | ---: | ---: |
+| 20 B, 4 B absent | 9 | 11 | 16 |
+| 1 kB, 8 B at the end | 402 | 138 | 467 |
+| 100 kB, 16 B at the end | 39,073 | 6,750 | 21,219 |
+| 100 kB of zeros, 31 zeros and a 1 | 211,516 | 415,772 | 325,311 |
+| 100 kB of zeros, 1,000 zeros and a 1 | 2,848,440 | 295,103 | 322,624 |
+| 100 kB of zeros, a 1 and 1,000 zeros | 36,653 | 38,969 | 33,633,480 |
+
+The skip table is the slowest on the last input, so the text
+search has that worst case too, as PostgreSQL's does.
+
+**As filed.** `tyr_bytea_position()` tries `memcmp()` at each matching first
 byte. The text search already has a skip table.
 
 **What closes it.** Compare both searches on short and long
@@ -6214,8 +6230,27 @@ zeros and the first match.
 
 ### 2.49 aa: a `CREATE TABLE` empties every session's caches
 
-**In progress (P3), found by the review of `aa/` at `aa62cf48`, by
-reading. Nothing was measured.** In
+**Fixed 2027-01-01 (was P3), found by the review of `aa/` at
+`aa62cf48`, by reading.**
+
+**The fix.** The roles snapshot and the superuser answer have a
+stamp of the roles alone. A membership list stays if the roles
+and the database's owner are the same. A role is searched by oid.
+The first check after another session's commit of an entry, in
+ns:
+
+| Roles | Superuser, before | After | Object's mask, before | After |
+| ---: | ---: | ---: | ---: | ---: |
+| 20 | 54 | 10 | 420 | 118 |
+| 1,000 | 612 | 10 | 3,947 | 118 |
+| 20,000 | 18,975 | 10 | 73,893 | 118 |
+
+The role is in a chain of five groups. An object's masks still go
+at each such commit, as the commit may change any of them. The
+memberships have no index: a list is now made again only if the
+role asked about, the roles or the owner changed.
+
+**As filed.** In
 [`aa_authz.cc`](aa/src/aa_authz.cc):
 
 - `stamp_of()` gives one stamp to all of a session's caches. It

@@ -106,9 +106,15 @@ struct aa_mask_key_hash_t {
   }
 };
 
-/* The roles a role is a member of, by one kind of grant, in a database. */
+/*
+ * The roles a role is a member of, by one kind of grant, in a database: of
+ * the roles as of roles_stamp, and of the database's owner, which was dba
+ * as of stamp.
+ */
 struct aa_member_cache_t {
   aa_stamp_t stamp;
+  aa_stamp_t roles_stamp;
+  aa_oid_t dba = 0;
   aa_oid_t roleid = 0;
   uint64_t dbid = 0;
   std::vector<aa_oid_t> roles;
@@ -208,7 +214,10 @@ struct aa_session_t {
   /* Bumped at each change to what the session sees of the roles or the
    * objects' entries: with the shared epochs, what its caches are of. */
   uint64_t version = 0;
-  /* The caches of aa_authz.cc, each valid while its stamp is current. */
+  /* Bumped with version, if the change is to the roles or memberships. */
+  uint64_t roles_version = 0;
+  /* The caches of aa_authz.cc, each valid while its stamp is current: that
+   * of the roles alone for roles and super, which no object changes. */
   aa_stamp_t roles_stamp;
   std::shared_ptr<const aa_roles_t> roles;
   aa_stamp_t super_stamp;
