@@ -98,7 +98,8 @@ pick_changed() {
         for p in sm/sm2 sm/sm3 sm/rel dg; do want $p col; done
         ;;
       dg/test/columnar* | dg/test/expected/columnar* | dg/test/colcursor.sh | \
-        dg/test/fx_scan.sh | dg/src/backend/access/sm/fx_scan.c)
+        dg/test/fx_scan.sh | dg/test/fx_log_cancel.sh | \
+        dg/src/backend/access/sm/fx_scan.c)
         want dg col
         ;;
       sm/sm0/*)

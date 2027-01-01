@@ -35,7 +35,8 @@ branch runs the parts it changes and the parts that build on
 them; a merge into `main` runs them all
 ([`CLAUDE.md`](CLAUDE.md)). digres's tests run in stages side by
 side (`dg/test/stages.sh`): the `.sql` files, `initdb`,
-`server.sh`, `fx_scan.sh`, `fx_decimal.sh`, `colcursor.sh`, the drift check, the sqllogictest
+`server.sh`, `fx_scan.sh`, `fx_decimal.sh`, `fx_log_cancel.sh`,
+`colcursor.sh`, the drift check, the sqllogictest
 files, pgregress and sq's parser check. Each stage has a log of
 its own, `dg/build/test/stages/STAGE.log`. A stage that fails has
 its log printed. `server.sh` runs its checks in four groups at
@@ -69,7 +70,8 @@ change to one runs the tests of that one:
 - The Column Store's tests are sm2's `test_annex.cc` and
   `test_cg.cc`, sm3's `test_colstore.cc`, rel's `test_col*.rel`,
   all of fx, dg's `columnar*.sql`, `fx_scan.sh`,
-  `fx_decimal.sh` and `colcursor.sh`. `server.sh` and the drift check test both
+  `fx_decimal.sh`, `fx_log_cancel.sh` and `colcursor.sh`.
+  `server.sh` and the drift check test both
   stores and run in each.
 - A part's `make test` takes `STORE=col` or `STORE=row` for the
   same: `make -C sm/sm3 test STORE=col`. ty, sm0, sm1, sq and aa
@@ -83,7 +85,7 @@ change to one runs the tests of that one:
 | --- | --- |
 | fx | fx, and dg's Column Store tests |
 | the Column Store's code or tests in sm2, sm3 or rel | the Column Store's tests of sm2, sm3, rel and dg |
-| dg's `columnar*` tests, `colcursor.sh`, `fx_scan.sh` or `fx_scan.c` | dg's Column Store tests |
+| dg's `columnar*` tests, `colcursor.sh`, `fx_scan.sh`, `fx_log_cancel.sh` or `fx_scan.c` | dg's Column Store tests |
 | the index code of sm2 (`tree/`, `rel/index.cc`), or a row test of sm2 | the row tests of sm2, sm3, rel and dg, and aa |
 | the index code of sm3 (`builder/`, `btree_reaper/`), or a row test of sm3 | the row tests of sm3, rel and dg, and aa |
 | a row test of rel | the row tests of rel and dg |

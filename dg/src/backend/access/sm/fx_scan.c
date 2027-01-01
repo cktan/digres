@@ -303,11 +303,18 @@ static int fx_spill_grow(void *ctx, uint64_t bytes) {
 /* The spill's gone: a file was deleted; take back its bytes, and log it. It
  * must not fail: fx calls it as an error unwinds. */
 static void fx_spill_gone(void *, const char *path, uint64_t bytes) {
+  // ereport() ends with CHECK_FOR_INTERRUPTS(). Hold interrupts, or a cancel
+  // or a timeout raised there is dropped below, and the statement runs on
+  // (dg issue 145). It stays pending for fx's next check. An error resets
+  // the count, so put it back as it was.
+  const uint32 holdoff = InterruptHoldoffCount;
+  InterruptHoldoffCount = holdoff + 1;
   try {
     pg_try_scope_t scope;
     temp_files_gone(path, bytes);
   }
   catch(...) {}
+  InterruptHoldoffCount = holdoff;
 }
 
 /* The spill's check: a cancel or a timeout may stop the plan. */

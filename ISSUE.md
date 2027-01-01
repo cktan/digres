@@ -8394,33 +8394,41 @@ failed then, and the checks saw no failure.
 **Fix.** The test puts its library in front of the preload that
 `DIGRES` names, if it names one.
 
-### dg issue 145: a `statement_timeout` did not stop an fx spill, once
+### dg issue 145: a cancel or a timeout could be lost in an fx spill
 
-**In progress, found 2026-12-31 while testing issue 1.91. Seen once, and
-not reproduced; the cause is not known.** The step of
-[fx_scan.sh](dg/test/fx_scan.sh) that cancels a spill with a
-timeout failed with "no timeout of 500ms", in a run of every
-part's suite at once.
+**Fixed 2027-01-01, found 2026-12-31 while testing issue 1.91.**
+A cancel or a timeout that came while fx logged a spill file it
+had deleted was dropped, and the statement ran to its end. The
+step of [fx_scan.sh](dg/test/fx_scan.sh) that cancels a spill
+with a timeout failed so, once, with "no timeout of 500ms".
 
-- **What happened.** `SELECT x, count(*), ... FROM fx_spill GROUP
-  BY x` ran to its end under a `statement_timeout` of 500 ms. Its
-  spill files span 3.3 s in the server's log, so the query was
-  not too fast for the timeout.
-- **What it normally does.** With no timeout it takes 1.9 s. The
-  timeout fired in 516 of 516 runs on the same data, six at a
-  time. `fx_scan` alone passed, and so did a second run of the
-  whole dg suite.
-- **Issue 1.91's fix is not known to be the cause.** The query
-  only reads a columnar table, and the fix changes writes and
-  rollbacks of chained rows. `main` was not tested for it.
-- **Why it matters.** A timeout or a cancel that is lost leaves a
-  statement running that the user meant to stop.
+**When.** Only with `log_temp_files` set, so that each deleted
+file is logged, and only if the interrupt came during the write
+of that line. A slow log makes it likely.
 
-**What closes it.** Run the check in a loop beside the other
-suites until it fails again, with a log line where the timer
-fires and where the backend's thread takes the interrupt. That
-tells a timer that did not fire from an interrupt that was
-dropped on the way through fx. Then fix the one at fault.
+**Cause.**
+
+1. fx deletes a spill file, and calls `fx_spill_gone()` in
+   [`fx_scan.c`](dg/src/backend/access/sm/fx_scan.c), which logs
+   the file.
+2. `ereport()` ends with `CHECK_FOR_INTERRUPTS()`. That takes the
+   pending cancel, and raises its error.
+3. `fx_spill_gone()` must not fail, as fx calls it while an error
+   unwinds. Its `catch (...)` dropped the error, and nothing was
+   left to stop the statement.
+
+**Reproduction.** With the server's log on a pipe that is read
+slowly, 5 of 8 timeouts were lost. The failed run's log fits: it
+shows a file logged every few milliseconds at the time the
+timeout was due.
+
+**Fix.** `fx_spill_gone()` holds interrupts while it logs. The
+cancel stays pending, and fx's next check raises it. With the
+same slow log, 0 of 16 timeouts were lost.
+
+**Test.** [fx_log_cancel.sh](dg/test/fx_log_cancel.sh) cancels a
+spill three times, and lets one time out, with a slow log. It
+fails on the old code.
 
 ## 4. RocksDB: known issues
 
