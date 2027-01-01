@@ -1151,6 +1151,10 @@ void publish_commit(sm1::session_t *s, uint64_t commit_ts) noexcept {
   // Drop its dropped temporary stores now, under their X; the queue
   // finds them gone.
   drop_temp_dropped(s);
+  // Its file sets are their committed keys' from now on. Its pending keys
+  // go before its locks: the table's lock keeps a drop of the store, and
+  // so of the column family the erase writes to, waiting until then.
+  fileset_committed(s);
   lock_release_all(s);
   // Those dropped under the caller's lock go at once, by the entry
   // point's session (sm1::finish_drops); the queue is their net. Each
@@ -1171,8 +1175,6 @@ void publish_commit(sm1::session_t *s, uint64_t commit_ts) noexcept {
   for (uint64_t seqid : s->dropped_seqs) {
     db_forget_seq(db, seqid);
   }
-  // Its file sets are its file set keys' from now on.
-  fileset_committed(s);
   ssi_end(s); // the committed node stays while others overlap it
   // Forget the transaction.
   reset(s);

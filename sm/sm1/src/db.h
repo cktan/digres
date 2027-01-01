@@ -756,6 +756,10 @@ struct db_t {
    * look for keys and the range delete. */
   std::function<void()> test_before_drop_range;
 
+  /* Test hook: called between the look for the stores and the one write
+   * that erases a transaction's pending file set keys in them. */
+  std::function<void()> test_before_pending_erase;
+
   /* Test hook: called by gc_run_once after its drops. */
   std::function<void()> test_gc_after_drops;
 

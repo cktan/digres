@@ -23,8 +23,10 @@
 
 #include <unistd.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <future>
 
 using namespace sm1_internal;
 
@@ -1247,4 +1249,78 @@ TEST_CASE("a listing keeps the view of its open") {
   CHECK(sm1::errnum() == sm1::SM_ERR_NOTFOUND);
   REQUIRE(sm1::commit(s) == 0);
   REQUIRE(sm1::closedb(w) == 0);
+}
+
+// Verify a transaction erases its pending keys while it holds its locks,
+// so a drop of the store that waits for them never comes between the
+// look for the store and the erase: a write to a dropped column family
+// fails every later write of the database (ISSUE.md 1.125).
+// For a commit, a commit of a prepared transaction, and an abort:
+// 1. W takes a table's lock, as sm3 does, and writes two file sets.
+// 2. W ends. Between its look for the store and its erase, a thread of
+//    its own takes the table's lock in X, drops the store, commits, and
+//    drops the column family. Give that 300 ms.
+// 3. The store was still there at the erase, as the drop waited for W's
+//    lock. One write erased both keys. Then the store goes.
+// 4. A commit to a second store works.
+TEST_CASE("a drop of a store waits for the erase of its pending keys") {
+  enum end_t { end_commit, end_commit_prepared, end_abort };
+  for (end_t end : {end_commit, end_commit_prepared, end_abort}) {
+    CAPTURE(end);
+    constexpr uint64_t table = 77;
+    fs_fixture_t f;
+    sm1::session_t *w = f.s();
+    db_t *db = w->db;
+    REQUIRE(sm1::begin(w, sm1::xctlevel_t::read_committed) == 0);
+    const uint64_t other = mkstore(w);
+    REQUIRE(sm1::commit(w) == 0);
+
+    // 1. The writer's lock and file sets.
+    REQUIRE(sm1::begin(w, sm1::xctlevel_t::read_committed) == 0);
+    REQUIRE(sm1::lock_oid(w, table, sm1::SM_LOCKMODE_IX) == 0);
+    make_set(w, f.store(), 1, 0, "p");
+    make_set(w, f.store(), 2, 0, "p");
+
+    // 2. The drop, between the look and the erase.
+    std::future<bool> dropped;
+    bool there = false;
+    int erases = 0;
+    db->test_before_pending_erase = [&] {
+      if (++erases > 1) {
+        return;
+      }
+      dropped = std::async(std::launch::async, [&] {
+        sm1::session_t *d = f.open();
+        const bool ok = sm1::begin(d, sm1::xctlevel_t::read_committed) == 0 &&
+                        sm1::lock_oid(d, table, sm1::SM_LOCKMODE_EX) == 0 &&
+                        sm1::rmstore(d, f.store(), true) == 0 &&
+                        sm1::commit(d) == 0 && sm1::finish_drops(d) == 0;
+        sm1::closedb(d);
+        return ok;
+      });
+      dropped.wait_for(std::chrono::milliseconds(300));
+      there = nullptr != db_store(db, f.store()).cf;
+    };
+    if (end_commit == end) {
+      CHECK(sm1::commit(w) == 0);
+    } else if (end_commit_prepared == end) {
+      REQUIRE(sm1::prepare(w, "g") == 0);
+      CHECK(sm1::commit_prepared(w, "g") == 0);
+    } else {
+      CHECK(sm1::abort(w) == 0);
+    }
+
+    // 3. The drop waited, and then worked.
+    CHECK(erases == 1);
+    CHECK(there);
+    REQUIRE(dropped.valid());
+    CHECK(dropped.get());
+    db->test_before_pending_erase = nullptr;
+    CHECK(nullptr == db_store(db, f.store()).cf);
+
+    // 4. The database still takes writes.
+    REQUIRE(sm1::begin(w, sm1::xctlevel_t::read_committed) == 0);
+    CHECK_MESSAGE(sm1::insert(w, other, "k", "v") == 0, sm1::errmsg());
+    CHECK_MESSAGE(sm1::commit(w) == 0, sm1::errmsg());
+  }
 }
