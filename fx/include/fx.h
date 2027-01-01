@@ -63,9 +63,10 @@ typedef enum fx_errnum_t {
   FX_ERR_LIMIT = 6,       /* the groups outgrew plan.memory_limit */
   FX_ERR_SPILL = 7,       /* a spill file failed: its message is kept */
   FX_ERR_INTERNAL = 8,    /* a fault of fx: a bug */
+  FX_ERR_INTERRUPTED = 9, /* the host's check stopped the plan */
 
   /* The highest code; move it when one is appended. */
-  FX_ERR_LAST = FX_ERR_INTERNAL
+  FX_ERR_LAST = FX_ERR_INTERRUPTED
 } fx_errnum_t;
 
 /* The calling thread's last error code, FX_OK if none. */
@@ -141,6 +142,30 @@ typedef struct fx_source_t {
   void *ctx;
 } fx_source_t;
 
+/* ---- a cancel ---- */
+
+/*
+ * How the host stops a plan that runs, for a cancel or a timeout.
+ *
+ * check  optional: returns 0 to go on. A nonzero return fails the call with
+ *        FX_ERR_INTERRUPTED, and then only the close is allowed. The host
+ *        keeps its own message.
+ * ctx    the argument of check. What it points to must stay valid until
+ *        fx_close, or fx_join_close.
+ *
+ * fx calls check on the thread that calls fx_next or fx_join_next:
+ *   - before each batch it reads, from a source or from a spill file;
+ *   - for each block of rows, at most 256 KB, as a join makes its table, and
+ *     as it looks there for the rows with no match;
+ *   - after each partition a join moves to a file.
+ * It does not as the table of an aggregate's groups grows, which is one pass
+ * over the groups in memory.
+ */
+typedef struct fx_cancel_t {
+  int (*check)(void *ctx) = nullptr;
+  void *ctx = nullptr;
+} fx_cancel_t;
+
 /* ---- the spill ---- */
 
 /*
@@ -157,10 +182,7 @@ typedef struct fx_source_t {
  *         temporary files. The caller keeps its own message.
  * gone    optional: called when a file that was made is deleted, with its
  *         path and size, for a log. It must not fail.
- * check   optional: called now and then, as rows go to the files and come
- *         back, so that the host can stop the plan, for a cancel. A nonzero
- *         return fails fx with FX_ERR_SPILL.
- * ctx     the argument of the three.
+ * ctx     the argument of the two.
  *
  * fx calls them on the thread that calls fx_next and fx_close. An execution
  * has copies of dir and prefix; what ctx points to must stay valid until
@@ -171,7 +193,6 @@ typedef struct fx_spill_t {
   std::string prefix;
   int (*grow)(void *ctx, uint64_t bytes) = nullptr;
   void (*gone)(void *ctx, const char *path, uint64_t bytes) = nullptr;
-  int (*check)(void *ctx) = nullptr;
   void *ctx = nullptr;
 } fx_spill_t;
 
@@ -235,6 +256,7 @@ typedef struct fx_calc_t {
  *           10,000 rows of buffers for each result column and level. A
  *           plan with keys needs more than 0.
  * spill     where the spill's files go, or dir empty for none.
+ * cancel    how the host stops the plan, with a spill or with none.
  */
 typedef struct fx_plan_t {
   std::vector<fx_type_t> columns;
@@ -246,6 +268,7 @@ typedef struct fx_plan_t {
   std::vector<int32_t> out_cols;
   uint64_t memory_limit = 256ull << 20;
   fx_spill_t spill = {};
+  fx_cancel_t cancel = {};
 } fx_plan_t;
 
 /*
@@ -370,7 +393,7 @@ typedef enum fx_join_kind_t {
  *           with none the join fails with FX_ERR_LIMIT. The rows of
  *           one key, which no split makes smaller, stay in memory past
  *           the limit; a semi or an anti join keeps one of them.
- * spill     as for an aggregate.
+ * spill, cancel  as for an aggregate.
  *
  * The result has the probe columns and then the build columns; a semi or
  * an anti join has the probe columns only. The rows come in no order a
@@ -385,6 +408,7 @@ typedef struct fx_join_plan_t {
   std::vector<int32_t> build_keys;
   uint64_t memory_limit = 256ull << 20;
   fx_spill_t spill = {};
+  fx_cancel_t cancel = {};
 } fx_join_plan_t;
 
 typedef struct fx_join_t fx_join_t;

@@ -67,6 +67,8 @@ const char *fx_errname(fx_errnum_t code) {
     return "FX_ERR_SPILL";
   case FX_ERR_INTERNAL:
     return "FX_ERR_INTERNAL";
+  case FX_ERR_INTERRUPTED:
+    return "FX_ERR_INTERRUPTED";
   }
   return "FX_ERR_UNKNOWN";
 }

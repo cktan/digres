@@ -88,9 +88,11 @@ inline fx_spill_t spill_of(fake_spill_t &f) {
   sp.dir = f.dir;
   sp.grow = f_grow;
   sp.gone = f_gone;
-  sp.check = f_check;
   sp.ctx = &f;
   return sp;
 }
+
+/* The fx_cancel_t of a fake, for a plan with a spill or with none. */
+inline fx_cancel_t cancel_of(fake_spill_t &f) { return {f_check, &f}; }
 
 #endif /* FX_TEST_FAKE_SPILL_H */

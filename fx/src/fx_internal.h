@@ -44,6 +44,13 @@ int fx_column_types(const fx_plan_t &plan, std::vector<fx_type_t> &out);
 /* Record the calling thread's ty error as an FX_ERR_EVAL, and return -1. */
 int fx_error_from_ty(void);
 
+/* Call the host's check, if it has one. Returns 0, or -1 with the error set. */
+static inline int fx_check_cancel(const fx_cancel_t &cancel) {
+  if (nullptr != cancel.check && 0 != cancel.check(cancel.ctx))
+    return fx_set_error(FX_ERR_INTERRUPTED, "the host stopped the plan");
+  return 0;
+}
+
 /* The bytes of one value of a type: 2, 4, 8, 4, 8, 1, 8 and 16. */
 static inline uint32_t fx_type_width(fx_type_t type) {
   switch (type) {

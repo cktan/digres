@@ -26,7 +26,6 @@ API changes in 7.9–7.15 and tests in 8.5–8.9.
 - Check filters during plan compilation. Report errors at the
   position in the caller's text. Today `fx_open()` compiles the
   filter and reports positions in generated text.
-- Add a cancellation check to plans with spilling disabled.
 
 ## Missing tests
 
@@ -35,8 +34,6 @@ API changes in 7.9–7.15 and tests in 8.5–8.9.
   Include nulls, deleted rows and dictionary columns.
 - Test `min`, `max` and `count` on `int8` without a group key.
   Check that fx skips an unused calculation.
-- Test rejection of decimal join keys.
-  Return a full batch of unmatched build rows in an outer join.
 - Check invalid batch sizes, mismatched column lengths and
   dictionaries without codes in both pipelines and joins.
 - Check duplicate filters, empty output lists, unknown clauses

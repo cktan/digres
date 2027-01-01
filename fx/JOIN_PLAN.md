@@ -65,6 +65,7 @@ typedef struct fx_join_plan_t {
   std::vector<int32_t> build_keys;      //   as the keys, of the same types
   uint64_t memory_limit;                // the build rows and the table
   fx_spill_t spill;                     // as for an aggregate
+  fx_cancel_t cancel;                   // as for an aggregate
 } fx_join_plan_t;
 ```
 
@@ -146,10 +147,12 @@ does not open are deleted when it closes.
 ## 6. Errors and the host
 
 The same as the aggregate's: `FX_ERR_LIMIT` with no spill or no
-level left, `FX_ERR_SPILL` for a file or a hook that fails.
-`grow`, `gone` and `check` are called as for an aggregate, and
-the host's check is made once for each batch of a source that
-spills.
+level left, `FX_ERR_SPILL` for a file or a hook that fails, and
+`FX_ERR_INTERRUPTED` if the host's check stops the join. `grow`
+and `gone` are called as for an aggregate. The check is called
+before each batch of a source, with a spill or with none. It is
+also called for each block of rows as the table is made, and as
+the rows with no match are looked for.
 
 ## 7. Tests
 

@@ -931,11 +931,11 @@ TEST_CASE("spill: a host that refuses") {
 }
 
 // Verify a host that stops the plan, from its check, ends it with
-// FX_ERR_SPILL, in the writing of the files and in the reading, and every
+// FX_ERR_INTERRUPTED, in the writing of the files and in the reading, and every
 // file is deleted.
 // 1. Run a plan that spills with no stop, and count the calls of check.
 // 2. For a call in the first third, and one in the last third, stop there.
-// 3. Confirm FX_ERR_SPILL, no file left, and the source closed.
+// 3. Confirm FX_ERR_INTERRUPTED, no file left, and the source closed.
 TEST_CASE("spill: a host that stops the plan") {
   const data_t d = make_data(30000, 9000);
   fx_plan_t plan = group_plan();
@@ -944,6 +944,7 @@ TEST_CASE("spill: a host that stops the plan") {
   {
     fake_spill_t fake;
     plan.spill = spill_of(fake);
+    plan.cancel = cancel_of(fake);
     mem_source_t s = source_of(d);
     groups_t got;
     REQUIRE(0 == collect(plan, s, got));
@@ -954,10 +955,11 @@ TEST_CASE("spill: a host that stops the plan") {
     fake_spill_t fake;
     fake.stop_at = at;
     plan.spill = spill_of(fake);
+    plan.cancel = cancel_of(fake);
     mem_source_t s = source_of(d);
     groups_t got;
     CHECK(-1 == collect(plan, s, got));
-    CHECK(FX_ERR_SPILL == fx_errnum());
+    CHECK(FX_ERR_INTERRUPTED == fx_errnum());
     CHECK(0 == fake.live());
     CHECK(1 == s.closed);
   }

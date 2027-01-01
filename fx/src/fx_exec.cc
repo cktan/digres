@@ -518,8 +518,11 @@ int run_calcs(fx_exec_t &x) {
   return 0;
 }
 
-/* Read the next batch of the source into x.batch: 0, 1 at the end, or -1. */
+/* Read the next batch of the source into x.batch, unless the host stops the
+ * plan: 0, 1 at the end, or -1. */
 int pull_batch(fx_exec_t &x) {
+  if (0 != fx_check_cancel(x.plan.cancel))
+    return -1;
   x.batch.cols.assign(x.plan.columns.size(), ty_chunk_vec_t{});
   x.batch.n = 0;
   x.batch.dead = nullptr;
@@ -633,8 +636,6 @@ int spill_misses(fx_exec_t &x, uint32_t nmiss) {
       return -1;
     x.sp_started = true;
   }
-  if (0 != fx_spill_check(*x.sp_reg))
-    return -1;
   for (size_t j = 0; j < x.sp_cols.size(); ++j) {
     x.sp_values[j] = x.cols[x.sp_cols[j]].values;
     x.sp_flags[j] = x.cols[x.sp_cols[j]].flags;
@@ -932,6 +933,7 @@ int open_next_child(fx_exec_t &x) {
           {a.kind, FX_AGG_COUNT_STAR == a.kind ? -1 : x.sp_pos[a.col]});
     cp.memory_limit = x.plan.memory_limit;
     cp.spill = x.plan.spill;
+    cp.cancel = x.plan.cancel;
     // The child's source owns the file, and deletes it.
     fx_source_t src;
     if (0 !=

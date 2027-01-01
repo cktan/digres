@@ -93,13 +93,6 @@ void fx_spill_layout_t::pack_rows(const void *const *values,
 /* Fail with sm0's message: the error of an sm0 call that returned -1. */
 static int sm0_failed() { return fx_set_error(FX_ERR_SPILL, sm0::errmsg()); }
 
-int fx_spill_check(const fx_spill_registry_t &reg) {
-  const fx_spill_t &sp = reg.cfg;
-  if (nullptr != sp.check && 0 != sp.check(sp.ctx))
-    return fx_set_error(FX_ERR_SPILL, "the host stopped the spill");
-  return 0;
-}
-
 void fx_spill_stats(const fx_spill_registry_t *reg, fx_stats_t &out) {
   if (nullptr == reg)
     return;
@@ -112,7 +105,6 @@ int fx_spill_registry_open(const fx_spill_t &cfg,
                            std::shared_ptr<fx_spill_registry_t> &out,
                            uint32_t buffer_bytes) {
   auto r = std::make_shared<fx_spill_registry_t>();
-  r->cfg = cfg;
   sm0::rfile_options_t opt;
   opt.dir = cfg.dir;
   opt.prefix = cfg.prefix.empty() ? "fx_spill" : cfg.prefix;
@@ -243,8 +235,6 @@ int reader_next(void *ctx, uint32_t max_n, fx_batch_t &batch) {
   bool any_null = false;
   if (max_n > FX_BATCH_MAX)
     max_n = FX_BATCH_MAX;
-  if (0 != fx_spill_check(*rd.reg))
-    return -1;
   while (n < max_n) {
     const void *data;
     size_t avail;

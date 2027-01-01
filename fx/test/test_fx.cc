@@ -18,6 +18,7 @@
 
 #include "doctest.h"
 
+#include "fake_spill.h"
 #include "fx.h"
 #include "fx_internal.h"
 #include "mem_source.h"
@@ -1335,5 +1336,62 @@ TEST_CASE("fx: the counts of an execution") {
     fx_exec_stats(nullptr, st);
     CHECK(0 == st.rows_in);
     CHECK(0 == st.rows_out);
+  }
+}
+
+// Verify a host can stop a plan that has no spill, at each place fx asks it
+// (ISSUE.md 7.12).
+// 1. Make a plan of groups, one of an aggregate, and one whose filter drops
+//    each row, so that one call of fx_next reads every batch.
+// 2. Run each over ten batches: fx asks before each, and before the end.
+// 3. Stop at each of those calls in turn: FX_ERR_INTERRUPTED, no call of
+//    check after it, only a close is allowed, and the source closed once.
+TEST_CASE("fx: a host that stops a plan with no spill") {
+  // 1.
+  const std::vector<fx_type_t> columns = {TY_EVAL_I32};
+  fx_plan_t groups = agg_plan(columns, {{FX_AGG_COUNT_STAR, -1}});
+  groups.group_cols = {0};
+  const fx_plan_t total = agg_plan(columns, {{FX_AGG_SUM, 0}});
+  fx_plan_t rows = agg_plan(columns, {});
+  rows.out_cols = {0};
+  rows.filter = "(fn [x:i32.v] (cmp.lt.i32.vv x (splat.i32 0)))";
+  rows.filter_cols = {0};
+  auto make = [] {
+    mem_source_t s;
+    for (int32_t i = 0; i < 10; ++i)
+      s.batches.push_back(batch_of({col_of<int32_t>({i, i + 1, 2 * i})}));
+    return s;
+  };
+  for (fx_plan_t plan : {groups, total, rows}) {
+    for (int at = 0; at <= 11; ++at) {
+      INFO("keys ", plan.group_cols.size(), ", aggregates ", plan.aggs.size(),
+           ", stop at ", at);
+      fake_spill_t fake;
+      fake.stop_at = at;
+      plan.cancel = cancel_of(fake);
+      mem_source_t s = make();
+      fx_exec_t *x = nullptr;
+      REQUIRE(0 == fx_open(plan, mem_src(s), x));
+      fx_result_t r;
+      int rc;
+      while (0 == (rc = fx_next(x, r))) {
+      }
+      if (0 == at) {
+        // 2.
+        CHECK(1 == rc);
+        CHECK(11 == fake.checks);
+      } else {
+        // 3.
+        CHECK(-1 == rc);
+        CHECK(FX_ERR_INTERRUPTED == fx_errnum());
+        CHECK(std::string("FX_ERR_INTERRUPTED") == fx_errname(fx_errnum()));
+        CHECK(at == fake.checks);
+        CHECK(-1 == fx_next(x, r));
+        CHECK(FX_ERR_INVALID == fx_errnum());
+        CHECK(at == fake.checks);
+      }
+      fx_close(x);
+      CHECK(1 == s.closed);
+    }
   }
 }

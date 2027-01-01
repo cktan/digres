@@ -126,12 +126,13 @@ plan gets an optional `fx_spill_t`, which says where they go:
 | `prefix` | a name the files start with |
 | `grow(ctx, bytes)` | optional: called before a file grows; nonzero refuses |
 | `gone(ctx, path, bytes)` | optional: a file was deleted, with its size, for a log |
-| `check(ctx)` | optional: called now and then; nonzero stops the plan |
 
-- A refusal of `grow`, a failure of `check` and any failure of a
-  file give `FX_ERR_SPILL`. `FX_ERR_SPILL` follows
-  `FX_ERR_LIMIT`. The host keeps its own message, as a source
-  does.
+- A refusal of `grow` and any failure of a file give
+  `FX_ERR_SPILL`. `FX_ERR_SPILL` follows `FX_ERR_LIMIT`. The host
+  keeps its own message, as a source does.
+- The host stops a plan by the `check` of its `cancel`, an
+  `fx_cancel_t`, with a spill or with none. That gives
+  `FX_ERR_INTERRUPTED`.
 - A file is raw: the row's bytes and no header. The rows are of
   fixed width, so fx finds a row's end by its layout, and the
   hash is not stored: a child level hashes the keys again with

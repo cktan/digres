@@ -78,12 +78,11 @@ struct fx_spill_layout_t {
 /*
  * The registry of the row files of one execution and its children, which
  * share it: the last one to let go frees it, and with it every file left.
- * The sm0 registry is itself shared; this adds the plan's spill, for the
- * host's check, and what every level wrote, for fx_stats_t.
+ * The sm0 registry is itself shared; this adds what every level wrote, for
+ * fx_stats_t.
  */
 struct fx_spill_registry_t {
   sm0::rfile_registry_ptr_t reg;
-  fx_spill_t cfg;
   uint64_t rows = 0;  /* of the writers that have finished */
   uint64_t bytes = 0; /* of those rows */
   uint32_t depth = 0; /* the levels that have spilled */
@@ -99,9 +98,6 @@ void fx_spill_stats(const fx_spill_registry_t *reg, fx_stats_t &out);
 int fx_spill_registry_open(const fx_spill_t &cfg,
                            std::shared_ptr<fx_spill_registry_t> &out,
                            uint32_t buffer_bytes = FX_SPILL_BUFFER);
-
-/* Call the host's check, if it has one. Returns 0, or -1 with the error set. */
-int fx_spill_check(const fx_spill_registry_t &reg);
 
 /*
  * The writer of a level: an sm0 spill of 16 files, one for each bucket, made

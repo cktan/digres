@@ -105,9 +105,11 @@ struct side_t {
   return 0;
 }
 
-/* Read the next batch of src into s, and make its columns flat: 0, 1 at the
- * end, or -1 with the error set. */
-int pull(side_t &s, const fx_source_t &src) {
+/* Read the next batch of src into s, unless the host stops the join, and make
+ * its columns flat: 0, 1 at the end, or -1 with the error set. */
+int pull(side_t &s, const fx_source_t &src, const fx_cancel_t &cancel) {
+  if (0 != fx_check_cancel(cancel))
+    return -1;
   const size_t nc = s.types->size();
   s.batch.cols.assign(nc, ty_chunk_vec_t{});
   s.batch.n = 0;
@@ -322,8 +324,8 @@ int check_join_plan(const fx_join_plan_t &p) {
       return fx_set_error(FX_ERR_UNSUPPORTED, "a join key of a decimal");
   }
   const fx_spill_t &sp = p.spill;
-  if (sp.dir.empty() && (!sp.prefix.empty() || nullptr != sp.grow ||
-                         nullptr != sp.gone || nullptr != sp.check))
+  if (sp.dir.empty() &&
+      (!sp.prefix.empty() || nullptr != sp.grow || nullptr != sp.gone))
     return fx_set_error(FX_ERR_INVALID, "a spill has hooks and no directory");
   return 0;
 }
@@ -411,7 +413,7 @@ int evict(fx_join_t &j, uint32_t b) {
   p.count = 0;
   p.in_last = 0;
   p.spilled = true;
-  return fx_spill_check(*j.sp_reg);
+  return fx_check_cancel(j.plan.cancel);
 }
 
 /* The resident partition with the most rows, or -1 if none has. */
@@ -496,12 +498,14 @@ inline bool keys_equal(const fx_join_t &j, const uint8_t *row, uint32_t r) {
 }
 
 /* Make the table of the rows in memory, of the size for them, and link each
- * row to the head of its slot. */
-void link_rows(fx_join_t &j) {
+ * row to the head of its slot. Returns 0, or -1 if the host stops the join. */
+int link_rows(fx_join_t &j) {
   j.entries.assign(table_entries(j.resident_rows), nullptr);
   j.mask = j.entries.size() - 1;
   for (part_t &p : j.parts) {
     for (size_t blk = 0; blk < p.blocks.size(); ++blk) {
+      if (0 != fx_check_cancel(j.plan.cancel))
+        return -1;
       const uint32_t rows =
           blk + 1 < p.blocks.size() ? j.rows_per_block : p.in_last;
       for (uint32_t i = 0; i < rows; ++i) {
@@ -516,6 +520,7 @@ void link_rows(fx_join_t &j) {
       }
     }
   }
+  return 0;
 }
 
 /* Whether a row in the table has the keys of the row r of the build batch,
@@ -532,15 +537,15 @@ bool has_keys(const fx_join_t &j, uint64_t h, uint32_t r) {
 }
 
 /* Put a new row, whose hash is h, into the table while the build side is
- * read. The table is made again when the rows outgrow it. */
-void link_row(fx_join_t &j, uint8_t *row, uint64_t h) {
-  if (j.entries.size() < table_entries(j.resident_rows)) {
-    link_rows(j);
-    return;
-  }
+ * read. The table is made again when the rows outgrow it. Returns 0, or -1 if
+ * the host stops the join. */
+int link_row(fx_join_t &j, uint8_t *row, uint64_t h) {
+  if (j.entries.size() < table_entries(j.resident_rows))
+    return link_rows(j);
   uint8_t *&head = j.entries[h & j.mask];
   set_next(row, head);
   head = row;
+  return 0;
 }
 
 /* Read the whole build side: the rows into their partitions, evicting as
@@ -554,13 +559,11 @@ int build_all(fx_join_t &j) {
   const bool first_only = j.unbounded && j.probe_only;
   for (;;) {
     if (!j.have_bbatch) {
-      const int rc = pull(j.bside, j.build_src);
+      const int rc = pull(j.bside, j.build_src, j.plan.cancel);
       if (rc < 0)
         return -1;
       if (rc > 0)
         break;
-      if (j.sp_reg && 0 != fx_spill_check(*j.sp_reg))
-        return -1;
       prepare(j, j.bside, j.plan.build_keys);
       j.stats.build_rows += j.nsel;
       j.bk = 0;
@@ -593,8 +596,8 @@ int build_all(fx_join_t &j) {
       memcpy(row + 8, &h, 8);
       row[HIT_OFF] = 0;
       j.blay.pack(j.bside.vals.data(), j.bside.flags.data(), r, row + ROW_HEAD);
-      if (first_only)
-        link_row(j, row, h);
+      if (first_only && 0 != link_row(j, row, h))
+        return -1;
     }
     j.have_bbatch = false;
   }
@@ -602,9 +605,7 @@ int build_all(fx_join_t &j) {
     return -1;
   // The table has the size of the rows in memory (DuckDB's finalize): one
   // pass links them.
-  if (j.resident_rows > 0)
-    link_rows(j);
-  return 0;
+  return j.resident_rows > 0 ? link_rows(j) : 0;
 }
 
 /* Put the columns of the probe row r into the result. */
@@ -780,22 +781,27 @@ void free_table(fx_join_t &j) {
 }
 
 /* Give the build rows in memory that no probe row matched, for a right or
- * full join, until the result is full. */
-void give_misses(fx_join_t &j) {
+ * full join, until the result is full. Returns 0, or -1 if the host stops the
+ * join. */
+int give_misses(fx_join_t &j) {
   for (; j.miss_part < NPART; ++j.miss_part, j.miss_row = 0) {
     const part_t &p = j.parts[j.miss_part];
     for (; j.miss_row < p.count; ++j.miss_row) {
+      if (0 == j.miss_row % j.rows_per_block &&
+          0 != fx_check_cancel(j.plan.cancel))
+        return -1;
       const uint8_t *row = p.blocks[j.miss_row / j.rows_per_block].get() +
                            (j.miss_row % j.rows_per_block) * j.brow_w;
       if (row[HIT_OFF])
         continue;
       if (out_full(j))
-        return;
+        return 0;
       put_probe_null(j);
       put_build(j, row);
       ++j.out_n;
     }
   }
+  return 0;
 }
 
 /* The result of what has been made: n rows, from the buffers. */
@@ -993,7 +999,7 @@ int join_next(fx_join_t &j, fx_result_t &r) {
     }
     case fx_join_t::PROBE: {
       if (!j.have_batch) {
-        const int rc = pull(j.pside, j.probe_src);
+        const int rc = pull(j.pside, j.probe_src, j.plan.cancel);
         if (rc < 0)
           return -1;
         if (rc > 0) {
@@ -1005,8 +1011,6 @@ int join_next(fx_join_t &j, fx_result_t &r) {
             free_table(j);
           break;
         }
-        if (j.sp_reg && 0 != fx_spill_check(*j.sp_reg))
-          return -1;
         prepare(j, j.pside, j.plan.probe_keys);
         j.stats.rows_in += j.nsel;
         find_heads(j);
@@ -1024,7 +1028,8 @@ int join_next(fx_join_t &j, fx_result_t &r) {
       break;
     }
     case fx_join_t::MISSES:
-      give_misses(j);
+      if (0 != give_misses(j))
+        return -1;
       if (out_full(j)) {
         give(j, r);
         return 0;

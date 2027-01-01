@@ -308,8 +308,8 @@ static void fx_spill_gone(void *, const char *path, uint64_t bytes) {
   InterruptHoldoffCount = holdoff;
 }
 
-/* The spill's check: a cancel or a timeout may stop the plan. */
-static int fx_spill_check_interrupts(void *ctx) {
+/* fx's check: a cancel or a timeout may stop the plan. */
+static int fx_check_interrupts(void *ctx) {
   return hold_error(static_cast<source_error_t *>(ctx),
                     [] { CHECK_FOR_INTERRUPTS(); });
 }
@@ -408,13 +408,13 @@ static uint64_t scan_memory() {
 /* The spill fx is given (fx/SPILL_PLAN.md): the groups, and the join's rows,
  * that do not fit memory go to files in the temporary directory, named as
  * PostgreSQL's, so that a restart removes any left. The hooks keep
- * temp_file_limit and log_temp_files, as for a temporary file of fd.c, and
- * look for a cancel. An error of a hook is held, as a source's is. */
+ * temp_file_limit and log_temp_files, as for a temporary file of fd.c. An
+ * error of a hook is held, as a source's is. */
 static fx_spill_t open_spill(fx_run_t *run) {
   char tmp_dir[MAXPGPATH];
   TempTablespacePath(tmp_dir, InvalidOid);
-  return {tmp_dir,       PG_TEMP_FILE_PREFIX,       fx_spill_grow,
-          fx_spill_gone, fx_spill_check_interrupts, &run->error};
+  return {tmp_dir, PG_TEMP_FILE_PREFIX, fx_spill_grow, fx_spill_gone,
+          &run->error};
 }
 
 /* Open fx over an sm scan of the plan's columns, for this statement's
@@ -436,6 +436,7 @@ static void open_run(CustomScanState *scan, fx_run_t *run) {
   run->source = src;
   fx_plan.memory_limit = scan_memory();
   fx_plan.spill = open_spill(run);
+  fx_plan.cancel = {fx_check_interrupts, &run->error};
   // fx owns the source from this call, and closes it, on failure too.
   if (0 !=
       fx_open(fx_plan, fx_source_t{fx_sm_next, fx_sm_close, src}, run->exec))
@@ -476,8 +477,7 @@ namespace {
    * join, as batches. It owns that execution.
    */
   struct fx_feed_t {
-    source_error_t *error; /* the run's, which outlives the source */
-    fx_stats_t *stats;     /* the node's: the close writes what fx did here */
+    fx_stats_t *stats; /* the node's: the close writes what fx did here */
     fx_exec_t *exec = nullptr;
     fx_join_t *join = nullptr; /* one of the two is set */
     fx_result_t result;        /* the batch given last */
@@ -504,12 +504,9 @@ namespace {
 } // namespace
 
 /* The feed's next: read the next result of the execution, and show it as a
- * batch. fx has set the error if the execution failed. It looks for a cancel
- * first: one batch read from a table can join to very many results. */
+ * batch. fx has set the error if the execution failed. */
 static int fx_feed_next(void *ctx, uint32_t max_n, fx_batch_t &batch) {
   auto *feed = static_cast<fx_feed_t *>(ctx);
-  if (0 != hold_error(feed->error, [] { CHECK_FOR_INTERRUPTS(); }))
-    return fx_set_error(FX_ERR_SOURCE, "the statement was interrupted");
   const int rc = nullptr != feed->exec ? fx_next(feed->exec, feed->result)
                                        : fx_join_next(feed->join, feed->result);
   if (0 != rc)
@@ -554,7 +551,7 @@ static fx_source_t open_side(fx_run_t *run, uint64 *batches, fx_stats_t *stats,
     ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
                     errmsg("fx plan: %s", fx_errmsg())));
   sm_source_t *src = open_sm_source(run, batches, rel, attnums, bounds);
-  auto feed = std::make_unique<fx_feed_t>(&run->error, stats);
+  auto feed = std::make_unique<fx_feed_t>(stats);
   // fx owns the scan from this call, and closes it, on failure too.
   if (0 !=
       fx_open(side_plan, fx_source_t{fx_sm_next, fx_sm_close, src}, feed->exec))
@@ -634,7 +631,8 @@ static void open_join_run(CustomScanState *scan, fx_run_t *run) {
   join_plan.build_keys = ints_of(list_of(JP_BUILD_KEYS));
   join_plan.memory_limit = scan_memory() / 2;
   join_plan.spill = open_spill(run);
-  auto feed = std::make_unique<fx_feed_t>(&run->error, &state->join);
+  join_plan.cancel = {fx_check_interrupts, &run->error};
+  auto feed = std::make_unique<fx_feed_t>(&state->join);
   // fx owns both sources from this call, and closes them, on failure too.
   if (0 !=
       fx_join_open(join_plan, build.release(), probe.release(), feed->join))
@@ -651,6 +649,7 @@ static void open_join_run(CustomScanState *scan, fx_run_t *run) {
   }
   agg_plan.memory_limit = scan_memory() / 2;
   agg_plan.spill = join_plan.spill;
+  agg_plan.cancel = join_plan.cancel;
   if (0 != fx_open(agg_plan, joined, run->exec))
     raise_fx_error(run);
 }

@@ -138,8 +138,8 @@ int fx_plan_check(const fx_plan_t &plan) {
       return fx_set_error(FX_ERR_INVALID, "an output is a missing column");
   }
   const fx_spill_t &sp = plan.spill;
-  if (sp.dir.empty() && (!sp.prefix.empty() || nullptr != sp.grow ||
-                         nullptr != sp.gone || nullptr != sp.check))
+  if (sp.dir.empty() &&
+      (!sp.prefix.empty() || nullptr != sp.grow || nullptr != sp.gone))
     return fx_set_error(FX_ERR_INVALID, "a spill has hooks and no directory");
   for (const fx_agg_t &agg : plan.aggs) {
     fx_type_t ignored;

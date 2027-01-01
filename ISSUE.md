@@ -10250,14 +10250,32 @@ invalid expression reports its location in the caller's text.
 
 ### 7.12 fx ties cancellation checks to spill settings
 
-**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** The check hook is no part of `fx_spill_t`
+now. Both plans have a field `cancel`, an `fx_cancel_t`, which
+works with a spill and with none.
 
-`fx_spill_t` owns the check hook. digres checks for interrupts in
-its feed, as recorded in dg issue 38.
+**It was.** A plan that had a check and no spill directory was
+refused. With a directory, fx asked only once it had spilled, and
+the error was `FX_ERR_SPILL`.
 
-**What closes it.** Support cancellation with spilling disabled.
-Test an in-memory join and an aggregate, including cleanup after
-cancellation.
+- fx asks before each batch it reads, from a source or from a
+  file. A join also asks for each block of its table.
+- A plan that is stopped fails with `FX_ERR_INTERRUPTED`, a new
+  code.
+- digres gives the check to the join and the aggregate. Its feed
+  has no check of its own now (dg issue 38).
+
+**Measured** on the optimized library, with everything in memory.
+A join of 15 million build rows asked every 10 ms or sooner.
+
+**What stays.** fx does not ask while the table of an aggregate's
+groups grows. That took up to 0.25 s with 15 million groups.
+
+Tests: "a host that stops a join in memory" in `test_join.cc`,
+for each kind, and "a host that stops a plan with no spill" in
+`test_fx.cc`. Each stops at every call of the check in turn. The
+tests of a spill that is stopped stay, with the new code.
+`dg/test/fx_scan.sh` already stops a join by a timeout.
 
 ### 7.13 fx borrows spill path strings for the execution
 
@@ -10486,15 +10504,16 @@ if evaluated.
 
 ### 8.7 fx lacks join key and unmatched row boundary cases
 
-**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** Tests only, in
+[`test_join.cc`](fx/test/test_join.cc). They found no bug.
 
-The join tests cover integer and Boolean keys (issue 7.14), and
-reject a float key. The outer join also needs a full batch of
-misses.
-
-**What closes it.** Check the rejection of decimal keys. Return
-exactly `FX_BATCH_MAX` unmatched build rows and verify the next
-call reports the end.
+- A decimal64 or a decimal128 key is refused, as the only key and
+  as the second of two.
+- `FX_BATCH_MAX` unmatched build rows come as one batch, and the
+  next call reports the end. One row more makes a second batch.
+  Both hold for a right and a full join, with keys and with null
+  keys.
+- Issue 7.14 added the tests of Boolean keys.
 
 ### 8.8 fx needs tests of source and plan diagnostics
 

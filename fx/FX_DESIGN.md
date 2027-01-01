@@ -198,9 +198,12 @@ input order: the result is the one of a pass with no limit, and
 there is no combine step. A plan with no spill directory fails
 with `FX_ERR_LIMIT` at the limit. The files are sm0's raw row
 files in a directory the caller names. The caller's hooks keep
-its limit on temporary files and look for a cancel: dg's
-`fx_scan.c` gives the hooks of `temp_file_limit`,
-`log_temp_files` and `CHECK_FOR_INTERRUPTS`.
+its limit on temporary files: dg's `fx_scan.c` gives the hooks of
+`temp_file_limit` and `log_temp_files`.
+
+The plan's `cancel` lets the caller stop it, with a spill or with
+none: fx calls its check before each batch it reads. In dg the
+check is `CHECK_FOR_INTERRUPTS`.
 
 ### How the table differs from DuckDB's
 
@@ -446,9 +449,10 @@ statement of another shape stays on PostgreSQL's executor.
    qual, an fx execution of the qual is over the scan. Then
    `fx_join_open` joins the two, and an `fx_open` aggregate reads
    the join's rows through a small feed that shows one fx result
-   as the next fx source. Closing the aggregate closes all. The
-   feed looks for a cancel before each batch, as one probe batch
-   can join to very many rows.
+   as the next fx source. Closing the aggregate closes all. Both
+   plans have the check for a cancel. The aggregate calls it
+   before each batch of the feed, as one probe batch can join to
+   very many rows.
 2. **Sides.** The probe side is the table that the planner
    estimates bigger, and the lower table of the `FROM` list if
    the estimates are equal. The estimate is good only after

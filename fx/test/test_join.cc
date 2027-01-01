@@ -784,10 +784,10 @@ TEST_CASE("join: null-key build rows past the limit") {
 }
 
 // Verify a host that refuses a file's growth, or stops the join, ends it
-// with FX_ERR_SPILL, and every file is deleted.
+// with FX_ERR_SPILL or FX_ERR_INTERRUPTED, and every file is deleted.
 // 1. For the 1st, 4th and 9th call of grow, run a join that spills with
 //    that call refused, then with the 3rd, and 20th call of check stopping.
-// 2. Confirm the join fails with FX_ERR_SPILL if the call was made, and
+// 2. Confirm the join fails with that code if the call was made, and
 //    gives the right rows if it was not.
 // 3. Confirm no file is left, both sources closed once, and the host was
 //    not asked again after a refusal.
@@ -804,15 +804,15 @@ TEST_CASE("join: a host that refuses or stops") {
       fx_join_plan_t plan = plan_of(FX_JOIN_FULL, 1);
       plan.memory_limit = 25000;
       plan.spill = spill_of(fake);
+      plan.cancel = cancel_of(fake);
       mem_source_t sp = source_of(p, 700), sb = source_of(b, 311);
       std::vector<std::string> got;
       const int rc = run(plan, sb, sp, got);
       const int made = 0 == mode ? fake.grows : fake.checks;
       if (made >= at) {
         CHECK(-1 == rc);
-        CHECK(FX_ERR_SPILL == fx_errnum());
-        if (0 == mode)
-          CHECK(at == fake.grows);
+        CHECK((0 == mode ? FX_ERR_SPILL : FX_ERR_INTERRUPTED) == fx_errnum());
+        CHECK(at == made);
       } else {
         CHECK(0 == rc);
         CHECK(want == got);
@@ -825,9 +825,10 @@ TEST_CASE("join: a host that refuses or stops") {
 }
 
 // Verify a plan that does not fit is refused, and both sources are closed.
-// 1. Give keys of different types, a float key, no keys, a key that is
-//    not a column, a spill with hooks and no directory, a kind that is
-//    none of the six, and a column of an unknown type (ISSUE.md 1.15).
+// 1. Give keys of different types, a float key, a decimal key of either
+//    width (ISSUE.md 8.7), no keys, a key that is not a column, a spill with
+//    hooks and no directory, a kind that is none of the six, and a column of an
+//    unknown type (ISSUE.md 1.15).
 // 2. Confirm each fails with its code and closes both sources.
 TEST_CASE("join: a plan that is refused") {
   struct bad_t {
@@ -843,6 +844,15 @@ TEST_CASE("join: a plan that is refused") {
   {
     fx_join_plan_t p = plan_of(FX_JOIN_INNER, 1);
     p.probe_columns[0] = p.build_columns[0] = TY_EVAL_F64;
+    bad.push_back({p, FX_ERR_UNSUPPORTED});
+  }
+  for (fx_type_t type : {TY_EVAL_D64, TY_EVAL_D128}) {
+    // As the only key, and as the second of two.
+    fx_join_plan_t p = plan_of(FX_JOIN_INNER, 1);
+    p.probe_columns[0] = p.build_columns[0] = type;
+    bad.push_back({p, FX_ERR_UNSUPPORTED});
+    p = plan_of(FX_JOIN_INNER, 2);
+    p.probe_columns[1] = p.build_columns[1] = type;
     bad.push_back({p, FX_ERR_UNSUPPORTED});
   }
   {
@@ -1204,4 +1214,114 @@ TEST_CASE("join: the host frees its strings") {
   for (const auto &[path, bytes] : fake.gone)
     CHECK(0 == path.compare(0, start.size(), start));
   CHECK(0 == fake.live());
+}
+
+// Verify unmatched build rows that fill a batch exactly come as one batch,
+// and that the call after it reports the end (ISSUE.md 8.7).
+// 1. Make a build side of FX_BATCH_MAX rows that match nothing, as the probe
+//    side is empty: with no null key, and with every key null, which fx gives
+//    as it reads them.
+// 2. Run a right and a full join: one batch of every row, and then the end,
+//    twice.
+// 3. Do the same with one row more: a second batch has that row alone.
+TEST_CASE("join: a full batch of unmatched build rows") {
+  for (bool null_keys : {false, true}) {
+    for (uint32_t extra : {0u, 1u}) {
+      for (fx_join_kind_t kind : {FX_JOIN_RIGHT, FX_JOIN_FULL}) {
+        INFO("null keys ", null_keys, ", extra ", extra, ", kind ", kind);
+        // 1.
+        const uint32_t n = FX_BATCH_MAX + extra;
+        data_t b;
+        for (uint32_t r = 0; r < n; ++r) {
+          b.k.push_back(static_cast<int32_t>(r));
+          b.k2.push_back(0);
+          b.v.push_back(r);
+          if (null_keys)
+            b.knull.push_back(r);
+        }
+        mem_source_t sp, sb = source_of(b, 3000);
+
+        // 2. and 3.
+        fx_join_t *j = nullptr;
+        REQUIRE(0 ==
+                fx_join_open(plan_of(kind, 1), mem_src(sb), mem_src(sp), j));
+        std::vector<uint8_t> seen(n, 0);
+        fx_result_t r;
+        for (uint32_t want : {FX_BATCH_MAX, extra}) {
+          if (0 == want)
+            continue;
+          REQUIRE(0 == fx_join_next(j, r));
+          REQUIRE(want == r.n);
+          uint32_t wrong = 0;
+          for (uint32_t i = 0; i < r.n; ++i) {
+            // The probe columns are null; the build's v is the row's number.
+            for (size_t c = 0; c < 3; ++c)
+              wrong += TY_VEC_NULL != r.cols[c].flags[i];
+            wrong += null_keys != (0 != r.cols[3].flags[i]);
+            ++seen[result_at<int64_t>(r.cols[5], i)];
+          }
+          CHECK(0 == wrong);
+        }
+        CHECK(std::vector<uint8_t>(n, 1) == seen);
+        CHECK(1 == fx_join_next(j, r));
+        CHECK(1 == fx_join_next(j, r));
+        fx_join_close(j);
+        CHECK(1 == sp.closed);
+        CHECK(1 == sb.closed);
+      }
+    }
+  }
+}
+
+// Verify a host can stop a join that has no spill, at each place fx asks it
+// (ISSUE.md 7.12).
+// 1. For each kind, run a join in memory and count the calls of check: one
+//    for each batch read, and one for each partition as the table is made.
+// 2. Stop at each of those calls in turn.
+// 3. Confirm FX_ERR_INTERRUPTED, no call of check after it, that the join
+//    allows only a close, and that both sources closed once.
+TEST_CASE("join: a host that stops a join in memory") {
+  const data_t p = make_data(900, 400, 11), b = make_data(800, 400, 29);
+  for (fx_join_kind_t kind : KINDS) {
+    // 1.
+    fx_join_plan_t plan = plan_of(kind, 1);
+    fake_spill_t whole;
+    plan.cancel = cancel_of(whole);
+    {
+      mem_source_t sp = source_of(p, 100), sb = source_of(b, 100);
+      std::vector<std::string> got;
+      REQUIRE(0 == run(plan, sb, sp, got));
+      CHECK(expect(p, b, kind, 1) == got);
+    }
+    // 9 and 8 batches, the end of each side, and 16 partitions; a right or a
+    // full join looks at each partition again, for the rows with no match.
+    const bool outer_build = FX_JOIN_RIGHT == kind || FX_JOIN_FULL == kind;
+    CHECK(10 + 9 + (outer_build ? 32 : 16) == whole.checks);
+
+    // 2.
+    for (int at = 1; at <= whole.checks; ++at) {
+      INFO("kind ", kind, ", stop at ", at);
+      fake_spill_t fake;
+      fake.stop_at = at;
+      plan.cancel = cancel_of(fake);
+      mem_source_t sp = source_of(p, 100), sb = source_of(b, 100);
+      fx_join_t *j = nullptr;
+      REQUIRE(0 == fx_join_open(plan, mem_src(sb), mem_src(sp), j));
+      fx_result_t r;
+      int rc;
+      while (0 == (rc = fx_join_next(j, r))) {
+      }
+
+      // 3.
+      CHECK(-1 == rc);
+      CHECK(FX_ERR_INTERRUPTED == fx_errnum());
+      CHECK(at == fake.checks);
+      CHECK(-1 == fx_join_next(j, r));
+      CHECK(FX_ERR_INVALID == fx_errnum());
+      CHECK(at == fake.checks);
+      fx_join_close(j);
+      CHECK(1 == sp.closed);
+      CHECK(1 == sb.closed);
+    }
+  }
 }
