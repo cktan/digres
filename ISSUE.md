@@ -5630,7 +5630,7 @@ threshold. Record throughput and peak memory.
 
 ### 2.47 ty copies exact filter keys for each lookup
 
-**Open for profiling.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**In progress, for profiling.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
 
 `filter_may_hold()` in `ty/src/chunk.cc` copies each visited key
 into a string. Each value of an `IN` list starts a new search.
