@@ -3960,7 +3960,7 @@ reports no race.
 
 ### 1.121 sm1: `page_drop()` can write to a dropped column family
 
-**Open (P2), found 2027-01-01 by the nightly's `tsan-sm1` at
+**In progress (P2), found 2027-01-01 by the nightly's `tsan-sm1` at
 `ec67be9f`.** Outside a transaction,
 [`page_drop()`](sm/sm1/src/page.cc) takes no lock on the store.
 It looks the store up, then writes a `DeleteRange`. The GC
