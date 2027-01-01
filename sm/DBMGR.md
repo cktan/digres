@@ -199,10 +199,17 @@ synchronous.
 
 `sm1::init` builds a home once in its life: `global`, `base`, the
 root db, and in one synced batch the `"version"` key and
-`next_dbid` 1. It takes no lock, because `mkdir` settles a race:
-the loser of `mkdir(global)` sees `EEXIST`, and `sm1::init` then
-fails with `SM_ERR_EXISTS`. The split from `sm1::attach` is
-PostgreSQL's, between `initdb` and starting a server.
+`next_dbid` 1. It holds a lock on `global` meanwhile, and the
+loser of a race fails with `SM_ERR_EXISTS`. The split from
+`sm1::attach` is PostgreSQL's, between `initdb` and starting a
+server.
+
+A home with no version in its root db is an init that a crash cut
+short, and `sm1::init` finishes it. Such a home has no database
+yet. If `base` holds a numbered directory, the root db was lost
+instead, and `sm1::init` fails with `SM_ERR_CORRUPT`. A new root
+db would name no database, and step 5 of the next attach would
+destroy them all.
 
 `sm1::attach`:
 

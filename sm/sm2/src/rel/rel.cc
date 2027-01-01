@@ -1312,14 +1312,6 @@ constexpr uint64_t leaf_bytes = 4096;
  */
 constexpr uint64_t one_end_bytes = 20 << 10;
 
-/*
- * The halvings in a row that leave all of at most one_end_bytes in one
- * half, past which the range is taken for one end of a block. Such a range
- * can also hold many blocks that compress well, whose keys share their next
- * bytes: an int4's first 3 bytes, if it counts from 1, are 24 bits.
- */
-constexpr int max_one_sided = 24;
-
 /* The most halvings of a key range, past which a range is a leaf. */
 constexpr int max_depth = 256;
 
@@ -1363,6 +1355,15 @@ std::string midpoint(std::string_view a, std::string_view b, bool end) {
   return m;
 }
 
+/* The estimated bytes of a key range. */
+struct range_bytes_t {
+  uint64_t disk = 0;
+  uint64_t mem = 0;
+
+  /* Both. */
+  uint64_t sum() const { return disk + mem; }
+};
+
 /* A rel's key range to bisect, and its estimate's reader. */
 struct bisect_t {
   sm2::rel_t *rel;
@@ -1371,40 +1372,61 @@ struct bisect_t {
   uint64_t block = 0; /* the last block's bytes at_block_end() found, or 0 */
 
   /* The bytes of the rel's keys from a up to b, or to its end. */
-  int size(std::string_view a, std::string_view b, bool end, uint64_t &out) {
+  int size(std::string_view a, std::string_view b, bool end,
+           range_bytes_t &out) {
     rel->size_calls++;
     std::string lo = prefix + std::string(a);
     std::string hi = end ? limit : prefix + std::string(b);
-    uint64_t disk, mem;
     const char *h = hi.empty() ? nullptr : hi.data();
-    if (0 != (rel->chained
-                  ? sm1::chain_approxsize(rel->session, rel->storeid, lo.data(),
-                                          lo.size(), h, hi.size(), disk, mem)
-                  : sm1::approxsize(rel->session, rel->storeid, lo.data(),
-                                    lo.size(), h, hi.size(), disk, mem))) {
+    return rel->chained
+               ? sm1::chain_approxsize(rel->session, rel->storeid, lo.data(),
+                                       lo.size(), h, hi.size(), out.disk,
+                                       out.mem)
+               : sm1::approxsize(rel->session, rel->storeid, lo.data(),
+                                 lo.size(), h, hi.size(), out.disk, out.mem);
+  }
+
+  /*
+   * The bytes of the two halves of the range a to b, cut at m; whole is the
+   * range's. In files the halves add up to the whole, so one estimate gives
+   * both. In memtables they do not, and each half has its own.
+   */
+  int halves(std::string_view a, std::string_view m, std::string_view b,
+             bool end, const range_bytes_t &whole, range_bytes_t &left,
+             range_bytes_t &right) {
+    if (0 != size(a, m, false, left)) {
       return -1;
     }
-    out = disk + mem;
-    return 0;
+    if (0 == whole.mem && 0 == left.mem && left.disk <= whole.disk) {
+      right = {whole.disk - left.disk, 0};
+      return 0;
+    }
+    return size(m, b, end, right);
   }
 
   /*
    * Whether a range of bytes, which a halving left all in one half, is one
-   * end of a block: halving it again finds no better key. run is the
-   * halvings before it that did the same, in a row, or -1 if none has split
-   * the rel's bytes yet: those go down the prefix that all its keys share.
+   * end of a block: halving it again finds no better key. split is whether a
+   * halving before it split the rel's bytes: those that did not go down the
+   * prefix that all its keys share.
    * 1. It is, if it is no more than one and a half of the last block found:
    *    two blocks are more.
-   * 2. Else it can be a block, or several whose keys share a prefix. Take it
-   *    for a block after max_one_sided halvings, and keep its bytes, so that
-   *    the keys after it stop at step 1. The store's average would not do:
-   *    the blocks of its indexes and TOAST data compress unlike the rows'.
+   * 2. Else it can be a block, or several whose keys share a prefix, as the
+   *    int8 keys of one tenant share 6 bytes. Only more halvings tell: take
+   *    it for a block at max_depth, and keep its bytes, so that the keys
+   *    after it stop at step 1. Each block found is half as large again as
+   *    the last, or more, so there are few. The store's average would not
+   *    do: the blocks of its indexes and TOAST data compress unlike the
+   *    rows'.
    */
-  bool at_block_end(uint64_t bytes, int run) {
-    if (run >= 0 && bytes <= block + block / 2) {
+  bool at_block_end(uint64_t bytes, bool split, int depth) {
+    if (!split) {
+      return false;
+    }
+    if (bytes <= block + block / 2) {
       return true;
     }
-    if (bytes > one_end_bytes || run < max_one_sided) {
+    if (bytes > one_end_bytes || depth < max_depth) {
       return false;
     }
     block = bytes;
@@ -1413,25 +1435,26 @@ struct bisect_t {
 
   /*
    * Put into keys[at..] the keys at fractions fs of the range a to
-   * b (or its end), each in [0, 1) of it. run is at_block_end()'s.
+   * b (or its end), each in [0, 1) of it. whole is the range's bytes, and
+   * split is at_block_end()'s.
    */
   int find(std::string_view a, std::string_view b, bool end,
-           std::span<const double> fs, size_t at,
-           std::vector<std::string> &keys, int depth, int run) {
+           const range_bytes_t &whole, std::span<const double> fs, size_t at,
+           std::vector<std::string> &keys, int depth, bool split) {
     if (fs.empty()) {
       return 0;
     }
     std::string m = midpoint(a, b, end);
-    uint64_t left = 0, right = 0;
-    if (depth < max_depth &&
-        (0 != size(a, m, false, left) || 0 != size(m, b, end, right))) {
+    range_bytes_t lower, upper;
+    if (0 != halves(a, m, b, end, whole, lower, upper)) {
       return -1;
     }
+    const uint64_t left = lower.sum(), right = upper.sum();
     // Too few bytes to tell apart, or one end of a block: every fraction
     // is at its start.
     const bool one_sided = 0 == left || 0 == right;
-    if (depth >= max_depth || left + right <= leaf_bytes ||
-        (one_sided && at_block_end(left + right, run))) {
+    if ((one_sided && at_block_end(left + right, split, depth)) ||
+        depth >= max_depth || left + right <= leaf_bytes) {
       for (size_t i = 0; i < fs.size(); i++) {
         keys[at + i].assign(a);
       }
@@ -1446,13 +1469,10 @@ struct bisect_t {
     for (size_t i = k; i < fs.size(); i++) {
       hi[i - k] = (fs[i] - p) / (1 - p);
     }
-    if (!one_sided) {
-      run = 0;
-    } else if (run >= 0) {
-      run++;
-    }
-    return 0 != find(a, m, false, lo, at, keys, depth + 1, run) ||
-                   0 != find(m, b, end, hi, at + k, keys, depth + 1, run)
+    split = split || !one_sided;
+    return 0 != find(a, m, false, lower, lo, at, keys, depth + 1, split) ||
+                   0 != find(m, b, end, upper, hi, at + k, keys, depth + 1,
+                             split)
                ? -1
                : 0;
   }
@@ -1477,7 +1497,9 @@ int rel_keys_at(rel_t *rel, std::span<const double> fs,
     put_be(static_cast<uint16_t>(rel->relid + 1), b.limit);
   }
   keys.assign(fs.size(), std::string());
-  if (0 != b.find({}, {}, true, fs, 0, keys, 0, -1)) {
+  range_bytes_t whole;
+  if (0 != b.size({}, {}, true, whole) ||
+      0 != b.find({}, {}, true, whole, fs, 0, keys, 0, false)) {
     return -1;
   }
   // A start estimated empty sends 0 past a block it cannot see:
@@ -1496,7 +1518,12 @@ int rel_range_size(rel_t *rel, std::string_view lo, const std::string *hi,
   if (rel->relid != UINT16_MAX) {
     put_be(static_cast<uint16_t>(rel->relid + 1), b.limit);
   }
-  return b.size(lo, hi ? *hi : std::string_view(), !hi, out);
+  range_bytes_t bytes;
+  if (0 != b.size(lo, hi ? *hi : std::string_view(), !hi, bytes)) {
+    return -1;
+  }
+  out = bytes.sum();
+  return 0;
 }
 
 /* The bytes under relid, from sm1's estimate of its key range. */

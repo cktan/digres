@@ -483,7 +483,8 @@ Makes `homedir`, which must exist, an sm home directory. Call it
 once in a home directory's life, not once in each process.
 
 Errors: `SM_ERR_EXISTS` (already a home directory),
-`SM_ERR_NOTFOUND` (no such directory).
+`SM_ERR_NOTFOUND` (no such directory), `SM_ERR_CORRUPT` (it
+holds databases, and the root db that names them is lost).
 
 ### `sm_attach`
 

@@ -3639,8 +3639,7 @@ On the optimized build, 600,000 rows, target 100, the median of
 **What is left.** Where all the keys share their first 32 bytes
 or so, the search ends at its limit of 256 halvings, and every
 key is the table's start. It was so before 1.110 too.
-For a shared prefix after the first split, see the composite
-key regression in issue 1.116.
+Issue 1.116 fixed the shared prefix after the first split.
 
 **Tests.** `sm/sm2/test/test_cluster.cc` checks the keys and
 counts the estimates: small tables, a text key, a key of two
@@ -3723,112 +3722,123 @@ add serialization failures. The summary is a design of its own.
 
 ### 1.114 Retrying sm_init with a missing root can destroy databases
 
-**In progress (P1), reproduced 2027-01-01 at `76b1df49`.**
-**Use a disposable home only. The last step deletes data.**
+**Fixed 2027-01-01 (was P1), reproduced, caused by
+`fb1a2f9b`.** An sm home lost its root db (`global/root`), and
+the caller ran `sm_init` on it again. The call succeeded, and the
+next attach destroyed every database of the home.
 
-1. Initialize a fresh home with `sm1::init()`.
-2. Attach the home.
-3. Create a database with `sm1::mkdb()`.
-4. Detach the home.
-5. Move `global/root` aside.
-6. Call `sm1::init()` again. It succeeds.
-7. Attach again. The database in `base/1` disappears.
+**Cause.** `sm1::init()` ([`env.cc`](sm/sm1/src/env.cc)) took a
+missing root db for an init that a crash cut short. It made an
+empty one. On attach, `sweep_base()` destroys each numbered
+directory in `base/` that the root db does not name.
 
-Since `fb1a2f9b`, [init](sm/sm1/src/env.cc#L703) treats a
-missing root as an interrupted initialization. It creates an
-empty catalog even when `base/` holds databases. On attach,
-[`sweep_base()`](sm/sm1/src/env.cc#L304) removes every database
-directory that the catalog does not name.
+**Fix.** Init fails with `SM_ERR_CORRUPT` if `base/` holds a
+numbered directory and the root db has no version. It changes
+no file of a database. An init that a crash cut short has none, as
+a database is made only after an attach. Init still finishes it.
 
-At `00013c08`, the second init failed. This affects callers of
-the storage API. [`digres --init`](dg/src/backend/main/initdb.c)
-refuses a nonempty directory.
+`digres --init` was not affected: it refuses a directory that is
+not empty.
 
-**What closes it.** Refuse to rebuild the root over existing
-databases. Verify that the failed call leaves their files
-intact and that a fresh home still recovers from a partial init.
+**Tests.** `sm/sm1/test/test_env.cc` and
+`sm/rel/test/test_init.rel` move the root db aside, see the
+second init fail, move it back, and read the row. The sm1 test
+fails on the old code. mvcc has one home that is always whole,
+and dg cannot call `sm_init` on a used directory.
 
 ### 1.115 Parsing a float in a global initializer can crash before main
 
-**In progress (P2), reproduced 2027-01-01 at `76b1df49`.**
-Since `4741eba2`, [fptext.cc](ty/src/fptext.cc#L26) creates
-the C locale in a global initializer. Another translation unit
-can call the parser first. A hexadecimal number takes the
-`strtod_l()` path with a null locale.
+**Fixed 2027-01-01 (was P2), reproduced, caused by the fix of
+1.109.** A global initializer that read a hexadecimal `float8` or
+`float4` with ty ended the process with SIGSEGV, if its file came
+before `libty.a` on the link line. Nothing in digres does so.
 
-1. Build this program with the caller before `libty.a` on the
-   link line.
-2. Run it. It exits with SIGSEGV before `main()`.
+**Cause.** [`fptext.cc`](ty/src/fptext.cc) made the C locale in a
+global initializer of its own. `strtod_l()` got a null locale
+from a caller that ran before it.
 
-```cpp
-#include "ty_float.h"
-static double value;
-static int rc = ty_fp64_parse("0x1p0", &value, nullptr, nullptr);
+**Fix.** The C locale is made at its first use, in a static of a
+function. That function puts `errno` back, as a wait for the
+static can set it (issue 1.109).
 
-// Check the value parsed before main.
-int main() { return rc || value != 1; }
-```
+**Tests.** `test_fptext.cc` in ty runs a process that reads both
+types in an initializer that runs before all of ty's. It fails on
+the old code. A program linked by hand in both orders passes.
 
-Linking the object for `fptext.cc` first succeeds. The reader
-at `00013c08` also succeeds with the caller first.
-
-**What closes it.** Verify both link orders for float4 and
-float8. Keep the concurrent first read from changing `errno`
-(issue 1.109).
+The test for 1.109 read `1e9`, which needs no C locale since ty
+reads decimals with `from_chars()`. It tested nothing. It now
+reads `0x1p9`, and 17 of 300 processes fail if `errno` is not
+put back. sm, aa and dg cannot express either fault.
 
 ### 1.116 Composite keys collapse sample boundaries after the first split
 
-**In progress (P3), reproduced 2027-01-01 at `76b1df49`.**
-The fix for issue 1.111 skips the common prefix of the table.
-After the first split, [the search](sm/sm2/src/rel/rel.cc#L1403)
-can still mistake a group of compressed blocks for one block.
-The small `bigint` values within each tenant share more than
-24 leading bits.
+**Fixed 2027-01-01 (was P3), reproduced, caused by the fix of
+1.110, and left by that of 1.111.** `TABLESAMPLE SYSTEM` of a
+small table with the key `(tenant, id)` gave all the rows of a
+tenant, or none. `ANALYZE` read its rows in the same slots.
 
-1. Load two tenants with 600 rows each.
-2. Compact the table.
-3. Count the sample sizes for 100 seeds.
+**Cause.** `rel_keys_at()` ([`rel.cc`](sm/sm2/src/rel/rel.cc))
+took a range of 20 KB or less for one block after 24 halvings in
+a row that left all its bytes in one half. The `bigint` keys of
+one tenant share some 54 bits, so the search stopped before it
+told their blocks apart.
 
-```sql
-CREATE TABLE comp (tenant int, id bigint, b text,
-                   PRIMARY KEY (tenant, id));
-INSERT INTO comp
-SELECT g, i, repeat('x', 100)
-FROM generate_series(1, 2) g, generate_series(1, 600) i;
-VACUUM comp;
-SELECT n, count(*)
-FROM generate_series(1, 100) s,
-LATERAL (SELECT count(*) n FROM comp
-         TABLESAMPLE SYSTEM (50) REPEATABLE (s)) t
-GROUP BY n ORDER BY n;
-```
+**Fix.** The limit of 24 is gone.
 
-The samples had 0, 600 or 1,200 rows. The search at `00013c08`
-gave eight sample sizes on the same data.
+- The search takes a range for a block only at its limit of 256
+  halvings. It keeps that block's bytes, as before, and stops at
+  once at the blocks after it. So it pays for the long descent
+  once or a few times a table, and not once a key.
+- In files, the bytes of two halves add up to the whole. One
+  size estimate now gives both, where there were two.
 
-In sm2, 99 percentiles gave only two distinct row counts below
-the keys, 0 and 600. The largest error rose from 8 to 49
-percentage points.
+**Measured** in sm2, 99 keys, rows of 100 bytes that compress,
+compacted. The error is the worst of a key's share of the rows:
 
-**What closes it.** Check that `rel_keys_at()` resolves blocks
-within each tenant. Keep the bound on size estimates from the
-tests for issues 1.110 and 1.111.
+| Table | Error before | Error after | Estimates a key, before | After |
+| --- | --: | --: | --: | --: |
+| 2 tenants of 600, `(int4, int8)` | 49% | 8% | 1.3 | 1.9 |
+| 30 tenants of 600, `(int4, int8)` | 3.0% | 0.5% | 2.4 | 21.9 |
+| 2 tenants of 600, `(int4, text)` | 49% | 14% | 1.3 | 4.5 |
+| 30 tenants of 600, `(int4, text)` | 3.0% | 0.8% | 2.4 | 59.9 |
+| 20,000 rows, `int8` | 0.8% | 0.8% | 7.9 | 3.9 |
+| 20,000 rows, `int8`, do not compress | 0.5% | 0.5% | 8.3 | 5.5 |
+| 30 tenants of 600, do not compress | 0.5% | 0.5% | 44.3 | 23.6 |
+
+A table of many small tenants takes more estimates than before:
+each tenant's prefix is a descent of its own, which the old
+search left out. Rows in memtables take as many as before. No
+time was measured.
+
+**What is left.** The limit of 256 halvings is 32 bytes of the
+key. Where the keys of the table, or of a tenant, share more, the
+search does not tell their blocks apart. It was so before 1.110
+too.
+
+**Tests.** `sm/sm2/test/test_cluster.cc` checks the keys and
+counts the estimates, for 2 and 30 tenants, with an `int8` and a
+text. All four fail on the old code. The bounds on estimates of
+1.110 and 1.111 hold unchanged. `dg/test/tablesample_system.sql`
+samples two tables of two tenants. mvcc has no such search, and
+rel's `sm_tbl_keys_at` makes the same call.
 
 ### 1.117 sm_init succeeds when base is a regular file
 
-**In progress (P3), reproduced 2027-01-01 at `76b1df49`.**
-Since `fb1a2f9b`, [init](sm/sm1/src/env.cc#L720) accepts
-`EEXIST` from `mkdir` without checking that `base` is a
-directory.
+**Fixed 2027-01-01 (was P3), reproduced, caused by
+`fb1a2f9b`.** With a regular file named `base` in a fresh home,
+`sm_init` succeeded. The attach then failed with `Not a
+directory`, and a second init reported an existing home.
 
-1. Create a regular file named `base` in a fresh home.
-2. Call `sm1::init()`. It records the version and succeeds.
-3. Call `sm1::attach()`. It fails with `Not a directory`.
-4. Retry init. It reports an existing home.
+**Cause.** `sm1::init()` ([`env.cc`](sm/sm1/src/env.cc)) accepted
+`EEXIST` from `mkdir` for any kind of file.
 
-**What closes it.** Reject the file before recording the
-version. Verify that init succeeds once the caller moves the
-file aside.
+**Fix.** Init lists `base/`, for issue 1.114, before it makes the
+root db. The list fails on a file that is no directory.
+
+**Tests.** `sm/sm1/test/test_env.cc` makes the file, sees init
+fail, removes the file, and then inits and attaches. It fails on
+the old code. rel makes the same call, so it adds nothing. mvcc
+and dg cannot make such a home.
 
 ## 2. Costs to profile
 

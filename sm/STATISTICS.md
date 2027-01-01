@@ -1179,10 +1179,13 @@ A table with a primary key is sampled so:
    block or so, with no row read. The search stops at 4 KB. It
    also stops at one end of a block, which sm1 counts whole in
    however short a range, so that all the bytes stay in one half.
-   That is a range of at most 20 KB after 24 such halvings in a
-   row, and then any of at most one and a half times its bytes.
-   The halvings count from the first that splits the table: those
-   before it go down the prefix that all its keys share.
+   Many blocks whose keys share a prefix look the same, as the
+   rows of one tenant do. So the search takes a range of at most
+   20 KB for a block only at its limit of 256 halvings. It keeps
+   that block's bytes, and from then on stops at any such range
+   of at most one and a half times as many. Until a halving
+   splits the table, none is taken for a block: those go down the
+   prefix that all its keys share.
 2. **Read a pilot** of up to 30 slots, drawn by Floyd's
    algorithm. It gives the rows a slot.
 3. **Apply the budget**: the same `10 × 300 × target` rows, in
