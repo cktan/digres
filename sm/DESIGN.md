@@ -629,14 +629,14 @@ break another level's design.
   `CREATE INDEX` in v1. Adding it later is a catalog flag, and
   changes no bytes on disk
   ([`INDEXBUILD.md`](INDEXBUILD.md#2-the-protocol) §2).
-- **Collation versions are pinned, recorded and enforced across
-  the stack.**
+- **Collation versions are pinned and recorded, and a mismatch
+  is a warning.**
   - A specific ICU is linked into the server.
   - sm3 records each collation's version with the schema
     ([`CATALOG.md`](CATALOG.md#1-design) §1).
-  - sm2 refuses to read or write an index built under another
-    version, including the primary key, until an explicit online
-    rebuild ([`LSMINDEX.md`](LSMINDEX.md#23-text-and-collations)
+  - `cat_open` warns of a collation made under another version,
+    and goes on, as PostgreSQL does. The operator rebuilds what
+    uses it ([`LSMINDEX.md`](LSMINDEX.md#23-text-and-collations)
     §2.3).
   - Non-deterministic ICU collations are accepted. A string that
     is equal under one is equal at every level

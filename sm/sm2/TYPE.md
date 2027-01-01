@@ -282,7 +282,7 @@ key = sortkey(collation, datum) ‖ 0x00 0x00 ‖ escape(datum)
   the collation's order is in the key alone.
 - The collation's version is recorded with the schema
   ([`../CATALOG.md`](../CATALOG.md#1-design) §1); a mismatch is
-  refused, not trusted.
+  a warning when the catalog opens.
 - Under a **non-deterministic** collation the tie-break is
   left out: the key is `sortkey ‖ 0x00 0x00`, so strings ICU
   calls equal share a key, and `key_decode` fails with

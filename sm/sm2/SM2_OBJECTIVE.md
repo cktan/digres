@@ -282,10 +282,14 @@ sm3's indexes that feel them most.
   happens when the recorded version and the library's differ:
   refuse, or rebuild?
 
-  *Decided: pin the library so it rarely differs, and refuse on a
-  mismatch, with an explicit rebuild*
+  *Decided again 2027-01-01: warn on a mismatch and go on, as
+  PostgreSQL does*
   ([`../LSMINDEX.md`](../LSMINDEX.md#23-text-and-collations)
-  §2.3).
+  §2.3). The refusal below kept the whole database shut, and so
+  kept the rebuild out too (ISSUE.md 1.95).
+
+  *Decided first: pin the library so it rarely differs, and
+  refuse on a mismatch, with an explicit rebuild.*
   Link a specific ICU version into the server instead of using
   whatever the operating system has, so a mismatch happens only
   when the operator upgrades on purpose. When it does happen,

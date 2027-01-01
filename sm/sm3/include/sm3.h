@@ -400,7 +400,8 @@ int cat_init(sm1::env_t* env, std::string_view dbname,
 /*
  * Load the catalog of the database dbname of env, on a session
  * and in a transaction of its own, with one scan of each kind,
- * and open every collation it names at its recorded ICU version.
+ * and open every collation it names. One recorded under another
+ * ICU version is logged as a warning (../LSMINDEX.md §2.3).
  * A database without one fails with SM_ERR_NOTFOUND; one whose
  * format this code does not read, with SM_ERR_VERSION.
  */

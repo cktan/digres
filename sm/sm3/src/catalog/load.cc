@@ -273,11 +273,21 @@ int load(sm2::catkv_t *kv, sm3::catalog_t &cat) {
     sm3::collation_rec_t co;
     sm2::collation_t *c = nullptr;
     if (sm3::decode_collation(blob, co) != 0 ||
-        sm2::collation_open(co.locale, co.deterministic, co.icu_version, c) !=
-            0) {
+        sm2::collation_open(co.locale, co.deterministic, "", c) != 0) {
       return -1;
     }
     cat.collations[oid] = c;
+    // Another ICU may sort otherwise than the keys were built: warn, and go
+    // on, as PostgreSQL does (../LSMINDEX.md §2.3).
+    const std::string_view now = sm2::collation_version(c);
+    if (!co.icu_version.empty() && co.icu_version != now) {
+      sm0::log_msg(sm1::loglevel_t::warn,
+                   "collation \"{}\" has version mismatch: the collation in "
+                   "database \"{}\" was created using version {}, but this "
+                   "ICU provides version {}. Rebuild all objects affected by "
+                   "this collation, or run with the right ICU version.",
+                   co.name, cat.dbname, co.icu_version, now);
+    }
   }
   // The namespace of each collation, which only its name records.
   if (member_nspaces(kv, cat) != 0) {

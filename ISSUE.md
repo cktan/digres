@@ -3145,15 +3145,31 @@ both.
 
 ### 1.95 One ICU upgrade makes a database impossible to open
 
-**In progress (P3), found 2026-12-31 by reading `sm/` at `aa62cf48`, not
-reproduced.** `cat_open()` opens each collation at the ICU
-version it recorded, and one that differs fails the whole open.
-[`CATALOG.md`](sm/CATALOG.md) §6.1 documents this. The tables
-with no collation are closed too, and there is no way in to fix
-it. PostgreSQL warns, and goes on.
+**Fixed 2027-01-01 (was P3), found 2026-12-31 by reading `sm/` at
+`aa62cf48`, reproduced in a unit test.** `cat_open()` opened each
+collation at the ICU version it recorded, and one that differed
+failed the whole open. The tables with no collation were closed
+too, and there was no way in to fix it.
 
-**What closes it.** Open the database, mark the collation, and
-refuse only the indexes that use it until a `REINDEX`.
+**digres could not meet it.** Its collations are compiled in, and
+none is ICU's: it refuses `CREATE COLLATION` and a column's
+`COLLATE`. Another host of sm could.
+
+**Fix.** `cat_open()` logs a warning that names the collation and
+both versions, and goes on, as PostgreSQL does. This replaces the
+decision to refuse ([`LSMINDEX.md`](sm/LSMINDEX.md) §2.3): an
+index built under the old version can now miss rows, or take a
+duplicate, until it is rebuilt.
+
+**What is left for ICU collations in digres.** The warning comes
+at each open, as sm cannot record a new version. digres would
+need `ALTER COLLATION ... REFRESH VERSION`, and a `REINDEX` that
+rebuilds: today it does nothing. PostgreSQL's own warning is
+still in `create_pg_locale()`, for a session.
+
+**Test.** `test_ddl.cc` in sm3 records another version, as an
+upgrade would leave it. rel and dg cannot: `sm.h` has no call
+that sets a version, and digres makes no such collation.
 
 ### 1.96 Smaller faults of the review of `sm/`, `aa/`, `fx/` and `ty/`
 

@@ -175,15 +175,20 @@ the same encoder.
 - **One collation serves every session.** This rests on ICU's
   documentation that const operations on a collator are safe
   across threads. It is not yet checked against ICU's source.
-- **A version mismatch is refused.** The catalog records ICU's
-  collator version with each collation. `cat_open` opens each
-  collation with that version, and a different ICU fails
-  `sm2::collation_open`, so the whole catalog does not open.
-  PostgreSQL only warns, but new sort keys in an old index
-  corrupt it further, and a unique index quietly stops being
-  unique. No command rebuilds an index under a new version, since
-  none can run on a catalog that does not open. digres uses no
-  collation but C, which has no version.
+- **A version mismatch is a warning.** The catalog records ICU's
+  collator version with each collation. If this ICU has another,
+  `cat_open` logs a warning that names the collation and both
+  versions, and goes on, as PostgreSQL does.
+  - **The risk is the operator's until the rebuild.** An index
+    built under the old version can miss rows, new sort keys in
+    it corrupt it further, and a unique index can take a
+    duplicate. Drop such an index and create it again. A table
+    whose primary key uses the collation must be written again.
+  - The warning comes at each open. Nothing records the new
+    version yet: sm has no `ALTER COLLATION ... REFRESH VERSION`.
+  - Until 2027-01-01 `cat_open` refused the whole catalog, and no
+    table could be reached, nor an index rebuilt (ISSUE.md 1.95).
+  - digres uses no collation but C, which has no version.
 - **Non-deterministic collations are accepted**, for ICU alone.
   Byte order is refused as non-deterministic, as PostgreSQL
   refuses it for libc. The `deterministic` flag is set at

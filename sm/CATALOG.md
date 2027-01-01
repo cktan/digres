@@ -536,8 +536,8 @@ never edits one in place. It holds:
   at load and kept at each publish.
 - Every namespace's name, by oid
   ([`NAMESPACE.md`](NAMESPACE.md)).
-- Every collation, opened by `cat_open` at its recorded ICU
-  version and closed by `cat_close`, and the namespace of each.
+- Every collation, opened by `cat_open` and closed by
+  `cat_close`, and the namespace of each.
 - Each sequence's namespace and name by its oid, and its oid by
   them ([`SEQUENCE.md`](SEQUENCE.md)).
 - Every view, by oid and by namespace and name, and the register
@@ -732,9 +732,9 @@ session or a catalog. Each reports failure as sm1 does.
 1. Read `META`. None is `SM_ERR_NOTFOUND`, another format
    `SM_ERR_VERSION`.
 2. Scan the namespaces.
-3. Scan the collations, and open each at its recorded ICU
-   version. A collation whose version differs fails as sm2
-   refuses it.
+3. Scan the collations, and open each. One whose recorded ICU
+   version is not this ICU's is logged as a warning, and opens
+   ([`LSMINDEX.md`](LSMINDEX.md#23-text-and-collations) §2.3).
 4. Scan the names, for each collation's and sequence's namespace,
    which only a `NAME` key records for a collation.
 5. Scan the tables, columns, indexes and constraints, one kind

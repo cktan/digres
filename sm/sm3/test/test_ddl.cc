@@ -8,11 +8,13 @@
  * each change written, then read back after a restart.
  */
 
+#include "catalog.h"
 #include "db.h"
 #include "doctest.h"
 #include "sm3.h"
 
 #include <algorithm>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -134,6 +136,114 @@ TEST_CASE("columns, indexes and collations are added and load back") {
   CHECK(x.key[0].nulls_first);
   REQUIRE(x.include.size() == 1);
   CHECK(x.include[0].type == &sm2::type_int4);
+}
+
+namespace {
+
+/* Keeps the warnings that name a version mismatch, while in scope. */
+class mismatch_log_t {
+public:
+  /* Install the log hook. */
+  mismatch_log_t() { sm1::set_log(hook, this); }
+
+  /* Remove it. */
+  ~mismatch_log_t() { sm1::set_log(nullptr, nullptr); }
+
+  /* The warnings so far. */
+  std::vector<std::string> take() {
+    std::lock_guard<std::mutex> guard(m_mu);
+    return std::move(m_msgs);
+  }
+
+private:
+  /* The hook: any thread may log. */
+  static void hook(void *arg, sm1::loglevel_t level, const char *msg) noexcept {
+    auto *self = static_cast<mismatch_log_t *>(arg);
+    const std::string m(msg);
+    if (sm1::loglevel_t::warn == level &&
+        m.find("version mismatch") != std::string::npos) {
+      std::lock_guard<std::mutex> guard(self->m_mu);
+      self->m_msgs.push_back(m);
+    }
+  }
+
+  std::mutex m_mu; /* guards m_msgs */
+  std::vector<std::string> m_msgs;
+};
+
+/* Record version as the one collation oid was made under, and commit. */
+void set_icu_version(cat_db_t &db, uint64_t oid, const std::string &version) {
+  sm2::catkv_t *kv = nullptr;
+  std::string key, blob;
+  std::string_view v;
+  sm3::collation_rec_t rec;
+  REQUIRE(sm1::begin(db.s, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm2::catkv_open(db.s, kv) == 0);
+  REQUIRE(sm3::entity_key(sm3::kind_t::collation, oid, key) == 0);
+  REQUIRE(sm2::catkv_get(kv, key, v) == 0);
+  REQUIRE(sm3::decode_collation(v, rec) == 0);
+  rec.icu_version = version;
+  REQUIRE(sm3::encode_collation(rec, blob) == 0);
+  REQUIRE(sm2::catkv_update(kv, key, blob) == 0);
+  sm2::catkv_close(kv);
+  REQUIRE(sm1::commit(db.s) == 0);
+}
+
+} // namespace
+
+TEST_CASE("a catalog opens with a warning after an ICU upgrade") {
+  // Verify a collation of another ICU version does not keep the database
+  // shut (../LSMINDEX.md §2.3; ISSUE.md 1.95).
+  // 1. Make an index on t's b under the ICU collation ci, and a collation
+  //    "plain" of byte order, which has no version.
+  // 2. Reload with the versions as recorded: no warning.
+  // 3. Record another version for ci, as an upgrade would leave it, and
+  //    reload: the catalog opens, with one warning that names ci and both
+  //    versions.
+  // 4. t and its index are there. The collation has this ICU's version.
+  // 5. The database takes DDL: another table is made.
+  // 6. Reload again: the warning comes at each open, as the record stays.
+  cat_db_t db;
+  mismatch_log_t log;
+  db.begin();
+  uint64_t t = make_t(db), ci = 0, plain = 0, ix = 0;
+  REQUIRE(sm3::create_collation(db.ss, sm3::nsp_public, "ci", "und-u-ks-level2",
+                                false, ci) == 0);
+  REQUIRE(sm3::create_collation(db.ss, sm3::nsp_public, "plain", "C", true,
+                                plain) == 0);
+  std::vector<sm3::index_key_spec_t> keys = {{1, false, false, ci}};
+  REQUIRE(sm3::create_index(db.ss, t, "t_b", keys, {}, false, ix) == 0);
+  db.commit();
+  auto version = [&] {
+    auto d = sm3::cat_get_table(db.cat, t);
+    REQUIRE(d != nullptr);
+    REQUIRE(d->indexes.size() == 1);
+    REQUIRE(d->indexes[0].key[0].collation != nullptr);
+    return std::string(sm2::collation_version(d->indexes[0].key[0].collation));
+  };
+  db.reload();
+  const std::string now = version();
+  CHECK(log.take().empty());
+
+  set_icu_version(db, ci, "1.2.3.4");
+  db.reload();
+  std::vector<std::string> warned = log.take();
+  REQUIRE(warned.size() == 1);
+  CAPTURE(warned[0]);
+  CHECK(warned[0].find("collation \"ci\" has version mismatch") !=
+        std::string::npos);
+  CHECK(warned[0].find("1.2.3.4") != std::string::npos);
+  CHECK(warned[0].find(now) != std::string::npos);
+  CHECK(version() == now);
+
+  uint64_t u = 0;
+  std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true}};
+  db.begin();
+  CHECK(sm3::create_table(db.ss, sm3::nsp_public, "u", cols, u) == 0);
+  db.commit();
+  db.reload();
+  CHECK(log.take().size() == 1);
+  CHECK(sm3::cat_get_table(db.cat, u) != nullptr);
 }
 
 TEST_CASE("the catalog stores a table's record and makes nothing else") {
