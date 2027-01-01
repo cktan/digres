@@ -929,7 +929,8 @@ TEST_CASE("a drop by prefix after a commit never writes to a dropped store") {
   //    write, a thread of its own drops the store, commits, and runs the
   //    GC, which drops the column family. Give that 300 ms.
   // 3. The store was still there at the write, as the drop waited for the
-  //    call, which succeeds. Then the store goes.
+  //    call, which succeeds. Then the store goes: at that GC run, or at a
+  //    later one if the watermark had not passed the drop yet.
   // 4. A commit to the second store works.
   for (bool keys : {false, true}) {
     CAPTURE(keys);
@@ -969,6 +970,9 @@ TEST_CASE("a drop by prefix after a commit never writes to a dropped store") {
     CHECK(there);
     REQUIRE(dropped.valid());
     CHECK(dropped.get());
+    for (int i = 0; i < 1000 && sm1_internal::db_store(db, store).cf; i++) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
     CHECK(nullptr == sm1_internal::db_store(db, store).cf);
 
     // 4.
