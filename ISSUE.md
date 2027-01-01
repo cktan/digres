@@ -4728,6 +4728,29 @@ what a commit shares, a dropped database of many pages, and
 readers while pages are replaced. SQL gives the same answers as
 before, so dg has no new test. sm and mvcc do not reach aa.
 
+### 2.32 Clear obsolete `prev` links during compaction
+
+**Future enhancement.** Defer this work until we decide
+whether to keep `prev` in CURR or in a separate record.
+The decision to keep the row reaper is independent.
+
+Today [`filter_chained()`](sm/sm1/src/gc.cc) stamps a
+settled CURR but leaves `prev` intact. Even after OLD is
+gone, a read can queue the key. The reaper can then miss
+in OLD and rewrite the entire current row.
+
+**After the layout decision.** If CURR keeps `prev`, clear
+it when compaction keeps a committed row at or below the
+watermark. Cover rows that already have a stamp. If the
+link lives separately, determine when compaction can
+discard that record safely without rewriting CURR.
+
+**What closes it.** Verify that an older snapshot can still
+follow every link it needs. Check that a settled row with
+its link cleared queues no new hint. Measure read CPU time,
+device bytes per update and retained OLD bytes under the
+[80% read and 20% write workload](MIN_OLD_WTS_PLAN.md).
+
 ## 3. digres: known issues
 
 Moved here from `dg/ISSUE.md`. The numbers are digres's own, and
