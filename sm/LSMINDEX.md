@@ -525,7 +525,8 @@ An entry is MVCC, so a scan needs no row to decide visibility.
   `tbl_read_keys` reads many in one call
   ([`ROWSTORE.md`](ROWSTORE.md)).
 - `idx_scan_seek` moves a cursor forward to a new lower bound.
-  Moving back fails.
+  Moving back fails on an LSM index. A tree's cursor does not
+  check.
 - `tbl_idx_size` gives an index's bytes under its relid. A
   primary key adds nothing to the rows' bytes.
 

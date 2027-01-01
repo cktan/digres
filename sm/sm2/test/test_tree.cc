@@ -231,6 +231,47 @@ TEST_CASE("tree: a cursor moves on past splits made under it") {
   REQUIRE_MESSAGE(0 == tree_check(t.tree), std::string(sm1::errmsg()));
 }
 
+TEST_CASE("tree: a seek reads on after a batch that held the range's end") {
+  // Verify a seek forward in the range gives its keys, though the batch
+  // before it reached the upper bound (../../../ISSUE.md, 1.93).
+  // 1. Insert k1 to k9, all in one leaf, and open a cursor up to k8, in
+  //    the range or not.
+  // 2. Read k1: the batch holds the range's end. Seek to k5: the cursor
+  //    gives k5 to the end of the range, and then the end.
+  // 3. At the end, a seek to k7 gives k7, and one past the bound gives
+  //    the end.
+  db_t d;
+  open_tree_t t(d, 3, 512);
+  REQUIRE(0 == tree_create(t.tree));
+  for (int n = 1; n <= 9; n++) {
+    REQUIRE(0 == tree_insert(t.tree, "k" + std::to_string(n), "v"));
+  }
+  const std::string hi = "k8";
+  for (bool inclusive : {false, true}) {
+    CAPTURE(inclusive);
+    cursor_t c;
+    cursor_open(t.tree, c, nullptr, true, &hi, inclusive);
+    std::string_view k, v;
+    auto rest = [&] {
+      std::string out;
+      int rc;
+      while (0 == (rc = cursor_next(c, k, v))) {
+        out += k;
+      }
+      CHECK(1 == rc);
+      return out;
+    };
+    REQUIRE(0 == cursor_next(c, k, v));
+    CHECK("k1" == k);
+    cursor_seek(c, "k5", true);
+    CHECK(rest() == (inclusive ? "k5k6k7k8" : "k5k6k7"));
+    cursor_seek(c, "k7", true);
+    CHECK(rest() == (inclusive ? "k7k8" : "k7"));
+    cursor_seek(c, "k9", true);
+    CHECK(rest() == "");
+  }
+}
+
 TEST_CASE("tree: a split's post cut short is finished by the next insert") {
   // Verify a crash between a split's two writes leaves a tree readers
   // walk whole, and the next writer to latch the page finishes it.

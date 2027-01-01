@@ -1784,6 +1784,10 @@ which must not be NULL. On an LSM index a backward move fails
 with `SM_ERR_INVALID`. A tree's cursor does not check, and goes
 to `lo`.
 
+A `lo` too long to encode can give entries before it. The call
+does not say so, as `*widened` does for the cursor's own bounds.
+Recheck each entry against `lo`.
+
 ### `sm_idx_scan_key`
 
 ```cpp

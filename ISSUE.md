@@ -3111,22 +3111,32 @@ cannot hold a GC run open, so they cannot express it.
 
 ### 1.93 A seek of a tree index cursor can miss rows
 
-**In progress (P3), found 2026-12-31 by a review of `sm/` at `aa62cf48`,
-reproduced in a unit test.** Nothing in dg, aa or rel calls
-`sm_idx_scan_seek()`. `cursor_seek()` in
-[`tree.cc`](sm/sm2/src/tree/tree.cc) does not reset `done`:
+**Fixed 2027-01-01 (was P3), found 2026-12-31 by a review of
+`sm/` at `aa62cf48`, reproduced in a unit test.** Nothing in dg,
+aa or rel calls `sm_idx_scan_seek()`. `cursor_seek()` in
+[`tree.cc`](sm/sm2/src/tree/tree.cc) did not reset `done`:
 
 1. Open a cursor over `k1` to `k9` with the upper bound `k8`.
 2. Read `k1`. The batch holds the end of the range, so `done` is
    set.
-3. Seek to `k5`, and read. The cursor says "end". It must give
+3. Seek to `k5`, and read. The cursor said "end". It must give
    `k5`.
 
-The seek also drops the cursor's `wide` flag, and accepts a move
-back, which the LSM index refuses.
+**Fix.** `cursor_seek()` sets `done` to false. The next read
+finds the end of the range again.
 
-**What closes it.** Set `done` to false in `cursor_seek()`, or
-delete `sm_idx_scan_seek()`.
+**What stays.** Both are now in the documents of the call:
+
+- A tree's cursor accepts a move back, which the LSM index
+  refuses.
+- A bound cut to fit can give entries before it, in both kinds
+  of index, and the call does not say so. A flag for it needs a
+  change of the call, which has no caller.
+
+**Tests.** `sm/sm2/test/test_tree.cc` has the steps above.
+`test_tree_index.cc` seeks in 100 random ranges of a tree and of
+an LSM index, and compares them. Both fail on the old code. mvcc
+has no tree index, and rel and digres do not call the function.
 
 ### 1.94 A session can abort another session's prepared transaction
 

@@ -130,6 +130,8 @@ TEST_CASE("tree index: scans give what sm1's entries give") {
   // 2. Between random bounds, on one column or two, inclusive or
   //    not, either end open, the two scans give the same _ids.
   // 3. A seek forward gives the same as the other's.
+  // 4. So does a seek in a range with two ends, short enough that one
+  //    batch often holds the end (../../../ISSUE.md, 1.93).
   db_t db;
   sm1::session_t *s = db.open();
   std::vector<sm2::key_column_t> cols = {
@@ -139,8 +141,10 @@ TEST_CASE("tree index: scans give what sm1's entries give") {
   sm2::index_t *a = open_kind(db, s, cols, false, 1, false);
   sm2::index_t *b = open_kind(db, s, cols, false, 2, true);
   std::mt19937_64 rng(42);
+  std::vector<int32_t> n_of(3001);
   for (uint64_t id = 1; id <= 3000; id++) {
     int32_t n = static_cast<int32_t>(rng() % 200);
+    n_of[id] = n;
     std::string t = "t" + std::to_string(rng() % 50);
     sm2::datum_t d[2] = {sm2::datum_from_int32(n), 0};
     std::string v = sm2::make_varlena(t);
@@ -192,6 +196,40 @@ TEST_CASE("tree index: scans give what sm1's entries give") {
     k++;
   }
   CHECK(got[0] == got[1]);
+  // A seek forward in a range, on both, past the entries read.
+  for (int round = 0; round < 100; round++) {
+    CAPTURE(round);
+    int32_t from = static_cast<int32_t>(rng() % 180);
+    sm2::datum_t lo_d[1] = {sm2::datum_from_int32(from)};
+    sm2::datum_t hi_d[1] = {
+        sm2::datum_from_int32(from + 2 + static_cast<int32_t>(rng() % 10))};
+    sm2::bound_t lo{std::span(lo_d, 1), std::span(nn, 1), true};
+    sm2::bound_t hi{std::span(hi_d, 1), std::span(nn, 1), 0 == rng() % 2};
+    const int reads = 1 + static_cast<int>(rng() % 5);
+    const int32_t skip = 1 + static_cast<int32_t>(rng() % 4);
+    std::vector<uint64_t> ids[2];
+    k = 0;
+    for (sm2::index_t *ix : {a, b}) {
+      sm2::index_scan_t *scan = nullptr;
+      REQUIRE(sm2::idx_scan(ix, &lo, &hi, scan) == 0);
+      uint64_t id;
+      bool cut;
+      std::string_view value;
+      for (int i = 0; i < reads; i++) {
+        REQUIRE(0 == sm2::idx_scannxt(scan, id, cut, value));
+      }
+      at[0] = sm2::datum_from_int32(n_of[id] + skip);
+      REQUIRE_MESSAGE(0 == sm2::idx_scan_seek(scan, seek), sm1::errmsg());
+      int rc;
+      while (0 == (rc = sm2::idx_scannxt(scan, id, cut, value))) {
+        ids[k].push_back(id);
+      }
+      CHECK(1 == rc);
+      sm2::idx_scanend(scan);
+      k++;
+    }
+    CHECK(ids[0] == ids[1]);
+  }
   REQUIRE(sm1::commit(s) == 0);
   sm2::idx_close(a);
   sm2::idx_close(b);

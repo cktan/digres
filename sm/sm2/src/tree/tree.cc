@@ -859,6 +859,8 @@ void cursor_seek(cursor_t &cursor, const std::string &lo, bool inclusive) {
   cursor.from = lo;
   cursor.from_inclusive = inclusive;
   cursor.started = false;
+  // The batch dropped may have held the range's end: lo may be before it.
+  cursor.done = false;
   cursor.at = cursor.end = cursor.pos = 0;
 }
 

@@ -980,7 +980,8 @@ int sm_idx_scannxt(sm_idx_scan_t* scan, uint64_t* id, bool* cut,
 
 /*
  * Move the cursor forward to the first entry at or after lo. Moving
- * back fails on an LSM index; a tree's cursor does not check.
+ * back fails on an LSM index; a tree's cursor does not check. A lo
+ * cut to fit may give entries before it: recheck what it gives.
  */
 int sm_idx_scan_seek(sm_idx_scan_t* scan, const sm_bound_t* lo);
 
