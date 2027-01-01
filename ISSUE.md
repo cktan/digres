@@ -4136,7 +4136,7 @@ on which side of a half the value is. Change the rule of
 
 ### 1.127 sm1: DROP INDEX frees unrelated cursors too early
 
-**Open (P2), reproduced 2027-01-01 at `48c44d0e`.** Since
+**In progress (P2), reproduced 2027-01-01 at `48c44d0e`.** Since
 `69b42bef`, [`page_drop()` and `keys_drop()`](sm/sm1/src/page.cc)
 call `store_work_begin()` on the caller's session at commit.
 Its internal [`begin()`](sm/sm1/src/xct.cc#L766) frees all
