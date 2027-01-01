@@ -8743,7 +8743,8 @@ fails on the old code.
 
 ### dg issue 146: the `vacuum_timeout` test fails now and then
 
-**Open (P3), found 2027-01-01 while fixing issue 1.99, reproduced.**
+**In progress (P3), found 2027-01-01 while fixing issue 1.99,
+reproduced.**
 `dg/test/vacuum_timeout.sql` sets a `statement_timeout` of 1 ms,
 and expects each `VACUUM` of its 20,000 rows to fail. Under load,
 one sometimes succeeds, and the error is missing from the output.
