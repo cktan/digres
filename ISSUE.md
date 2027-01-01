@@ -10548,7 +10548,7 @@ Check existing callers and defaults.
 
 ### 7.3 sm accepts interchangeable arguments in catalog calls
 
-**Open proposal.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 `sm_cat_create_index()` ends in three Boolean parameters. Several
 catalog fields use letters for identity, generated columns and
@@ -10560,7 +10560,7 @@ each option.
 
 ### 7.4 sm has three ways to scan columns
 
-**Open proposal.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 Row, filter and vector scans use different predicate types. A
 bound that prunes a row group need not filter individual rows.
