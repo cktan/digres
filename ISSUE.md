@@ -3192,20 +3192,36 @@ that sets a version, and digres makes no such collation.
 
 ### 1.96 Smaller faults of the review of `sm/`, `aa/`, `fx/` and `ty/`
 
-**In progress (P3), found 2026-12-31 at `aa62cf48`, most by reading
-alone.** Each is small, and digres meets few of them. The reports
-list them with the place and the harm:
+**Fixed 2027-01-01 (was P3), found 2026-12-31 at `aa62cf48`, most
+by reading alone.** The faults were in the reports of the review:
+`SM_REPORT.md` §3.9 and §3.10, `AA_REPORT.md` §3.2 and §3.3,
+`FX_REPORT.md` §3.1 and §3.4, and `TY_REPORT.md` §4.4.
 
-- [`SM_REPORT.md`](SM_REPORT.md) §3.9 and §3.10: 14 faults, and 4
-  places where `sm.h` and the code differ.
-- [`AA_REPORT.md`](AA_REPORT.md) §3.2 and §3.3: what
-  `aa_subabort()` does not undo, and 6 faults.
-- [`FX_REPORT.md`](FX_REPORT.md) §3.1 and §3.4: an old error's
-  message on a source that sets none, and 7 faults.
-- [`TY_REPORT.md`](TY_REPORT.md) §4.4: 5 faults.
+**Settled by a rule, not a change of behavior:**
 
-**What closes it.** Fix or refuse each one, and take it out of
-its table. Give a fault that proves larger an issue of its own.
+- A unique key on an interval keeps `P1M` and `P30D` apart;
+  `sm.h` says so. digres refuses such a key.
+- The evaluator must not call sm, and a resumed statement view
+  must not be freed; `sm.h` says so.
+- `aa_auth_method()` still gives peer for a role that does not
+  exist. A password request there would hide the login's own
+  message.
+
+**Left as it is:**
+
+- The sealer's entries of dropped tables, `dropped_roles`, and the
+  session that one `GRANT` keeps. Each is small.
+- fx's check "the group table lost an entry". It is on a hot path,
+  and does not fire.
+- `group_commit_us`, which `sm.h` already calls unused.
+
+**Of their own:** the savepoint fault of aa (1.110), and the limit
+of SERIALIZABLE reads (1.111).
+
+**Tests.** ty, fx, sm1 and sm3 have new cases for the chunk build,
+a silent source, the seek, `sm_init` and the builder of 0 workers,
+and `DROP COLUMN`. The other faults need a failed system call, a
+race or a long message, and have none.
 
 ### 1.97 `ty_dch_parse()` can read past the end of its text
 

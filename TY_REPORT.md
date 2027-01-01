@@ -151,15 +151,7 @@ and decimals.
 
 ### 4.4 Smaller faults
 
-All are read, and Low.
-
-| Where | Fault |
-|---|---|
-| `ty_chunk_build()` | It does not check that a value is a whole varlena, as the header asks. One whose header is wrong builds a chunk that `ty_chunk_open()` then refuses as damaged, when the row is gone from the row store. The check is `is_varlena()`, in the same file |
-| `ty_uuid_v4()`, `ty_uuid_v7()` | A failure of `getrandom()` is `TY_ERR_EXCEPTION`, which `ty_error.h` says is a bug in ty |
-| `tyr_bytea_parse()` (`src/bytea.cc`) | The loop of the escaped form is there twice: `decode_escape()` in the same file is the same code |
-| `char_len()`, `clen()`, `mblen_at()` | The length of a UTF-8 character is written in six files, with small differences. One in a header of `src/` is enough, with a form that takes the end of the text. 4.1 comes from this |
-| `eval_compile.cc:635` | `isalpha()` follows the process's locale, as in 4.3: the names a program may use change with it |
+Issue 1.96 fixed the 5 faults of this section on 2027-01-01.
 
 These suspicions were tested, and are not faults: a `cond` of
 8,000 pairs (it compiles, and a longer one is refused), a `let`
