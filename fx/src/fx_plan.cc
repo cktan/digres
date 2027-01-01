@@ -7,6 +7,7 @@
  * fx_plan.cc -- what a plan means: the check of its shape, and the types
  * of its results.
  */
+#include <new>
 #include <stdio.h>
 
 #include "fx.h"
@@ -117,6 +118,9 @@ int fx_plan_check(const fx_plan_t &plan) {
                         "a plan aggregates or gives columns, not both");
   if (!aggregating && plan.out_cols.empty())
     return fx_set_error(FX_ERR_INVALID, "a plan gives nothing");
+  // Keys take memory for their groups, as a join's rows do.
+  if (!plan.group_cols.empty() && 0 == plan.memory_limit)
+    return fx_set_error(FX_ERR_INVALID, "a plan with keys has no memory");
   for (int32_t col : plan.group_cols) {
     if (!column_ok(all, col))
       return fx_set_error(FX_ERR_INVALID, "a key is a missing column");
@@ -167,7 +171,9 @@ int fx_result_types(const fx_plan_t &plan, std::vector<fx_type_t> &out) {
       types.push_back(all[col]);
     out = std::move(types);
     return 0;
-  } catch (...) {
+  } catch (const std::bad_alloc &) {
     return fx_set_error(FX_ERR_NOMEM, "out of memory");
+  } catch (...) {
+    return fx_set_error(FX_ERR_INTERNAL, "an exception inside fx");
   }
 }

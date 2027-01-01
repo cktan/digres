@@ -62,9 +62,10 @@ typedef enum fx_errnum_t {
   FX_ERR_EVAL = 5,        /* a ty error while running: fx_errty() */
   FX_ERR_LIMIT = 6,       /* the groups outgrew plan.memory_limit */
   FX_ERR_SPILL = 7,       /* a spill file failed: its message is kept */
+  FX_ERR_INTERNAL = 8,    /* a fault of fx: a bug */
 
   /* The highest code; move it when one is appended. */
-  FX_ERR_LAST = FX_ERR_SPILL
+  FX_ERR_LAST = FX_ERR_INTERNAL
 } fx_errnum_t;
 
 /* The calling thread's last error code, FX_OK if none. */
@@ -223,7 +224,10 @@ typedef struct fx_calc_t {
  * memory_limit  the bytes the groups may take: their rows and the hash
  *           table. A plan whose groups need more spills the rows of the
  *           groups that do not fit, if it has a spill; with none it fails
- *           with FX_ERR_LIMIT, before the memory is taken.
+ *           with FX_ERR_LIMIT, before the memory is taken. It does not
+ *           count the buffers of the spill's files, 1 MB a side, nor the
+ *           10,000 rows of buffers for each result column and level. A
+ *           plan with keys needs more than 0.
  * spill     where the spill's files go, or dir nullptr for none.
  */
 typedef struct fx_plan_t {

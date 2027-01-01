@@ -24,6 +24,7 @@
  * in a block that never moves, so that a partition can be written to its
  * file as it is, from the layout's bytes on.
  */
+#include <cassert>
 #include <string.h>
 
 #include <algorithm>
@@ -111,6 +112,8 @@ int pull(side_t &s, const fx_source_t &src) {
   s.batch.cols.assign(nc, ty_chunk_vec_t{});
   s.batch.n = 0;
   s.batch.dead = nullptr;
+  // A source that fails and sets nothing must not show an older error.
+  fx_set_error(FX_OK, "no error");
   const int rc = src.next(src.ctx, FX_BATCH_MAX, s.batch);
   if (rc < 0 && FX_OK == fx_errnum())
     fx_set_error(FX_ERR_SOURCE, "the source failed");
@@ -931,11 +934,10 @@ int open_next_child(fx_join_t &j) {
         pfiles.push_back(j.pw.take(g));
     }
     const bool build_empty = bfiles.empty(), probe_empty = pfiles.empty();
+    // A probe row is spilled only to a partition that has build rows.
+    assert(!build_empty || probe_empty);
     // What a pair of files with a side empty can give.
     const bool run = (!build_empty && !probe_empty) ||
-                     (build_empty && !probe_empty &&
-                      (FX_JOIN_LEFT == kind || FX_JOIN_FULL == kind ||
-                       FX_JOIN_ANTI == kind)) ||
                      (probe_empty && !build_empty &&
                       (FX_JOIN_RIGHT == kind || FX_JOIN_FULL == kind));
     if (!run) {
@@ -1068,8 +1070,10 @@ int fx_join_open(const fx_join_plan_t &plan, const fx_source_t &build,
       return -1;
     }
     return open_level(plan, build, probe, 0, nullptr, false, out);
-  } catch (...) {
+  } catch (const std::bad_alloc &) {
     return fx_set_error(FX_ERR_NOMEM, "out of memory");
+  } catch (...) {
+    return fx_set_error(FX_ERR_INTERNAL, "an exception inside fx");
   }
 }
 
@@ -1081,9 +1085,12 @@ int fx_join_next(fx_join_t *join, fx_result_t &r) {
     if (rc < 0)
       join->failed = true;
     return rc;
-  } catch (...) {
+  } catch (const std::bad_alloc &) {
     join->failed = true;
     return fx_set_error(FX_ERR_NOMEM, "out of memory");
+  } catch (...) {
+    join->failed = true;
+    return fx_set_error(FX_ERR_INTERNAL, "an exception inside fx");
   }
 }
 
@@ -1100,7 +1107,9 @@ int fx_join_result_types(const fx_join_plan_t &plan,
                    plan.build_columns.end());
     out = std::move(types);
     return 0;
-  } catch (...) {
+  } catch (const std::bad_alloc &) {
     return fx_set_error(FX_ERR_NOMEM, "out of memory");
+  } catch (...) {
+    return fx_set_error(FX_ERR_INTERNAL, "an exception inside fx");
   }
 }

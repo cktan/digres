@@ -89,7 +89,7 @@ struct fx_exec_t {
   std::vector<column_t> cols;
   std::vector<uint8_t> live;
   std::vector<agg_state_t> aggs;
-  std::vector<std::vector<uint8_t>>
+  std::vector<std::vector<uint8_t, align16_alloc_t<uint8_t>>>
       out_values; /* a column's, or an aggregate's */
   std::vector<std::vector<uint8_t>> out_flags;
   std::vector<fx_type_t> out_types;
@@ -520,6 +520,8 @@ int pull_batch(fx_exec_t &x) {
   x.batch.cols.assign(x.plan.columns.size(), ty_chunk_vec_t{});
   x.batch.n = 0;
   x.batch.dead = nullptr;
+  // A source that fails and sets nothing must not show an older error.
+  fx_set_error(FX_OK, "no error");
   const int rc = x.src.next(x.src.ctx, FX_BATCH_MAX, x.batch);
   if (rc < 0 && FX_OK == fx_errnum())
     fx_set_error(FX_ERR_SOURCE, "the source failed");
@@ -1157,13 +1159,20 @@ static int open_level(const fx_plan_t &plan, const fx_source_t &src, int level,
     }
     out = x;
     return 0;
-  } catch (...) {
+  } catch (const std::bad_alloc &) {
     // The source is fx's even when there was no room to make the execution.
     if (x)
       delete x;
     else if (src.close)
       src.close(src.ctx);
     return fx_set_error(FX_ERR_NOMEM, "out of memory");
+  } catch (...) {
+    // The source is fx's even when there was no room to make the execution.
+    if (x)
+      delete x;
+    else if (src.close)
+      src.close(src.ctx);
+    return fx_set_error(FX_ERR_INTERNAL, "an exception inside fx");
   }
 }
 
@@ -1178,9 +1187,12 @@ int fx_next(fx_exec_t *exec, fx_result_t &r) {
     if (rc < 0)
       exec->failed = true;
     return rc;
-  } catch (...) {
+  } catch (const std::bad_alloc &) {
     exec->failed = true;
     return fx_set_error(FX_ERR_NOMEM, "out of memory");
+  } catch (...) {
+    exec->failed = true;
+    return fx_set_error(FX_ERR_INTERNAL, "an exception inside fx");
   }
 }
 

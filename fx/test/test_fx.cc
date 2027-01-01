@@ -532,6 +532,29 @@ TEST_CASE("fx: a source that fails") {
   CHECK(1 == s.closed);
 }
 
+// Verify that a source that fails and sets no error is FX_ERR_SOURCE, also
+// after an older error of the thread.
+// 1. Leave an error: refuse a plan with no column.
+// 2. Run a plan whose source returns -1 and sets nothing.
+TEST_CASE("fx: a silent source failure hides no older error") {
+  // 1.
+  fx_plan_t none;
+  CHECK(-1 == fx_plan_check(none));
+  CHECK(FX_ERR_INVALID == fx_errnum());
+
+  // 2.
+  mem_source_t s;
+  fx_source_t src = mem_src(s);
+  src.next = [](void *, uint32_t, fx_batch_t &) { return -1; };
+  fx_exec_t *x;
+  fx_result_t r;
+  REQUIRE(0 == fx_open(agg_plan({TY_EVAL_I32}, {{FX_AGG_COUNT_STAR}}), src, x));
+  CHECK(-1 == fx_next(x, r));
+  CHECK(FX_ERR_SOURCE == fx_errnum());
+  CHECK(std::string("the source failed") == fx_errmsg());
+  fx_close(x);
+}
+
 // Verify the result types a plan will give, before it runs.
 // 1. Ask for the types of count(*), sum(int2) and min(double).
 // 2. Confirm int8, int8 and double, and that a bad plan is refused.
@@ -1033,6 +1056,13 @@ TEST_CASE("fx: bad group plans, and their types") {
   fx_exec_t *x;
   mem_source_t s;
   fx_plan_t plan = agg_plan({TY_EVAL_F64, TY_EVAL_I32}, {{FX_AGG_COUNT, 1}});
+
+  // A plan with keys and no memory is refused before its first batch.
+  plan.group_cols = {1};
+  plan.memory_limit = 0;
+  CHECK(-1 == fx_open(plan, mem_src(s), x));
+  CHECK(FX_ERR_INVALID == fx_errnum());
+  plan.memory_limit = 1 << 20;
 
   // 1.
   plan.group_cols = {0};

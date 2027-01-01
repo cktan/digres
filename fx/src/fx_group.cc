@@ -353,7 +353,7 @@ int fx_group_table_t::find_or_create(const fx_key_col_t *keys,
   uint32_t remaining = m;
   for (uint64_t round = 0; remaining > 0; ++round) {
     if (round >= m_entries.size())
-      return fx_set_error(FX_ERR_INVALID,
+      return fx_set_error(FX_ERR_INTERNAL,
                           "the group table did not end a probe");
     uint32_t ne = 0, nc = 0;
 
@@ -367,7 +367,7 @@ int fx_group_table_t::find_or_create(const fx_key_col_t *keys,
       uint64_t off = m_off[idx];
       for (uint64_t t = 0;; ++t) {
         if (t >= m_entries.size())
-          return fx_set_error(FX_ERR_INVALID, "the group table is full");
+          return fx_set_error(FX_ERR_INTERNAL, "the group table is full");
         const uint64_t e = m_entries[off];
         if (0 == e) {
           ++ne;
@@ -398,7 +398,7 @@ int fx_group_table_t::find_or_create(const fx_key_col_t *keys,
     // The loop of step 2 saw only the first places: it can see no more
     // places in use than this round found.
     if (0 == round && occupied > ne + nc)
-      return fx_set_error(FX_ERR_INVALID, "the group table lost an entry");
+      return fx_set_error(FX_ERR_INTERNAL, "the group table lost an entry");
 
     // 3b. Compare the rows whose salt matched with the row they found.
     uint32_t nm = 0;
