@@ -1160,12 +1160,17 @@ replaces CURR anyway.
   one relaxed atomic load, on each read of a key with a `prev`.
   It hashes the key and loads a word of the queue's filter only
   for a settled key.
-- **Whether the threads' reap is needed.** Measured on
-  `tpcb-like` on 2027-01-01
-  ([results](../bench/results/20270101-reaper-tpcb.md)):
-  switching row hints off raised throughput 2.5% at 64 clients
-  and cut CPU 2.5%, with no change in device bytes or 5-minute
-  DB size. A read-heavy mix is still to be measured
+- **Whether the threads' reap is needed.** We compared the
+  [`tpcb-like` runs](../bench/results/20270101-reaper-tpcb.md)
+  with 64 clients on 2027-01-01. In the 60-second runs,
+  disabling row hints raised median throughput by 2.5% and cut
+  median CPU time per transaction by 2.5%. Median device writes
+  stayed at 1.29 KB per transaction.
+
+  In the 5-minute runs, disabling row hints cut
+  device writes from 2.24 to 2.16 KB per transaction.
+  The database measured 913 MB with hints on and 930 MB with
+  hints off. We still need to measure a read-heavy mix
   ([`MIN_OLD_WTS_PLAN.md`](../MIN_OLD_WTS_PLAN.md)).
 - **A budget on a busy system.** Each reaped key writes its row
   again, and a row pass takes the whole queue. The btree reaper

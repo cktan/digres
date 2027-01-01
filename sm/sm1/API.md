@@ -1510,22 +1510,24 @@ Errors: `SM_ERR_NOTRANS`, `SM_ERR_CONFLICT` (retryable),
 ### int sm1::rmstore(sm1::session_t* session, uint64_t storeid, bool locked = false)
 
 Drop a store and all of its rows. Transactional, as
-`sm1::mkstore`. With `locked = true`, the caller already holds
-the store's drop guard (`sm1::finish_drops()` drains pending
-drops).
+`sm1::mkstore`.
 
-Space is not reclaimed at commit — transactions holding an
-older snapshot may still legitimately read the store.
-Physical removal happens in the background once no snapshot
-can see it.
+With `locked = false`, a transaction with an older snapshot
+can still read the store by its storeid after the drop commits.
+The GC worker removes the store once no snapshot can see it.
+
+With `locked = true`, the caller must hold a lock that excludes
+all readers until commit. Later readers must use the latest
+catalog state so they cannot find the dropped store.
+
+After `sm1::commit` or `sm1::commit_prepared` for a locked drop,
+call `sm1::finish_drops(session)` outside all caller mutexes.
+It can remove the store immediately, even if older snapshots
+still exist.
 
 Errors: `SM_ERR_NOTFOUND`, `SM_ERR_NOTRANS`,
 `SM_ERR_CONFLICT` (retryable), `SM_ERR_UPDATED`,
 `SM_ERR_INVALID` (storeid 0), `SM_ERR_PREPARED`.
-
-A store dropped and committed stays readable by a
-transaction whose snapshot predates the drop, through the
-same storeid.
 
 ### int sm1::lsstore(sm1::session_t* session, std::vector<uint64_t>& out)
 
