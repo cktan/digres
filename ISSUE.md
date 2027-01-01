@@ -10366,7 +10366,7 @@ the same port.
 
 ### dg issue 149: a test can read the output of an earlier session
 
-**In progress 2027-01-01 (P3), found at `b8c66988`** by a run of
+**Fixed 2027-01-01 (was P3), found at `b8c66988`** by a run of
 the full suite. `dg/test/toast_latest.sh` failed: `toast, key
 share: B has not read the row`, and then `got '2|f'`. Only the
 test is wrong.
@@ -10387,6 +10387,13 @@ run that passes, B's is the highest.
 **Reproduction.** A script with the same redirections, on the
 disk of the tests, while 8 processes write and sync: 2 of 400
 rounds read the old line. With no load on the disk, none did.
+
+**The fix.** `held_start()` and `bg_start()` empty the output
+file themselves, before they start the background shell. So no
+line of an earlier session is there to find.
+
+**Test.** None of its own: the race needs a slow disk, and the
+tests that use the two functions run them.
 
 ## 4. RocksDB: known issues
 

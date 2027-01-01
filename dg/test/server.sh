@@ -212,9 +212,12 @@ tcp_psql() {
 # stays open across steps; its output is in $work/NAME.out.
 declare -A held_pid held_fd
 
-# Start the held session NAME.
+# Start the held session NAME. Its output file is emptied here first: the
+# background shell may empty it only after held_wait has found a line of an
+# earlier session of that name (dg issue 149).
 held_start() {
   local fd
+  : > "$work/$1.out"
   mkfifo "$work/$1.in"
   # Without the other held sessions' fifos, whose end it would keep open.
   (
@@ -252,10 +255,12 @@ held_end() {
 # $work/NAME.out.
 declare -A bg_pid
 
-# Start psql with the arguments given as the background statement NAME.
+# Start psql with the arguments given as the background statement NAME. Its
+# output file is emptied first, as in held_start.
 bg_start() {
   local name=$1
   shift
+  : > "$work/$name.out"
   local_psql "$@" > "$work/$name.out" 2>&1 &
   bg_pid[$name]=$!
 }
