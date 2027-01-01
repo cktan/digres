@@ -6026,7 +6026,7 @@ reading. Nothing was measured.** In
 
 ### 2.50 A bloom filter lets many row groups through for a long `IN` list
 
-**Open (P3), found 2027-01-01 by reading `0201091d`. The rates
+**In progress (P3), found 2027-01-01 by reading `0201091d`. The rates
 are calculated, not measured.** A chunk whose distinct keys total
 more than 4 KB has a bloom filter with 10 bits for each distinct
 key and 7 probes (`bloom_bits_per_key` in
