@@ -910,10 +910,18 @@ a pointer.
   store.
 - **`DROP TABLE`** is one `sm1::rmstore`, and takes the entries
   with it.
-- **`DROP INDEX`** scans the keys under its relid and erases
-  each, as sm1 has no range delete. It erases what its snapshot
-  shows. An entry its snapshot does not show stays under a relid
-  never given again, until the store goes.
+- **`DROP INDEX`** takes the index out of the table's definition.
+  Once it has committed, `sm1::keys_drop` removes every version
+  under the relid with one range delete, from an
+  `sm1::on_commit` function. So the drop writes nothing for an
+  entry, and a rollback has nothing to restore.
+  - The drop's X on the table keeps every user of the index out
+    until the commit, and the relid is never given again. So no
+    transaction reads the entries after it.
+  - A crash after the commit, before a later commit's sync, can
+    leave the entries. They take space until the store goes, and
+    no answer changes.
+  - `VACUUM` gives the space back. A compaction does too.
 
 ## 8. The kind of an index
 
@@ -970,7 +978,8 @@ Where each is the better, measured or estimated, in instructions:
 - **An over-long key in a unique index is refused** (§4.3).
 - **The evaluator's cost is unmeasured:** what one call a row
   adds to a write.
-- **`DROP INDEX` is a range of erases**, not an O(1) drop.
+- **A crash just after a `DROP INDEX` can leave its entries** on
+  disk until the store goes (§7.9).
 
 ## 10. Implementation
 
@@ -1078,7 +1087,7 @@ uses.
 | GC watermark | entry versions go as any versions; a dead entry needs no vacuum |
 | `CF:txn` sweep | compaction stamps `commit_ts` over the xid in an entry's value, so an entry needs the header (§12) |
 | `CREATE INDEX` pending | writers maintain it; a missing entry is no error (INDEXBUILD.md) |
-| `DROP INDEX` | erases the entries its snapshot shows; relid never reused |
+| `DROP INDEX` | the entries go by a range delete once it commits; relid never reused |
 | `TRUNCATE` | new store; definitions, relids and states carry over |
 | `ALTER` rewrite | every maintained index fills in the new store; a failed index stays failed |
 | Temporary table | an index of it is filled in the session; the store is chained as any table's (TEMPTABLE.md) |

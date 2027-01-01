@@ -2728,6 +2728,17 @@ with no transaction active, from an `sm1::on_commit` function:
 the store is then taken as the database has it, and a store gone
 is no error.
 
+### int sm1::keys_drop(sm1::session_t* session, uint64_t storeid, std::string_view prefix)
+
+Remove every version of every key that starts with `prefix`, for
+good, with a range delete: how the entries of a dropped LSM index
+go. Chained keys and pages stay. It is outside every transaction
+and every snapshot, so the caller must see to it that no
+transaction uses such a key, now or later. It is made from an
+`sm1::on_commit` function, and in a transaction it is
+`SM_ERR_INTRANS`. With no such key it writes nothing. It is not
+synced: a crash before a later commit's sync can leave the keys.
+
 ## Build
 
 ### const char* sm1::build_flags()

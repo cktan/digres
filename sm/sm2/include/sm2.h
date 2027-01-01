@@ -1326,6 +1326,13 @@ int idx_tree_size(sm1::session_t* session, uint64_t storeid, uint16_t relid,
 /* Remove every page of the tree under relid in storeid. */
 int idx_drop_tree(sm1::session_t* session, uint64_t storeid, uint16_t relid);
 
+/*
+ * Remove every entry under relid in storeid, of an index that is no tree,
+ * with sm1::keys_drop and by its rules: from an sm1::on_commit function.
+ */
+int idx_drop_entries(sm1::session_t* session, uint64_t storeid,
+                     uint16_t relid);
+
 /* Whether index is a tree. */
 bool idx_is_tree(const index_t* index);
 

@@ -790,6 +790,134 @@ TEST_CASE("page: dropped outside a transaction, after a commit") {
   REQUIRE(sm1::closedb(s) == 0);
 }
 
+TEST_CASE("keys_drop removes every version under a prefix, and no more") {
+  // Verify sm1::keys_drop, by which a dropped LSM index's entries go: it
+  // takes every version of the keys under a prefix, from a commit on, and
+  // nothing beside them.
+  // 1. Commit keys under "a\xFF", one of them updated and one erased, keys
+  //    on both sides of the prefix, and a page under it.
+  // 2. In a transaction it is SM_ERR_INTRANS. With no session, store 0, or
+  //    no prefix, it is SM_ERR_INVALID.
+  // 3. Put it on a transaction that aborts: every key reads as before.
+  // 4. Put it on one that commits: no key is under the prefix, in any
+  //    version, and the keys beside it and the page read as before.
+  // 5. Do it again: it writes nothing, as RocksDB's sequence number shows.
+  // 6. Compact the store, and attach again: the keys are still gone.
+  // 7. A key put there later reads as any does, and its update too.
+  // 8. A store dropped is no error.
+  home_t home;
+  REQUIRE(sm1::mkdb(home.env(), "db", nullptr) == 0);
+  sm1::session_t *s = opendb(home.env(), "db");
+  REQUIRE(s);
+  const auto begin = [&] {
+    REQUIRE(0 == sm1::begin(s, sm1::xctlevel_t::read_committed));
+  };
+  begin();
+  const uint64_t store = mkstore(s);
+  const std::string p = "a\xFF";
+  for (const std::string &k : {std::string("a\xFE\xFF"), p + "1", p + "2",
+                               p + "3", std::string("b"), std::string("b1")}) {
+    put(s, store, k, "one");
+  }
+  write_page(s, store, p + "1", "page");
+  REQUIRE(0 == sm1::commit(s));
+  begin();
+  REQUIRE(0 == sm1::update(s, store, p + "2", "two"));
+  REQUIRE(0 == sm1::erase(s, store, p + "3"));
+  REQUIRE(0 == sm1::commit(s));
+  // The version keys of class 0x00 in [lo, hi), live or not.
+  const auto versions = [&](const std::string &lo, const std::string &hi) {
+    const sm1_internal::store_t st = sm1_internal::db_store(s->db, store);
+    rocksdb::ReadOptions ro;
+    ro.total_order_seek = true;
+    std::unique_ptr<rocksdb::Iterator> it(st.rdb->NewIterator(ro, st.cf));
+    const std::string from = std::string(1, '\0') + lo;
+    const std::string to = std::string(1, '\0') + hi;
+    int n = 0;
+    for (it->Seek(from); it->Valid() && it->key().compare(to) < 0; it->Next()) {
+      n++;
+    }
+    return n;
+  };
+  REQUIRE(5 == versions(p, "b"));
+
+  // 2.
+  begin();
+  CHECK(-1 == sm1::keys_drop(s, store, p));
+  CHECK(sm1::SM_ERR_INTRANS == sm1::errnum());
+  REQUIRE(0 == sm1::abort(s));
+  CHECK(-1 == sm1::keys_drop(nullptr, store, p));
+  CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
+  CHECK(-1 == sm1::keys_drop(s, 0, p));
+  CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
+  CHECK(-1 == sm1::keys_drop(s, store, ""));
+  CHECK(sm1::SM_ERR_INVALID == sm1::errnum());
+  CHECK(5 == versions(p, "b"));
+
+  // 3.
+  int rc = -2;
+  begin();
+  REQUIRE(0 == sm1::on_commit(s, [&] { rc = sm1::keys_drop(s, store, p); }));
+  REQUIRE(0 == sm1::abort(s));
+  CHECK(-2 == rc);
+  CHECK(5 == versions(p, "b"));
+
+  // 4.
+  begin();
+  REQUIRE(0 == sm1::on_commit(s, [&] { rc = sm1::keys_drop(s, store, p); }));
+  REQUIRE(0 == sm1::commit(s));
+  CHECK(0 == rc);
+  const auto check = [&] {
+    CHECK(0 == versions(p, "b"));
+    begin();
+    for (const char *t : {"1", "2", "3"}) {
+      std::string_view v;
+      CHECK(1 == sm1::read(s, store, p + t, v));
+    }
+    CHECK("one" == get(s, store, "a\xFE\xFF"));
+    CHECK("one" == get(s, store, "b"));
+    CHECK("one" == get(s, store, "b1"));
+    CHECK("page" == read_page(s, store, p + "1"));
+    REQUIRE(0 == sm1::commit(s));
+  };
+  check();
+
+  // 5.
+  const auto seqno = [&] {
+    return sm1_internal::db_store(s->db, store).rdb->GetLatestSequenceNumber();
+  };
+  const uint64_t before = seqno();
+  CHECK(0 == sm1::keys_drop(s, store, p));
+  CHECK(before == seqno());
+
+  // 6.
+  REQUIRE(0 == sm1::compact(s, store));
+  check();
+  REQUIRE(0 == sm1::closedb(s));
+  home.detach();
+  home.attach();
+  s = opendb(home.env(), "db");
+  REQUIRE(s);
+  check();
+
+  // 7.
+  begin();
+  put(s, store, p + "1", "new");
+  REQUIRE(0 == sm1::commit(s));
+  begin();
+  CHECK("new" == get(s, store, p + "1"));
+  REQUIRE(0 == sm1::update(s, store, p + "1", "newer"));
+  REQUIRE(0 == sm1::commit(s));
+  begin();
+  CHECK("newer" == get(s, store, p + "1"));
+
+  // 8.
+  REQUIRE(0 == sm1::rmstore(s, store));
+  REQUIRE(0 == sm1::commit(s));
+  CHECK(0 == sm1::keys_drop(s, store, p));
+  REQUIRE(0 == sm1::closedb(s));
+}
+
 TEST_CASE("page: a store's checks made once, for many pins") {
   // Verify page_enter checks a call on a store, and a pin by its handle
   // makes none of its own.

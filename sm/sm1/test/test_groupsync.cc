@@ -722,6 +722,75 @@ TEST_CASE("a page's write and drop are not synced; a commit's sync is") {
   REQUIRE(sm1::closedb(s) == 0);
 }
 
+TEST_CASE("a power cut after a commit that drops keys loses the drop alone") {
+  // Verify the crash that sm1::keys_drop allows: the commit it follows is
+  // durable, the keys can be left, and a later commit's sync ends that.
+  // Once with no later commit, and once with one:
+  // 1. Make "db" on a file system that loses unsynced data at a power cut,
+  //    and commit keys "i1" and "i2".
+  // 2. Commit key "x", with a function that drops the keys under "i".
+  // 3. The second time, commit key "y", whose sync covers the drop.
+  // 4. Cut the power, lose what was not synced, and open "db" again: "x" is
+  //    there. So are "i1" and "i2", whole, the first time, and neither the
+  //    second.
+  for (bool later : {false, true}) {
+    CAPTURE(later);
+    home_t home;
+    auto fs = std::make_shared<powercut_fs_t>();
+    // Every file of "db" through the power-cut file system.
+    home.env()->wal_env = rocksdb::NewCompositeEnv(fs);
+    REQUIRE(0 == sm1::mkdb(home.env(), "db", nullptr));
+    sm1::session_t *s = opendb(home.env(), "db");
+    REQUIRE(s);
+    const auto begin = [&] {
+      REQUIRE(0 == sm1::begin(s, sm1::xctlevel_t::read_committed));
+    };
+    begin();
+    const uint64_t store = mkstore(s);
+    REQUIRE(0 == sm1::insert(s, store, "i1", "one"));
+    REQUIRE(0 == sm1::insert(s, store, "i2", "two"));
+    REQUIRE(0 == sm1::commit(s));
+
+    // 2.
+    int rc = -2;
+    begin();
+    REQUIRE(0 == sm1::insert(s, store, "x", "v"));
+    REQUIRE(0 ==
+            sm1::on_commit(s, [&] { rc = sm1::keys_drop(s, store, "i"); }));
+    REQUIRE(0 == sm1::commit(s));
+    REQUIRE(0 == rc);
+
+    // 3.
+    if (later) {
+      begin();
+      REQUIRE(0 == sm1::insert(s, store, "y", "v"));
+      REQUIRE(0 == sm1::commit(s));
+    }
+
+    // 4. Detach closes the database; lose its unsynced data before the
+    // attach, whose recovery opens it again.
+    fs->cut();
+    REQUIRE(0 == sm1::closedb(s));
+    home.detach();
+    fs->lose_unsynced();
+    home.attach();
+    s = opendb(home.env(), "db");
+    REQUIRE(s);
+    begin();
+    CHECK("v" == get(s, store, "x"));
+    std::string_view v;
+    if (later) {
+      CHECK(1 == sm1::read(s, store, "i1", v));
+      CHECK(1 == sm1::read(s, store, "i2", v));
+    } else {
+      CHECK("one" == get(s, store, "i1"));
+      CHECK("two" == get(s, store, "i2"));
+    }
+    REQUIRE(0 == sm1::commit(s));
+    REQUIRE(0 == sm1::closedb(s));
+  }
+}
+
 namespace {
 
 /* Whether mu can be had shared, by a thread that holds no part of it. */

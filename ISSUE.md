@@ -5426,14 +5426,50 @@ device bytes per update and retained OLD bytes under the
 
 ### 2.33 sm3 collects all keys before dropping an LSM index
 
-**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** Found by [SM_REPORT.md](SM_REPORT.md) at
+`485813cb`. `drop_index()` in `sm/sm3/src/ddl/ddl.cc` copied each
+key of an LSM index into a vector, then erased each key.
 
-`drop_index()` in `sm/sm3/src/ddl/ddl.cc` keeps each key in a
-vector before the first erase.
+**Worse than filed.** Each erase went on the undo list of a
+savepoint. A `DROP INDEX` of 400,000 entries of about 200 bytes
+passed `savepoint_undo_bytes`. So a `ROLLBACK TO` a savepoint
+before it failed, and the transaction could only be aborted.
 
-**What closes it.** Measure peak memory as the index grows.
-Compare bounded batches with removal after commit. Check rollback
-and recovery.
+**Fix.** The drop takes the index out of the table's definition.
+Once it has committed, the new call `sm1::keys_drop()` removes
+the entries with one range delete, as the pages of a B-tree
+index go. The drop's X on the table keeps every user of the index
+out until then, and a relid is never given again.
+
+**Measured** on the debug build, for one `DROP INDEX`:
+
+| Keys | Way | RocksDB writes | Peak memory |
+| --- | --- | --: | --: |
+| 400,000 of 15 bytes | before | 400,004 | 43 MB |
+| | batches of 1,000 | 400,001 | 26 MB |
+| | fixed | 5 | under 0.1 MB |
+| 200,000 of 200 bytes | before | 200,004 | 77 MB |
+| | batches of 1,000 | 200,001 | 24 MB |
+| | fixed | 5 | under 0.1 MB |
+
+Most of what the batches use is RocksDB's memtable, which has a
+limit. They still write once for each key, and still fill the
+undo list, so they were not built.
+
+**Disk**, for a table of 300,000 rows with an index on 96 bytes
+of text, as the size of the sorted files:
+
+| | before | fixed |
+| --- | --: | --: |
+| with the index | 54.7 MB | 54.7 MB |
+| after `DROP INDEX` | 89.5 MB | 54.7 MB |
+| 3 s after a `VACUUM` | 86.5 MB | 16.3 MB |
+
+**What is left.** The range delete is not synced. A crash after
+the commit, before the sync of a later commit, can leave the
+entries on disk until the table's store goes, by a `DROP`, a
+`TRUNCATE` or a rewrite. No answer changes. A B-tree index's
+pages have the same limit. No time was measured.
 
 ### 2.34 sm3 holds the catalog mutex across a DDL commit
 

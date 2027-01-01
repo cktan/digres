@@ -389,6 +389,14 @@ int idx_drop_tree(sm1::session_t *session, uint64_t storeid, uint16_t relid) {
   return tree::tree_drop(session, storeid, relid);
 }
 
+/* Remove an LSM index's entries; see sm2.h. */
+int idx_drop_entries(sm1::session_t *session, uint64_t storeid,
+                     uint16_t relid) {
+  std::string prefix;
+  put_be(relid, prefix);
+  return sm1::keys_drop(session, storeid, prefix);
+}
+
 /*
  * dead of the tree entry key, value: its row's key taken from it. A
  * cut entry is judged as any other: a scan rechecks it on its row on

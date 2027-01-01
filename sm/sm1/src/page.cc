@@ -13,6 +13,9 @@
  * whose frames are never dirty: a page's writer pins it exclusive,
  * writes the batch to RocksDB, then copies the page in. A miss holds
  * its frame exclusive through its read, so no write passes it.
+ *
+ * sm1::keys_drop is here too: it removes versioned keys by a prefix, with
+ * the range delete that sm1::page_drop removes pages by.
  */
 
 #include "bufpool.h"
@@ -302,11 +305,11 @@ int sm1::page_approxsize(sm1::session_t *session, uint64_t storeid,
 }
 
 /*
- * Whether st holds a page with a key in [lo, hi): 1 or 0, or -1 with the
- * error set.
+ * Whether st holds a key in [lo, hi): 1 or 0, or -1 with the error set,
+ * whose message says it looked for what.
  */
-static int any_page(const store_t &st, const std::string &lo,
-                    const std::string &hi) {
+static int any_key(const store_t &st, const std::string &lo,
+                   const std::string &hi, const char *what) {
   rocksdb::ReadOptions ro;
   // The store's prefix extractor is a row key's: a seek by it could miss.
   ro.total_order_seek = true;
@@ -315,9 +318,40 @@ static int any_page(const store_t &st, const std::string &lo,
   std::unique_ptr<rocksdb::Iterator> it(st.rdb->NewIterator(ro, st.cf));
   it->Seek(lo);
   if (!it->status().ok()) {
-    return set_status_error(it->status(), "look for pages");
+    return set_status_error(it->status(), what);
   }
   return it->Valid() ? 1 : 0;
+}
+
+/*
+ * Delete every key of st that starts with prefix, its class byte
+ * included, by one range delete: 1, or 0 with nothing written if there is
+ * none, or -1 with the error set, whose message says what was done.
+ */
+static int drop_range(sm1::session_t *s, const store_t &st,
+                      const std::string &prefix, const char *what) {
+  // The least key past every key that starts with prefix; no class's byte
+  // is 0xFF, so there is one.
+  std::string hi = prefix;
+  while (!hi.empty() && static_cast<unsigned char>(hi.back()) == 0xFF) {
+    hi.pop_back();
+  }
+  hi.back() = static_cast<char>(static_cast<unsigned char>(hi.back()) + 1);
+  int any = any_key(st, prefix, hi, what);
+  if (any <= 0) {
+    return any;
+  }
+  rocksdb::WriteBatch batch;
+  batch.DeleteRange(st.cf, prefix, hi);
+  // Unsynced, as sm1::page_write: a later commit's sync covers it.
+  rocksdb::WriteOptions wo;
+  wo.sync = false;
+  wo.disableWAL = st.rdb == s->db->tmp;
+  rocksdb::Status rs = st.rdb->Write(wo, &batch);
+  if (!rs.ok()) {
+    return set_status_error(rs, what);
+  }
+  return 1;
 }
 
 /* Remove every page under a prefix; see sm1.h. */
@@ -343,33 +377,38 @@ int sm1::page_drop(sm1::session_t *session, uint64_t storeid,
              check_page_key(prefix) != 0) {
     return -1;
   }
-  std::string lo = page_key(prefix);
-  // The least key past every key that starts with lo; class 0x04's
-  // byte is below 0xFF, so there is one.
-  std::string hi = lo;
-  while (!hi.empty() && static_cast<unsigned char>(hi.back()) == 0xFF) {
-    hi.pop_back();
-  }
-  hi.back() = static_cast<char>(static_cast<unsigned char>(hi.back()) + 1);
   // A new tree finds none, most often: then there is no range to delete,
   // and no frame to look for through the whole pool, as a frame holds only
   // a page that RocksDB has.
-  int any = any_page(*st, lo, hi);
-  if (any <= 0) {
-    return any;
-  }
-  rocksdb::WriteBatch batch;
-  batch.DeleteRange(st->cf, lo, hi);
-  // Unsynced, as sm1::page_write: a later commit's sync covers it.
-  rocksdb::WriteOptions wo;
-  wo.sync = false;
-  wo.disableWAL = st->rdb == session->db->tmp;
-  rocksdb::Status rs = st->rdb->Write(wo, &batch);
-  if (!rs.ok()) {
-    return set_status_error(rs, "drop pages");
+  int dropped = drop_range(session, *st, page_key(prefix), "drop pages");
+  if (dropped <= 0) {
+    return dropped;
   }
   // Empty their frames, a read that misses now finding no page: a page
   // key may be made again, under the same prefix, by a later tree.
   session->db->bufpool->purge(session->db->dbid, storeid, prefix);
   return 0;
+}
+
+/* Remove every version of the keys under a prefix; see sm1.h. */
+int sm1::keys_drop(sm1::session_t *session, uint64_t storeid,
+                   std::string_view prefix) {
+  if (!session || storeid == 0 || prefix.empty()) {
+    return set_error(sm1::SM_ERR_INVALID,
+                     "a drop of keys needs a session, a store other than 0 "
+                     "and a prefix");
+  }
+  if (session->active) {
+    return set_error(sm1::SM_ERR_INTRANS,
+                     "keys cannot be dropped in a transaction");
+  }
+  // The store as the database has it now: none, if it went with the
+  // transaction whose commit calls this.
+  store_t st = db_store(session->db, storeid);
+  if (!st.cf) {
+    return 0;
+  }
+  std::string lo(1, key_class_versioned);
+  lo.append(prefix);
+  return drop_range(session, st, lo, "drop keys") < 0 ? -1 : 0;
 }

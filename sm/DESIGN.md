@@ -590,8 +590,8 @@ break another level's design.
     sm2 never learns what a table is.
   - `DROP TABLE` is one `sm1::rmstore`: sm1's O(1) drop of a
     column family.
-  - `DROP INDEX` erases the entries under the index's relid, one
-    by one, because sm1 has no range delete
+  - `DROP INDEX` removes the entries under the index's relid with
+    one range delete, once it has committed
     ([`CATALOG.md`](CATALOG.md#8-ddl) §8). Index relids are never
     reused.
   - The cost: the number of tables, partitions included, is

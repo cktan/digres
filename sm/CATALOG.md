@@ -230,10 +230,11 @@ other document points here for them.
   PostgreSQL: the Catalog is not versioned. On an open table the
   call is `tbl_truncate`, which needs the table opened exclusive
   and reopens the handle on the new store.
-- **`DROP INDEX` erases the index's keys** one by one, as sm1 has
-  no range delete. A tree index's pages go after the commit
-  instead ([`BTREEINDEX.md`](BTREEINDEX.md)). Dropping a primary
-  key keys the rows anew (below).
+- **`DROP INDEX` removes the index's keys after its commit**,
+  with one range delete ([`LSMINDEX.md`](LSMINDEX.md) §7.9). A
+  tree index's pages go the same way
+  ([`BTREEINDEX.md`](BTREEINDEX.md)).
+  Dropping a primary key keys the rows anew (below).
 - **A rewrite** (`rewrite_table`) copies a table into a new
   store, under the table-oid lock X. It reopens every index in
   the new store, fills each one, puts the record, and drops the
@@ -1065,12 +1066,11 @@ the table's oid lock X to the end of its transaction.
   with the error and its message for a failed one, and the key of
   a row that holds a duplicated key. It is `cat_put_index_state`
   and nothing more, so it does not wait for the table's users.
-- **`drop_index(session, table, oid)`** erases the index's
-  entries, one by one over its relid in the table's store, and
-  takes it out of the record. A primary key is rekeyed instead
-  (§2.2). A tree's pages go by `sm1::on_commit`: a rollback
-  brings the index back, and a crash first leaves them until the
-  store goes. A parent index a foreign key uses is
+- **`drop_index(session, table, oid)`** takes the index out of
+  the record. Its entries, or a tree's pages, go by
+  `sm1::on_commit`: a rollback brings the index back, and a crash
+  first leaves them until the store goes. A primary key is
+  rekeyed instead (§2.2). A parent index a foreign key uses is
   `SM_ERR_INUSE`.
 - **`create_collation(session, nspoid, name, locale,
   deterministic, oid)`** takes an oid and puts the collation.

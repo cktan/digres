@@ -3854,8 +3854,8 @@ int sm_cat_drop_index(sm_session_t* session, uint64_t table, uint64_t index);
 ```
 
 Drops the index `index` of `table`, and its entries. Dropping a
-primary key keys the rows anew. A tree's pages go once the drop
-has committed.
+primary key keys the rows anew. The entries, or a tree's pages,
+go once the drop has committed.
 
 Errors: `SM_ERR_NOTFOUND` (no such index), `SM_ERR_INUSE` (a
 foreign key uses it).

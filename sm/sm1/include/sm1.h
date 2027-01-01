@@ -2451,6 +2451,28 @@ int page_approxsize(session_t* session, uint64_t storeid,
 int page_drop(session_t* session, uint64_t storeid, std::string_view prefix);
 
 /*
+ * Remove every version of every key of storeid that starts with prefix,
+ * for good, with one range delete: how the entries of a dropped LSM index
+ * go (../LSMINDEX.md §7.9). Chained keys and pages are not touched. It is
+ * outside every transaction and every snapshot, so the caller must see to
+ * it that
+ *
+ * - no transaction reads or writes such a key, now or later: the drop's
+ *   commit ends its X on the table, and a relid is never given again;
+ * - no key of the store is shorter than prefix.
+ *
+ * It is called with no transaction active, from an sm1::on_commit
+ * function: a rollback then keeps the keys. The store is taken as the
+ * database has it, and a store gone is no error. With no such key it
+ * writes nothing. The write is not synced, as sm1::page_write's: a crash
+ * before a later commit's sync can leave the keys.
+ *
+ * Errors: SM_ERR_INTRANS, SM_ERR_INVALID (no session, store 0, or an
+ * empty prefix), SM_ERR_IO.
+ */
+int keys_drop(session_t* session, uint64_t storeid, std::string_view prefix);
+
+/*
  * The compiler flags this level was built with, its Makefile's
  * OPTFLAGS: "-O3", or "-O3 -DNDEBUG" for digres's release build.
  */

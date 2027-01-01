@@ -1214,7 +1214,8 @@ int cat_set_rg_total_bytes(catalog_t* cat, uint64_t bytes);
 
 /*
  * Drop the index oid of the table: its name, its place in the
- * table's definition, and its entries.
+ * table's definition, and, once the transaction has committed, its
+ * entries or its tree's pages. A rollback gives it back whole.
  */
 int drop_index(session_t* session, uint64_t table, uint64_t oid);
 

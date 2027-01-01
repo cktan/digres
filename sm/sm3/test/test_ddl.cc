@@ -684,11 +684,12 @@ TEST_CASE("columns, indexes and tables are dropped and renamed") {
 }
 
 TEST_CASE("dropping an index erases its entries and nothing else") {
-  // Verify drop_index clears the index's relid.
+  // Verify drop_index clears the index's relid, once it commits.
   // 1. Put a row under the heap's relid and entries under the
   //    relids of two indexes in the table's store.
-  // 2. Drop the first index: its entries are gone; the row and the
-  //    other index's entry remain.
+  // 2. Drop the first index: until the commit its entries stay.
+  // 3. Commit: its entries are gone; the row and the other index's
+  //    entry remain.
   cat_db_t db;
   db.begin();
   uint64_t t = make_t(db), i1 = 0, i2 = 0;
@@ -710,6 +711,9 @@ TEST_CASE("dropping an index erases its entries and nothing else") {
   REQUIRE(sm1::insert(db.s, storeid, key(3, 'a'), "e") == 0);
   REQUIRE(sm3::drop_index(db.ss, t, i1) == 0);
   std::string_view v;
+  CHECK(sm1::read(db.s, storeid, key(2, 'a'), v) == 0);
+  db.commit();
+  db.begin();
   CHECK(sm1::read(db.s, storeid, key(sm3::heap_relid, 'r'), v) == 0);
   CHECK(sm1::read(db.s, storeid, key(2, 'a'), v) == 1);
   CHECK(sm1::read(db.s, storeid, key(2, 'b'), v) == 1);
@@ -729,6 +733,87 @@ uint64_t insert_t(cat_db_t &db, uint64_t t, int32_t a, const char *b) {
   REQUIRE_MESSAGE(sm3::tbl_insert(x, d, n, id) == 0, sm1::errmsg());
   sm3::tbl_close(x);
   return id;
+}
+
+TEST_CASE("a dropped index comes back whole from a rollback of any size") {
+  // Verify a drop of an LSM index writes nothing for its entries: a
+  // rollback to a savepoint gives the index back, however many entries it
+  // has (ISSUE.md 2.33).
+  // 1. Open a database that keeps 4 KB to roll back to savepoints with.
+  //    Commit a table of 500 rows, whose index has more than that in keys.
+  // 2. Set a savepoint, drop the index, and roll back to it: the rollback
+  //    works, and the index has its 500 entries.
+  // 3. Drop it, and abort: it has them still.
+  // 4. Drop the index and then the table, and commit: no error.
+  sm1::options_t opt;
+  opt.savepoint_undo_bytes = 4096;
+  db_t db(opt);
+  sm1::session_t *s = db.open();
+  REQUIRE(0 == sm3::cat_init(db.env(), "db"));
+  sm3::catalog_t *cat = nullptr;
+  sm3::session_t *ss = nullptr;
+  REQUIRE(0 == sm3::cat_open(db.env(), "db", cat));
+  REQUIRE(0 == sm3::session_open(cat, s, ss));
+  const auto begin = [&] {
+    REQUIRE(0 == sm3::begin(ss, sm1::xctlevel_t::read_committed));
+  };
+  begin();
+  std::vector<sm3::column_spec_t> cols = {{"a", sm2::type_int4.code, -1, true}};
+  std::vector<sm3::index_key_spec_t> keys = {{0, false, false, std::nullopt}};
+  uint64_t t = 0, ix = 0;
+  REQUIRE(0 == sm3::create_table(ss, sm3::nsp_public, "t", cols, t));
+  REQUIRE(0 == sm3::create_index(ss, t, "i", keys, {}, false, ix));
+  sm3::table_t *x = nullptr;
+  REQUIRE(0 == sm3::tbl_open(ss, t, sm1::SM_LOCKMODE_IX, x));
+  for (int32_t i = 0; i < 500; i++) {
+    sm2::datum_t d[1] = {sm2::datum_from_int32(i)};
+    bool n[1] = {false};
+    uint64_t id = 0;
+    REQUIRE(0 == sm3::tbl_insert(x, d, n, id));
+  }
+  sm3::tbl_close(x);
+  REQUIRE(0 == sm3::commit(ss));
+  // The entries that a scan of the index gives.
+  const auto entries = [&] {
+    sm3::table_t *r = nullptr;
+    sm2::index_scan_t *scan = nullptr;
+    REQUIRE(0 == sm3::tbl_open(ss, t, sm1::SM_LOCKMODE_IS, r));
+    REQUIRE(0 == sm3::tbl_idx_scan(r, ix, nullptr, nullptr, scan));
+    uint64_t rowno = 0;
+    bool cut = false;
+    std::string_view value;
+    int n = 0, rc = 0;
+    while (0 == (rc = sm2::idx_scannxt(scan, rowno, cut, value))) {
+      n++;
+    }
+    sm2::idx_scanend(scan);
+    sm3::tbl_close(r);
+    REQUIRE(1 == rc);
+    return n;
+  };
+
+  // 2.
+  begin();
+  const int mark = sm3::savepoint(ss);
+  REQUIRE(mark > 0);
+  REQUIRE(0 == sm3::drop_index(ss, t, ix));
+  REQUIRE_MESSAGE(0 == sm3::rollback(ss, mark), sm1::errmsg());
+  CHECK(500 == entries());
+  REQUIRE(0 == sm3::commit(ss));
+
+  // 3.
+  begin();
+  REQUIRE(0 == sm3::drop_index(ss, t, ix));
+  REQUIRE(0 == sm3::abort(ss));
+  begin();
+  CHECK(500 == entries());
+
+  // 4.
+  REQUIRE(0 == sm3::drop_index(ss, t, ix));
+  REQUIRE(0 == sm3::drop_table(ss, t));
+  REQUIRE_MESSAGE(0 == sm3::commit(ss), sm1::errmsg());
+  sm3::session_close(ss);
+  sm3::cat_close(cat);
 }
 
 TEST_CASE("a NOT NULL column is added to a table whose rows are deleted") {

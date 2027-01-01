@@ -126,6 +126,41 @@
     (assert-eq (find |(= $ "own") (list-tables)) nil)
 (commit)
 
+# 11. A dropped index's entries go with the commit, so a rollback gives the
+# index back, and its name can be used again (ISSUE.md 2.33).
+# 11.1 Commit a table with two rows and two indexes.
+# 11.2 Drop the first inside a savepoint, and roll back: it scans both rows.
+# 11.3 Drop it and commit. The other index scans both rows.
+# 11.4 Make an index by its name on the other column: it scans both rows, in
+#      that column's order, and none of the old entries.
+(begin :rc)
+    (table-create redo (columns (a :int4 :not-null) (b :int4 :not-null)))
+    (insert redo [1 20])
+    (insert redo [2 10])
+    (index-create redo_i (table redo) (key (a :asc)) :unique false)
+    (index-create redo_j (table redo) (key (b :asc)) :unique false)
+(commit)
+(begin :rc)
+    (def sp (savepoint))
+    (index-drop redo_i)
+    (rollback sp)
+    (assert-count 2 (idx-scan redo_i))
+(commit)
+(begin :rc)
+    (index-drop redo_i)
+(commit)
+(begin :rc)
+    (assert-count 2 (idx-scan redo_j))
+    (index-create redo_i (table redo) (key (b :asc)) :unique false)
+(commit)
+(index-wait redo_i)
+(begin :rc)
+    (def again (idx-scan redo_i))
+    (assert-count 2 again)
+    (assert-eq (map |($ 1) again) (map |($ 1) (idx-scan redo_j)))
+    (table-drop redo)
+(commit)
+
 (db-close)
 (env-detach :force true)
 (rm-rf test-dir)

@@ -2187,7 +2187,7 @@ versioned keys.
 | GC and the watermark | OLD goes when its displacer committed at or below it, an unlinked entry when its ts is. A reader that reaches a dropped id would have seen its displacer first | rel test_vchain §2, §4; sm1 test_chain |
 | CF:txn sweep | the filter stamps a kept OLD version's writer and displacer, and CURR's committed versions, before the sweep deletes their records. A dead version whose record is gone still reads dead | sm1 test_chain |
 | CREATE INDEX, pending | the backfill reads each row with `chain_read_latest` under a shared lock, and puts versioned entries | rel test_build |
-| DROP INDEX | as a versioned key | rel test_index |
+| DROP INDEX | no row changes: its entries go by a range delete once it commits | rel test_index |
 | TRUNCATE, ALTER rewrite | a new store, chained, and the old one dropped whole | rel test_truncate; sm3 test_table |
 | temporary table | chained too. Its flag lives in its `store_t` | rel test_vchain §7, test_temp |
 | keyless table | rows keyed by `_id`, put with `chain_insert_new`, which reads nothing | every rel test |

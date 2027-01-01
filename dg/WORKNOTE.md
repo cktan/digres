@@ -15407,3 +15407,13 @@ measures of the moves into ty, steps 458 to 464.
   `timestamptz` column is moved as the scan begins. A
   `SET timezone` while a cursor is open does not move the bound.
 - **Test**: `test/columnar_const.sql`.
+
+## 575. A DROP INDEX writes nothing for the index's entries
+
+- **Was**: sm3 erased each entry of an LSM index in the
+  transaction. For a large index, a `ROLLBACK TO` a savepoint
+  before the `DROP INDEX` failed (issue 2.33 in ISSUE.md).
+- **Now**: the entries go by one range delete once the drop has
+  committed ([`../sm/LSMINDEX.md`](../sm/LSMINDEX.md) §7.9).
+  digres needs no change.
+- **Test**: `test/drop_index.sql`.

@@ -1430,75 +1430,28 @@ int drop_index(session_t *session, uint64_t table, uint64_t oid) {
     rec.indexes.erase(it);
     return rekey(session, table, std::move(rec));
   }
-  // A tree's pages are no transaction's, and a rollback brings the
-  // index back: they go once the drop has committed, under a relid
-  // never given again; a crash first leaves them until the store
-  // goes.
-  if (it->tree) {
-    sm1::session_t *s = session->sm1;
-    uint64_t storeid = rec.storeid;
-    uint16_t relid = it->relid;
-    rec.indexes.erase(it);
-    if (cat_put_table(session, table, rec) != 0) {
-      return -1;
-    }
-    return sm1::on_commit(s, [s, storeid, relid] {
-      // Its failure leaves the pages, as a crash would.
-      sm2::idx_drop_tree(s, storeid, relid);
-    });
-  }
-  // Its entries are the keys under its relid in the table's store;
-  // sm1 has no range delete, so each is erased.
-  uint16_t p = it->relid, q = static_cast<uint16_t>(p + 1);
-  std::string start{static_cast<char>(p >> 8), static_cast<char>(p & 0xFF)};
-  std::string end{static_cast<char>(q >> 8), static_cast<char>(q & 0xFF)};
-  std::vector<std::string> entries;
-  sm1::scan_t *c = nullptr;
-  // At read committed they are read and erased at the newest state,
-  // which the table's X keeps as it is: some of them, or the store
-  // itself, can be newer than the statement.
-  bool newest = session->level == sm1::xctlevel_t::read_committed;
-  bool was = false;
-  if (newest && sm1::view_latest(session->sm1, true, &was) != 0) {
-    return -1;
-  }
-  defer {
-    if (newest) {
-      sm1::view_latest(session->sm1, was);
-    }
-  };
-  if (sm1::scan(session->sm1, rec.storeid, start.data(), start.size(), 1,
-                end.data(), end.size(), 0, c) != 0) {
-    return -1;
-  }
-  std::string_view k, v;
-  int rc;
-  while ((rc = sm1::scannxt(c, k, v)) == 0) {
-    entries.emplace_back(k);
-  }
-  sm1::scanend(c);
-  if (rc != 1) {
-    return -1;
-  }
-  for (const std::string &e : entries) {
-    int erc = sm1::erase(session->sm1, rec.storeid, e);
-    if (0 != erc && sm1::SM_ERR_UPDATED == sm1::errnum()) {
-      // At read committed the entry was committed after this
-      // transaction began, as an index build's batch commits them:
-      // the newest version read lets sm1 take the erase again.
-      std::string_view latest;
-      if (sm1::read_latest(session->sm1, rec.storeid, e, latest) < 0) {
-        return -1;
-      }
-      erc = sm1::erase(session->sm1, rec.storeid, e);
-    }
-    if (0 != erc) {
-      return -1;
-    }
-  }
-  // The put lets go of its name.
+  // Its entries, or a tree's pages, are removed for good, and a rollback
+  // brings the index back: they go once the drop has committed. The X on
+  // the table kept every user of the index out until then, and the relid
+  // is never given again, so nothing reads them after. A crash first
+  // leaves them until the store goes.
+  sm1::session_t *s = session->sm1;
+  const uint64_t storeid = rec.storeid;
+  const uint16_t relid = it->relid;
+  const bool tree = it->tree;
   rec.indexes.erase(it);
-  return cat_put_table(session, table, rec);
+  // The put lets go of its name.
+  if (cat_put_table(session, table, rec) != 0) {
+    return -1;
+  }
+  return sm1::on_commit(s, [s, storeid, relid, tree] {
+    // Its failure leaves them, as a crash would.
+    if (tree) {
+      sm2::idx_drop_tree(s, storeid, relid);
+    } else {
+      sm2::idx_drop_entries(s, storeid, relid);
+    }
+  });
 }
 
 /* Queue what a restart left pending; see sm3.h. */

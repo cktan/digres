@@ -409,13 +409,13 @@ sit in files outside the compaction.
 **Range tombstones are not free.** Each is one that
 `RangeDelAggregator` must consider on reads that overlap it, and
 RocksDB warns that many in a memtable degrade reads. The purge
-writes none. A loaded store's rollback and a tree's pages write
+writes none. A loaded store's rollback and a dropped index write
 some, so a store CF's memtable is flushed once it holds
 `store_max_range_deletions` (1,000) of them: RocksDB's
 `memtable_max_range_deletions`, set on every store CF.
 
 **Warning: a store CF must have no `row_cache`.** `DeleteRange`,
-which a loaded store's rollback and a tree's pages use, returns
+which a loaded store's rollback and a dropped index use, returns
 `Status::NotSupported()` with one.
 
 ---

@@ -341,8 +341,8 @@ fixed_cf_options(const std::shared_ptr<rocksdb::Cache> &cache) {
  * The comparator and prefix extractor are part of the format
  * (../DBMGR.md §6.2). The bloom filter keys on the userkey prefix; whole
  * version keys are never looked up, so no whole-key filter. No
- * row_cache: DeleteRange, which a loaded store's rollback and a tree's
- * pages use, is not supported with one; and a memtable holding
+ * row_cache: DeleteRange, which a loaded store's rollback and a dropped
+ * index use, is not supported with one; and a memtable holding
  * store_max_range_deletions of those range tombstones is flushed, so
  * reads stop re-examining them (../GC.md §5).
  */
