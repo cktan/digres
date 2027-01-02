@@ -5721,7 +5721,7 @@ before, so dg has no new test. sm and mvcc do not reach aa.
 
 ### 2.32 Clear obsolete `prev` links during compaction
 
-**Future enhancement.** Defer this work until we decide
+**In progress.** Was: defer this work until we decide
 whether to keep `prev` in CURR or in a separate record.
 The decision to keep the row reaper is independent.
 
