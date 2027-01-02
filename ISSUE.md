@@ -11166,7 +11166,7 @@ once the build resumes.
 
 ### 8.5 fx needs a reference test for random pipelines
 
-**Open.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
 
 `test_join.cc` compares random joins with a loop. The pipeline
 tests do not vary all operators together.
@@ -11202,7 +11202,7 @@ if evaluated.
 
 ### 8.8 fx needs tests of source and plan diagnostics
 
-**Open.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
 
 Source checks exist in both pipelines and joins. The plan parser
 has separate checks for each clause.
@@ -11262,7 +11262,7 @@ quotient is rounded twice).
 
 ### 8.12 ty lacks concurrent tests of time zone lookups
 
-**Open.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
 
 The time zone tests check individual lookups and conversions.
 
@@ -11272,7 +11272,7 @@ conversions throughout.
 
 ### 8.13 ty lacks checks of every error name and the exact allocation limit
 
-**Open.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
 
 `test_error.cc` checks selected names. `test_alloc.cc` already
 rejects lengths above `TY_VARLENA_MAX_LEN` before allocation.
