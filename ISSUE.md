@@ -6620,6 +6620,34 @@ the loop of a plan with groups, has the same test.
 **What closes it.** A loop for each kind. Measure each type, with
 a filter and with groups.
 
+### 2.55 fx's filter tests each row with a branch
+
+**Open (P3).** Found 2027-01-01 in the work on issue 2.54,
+measured with a program on an optimized build, ARM.
+
+After ty has run a filter, a loop in `run_filter()` of
+[`fx_exec.cc`](fx/src/fx_exec.cc) marks the rows that do not pass.
+It branches on each row, so the compiler uses no vector
+instructions. Once issue 2.54 is fixed, that loop takes most of
+the time of a plan with a filter and no groups.
+
+In a trial, the loop wrote each row's mark with bit operations,
+and had no branch. 100 million rows in batches of 2,048, no null,
+with the fix of issue 2.54 in both, the best of 5 runs. The
+results were the same:
+
+| Plan | Now, ns a row | Trial | Gain |
+|---|--:|--:|--:|
+| half kept, `count(*)` | 1.24 | 0.23 | 5.5 times |
+| half kept, `min` of int4 | 1.39 | 0.40 | 3.5 times |
+| half kept, `sum` of int4 | 1.59 | 0.56 | 2.8 times |
+| 1 in 50 kept, `sum` of int4 | 1.17 | 0.54 | 2.2 times |
+| all kept, `sum` of int4 | 1.12 | 0.53 | 2.1 times |
+
+**What closes it.** A loop with no branch, one for a filter whose
+result has nulls and one for a result with none. Test dead rows,
+nulls, and batches of 1 to 40 rows.
+
 ## 3. digres: known issues
 
 Moved here from `dg/ISSUE.md`. The numbers are digres's own, and
