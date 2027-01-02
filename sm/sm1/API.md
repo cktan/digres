@@ -2277,6 +2277,19 @@ such a cursor's row stale
 ([`../ROWSTORE.md`](../ROWSTORE.md#69-when-a-pin-is-released)
 §6.9).
 
+### int sm1::scan_usable(const sm1::scan_t* scan)
+
+Returns 0 if the cursor can still move and read, at its end or
+not. Otherwise it returns -1, with the error that
+`sm1::scan_seek` gives:
+
+- `SM_ERR_SCANCLOSED`: a rollback or the transaction's end closed
+  the cursor.
+- `SM_ERR_DOOMED`: the transaction can only be aborted.
+- `SM_ERR_INVALID`: the cursor failed.
+
+sm2 asks it before it answers an index cursor's seek by itself.
+
 ## Chained keys API
 
 Chained keys ([`../ROWSTORE.md`](../ROWSTORE.md)) are kept in a

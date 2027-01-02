@@ -4313,9 +4313,10 @@ transaction that the writer does not wait for.
 
 ### 1.133 sm2: a seek can succeed on a closed LSM cursor
 
-**In progress (P3).** Reproduced at `eadf76c6` in sm2 and rel after
-`ac840a59`. A rollback closes an LSM cursor opened after the
-savepoint. A seek should then fail with `SM_ERR_SCANCLOSED`.
+**Fixed 2027-01-02 (was P3).** Reproduced at `eadf76c6` in sm2
+and rel after `ac840a59`. A rollback closes an LSM cursor opened
+after the savepoint. A seek should then fail with
+`SM_ERR_SCANCLOSED`.
 
 1. Insert 8,999 copies of `b` followed by `1` into a text
    column with a nonunique LSM index.
@@ -4324,13 +4325,21 @@ savepoint. A seek should then fail with `SM_ERR_SCANCLOSED`.
 4. Roll back to the savepoint.
 5. Seek to the same text with a final `2` in place of `1`.
 
-The seek succeeds with `widened` set. A seek to `c` and the
-next read both report `SM_ERR_SCANCLOSED`.
+The seek succeeded with `widened` set. `idx_scan_seek()` leaves
+the cursor in place when the shortened bound matches the start of
+the last key, and did not ask sm1 first if the cursor was closed.
+For the same reason, a seek back, or one of a cursor that had
+given its end, gave `SM_ERR_INVALID` on a closed cursor.
 
-[`idx_scan_seek()`](sm/sm2/src/rel/index.cc) returns early
-when the shortened bound matches the start of the last key.
-Check the cursor state before this return. Keep the cursor
-in place when it is still open.
+**Fix.** [`idx_scan_seek()`](sm/sm2/src/rel/index.cc) first asks
+`sm1::scan_usable()`, a new call. It has the checks that
+`sm1::scan_seek()` made, which now calls it. No host calls the
+seek yet. A step to the next entry does not change.
+
+A tree's cursor is not closed by a rollback: it holds no view.
+
+**Tests.** `test_tree_index.cc` seeks cursors that a rollback and
+a commit closed. `test_cursor.rel` does so after a rollback.
 
 ## 2. Costs to profile
 

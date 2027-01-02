@@ -826,18 +826,9 @@ int scan_seek(sm1::scan_t *c, const char *key, size_t klen, int inclusive) {
   if (check_key(key, klen) != 0) {
     return -1;
   }
-  // A cursor a rollback closed reads no more.
-  if (c->rolled_back) {
-    return set_error(sm1::SM_ERR_SCANCLOSED, rolled_back_msg);
-  }
-  // Nor does one of a transaction a rollback doomed (../XCTMGR.md §6).
-  if (c->session->active && c->session->doomed == sm1::SM_ERR_DOOMED) {
-    return xct_check_active(c->session);
-  }
-  // A failed cursor stays failed.
-  if (c->state == -1) {
-    return set_error(sm1::SM_ERR_INVALID,
-                     "the cursor failed and cannot be reused");
+  // A cursor that is closed or failed does not move.
+  if (sm1::scan_usable(c) != 0) {
+    return -1;
   }
   rocksdb::Slice target(key ? key : "", klen);
   // Refuse a target before the last key examined: the cursor
@@ -1838,6 +1829,24 @@ void sm1::scanend(sm1::scan_t *scan) {
   scan->session->scans.erase(scan);
   // Free the cursor.
   delete scan;
+}
+
+/* Whether a cursor can still move and read; see sm1.h. */
+int sm1::scan_usable(const sm1::scan_t *c) {
+  // A cursor a rollback closed reads no more.
+  if (c->rolled_back) {
+    return set_error(sm1::SM_ERR_SCANCLOSED, rolled_back_msg);
+  }
+  // Nor does one of a transaction a rollback doomed (../XCTMGR.md §6).
+  if (c->session->active && c->session->doomed == sm1::SM_ERR_DOOMED) {
+    return xct_check_active(c->session);
+  }
+  // A failed cursor stays failed.
+  if (c->state == -1) {
+    return set_error(sm1::SM_ERR_INVALID,
+                     "the cursor failed and cannot be reused");
+  }
+  return 0;
 }
 
 /* Whether a rollback to a savepoint closed the cursor. */

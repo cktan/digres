@@ -2,7 +2,7 @@
 # an entry at a time, a rollback to a savepoint set before it opened
 # closes it with ERR_SCANCLOSED, one opened before the savepoint goes
 # on, and the transaction's end ends what is still open. A seek moves a
-# cursor forward only.
+# cursor forward only, and fails on a closed one.
 
 (def test-dir (string (or (os/getenv "REL_TMP") "/tmp") "/sm_rel_test_cursor"))
 (rm-rf test-dir)
@@ -91,6 +91,27 @@
       (assert-err :err-invalid (cursor-seek c :ge [2]))
       (assert-err :err-invalid (cursor-seek c :ge [5]))
       (cursor-close c))
+(commit)
+
+# 7. A cursor of an LSM index on texts of 9,000 bytes reads the first. A
+#    rollback to a savepoint set before it opened closes it. A seek to the
+#    second text, whose key is cut to the same bytes, fails then with
+#    ERR_SCANCLOSED, as one to "c" and one back to "a" do.
+(begin :rc)
+    (table-create w (columns (s :text)))
+    (index-create w_lsm (table w) (key (s :asc)))
+    (def long (string/repeat "b" 8999))
+    (insert w [(string long "1")])
+    (insert w [(string long "2")])
+(commit)
+(begin :rc)
+    (def sp (savepoint))
+    (def c (idx-open w_lsm))
+    (cursor-next c)
+    (rollback sp)
+    (each to [(string long "2") "c" "a"]
+      (assert-err :err-scanclosed (cursor-seek c :ge [to])))
+    (cursor-close c)
 (commit)
 
 (db-close)

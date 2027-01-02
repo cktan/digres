@@ -1038,8 +1038,9 @@ int sm_idx_scannxt(sm_idx_scan_t* scan, uint64_t* id, bool* cut,
  * SM_ERR_INVALID, with the cursor left where it is, for a lo before
  * the cursor's start or its last seek's lo, for one that is not past
  * the last entry sm_idx_scannxt returned, and once that has returned
- * 1. A lo too long to encode gives entries before it too, and
- * *widened, if widened is not NULL, says so: recheck what it gives.
+ * 1. SM_ERR_SCANCLOSED if an LSM index's cursor is closed. A lo too
+ * long to encode gives entries before it too, and *widened, if widened
+ * is not NULL, says so: recheck what it gives.
  */
 int sm_idx_scan_seek(sm_idx_scan_t* scan, const sm_bound_t* lo,
                      bool* widened);

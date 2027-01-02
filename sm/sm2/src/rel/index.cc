@@ -1350,31 +1350,37 @@ int idx_entry_cols(const index_t *ix, std::string_view key, bool cut,
 
 /*
  * Move a cursor forward to lower bound lo; see sm2.h.
- * 1. Refuse a cursor that has given its end. An LSM Index's may have
+ * 1. Refuse an LSM Index's cursor that is closed, or failed. Later steps
+ *    answer without sm1, which would say so.
+ * 2. Refuse a cursor that has given its end. An LSM Index's may have
  *    passed entries it does not see there, so it cannot tell a move back.
- * 2. Encode lo.
- * 3. Refuse a lo before the last seek's.
- * 4. A lo cut to what the last entry's key begins with may be past that
+ * 3. Encode lo.
+ * 4. Refuse a lo before the last seek's.
+ * 5. A lo cut to what the last entry's key begins with may be past that
  *    entry: the cursor stays, as its next entry is the first that may be
  *    at or after lo.
- * 5. Refuse a lo not past the last entry, or before the cursor's start.
+ * 6. Refuse a lo not past the last entry, or before the cursor's start.
  *    sm1 checks an LSM Index's start. A tree's `from` is never before its
  *    start, where the range it told SSI of begins.
- * 6. Move.
+ * 7. Move.
  */
 int idx_scan_seek(index_scan_t *scan, const bound_t &lo, bool *widened) {
   // 1.
+  if (scan->scan && sm1::scan_usable(scan->scan) != 0) {
+    return -1;
+  }
+  // 2.
   if (scan->ended) {
     return sm1::seterr(sm1::SM_ERR_INVALID,
                        "index: a seek of a cursor at its end");
   }
-  // 2.
+  // 3.
   std::string start;
   bool wide = false;
   if (lower_key(scan->index, lo, start, wide) != 0) {
     return -1;
   }
-  // 3. and 4.
+  // 4. and 5.
   bool back = start < scan->sought;
   if (!back && wide && scan->key.starts_with(start)) {
     if (widened) {
@@ -1382,14 +1388,14 @@ int idx_scan_seek(index_scan_t *scan, const bound_t &lo, bool *widened) {
     }
     return 0;
   }
-  // 5.
+  // 6.
   back |= !scan->key.empty() && start <= scan->key;
   back |= scan->cursor && start < scan->cursor->from;
   if (back) {
     return sm1::seterr(sm1::SM_ERR_INVALID,
                        "index: a seek moves a cursor forward only");
   }
-  // 6.
+  // 7.
   if (scan->cursor) {
     tree::cursor_seek(*scan->cursor, start, true);
   } else if (sm1::scan_seek(scan->scan, start, 1) != 0) {

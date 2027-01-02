@@ -1815,6 +1815,9 @@ Errors: `SM_ERR_INVALID`, which leaves the cursor where it is:
   an exclusive one is.
 - `sm_idx_scannxt` has returned 1, the end.
 
+`SM_ERR_SCANCLOSED`: a rollback or the transaction's end closed
+an LSM index's cursor. Every seek on it fails so.
+
 ### `sm_idx_scan_key`
 
 ```cpp

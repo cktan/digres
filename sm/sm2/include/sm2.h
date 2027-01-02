@@ -1526,6 +1526,8 @@ std::string_view idx_scan_row(const index_scan_t* scan);
  * - lo is not past the last entry idx_scannxt returned: an inclusive lo
  *   that equals its columns is not;
  * - idx_scannxt has returned 1, the end.
+ * On an LSM Index's cursor that a rollback or the transaction's end
+ * closed, each seek fails with SM_ERR_SCANCLOSED.
  * A lo cut to fit gives entries before it too: widened is then set, as
  * idx_scan's is, and the caller rechecks what it gets.
  */

@@ -1678,6 +1678,15 @@ void scanend(scan_t* scan);
 bool scan_rolled_back(const scan_t* scan);
 
 /*
+ * 0 if the cursor can still move and read, its end reached or not. Else
+ * -1, with the error that scan_seek() gives: SM_ERR_SCANCLOSED if a
+ * rollback or the transaction's end closed it, SM_ERR_DOOMED if the
+ * transaction can only be aborted, SM_ERR_INVALID if it failed. For a
+ * caller that answers a seek by itself.
+ */
+int scan_usable(const scan_t* scan);
+
+/*
  * CHAINED KEYS (../ROWSTORE.md), in a store sm1::mkstore made chained.
  *
  * A chained key keeps its newest version under the plain key and

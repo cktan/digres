@@ -1120,7 +1120,8 @@ Moves the cursor forward, to the first entry at or after `lo`, or
 past it. Returns true if `lo` was cut to fit, so that entries
 before it can come, else false. Fails with `ERR_INVALID`, and
 leaves the cursor where it is, if that is a move back, or if
-`cursor-next` has returned nil
+`cursor-next` has returned nil. Fails with `ERR_SCANCLOSED` on a
+cursor of an LSM index that is closed
 ([`../SM_API.md`](../SM_API.md#sm_idx_scan_seek)).
 
 ### `(cursor-close c)`

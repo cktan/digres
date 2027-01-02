@@ -326,6 +326,75 @@ TEST_CASE("an index cursor seeks forward only, whatever the index's kind") {
   }
 }
 
+TEST_CASE("a seek of an LSM index's cursor that is closed says so") {
+  // Verify every seek of a closed cursor fails with SM_ERR_SCANCLOSED: one
+  // that would leave it in place, one back, and one at its end too
+  // (../../../ISSUE.md, 1.133).
+  // 1. Insert two texts of 9,000 bytes that differ in the last, so that
+  //    their keys are cut to the same bytes, and "c". Commit.
+  // 2. Set a savepoint, open two cursors, read one entry of the first, and
+  //    the second to its end.
+  // 3. Close them by a rollback to the savepoint, and then, in another
+  //    transaction, by its commit.
+  // 4. Seek the first to the second long text, to "c" and back to "a", and
+  //    the second to "c": each fails so, as the next read does.
+  db_t db;
+  sm1::session_t *s = db.open();
+  const std::vector<sm2::key_column_t> cols = {
+      {&sm2::type_text, -1, nullptr, false, false}};
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  sm2::index_t *ix = open_kind(db, s, cols, false, 1, false);
+  bool nn[1] = {false};
+  const std::string texts[] = {sm2::make_varlena(std::string(8999, 'b') + '1'),
+                               sm2::make_varlena(std::string(8999, 'b') + '2'),
+                               sm2::make_varlena("c"), sm2::make_varlena("a")};
+  for (size_t i = 0; i < 3; i++) {
+    sm2::datum_t d[1] = {sm2::datum_from_ptr(texts[i].data())};
+    REQUIRE(sm2::idx_insert(ix, d, nn, sm2::id_key(i + 1), {}, {}) == 0);
+  }
+  REQUIRE(sm1::commit(s) == 0);
+  for (bool by_rollback : {true, false}) {
+    CAPTURE(by_rollback);
+    REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+    int mark = sm1::savepoint(s);
+    REQUIRE(mark > 0);
+    sm2::index_scan_t *first = nullptr;
+    sm2::index_scan_t *ended = nullptr;
+    REQUIRE(sm2::idx_scan(ix, nullptr, nullptr, first) == 0);
+    REQUIRE(sm2::idx_scan(ix, nullptr, nullptr, ended) == 0);
+    uint64_t id;
+    bool cut;
+    std::string_view value;
+    REQUIRE(sm2::idx_scannxt(first, id, cut, value) == 0);
+    CHECK(id == 1);
+    for (int i = 0; i < 4; i++) {
+      REQUIRE(sm2::idx_scannxt(ended, id, cut, value) == (i < 3 ? 0 : 1));
+    }
+    REQUIRE((by_rollback ? sm1::rollback(s, mark) : sm1::commit(s)) == 0);
+    auto closed = [&](sm2::index_scan_t *scan, const std::string &to) {
+      sm2::datum_t at[1] = {sm2::datum_from_ptr(to.data())};
+      bool widened = false;
+      sm1::reseterr();
+      CHECK(sm2::idx_scan_seek(scan, sm2::bound_t{at, nn, true}, &widened) ==
+            -1);
+      CHECK(!widened);
+      CHECK_MESSAGE(sm1::errnum() == sm1::SM_ERR_SCANCLOSED, sm1::errmsg());
+    };
+    closed(first, texts[1]);
+    closed(first, texts[2]);
+    closed(first, texts[3]);
+    closed(ended, texts[2]);
+    CHECK(sm2::idx_scannxt(first, id, cut, value) == -1);
+    CHECK(sm1::errnum() == sm1::SM_ERR_SCANCLOSED);
+    sm2::idx_scanend(first);
+    sm2::idx_scanend(ended);
+    if (by_rollback) {
+      REQUIRE(sm1::commit(s) == 0);
+    }
+  }
+  sm2::idx_close(ix);
+}
+
 TEST_CASE("an index cursor's seek says when its bound was cut") {
   // Verify a seek to a text too long for a key sets widened, and skips
   // no entry at or after it, in both kinds of index.
