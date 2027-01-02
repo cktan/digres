@@ -111,6 +111,11 @@ pipeline, `TY_VEC_NOTVALID` out of it.
    keys, first find the group of each live row (see below).
    For columns, see "The rows that pass" below.
 
+The flags of a column with `live` merged in are made once before
+the filter, and once after it. The filter, the calcs and the
+aggregates that read the column share them. A batch of these
+allocates no memory.
+
 An error in step 4 or 6 ends the execution with ty's error of the
 lowest failing row, as PostgreSQL raises the first.
 

@@ -8,9 +8,6 @@ API changes in 7.9–7.15 and tests in 8.5–8.9.
 
 - **Spill files.** `pack()` and `reader_next()` copy one field
   at a time. Measure the cost of copying by column instead.
-- **Batch processing.** `run_filter()` and `run_calcs()` allocate
-  argument lists for each batch. `aggregate_batch()` merges the
-  same flags for each aggregate that reads a column.
 
 ## API
 

@@ -64,6 +64,7 @@ struct column_t {
   const uint8_t *flags = nullptr; /* the column's own, or nullptr */
   std::vector<uint8_t, align16_alloc_t<uint8_t>> flat; /* a dictionary's rows */
   std::vector<uint8_t> merged; /* live and flags together */
+  uint64_t merged_at = 0;      /* the live_gen that merged is of */
 };
 
 } // namespace
@@ -90,6 +91,8 @@ struct fx_exec_t {
   fx_batch_t batch;
   std::vector<column_t> cols;
   std::vector<uint8_t> live;
+  uint64_t live_gen = 0;      /* counts the changes of live */
+  std::vector<ty_arg_t> args; /* of the program being run */
   std::vector<agg_state_t> aggs;
   std::vector<std::vector<uint8_t, align16_alloc_t<uint8_t>>>
       out_values; /* a column's, or an aggregate's */
@@ -418,9 +421,13 @@ int load_column(fx_exec_t &x, int32_t c) {
   return rc;
 }
 
-/* Make column c's merged flags: its own, and NOTVALID where a row is out. */
+/* Column c's merged flags: its own, and NOTVALID where a row is out. They are
+ * made once for each state of live. */
 const uint8_t *merge_flags(fx_exec_t &x, int32_t c) {
   column_t &col = x.cols[c];
+  if (col.merged_at == x.live_gen)
+    return col.merged.data();
+  col.merged_at = x.live_gen;
   memcpy(col.merged.data(), x.live.data(), x.batch.n);
   if (col.flags)
     ty_bitor_vec(x.batch.n, col.merged.data(), col.flags, nullptr);
@@ -436,15 +443,15 @@ int run_filter(fx_exec_t &x, uint32_t nlive) {
   if (0 == nlive)
     return 0;
   const size_t np = x.plan.filter_cols.size();
-  std::vector<ty_arg_t> args(np);
+  x.args.resize(np);
   for (size_t k = 0; k < np; ++k) {
     const int32_t c = x.plan.filter_cols[k];
-    args[k] = {x.cols[c].values, merge_flags(x, c)};
+    x.args[k] = {x.cols[c].values, merge_flags(x, c)};
   }
   ty_result_t res{};
   // A row not live is NOTVALID in the flags, so it is not computed and its
   // error is not raised.
-  if (0 != ty_run(x.run, x.batch.n, args.data(), &res))
+  if (0 != ty_run(x.run, x.batch.n, x.args.data(), &res))
     return fx_error_from_ty();
   const uint8_t *rv = static_cast<const uint8_t *>(res.values);
   const uint8_t *rf = res.flags;
@@ -455,6 +462,7 @@ int run_filter(fx_exec_t &x, uint32_t nlive) {
     if ((rf && (rf[r] & TY_VEC_SKIP)) || 0 == rv[r])
       x.live[r] = TY_VEC_NOTVALID;
   }
+  ++x.live_gen;
   x.stats.rows_removed += nlive - count_live(x.live.data(), x.batch.n);
   return 0;
 }
@@ -482,15 +490,15 @@ int run_calcs(fx_exec_t &x) {
       continue;
     }
     const fx_calc_t &calc = x.plan.calcs[k];
-    std::vector<ty_arg_t> args(calc.cols.size());
+    x.args.resize(calc.cols.size());
     for (size_t j = 0; j < calc.cols.size(); ++j) {
       const int32_t c = calc.cols[j];
-      args[j] = {x.cols[c].values, merge_flags(x, c)};
+      x.args[j] = {x.cols[c].values, merge_flags(x, c)};
     }
     ty_result_t res{};
     // A row not live is NOTVALID in the flags, so it is not computed and its
     // error is not raised.
-    if (0 != ty_run(x.calc_run[k], x.batch.n, args.data(), &res))
+    if (0 != ty_run(x.calc_run[k], x.batch.n, x.args.data(), &res))
       return fx_error_from_ty();
     // The run owns the result until its next run: this batch's.
     col.values = res.values;
@@ -524,6 +532,7 @@ int pull_batch(fx_exec_t &x) {
  * 0, or -1 with the error set. */
 int prepare_batch(fx_exec_t &x) {
   uint32_t nlive = x.batch.n;
+  ++x.live_gen;
   if (x.batch.dead) {
     memcpy(x.live.data(), x.batch.dead, x.batch.n);
     nlive = count_live(x.live.data(), x.batch.n);

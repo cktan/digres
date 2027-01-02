@@ -147,6 +147,71 @@ TEST_CASE("fx: aggregates and nulls") {
   fx_close(x);
 }
 
+// Verify that several readers of one column each see the rows of their batch
+// that are live at that point: its flags are merged once for them all
+// (ISSUE.md 2.45).
+// 1. Make batches of one size: dead rows and nulls, neither, every row
+//    dropped by the filter, and nulls in other rows.
+// 2. Run five aggregates of a column and two of a calc of it, with a filter
+//    of the same column and with none.
+// 3. Confirm the results are those of a loop over the rows.
+TEST_CASE("fx: a column that is read many times") {
+  struct rows_t {
+    std::vector<int32_t> x;
+    std::vector<uint32_t> nulls;
+    std::vector<uint8_t> dead;
+  };
+  // 1.
+  const std::vector<rows_t> batches = {
+      {{1, 60, 3, 70, 5, 6}, {0, 3}, {0, 0, 1, 0, 0, 1}},
+      {{11, 12, 80, 14, 90, 16}, {}, {}},
+      {{100, 101, 102, 103, 104, 105}, {}, {}},
+      {{21, 22, 23, 24, 25, 99}, {2, 5}, {}}};
+  // 2.
+  for (const bool filtered : {false, true}) {
+    INFO("filtered ", filtered);
+    const std::string text =
+        std::string("(plan [x:i32] (calc y (add.i32.vs x 1)) ") +
+        (filtered ? "(filter (cmp.lt.i32.vs x 50)) " : "") +
+        "(agg (count) (count x) (sum x) (min x) (max x) (count y) (sum y)))";
+    fx_plan_t plan;
+    REQUIRE(0 == fx_plan_compile(text.data(), text.size(), plan));
+    mem_source_t src;
+    int64_t rows = 0, count = 0, sum = 0;
+    int32_t lo = INT32_MAX, hi = INT32_MIN;
+    for (const rows_t &b : batches) {
+      src.batches.push_back(batch_of({col_of(b.x, b.nulls)}, b.dead));
+      for (uint32_t r = 0; r < b.x.size(); ++r) {
+        const bool null =
+            std::find(b.nulls.begin(), b.nulls.end(), r) != b.nulls.end();
+        if ((!b.dead.empty() && b.dead[r]) ||
+            (filtered && (null || b.x[r] >= 50)))
+          continue;
+        ++rows;
+        if (null)
+          continue;
+        ++count;
+        sum += b.x[r];
+        lo = std::min(lo, b.x[r]);
+        hi = std::max(hi, b.x[r]);
+      }
+    }
+    // 3.
+    fx_exec_t *x;
+    fx_result_t r;
+    REQUIRE(0 == fx_open(plan, mem_src(src), x));
+    REQUIRE(0 == fx_next(x, r));
+    CHECK(rows == result_at<int64_t>(r.cols[0], 0));
+    CHECK(count == result_at<int64_t>(r.cols[1], 0));
+    CHECK(sum == result_at<int64_t>(r.cols[2], 0));
+    CHECK(lo == result_at<int32_t>(r.cols[3], 0));
+    CHECK(hi == result_at<int32_t>(r.cols[4], 0));
+    CHECK(count == result_at<int64_t>(r.cols[5], 0));
+    CHECK(sum + count == result_at<int64_t>(r.cols[6], 0));
+    fx_close(x);
+  }
+}
+
 // Verify min and max of floats put NaN above every number.
 // 1. Aggregate a double column with a NaN in it.
 // 2. Confirm min is the least number and max is NaN.

@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <new>
+#include <string>
 #include <vector>
 
 #include "doctest.h"
@@ -31,6 +32,8 @@ thread_local long blocks = 0;
 /* The bytes of those blocks, and the most they have been. */
 thread_local long bytes = 0;
 thread_local long peak = 0;
+/* The allocations made, freed since or not. */
+thread_local long takes = 0;
 
 /* Count an allocation of n bytes, and make it, or fail if it is its turn. */
 void *take(std::size_t n) {
@@ -44,6 +47,7 @@ void *take(std::size_t n) {
   if (nullptr == p)
     throw std::bad_alloc();
   ++blocks;
+  ++takes;
   bytes += static_cast<long>(malloc_usable_size(p));
   peak = std::max(peak, bytes);
   return p;
@@ -274,4 +278,29 @@ TEST_CASE("nomem: a semi or an anti join of a hot key keeps one row") {
       CHECK(0 == fake.live());
     }
   }
+}
+
+// Verify that a batch of a filter, a calc and aggregates allocates nothing
+// once the plan runs (ISSUE.md 2.45).
+// 1. Run the plan over 10 batches of 50 rows, and over 100.
+// 2. Confirm both made the same number of allocations.
+TEST_CASE("nomem: a batch makes no allocation") {
+  const std::string text =
+      "(plan [k:i64 v:i64] (calc w (add.i64.vs v 1)) "
+      "(filter (cmp.lt.i64.vs k 5)) (agg (count) (min w) (max v)))";
+  long made[2];
+  for (int i = 0; i < 2; ++i) {
+    // 1.
+    fx_plan_t plan;
+    REQUIRE(0 == fx_plan_compile(text.data(), text.size(), plan));
+    mem_source_t src = rows_of(0 == i ? 500 : 5000, 10);
+    fx_exec_t *x = nullptr;
+    REQUIRE(0 == fx_open(plan, mem_src(src), x));
+    const long before = takes;
+    CHECK(1 == count_rows(x, fx_next));
+    made[i] = takes - before;
+    fx_close(x);
+  }
+  // 2.
+  CHECK(made[0] == made[1]);
 }

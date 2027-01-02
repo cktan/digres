@@ -6240,15 +6240,35 @@ joins to fx. sm and mvcc have no part in it.
 
 ### 2.45 fx rebuilds argument lists and repeats flag merges
 
-**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** Found by [FX_REPORT.md](FX_REPORT.md) at
+`485813cb`. `run_filter()` and `run_calcs()` in
+[`fx_exec.cc`](fx/src/fx_exec.cc) made a list of arguments for
+each batch. `aggregate_batch()` merged the flags of a column again
+for each aggregate that read it.
 
-`run_filter()` and `run_calcs()` allocate argument lists per
-batch. `aggregate_batch()` merges flags for each aggregate on the
-same column.
+**Fix.** The execution keeps one list of arguments. A column
+keeps its merged flags until the live rows change: at a new batch,
+and after the filter.
 
-**What closes it.** Measure allocation counts and CPU time for
-several aggregates on one column. Check nulls and rows that the
-filter drops.
+Measured on 200 million rows in batches of 2,048, one row in 50
+null, optimized build. The filter keeps half of the rows:
+
+| Plan | Instructions a row before | After | Allocations a batch |
+|---|--:|--:|--:|
+| `sum`, `count` of a decimal64 | 6.60 | 5.90 | 0 to 0 |
+| the same, with a filter | 23.01 | 22.23 | 1 to 0 |
+| `count`, `sum`, `min`, `max` of an int4 | 69.87 | 67.77 | 0 to 0 |
+| the same, with a filter | 59.65 | 57.47 | 1 to 0 |
+| the same, with a filter and a calc | 64.36 | 62.10 | 2 to 0 |
+
+With no null, these plans run 0.5 to 3.5% fewer instructions. The
+gain is small: most of the time is in the loops of the aggregates.
+
+**Tests.** `test_fx.cc` compares seven aggregates of one column
+and of a calc of it with a loop. It has dead rows, nulls, and a
+batch that the filter drops. `test_nomem.cc` checks that a batch
+makes no allocation. sm and mvcc have no part in it. dg's
+`fx_scan.sh` and `fx_decimal.sh` run such plans from SQL.
 
 ### 2.46 fx lacks measurements for batch size and row selection
 
