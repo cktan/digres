@@ -465,7 +465,8 @@ TEST_CASE("fx: a failing row") {
 // Verify a plan that does not fit is refused, and the source is closed
 // each time.
 // 1. Open plans that name a missing column, read a column as the wrong
-//    type, return a scalar, mix aggregates with columns, or sum an int8.
+//    type, return a scalar, mix aggregates with columns, give nothing, or sum
+//    an int8.
 // 2. Confirm each fails with its code and closes the source once.
 TEST_CASE("fx: bad plans") {
   struct bad_t {
@@ -493,6 +494,7 @@ TEST_CASE("fx: bad plans") {
   fx_plan_t both = base;
   both.out_cols = {0};
   bad.push_back({both, FX_ERR_INVALID});
+  bad.push_back({agg_plan({TY_EVAL_I32}, {}), FX_ERR_INVALID});
   bad.push_back(
       {agg_plan({TY_EVAL_I64}, {{FX_AGG_SUM, 0}}), FX_ERR_UNSUPPORTED});
 

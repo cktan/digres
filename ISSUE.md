@@ -11211,15 +11211,19 @@ if evaluated.
 
 ### 8.8 fx needs tests of source and plan diagnostics
 
-**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** Tests only. They found no bug.
 
-Source checks exist in both pipelines and joins. The plan parser
-has separate checks for each clause.
-
-**What closes it.** Check empty and oversized batches, unequal
-column lengths and missing dictionary codes. Test a second
-filter, an empty output list, an unknown clause and a
-two-argument aggregate. Check `fx_errname()` for every code.
+- **Batches**, in [`test_source.cc`](fx/test/test_source.cc): no
+  row, too many rows, a column too few, a column too short or too
+  long, no values, and a dictionary with no codes. A plan of
+  columns, a plan of aggregates, and each side of a join refuse
+  each with its message, and close each source once.
+- **Plans**, in [`test_text.cc`](fx/test/test_text.cc): a second
+  filter, an empty output list, an unknown clause, and an
+  aggregate of two columns or of none, each with its line and
+  column. `fx_open()` refuses a plan that gives nothing.
+- **Names**: a table of every code up to `FX_ERR_LAST` and its
+  name. A new code with no entry does not compile.
 
 ### 8.9 fx lacks spill depth and concurrency tests
 
