@@ -15427,3 +15427,14 @@ measures of the moves into ty, steps 458 to 464.
   own range, and no port twice until all were given.
 - **Left**: `DG_TEST_PORT` works as before (step 502).
 - **Test**: `test/free_port.sh`, a new stage.
+
+## 577. `DG_TEST_PORT` gives every server of the tests its port
+
+- **Was**: `pgregress` and the TLS checks of `server.sh` asked
+  `test/free_port.py` for a port though `DG_TEST_PORT` was set.
+  It fails where the kernel's own range starts at 20000 or below
+  (ISSUE.md, dg issue 150).
+- **Now**: `free_port.py N` gives port `DG_TEST_PORT + N` if that
+  is set. `pgregress` counts its servers from 0, and the TLS
+  server is at 5.
+- **Test**: `test/free_port.sh`, now on a range of its own.

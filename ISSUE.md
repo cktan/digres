@@ -5721,7 +5721,7 @@ before, so dg has no new test. sm and mvcc do not reach aa.
 
 ### 2.32 Clear obsolete `prev` links during compaction
 
-**Future enhancement.** Defer this work until we decide
+**In progress.** Was: defer this work until we decide
 whether to keep `prev` in CURR or in a separate record.
 The decision to keep the row reaper is independent.
 
@@ -6178,7 +6178,7 @@ filter drops.
 
 ### 2.46 fx lacks measurements for batch size and row selection
 
-**Open for profiling.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
 
 `gather_rows()` lists passing rows up to one in 16. Issue 2.28
 left the threshold unmeasured.
@@ -6397,7 +6397,7 @@ was measured.
 
 ### 2.52 ty's text search is slow on a repeated pattern
 
-**Open (P3), found 2027-01-01 in the work on issue 2.48. Measured
+**In progress (P3), found 2027-01-01 in the work on issue 2.48. Measured
 on a copy of the algorithm, not on SQL.** PostgreSQL's search has
 the same worst case.
 
@@ -6426,12 +6426,12 @@ pattern, where the table is made once.
 
 ### 2.53 sm1 keeps empty range tables after commit
 
-**In progress (P3).** Reproduced at `fed43497` after
-`93824770`.
-In [`db.h`](sm/sm1/src/db.h), `ssi_starts_t::clear()` assigns
-`{}` to a vector. With libstdc++, this keeps its capacity.
-[`ssi_precommit()`](sm/sm1/src/ssi.cc) clears the table, but
-an older snapshot can keep the node and its allocation alive.
+**Fixed 2027-01-02 (was P3).** Reproduced at `fed43497` after
+`93824770`. A SERIALIZABLE transaction finds the ranges it read
+before by a hash table, which is of no use once it commits.
+[`ssi_precommit()`](sm/sm1/src/ssi.cc) emptied the table, but the
+table kept its memory. An older snapshot keeps the committed
+transaction's node, and so kept that memory too.
 
 1. Keep a SERIALIZABLE writer open.
 2. Commit another writer on a different key.
@@ -6443,9 +6443,18 @@ Each reader kept 384 KiB, or 7.5 MiB in all. The same space
 stayed allocated with `ssi_max_entries` set to 12,000.
 Cleanup freed it after the first writer committed.
 
-**What closes it.** Release the slot storage at commit.
-Check that the ranges still detect conflicts while the older
-transaction remains open.
+**Cause.** `ssi_starts_t::clear()` in [`db.h`](sm/sm1/src/db.h)
+assigned `{}` to a vector. That assigns an empty list, and keeps
+the capacity.
+
+**Fix.** `clear()` swaps the vector with an empty one, which
+frees the slots.
+
+**Test.** `sm/sm1/test/test_ssi.cc`, "a commit frees the table of
+a transaction's ranges". The committed reader holds no slot, and
+held 2,048 before the fix. Its ranges still fail the older
+transaction, which writes in one of them. rel and dg have no new
+test: SQL cannot show this memory.
 
 ## 3. digres: known issues
 
@@ -10420,24 +10429,31 @@ tests that use the two functions run them.
 
 ### dg issue 150: the port override cannot start all test stages
 
-**In progress (P3).** Reproduced at `fed43497` after
-`619b1fba`.
-When the kernel assigns ports starting at 20000 or below,
-[`free_port.py`](dg/test/free_port.py) exits and tells the
-user to set `DG_TEST_PORT`. Two stages still call it with
-the override set.
+**Fixed 2027-01-02 (was P3).** Reproduced at `fed43497` after
+`619b1fba`. When the kernel assigns ports starting at 20000 or
+below, [`free_port.py`](dg/test/free_port.py) exits and tells the
+user to set `DG_TEST_PORT`. Two stages still called it with the
+override set: `pgregress`, and the TLS checks of `server.sh`.
 
 1. Set `DG_TEST_PORT=15432`.
 2. Stub `kernel_first()` to return 20000.
 3. Construct a [`pgregress`](dg/test/pgregress/pgregress.py)
    server. It exits with the same advice before startup.
 
-The [port test](dg/test/free_port.sh) also asks for 200
-distinct ports even when the range has fewer than 200.
+The [port test](dg/test/free_port.sh) also asked for 200
+distinct ports even when the range had fewer than 200.
 
-**What closes it.** Use the stage's assigned ports for
-parallel regression servers. Test the allocator with a
-controlled range when the host has too few ports.
+**Fix.** A caller of `free_port.py` says which server of its test
+it is. With `DG_TEST_PORT` set, server N gets port
+`DG_TEST_PORT + N`. So the servers of `pgregress` take the
+stage's ports from 0 on, and the TLS server takes the one at 5,
+after those of the four groups. `duck.sh` does so too.
+
+**Test.** `dg/test/free_port.sh` sets a range of 1,000 ports of
+its own. It also checks a range with no port, with and without
+`DG_TEST_PORT`, and the port of a `pgregress` server.
+dg's whole suite passed with `DG_TEST_PORT=15432` and a stub that
+shows a kernel range from 20000.
 
 ## 4. RocksDB: known issues
 
@@ -10729,7 +10745,7 @@ with `sm_row_scan_rebound()`.
 
 ### 7.2 sm exposes test controls and unused settings to hosts
 
-**Open proposal.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 `sm.h` exports test calls such as `sm_set_qa_nowait()`. Hosts set
 options in separate calls before opening a database.

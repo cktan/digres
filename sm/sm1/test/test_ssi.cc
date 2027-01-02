@@ -953,6 +953,59 @@ TEST_CASE("more ranges than the table of them holds are all tracked") {
   REQUIRE(sm1::abort(f.a) == 0);
 }
 
+TEST_CASE("a commit frees the table of a transaction's ranges") {
+  // Verify that a committed reader, kept for an older transaction, holds no
+  // memory to find its ranges by, and that they still make conflicts
+  // (ISSUE.md 2.53).
+  // 1. a begins, and stays open: the nodes of those after it are kept.
+  // 2. b reads the store, and 1,000 ranges more, and writes x. Its table has
+  //    a slot for each.
+  // 3. b commits: its table has none, and its ranges are all there.
+  // 4. a writes yy, in the range that b scanned. a also read y before c,
+  //    which committed before b, wrote it: b -> a -> c, and a fails.
+  ssi_fixture_t f;
+  sm1_internal::db_t *db = f.a->db;
+  const auto slots = [&](size_t *committed) {
+    std::lock_guard<std::mutex> guard(db->ssi_mu);
+    size_t n = 0;
+    for (const auto *node : db->ssi_nodes) {
+      n += node->closed.slots();
+      *committed += node->committed;
+    }
+    return n;
+  };
+  // 1.
+  REQUIRE(sm1::begin(f.a, SER) == 0);
+  CHECK("0" == f.read(f.a, "y"));
+  // c writes y after a read it, for step 4.
+  REQUIRE(sm1::begin(f.c, SER) == 0);
+  f.write(f.c, "y", "c");
+  REQUIRE(sm1::commit(f.c) == 0);
+  // 2.
+  REQUIRE(sm1::begin(f.b, SER) == 0);
+  scan_some(f.b, f.store, "w", "z", 10);
+  for (int i = 0; i < 1000; i++) {
+    const std::string lo = std::to_string(1000 + i);
+    REQUIRE(sm1::ssi_read_range(f.b, 5000, lo.data(), lo.size(), 1, lo.data(),
+                                lo.size(), 1) == 0);
+  }
+  f.write(f.b, "x", "b");
+  size_t committed = 0;
+  CHECK(1000 <= slots(&committed));
+  CHECK(1 == committed);
+  // 3.
+  const size_t before = entries(db);
+  REQUIRE(sm1::commit(f.b) == 0);
+  committed = 0;
+  CHECK(0 == slots(&committed));
+  CHECK(2 == committed);
+  CHECK(before == entries(db));
+  CHECK(range_holds(db, 5000, "1999"));
+  // 4.
+  put(f.a, f.store, "yy", "a");
+  CHECK(sm1::SM_ERR_SERIALIZATION == finish(f.a));
+}
+
 TEST_CASE("a random history is serializable, whatever the limit") {
   // Verify that making entries coarser and merging transactions loses no
   // conflict: a lost one lets a history commit that no serial order gives.
