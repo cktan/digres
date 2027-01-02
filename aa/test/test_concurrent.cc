@@ -136,7 +136,7 @@ private:
     fresh.owner = AA_BOOTSTRAP_SUPERUSER;
     if (0 != aa_object_settled(m_session))
       return -1;
-    if (!aa_find_object(m_env, m_session, key, &o))
+    if (!aa_find_object({m_env, m_session}, key, o))
       o = fresh;
     change(&o);
     // Leave time for another's commit between the read and the change.
@@ -158,7 +158,7 @@ private:
 
     if (0 == what) {
       aa_object_t o;
-      if (!aa_find_object(m_env, m_session, key, &o))
+      if (!aa_find_object({m_env, m_session}, key, o))
         return 0;
       aa_forget_object(m_session, m_level, key);
       m_object_ops.push_back([=](model_t &m) { m.objects.erase(key); });
@@ -173,7 +173,7 @@ private:
   int make_role() {
     aa_role_t r;
 
-    if (0 != aa_new_oid(m_session, &r.oid))
+    if (0 != aa_new_oid(m_session, r.oid))
       return -1;
     r.rolname = "r" + std::to_string(r.oid);
     r.rolconnlimit = 0;
@@ -228,7 +228,7 @@ private:
           [=](model_t &mo) { mo.members[m.oid].admin_option ^= true; });
       return 0;
     }
-    if (0 != aa_new_oid(m_session, &m.oid))
+    if (0 != aa_new_oid(m_session, m.oid))
       return -1;
     m.roleid = roleid;
     m.member = member;
@@ -252,7 +252,7 @@ private:
       return 0;
     if (0 != aa_object_settled(m_session))
       return -1;
-    aa_objects_of(m_env, m_session, oid, &dependents, &dependents);
+    aa_objects_of({m_env, m_session}, oid, &dependents, &dependents);
     depends = !dependents.empty();
     for (const aa_object_t &o : dependents)
       if (0 != change_object(aa_key_t(o.dbid, o.objid),
@@ -455,10 +455,10 @@ TEST_CASE("concurrent: random commits are as in their order") {
           dangling += !model.roles.count(i.grantee);
         for (const auto &[oid, r] : model.roles)
           for (auto &w : workers)
-            stale += aa_object_mask(h.aa(), w->session(), 1, o.objid,
+            stale += aa_object_mask({h.aa(), w->session(), 1}, o.objid,
                                     AA_CLASS_RELATION, oid, ~0ULL) !=
-                     aa_object_mask(h.aa(), NULL, 1, o.objid, AA_CLASS_RELATION,
-                                    oid, ~0ULL);
+                     aa_object_mask({h.aa(), NULL, 1}, o.objid,
+                                    AA_CLASS_RELATION, oid, ~0ULL);
       }
       CHECK(0 == dangling);
       CHECK(0 == stale);

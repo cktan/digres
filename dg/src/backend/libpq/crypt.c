@@ -38,8 +38,8 @@ char *get_role_password(const char *role, const char **logdetail) {
   /* The roles are pg_global's, and which secret serves is aa's. */
   std::string secret, why;
 
-  if (!aa_role_secret(pg_global_env(), role, GetCurrentTimestamp(), &secret,
-                      &why)) {
+  if (!aa_role_secret(pg_global_env(), role, GetCurrentTimestamp(), secret,
+                      why)) {
     *logdetail = pstrdup(why.c_str());
     return NULL;
   }

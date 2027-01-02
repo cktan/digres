@@ -93,14 +93,17 @@ aa_acl_intersect(const std::vector<aa_acl_item_t> &a,
  * The ACL an object of class classid owned by owner has when it keeps
  * none, as PostgreSQL's acldefault() makes it, with no grant option.
  */
-std::vector<aa_acl_item_t> aa_acl_default(aa_oid_t classid, aa_oid_t owner) {
+std::vector<aa_acl_item_t> aa_acl_default(aa_class_t classid, aa_oid_t owner) {
   switch (classid) {
+  case AA_CLASS_RELATION:
+    return {{owner, owner, AA_ALL_RIGHTS_RELATION}};
   case AA_CLASS_NAMESPACE:
     return {{owner, owner, AA_ALL_RIGHTS_SCHEMA}};
   case AA_CLASS_DATABASE:
     return {{AA_PUBLIC, owner, AA_CREATE_TEMP | AA_CONNECT},
             {owner, owner, AA_ALL_RIGHTS_DATABASE}};
-  default:
-    return {{owner, owner, AA_ALL_RIGHTS_RELATION}};
+  case AA_CLASS_NONE:
+    break;
   }
+  return {};
 }

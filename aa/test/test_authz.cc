@@ -80,22 +80,22 @@ TEST_CASE("authz: closures") {
   make_roles(h);
 
   // 2.
-  CHECK(aa_has_privs_of_role(h.aa(), s, DB, A, B));
-  CHECK(!aa_has_privs_of_role(h.aa(), s, DB, A, C));
-  CHECK(aa_has_privs_of_role(h.aa(), s, DB, E, B));
+  CHECK(aa_has_privs_of_role({h.aa(), s, DB}, A, B));
+  CHECK(!aa_has_privs_of_role({h.aa(), s, DB}, A, C));
+  CHECK(aa_has_privs_of_role({h.aa(), s, DB}, E, B));
 
   // 3.
-  CHECK(aa_can_set_role(h.aa(), s, DB, A, C));
-  CHECK(!aa_can_set_role(h.aa(), s, DB, E, A));
-  CHECK(!aa_can_set_role(h.aa(), s, DB, E, B));
+  CHECK(aa_can_set_role({h.aa(), s, DB}, A, C));
+  CHECK(!aa_can_set_role({h.aa(), s, DB}, E, A));
+  CHECK(!aa_can_set_role({h.aa(), s, DB}, E, B));
 
   // 4.
-  CHECK(aa_is_member_of_role(h.aa(), s, DB, A, C, false));
-  CHECK(!aa_is_member_of_role(h.aa(), s, DB, C, A, false));
-  CHECK(aa_is_member_of_role(h.aa(), s, DB, S, A, false));
-  CHECK(!aa_is_member_of_role(h.aa(), s, DB, S, A, true));
-  CHECK(aa_is_superuser(h.aa(), s, S));
-  CHECK(!aa_is_superuser(h.aa(), s, A));
+  CHECK(aa_is_member_of_role({h.aa(), s, DB}, A, C, false));
+  CHECK(!aa_is_member_of_role({h.aa(), s, DB}, C, A, false));
+  CHECK(aa_is_member_of_role({h.aa(), s, DB}, S, A, false));
+  CHECK(!aa_is_member_of_role({h.aa(), s, DB}, S, A, true));
+  CHECK(aa_is_superuser({h.aa(), s}, S));
+  CHECK(!aa_is_superuser({h.aa(), s}, A));
   aa_session_free(s);
 }
 
@@ -118,17 +118,18 @@ TEST_CASE("authz: pg_database_owner") {
   aa_set_object(s, 1, db);
 
   // 2.
-  CHECK(aa_has_privs_of_role(h.aa(), s, DB, A, AA_PG_DATABASE_OWNER));
-  CHECK(!aa_has_privs_of_role(h.aa(), s, OTHER_DB, A, AA_PG_DATABASE_OWNER));
-  CHECK(!aa_has_privs_of_role(h.aa(), s, AA_NO_DATABASE, A,
+  CHECK(aa_has_privs_of_role({h.aa(), s, DB}, A, AA_PG_DATABASE_OWNER));
+  CHECK(!aa_has_privs_of_role({h.aa(), s, OTHER_DB}, A, AA_PG_DATABASE_OWNER));
+  CHECK(!aa_has_privs_of_role({h.aa(), s, AA_NO_DATABASE}, A,
                               AA_PG_DATABASE_OWNER));
-  CHECK(aa_has_privs_of_role(h.aa(), s, DB, E, AA_PG_DATABASE_OWNER));
+  CHECK(aa_has_privs_of_role({h.aa(), s, DB}, E, AA_PG_DATABASE_OWNER));
 
   // 3.
-  CHECK(aa_is_member_of_role(h.aa(), s, OTHER_DB, AA_BOOTSTRAP_SUPERUSER,
+  CHECK(aa_is_member_of_role({h.aa(), s, OTHER_DB}, AA_BOOTSTRAP_SUPERUSER,
                              AA_PG_DATABASE_OWNER, true));
-  CHECK(!aa_is_member_of_role(h.aa(), s, AA_NO_DATABASE, AA_BOOTSTRAP_SUPERUSER,
-                              AA_PG_DATABASE_OWNER, true));
+  CHECK(!aa_is_member_of_role({h.aa(), s, AA_NO_DATABASE},
+                              AA_BOOTSTRAP_SUPERUSER, AA_PG_DATABASE_OWNER,
+                              true));
   aa_session_free(s);
 }
 
@@ -149,25 +150,25 @@ TEST_CASE("authz: admin") {
   make_roles(h);
 
   // 2.
-  CHECK(aa_is_admin_of_role(h.aa(), s, DB, A, B));
-  CHECK(aa_is_admin_of_role(h.aa(), s, DB, E, B));
-  CHECK(!aa_is_admin_of_role(h.aa(), s, DB, C, B));
-  CHECK(!aa_is_admin_of_role(h.aa(), s, DB, A, A));
-  CHECK(aa_is_admin_of_role(h.aa(), s, DB, S, A));
+  CHECK(aa_is_admin_of_role({h.aa(), s, DB}, A, B));
+  CHECK(aa_is_admin_of_role({h.aa(), s, DB}, E, B));
+  CHECK(!aa_is_admin_of_role({h.aa(), s, DB}, C, B));
+  CHECK(!aa_is_admin_of_role({h.aa(), s, DB}, A, A));
+  CHECK(aa_is_admin_of_role({h.aa(), s, DB}, S, A));
 
   // 3.
-  CHECK(A == aa_select_best_admin(h.aa(), s, DB, E, B));
-  CHECK(A == aa_select_best_admin(h.aa(), s, DB, A, B));
-  CHECK(0 == aa_select_best_admin(h.aa(), s, DB, C, B));
+  CHECK(A == aa_select_best_admin({h.aa(), s, DB}, E, B));
+  CHECK(A == aa_select_best_admin({h.aa(), s, DB}, A, B));
+  CHECK(0 == aa_select_best_admin({h.aa(), s, DB}, C, B));
 
   // 4.
   aa_put_member(s, 1, grant(16503, B, E, false, false, true));
-  CHECK(E == aa_select_best_admin(h.aa(), s, DB, E, B));
+  CHECK(E == aa_select_best_admin({h.aa(), s, DB}, E, B));
 
   // 5.
   aa_put_member(s, 1, grant(16504, B, C, false, false, true));
-  CHECK(aa_is_admin_of_role(h.aa(), s, DB, C, B));
-  CHECK(!aa_is_admin_of_role(h.aa(), s, DB, B, B));
+  CHECK(aa_is_admin_of_role({h.aa(), s, DB}, C, B));
+  CHECK(!aa_is_admin_of_role({h.aa(), s, DB}, B, B));
   aa_session_free(s);
 }
 
@@ -193,19 +194,19 @@ TEST_CASE("authz: acl mask") {
 
   // 2.
   CHECK((AA_SELECT | AA_UPDATE) ==
-        aa_acl_mask(h.aa(), s, DB, acl, 3, A, C,
+        aa_acl_mask({h.aa(), s, DB}, acl, 3, A, C,
                     AA_SELECT | AA_UPDATE | AA_DELETE, false));
   CHECK(AA_DELETE ==
-        aa_acl_mask(h.aa(), s, DB, acl, 3, C, C, AA_DELETE, false));
-  CHECK(0 !=
-        aa_acl_mask(h.aa(), s, DB, acl, 3, A, C, AA_SELECT | AA_DELETE, true));
+        aa_acl_mask({h.aa(), s, DB}, acl, 3, C, C, AA_DELETE, false));
+  CHECK(0 != aa_acl_mask({h.aa(), s, DB}, acl, 3, A, C, AA_SELECT | AA_DELETE,
+                         true));
 
   // 3.
-  CHECK(upd_go == aa_acl_mask(h.aa(), s, DB, acl, 3, A, C, upd_go, false));
-  CHECK(0 == aa_acl_mask(h.aa(), s, DB, acl, 3, B, C, del_go, false));
+  CHECK(upd_go == aa_acl_mask({h.aa(), s, DB}, acl, 3, A, C, upd_go, false));
+  CHECK(0 == aa_acl_mask({h.aa(), s, DB}, acl, 3, B, C, del_go, false));
 
   // 4.
-  CHECK(del_go == aa_acl_mask(h.aa(), s, DB, acl, 3, E, A, del_go, false));
+  CHECK(del_go == aa_acl_mask({h.aa(), s, DB}, acl, 3, E, A, del_go, false));
   CHECK(0 == aa_acl_mask_direct(acl, 3, A, C, AA_UPDATE, false));
   CHECK(AA_UPDATE == aa_acl_mask_direct(acl, 3, B, C, AA_UPDATE, false));
   CHECK(del_go == aa_acl_mask_direct(acl, 3, C, C, del_go, false));
@@ -230,21 +231,21 @@ TEST_CASE("authz: best grantor") {
       {B, C, AA_UPDATE | AA_SELECT | ((AA_UPDATE | AA_SELECT) << 32)}};
 
   // 2.
-  aa_select_best_grantor(h.aa(), s, DB, C, AA_DELETE, acl, 1, C, &grantor, &go);
+  aa_select_best_grantor({h.aa(), s, DB}, C, AA_DELETE, acl, 1, C, grantor, go);
   CHECK(C == grantor);
   CHECK((AA_DELETE << 32) == go);
-  aa_select_best_grantor(h.aa(), s, DB, S, AA_DELETE, acl, 1, C, &grantor, &go);
+  aa_select_best_grantor({h.aa(), s, DB}, S, AA_DELETE, acl, 1, C, grantor, go);
   CHECK(C == grantor);
 
   // 3.
-  aa_select_best_grantor(h.aa(), s, DB, A, AA_UPDATE, acl, 1, C, &grantor, &go);
+  aa_select_best_grantor({h.aa(), s, DB}, A, AA_UPDATE, acl, 1, C, grantor, go);
   CHECK(B == grantor);
   CHECK((AA_UPDATE << 32) == go);
-  aa_select_best_grantor(h.aa(), s, DB, A, AA_DELETE, acl, 1, C, &grantor, &go);
+  aa_select_best_grantor({h.aa(), s, DB}, A, AA_DELETE, acl, 1, C, grantor, go);
   CHECK(A == grantor);
   CHECK(0 == go);
-  aa_select_best_grantor(h.aa(), s, DB, A, AA_UPDATE | AA_DELETE, acl, 1, C,
-                         &grantor, &go);
+  aa_select_best_grantor({h.aa(), s, DB}, A, AA_UPDATE | AA_DELETE, acl, 1, C,
+                         grantor, go);
   CHECK(B == grantor);
   CHECK((AA_UPDATE << 32) == go);
   aa_session_free(s);
@@ -263,7 +264,7 @@ TEST_CASE("authz: connect") {
 
   // 1.
   make_roles(h);
-  CHECK(aa_connect_okay(h.aa(), s, DB, A, &why));
+  CHECK(aa_connect_okay({h.aa(), s, DB}, A, why));
 
   // 2.
   db.dbid = DB;
@@ -274,10 +275,10 @@ TEST_CASE("authz: connect") {
   aa_set_object(s, 1, db);
 
   // 3.
-  CHECK(aa_connect_okay(h.aa(), s, DB, A, &why));
-  CHECK(!aa_connect_okay(h.aa(), s, DB, C, &why));
+  CHECK(aa_connect_okay({h.aa(), s, DB}, A, why));
+  CHECK(!aa_connect_okay({h.aa(), s, DB}, C, why));
   CHECK(std::string("has no CONNECT privilege on database") == why);
-  CHECK(aa_connect_okay(h.aa(), s, DB, S, &why));
+  CHECK(aa_connect_okay({h.aa(), s, DB}, S, why));
   aa_session_free(s);
 }
 
@@ -298,22 +299,22 @@ TEST_CASE("authz: caches go stale") {
   aa_object_t db;
 
   // 1.
-  CHECK(aa_has_privs_of_role(h.aa(), s1, DB, A, B));
-  CHECK(!aa_has_privs_of_role(h.aa(), s1, DB, E, AA_PG_DATABASE_OWNER));
+  CHECK(aa_has_privs_of_role({h.aa(), s1, DB}, A, B));
+  CHECK(!aa_has_privs_of_role({h.aa(), s1, DB}, E, AA_PG_DATABASE_OWNER));
 
   // 2.
   aa_delete_member(s1, 1, 16500);
-  CHECK(!aa_has_privs_of_role(h.aa(), s1, DB, A, B));
+  CHECK(!aa_has_privs_of_role({h.aa(), s1, DB}, A, B));
 
   // 3.
   REQUIRE(0 == aa_abort(s1));
-  CHECK(aa_has_privs_of_role(h.aa(), s1, DB, A, B));
+  CHECK(aa_has_privs_of_role({h.aa(), s1, DB}, A, B));
 
   // 4.
   aa_delete_member(s2, 1, 16500);
   REQUIRE(0 == aa_commit(s2));
-  CHECK(!aa_has_privs_of_role(h.aa(), s1, DB, A, B));
-  CHECK(!aa_has_privs_of_role(h.aa(), s1, DB, E, AA_PG_DATABASE_OWNER));
+  CHECK(!aa_has_privs_of_role({h.aa(), s1, DB}, A, B));
+  CHECK(!aa_has_privs_of_role({h.aa(), s1, DB}, E, AA_PG_DATABASE_OWNER));
 
   // 5.
   db.dbid = DB;
@@ -322,7 +323,7 @@ TEST_CASE("authz: caches go stale") {
   aa_set_object(s2, 1, db);
   REQUIRE(0 == aa_commit(s2));
   REQUIRE(0 == aa_post_commit(s2));
-  CHECK(aa_has_privs_of_role(h.aa(), s1, DB, E, AA_PG_DATABASE_OWNER));
+  CHECK(aa_has_privs_of_role({h.aa(), s1, DB}, E, AA_PG_DATABASE_OWNER));
   aa_session_free(s1);
   aa_session_free(s2);
 }
@@ -345,8 +346,8 @@ TEST_CASE("authz: role caches go stale at a role's change alone") {
   aa_role_t a;
   // Whether A is a superuser, and is in B, whoever is a superuser.
   auto sees = [&](aa_session_t *s, bool super, bool in_b) {
-    return super == aa_is_superuser(h.aa(), s, A) &&
-           in_b == aa_is_member_of_role(h.aa(), s, DB, A, B, true);
+    return super == aa_is_superuser({h.aa(), s}, A) &&
+           in_b == aa_is_member_of_role({h.aa(), s, DB}, A, B, true);
   };
   auto change = [&](aa_session_t *s, int level) {
     aa_put_role(s, level, a);
@@ -406,8 +407,8 @@ TEST_CASE("authz: role caches go stale at a role's change alone") {
 //    SELECT, then for UPDATE.
 // 3. Make A owner of DB: confirm A holds every privilege of table 20001,
 //    which has no entry, and C, not its owner, none.
-// 4. Confirm C holds nothing of temporary table 30000, its owner not
-//    set; make C its owner: confirm C holds UPDATE.
+// 4. Confirm C holds nothing of table 30000, which has no entry; make it
+//    C's temporary table: confirm C holds UPDATE.
 // 5. Confirm PUBLIC's CONNECT on DB itself, which has no ACL.
 // 6. Take B's grant away in the session: confirm A's cached SELECT goes;
 //    abort, and confirm it is back.
@@ -417,7 +418,7 @@ TEST_CASE("authz: object mask") {
   make_roles(h);
   aa_session_t *s = aa_session_new(h.aa());
   aa_session_t *s2 = aa_session_new(h.aa());
-  aa_object_t t, db;
+  aa_object_t t, db, temp;
   uint64_t both = AA_SELECT | AA_UPDATE;
 
   // 1.
@@ -433,16 +434,16 @@ TEST_CASE("authz: object mask") {
 
   // 2.
   CHECK(AA_SELECT ==
-        aa_object_mask(h.aa(), s, DB, 20000, AA_CLASS_RELATION, A, both));
+        aa_object_mask({h.aa(), s, DB}, 20000, AA_CLASS_RELATION, A, both));
   CHECK(AA_SELECT ==
-        aa_object_mask(h.aa(), s, DB, 20000, AA_CLASS_RELATION, A, both));
+        aa_object_mask({h.aa(), s, DB}, 20000, AA_CLASS_RELATION, A, both));
   CHECK(AA_SELECT ==
-        aa_object_mask(h.aa(), s, DB, 20000, AA_CLASS_RELATION, E, both));
-  CHECK(AA_SELECT ==
-        aa_object_mask(h.aa(), s, DB, 20000, AA_CLASS_RELATION, C, AA_SELECT));
-  CHECK(AA_UPDATE ==
-        aa_object_mask(h.aa(), s, DB, 20000, AA_CLASS_RELATION, C, AA_UPDATE));
-  CHECK(AA_ALL_RIGHTS_RELATION == aa_object_mask(h.aa(), s, DB, 20000,
+        aa_object_mask({h.aa(), s, DB}, 20000, AA_CLASS_RELATION, E, both));
+  CHECK(AA_SELECT == aa_object_mask({h.aa(), s, DB}, 20000, AA_CLASS_RELATION,
+                                    C, AA_SELECT));
+  CHECK(AA_UPDATE == aa_object_mask({h.aa(), s, DB}, 20000, AA_CLASS_RELATION,
+                                    C, AA_UPDATE));
+  CHECK(AA_ALL_RIGHTS_RELATION == aa_object_mask({h.aa(), s, DB}, 20000,
                                                  AA_CLASS_RELATION, C,
                                                  AA_ALL_RIGHTS_RELATION));
 
@@ -452,34 +453,41 @@ TEST_CASE("authz: object mask") {
   db.owner = A;
   aa_set_object(s, 1, db);
   CHECK(both ==
-        aa_object_mask(h.aa(), s, DB, 20001, AA_CLASS_RELATION, A, both));
-  CHECK(0 == aa_object_mask(h.aa(), s, DB, 20001, AA_CLASS_RELATION, C, both));
+        aa_object_mask({h.aa(), s, DB}, 20001, AA_CLASS_RELATION, A, both));
+  CHECK(0 ==
+        aa_object_mask({h.aa(), s, DB}, 20001, AA_CLASS_RELATION, C, both));
 
   // 4.
-  CHECK(0 ==
-        aa_object_mask(h.aa(), s, DB, 30000, AA_CLASS_RELATION, C, AA_UPDATE));
-  aa_set_temp_owner(s, 1, 30000, C);
-  CHECK(AA_UPDATE ==
-        aa_object_mask(h.aa(), s, DB, 30000, AA_CLASS_RELATION, C, AA_UPDATE));
+  CHECK(0 == aa_object_mask({h.aa(), s, DB}, 30000, AA_CLASS_RELATION, C,
+                            AA_UPDATE));
+  temp = t;
+  temp.objid = 30000;
+  temp.temp = true;
+  temp.has_acl = false;
+  aa_set_object(s, 1, temp);
+  CHECK(AA_UPDATE == aa_object_mask({h.aa(), s, DB}, 30000, AA_CLASS_RELATION,
+                                    C, AA_UPDATE));
 
   // 5.
-  CHECK(AA_CONNECT == aa_object_mask(h.aa(), s, OTHER_DB, 0, AA_CLASS_DATABASE,
-                                     C, AA_CONNECT));
+  CHECK(AA_CONNECT == aa_object_mask({h.aa(), s, OTHER_DB}, 0,
+                                     AA_CLASS_DATABASE, C, AA_CONNECT));
 
   // 6.
   t.acl = aa_acl_text({{C, C, AA_ALL_RIGHTS_RELATION}});
   aa_set_object(s, 1, t);
-  CHECK(0 == aa_object_mask(h.aa(), s, DB, 20000, AA_CLASS_RELATION, A, both));
+  CHECK(0 ==
+        aa_object_mask({h.aa(), s, DB}, 20000, AA_CLASS_RELATION, A, both));
   REQUIRE(0 == aa_abort(s));
   CHECK(AA_SELECT ==
-        aa_object_mask(h.aa(), s, DB, 20000, AA_CLASS_RELATION, A, both));
+        aa_object_mask({h.aa(), s, DB}, 20000, AA_CLASS_RELATION, A, both));
 
   // 7.
   t.acl = aa_acl_text({{C, C, AA_ALL_RIGHTS_RELATION}});
   aa_set_object(s2, 1, t);
   REQUIRE(0 == aa_commit(s2));
   REQUIRE(0 == aa_post_commit(s2));
-  CHECK(0 == aa_object_mask(h.aa(), s, DB, 20000, AA_CLASS_RELATION, A, both));
+  CHECK(0 ==
+        aa_object_mask({h.aa(), s, DB}, 20000, AA_CLASS_RELATION, A, both));
   aa_session_free(s);
   aa_session_free(s2);
 }
@@ -507,40 +515,40 @@ TEST_CASE("authz: a host's object's mask, kept") {
   uint64_t all = 0;
 
   // 1.
-  CHECK(!aa_kept_mask(s, proc, 1000, A, &all));
+  CHECK(!aa_kept_mask(s, proc, 1000, A, all));
 
   // 2.
   aa_keep_mask(s, proc, 1000, A, AA_EXECUTE);
-  CHECK(aa_kept_mask(s, proc, 1000, A, &all));
+  CHECK(aa_kept_mask(s, proc, 1000, A, all));
   CHECK(AA_EXECUTE == all);
-  CHECK(!aa_kept_mask(s, proc, 1000, E, &all));
-  CHECK(!aa_kept_mask(s, AA_CLASS_RELATION, 1000, A, &all));
+  CHECK(!aa_kept_mask(s, proc, 1000, E, all));
+  CHECK(!aa_kept_mask(s, AA_CLASS_RELATION, 1000, A, all));
 
   // 3.
   aa_delete_member(s, 1, 16500);
-  CHECK(!aa_kept_mask(s, proc, 1000, A, &all));
+  CHECK(!aa_kept_mask(s, proc, 1000, A, all));
   REQUIRE(0 == aa_abort(s));
-  CHECK(!aa_kept_mask(s, proc, 1000, A, &all));
+  CHECK(!aa_kept_mask(s, proc, 1000, A, all));
   aa_keep_mask(s, proc, 1000, A, AA_EXECUTE);
-  CHECK(aa_kept_mask(s, proc, 1000, A, &all));
+  CHECK(aa_kept_mask(s, proc, 1000, A, all));
 
   // 4.
   aa_delete_member(s2, 1, 16500);
   REQUIRE(0 == aa_commit(s2));
-  CHECK(!aa_kept_mask(s, proc, 1000, A, &all));
+  CHECK(!aa_kept_mask(s, proc, 1000, A, all));
 
   // 5.
   aa_keep_mask(s, proc, 1000, A, AA_EXECUTE);
-  CHECK(aa_kept_mask(s, proc, 1000, A, &all));
+  CHECK(aa_kept_mask(s, proc, 1000, A, all));
   aa_forget_kept_masks(s);
-  CHECK(!aa_kept_mask(s, proc, 1000, A, &all));
+  CHECK(!aa_kept_mask(s, proc, 1000, A, all));
 
   // 6.
-  CHECK(!aa_kept_mask(s, proc, 1000, A, &all));
+  CHECK(!aa_kept_mask(s, proc, 1000, A, all));
   aa_put_member(s2, 1, grant(16500, B, A, true, true, true));
   REQUIRE(0 == aa_commit(s2));
   aa_keep_mask(s, proc, 1000, A, AA_EXECUTE);
-  CHECK(!aa_kept_mask(s, proc, 1000, A, &all));
+  CHECK(!aa_kept_mask(s, proc, 1000, A, all));
   aa_session_free(s);
   aa_session_free(s2);
 }
@@ -560,13 +568,13 @@ TEST_CASE("authz: set role to itself, and as a superuser") {
   for (aa_session_t *each : {s, (aa_session_t *)NULL}) {
     // 1.
     for (aa_oid_t oid : {A, B, C, E, S, 3373})
-      CHECK(aa_can_set_role(h.aa(), each, DB, oid, oid));
+      CHECK(aa_can_set_role({h.aa(), each, DB}, oid, oid));
 
     // 2.
     for (aa_oid_t oid : {A, B, C, E, 3373}) {
-      CHECK(aa_can_set_role(h.aa(), each, DB, S, oid));
-      CHECK(aa_can_set_role(h.aa(), each, DB, AA_BOOTSTRAP_SUPERUSER, oid));
-      CHECK(!aa_can_set_role(h.aa(), each, DB, oid, S));
+      CHECK(aa_can_set_role({h.aa(), each, DB}, S, oid));
+      CHECK(aa_can_set_role({h.aa(), each, DB}, AA_BOOTSTRAP_SUPERUSER, oid));
+      CHECK(!aa_can_set_role({h.aa(), each, DB}, oid, S));
     }
   }
 
@@ -574,8 +582,8 @@ TEST_CASE("authz: set role to itself, and as a superuser") {
   aa_role_t less = *find_role(*aa_roles(h.aa()), "s");
   less.rolsuper = false;
   aa_put_role(s, 1, less);
-  CHECK(!aa_can_set_role(h.aa(), s, DB, S, A));
-  CHECK(aa_can_set_role(h.aa(), s, DB, S, S));
+  CHECK(!aa_can_set_role({h.aa(), s, DB}, S, A));
+  CHECK(aa_can_set_role({h.aa(), s, DB}, S, S));
   aa_session_free(s);
 }
 
@@ -596,7 +604,7 @@ TEST_CASE("authz: a temporary object's acl") {
   const uint64_t both = AA_SELECT | AA_UPDATE;
   aa_object_t t;
   auto mask = [&](aa_session_t *of, aa_oid_t roleid) {
-    return aa_object_mask(h.aa(), of, DB, 30000, AA_CLASS_RELATION, roleid,
+    return aa_object_mask({h.aa(), of, DB}, 30000, AA_CLASS_RELATION, roleid,
                           both);
   };
 
@@ -613,8 +621,9 @@ TEST_CASE("authz: a temporary object's acl") {
   CHECK(AA_UPDATE == mask(s, A));
 
   // 2.
-  aa_set_temp_owner(s, 1, 30000, C);
-  aa_set_temp_acl(s, 1, 30000, aa_acl_text({{B, C, AA_SELECT}}));
+  t.temp = true;
+  t.acl = aa_acl_text({{B, C, AA_SELECT}});
+  aa_set_object(s, 1, t);
   CHECK(AA_SELECT == mask(s, A));
   CHECK(AA_SELECT == mask(s, E));
   CHECK(0 == mask(s, C));
@@ -624,9 +633,10 @@ TEST_CASE("authz: a temporary object's acl") {
   CHECK(AA_UPDATE == mask(NULL, A));
 
   // 4.
-  aa_set_temp_acl(s, 1, 30000, aa_acl_text({}));
+  t.acl = aa_acl_text({});
+  aa_set_object(s, 1, t);
   CHECK(0 == mask(s, A));
-  aa_forget_temp(s, 1, 30000);
+  aa_forget_object(s, 1, aa_key_t(DB, 30000));
   CHECK(AA_UPDATE == mask(s, A));
   aa_session_free(s);
   aa_session_free(s2);
@@ -669,22 +679,22 @@ TEST_CASE("authz: a role reached in two ways") {
     REQUIRE(0 == aa_commit(s));
 
     // 2.
-    CHECK(aa_has_privs_of_role(h.aa(), s, DB, A, B));
-    CHECK(aa_can_set_role(h.aa(), s, DB, A, B));
-    CHECK(aa_is_admin_of_role(h.aa(), s, DB, A, B));
-    CHECK(A == aa_select_best_admin(h.aa(), s, DB, A, B));
-    CHECK(aa_is_member_of_role(h.aa(), s, DB, A, B, false));
+    CHECK(aa_has_privs_of_role({h.aa(), s, DB}, A, B));
+    CHECK(aa_can_set_role({h.aa(), s, DB}, A, B));
+    CHECK(aa_is_admin_of_role({h.aa(), s, DB}, A, B));
+    CHECK(A == aa_select_best_admin({h.aa(), s, DB}, A, B));
+    CHECK(aa_is_member_of_role({h.aa(), s, DB}, A, B, false));
     for (const aa_member_cache_t &c : s->member_cache)
       CHECK(1 == std::count(c.roles.begin(), c.roles.end(), B));
 
     // 3.
-    CHECK(aa_has_privs_of_role(h.aa(), s, DB, E, C));
+    CHECK(aa_has_privs_of_role({h.aa(), s, DB}, E, C));
 
     // 4.
     aa_delete_member(s, 1, inherit_first ? 16510 : 16511);
-    CHECK(!aa_has_privs_of_role(h.aa(), s, DB, A, B));
-    CHECK(aa_can_set_role(h.aa(), s, DB, A, B));
-    CHECK(!aa_has_privs_of_role(h.aa(), s, DB, E, C));
+    CHECK(!aa_has_privs_of_role({h.aa(), s, DB}, A, B));
+    CHECK(aa_can_set_role({h.aa(), s, DB}, A, B));
+    CHECK(!aa_has_privs_of_role({h.aa(), s, DB}, E, C));
     aa_session_free(s);
   }
 }
@@ -724,7 +734,7 @@ TEST_CASE("authz: more masks than a session keeps") {
   for (int pass = 0; pass < 2; pass++)
     for (aa_oid_t i = 0; i < n; i++) {
       const uint64_t want = 0 == i % 3 ? AA_SELECT : 0;
-      wrong += want != aa_object_mask(h.aa(), s, DB, 20000 + i,
+      wrong += want != aa_object_mask({h.aa(), s, DB}, 20000 + i,
                                       AA_CLASS_RELATION, A, AA_SELECT);
       most = std::max(most, s->masks.size());
     }
@@ -734,14 +744,14 @@ TEST_CASE("authz: more masks than a session keeps") {
   // 3.
   most = 0;
   for (aa_oid_t i = 0; i < n; i++) {
-    CHECK(!aa_kept_mask(s, proc, i, A, &all));
+    CHECK(!aa_kept_mask(s, proc, i, A, all));
     aa_keep_mask(s, proc, i, A, i + 1);
     most = std::max(most, s->kept.size());
   }
   CHECK(4096 == most);
-  CHECK(aa_kept_mask(s, proc, n - 1, A, &all));
+  CHECK(aa_kept_mask(s, proc, n - 1, A, all));
   for (aa_oid_t i = 0; i < n; i++)
-    if (aa_kept_mask(s, proc, i, A, &all))
+    if (aa_kept_mask(s, proc, i, A, all))
       wrong += i + 1 != all;
   CHECK(0 == wrong);
   aa_session_free(s);

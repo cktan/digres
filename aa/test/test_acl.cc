@@ -98,6 +98,7 @@ TEST_CASE("acl: an item with a bad end or a number too large") {
 // 1. Ask for a table's, a schema's and a database's default.
 // 2. Confirm the owner has all rights of the class, and a database
 //    grants PUBLIC CONNECT and TEMPORARY.
+// 3. Confirm an object of no class grants nothing.
 TEST_CASE("acl: default") {
   // 1.
   auto rel = aa_acl_default(AA_CLASS_RELATION, 20000);
@@ -114,6 +115,9 @@ TEST_CASE("acl: default") {
   CHECK(AA_PUBLIC == db[0].grantee);
   CHECK((AA_CONNECT | AA_CREATE_TEMP) == db[0].privs);
   CHECK(AA_ALL_RIGHTS_DATABASE == db[1].privs);
+
+  // 3.
+  CHECK(aa_acl_default(AA_CLASS_NONE, 20000).empty());
 }
 
 // Verify that intersecting two ACLs keeps only what both grant.

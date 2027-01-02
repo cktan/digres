@@ -44,6 +44,7 @@
 #include "catalog/objectaddress.h"
 #include "catalog/pg_class_d.h"
 #include "catalog/pg_database_d.h"
+#include "catalog/pg_namespace_d.h"
 #include "catalog/pg_type_d.h"
 #include "miscadmin.h"
 #include "storage/ipc.h"
@@ -159,10 +160,14 @@ aa_session_t *pg_global_session(void) {
   return pg_global_is_loaded() ? session_state() : NULL;
 }
 
-/* sm's id of this session's database, or AA_NO_DATABASE before it has one. */
-uint64_t pg_global_aa_dbid(void) {
-  return OidIsValid(MyDatabaseId) ? pg_global_dbid(MyDatabaseId)
-                                  : AA_NO_DATABASE;
+/*
+ * What a check of aa's reads the roles and the objects as, for this
+ * session: its state, and its database, or none before it has one.
+ */
+aa_view_t pg_global_view(void) {
+  return {pg_global_env(), pg_global_session(),
+          OidIsValid(MyDatabaseId) ? pg_global_dbid(MyDatabaseId)
+                                   : AA_NO_DATABASE};
 }
 
 /* This session's aa state, if it made one; NULL if not. */
@@ -211,7 +216,7 @@ bool pg_global_role_by_name(const char *name, pg_global_role_t *out) {
 Oid pg_global_new_oid(void) {
   aa_oid_t oid;
 
-  if (0 != aa_new_oid(session_state(), &oid))
+  if (0 != aa_new_oid(session_state(), oid))
     aa_failed(ERROR);
   return oid;
 }
@@ -312,7 +317,7 @@ void pg_global_delete_member(Oid oid) {
 void pg_global_objects_of(Oid roleid, std::vector<pg_global_object_t> *owned,
                           std::vector<pg_global_object_t> *granted) {
   if (pg_global_is_loaded())
-    aa_objects_of(shmem->pg_global.get(), session_if_any(), roleid, owned,
+    aa_objects_of({shmem->pg_global.get(), session_if_any()}, roleid, owned,
                   granted);
 }
 
@@ -475,11 +480,11 @@ static Acl *acl_of_items(const std::vector<aa_acl_item_t> &items) {
 
 /*
  * The entry of the object key as session s sees it, with its transaction's
- * changes, into *out: false if it has none.  s may be NULL.
+ * changes, into out: false if it has none.  s may be NULL.
  */
 static bool find_object(aa_session_t *s, const aa_key_t &key,
-                        pg_global_object_t *out) {
-  return aa_find_object(shmem->pg_global.get(), s, key, out);
+                        pg_global_object_t &out) {
+  return aa_find_object({shmem->pg_global.get(), s}, key, out);
 }
 
 /* sm's id of the database whose oid is dboid (utils/init/datadir.c). */
@@ -490,7 +495,7 @@ Oid pg_global_database_owner(uint64_t dbid) {
   pg_global_object_t object;
 
   if (pg_global_is_loaded() &&
-      find_object(session_if_any(), aa_key_t(dbid, 0), &object))
+      find_object(session_if_any(), aa_key_t(dbid, 0), object))
     return object.owner;
   return BOOTSTRAP_SUPERUSERID;
 }
@@ -502,18 +507,13 @@ Oid pg_global_database_owner(uint64_t dbid) {
  * the database's owner (aa/ROLE.md section 3).
  */
 Oid pg_global_owner(Oid objid) {
-  aa_session_t *s;
   pg_global_object_t object;
-  aa_oid_t owner;
   uint64_t dbid;
 
   if (!pg_global_is_loaded())
     return BOOTSTRAP_SUPERUSERID;
-  s = session_if_any();
-  if (NULL != s && aa_temp_owner(s, objid, &owner))
-    return owner;
   dbid = pg_global_dbid(MyDatabaseId);
-  if (find_object(s, aa_key_t(dbid, objid), &object))
+  if (find_object(session_if_any(), aa_key_t(dbid, objid), object))
     return object.owner;
   return pg_global_database_owner(dbid);
 }
@@ -528,7 +528,7 @@ bool pg_global_owner_of(Oid objid, Oid *owner) {
 
   if (!pg_global_is_loaded() ||
       !find_object(session_if_any(),
-                   aa_key_t(pg_global_dbid(MyDatabaseId), objid), &object))
+                   aa_key_t(pg_global_dbid(MyDatabaseId), objid), object))
     return false;
   *owner = object.owner;
   return true;
@@ -545,18 +545,34 @@ static void settle(aa_session_t *s) {
     aa_failed(ERROR);
 }
 
+/* aa's class of an object whose catalog is classid. */
+static aa_class_t class_of(Oid classid) {
+  switch (classid) {
+  case RelationRelationId:
+    return AA_CLASS_RELATION;
+  case NamespaceRelationId:
+    return AA_CLASS_NAMESPACE;
+  case DatabaseRelationId:
+    return AA_CLASS_DATABASE;
+  }
+  elog(ERROR, "pg_global keeps no owner of an object of class %u", classid);
+}
+
 /*
  * The entry of the object objid, of class classid, in the database dbid,
- * as the session sees it, or a new one of no owner if it has none.
+ * as the session sees it, or a new one of owner's if it has none, temporary
+ * if temp.
  */
 static pg_global_object_t entry_of(aa_session_t *s, uint64_t dbid, Oid classid,
-                                   Oid objid) {
+                                   Oid objid, Oid owner, bool temp) {
   pg_global_object_t object;
 
-  if (!find_object(s, aa_key_t(dbid, objid), &object)) {
+  if (!find_object(s, aa_key_t(dbid, objid), object)) {
     object.dbid = dbid;
     object.objid = objid;
-    object.classid = classid;
+    object.classid = class_of(classid);
+    object.owner = owner;
+    object.temp = temp;
   }
   return object;
 }
@@ -572,16 +588,13 @@ void pg_global_set_owner(uint64_t dbid, Oid classid, Oid objid, Oid owner,
                          bool temp) {
   aa_session_t *s = session_state();
 
-  if (temp)
-    aa_set_temp_owner(s, GetCurrentTransactionNestLevel(), objid, owner);
-  else {
-    /* An entry another session's commit is writing is read as it leaves it. */
+  /* An entry another session's commit is writing is read as it leaves it. */
+  if (!temp)
     settle(s);
-    pg_global_object_t object = entry_of(s, dbid, classid, objid);
+  pg_global_object_t object = entry_of(s, dbid, classid, objid, owner, temp);
 
-    object.owner = owner;
-    aa_set_object(s, GetCurrentTransactionNestLevel(), object);
-  }
+  object.owner = owner;
+  aa_set_object(s, GetCurrentTransactionNestLevel(), object);
   CacheInvalidateCatalog(classid);
   /* The relation's cache entry has its owner, for a view's rules. */
   if (RelationRelationId == classid && pg_global_dbid(MyDatabaseId) == dbid)
@@ -590,10 +603,8 @@ void pg_global_set_owner(uint64_t dbid, Oid classid, Oid objid, Oid owner,
 
 /* The object objid of the database dbid goes: its entry with it. */
 void pg_global_forget(uint64_t dbid, Oid objid) {
-  aa_session_t *s = session_state();
-
-  aa_forget_temp(s, GetCurrentTransactionNestLevel(), objid);
-  aa_forget_object(s, GetCurrentTransactionNestLevel(), aa_key_t(dbid, objid));
+  aa_forget_object(session_state(), GetCurrentTransactionNestLevel(),
+                   aa_key_t(dbid, objid));
 }
 
 /* The database dbid goes: every entry of its with it, after the commit. */
@@ -611,20 +622,11 @@ void pg_global_forget_database(uint64_t dbid) {
 void pg_global_set_acl(uint64_t dbid, Oid classid, Oid objid, Oid owner,
                        const Acl *acl, bool temp) {
   aa_session_t *s = session_state();
-  std::string text = aa_acl_text(acl_items_of(acl));
-  pg_global_object_t object;
+  pg_global_object_t object = entry_of(s, dbid, classid, objid, owner, temp);
 
-  if (temp) {
-    aa_set_temp_acl(s, GetCurrentTransactionNestLevel(), objid, text);
-  } else {
-    if (!find_object(s, aa_key_t(dbid, objid), &object)) {
-      object = entry_of(s, dbid, classid, objid);
-      object.owner = owner;
-    }
-    object.has_acl = true;
-    object.acl = text;
-    aa_set_object(s, GetCurrentTransactionNestLevel(), object);
-  }
+  object.has_acl = true;
+  object.acl = aa_acl_text(acl_items_of(acl));
+  aa_set_object(s, GetCurrentTransactionNestLevel(), object);
   CacheInvalidateCatalog(classid);
   /* The relation's cache entry has no ACL, but is a view's: as an owner's. */
   if (RelationRelationId == classid && pg_global_dbid(MyDatabaseId) == dbid)
@@ -637,17 +639,11 @@ void pg_global_set_acl(uint64_t dbid, Oid classid, Oid objid, Oid owner,
  * none, which is its owner's default one.
  */
 Acl *pg_global_acl(uint64_t dbid, Oid objid) {
-  aa_session_t *s;
   pg_global_object_t object;
-  std::string text;
 
-  if (!pg_global_is_loaded())
-    return NULL;
-  s = session_if_any();
-  if (NULL != s && pg_global_dbid(MyDatabaseId) == dbid &&
-      aa_temp_acl(s, objid, &text))
-    return acl_of_items(aa_acl_items(text));
-  if (!find_object(s, aa_key_t(dbid, objid), &object) || !object.has_acl)
+  if (!pg_global_is_loaded() ||
+      !find_object(session_if_any(), aa_key_t(dbid, objid), object) ||
+      !object.has_acl)
     return NULL;
   return acl_of_items(aa_acl_items(object.acl));
 }
@@ -730,7 +726,7 @@ bool pg_global_objects_moved(bool *namespaces, bool *databases) {
   aa_moved_t moved;
 
   *namespaces = *databases = false;
-  if (!aa_objects_moved(s, pg_global_dbid(MyDatabaseId), &moved) ||
+  if (!aa_objects_moved(s, pg_global_dbid(MyDatabaseId), moved) ||
       !OidIsValid(MyDatabaseId))
     return false;
   if (moved.all)

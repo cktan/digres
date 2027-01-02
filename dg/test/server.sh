@@ -4267,14 +4267,30 @@ local_psql -c "alter role \"$me\" login valid until 'infinity'" \
 # 1. Make role rt, and temporary table tt in the session.
 # 2. GRANT SELECT on tt to rt, and roll back: rt has no SELECT on tt.
 # 3. GRANT it again in a savepoint, roll back to it, and commit: none.
+# 4. GRANT it on tt and on temporary view tv, and commit: rt has both.
+# 5. Give tt to rt, and roll back: it is its maker's, and rt has SELECT.
+#    Give it again, and commit: it is rt's.
+# 6. The session ends, and DROP ROLE finds nothing that depends on rt.
 out=$(local_psql -q -c 'create role rt' -c 'create temp table tt (a int4)' \
   -c 'begin' -c 'grant select on tt to rt' -c 'rollback' \
   -c "select has_table_privilege('rt', 'tt', 'select')" \
   -c 'begin' -c 'savepoint s' -c 'grant select on tt to rt' \
   -c 'rollback to s' -c 'commit' \
-  -c "select has_table_privilege('rt', 'tt', 'select')" 2>&1)
-[ "$out" = "$(printf 'f\nf')" ] ||
-  fail "temporary grant: a rollback undoes it ($out)"
+  -c "select has_table_privilege('rt', 'tt', 'select')" \
+  -c 'create temp view tv as select 1 a' \
+  -c 'grant select on tt to rt' -c 'grant select on tv to rt' \
+  -c "select has_table_privilege('rt', 'tt', 'select'),
+        has_table_privilege('rt', 'tv', 'select'),
+        has_table_privilege('rt', 'tv', 'insert')" \
+  -c 'begin' -c 'alter table tt owner to rt' -c 'rollback' \
+  -c "select relowner::regrole = current_user::regrole,
+        has_table_privilege('rt', 'tt', 'select')
+      from pg_class where relname = 'tt'" \
+  -c 'alter table tt owner to rt' \
+  -c "select relowner::regrole, relacl::text like '%rt=%/rt%'
+      from pg_class where relname = 'tt'" 2>&1)
+[ "$out" = "$(printf 'f\nf\nt|t|f\nt|t\nrt|t')" ] ||
+  fail "temporary grant: a grant or an owner, kept or undone ($out)"
 local_psql -c 'drop role rt' > "$work/tempgrant.out" 2>&1 ||
   fail "temporary grant: drop the role"
 

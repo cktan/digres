@@ -41,7 +41,7 @@ extern void pg_global_load(sm_env_t *env);
 extern bool pg_global_is_loaded(void);
 extern aa_env_t *pg_global_env(void);
 extern aa_session_t *pg_global_session(void);
-extern uint64_t pg_global_aa_dbid(void);
+extern aa_view_t pg_global_view(void);
 extern std::shared_ptr<const pg_global_roles_t> pg_global_roles(void);
 extern bool pg_global_role_by_oid(Oid oid, pg_global_role_t *out);
 extern bool pg_global_role_by_name(const char *name, pg_global_role_t *out);

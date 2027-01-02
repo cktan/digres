@@ -112,7 +112,7 @@ void hba_getauthmethod(hbaPort *port) {
   hba->auth_method =
       AA_PEER == aa_auth_method(pg_global_env(), port->user_name, local,
                                 known ? os_user.c_str() : NULL, owner,
-                                &port->datadir_owner)
+                                port->datadir_owner)
           ? uaPeer
           : uaSCRAM;
   port->hba = hba;

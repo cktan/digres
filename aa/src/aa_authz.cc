@@ -51,17 +51,22 @@ static aa_stamp_t roles_stamp_of(aa_session_t *s) {
   return st;
 }
 
-/* The roles as s sees them, or as last committed, or none with no env. */
-static std::shared_ptr<const aa_roles_t> roles_of(aa_env_t *env,
-                                                  aa_session_t *s) {
+/* Whether the view has a session to keep what a check finds in. */
+static bool keeps(const aa_view_t &v) {
+  return NULL != v.session && NULL != v.env;
+}
+
+/* The roles as the view says, or none with no env. */
+static std::shared_ptr<const aa_roles_t> roles_of(const aa_view_t &v) {
   static const std::shared_ptr<const aa_roles_t> none =
       std::make_shared<const aa_roles_t>();
+  aa_session_t *s = v.session;
   aa_stamp_t st;
 
-  if (NULL == env)
+  if (NULL == v.env)
     return none;
   if (NULL == s)
-    return aa_roles(env);
+    return aa_roles(v.env);
   st = roles_stamp_of(s);
   if (!(st == s->roles_stamp)) {
     s->roles = aa_session_roles(s);
@@ -71,25 +76,26 @@ static std::shared_ptr<const aa_roles_t> roles_of(aa_env_t *env,
 }
 
 /* Whether roleid is a superuser: the bootstrap superuser always is. */
-bool aa_is_superuser(aa_env_t *env, aa_session_t *s, aa_oid_t roleid) {
+bool aa_is_superuser(const aa_view_t &v, aa_oid_t roleid) {
+  aa_session_t *s = v.session;
   aa_stamp_t st;
   bool super = false;
 
   if (AA_BOOTSTRAP_SUPERUSER == roleid)
     return true;
-  if (NULL != s && NULL != env) {
+  if (keeps(v)) {
     st = roles_stamp_of(s);
     if (st == s->super_stamp && s->super_role == roleid)
       return s->super;
   }
   /* The roles are in oid order. */
-  const std::shared_ptr<const aa_roles_t> all = roles_of(env, s);
+  const std::shared_ptr<const aa_roles_t> all = roles_of(v);
   auto r = std::lower_bound(
       all->roles.begin(), all->roles.end(), roleid,
       [](const aa_role_t &role, aa_oid_t oid) { return role.oid < oid; });
   if (all->roles.end() != r && r->oid == roleid)
     super = r->rolsuper;
-  if (NULL != s && NULL != env) {
+  if (keeps(v)) {
     s->super_stamp = st;
     s->super_role = roleid;
     s->super = super;
@@ -97,14 +103,14 @@ bool aa_is_superuser(aa_env_t *env, aa_session_t *s, aa_oid_t roleid) {
   return super;
 }
 
-/* The owner of the database dbid, a member of pg_database_owner; 0 if
+/* The owner of the view's database, a member of pg_database_owner; 0 if
  * there is no database. */
-static aa_oid_t database_owner(aa_env_t *env, aa_session_t *s, uint64_t dbid) {
+static aa_oid_t database_owner(const aa_view_t &v) {
   aa_object_t o;
 
-  if (AA_NO_DATABASE == dbid)
+  if (AA_NO_DATABASE == v.dbid)
     return 0;
-  if (NULL != env && aa_find_object(env, s, aa_key_t(dbid, 0), &o))
+  if (aa_find_object(v, aa_key_t(v.dbid, 0), o))
     return o.owner;
   return AA_BOOTSTRAP_SUPERUSER;
 }
@@ -146,42 +152,41 @@ static std::vector<aa_oid_t> closure(const aa_roles_t &roles, aa_oid_t roleid,
 
 /*
  * The roles roleid is a member of by type, as closure() makes them, from
- * s's cache if it holds them: valid until s's next call.
+ * the session's cache if it holds them: valid until its next call.
  * 1. If nothing changed since the cache was checked, it stands.
  * 2. Else find the database's owner: an object's change can move it.
  * 3. If the roles or the owner changed, make the list again.
  * 4. Note that the cache is checked as of now.
  */
-static const std::vector<aa_oid_t> &member_of(aa_env_t *env, aa_session_t *s,
-                                              uint64_t dbid, aa_oid_t roleid,
-                                              aa_recurse_t type) {
+static const std::vector<aa_oid_t> &
+member_of(const aa_view_t &v, aa_oid_t roleid, aa_recurse_t type) {
   static thread_local std::vector<aa_oid_t> uncached;
   aa_oid_t none = 0;
 
-  if (NULL == s || NULL == env) {
-    uncached = closure(*roles_of(env, s), roleid, type,
-                       database_owner(env, s, dbid), 0, &none);
+  if (!keeps(v)) {
+    uncached = closure(*roles_of(v), roleid, type, database_owner(v), 0, &none);
     return uncached;
   }
+  aa_session_t *s = v.session;
   aa_member_cache_t &c = s->member_cache[type];
   aa_stamp_t st = stamp_of(s);
 
   // 1.
-  if (!(st == c.stamp) || c.roleid != roleid || c.dbid != dbid) {
+  if (!(st == c.stamp) || c.roleid != roleid || c.dbid != v.dbid) {
     // 2.
     aa_stamp_t roles_st = roles_stamp_of(s);
-    aa_oid_t dba = database_owner(env, s, dbid);
+    aa_oid_t dba = database_owner(v);
 
     // 3.
     if (!(roles_st == c.roles_stamp) || c.roleid != roleid || c.dba != dba) {
-      c.roles = closure(*roles_of(env, s), roleid, type, dba, 0, &none);
+      c.roles = closure(*roles_of(v), roleid, type, dba, 0, &none);
       c.roles_stamp = roles_st;
       c.roleid = roleid;
       c.dba = dba;
     }
     // 4.
     c.stamp = st;
-    c.dbid = dbid;
+    c.dbid = v.dbid;
   }
   return c.roles;
 }
@@ -195,59 +200,55 @@ static bool contains(const std::vector<aa_oid_t> &roles, aa_oid_t role) {
 }
 
 /* Whether member has role's privileges, through grants with INHERIT. */
-bool aa_has_privs_of_role(aa_env_t *env, aa_session_t *s, uint64_t dbid,
-                          aa_oid_t member, aa_oid_t role) {
-  if (member == role || aa_is_superuser(env, s, member))
+bool aa_has_privs_of_role(const aa_view_t &v, aa_oid_t member, aa_oid_t role) {
+  if (member == role || aa_is_superuser(v, member))
     return true;
-  return contains(member_of(env, s, dbid, member, AA_RECURSE_PRIVS), role);
+  return contains(member_of(v, member, AA_RECURSE_PRIVS), role);
 }
 
 /* Whether member may SET ROLE to role, through grants with SET. */
-bool aa_can_set_role(aa_env_t *env, aa_session_t *s, uint64_t dbid,
-                     aa_oid_t member, aa_oid_t role) {
-  if (member == role || aa_is_superuser(env, s, member))
+bool aa_can_set_role(const aa_view_t &v, aa_oid_t member, aa_oid_t role) {
+  if (member == role || aa_is_superuser(v, member))
     return true;
-  return contains(member_of(env, s, dbid, member, AA_RECURSE_SETROLE), role);
+  return contains(member_of(v, member, AA_RECURSE_SETROLE), role);
 }
 
 /* Whether member is a member of role through any grants. */
-bool aa_is_member_of_role(aa_env_t *env, aa_session_t *s, uint64_t dbid,
-                          aa_oid_t member, aa_oid_t role, bool nosuper) {
-  if (member == role || (!nosuper && aa_is_superuser(env, s, member)))
+bool aa_is_member_of_role(const aa_view_t &v, aa_oid_t member, aa_oid_t role,
+                          bool nosuper) {
+  if (member == role || (!nosuper && aa_is_superuser(v, member)))
     return true;
-  return contains(member_of(env, s, dbid, member, AA_RECURSE_MEMBERS), role);
+  return contains(member_of(v, member, AA_RECURSE_MEMBERS), role);
 }
 
 /*
  * The first role of member's closure by type granted role WITH ADMIN
  * OPTION, or 0: never cached, as PostgreSQL's is not.
  */
-static aa_oid_t admin_in(aa_env_t *env, aa_session_t *s, uint64_t dbid,
-                         aa_oid_t member, aa_oid_t role, aa_recurse_t type) {
+static aa_oid_t admin_in(const aa_view_t &v, aa_oid_t member, aa_oid_t role,
+                         aa_recurse_t type) {
   aa_oid_t admin = 0;
 
-  (void)closure(*roles_of(env, s), member, type, database_owner(env, s, dbid),
-                role, &admin);
+  (void)closure(*roles_of(v), member, type, database_owner(v), role, &admin);
   return admin;
 }
 
 /* Whether member may administer role: never role itself. */
-bool aa_is_admin_of_role(aa_env_t *env, aa_session_t *s, uint64_t dbid,
-                         aa_oid_t member, aa_oid_t role) {
-  if (aa_is_superuser(env, s, member))
+bool aa_is_admin_of_role(const aa_view_t &v, aa_oid_t member, aa_oid_t role) {
+  if (aa_is_superuser(v, member))
     return true;
   /* By policy, a role cannot have WITH ADMIN OPTION on itself. */
   if (member == role)
     return false;
-  return 0 != admin_in(env, s, dbid, member, role, AA_RECURSE_MEMBERS);
+  return 0 != admin_in(v, member, role, AA_RECURSE_MEMBERS);
 }
 
 /* The nearest role whose privileges member has with ADMIN on role. */
-aa_oid_t aa_select_best_admin(aa_env_t *env, aa_session_t *s, uint64_t dbid,
-                              aa_oid_t member, aa_oid_t role) {
+aa_oid_t aa_select_best_admin(const aa_view_t &v, aa_oid_t member,
+                              aa_oid_t role) {
   if (member == role)
     return 0;
-  return admin_in(env, s, dbid, member, role, AA_RECURSE_PRIVS);
+  return admin_in(v, member, role, AA_RECURSE_PRIVS);
 }
 
 /* Whether result answers mask: all of it, or with any, some. */
@@ -265,16 +266,15 @@ static bool done(uint64_t result, uint64_t mask, bool any) {
  * 3. Add the privileges of each item granted a role whose privileges
  *    roleid has.
  */
-uint64_t aa_acl_mask(aa_env_t *env, aa_session_t *s, uint64_t dbid,
-                     const aa_acl_item_t *items, size_t n, aa_oid_t roleid,
-                     aa_oid_t owner, uint64_t mask, bool any) {
+uint64_t aa_acl_mask(const aa_view_t &v, const aa_acl_item_t *items, size_t n,
+                     aa_oid_t roleid, aa_oid_t owner, uint64_t mask, bool any) {
   uint64_t result = 0, remaining;
 
   if (0 == mask)
     return 0;
   /* The owner, and so each who has its privileges, has every option. */
   if (0 != (mask & AA_ALL_GOPTION_BITS) &&
-      aa_has_privs_of_role(env, s, dbid, roleid, owner)) {
+      aa_has_privs_of_role(v, roleid, owner)) {
     result = mask & AA_ALL_GOPTION_BITS;
     if (done(result, mask, any))
       return result;
@@ -291,7 +291,7 @@ uint64_t aa_acl_mask(aa_env_t *env, aa_session_t *s, uint64_t dbid,
     if (AA_PUBLIC == items[i].grantee || roleid == items[i].grantee)
       continue;
     if (0 != (items[i].privs & remaining) &&
-        aa_has_privs_of_role(env, s, dbid, roleid, items[i].grantee)) {
+        aa_has_privs_of_role(v, roleid, items[i].grantee)) {
       result |= items[i].privs & mask;
       if (done(result, mask, any))
         return result;
@@ -327,8 +327,8 @@ uint64_t aa_acl_mask_direct(const aa_acl_item_t *items, size_t n,
 static int bits(uint64_t v) { return __builtin_popcountll(v); }
 
 /*
- * Who roleid grants or revokes privs as, into *grantor, and the grant
- * options of privs that role holds, into *goptions.
+ * Who roleid grants or revokes privs as, into grantor, and the grant
+ * options of privs that role holds, into goptions.
  * 1. If roleid is the owner or a superuser, pick the owner, with every
  *    grant option of privs.
  * 2. Else walk the roles whose privileges roleid has, roleid first, the
@@ -337,99 +337,91 @@ static int bits(uint64_t v) { return __builtin_popcountll(v); }
  * 4. Failing that, pick the nearest role with the most of them, or
  *    roleid with none if no role holds any.
  */
-void aa_select_best_grantor(aa_env_t *env, aa_session_t *s, uint64_t dbid,
-                            aa_oid_t roleid, uint64_t privs,
+void aa_select_best_grantor(const aa_view_t &v, aa_oid_t roleid, uint64_t privs,
                             const aa_acl_item_t *items, size_t n,
-                            aa_oid_t owner, aa_oid_t *grantor,
-                            uint64_t *goptions) {
+                            aa_oid_t owner, aa_oid_t &grantor,
+                            uint64_t &goptions) {
   /* A privilege's grant option is its bit, shifted up (ACL_GRANT_OPTION_FOR).
    */
   uint64_t needed = (privs & 0xFFFFFFFFULL) << 32;
   int most = 0;
 
-  if (roleid == owner || aa_is_superuser(env, s, roleid)) {
-    *grantor = owner;
-    *goptions = needed;
+  if (roleid == owner || aa_is_superuser(v, roleid)) {
+    grantor = owner;
+    goptions = needed;
     return;
   }
-  *grantor = roleid;
-  *goptions = 0;
-  for (aa_oid_t other : member_of(env, s, dbid, roleid, AA_RECURSE_PRIVS)) {
+  grantor = roleid;
+  goptions = 0;
+  for (aa_oid_t other : member_of(v, roleid, AA_RECURSE_PRIVS)) {
     uint64_t held = aa_acl_mask_direct(items, n, other, owner, needed, false);
 
     if (held == needed) {
-      *grantor = other;
-      *goptions = held;
+      grantor = other;
+      goptions = held;
       return;
     }
     if (0 != held && bits(held) > most) {
-      *grantor = other;
-      *goptions = held;
+      grantor = other;
+      goptions = held;
       most = bits(held);
     }
   }
 }
 
 /*
- * The owner and the ACL items of the object objid of the database dbid, of
- * class classid, as s sees it, each found apart: the owner a temporary
- * object's, else its entry's, else its database's; the ACL a temporary
- * object's, else its entry's, else the owner's default.
+ * The owner and the ACL items of the object objid of the view's database,
+ * of class classid: its entry's, a temporary object's too; else its
+ * database's owner, and that owner's default ACL.
  */
-static void owner_and_acl(aa_env_t *env, aa_session_t *s, uint64_t dbid,
-                          aa_oid_t objid, aa_oid_t classid, aa_oid_t *owner,
-                          std::vector<aa_acl_item_t> *items) {
+static void owner_and_acl(const aa_view_t &v, aa_oid_t objid,
+                          aa_class_t classid, aa_oid_t &owner,
+                          std::vector<aa_acl_item_t> &items) {
   aa_object_t o;
-  std::string acl;
-  bool entry = NULL != env && aa_find_object(env, s, aa_key_t(dbid, objid), &o);
+  bool entry = aa_find_object(v, aa_key_t(v.dbid, objid), o);
 
-  if (NULL == s || !aa_temp_owner(s, objid, owner))
-    *owner = entry        ? o.owner
-             : 0 == objid ? AA_BOOTSTRAP_SUPERUSER
-                          : database_owner(env, s, dbid);
-  if (NULL != s && aa_temp_acl(s, objid, &acl))
-    *items = aa_acl_items(acl);
-  else if (entry && o.has_acl)
-    *items = aa_acl_items(o.acl);
-  else
-    *items = aa_acl_default(classid, *owner);
+  owner = entry        ? o.owner
+          : 0 == objid ? AA_BOOTSTRAP_SUPERUSER
+                       : database_owner(v);
+  items =
+      entry && o.has_acl ? aa_acl_items(o.acl) : aa_acl_default(classid, owner);
 }
 
-/* The privileges of mask roleid holds on an object, from s's cache. */
-uint64_t aa_object_mask(aa_env_t *env, aa_session_t *s, uint64_t dbid,
-                        aa_oid_t objid, aa_oid_t classid, aa_oid_t roleid,
-                        uint64_t mask) {
+/* The privileges of mask roleid holds on an object, from the session's cache.
+ */
+uint64_t aa_object_mask(const aa_view_t &v, aa_oid_t objid, aa_class_t classid,
+                        aa_oid_t roleid, uint64_t mask) {
+  aa_session_t *s = v.session;
   std::vector<aa_acl_item_t> items;
   aa_oid_t owner;
   uint64_t all;
 
-  if (NULL != s && NULL != env) {
+  if (keeps(v)) {
     aa_stamp_t st = stamp_of(s);
 
     if (!(st == s->mask_stamp)) {
       s->masks.clear();
       s->mask_stamp = st;
     }
-    auto hit = s->masks.find({dbid, objid, roleid});
+    auto hit = s->masks.find({v.dbid, objid, roleid});
     if (s->masks.end() != hit)
       return hit->second & mask;
   }
   /* Every privilege, so any mask asked of it later is answered here. */
-  owner_and_acl(env, s, dbid, objid, classid, &owner, &items);
-  all = aa_acl_mask(env, s, dbid, items.data(), items.size(), roleid, owner,
-                    ~0ULL, false);
-  if (NULL != s && NULL != env) {
+  owner_and_acl(v, objid, classid, owner, items);
+  all = aa_acl_mask(v, items.data(), items.size(), roleid, owner, ~0ULL, false);
+  if (keeps(v)) {
     /* Bounded: a session that reads many objects starts again. */
     if (s->masks.size() >= MASKS_KEPT)
       s->masks.clear();
-    s->masks[{dbid, objid, roleid}] = all;
+    s->masks[{v.dbid, objid, roleid}] = all;
   }
   return all & mask;
 }
 
 /* Whether s keeps a host's object's mask, and the mask; see aa.h. */
 bool aa_kept_mask(aa_session_t *s, aa_oid_t classid, aa_oid_t objid,
-                  aa_oid_t roleid, uint64_t *all) {
+                  aa_oid_t roleid, uint64_t &all) {
   if (NULL == s)
     return false;
   aa_stamp_t st = stamp_of(s);
@@ -441,7 +433,7 @@ bool aa_kept_mask(aa_session_t *s, aa_oid_t classid, aa_oid_t objid,
   auto hit = s->kept.find({classid, objid, roleid});
   if (s->kept.end() == hit)
     return false;
-  *all = hit->second;
+  all = hit->second;
   return true;
 }
 
@@ -465,23 +457,22 @@ void aa_forget_kept_masks(aa_session_t *s) {
     s->kept.clear();
 }
 
-/* Whether roleid may connect to the database dbid, and if not, why. */
-bool aa_connect_okay(aa_env_t *env, aa_session_t *s, uint64_t dbid,
-                     aa_oid_t roleid, const char **why) {
+/* Whether roleid may connect to the view's database, and if not, why. */
+bool aa_connect_okay(const aa_view_t &v, aa_oid_t roleid, const char *&why) {
   std::vector<aa_acl_item_t> items;
   aa_object_t o;
 
-  *why = NULL;
-  if (aa_is_superuser(env, s, roleid))
+  why = NULL;
+  if (aa_is_superuser(v, roleid))
     return true;
-  if (NULL == env || !aa_find_object(env, s, aa_key_t(dbid, 0), &o)) {
+  if (!aa_find_object(v, aa_key_t(v.dbid, 0), o)) {
     o.owner = AA_BOOTSTRAP_SUPERUSER;
     o.has_acl = false;
   }
   items = o.has_acl ? aa_acl_items(o.acl)
                     : aa_acl_default(AA_CLASS_DATABASE, o.owner);
-  if (0 == aa_acl_mask(env, s, dbid, items.data(), items.size(), roleid,
-                       o.owner, AA_CONNECT, true))
-    *why = "has no CONNECT privilege on database";
-  return NULL == *why;
+  if (0 == aa_acl_mask(v, items.data(), items.size(), roleid, o.owner,
+                       AA_CONNECT, true))
+    why = "has no CONNECT privilege on database";
+  return NULL == why;
 }

@@ -36,8 +36,8 @@ static std::string bootstrap_name(const aa_roles_t &roles) {
  * for the bootstrap superuser; else the password.
  */
 aa_method_t aa_auth_method(aa_env_t *env, const char *rolname, bool local,
-                           const char *os_user, bool os_owner, bool *as_owner) {
-  *as_owner = false;
+                           const char *os_user, bool os_owner, bool &as_owner) {
+  as_owner = false;
   if (!local || NULL == os_user)
     return AA_PASSWORD;
   /*
@@ -45,7 +45,7 @@ aa_method_t aa_auth_method(aa_env_t *env, const char *rolname, bool local,
    * first, as the owner's OS user name is often oid 10's own.
    */
   if (os_owner && bootstrap_name(*aa_roles(env)) == rolname) {
-    *as_owner = true;
+    as_owner = true;
     return AA_PEER;
   }
   if (0 == strcmp(os_user, rolname))
@@ -54,27 +54,27 @@ aa_method_t aa_auth_method(aa_env_t *env, const char *rolname, bool local,
 }
 
 /*
- * The SCRAM secret of rolname's password, into *secret: false, with why,
+ * The SCRAM secret of rolname's password, into secret: false, with why,
  * if the role does not exist, has no password, or is past VALID UNTIL.
  */
 bool aa_role_secret(aa_env_t *env, const char *rolname, int64_t now,
-                    std::string *secret, std::string *why) {
+                    std::string &secret, std::string &why) {
   std::shared_ptr<const aa_roles_t> roles = aa_roles(env);
   const aa_role_t *role = role_named(*roles, rolname);
 
   if (NULL == role) {
-    *why = std::string("Role \"") + rolname + "\" does not exist.";
+    why = std::string("Role \"") + rolname + "\" does not exist.";
     return false;
   }
   if (!role->has_password) {
-    *why = std::string("User \"") + rolname + "\" has no password assigned.";
+    why = std::string("User \"") + rolname + "\" has no password assigned.";
     return false;
   }
   if (role->has_validuntil && role->rolvaliduntil < now) {
-    *why = std::string("User \"") + rolname + "\" has an expired password.";
+    why = std::string("User \"") + rolname + "\" has an expired password.";
     return false;
   }
-  *secret = role->rolpassword;
+  secret = role->rolpassword;
   return true;
 }
 
@@ -84,16 +84,16 @@ bool aa_role_secret(aa_env_t *env, const char *rolname, int64_t now,
  * directory's owner always may.
  */
 bool aa_login_okay(const aa_role_t &role, int64_t now, int sessions,
-                   bool as_owner, const char **why) {
-  *why = NULL;
+                   bool as_owner, const char *&why) {
+  why = NULL;
   if (as_owner)
     return true;
   if (!role.rolcanlogin)
-    *why = "is not permitted to log in";
+    why = "is not permitted to log in";
   else if (role.has_validuntil && role.rolvaliduntil < now)
-    *why = "is past its VALID UNTIL";
+    why = "is past its VALID UNTIL";
   else if (0 <= role.rolconnlimit && !role.rolsuper &&
            sessions > role.rolconnlimit)
-    *why = "has reached its CONNECTION LIMIT";
-  return NULL == *why;
+    why = "has reached its CONNECTION LIMIT";
+  return NULL == why;
 }

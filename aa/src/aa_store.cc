@@ -266,7 +266,7 @@ static int object_of_row(const row_t &row, aa_object_t *out) {
 
   out->dbid = (uint64_t)SM_DATUM_TO_INT64(v[O_DBID]);
   out->objid = (aa_oid_t)SM_DATUM_TO_INT64(v[O_OBJID]);
-  out->classid = (aa_oid_t)SM_DATUM_TO_INT64(v[O_CLASSID]);
+  out->classid = (aa_class_t)SM_DATUM_TO_INT64(v[O_CLASSID]);
   out->owner = (aa_oid_t)SM_DATUM_TO_INT64(v[O_OWNER]);
   out->has_acl = !row.isnull[O_ACL];
   out->acl.clear();

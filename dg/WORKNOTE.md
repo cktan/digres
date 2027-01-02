@@ -15478,3 +15478,14 @@ measures of the moves into ty, steps 458 to 464.
   for a new row. They fail with "could not serialize access due
   to concurrent update" if the row is no longer that.
 - **Test**: `test/role_change_race.sh`.
+
+## 582. A temporary object's owner is an entry of aa's, as any
+
+- **Was**: `pg_global.c` kept a temporary object's owner and ACL
+  by five calls of their own, and looked there before it looked
+  for an entry (ISSUE.md 7.21).
+- **Now**: the entry has a flag `temp`, and `find_object()` finds
+  both kinds. `pg_global_view()` gives aa's checks the session
+  and its database. `class_of()` turns a catalog's oid into aa's
+  class, and refuses one that `pg_global` does not keep.
+- **Test**: `test/server.sh`, "temporary grant".

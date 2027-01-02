@@ -44,7 +44,7 @@ TEST_CASE("roles: as initdb makes them") {
   // 4.
   aa_session_t *s = aa_session_new(h.aa());
   aa_oid_t oid;
-  REQUIRE(0 == aa_new_oid(s, &oid));
+  REQUIRE(0 == aa_new_oid(s, oid));
   CHECK(AA_FIRST_NORMAL_OID + 3 == oid);
   aa_session_free(s);
 }
@@ -78,7 +78,7 @@ TEST_CASE("roles: create, commit, restart") {
   aa_role_t role;
 
   // 1.
-  REQUIRE(0 == aa_new_oid(s1, &role.oid));
+  REQUIRE(0 == aa_new_oid(s1, role.oid));
   role.rolname = "alice";
   role.rolcanlogin = true;
   role.has_password = true;
@@ -130,14 +130,14 @@ TEST_CASE("roles: an own commit does not hide another's") {
   (void)aa_roles_moved(s2);
 
   // 2.
-  REQUIRE(0 == aa_new_oid(s2, &bob.oid));
+  REQUIRE(0 == aa_new_oid(s2, bob.oid));
   bob.rolname = "bob";
   aa_put_role(s2, 1, bob);
   REQUIRE(0 == aa_commit(s2));
   REQUIRE(0 == aa_post_commit(s2));
 
   // 3.
-  REQUIRE(0 == aa_new_oid(s1, &carol.oid));
+  REQUIRE(0 == aa_new_oid(s1, carol.oid));
   carol.rolname = "carol";
   aa_put_role(s1, 1, carol);
   REQUIRE(0 == aa_commit(s1));
@@ -206,11 +206,11 @@ TEST_CASE("roles: a change of a row another changed since its read") {
   aa_member_t m;
 
   // 1.
-  REQUIRE(0 == aa_new_oid(other, &r.oid));
+  REQUIRE(0 == aa_new_oid(other, r.oid));
   r.rolname = "r";
   r.rolsuper = true;
   aa_put_role(other, 1, r);
-  REQUIRE(0 == aa_new_oid(other, &m.oid));
+  REQUIRE(0 == aa_new_oid(other, m.oid));
   m.roleid = 3373;
   m.member = r.oid;
   m.grantor = AA_BOOTSTRAP_SUPERUSER;
@@ -284,8 +284,8 @@ TEST_CASE("roles: two sessions make one row") {
   aa_member_t m1, m2;
 
   // 1.
-  REQUIRE(0 == aa_new_oid(s1, &r1.oid));
-  REQUIRE(0 == aa_new_oid(s2, &r2.oid));
+  REQUIRE(0 == aa_new_oid(s1, r1.oid));
+  REQUIRE(0 == aa_new_oid(s2, r2.oid));
   CHECK(r1.oid != r2.oid);
   r1.rolname = r2.rolname = "r";
   aa_put_role(s1, 1, r1);
@@ -296,12 +296,12 @@ TEST_CASE("roles: two sessions make one row") {
   REQUIRE(0 == aa_abort(s2));
 
   // 2.
-  REQUIRE(0 == aa_new_oid(s1, &m1.oid));
+  REQUIRE(0 == aa_new_oid(s1, m1.oid));
   m1.roleid = 3373;
   m1.member = r1.oid;
   m1.grantor = AA_BOOTSTRAP_SUPERUSER;
   m2 = m1;
-  REQUIRE(0 == aa_new_oid(s2, &m2.oid));
+  REQUIRE(0 == aa_new_oid(s2, m2.oid));
   aa_put_member(s1, 1, m1);
   aa_put_member(s2, 1, m2);
   REQUIRE(0 == aa_commit(s1));
@@ -341,12 +341,12 @@ TEST_CASE("roles: no oid is left") {
   REQUIRE(0 == sm_closedb(sm));
 
   // 2.
-  CHECK(0 == aa_new_oid(s, &oid));
+  CHECK(0 == aa_new_oid(s, oid));
   CHECK(UINT32_MAX == oid);
 
   // 3.
   for (int i = 0; i < 2; i++) {
-    CHECK(-1 == aa_new_oid(s, &oid));
+    CHECK(-1 == aa_new_oid(s, oid));
     CHECK(AA_ERR_LIMIT == aa_errnum());
   }
   aa_session_free(s);
@@ -459,7 +459,7 @@ TEST_CASE("roles: concurrent readers while snapshots are replaced") {
   for (int i = 0; i < 20; i++) {
     aa_role_t role;
     aa_object_t obj;
-    REQUIRE(0 == aa_new_oid(s, &role.oid));
+    REQUIRE(0 == aa_new_oid(s, role.oid));
     role.rolname = "r" + std::to_string(i);
     aa_put_role(s, 1, role);
     obj.dbid = 1;
@@ -494,10 +494,10 @@ TEST_CASE("roles: a subtransaction's abort undoes its role changes") {
   aa_member_t m;
 
   // 1.
-  REQUIRE(0 == aa_new_oid(s, &a.oid));
-  REQUIRE(0 == aa_new_oid(s, &b.oid));
-  REQUIRE(0 == aa_new_oid(s, &c.oid));
-  REQUIRE(0 == aa_new_oid(s, &m.oid));
+  REQUIRE(0 == aa_new_oid(s, a.oid));
+  REQUIRE(0 == aa_new_oid(s, b.oid));
+  REQUIRE(0 == aa_new_oid(s, c.oid));
+  REQUIRE(0 == aa_new_oid(s, m.oid));
   a.rolname = "a";
   b.rolname = "b";
   c.rolname = "c";
@@ -549,9 +549,9 @@ TEST_CASE("roles: a commit leaves no role change to undo") {
   aa_role_t a, b, c;
 
   // 1.
-  REQUIRE(0 == aa_new_oid(s, &a.oid));
-  REQUIRE(0 == aa_new_oid(s, &b.oid));
-  REQUIRE(0 == aa_new_oid(s, &c.oid));
+  REQUIRE(0 == aa_new_oid(s, a.oid));
+  REQUIRE(0 == aa_new_oid(s, b.oid));
+  REQUIRE(0 == aa_new_oid(s, c.oid));
   a.rolname = "a";
   b.rolname = "b";
   c.rolname = "c";
@@ -593,8 +593,8 @@ TEST_CASE("roles: an abort with a database to forget drops the snapshot") {
   aa_object_t o, found;
 
   // 1.
-  REQUIRE(0 == aa_new_oid(s, &a.oid));
-  REQUIRE(0 == aa_new_oid(s, &b.oid));
+  REQUIRE(0 == aa_new_oid(s, a.oid));
+  REQUIRE(0 == aa_new_oid(s, b.oid));
   a.rolname = "a";
   b.rolname = "b";
   o.objid = 20000;
@@ -622,8 +622,8 @@ TEST_CASE("roles: an abort with a database to forget drops the snapshot") {
   // 4.
   REQUIRE(0 == aa_commit(s));
   REQUIRE(0 == aa_post_commit(s));
-  CHECK(!aa_find_object(h.aa(), NULL, aa_key_t(1, 20000), &found));
-  CHECK(aa_find_object(h.aa(), NULL, aa_key_t(2, 20000), &found));
+  CHECK(!aa_find_object({h.aa(), NULL}, aa_key_t(1, 20000), found));
+  CHECK(aa_find_object({h.aa(), NULL}, aa_key_t(2, 20000), found));
   aa_session_free(other);
   aa_session_free(s);
 }

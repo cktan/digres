@@ -1233,9 +1233,8 @@ AclMode aclmask(const Acl *acl, Oid roleid, Oid ownerId, AclMode mask,
   check_acl(acl);
 
   /* Who holds what is aa's to say (aa_acl_mask()). */
-  return aa_acl_mask(pg_global_env(), pg_global_session(), pg_global_aa_dbid(),
-                     acl_items(acl), ACL_NUM(acl), roleid, ownerId, mask,
-                     ACLMASK_ANY == how);
+  return aa_acl_mask(pg_global_view(), acl_items(acl), ACL_NUM(acl), roleid,
+                     ownerId, mask, ACLMASK_ANY == how);
 }
 
 /*
@@ -4320,8 +4319,7 @@ bool has_privs_of_role(Oid member, Oid role) {
   /* Fast path for simple case */
   if (member == role)
     return true;
-  return aa_has_privs_of_role(pg_global_env(), pg_global_session(),
-                              pg_global_aa_dbid(), member, role);
+  return aa_has_privs_of_role(pg_global_view(), member, role);
 }
 
 /*
@@ -4336,8 +4334,7 @@ bool has_privs_of_role(Oid member, Oid role) {
 bool member_can_set_role(Oid member, Oid role) {
   if (member == role)
     return true;
-  return aa_can_set_role(pg_global_env(), pg_global_session(),
-                         pg_global_aa_dbid(), member, role);
+  return aa_can_set_role(pg_global_view(), member, role);
 }
 
 /*
@@ -4360,8 +4357,7 @@ void check_can_set_role(Oid member, Oid role) {
 bool is_member_of_role(Oid member, Oid role) {
   if (member == role)
     return true;
-  return aa_is_member_of_role(pg_global_env(), pg_global_session(),
-                              pg_global_aa_dbid(), member, role, false);
+  return aa_is_member_of_role(pg_global_view(), member, role, false);
 }
 
 /*
@@ -4372,8 +4368,7 @@ bool is_member_of_role(Oid member, Oid role) {
 bool is_member_of_role_nosuper(Oid member, Oid role) {
   if (member == role)
     return true;
-  return aa_is_member_of_role(pg_global_env(), pg_global_session(),
-                              pg_global_aa_dbid(), member, role, true);
+  return aa_is_member_of_role(pg_global_view(), member, role, true);
 }
 
 /*
@@ -4381,8 +4376,7 @@ bool is_member_of_role_nosuper(Oid member, Oid role) {
  * indirectly) WITH ADMIN OPTION, or a superuser?  Never role itself.
  */
 bool is_admin_of_role(Oid member, Oid role) {
-  return aa_is_admin_of_role(pg_global_env(), pg_global_session(),
-                             pg_global_aa_dbid(), member, role);
+  return aa_is_admin_of_role(pg_global_view(), member, role);
 }
 
 /*
@@ -4390,8 +4384,7 @@ bool is_admin_of_role(Oid member, Oid role) {
  * on "role", ignoring super-userness, preferring fewer hops.
  */
 Oid select_best_admin(Oid member, Oid role) {
-  return aa_select_best_admin(pg_global_env(), pg_global_session(),
-                              pg_global_aa_dbid(), member, role);
+  return aa_select_best_admin(pg_global_view(), member, role);
 }
 
 /*
@@ -4407,9 +4400,8 @@ void select_best_grantor(Oid roleId, AclMode privileges, const Acl *acl,
   aa_oid_t grantor;
   uint64_t goptions;
 
-  aa_select_best_grantor(
-      pg_global_env(), pg_global_session(), pg_global_aa_dbid(), roleId,
-      privileges, acl_items(acl), ACL_NUM(acl), ownerId, &grantor, &goptions);
+  aa_select_best_grantor(pg_global_view(), roleId, privileges, acl_items(acl),
+                         ACL_NUM(acl), ownerId, grantor, goptions);
   *grantorId = grantor;
   *grantOptions = goptions;
 }

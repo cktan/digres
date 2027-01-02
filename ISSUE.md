@@ -11618,30 +11618,41 @@ more.
 
 ### 7.21 aa: its interface is easy to misuse
 
-**In progress (P3), found by the review of `aa/` at `aa62cf48`, by
-reading.** digres uses [`aa.h`](aa/include/aa.h) correctly today.
-Another caller, or a change, can go wrong in these places:
+**Fixed 2027-01-02 (was P3).** Found by the review of `aa/` at
+`aa62cf48`. digres used [`aa.h`](aa/include/aa.h) correctly, but
+seven points made a mistake easy. Five changed:
 
-1. Most of the checks begin with `env, s, dbid`, with rules on
-   which can be null. One small struct can hold the three.
-2. Twelve calls take a nesting level, and a wrong one undoes too
-   much or too little. With an `aa_subbegin()`, the session knows
-   its level.
-3. Temporary objects have five calls of their own. A flag in
-   `aa_object_t` can replace them.
-4. Nothing in the type of `aa_commit()` says that another call
-   must follow. A handle whose end releases the commit order
-   can.
-5. Required outputs are pointers. `sm/CODE.md` §4 asks for
-   references.
-6. `classid` is a number, and a wrong one gives an empty default
-   or a relation's. An enum can name the three classes.
-7. aa draws its oids with `sm_mkseq()` and `sm_nextseq()`. digres
-   has no other use of them. `sm_cat_create_sequence()` can
-   replace them.
+- **The view**: each check takes one `aa_view_t`, `{env, session,
+  dbid}`, which says what each can be NULL for. digres makes it
+  in `pg_global_view()`.
+- **Temporary objects**: `aa_object_t` has a flag `temp`. Five
+  calls are gone, and digres looks in one place for an owner or
+  an ACL.
+- **Outputs** are references. A pointer is a handle, or an output
+  that can be NULL.
+- **The class** of an object is an enum, `aa_class_t`. digres
+  makes it in one place, which refuses any other catalog. No
+  class has the default ACL of a relation by mistake.
+- **The nesting level**: a debug build asserts that a change, or
+  the commit of a subtransaction, is not above an earlier
+  change. There is no `aa_subbegin()`: digres makes its session
+  of aa at the first use, often inside a savepoint, so it would
+  have to tell aa the level in any case.
 
-**What closes it.** Change each when other work touches it, or
-decide to leave it. None is worth a change of its own.
+Two points stay as they were:
+
+- **A handle for the commit.** digres's commit is in three
+  functions, so the handle would be in the session. The session
+  already releases the commit order at its end. The calls that
+  can fail are now `[[nodiscard]]`, and issue 6.10 states the
+  rule.
+- **Oids from `sm_cat_create_sequence()`.** It changes what a
+  data directory has, for no gain to a user.
+
+**Tests.** aa's tests of temporary objects use the flag, and also
+abort the one that makes an object. `server.sh` grants on a
+temporary table and view, and changes the owner of one, with and
+without a rollback. sm, ty and fx have no part in it.
 
 ## 8. Test coverage
 

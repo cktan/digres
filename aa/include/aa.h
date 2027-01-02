@@ -16,7 +16,8 @@
  * Every call returns 0 on success and -1 on failure, the failure's
  * code and message in the thread's error state (aa_errnum(),
  * aa_errmsg()); a lookup that finds nothing returns false. aa never
- * throws.
+ * throws. An output is a reference; a handle, and an output that
+ * can be NULL, a pointer.
  */
 #ifndef AA_H
 #define AA_H
@@ -38,6 +39,17 @@ typedef uint32_t aa_oid_t;
 #define AA_BOOTSTRAP_SUPERUSER 10
 #define AA_FIRST_UNPINNED_OID 12000
 #define AA_FIRST_NORMAL_OID 16384
+
+/*
+ * An object's class: the catalog that PostgreSQL has it in, by its oid. A
+ * table, a view and a sequence are each a relation.
+ */
+enum aa_class_t : aa_oid_t {
+  AA_CLASS_NONE = 0,
+  AA_CLASS_RELATION = 1259,
+  AA_CLASS_DATABASE = 1262,
+  AA_CLASS_NAMESPACE = 2615
+};
 
 /* The name of the sm database aa keeps; no client connects to it. */
 #define AA_DBNAME "pg_global"
@@ -113,12 +125,15 @@ struct aa_roles_t {
  * An object's owner and privileges, by the database it is in, by sm's
  * id (dbid), and its oid there: a table's, a view's, a sequence's or a
  * schema's; or, with objid 0, the database's own (ROLE.md section 3).
+ * An object is temporary, or it is not, for all its life.
  */
 struct aa_object_t {
   uint64_t dbid = 0;
   aa_oid_t objid = 0;
-  aa_oid_t classid = 0; /* pg_class's, pg_namespace's or pg_database's */
+  aa_class_t classid = AA_CLASS_NONE;
   aa_oid_t owner = 0;
+  /* A temporary object's: the session's alone, and never written. */
+  bool temp = false;
   /* Its ACL, aa_acl_text()'s, if has_acl. */
   bool has_acl = false;
   std::string acl;
@@ -176,11 +191,6 @@ struct aa_acl_item_t {
 
 /* ---- ACLs ---- */
 
-/* The catalogs an object's class is named by: PostgreSQL's oids. */
-#define AA_CLASS_RELATION 1259
-#define AA_CLASS_DATABASE 1262
-#define AA_CLASS_NAMESPACE 2615
-
 /* The grantee every role is: PUBLIC, PostgreSQL's ACL_ID_PUBLIC. */
 #define AA_PUBLIC 0
 
@@ -208,9 +218,9 @@ struct aa_acl_item_t {
  * The ACL an object of class classid owned by owner has when it keeps
  * none, as PostgreSQL's acldefault(): a relation's and a schema's owner
  * has every right; a database's too, and PUBLIC its CONNECT and
- * TEMPORARY.
+ * TEMPORARY. Of no class, it grants nothing.
  */
-std::vector<aa_acl_item_t> aa_acl_default(aa_oid_t classid, aa_oid_t owner);
+std::vector<aa_acl_item_t> aa_acl_default(aa_class_t classid, aa_oid_t owner);
 
 /*
  * An ACL as pg_global keeps it: "grantee,grantor,privs" an item, by
@@ -234,14 +244,15 @@ typedef struct aa_env_t aa_env_t;
  * named superuser, with the SCRAM secret of its password, or none if
  * secret is NULL, and PostgreSQL's predefined roles.
  */
-int aa_create(sm_env_t *env, const char *superuser, const char *secret);
+[[nodiscard]] int aa_create(sm_env_t *env, const char *superuser,
+                            const char *secret);
 
 /*
  * Read pg_global into a state every session shares, once, at the
  * start: AA_ERR_NODB if the home directory has none, AA_ERR_NOTABLE
  * if it lacks one of its tables.
  */
-int aa_load(sm_env_t *env, aa_env_t **out);
+[[nodiscard]] int aa_load(sm_env_t *env, aa_env_t **out);
 
 /* Free what aa_load() read: at the end, once no session uses it. */
 void aa_close(aa_env_t *env);
@@ -258,6 +269,24 @@ typedef struct aa_session_t aa_session_t;
 aa_session_t *aa_session_new(aa_env_t *env);
 void aa_session_free(aa_session_t *s);
 
+/* The database of a view made before a session has one. */
+#define AA_NO_DATABASE UINT64_MAX
+
+/*
+ * What a call reads the roles and the objects' entries as, which every
+ * check takes first: {env, session, dbid}.
+ */
+struct aa_view_t {
+  /* The process's state; NULL for no roles and no entries. */
+  aa_env_t *env = NULL;
+  /* The session, to see its transaction's changes and to keep what a check
+   * finds; NULL to read what is last committed, and keep nothing. */
+  aa_session_t *session = NULL;
+  /* The database, by sm's id: its owner is a member of pg_database_owner.
+   * aa_is_superuser(), aa_find_object() and aa_objects_of() do not use it. */
+  uint64_t dbid = AA_NO_DATABASE;
+};
+
 /*
  * The roles as the session sees them: with its transaction's own
  * changes, else as last committed.
@@ -265,13 +294,15 @@ void aa_session_free(aa_session_t *s);
 std::shared_ptr<const aa_roles_t> aa_session_roles(aa_session_t *s);
 
 /* A new oid for a role or a membership, from pg_global's sequence. */
-int aa_new_oid(aa_session_t *s, aa_oid_t *out);
+[[nodiscard]] int aa_new_oid(aa_session_t *s, aa_oid_t &out);
 
 /*
  * Role DDL: add or replace a role or a membership, or remove one by
  * oid, in the session's transaction; it sees them at once, and every
  * other session after aa_commit(). level is the subtransaction's
- * nesting level, which aa_subabort() at that level undoes.
+ * nesting level, which aa_subabort() at that level undoes. A change is
+ * made in the innermost subtransaction that is open, so its level is never
+ * less than an earlier change's: aa asserts it.
  */
 void aa_put_role(aa_session_t *s, int level, const aa_role_t &role);
 /*
@@ -281,8 +312,8 @@ void aa_put_role(aa_session_t *s, int level, const aa_role_t &role);
  * session's commit changed or dropped it since the read, and role would
  * undo that.
  */
-int aa_replace_role(aa_session_t *s, int level, const aa_role_t &old,
-                    const aa_role_t &role);
+[[nodiscard]] int aa_replace_role(aa_session_t *s, int level,
+                                  const aa_role_t &old, const aa_role_t &role);
 void aa_delete_role(aa_session_t *s, int level, aa_oid_t oid);
 /*
  * A caller of aa_delete_role() checks first that nothing depends on the
@@ -291,23 +322,24 @@ void aa_delete_role(aa_session_t *s, int level, aa_oid_t oid);
  */
 void aa_put_member(aa_session_t *s, int level, const aa_member_t &member);
 /* As aa_replace_role(), of a membership. */
-int aa_replace_member(aa_session_t *s, int level, const aa_member_t &old,
-                      const aa_member_t &member);
+[[nodiscard]] int aa_replace_member(aa_session_t *s, int level,
+                                    const aa_member_t &old,
+                                    const aa_member_t &member);
 void aa_delete_member(aa_session_t *s, int level, aa_oid_t oid);
 
 /*
  * The entry of the object key as the session sees it, with its
- * transaction's changes, into *out: false if it has none.  s may be
- * NULL, for the entry as last committed.
+ * transaction's changes, into out: false if it has none. A temporary
+ * object of the session's is found first. key names its own database.
  */
-bool aa_find_object(aa_env_t *env, aa_session_t *s, const aa_key_t &key,
-                    aa_object_t *out);
+bool aa_find_object(const aa_view_t &v, const aa_key_t &key, aa_object_t &out);
 
 /*
  * Make object the entry of its key, or remove the entry of key, in the
  * session's transaction, at its subtransaction's nesting level, which
  * aa_subabort() at that level undoes: written at aa_commit() and
- * aa_post_commit().
+ * aa_post_commit(). A temporary object's entry (temp) is never written,
+ * and lasts past the commit, until the session forgets it or ends.
  */
 void aa_set_object(aa_session_t *s, int level, const aa_object_t &object);
 void aa_forget_object(aa_session_t *s, int level, const aa_key_t &key);
@@ -322,7 +354,7 @@ void aa_forget_object(aa_session_t *s, int level, const aa_key_t &key);
  * changes after that epoch. Returns -1 with AA_ERR_INTERRUPTED if an
  * interrupt that stops the caller's work (sm_should_stop()) ends the wait.
  */
-int aa_object_settled(aa_session_t *s);
+[[nodiscard]] int aa_object_settled(aa_session_t *s);
 
 /*
  * Remove every entry of the database dbid, after the commit, at the
@@ -331,26 +363,12 @@ int aa_object_settled(aa_session_t *s);
 void aa_forget_database(aa_session_t *s, int level, uint64_t dbid);
 
 /*
- * A temporary object's owner and ACL: the session's alone, never
- * written, set at the subtransaction's nesting level, so an abort of it
- * or of the transaction undoes them, as an object's entry. A lookup is
- * false if the object has none.
- */
-void aa_set_temp_owner(aa_session_t *s, int level, aa_oid_t objid,
-                       aa_oid_t owner);
-void aa_set_temp_acl(aa_session_t *s, int level, aa_oid_t objid,
-                     const std::string &acl);
-bool aa_temp_owner(aa_session_t *s, aa_oid_t objid, aa_oid_t *owner);
-bool aa_temp_acl(aa_session_t *s, aa_oid_t objid, std::string *acl);
-void aa_forget_temp(aa_session_t *s, int level, aa_oid_t objid);
-
-/*
  * The entries, as the session sees them, of the objects roleid owns,
  * into *owned, and of those whose ACL names it other than as their
- * owner, into *granted, if not NULL: of every database.  s may be
- * NULL, for the entries as last committed.
+ * owner, into *granted, if not NULL: of every database, temporary objects
+ * aside.
  */
-void aa_objects_of(aa_env_t *env, aa_session_t *s, aa_oid_t roleid,
+void aa_objects_of(const aa_view_t &v, aa_oid_t roleid,
                    std::vector<aa_object_t> *owned,
                    std::vector<aa_object_t> *granted);
 
@@ -374,7 +392,7 @@ void aa_subabort(aa_session_t *s, int level);
  *   - After -1, call aa_abort(). Until then the session keeps the changes,
  *     and its next aa_commit() would write them.
  */
-int aa_commit(aa_session_t *s);
+[[nodiscard]] int aa_commit(aa_session_t *s);
 
 /*
  * After the database's commit: write each object's entry as the
@@ -382,14 +400,14 @@ int aa_commit(aa_session_t *s);
  * dropped. The changes are forgotten either way; on failure the
  * entries not written leave their objects their database's owner's.
  */
-int aa_post_commit(aa_session_t *s);
+[[nodiscard]] int aa_post_commit(aa_session_t *s);
 
 /*
  * At the abort of the session's transaction: forget its changes, and
  * put back what aa_commit() wrote before a database's commit that
  * failed. On failure the entries not put back grant less, not more.
  */
-int aa_abort(aa_session_t *s);
+[[nodiscard]] int aa_abort(aa_session_t *s);
 
 /*
  * Whether another session has replaced the roles since this one last
@@ -414,11 +432,11 @@ bool aa_objects_stale(const aa_session_t *s);
 /*
  * Whether another session has changed objects' entries since this one
  * last asked: true once, with what changed for the database dbid in
- * *out. With out->all, oids is not whole, and namespaces and databases
+ * out. With out.all, oids is not whole, and namespaces and databases
  * are set. An entry that went has no class: neither flag says so, and
  * the schema's own drop is the caller's to see.
  */
-bool aa_objects_moved(aa_session_t *s, uint64_t dbid, aa_moved_t *out);
+bool aa_objects_moved(aa_session_t *s, uint64_t dbid, aa_moved_t &out);
 
 /* ---- authentication: ROLE.md section 5 ---- */
 
@@ -432,31 +450,31 @@ enum aa_method_t {
  * What a client connecting as rolname must prove, before the exchange:
  * on the local socket (local), peer if os_user, the OS user at its other
  * end, is rolname, or if os_owner, that user owns the data
- * directory and rolname is the bootstrap superuser's name, *as_owner then set;
+ * directory and rolname is the bootstrap superuser's name, as_owner then set;
  * else the password. Over TCP, the password. os_user is NULL if the kernel
  * cannot say, or over TCP.
  * Peer does not mean that the role exists: the login then fails on that,
  * with its own message, as PostgreSQL's does.
  */
 aa_method_t aa_auth_method(aa_env_t *env, const char *rolname, bool local,
-                           const char *os_user, bool os_owner, bool *as_owner);
+                           const char *os_user, bool os_owner, bool &as_owner);
 
 /*
- * The SCRAM secret of rolname's password, into *secret, for the
+ * The SCRAM secret of rolname's password, into secret, for the
  * exchange: false, with why for the log, if the role does not exist, has
  * no password, or is past VALID UNTIL at now (PostgreSQL's TimestampTz).
  */
 bool aa_role_secret(aa_env_t *env, const char *rolname, int64_t now,
-                    std::string *secret, std::string *why);
+                    std::string &secret, std::string &why);
 
 /*
- * After the exchange: whether role may log in. If not, *why says why, for
+ * After the exchange: whether role may log in. If not, why says why, for
  * the log: not LOGIN, past VALID UNTIL at now, or past its CONNECTION
  * LIMIT with sessions of its own open, this one among them (a superuser
  * has no limit). as_owner, the data directory's owner, is always let in.
  */
 bool aa_login_okay(const aa_role_t &role, int64_t now, int sessions,
-                   bool as_owner, const char **why);
+                   bool as_owner, const char *&why);
 
 /* ---- authorization: who holds which privilege ---- */
 
@@ -466,55 +484,47 @@ bool aa_login_okay(const aa_role_t &role, int64_t now, int sessions,
 /* The grant option bits of an ACL item's privileges, PostgreSQL's. */
 #define AA_ALL_GOPTION_BITS (0xFFFFFFFFULL << 32)
 
-/* The database of a call made before a session has one. */
-#define AA_NO_DATABASE UINT64_MAX
-
 /*
- * Each call below reads the roles and the objects' entries as session s
- * sees them, or as last committed if s is NULL, or none if env is NULL
- * too, in the database dbid, by sm's id, whose owner is a member of
- * pg_database_owner (AA_NO_DATABASE: none). s caches what they find,
- * until the roles or the entries change.
+ * Each call below reads the roles and the objects' entries as the view v
+ * says. Its session caches what they find, until the roles or the entries
+ * change.
  */
 
 /* Whether roleid is a superuser: the bootstrap superuser always is. */
-bool aa_is_superuser(aa_env_t *env, aa_session_t *s, aa_oid_t roleid);
+bool aa_is_superuser(const aa_view_t &v, aa_oid_t roleid);
 
 /*
  * Whether member has role's privileges: it is role, a superuser, or a
  * member of it through grants each with INHERIT (has_privs_of_role()).
  */
-bool aa_has_privs_of_role(aa_env_t *env, aa_session_t *s, uint64_t dbid,
-                          aa_oid_t member, aa_oid_t role);
+bool aa_has_privs_of_role(const aa_view_t &v, aa_oid_t member, aa_oid_t role);
 
 /*
  * Whether member may SET ROLE to role: it is role, a superuser, or a
  * member of it through grants each with SET (member_can_set_role()).
  */
-bool aa_can_set_role(aa_env_t *env, aa_session_t *s, uint64_t dbid,
-                     aa_oid_t member, aa_oid_t role);
+bool aa_can_set_role(const aa_view_t &v, aa_oid_t member, aa_oid_t role);
 
 /*
  * Whether member is role or a member of it through any grants, or, if
  * not nosuper, a superuser (is_member_of_role(), and its _nosuper).
  */
-bool aa_is_member_of_role(aa_env_t *env, aa_session_t *s, uint64_t dbid,
-                          aa_oid_t member, aa_oid_t role, bool nosuper);
+bool aa_is_member_of_role(const aa_view_t &v, aa_oid_t member, aa_oid_t role,
+                          bool nosuper);
 
 /*
  * Whether member may administer role: a superuser, or a member, through
  * any grants, of a role granted role WITH ADMIN OPTION; never role
  * itself (is_admin_of_role()).
  */
-bool aa_is_admin_of_role(aa_env_t *env, aa_session_t *s, uint64_t dbid,
-                         aa_oid_t member, aa_oid_t role);
+bool aa_is_admin_of_role(const aa_view_t &v, aa_oid_t member, aa_oid_t role);
 
 /*
  * The role whose privileges member has, nearest first, granted role
  * WITH ADMIN OPTION, superusers aside; 0 if none (select_best_admin()).
  */
-aa_oid_t aa_select_best_admin(aa_env_t *env, aa_session_t *s, uint64_t dbid,
-                              aa_oid_t member, aa_oid_t role);
+aa_oid_t aa_select_best_admin(const aa_view_t &v, aa_oid_t member,
+                              aa_oid_t role);
 
 /*
  * The privileges of mask roleid holds by the ACL items, n of them, of an
@@ -522,9 +532,8 @@ aa_oid_t aa_select_best_admin(aa_env_t *env, aa_session_t *s, uint64_t dbid,
  * has, and as one of those the owner's grant options. With any, as soon
  * as one is found (PostgreSQL's aclmask(), ACLMASK_ANY).
  */
-uint64_t aa_acl_mask(aa_env_t *env, aa_session_t *s, uint64_t dbid,
-                     const aa_acl_item_t *items, size_t n, aa_oid_t roleid,
-                     aa_oid_t owner, uint64_t mask, bool any);
+uint64_t aa_acl_mask(const aa_view_t &v, const aa_acl_item_t *items, size_t n,
+                     aa_oid_t roleid, aa_oid_t owner, uint64_t mask, bool any);
 
 /* Likewise, granted roleid itself only, or as the owner (aclmask_direct()). */
 uint64_t aa_acl_mask_direct(const aa_acl_item_t *items, size_t n,
@@ -535,18 +544,17 @@ uint64_t aa_acl_mask_direct(const aa_acl_item_t *items, size_t n,
  * Who roleid grants or revokes privs as on an object of owner with the
  * ACL items: the owner, if roleid is it or a superuser; else the role
  * whose privileges it has with the most of their grant options, nearest
- * first, into *grantor, and those options into *goptions; roleid and none
+ * first, into grantor, and those options into goptions; roleid and none
  * if no role has any (select_best_grantor()).
  */
-void aa_select_best_grantor(aa_env_t *env, aa_session_t *s, uint64_t dbid,
-                            aa_oid_t roleid, uint64_t privs,
+void aa_select_best_grantor(const aa_view_t &v, aa_oid_t roleid, uint64_t privs,
                             const aa_acl_item_t *items, size_t n,
-                            aa_oid_t owner, aa_oid_t *grantor,
-                            uint64_t *goptions);
+                            aa_oid_t owner, aa_oid_t &grantor,
+                            uint64_t &goptions);
 
 /*
  * The privileges of mask roleid holds on the object objid of the database
- * dbid, of class classid (AA_CLASS_RELATION, ...), as s sees it: by its
+ * dbid, of class classid, as the view sees it: by its
  * ACL, or its owner's default if it keeps none, its owner a temporary
  * object's, its entry's, or else its database's (aa_acl_mask()). Every
  * privilege the role holds on the object is computed once, and kept in
@@ -555,21 +563,21 @@ void aa_select_best_grantor(aa_env_t *env, aa_session_t *s, uint64_t dbid,
  * alone: a superuser's privileges, and those of pg_read_all_data and
  * pg_write_all_data, are the caller's to add (aa_is_superuser()).
  */
-uint64_t aa_object_mask(aa_env_t *env, aa_session_t *s, uint64_t dbid,
-                        aa_oid_t objid, aa_oid_t classid, aa_oid_t roleid,
-                        uint64_t mask);
+uint64_t aa_object_mask(const aa_view_t &v, aa_oid_t objid, aa_class_t classid,
+                        aa_oid_t roleid, uint64_t mask);
 
 /*
  * A host's own objects' masks, kept in s as aa_object_mask() keeps its
  * own: for an object whose owner and ACL the host reads, not pg_global,
- * as digres's functions in pg_proc. aa_kept_mask() says whether s keeps
- * *all, every privilege roleid holds on objid of class classid, as
- * aa_keep_mask() put it after aa_kept_mask() missed it. Each holds until a
- * role, a membership or an object's entry changes, or aa_forget_kept_masks(),
- * the host's ACLs having changed. A NULL s keeps nothing.
+ * as digres's functions in pg_proc, and classid, the host's. aa_kept_mask()
+ * says whether s keeps all, every privilege roleid holds on objid of class
+ * classid, as aa_keep_mask() put it after aa_kept_mask() missed it. Each holds
+ * until a role, a membership or an object's entry changes, or
+ * aa_forget_kept_masks(), the host's ACLs having changed. A NULL s keeps
+ * nothing.
  */
 bool aa_kept_mask(aa_session_t *s, aa_oid_t classid, aa_oid_t objid,
-                  aa_oid_t roleid, uint64_t *all);
+                  aa_oid_t roleid, uint64_t &all);
 void aa_keep_mask(aa_session_t *s, aa_oid_t classid, aa_oid_t objid,
                   aa_oid_t roleid, uint64_t all);
 void aa_forget_kept_masks(aa_session_t *s);
@@ -577,9 +585,8 @@ void aa_forget_kept_masks(aa_session_t *s);
 /*
  * The last of ROLE.md section 5's checks, once the database dbid is
  * chosen: whether roleid may connect to it, a superuser, or one with
- * CONNECT on it by its ACL. If not, *why says why, for the log.
+ * CONNECT on it by its ACL. If not, why says why, for the log.
  */
-bool aa_connect_okay(aa_env_t *env, aa_session_t *s, uint64_t dbid,
-                     aa_oid_t roleid, const char **why);
+bool aa_connect_okay(const aa_view_t &v, aa_oid_t roleid, const char *&why);
 
 #endif /* AA_H */

@@ -14,6 +14,7 @@
 #include <deque>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -34,9 +35,9 @@ struct session_guard_t {
 
 /* One object an objects' replacement changed. */
 struct aa_changed_t {
-  uint64_t epoch;   /* the replacement's */
-  aa_key_t key;     /* the object's; its objid 0 for a database dropped */
-  aa_oid_t classid; /* its class; 0 for an entry that went */
+  uint64_t epoch;     /* the replacement's */
+  aa_key_t key;       /* the object's; its objid 0 for a database dropped */
+  aa_class_t classid; /* its class; none for an entry that went */
 };
 
 /* The process's: pg_global as last committed, which every session reads. */
@@ -132,16 +133,14 @@ struct aa_change_t {
 };
 
 /*
- * A temporary object's owner and ACL as they were before a change, to put
- * back if the subtransaction at level, or the transaction, aborts.
+ * A temporary object's entry as it was before a change, or that it had
+ * none, to put back if the subtransaction at level, or the transaction,
+ * aborts.
  */
 struct aa_temp_undo_t {
   int level;
-  aa_oid_t objid;
-  bool had_owner;
-  aa_oid_t owner;
-  bool had_acl;
-  std::string acl;
+  aa_key_t key;
+  std::optional<aa_object_t> old;
 };
 
 /* A database dropped by the subtransaction at level: its entries go. */
@@ -193,9 +192,8 @@ struct aa_session_t {
   /* Entries written before the database's commit, as they were, to put
    * back if it fails (aa_commit()): an object that had none, as none. */
   std::vector<aa_restore_t> to_restore;
-  /* The session's temporary objects' owners and ACLs, never written. */
-  std::map<aa_oid_t, aa_oid_t> temp_owners;
-  std::map<aa_oid_t, std::string> temp_acls;
+  /* The entries of the session's temporary objects, never written. */
+  std::map<aa_key_t, aa_object_t> temps;
   /* What the transaction changed of them, each as it was before, in
    * order: an abort puts them back. */
   std::vector<aa_temp_undo_t> temp_undo;

@@ -576,7 +576,7 @@ void InitializeSessionUserId(const char *rolename, Oid roleid,
     const char *why;
 
     if (!aa_login_okay(role, GetCurrentTimestamp(), sessions,
-                       NULL != MyProcPort && MyProcPort->datadir_owner, &why))
+                       NULL != MyProcPort && MyProcPort->datadir_owner, why))
       ereport(FATAL, (errcode(ERRCODE_INVALID_PASSWORD),
                       errmsg("password authentication failed for user \"%s\"",
                              role.rolname.c_str()),

@@ -187,8 +187,7 @@ static void CheckMyDatabase(const char *name, bool am_superuser,
   if (IsUnderPostmaster && !am_superuser) {
     const char *why;
 
-    if (!aa_connect_okay(pg_global_env(), pg_global_session(),
-                         pg_global_dbid(MyDatabaseId), GetUserId(), &why))
+    if (!aa_connect_okay(pg_global_view(), GetUserId(), why))
       ereport(FATAL, (errcode(ERRCODE_INVALID_PASSWORD),
                       errmsg("password authentication failed for user \"%s\"",
                              GetUserNameFromId(GetUserId(), false)),

@@ -159,8 +159,9 @@ that session's thread. It contains:
   so a rollback to a savepoint drops exactly those changes.
 - **Databases dropped** in the current transaction, whose
   entries are deleted after the commit.
-- **Temporary objects' owners and ACLs**. These belong to the
-  session only and are never written to `pg_global`.
+- **Temporary objects' entries**, marked `temp`. These belong to
+  the session only and are never written to `pg_global`. A
+  session finds its temporary object before an entry.
 - **A connection to `pg_global`**, opened the first time it is
   needed: to give out a new oid, or to commit.
 - **Caches** of recent answers (§7).
@@ -398,7 +399,7 @@ would touch a reference count that all sessions share.
 
 On a miss, the call does the work once:
 
-1. Find the owner: a temporary object's, the object's entry, or
+1. Find the owner: the object's entry, a temporary one too, or
    the database's owner.
 2. Find the ACL, or the owner's default ACL, and parse it.
 3. Compute the role's privileges through its memberships.
@@ -419,6 +420,10 @@ aa does not see a change to the host's ACLs. The host calls
 A direct lookup of an object's owner and ACL
 (`aa_find_object()`) is not cached: it loads the pointer of the
 objects snapshot each time. It is for changes, not for checks.
+
+**What a check reads** is one struct, `aa_view_t`: the process's
+state, the session and the database. Either of the first two can
+be NULL, and the struct says what that means.
 
 ---
 

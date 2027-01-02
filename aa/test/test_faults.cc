@@ -144,7 +144,7 @@ static std::map<std::pair<aa_oid_t, aa_oid_t>, uint64_t> held(aa_env_t *env) {
   for (aa_oid_t objid : {0, 12000, 20000, 20001, 20002})
     for (aa_oid_t roleid : {P, Q, R, NOBODY})
       out[{objid, roleid}] = aa_object_mask(
-          env, NULL, 1, objid,
+          {env, NULL, 1}, objid,
           0 == objid ? AA_CLASS_DATABASE : AA_CLASS_RELATION, roleid, ~0ULL);
   return out;
 }
@@ -319,7 +319,7 @@ TEST_CASE("faults: a commit of a role and an entry fails at sm_commit") {
   const std::string state = dump(h.aa());
 
   (void)aa_roles_moved(other);
-  (void)aa_objects_moved(other, 1, &moved);
+  (void)aa_objects_moved(other, 1, moved);
   for (int errnum : {(int)SM_ERR_IO, (int)SM_ERR_UPDATED, 0}) {
     CAPTURE(errnum);
     change_roles(s, ROUND_OID);
@@ -337,16 +337,16 @@ TEST_CASE("faults: a commit of a role and an entry fails at sm_commit") {
     CHECK(state == dump(h.aa()));
     CHECK(state == dump_stored(h.sm()));
     CHECK(!aa_roles_moved(other));
-    CHECK(!aa_objects_moved(other, 1, &moved));
+    CHECK(!aa_objects_moved(other, 1, moved));
   }
 
   // 3.
   CHECK(0 == aa_commit(s));
   CHECK(0 == aa_post_commit(s));
   CHECK(aa_roles_moved(other));
-  CHECK(aa_objects_moved(other, 1, &moved));
+  CHECK(aa_objects_moved(other, 1, moved));
   CHECK(5 == find_role(*aa_roles(h.aa()), "r16401")->rolconnlimit);
-  CHECK(AA_SELECT == aa_object_mask(h.aa(), NULL, 1, 20001, AA_CLASS_RELATION,
+  CHECK(AA_SELECT == aa_object_mask({h.aa(), NULL, 1}, 20001, AA_CLASS_RELATION,
                                     Q, AA_SELECT | AA_UPDATE));
   aa_session_free(s);
   aa_session_free(other);
@@ -389,10 +389,10 @@ TEST_CASE("faults: each call of a load and of a new oid fails") {
   for (const char *name : {"sm_opendb", "sm_nextseq"}) {
     CAPTURE(name);
     sm_wrap.fail_name = name;
-    CHECK(-1 == aa_new_oid(s, &oid));
+    CHECK(-1 == aa_new_oid(s, oid));
     CHECK(AA_ERR_SM == aa_errnum());
   }
-  CHECK(0 == aa_new_oid(s, &oid));
+  CHECK(0 == aa_new_oid(s, oid));
   CHECK(AA_FIRST_NORMAL_OID <= oid);
   aa_session_free(s);
 }

@@ -2651,7 +2651,7 @@ static AclMode object_aclmask_ext(Oid classid, Oid objectid, Oid roleid,
 
   if (classid == ProcedureRelationId) {
     kept = function_masks();
-    if (NULL != kept && aa_kept_mask(kept, classid, objectid, roleid, &all))
+    if (NULL != kept && aa_kept_mask(kept, classid, objectid, roleid, all))
       return all & mask;
   }
 
@@ -2841,9 +2841,8 @@ AclMode pg_class_aclmask(Oid table_oid, Oid roleid, AclMode mask,
  * a role changes (aa_object_mask()).
  */
 static AclMode sm_table_aclmask(Oid relid, Oid roleid, AclMode mask) {
-  return aa_object_mask(pg_global_env(), pg_global_session(),
-                        pg_global_dbid(MyDatabaseId), relid, RelationRelationId,
-                        roleid, mask);
+  return aa_object_mask(pg_global_view(), relid, AA_CLASS_RELATION, roleid,
+                        mask);
 }
 
 /*

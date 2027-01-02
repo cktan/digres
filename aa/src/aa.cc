@@ -24,6 +24,8 @@
  * 4. After the database's commit, aa_post_commit() writes the objects'
  *    entries.
  */
+#include <assert.h>
+
 #include <algorithm>
 #include <optional>
 
@@ -170,7 +172,7 @@ static int write_session(aa_session_t *s, sm_session_t **out) {
 }
 
 /* A new oid for a role or a membership, from pg_global's sequence. */
-int aa_new_oid(aa_session_t *s, aa_oid_t *out) {
+int aa_new_oid(aa_session_t *s, aa_oid_t &out) {
   sm_session_t *session;
   uint64_t oid;
 
@@ -180,8 +182,22 @@ int aa_new_oid(aa_session_t *s, aa_oid_t *out) {
     return aa_sm_failed("draw an oid");
   if (oid > UINT32_MAX)
     return aa_seterr(AA_ERR_LIMIT, "no role oid is left");
-  *out = (aa_oid_t)oid;
+  out = (aa_oid_t)oid;
   return 0;
+}
+
+/*
+ * Assert that a change, or the end of a subtransaction, at level is not
+ * above a change the session has: a subtransaction that ended gave its
+ * changes its parent's level or dropped them, so a deeper one means that
+ * the host's level is wrong, and an abort would undo too much or too little.
+ */
+static void check_level([[maybe_unused]] const aa_session_t *s,
+                        [[maybe_unused]] int level) {
+  assert(s->changes.empty() || s->changes.back().level <= level);
+  assert(s->dropped_dbs.empty() || s->dropped_dbs.back().level <= level);
+  assert(s->temp_undo.empty() || s->temp_undo.back().level <= level);
+  assert(s->role_undo.empty() || s->role_undo.back().level <= level);
 }
 
 /*
@@ -227,6 +243,7 @@ static void keep_row(aa_session_t *s, int level,
                      std::vector<T> aa_roles_t::*rows, aa_oid_t oid) {
   std::optional<T> old;
 
+  check_level(s, level);
   for (const T &r : working(s).*rows)
     if (r.oid == oid)
       old = r;
@@ -311,27 +328,40 @@ void aa_delete_member(aa_session_t *s, int level, aa_oid_t oid) {
 }
 
 /*
- * The entry of the object key as session s sees it, with its
- * transaction's changes, into *out: false if it has none.  s may be
- * NULL.
+ * The entry of the object key as the view sees it, into out: false if it
+ * has none.
+ * 1. A temporary object of the session's.
+ * 2. The last change the session's transaction made to the entry.
+ * 3. The entry as last committed.
  */
-bool aa_find_object(aa_env_t *env, aa_session_t *s, const aa_key_t &key,
-                    aa_object_t *out) {
+bool aa_find_object(const aa_view_t &v, const aa_key_t &key, aa_object_t &out) {
+  const aa_session_t *s = v.session;
   std::shared_ptr<const aa_objects_t> all;
 
-  if (NULL != s)
+  if (NULL == v.env)
+    return false;
+  if (NULL != s) {
+    // 1.
+    auto temp = s->temps.find(key);
+    if (s->temps.end() != temp) {
+      out = temp->second;
+      return true;
+    }
+    // 2.
     for (auto it = s->changes.rbegin(); s->changes.rend() != it; ++it)
       if (it->key == key) {
         if (!it->present)
           return false;
-        *out = it->object;
+        out = it->object;
         return true;
       }
-  all = aa_objects(env);
+  }
+  // 3.
+  all = aa_objects(v.env);
   const aa_object_t *found = all->find(key);
   if (NULL == found)
     return false;
-  *out = *found;
+  out = *found;
   return true;
 }
 
@@ -350,11 +380,44 @@ static uint64_t base_epoch_of(aa_session_t *s, const aa_key_t &key,
   return fresh && s->settled ? s->settled_epoch : s->env->objects_epoch.load();
 }
 
+/* Keep the temporary object key's entry, or none, to put back at level. */
+static void keep_temp(aa_session_t *s, int level, const aa_key_t &key) {
+  auto had = s->temps.find(key);
+
+  s->temp_undo.push_back({level, key,
+                          s->temps.end() == had
+                              ? std::nullopt
+                              : std::optional<aa_object_t>(had->second)});
+}
+
+/*
+ * Put back the temporary objects' entries the subtransactions at level and
+ * deeper changed, the last change first.
+ */
+static void undo_temp(aa_session_t *s, int level) {
+  while (!s->temp_undo.empty() && s->temp_undo.back().level >= level) {
+    const aa_temp_undo_t &u = s->temp_undo.back();
+    if (u.old)
+      s->temps[u.key] = *u.old;
+    else
+      s->temps.erase(u.key);
+    s->temp_undo.pop_back();
+  }
+}
+
 /* Make object the entry of its key, at the subtransaction's level. */
 void aa_set_object(aa_session_t *s, int level, const aa_object_t &object) {
   aa_key_t key(object.dbid, object.objid);
 
+  check_level(s, level);
   s->version++;
+  if (object.temp) {
+    keep_temp(s, level, key);
+    s->temps[key] = object;
+    return;
+  }
+  // It would be hidden by the temporary object's entry.
+  assert(0 == s->temps.count(key));
   s->changes.push_back({level, key, true, object, base_epoch_of(s, key, true)});
 }
 
@@ -362,87 +425,23 @@ void aa_set_object(aa_session_t *s, int level, const aa_object_t &object) {
 void aa_forget_object(aa_session_t *s, int level, const aa_key_t &key) {
   aa_object_t object;
 
-  if (aa_find_object(s->env, s, key, &object)) {
-    s->version++;
-    s->changes.push_back(
-        {level, key, false, object, base_epoch_of(s, key, false)});
+  check_level(s, level);
+  if (!aa_find_object({s->env, s}, key, object))
+    return;
+  s->version++;
+  if (object.temp) {
+    keep_temp(s, level, key);
+    s->temps.erase(key);
+    return;
   }
+  s->changes.push_back(
+      {level, key, false, object, base_epoch_of(s, key, false)});
 }
 
 /* The database dbid goes: every entry of its with it, after the commit. */
 void aa_forget_database(aa_session_t *s, int level, uint64_t dbid) {
+  check_level(s, level);
   s->dropped_dbs.push_back({level, dbid});
-}
-
-/* Keep the temporary object objid's owner and ACL, to put back at level. */
-static void keep_temp(aa_session_t *s, int level, aa_oid_t objid) {
-  aa_temp_undo_t u{level, objid, false, 0, false, std::string()};
-  u.had_owner = aa_temp_owner(s, objid, &u.owner);
-  u.had_acl = aa_temp_acl(s, objid, &u.acl);
-  s->temp_undo.push_back(std::move(u));
-}
-
-/*
- * Put back the temporary objects' owners and ACLs the subtransactions at
- * level and deeper changed, the last change first.
- */
-static void undo_temp(aa_session_t *s, int level) {
-  while (!s->temp_undo.empty() && s->temp_undo.back().level >= level) {
-    const aa_temp_undo_t &u = s->temp_undo.back();
-    if (u.had_owner)
-      s->temp_owners[u.objid] = u.owner;
-    else
-      s->temp_owners.erase(u.objid);
-    if (u.had_acl)
-      s->temp_acls[u.objid] = u.acl;
-    else
-      s->temp_acls.erase(u.objid);
-    s->temp_undo.pop_back();
-  }
-}
-
-/* Make owner the owner of the session's temporary object objid. */
-void aa_set_temp_owner(aa_session_t *s, int level, aa_oid_t objid,
-                       aa_oid_t owner) {
-  s->version++;
-  keep_temp(s, level, objid);
-  s->temp_owners[objid] = owner;
-}
-
-/* Make acl the ACL of the session's temporary object objid. */
-void aa_set_temp_acl(aa_session_t *s, int level, aa_oid_t objid,
-                     const std::string &acl) {
-  s->version++;
-  keep_temp(s, level, objid);
-  s->temp_acls[objid] = acl;
-}
-
-/* The owner of the session's temporary object objid: false if none. */
-bool aa_temp_owner(aa_session_t *s, aa_oid_t objid, aa_oid_t *owner) {
-  auto it = s->temp_owners.find(objid);
-
-  if (s->temp_owners.end() == it)
-    return false;
-  *owner = it->second;
-  return true;
-}
-
-/* The ACL of the session's temporary object objid: false if none. */
-bool aa_temp_acl(aa_session_t *s, aa_oid_t objid, std::string *acl) {
-  auto it = s->temp_acls.find(objid);
-
-  if (s->temp_acls.end() == it)
-    return false;
-  *acl = it->second;
-  return true;
-}
-
-/* The session's temporary object objid goes: its owner and ACL too. */
-void aa_forget_temp(aa_session_t *s, int level, aa_oid_t objid) {
-  s->version++;
-  keep_temp(s, level, objid);
-  s->temp_owners.erase(objid);
-  s->temp_acls.erase(objid);
 }
 
 /*
@@ -464,15 +463,15 @@ static bool acl_names(const aa_object_t &o, aa_oid_t roleid) {
  * into *owned, and of those whose ACL names it, into *granted, if not
  * NULL: of every database, a database's own among them (objid 0).
  */
-void aa_objects_of(aa_env_t *env, aa_session_t *s, aa_oid_t roleid,
+void aa_objects_of(const aa_view_t &v, aa_oid_t roleid,
                    std::vector<aa_object_t> *owned,
                    std::vector<aa_object_t> *granted) {
-  aa_objects_t all = *aa_objects(env);
+  aa_objects_t all = *aa_objects(v.env);
 
-  if (NULL != s) {
+  if (NULL != v.session) {
     aa_entry_changes_t changes;
     // In order, so the last change of an entry stands.
-    for (const aa_change_t &c : s->changes)
+    for (const aa_change_t &c : v.session->changes)
       changes[c.key] = c.present ? &c.object : NULL;
     all.apply(changes);
   }
@@ -486,6 +485,7 @@ void aa_objects_of(aa_env_t *env, aa_session_t *s, aa_oid_t roleid,
 
 /* A subtransaction at level commits: its changes are its parent's. */
 void aa_subcommit(aa_session_t *s, int level) {
+  check_level(s, level);
   for (aa_change_t &c : s->changes)
     if (c.level >= level)
       c.level = level - 1;
@@ -548,7 +548,7 @@ static std::map<aa_key_t, const aa_change_t *> last_changes(aa_session_t *s) {
  * AA_FIRST_NORMAL_OID -- in *out; false for one that is new, which grants
  * nothing before it is made.
  */
-static bool implied(const aa_objects_t &all, aa_key_t key, aa_oid_t classid,
+static bool implied(const aa_objects_t &all, aa_key_t key, aa_class_t classid,
                     aa_object_t *out) {
   if (0 != key.second && key.second >= AA_FIRST_NORMAL_OID)
     return false;
@@ -1008,7 +1008,8 @@ static void publish_objects(aa_env_t *env,
   for (const auto &[key, c] : last) {
     changes[key] = c->present ? &c->object : NULL;
     env->changed.push_back(
-        {epoch, key, c->present || c->level < 0 ? c->object.classid : 0});
+        {epoch, key,
+         c->present || c->level < 0 ? c->object.classid : AA_CLASS_NONE});
   }
   next->apply(changes);
   for (const aa_dropped_db_t &d : dropped) {
@@ -1113,11 +1114,11 @@ bool aa_objects_stale(const aa_session_t *s) {
 }
 
 /* Say what changed since this session last asked; see aa.h. */
-bool aa_objects_moved(aa_session_t *s, uint64_t dbid, aa_moved_t *out) {
+bool aa_objects_moved(aa_session_t *s, uint64_t dbid, aa_moved_t &out) {
   aa_env_t *env = s->env;
   uint64_t epoch;
 
-  *out = aa_moved_t();
+  out = aa_moved_t();
   if (env->objects_epoch.load() == s->objects_epoch)
     return false;
   {
@@ -1127,17 +1128,17 @@ bool aa_objects_moved(aa_session_t *s, uint64_t dbid, aa_moved_t *out) {
     epoch = env->objects_epoch.load();
     // All, if what is kept may not name every object changed since:
     // nothing kept, or an entry of an epoch past this session's trimmed.
-    out->all = env->changed.empty() || env->changed_lost > s->objects_epoch;
-    out->namespaces = out->databases = out->all;
-    if (!out->all)
+    out.all = env->changed.empty() || env->changed_lost > s->objects_epoch;
+    out.namespaces = out.databases = out.all;
+    if (!out.all)
       for (const aa_changed_t &c : env->changed) {
         if (c.epoch <= s->objects_epoch)
           continue;
-        out->databases |= AA_CLASS_DATABASE == c.classid;
+        out.databases |= AA_CLASS_DATABASE == c.classid;
         if (c.key.first != dbid || 0 == c.key.second)
           continue;
-        out->namespaces |= AA_CLASS_NAMESPACE == c.classid;
-        out->oids.push_back(c.key.second);
+        out.namespaces |= AA_CLASS_NAMESPACE == c.classid;
+        out.oids.push_back(c.key.second);
       }
   }
   s->objects_epoch = epoch;

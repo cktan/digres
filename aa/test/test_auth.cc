@@ -16,7 +16,7 @@ static aa_role_t add_role(home_t &h, const char *name, const char *secret) {
   aa_session_t *s = aa_session_new(h.aa());
   aa_role_t role;
 
-  REQUIRE(0 == aa_new_oid(s, &role.oid));
+  REQUIRE(0 == aa_new_oid(s, role.oid));
   role.rolname = name;
   role.rolcanlogin = true;
   role.has_password = NULL != secret;
@@ -42,28 +42,28 @@ TEST_CASE("auth: method") {
 
   // 1.
   CHECK(AA_PEER ==
-        aa_auth_method(h.aa(), "alice", true, "alice", false, &owner));
+        aa_auth_method(h.aa(), "alice", true, "alice", false, owner));
   CHECK(!owner);
 
   // 2.
   CHECK(AA_PASSWORD ==
-        aa_auth_method(h.aa(), "alice", true, "bob", false, &owner));
+        aa_auth_method(h.aa(), "alice", true, "bob", false, owner));
   CHECK(AA_PASSWORD ==
-        aa_auth_method(h.aa(), "alice", true, NULL, true, &owner));
+        aa_auth_method(h.aa(), "alice", true, NULL, true, owner));
 
   // 3.
-  CHECK(AA_PEER == aa_auth_method(h.aa(), "admin", true, "srv", true, &owner));
+  CHECK(AA_PEER == aa_auth_method(h.aa(), "admin", true, "srv", true, owner));
   CHECK(owner);
   CHECK(AA_PASSWORD ==
-        aa_auth_method(h.aa(), "alice", true, "srv", true, &owner));
+        aa_auth_method(h.aa(), "alice", true, "srv", true, owner));
   CHECK(!owner);
   CHECK(AA_PASSWORD ==
-        aa_auth_method(h.aa(), "admin", true, "srv", false, &owner));
+        aa_auth_method(h.aa(), "admin", true, "srv", false, owner));
   CHECK(!owner);
 
   // 4.
   CHECK(AA_PASSWORD ==
-        aa_auth_method(h.aa(), "alice", false, "alice", true, &owner));
+        aa_auth_method(h.aa(), "alice", false, "alice", true, owner));
   CHECK(!owner);
 }
 
@@ -78,15 +78,14 @@ TEST_CASE("auth: owner by the superuser's own name") {
   bool owner;
 
   // 1.
-  CHECK(AA_PEER ==
-        aa_auth_method(h.aa(), "admin", true, "admin", true, &owner));
+  CHECK(AA_PEER == aa_auth_method(h.aa(), "admin", true, "admin", true, owner));
 
   // 2.
   CHECK(owner);
 
   // 3.
   CHECK(AA_PEER ==
-        aa_auth_method(h.aa(), "admin", true, "admin", false, &owner));
+        aa_auth_method(h.aa(), "admin", true, "admin", false, owner));
   CHECK(!owner);
 }
 
@@ -101,13 +100,13 @@ TEST_CASE("auth: secret") {
   // 1.
   aa_role_t alice = add_role(h, "alice", "SCRAM-SHA-256$x");
   add_role(h, "bob", NULL);
-  CHECK(aa_role_secret(h.aa(), "alice", 0, &secret, &why));
+  CHECK(aa_role_secret(h.aa(), "alice", 0, secret, why));
   CHECK("SCRAM-SHA-256$x" == secret);
 
   // 2.
-  CHECK(!aa_role_secret(h.aa(), "carol", 0, &secret, &why));
+  CHECK(!aa_role_secret(h.aa(), "carol", 0, secret, why));
   CHECK("Role \"carol\" does not exist." == why);
-  CHECK(!aa_role_secret(h.aa(), "bob", 0, &secret, &why));
+  CHECK(!aa_role_secret(h.aa(), "bob", 0, secret, why));
   CHECK("User \"bob\" has no password assigned." == why);
 
   // 3.
@@ -117,8 +116,8 @@ TEST_CASE("auth: secret") {
   aa_put_role(s, 1, alice);
   REQUIRE(0 == aa_commit(s));
   aa_session_free(s);
-  CHECK(aa_role_secret(h.aa(), "alice", 1000, &secret, &why));
-  CHECK(!aa_role_secret(h.aa(), "alice", 1001, &secret, &why));
+  CHECK(aa_role_secret(h.aa(), "alice", 1000, secret, why));
+  CHECK(!aa_role_secret(h.aa(), "alice", 1001, secret, why));
   CHECK("User \"alice\" has an expired password." == why);
 }
 
@@ -136,31 +135,31 @@ TEST_CASE("auth: login okay") {
 
   // 1.
   r.rolcanlogin = true;
-  CHECK(aa_login_okay(r, 0, 100, false, &why));
+  CHECK(aa_login_okay(r, 0, 100, false, why));
 
   // 2.
   r.rolcanlogin = false;
-  CHECK(!aa_login_okay(r, 0, 1, false, &why));
+  CHECK(!aa_login_okay(r, 0, 1, false, why));
   CHECK(std::string("is not permitted to log in") == why);
   r.rolcanlogin = true;
   r.has_validuntil = true;
   r.rolvaliduntil = 10;
-  CHECK(aa_login_okay(r, 10, 1, false, &why));
-  CHECK(!aa_login_okay(r, 11, 1, false, &why));
+  CHECK(aa_login_okay(r, 10, 1, false, why));
+  CHECK(!aa_login_okay(r, 11, 1, false, why));
   CHECK(std::string("is past its VALID UNTIL") == why);
   r.has_validuntil = false;
 
   // 3.
   r.rolconnlimit = 2;
-  CHECK(aa_login_okay(r, 0, 2, false, &why));
-  CHECK(!aa_login_okay(r, 0, 3, false, &why));
+  CHECK(aa_login_okay(r, 0, 2, false, why));
+  CHECK(!aa_login_okay(r, 0, 3, false, why));
   CHECK(std::string("has reached its CONNECTION LIMIT") == why);
 
   // 4.
   r.rolsuper = true;
-  CHECK(aa_login_okay(r, 0, 3, false, &why));
+  CHECK(aa_login_okay(r, 0, 3, false, why));
 
   // 5.
   r.rolcanlogin = false;
-  CHECK(aa_login_okay(r, 0, 1, true, &why));
+  CHECK(aa_login_okay(r, 0, 1, true, why));
 }
