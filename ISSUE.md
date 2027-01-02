@@ -4313,7 +4313,7 @@ transaction that the writer does not wait for.
 
 ### 1.133 sm2: a seek can succeed on a closed LSM cursor
 
-**Open (P3).** Reproduced at `eadf76c6` in sm2 and rel after
+**In progress (P3).** Reproduced at `eadf76c6` in sm2 and rel after
 `ac840a59`. A rollback closes an LSM cursor opened after the
 savepoint. A seek should then fail with `SM_ERR_SCANCLOSED`.
 
@@ -10530,7 +10530,7 @@ shows a kernel range from 20000.
 
 ### dg issue 151: the port test fails when all candidates are busy
 
-**Open (P3).** Reproduced at `eadf76c6` with a simulated
+**In progress (P3).** Reproduced at `eadf76c6` with a simulated
 kernel range and a busy port. Only the test fails.
 
 1. Set `DG_TEST_PORT=15432`.
@@ -10928,7 +10928,7 @@ order and uniqueness before and after reopening the catalog.
 
 ### 7.7 sm gives the NOT NULL column only in the error text
 
-**Open proposal.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 `need_not_null()` names the column in the message. A host must
 parse that text to identify the column. For duplicate keys,
