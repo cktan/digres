@@ -12119,3 +12119,42 @@ run an invalid query, which fails it.
 
 A seed's queries are not those of before: query `K` of an older
 seed needs the older script.
+
+### 8.23 sm1 lacks a stress test of writers beside constant sweeps
+
+**Open (P3).** Found 2027-01-02, by asking how issue 1.91 (a
+committed row can read as aborted) passed every test. By
+reading, no test that is kept runs writers beside sweeps of
+`CF:txn` in a loop.
+
+- **What found the bug with no hook was not kept.** It was a run
+  by hand: 200 writers, a sweep with no pause, a commit cache of
+  2 entries and a `ts_lease` of 7. It lost 523 rows in 50,434
+  tries. With the default lease, no run lost a row
+  ([`MVCC_BUG.md`](MVCC_BUG.md#42-threads-with-no-hook) §4.2).
+- **The test with a hook** in
+  [`test_chain.cc`](sm/sm1/test/test_chain.cc) runs the sweep at
+  the one point where the bug was. It cannot find a race at
+  another point.
+- **The scenario `e06`** runs writers beside compaction, but no
+  sweep. Its writers only add to three counters.
+- **The loss is silent.** An unknown `xid` means "aborted", so a
+  reader raises no error. Only a check of the rows can find it.
+
+**What closes it.** A job of `nightly.sh` that runs sm1 with many
+writers, a sweep with no pause, a small commit cache and a short
+lease.
+
+1. Each writer updates and deletes keys of its own. It commits,
+   aborts, or rolls back to a savepoint, at random.
+2. A model keeps what each key must have. Each writer reads its
+   keys after each transaction, and compares them.
+3. Readers with an older snapshot check that their rows stay the
+   same.
+4. It runs on a versioned and on a chained store.
+5. A failure prints its seed and its settings. The threads make
+   each run differ, so the seed gives the same work, not the same
+   order.
+
+**Check of the test.** Undo the fix of issue 1.91: the test must
+fail within the time of the job.
