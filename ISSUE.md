@@ -3315,7 +3315,7 @@ locale. It keeps what `strtod()` adds: a `+`, `0x`, and `ERANGE`.
 
 **What stays.** `isalpha()` in `eval_compile.cc` follows
 `LC_CTYPE`, so that locale can change which names a program may
-use ([`TY_REPORT.md`](TY_REPORT.md) 4.4).
+use (`TY_REPORT.md` 4.4).
 
 **Tests.** `ty/test/test_fptext.cc`: 400,000 texts read as glibc
 reads them, 300,000 written as it writes them, and ty's results
@@ -3927,7 +3927,7 @@ them, as SQL does not reach the faults.
 
 ### 1.119 sm can use an index built with an older ICU collation
 
-**Open.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Open.** SM_REPORT.md, `485813cb`.
 
 Issue 1.95 let the catalog open after an ICU upgrade.
 `cat_open()` warns about a version change. An affected index can
@@ -5851,7 +5851,7 @@ figure for a distinct `int4`.
 sorts an array of `uint64_t`. Write `pack()` a word at a time.
 The bytes of the file stay the same.
 
-**Follow-up from [TY_REPORT.md](TY_REPORT.md).** Measure when
+**Follow-up from TY_REPORT.md.** Measure when
 to stop building a dictionary that cannot save space. Compare
 the output bytes with the current writer on random inputs.
 
@@ -5938,7 +5938,7 @@ and the reaper. The `mvcc` driver has no verb that compacts, and
 
 ### 2.33 sm3 collects all keys before dropping an LSM index
 
-**Fixed 2027-01-01.** Found by [SM_REPORT.md](SM_REPORT.md) at
+**Fixed 2027-01-01.** Found by SM_REPORT.md at
 `485813cb`. `drop_index()` in `sm/sm3/src/ddl/ddl.cc` copied each
 key of an LSM index into a vector, then erased each key.
 
@@ -5986,7 +5986,7 @@ pages have the same limit. No time was measured.
 ### 2.34 sm3 holds the catalog mutex across a DDL commit
 
 **Fixed 2027-01-01 (was open for profiling)**, filed from
-[SM_REPORT.md](SM_REPORT.md) at `485813cb`. `commit_txn()` in
+SM_REPORT.md at `485813cb`. `commit_txn()` in
 [`session.cc`](sm/sm3/src/catalog/session.cc) held the exclusive
 catalog lock while sm1 committed. So each lookup in the catalog
 waited for the disk.
@@ -6023,7 +6023,7 @@ and dg cannot hold a commit at the disk.
 ### 2.35 sm1 serializes lease writes across sequences
 
 **Fixed 2027-01-01 (was open for profiling)**, filed from
-[SM_REPORT.md](SM_REPORT.md) at `485813cb`. `db_next_seq()` held
+SM_REPORT.md at `485813cb`. `db_next_seq()` held
 `seq_mu` while it persisted a new lease, a synced write. Draws on
 every other sequence waited for the same mutex.
 
@@ -6057,7 +6057,7 @@ scenarios, `rel` and dg cannot hold a lease write back.
 
 ### 2.36 sm1 holds the store map lock during a column family drop
 
-**Fixed 2027-01-01.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** SM_REPORT.md, `485813cb`.
 
 `db_drop_store_cf()` in [`db.cc`](sm/sm1/src/db.cc) held
 `store_mu` while RocksDB dropped the column family, which writes
@@ -6086,7 +6086,7 @@ drop while others work, stall the GC's drop under
 
 ### 2.37 sm1 wakes all waiting writers on one transaction's end
 
-**Fixed 2027-01-01.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** SM_REPORT.md, `485813cb`.
 
 One condition variable served every writer that waits for a
 transaction. Three writers waited for two transactions. A third
@@ -6120,7 +6120,7 @@ victim that waits for a transaction.
 
 ### 2.38 sm3 starts a transaction for each old row group version
 
-**Fixed 2027-01-01.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** SM_REPORT.md, `485813cb`.
 
 The sealer tried each old version in a transaction of its own,
 once a second. Measured on a release build, 1,000 versions:
@@ -6149,7 +6149,7 @@ commits.
 ### 2.39 sm3 scans unused columns and repeats metadata searches
 
 **Fixed 2027-01-01 for the rows; the searches stay.**
-[SM_REPORT.md](SM_REPORT.md), `485813cb`.
+SM_REPORT.md, `485813cb`.
 
 **Rows.** `rg_read_next()` visited every column of the table for
 each row, 1 ns for each column not read. Now it visits only the
@@ -6188,7 +6188,7 @@ and a deleted row.
 ### 2.40 sm3 looks through whole catalog maps for single entries
 
 **Fixed 2027-01-01 (was open for profiling)**, filed from
-[SM_REPORT.md](SM_REPORT.md) at `485813cb`. A lookup of one
+SM_REPORT.md at `485813cb`. A lookup of one
 namespace copied the map of all of them. `cat_get_fkey()` and
 `cat_get_table_by_store()` read every table's definition. digres
 looks a schema up for each qualified name, and once for each row
@@ -6224,7 +6224,7 @@ suites of `rel` and dg need no new case. mvcc has no catalog.
 
 ### 2.41 sm1 tracks repeated reads of the same key range
 
-**Fixed 2027-01-01.** Found by [SM_REPORT.md](SM_REPORT.md) at
+**Fixed 2027-01-01.** Found by SM_REPORT.md at
 `485813cb`. A SERIALIZABLE transaction kept an entry for each
 range it read, though it read the same one before. A concurrent
 SERIALIZABLE write looks at every range of its store, with the
@@ -6266,7 +6266,7 @@ cannot show the number of entries.
 
 **Fixed 2027-01-01 where there is no page; the scan stays for
 `DROP INDEX` and a bulk load.** Found by
-[SM_REPORT.md](SM_REPORT.md) at `485813cb`. `page_drop()`
+SM_REPORT.md at `485813cb`. `page_drop()`
 ([`page.cc`](sm/sm1/src/page.cc)) deletes the pages under a
 prefix, and then `bufpool_t::purge()` looks at every frame of the
 pool, 64 bytes each.
@@ -6306,7 +6306,7 @@ pages, and rel and dg see only the time.
 
 ### 2.43 fx copies spill data one field at a time
 
-**Fixed 2027-01-01.** Found by [FX_REPORT.md](FX_REPORT.md) at
+**Fixed 2027-01-01.** Found by FX_REPORT.md at
 `485813cb`. `fx_spill_layout_t::pack()` and `reader_next()` in
 [`fx_spill.cc`](fx/src/fx_spill.cc) copied each field of each row
 with a call of `memcpy()`.
@@ -6350,7 +6350,7 @@ spill are in `test_spill.cc`, `test_join.cc` and
 ### 2.44 fx spills repeated join keys twice before detecting skew
 
 **Fixed 2027-01-01 for semi and anti joins.** Found by
-[FX_REPORT.md](FX_REPORT.md) at `485813cb`, reproduced with a
+FX_REPORT.md at `485813cb`, reproduced with a
 program. digres gives fx no semi join yet. Issue 2.29 reduced the
 memory of these joins. The rows of a frequent key still went to
 disk at each level, until the key was alone in its partition.
@@ -6390,7 +6390,7 @@ joins to fx. sm and mvcc have no part in it.
 
 ### 2.45 fx rebuilds argument lists and repeats flag merges
 
-**Fixed 2027-01-01.** Found by [FX_REPORT.md](FX_REPORT.md) at
+**Fixed 2027-01-01.** Found by FX_REPORT.md at
 `485813cb`. `run_filter()` and `run_calcs()` in
 [`fx_exec.cc`](fx/src/fx_exec.cc) made a list of arguments for
 each batch. `aggregate_batch()` merged the flags of a column again
@@ -6422,7 +6422,7 @@ makes no allocation. sm and mvcc have no part in it. dg's
 
 ### 2.46 fx lacks measurements for batch size and row selection
 
-**Fixed 2027-01-02.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** FX_REPORT.md, `485813cb`.
 Issue 2.28 left the limit at which `gather_rows()` lists the
 passing rows, one in 16, unmeasured.
 
@@ -6472,7 +6472,7 @@ Test: "fx: any share of the rows passes" in `test_fx.cc`.
 
 ### 2.47 ty copies exact filter keys for each lookup
 
-**Fixed 2027-01-01.** Found by [TY_REPORT.md](TY_REPORT.md) at
+**Fixed 2027-01-01.** Found by TY_REPORT.md at
 `485813cb`. `filter_may_hold()` in [`chunk.cc`](ty/src/chunk.cc)
 copied each key that it visited into a string. Each value of an
 `IN` list began again at the first key.
@@ -6514,7 +6514,7 @@ prune through the same call. mvcc has no part in it.
 
 ### 2.48 ty searches byte strings one position at a time
 
-**Fixed 2027-01-01.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** TY_REPORT.md, `485813cb`.
 
 **The fix.** `tyr_bytea_position()` calls glibc's `memmem()`. In
 ns, the old search, `memmem()`, and the skip table of the text
@@ -11148,7 +11148,7 @@ failed commit, and now does.
 
 ### 7.1 sm index cursors disagree on backward seeks
 
-**Fixed 2027-01-01.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** SM_REPORT.md, `485813cb`.
 
 A tree permitted a backward seek and an LSM index rejected it.
 `sm_idx_scan_seek()` also gave no signal when it shortened a
@@ -11178,7 +11178,7 @@ with `sm_row_scan_rebound()`.
 ### 7.2 sm exposes test controls and unused settings to hosts
 
 **Fixed 2027-01-02 (was an open proposal).**
-[SM_REPORT.md](SM_REPORT.md), `485813cb`. `sm.h` exported calls
+SM_REPORT.md, `485813cb`. `sm.h` exported calls
 for tests such as `sm_set_qa_nowait()`. A host set options in
 separate calls before it opened a database, and
 `group_commit_us` had no effect.
@@ -11206,7 +11206,7 @@ the tests they had.
 
 ### 7.3 sm accepts interchangeable arguments in catalog calls
 
-**Fixed 2027-01-01.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** SM_REPORT.md, `485813cb`.
 
 `sm_cat_create_index()` ends in three Boolean parameters. Several
 catalog fields use letters for identity, generated columns and
@@ -11230,7 +11230,7 @@ foreign key actions.
 
 ### 7.4 sm has three ways to scan columns
 
-**Fixed 2027-01-01.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** SM_REPORT.md, `485813cb`.
 
 Row, filter and vector scans use different predicate types. A
 bound that prunes a row group need not filter individual rows.
@@ -11248,7 +11248,7 @@ bound that prunes a row group need not filter individual rows.
 
 ### 7.5 sm uses several row identifiers and return conventions
 
-**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**In progress.** SM_REPORT.md, `485813cb`.
 
 Callers choose between row IDs and keys. A return of 1 can mean
 end of scan, a missing row or a conflict.
@@ -11259,7 +11259,7 @@ outcome.
 
 ### 7.6 sm index keys cannot specify a collation
 
-**Open proposal.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Open proposal.** SM_REPORT.md, `485813cb`.
 
 `sm_index_key_spec_t` has no field for a collation.
 
@@ -11269,7 +11269,7 @@ order and uniqueness before and after reopening the catalog.
 ### 7.7 sm gives the NOT NULL column only in the error text
 
 **Fixed 2027-01-02 (was an open proposal).**
-[SM_REPORT.md](SM_REPORT.md), `485813cb`. `need_not_null()` named
+SM_REPORT.md, `485813cb`. `need_not_null()` named
 the column in the message alone, so a host had to parse it.
 
 **Fix.** `sm_errattnum()` gives the column's 0-based place, as
@@ -11291,7 +11291,7 @@ a column before the one refused, and `test_load.cc` and
 ### 7.8 sm cannot interrupt a long checkpoint or compaction
 
 **Fixed 2027-01-01 (was an open proposal)**, filed from
-[SM_REPORT.md](SM_REPORT.md) at `485813cb`. `sm_tbl_compact()`
+SM_REPORT.md at `485813cb`. `sm_tbl_compact()`
 ran to its end after a cancel, and so did `sm_checkpoint()`. A
 `CHECKPOINT` then succeeded, and the cancel was lost. A close of
 a database waited for a transaction status sweep, which compacts
@@ -11358,7 +11358,7 @@ error.
 ### 7.10 fx plan text cannot express a join
 
 **Fixed 2027-01-02 (was an open proposal).**
-[FX_REPORT.md](FX_REPORT.md). Pipelines and joins had separate
+FX_REPORT.md. Pipelines and joins had separate
 plan types, and only a pipeline had a text. digres wrote three
 texts and four lists for a join, and put them together itself.
 
@@ -11486,7 +11486,7 @@ join on a Boolean to fx.
 ### 7.15 fx supplies too few execution statistics
 
 **Fixed 2027-01-01 (was an open proposal)**, filed from
-[FX_REPORT.md](FX_REPORT.md) at `485813cb`. digres counted the
+FX_REPORT.md at `485813cb`. digres counted the
 batches of the source, and `EXPLAIN ANALYZE` showed nothing of
 the rows, the groups or the spill.
 
@@ -11576,7 +11576,7 @@ compiler cannot see a swap of those.
 ### 7.19 ty mixes public operations and implementation helpers
 
 **Fixed 2027-01-02 (was an open proposal).**
-[TY_REPORT.md](TY_REPORT.md). Public headers listed slow paths
+TY_REPORT.md. Public headers listed slow paths
 and error helpers with the operations, and `ty_datetime.h` had
 text conversion with arithmetic.
 
@@ -11600,7 +11600,7 @@ builds, and the suites pass.
 ### 7.20 ty cannot estimate memory before creating a run
 
 **Fixed 2027-01-02 (was an open proposal).**
-[TY_REPORT.md](TY_REPORT.md). `ty_run_new()` sizes the arrays of
+TY_REPORT.md. `ty_run_new()` sizes the arrays of
 each slot from the batch limit, and a host could not know the
 bytes before.
 
@@ -11658,7 +11658,7 @@ without a rollback. sm, ty and fx have no part in it.
 
 ### 8.1 sm lacks a permanent DELETE variant of the write skew test
 
-**Fixed 2027-01-02.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** SM_REPORT.md, `485813cb`.
 
 The regression for issue 1.88 used an update as the third write.
 Now each layer runs the schedule with a delete too:
@@ -11672,7 +11672,7 @@ fails on chained stores alone, where the bug was.
 
 ### 8.2 sm2 lacks direct tests of row and tree operations
 
-**Fixed 2027-01-02.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** SM_REPORT.md, `485813cb`.
 
 The sm2 suite had no direct calls to `rel_seal()`,
 `rel_read_batch()` or `idx_drop_tree()`. The new tests found no
@@ -11701,7 +11701,7 @@ sm1 alone.
 
 ### 8.3 sm lacks tests of file set and table failure paths
 
-**Fixed 2027-01-01.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** SM_REPORT.md, `485813cb`.
 
 Issue 1.96 changed file set iteration, update cleanup and table
 handles, with no tests of the failure paths. The code was right.
@@ -11725,7 +11725,7 @@ SQL and the `.rel` tests cannot cause these failures.
 
 ### 8.4 sm lacks a test for a refused database drop during an index build
 
-**Fixed 2027-01-02.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** SM_REPORT.md, `485813cb`.
 
 `sm_rmdb()` checks for open sessions before it stops the workers.
 No test had a session waiting for a build at that time. The code
@@ -11770,7 +11770,7 @@ stop before the check, and also if they then start again.
 
 ### 8.6 fx lacks ungrouped int8 and unused calculation cases
 
-**Fixed 2027-01-02.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** FX_REPORT.md, `485813cb`.
 Tests only, in [`test_fx.cc`](fx/test/test_fx.cc). They found no
 bug.
 
@@ -11817,7 +11817,7 @@ marks its columns as read, and if no value gives no null.
 
 ### 8.9 fx lacks spill depth and concurrency tests
 
-**Fixed 2027-01-02.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** FX_REPORT.md, `485813cb`.
 The tests found no bug.
 
 - **Depth**, in [`test_spill.cc`](fx/test/test_spill.cc) and
@@ -11931,7 +11931,7 @@ quotient is rounded twice).
 
 ### 8.14 ty lacks direct tests of several type operations
 
-**Fixed 2027-01-02.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** TY_REPORT.md, `485813cb`.
 
 The original coverage run missed Unicode predicates, regression
 state merges, the slow path for cube roots and number formatting.
