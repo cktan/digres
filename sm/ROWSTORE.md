@@ -508,7 +508,8 @@ The store's one compaction filter judges each key by class
     RocksDB writes a delete over the key, so no older entry of it
     comes back. The chain behind it goes by the rule for OLD.
   - Committed at or below the watermark, not a tombstone: stamped
-    and kept.
+    and kept, with its `prev` set to 0. No snapshot needs the
+    chain behind it.
 - **`0x02`**, in this order:
   - Unlinked: dropped once `displaced`, its ts, is at or below
     the watermark.

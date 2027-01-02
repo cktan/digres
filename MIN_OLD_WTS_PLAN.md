@@ -143,11 +143,12 @@ Moving the link alone leaves that cost in place.
 
 ## Clear obsolete links during compaction
 
-**Deferred until the layout decision.** [Issue 2.32][issue]
-applies with or without a reaper. Today the [filter][filter]
-stamps a settled CURR and leaves `prev` intact. Compaction
-can remove OLD first. A later read can then cause an empty
-walk and another full write of CURR.
+**Built for the inline link** (2027-01-02, [issue
+2.32][issue]). It applies with or without a reaper. Before, the
+[filter][filter] stamped a settled CURR and left `prev` intact.
+Compaction could remove OLD first. A later read could then cause
+an empty walk and another full write of CURR. A move of the link
+out of CURR would replace this.
 
 - **Inline link.** Clear `prev` when the filter keeps a
   settled CURR. Encode the row once if either the stamp

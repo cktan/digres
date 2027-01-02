@@ -8,8 +8,10 @@
 #    and VACUUM it, which drops the rows' old versions.
 # 2. Restart the server.
 # 3. A session updates the second half, and holds its transaction open.
-# 4. Read the table each half second for 4 s, so that the row reaper, which
-#    runs each second, reaps the first half: each read counts 2,000 rows.
+# 4. Read the table each half second for 4 s, while the row reaper runs each
+#    second: each read counts 2,000 rows. The VACUUM cuts the links to the
+#    old versions it drops (issue 2.32), so no pass follows one here:
+#    sm1's test_chain.cc puts such a link back, and reaps by it.
 # 5. The session rolls back: the table has its 2,000 rows, by a scan and by
 #    the primary key.
 # 6. Stop the server.

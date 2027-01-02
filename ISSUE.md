@@ -5743,26 +5743,48 @@ before, so dg has no new test. sm and mvcc do not reach aa.
 
 ### 2.32 Clear obsolete `prev` links during compaction
 
-**In progress.** Was: defer this work until we decide
-whether to keep `prev` in CURR or in a separate record.
-The decision to keep the row reaper is independent.
+**Fixed 2027-01-02, for a `prev` in CURR.** Whether `prev` moves
+to a separate record is still open
+([the plan](MIN_OLD_WTS_PLAN.md)). A move would replace this.
 
-Today [`filter_chained()`](sm/sm1/src/gc.cc) stamps a
-settled CURR but leaves `prev` intact. Even after OLD is
-gone, a read can queue the key. The reaper can then miss
-in OLD and rewrite the entire current row.
+`filter_chained()` in [`gc.cc`](sm/sm1/src/gc.cc) stamped a
+settled CURR, but left its `prev`. Even after OLD was gone, a
+read queued the key. The reaper then missed in OLD, and wrote the
+entire current row again.
 
-**After the layout decision.** If CURR keeps `prev`, clear
-it when compaction keeps a committed row at or below the
-watermark. Cover rows that already have a stamp. If the
-link lives separately, determine when compaction can
-discard that record safely without rewriting CURR.
+**Fix.** When the filter keeps a committed row at or below the
+watermark, it sets `prev` to 0 ([`GC.md`](sm/GC.md) §4.2). A row
+that has its stamp already loses its `prev` too. Every snapshot
+sees such a row, so none follows the link. The link stays for an
+older snapshot, a running writer and a repair.
 
-**What closes it.** Verify that an older snapshot can still
-follow every link it needs. Check that a settled row with
-its link cleared queues no new hint. Measure read CPU time,
-device bytes per update and retained OLD bytes under the
-[80% read and 20% write workload](MIN_OLD_WTS_PLAN.md).
+**Counts.** 100,000 rows of 200 bytes, 1,000,000 operations, 80%
+reads and 20% updates, one session, a row pass each 50,000
+operations. Means of three runs, in a debug build of sm1 alone,
+with small RocksDB buffers. "Hot" sends 90% of the operations to
+10% of the rows. Written bytes are flushes and compactions.
+
+| access | | before | after |
+| --- | --- | --: | --: |
+| uniform | rows the reaper wrote | 139,206 | 60,392 |
+| uniform | MB written | 329.1 | 290.3 |
+| uniform | MB in OLD, mean | 2.33 | 2.52 |
+| hot | rows the reaper wrote | 110,507 | 95,387 |
+| hot | MB written | 201.7 | 192.1 |
+| hot | MB in OLD, mean | 0.58 | 0.63 |
+
+- **The cost is more OLD data.** A compaction can cut a link
+  before OLD's own compaction. The reaper does not find such an
+  entry, so it waits for the filter.
+- **Without the reaper**, the written bytes do not change.
+- **Not measured:** the CPU time of a read, and the device bytes
+  of digres itself.
+
+Three cases in [`test_chain.cc`](sm/sm1/test/test_chain.cc) check
+that the link goes, that it stays while something needs it, and
+that compactions run safely beside writers, aborts, a snapshot
+and the reaper. The `mvcc` driver has no verb that compacts, and
+`rel` and dg cannot see a link.
 
 ### 2.33 sm3 collects all keys before dropping an LSM index
 

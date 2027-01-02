@@ -188,7 +188,7 @@ private:
    * Judge a chained key's version, a current one or with old an old
    * one (../GC.md §4.2): true drops it (RocksDB writes a delete
    * over the key, so no older entry of it comes back); false keeps
-   * it, with *new_value set when it gains a stamp.
+   * it, with *new_value set when it gains a stamp or loses its prev.
    */
   bool filter_chained(const rocksdb::Slice &key, const rocksdb::Slice &value,
                       bool old, std::string *new_value,
@@ -223,7 +223,17 @@ private:
     if (v.flags & version_tombstone) {
       return true;
     }
+    // Every snapshot sees this version, so none follows its prev, and the
+    // entries behind it go by their displacer's rule. Cut the link, as
+    // the row reaper does, or a read of the row queues it for a pass that
+    // writes it again (../GC.md §13.5). Encode it once for both changes.
+    const bool linked = 0 != v.prev;
+    v.prev = 0;
     stamp(&v, commit_ts, false, new_value, value_changed);
+    if (linked && !*value_changed) {
+      *new_value = chain_value(v, false);
+      *value_changed = true;
+    }
     return false;
   }
 

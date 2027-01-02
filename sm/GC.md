@@ -219,7 +219,16 @@ For a CURR version:
 5. If the status lookup failed, keep it, and count a doubt.
 6. If it committed above the watermark, keep it.
 7. If it is a tombstone, drop it. No purge is queued.
-8. Stamp it.
+8. Stamp it, and set its `prev` to 0. A version that has its
+   stamp already loses its `prev` too.
+
+Step 8 cuts the link because every snapshot sees this version,
+so no reader follows its `prev`. With the link, a read would
+queue the key for the row reaper, which writes the whole row
+again (§13.5). The entries behind the cut link go by the OLD
+rule. They can wait longer for it: CURR and OLD are apart in key
+order, so a compaction can rewrite one and not the other. The
+reaper does not find an entry behind a cut link.
 
 Step 7 differs from §4.1 because a chained key has one RocksDB
 key for its newest version. When a filter drops a key, RocksDB
@@ -1129,9 +1138,9 @@ A row pass, `sm1::row_reap_pass()`:
    skip the key: a key not yet settled is queued again by a later
    read.
 6. Walk the chain from `prev`, and collect the ids, until `prev`
-   is 0 or an id is missing. The compaction filter drops an OLD
-   entry and leaves the `prev` that names it, so the walk is
-   right only because no id is used again (ROWSTORE.md §3.5).
+   is 0 or an id is missing. The compaction filter can drop an
+   OLD entry before it cuts the `prev` that names it, so the walk
+   is right only because no id is used again (ROWSTORE.md §3.5).
 7. Write one `WriteBatch`: a `Delete` of each id, and CURR again
    with `prev` set to 0, stamped with its writer's `commit_ts`.
    Then let go of the latch. Unstamped, the copy could outlive
@@ -1203,6 +1212,10 @@ Built:
   reaper thread on the same keys: every read is a committed
   value, a held snapshot's reads stay, and a last pass leaves no
   OLD entry. `make tsan` runs it under the thread sanitizer.
+  For the filter's cut (§4.2): a settled row, stamped or not,
+  loses its `prev`, and a read of it queues nothing; the `prev`
+  stays for a snapshot, a running writer and a repair; and
+  compactions run beside writers, aborts, a snapshot and passes.
 - **mvcc**: `g03`, by the driver's verb `reap`: a pass spares a
   chain a snapshot needs, and cuts it once the snapshot ends.
 - **sm3** (`test_tree.cc`): the pool's thread runs the row pass,

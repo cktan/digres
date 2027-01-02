@@ -612,6 +612,20 @@ chain_version_t curr_of(sm1::session_t *s, uint64_t storeid,
   return v;
 }
 
+/* Write key's CURR again with the OLD id prev in it, outside sm1. */
+void set_prev(sm1::session_t *s, uint64_t storeid, std::string_view key,
+              uint64_t prev) {
+  store_t st = db_store(s->db, storeid);
+  const std::string k = std::string(1, key_class_current) + std::string(key);
+  std::string value;
+  REQUIRE(st.rdb->Get(rocksdb::ReadOptions(), st.cf, k, &value).ok());
+  chain_version_t v;
+  REQUIRE(chain_decode(value, &v, false));
+  v.prev = prev;
+  REQUIRE(st.rdb->Put(rocksdb::WriteOptions(), st.cf, k, chain_value(v, false))
+              .ok());
+}
+
 } // namespace
 
 TEST_CASE("a rollback to a savepoint puts chained versions back") {
@@ -1657,6 +1671,111 @@ TEST_CASE("the row reaper cuts the chain behind a settled CURR a reader saw") {
   CHECK(sm1::row_reaps_pending(f.home.env(), "none") == 0);
 }
 
+TEST_CASE("compaction cuts the link of a row every snapshot sees") {
+  // Verify a compaction clears the prev of a settled CURR, stamped before
+  // or not, so that a read of it queues nothing (ISSUE.md 2.32).
+  // 1. Update k, and compact: CURR is stamped and has no prev, and no old
+  //    version is left.
+  // 2. Read k: it is not queued, and a row pass writes nothing.
+  // 3. Update k again, and roll back an update over it: the version put
+  //    back is stamped, and has a prev.
+  // 4. Compact: the prev is gone, and k reads as committed.
+  // 5. Update k once more, and roll back an update over that: the
+  //    version put back is whole.
+  chain_fixture_t f;
+  const uint64_t c = mkchain(f.s);
+  std::vector<std::string> payloads;
+  // 1.
+  chain_put(f.s, c, "k", "v1", true);
+  chain_put(f.s, c, "k", "v2", false);
+  REQUIRE(curr_of(f.s, c, "k").prev != 0);
+  REQUIRE(sm1::compact(f.s, c) == 0);
+  CHECK(curr_of(f.s, c, "k").prev == 0);
+  CHECK((curr_of(f.s, c, "k").flags & version_stamped) != 0);
+  CHECK(old_entries(f.s, c, &payloads).empty());
+  // 2.
+  CHECK(read_one(f.s, c, "k") == "v2");
+  CHECK(f.s->db->reaps.size() == 0);
+  CHECK(sm1::row_reap_pass(f.s) == 0);
+  // 3.
+  auto undo_over = [&] {
+    begin_xct(f.s);
+    const int depth = sm1::savepoint(f.s);
+    REQUIRE(depth > 0);
+    REQUIRE(sm1::chain_update(f.s, c, "k", "undone") == 0);
+    REQUIRE(sm1::rollback(f.s, depth) == 0);
+    commit_xct(f.s);
+  };
+  chain_put(f.s, c, "k", "v3", false);
+  undo_over();
+  REQUIRE((curr_of(f.s, c, "k").flags & version_stamped) != 0);
+  REQUIRE(curr_of(f.s, c, "k").prev != 0);
+  // 4.
+  REQUIRE(sm1::compact(f.s, c) == 0);
+  CHECK(curr_of(f.s, c, "k").prev == 0);
+  CHECK(read_one(f.s, c, "k") == "v3");
+  CHECK(f.s->db->reaps.size() == 0);
+  // 5.
+  chain_put(f.s, c, "k", "v4", false);
+  undo_over();
+  CHECK(read_one(f.s, c, "k") == "v4");
+}
+
+TEST_CASE("compaction keeps the link that a snapshot or a repair needs") {
+  // Verify a compaction leaves the prev of a CURR that some snapshot does
+  // not see, whose writer runs, or whose writer aborted.
+  // 1. R takes a snapshot at v1. Commit v2 and v3, and compact: R reads
+  //    v1, past two links, by a point read and by a cursor.
+  // 2. R ends. W updates k, and compact: k's prev stays while W runs, and
+  //    the others read v3.
+  // 3. W aborts, and the version it leaves dead keeps its prev through a
+  //    compaction. k reads v3, before GC puts it back and after.
+  // 4. Commit another key, so that the watermark passes the repair, and
+  //    compact: k's prev is gone, and no old version is left.
+  chain_fixture_t f;
+  const uint64_t c = mkchain(f.s);
+  std::vector<std::string> payloads;
+  // 1.
+  chain_put(f.s, c, "k", "v1", true);
+  sm1::session_t *r = f.open();
+  begin_xct(r, sm1::xctlevel_t::repeatable_read);
+  REQUIRE(chain_get(r, c, "k") == "v1");
+  chain_put(f.s, c, "k", "v2", false);
+  chain_put(f.s, c, "k", "v3", false);
+  REQUIRE(sm1::compact(f.s, c) == 0);
+  CHECK(curr_of(f.s, c, "k").prev != 0);
+  CHECK(chain_get(r, c, "k") == "v1");
+  sm1::scan_t *scan = nullptr;
+  REQUIRE(sm1::chain_scan(r, c, nullptr, 0, 0, nullptr, 0, 0, scan) == 0);
+  std::string_view k, v;
+  REQUIRE(sm1::scannxt(scan, k, v) == 0);
+  CHECK(v == "v1");
+  sm1::scanend(scan);
+  commit_xct(r);
+  // 2.
+  sm1::session_t *w = f.open();
+  begin_xct(w);
+  REQUIRE(sm1::chain_update(w, c, "k", "w") == 0);
+  REQUIRE(sm1::compact(f.s, c) == 0);
+  CHECK(curr_of(f.s, c, "k").prev != 0);
+  CHECK(read_one(f.s, c, "k") == "v3");
+  // 3. gc_run_mu keeps the GC worker from the repair until the checks.
+  {
+    std::lock_guard<std::mutex> no_gc(f.s->db->gc_run_mu);
+    REQUIRE(sm1::abort(w) == 0);
+    REQUIRE(sm1::compact(f.s, c) == 0);
+    CHECK(read_one(f.s, c, "k") == "v3");
+  }
+  gc_run_once(f.s->db);
+  CHECK(read_one(f.s, c, "k") == "v3");
+  // 4.
+  chain_put(f.s, c, "other", "o1", true);
+  REQUIRE(sm1::compact(f.s, c) == 0);
+  CHECK(curr_of(f.s, c, "k").prev == 0);
+  CHECK(old_entries(f.s, c, &payloads).empty());
+  CHECK(read_one(f.s, c, "k") == "v3");
+}
+
 TEST_CASE("the row reaper leaves a chain a snapshot still needs") {
   // Verify that a CURR not settled is skipped, and reaped once it is.
   // 1. A repeatable read reader t reads k = v1, holding W back.
@@ -2421,6 +2540,104 @@ TEST_CASE("the row reaper reaps beside writers and readers of the same keys") {
   CHECK(old_entries(f.s, c, &payloads).empty());
 }
 
+TEST_CASE("compaction cuts links beside writers, aborts, snapshots and the "
+          "row reaper") {
+  // Verify no reader loses a version to a link that compaction cuts, for
+  // the thread sanitizer as for a plain build (ISSUE.md 2.32).
+  // 1. Insert 4 keys. Two writers each own 2, and update each of them 200
+  //    times. Each third update aborts, or rolls back to a savepoint.
+  // 2. A thread compacts the store without a pause, and another runs row
+  //    passes.
+  // 3. A repeatable read reader reads every key, yields, and reads them
+  //    again: a committed value, and the same one.
+  // 4. After all end, run GC, commit another key, so that the watermark
+  //    passes the repairs, and compact: each key reads its last committed
+  //    value, no key has a prev, and no old version is left.
+  chain_fixture_t f;
+  const uint64_t c = mkchain(f.s);
+  constexpr int keys = 4, writes = 200;
+  auto key_of = [](int i) { return "k" + std::to_string(i); };
+  for (int i = 0; i < keys; i++) {
+    chain_put(f.s, c, key_of(i), "0", true);
+  }
+  std::atomic<bool> stop{false};
+  std::atomic<int> errors{0};
+  auto must = [&](bool ok) { errors += ok ? 0 : 1; };
+  // 1.
+  std::vector<std::thread> writers;
+  for (int w = 0; w < 2; w++) {
+    writers.emplace_back([&, s = f.open(), w] {
+      for (int n = 1; n <= writes; n++) {
+        for (int i = w; i < keys; i += 2) {
+          const std::string key = key_of(i);
+          must(0 == sm1::begin(s, sm1::xctlevel_t::read_committed));
+          if (0 != n % 3) {
+            must(0 == sm1::chain_update(s, c, key, std::to_string(n)));
+            must(0 == sm1::commit(s));
+          } else if (0 == n % 2) {
+            must(0 == sm1::chain_update(s, c, key, "aborted"));
+            must(0 == sm1::abort(s));
+          } else {
+            const int depth = sm1::savepoint(s);
+            must(0 == sm1::chain_update(s, c, key, "rolled back"));
+            must(0 == sm1::rollback(s, depth));
+            must(0 == sm1::commit(s));
+          }
+        }
+      }
+    });
+  }
+  // 2.
+  std::vector<std::thread> others;
+  others.emplace_back([&, s = f.open()] {
+    while (!stop) {
+      must(0 == sm1::compact(s, c));
+    }
+  });
+  others.emplace_back([&, s = f.open()] {
+    while (!stop) {
+      must(0 <= sm1::row_reap_pass(s));
+      std::this_thread::yield();
+    }
+  });
+  // 3.
+  others.emplace_back([&, s = f.open()] {
+    while (!stop) {
+      must(0 == sm1::begin(s, sm1::xctlevel_t::repeatable_read));
+      std::string first[keys];
+      std::string_view v;
+      for (int i = 0; i < keys; i++) {
+        must(0 == sm1::chain_read(s, c, key_of(i), v));
+        first[i] = std::string(v);
+        must(!v.empty() && v.find_first_not_of("0123456789") == v.npos);
+      }
+      std::this_thread::yield();
+      for (int i = 0; i < keys; i++) {
+        must(0 == sm1::chain_read(s, c, key_of(i), v) && v == first[i]);
+      }
+      must(0 == sm1::commit(s));
+    }
+  });
+  for (std::thread &t : writers) {
+    t.join();
+  }
+  stop = true;
+  for (std::thread &t : others) {
+    t.join();
+  }
+  CHECK(errors == 0);
+  // 4.
+  gc_run_once(f.s->db);
+  chain_put(f.s, c, "other", "o", true);
+  REQUIRE(sm1::compact(f.s, c) == 0);
+  for (int i = 0; i < keys; i++) {
+    CHECK(read_one(f.s, c, key_of(i)) == std::to_string(writes));
+    CHECK(curr_of(f.s, c, key_of(i)).prev == 0);
+  }
+  std::vector<std::string> payloads;
+  CHECK(old_entries(f.s, c, &payloads).empty());
+}
+
 TEST_CASE("an entry's value over sm1::max_datalen is refused, with its row") {
   // Verify the value limit on the entries of a chained insert, as on every
   // other write (ISSUE.md 1.40).
@@ -2495,8 +2712,9 @@ TEST_CASE("an id of an old version is not used again after a reopen") {
   // Verify that the reaper of one row leaves another row's old version
   // alone, after compaction dropped the newest old versions and the
   // database was opened again (ISSUE.md 1.53).
-  // 1. Insert a, update it, and compact: a's old version is gone, and its
-  //    CURR version still names it.
+  // 1. Insert a, update it, and compact: a's old version is gone. Put the
+  //    link to it back in a's CURR version, as a compaction of the old
+  //    versions alone leaves it, and sm1 before ISSUE.md 2.32 left it.
   // 2. Close the database, and open it again.
   // 3. Insert b, and update it in another session's open transaction: the
   //    old version has an id above the one that a names.
@@ -2508,11 +2726,12 @@ TEST_CASE("an id of an old version is not used again after a reopen") {
   // 1.
   chain_put(f.s, c, "a", "v1", true);
   chain_put(f.s, c, "a", "v2", false);
+  const uint64_t gone = curr_of(f.s, c, "a").prev;
+  REQUIRE(gone != 0);
   REQUIRE(sm1::compact(f.s, c) == 0);
   std::vector<std::string> payloads;
   REQUIRE(old_entries(f.s, c, &payloads).empty());
-  const uint64_t gone = curr_of(f.s, c, "a").prev;
-  REQUIRE(gone != 0);
+  set_prev(f.s, c, "a", gone);
   // 2.
   REQUIRE(sm1::closedb(f.s) == 0);
   f.home.reattach();
