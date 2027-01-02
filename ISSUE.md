@@ -10990,6 +10990,37 @@ an estimator that knows which rows came from one slot, which has
 no design yet
 ([`ROWSTORE_STATS_PLAN.md`](ROWSTORE_STATS_PLAN.md), part 4).
 
+### dg issue 155: `ANALYZE` of a column store ignores the values in its delta store
+
+**Open (P3).** Found by the study of 2026-12-31
+(`COLSTORE_STATS_STUDY.md`, in git at `de91cacf`), and reproduced
+2027-01-02 at `de91cacf` on a release build. `ANALYZE` counts the
+rows of the delta store, and reads none of their values. Query
+results are correct.
+
+- A table with fewer rows than a row group, 10,000, has no
+  statistics of its columns at all.
+- In a larger table, a value that is only in the delta store is
+  not known.
+
+**Reproduction.** Load each table in one statement, and analyze
+it. Each figure is the same in 7 runs. PostgreSQL is 18.6:
+
+| Table and filter | True | digres | PostgreSQL |
+| --- | --: | --: | --: |
+| 8,000 rows, 90% of them 1; `k = 1` | 7,200 | 40 | 7,200 |
+| 8,000 rows, 1,000 values; `k = 113` | 8 | 40 | 8 |
+| 10,000 rows of 1, then 9,000 of 2; `k = 2` | 9,000 | 1 | 9,000 |
+| 19,000 rows, 1,000 values; `k = 113` | 19 | 10 | 19 |
+
+It is P3, as the delta store holds about the last 10,000 rows of
+a table, and the rows that were updated. No query was timed.
+
+**What closes it.** A sample of the delta store's rows, from the
+scan that `ANALYZE` already makes
+([`COLSTORE_STATS_PLAN.md`](COLSTORE_STATS_PLAN.md), parts 1 and
+2). It adds no work to writes.
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds

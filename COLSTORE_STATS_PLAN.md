@@ -1,92 +1,88 @@
 # Plan for approximate colstore statistics
 
-**Use the delta rows ANALYZE already reads.** Keep the
-samples and sketches that each row group stores. Collect
-file sizes during the same pass over the groups.
+`ANALYZE` of a column store table uses the samples and the
+sketches that each row group stores
+([`sm/COLSTATS_PLAN.md`][old]). It ignores the values in the
+delta store. This plan uses them. Nothing in it is built yet.
 
-The [study](COLSTORE_STATS_STUDY.md) and [measurements][data]
-cover sm and digres at `8730d7ad`. The [original design][old]
-describes the statistics already in use.
+| Part | What it does | Why |
+| --- | --- | --- |
+| 1 | Sample a table that has only delta rows | dg issue 155 |
+| 2 | Add a fair share of delta rows to a mixed table's sample | dg issue 155 |
+| 3 | Sum the file sizes in the sampler's pass | it lists the row groups twice |
+| 4 | Less repeated work on very large tables | only if a measurement asks for it |
 
-[data]: bench/results/colstore-stats-8730d7ad.csv
-[old]: sm/COLSTATS_PLAN.md
+No part adds work to an insert, a commit or a rollback. The plan
+began with a study at `8730d7ad`. It is no longer in the tree:
+read it with `git show de91cacf:COLSTORE_STATS_STUDY.md`. What
+the plan still needs of it is here.
+
+A table's statistics also go stale between two runs of `ANALYZE`,
+as nothing starts one. That is dg issue 152, in
+[`ROWSTORE_STATS_PLAN.md`](ROWSTORE_STATS_PLAN.md).
 
 ## Scope
 
-- Improve estimates that can change the choice of plan.
-  Accept sampling error and stale estimates between runs.
-- Add no work to inserts, commits or rollbacks. Keep the
-  catalog and row group formats. Read no column files.
-- Keep explicit ANALYZE, its lock, cancellation, transaction
-  and cache invalidation rules. Keep one snapshot across
-  group versions, deletes and the delta scan.
-- Use estimates only for planning. Keep exact visibility,
-  pruning, constraints and SQL results independent of them.
+- Improve the estimates that can change a plan. Accept sampling
+  error, and stale estimates between runs.
+- Keep the formats of the catalog and of a row group. Read no
+  column files.
+- Keep one snapshot across the row groups' versions, their
+  deletes and the scan of the delta store (`at_one_snapshot`). A
+  seal between those reads can make rows disappear from the
+  sample.
+- Keep visibility, pruning, constraints and query results
+  independent of the estimates.
 
-## Phase A. Collect file sizes once
+## What the study measured
 
-1. **Confirm the baseline.** Count calls to `fileset_list`
-   during `sm_tbl_analyze`. Separate later planner calls.
-   Check for two lists and one delta scan.
-2. **Separate the delta size.** Extract the heap part of
-   [`tbl_size`][table]. Call it with the same flags from
-   [`analyze_table`][analyze]. Keep the existing size API
-   for the planner and SQL size functions.
-3. **Sum file sizes in the sampler.** Share the addition
-   in [`col_bytes`][col] with [`sample_columnar`][sample].
-   Add each column file and the annex before skipping a
-   fully deleted group. Return this total in `sample_t`.
-4. **Record the total.** Add it to `heap_disk` before
-   the empty table check. Keep `heap_raw` and `heap_mem`
-   specific to the delta store. Leave row stores alone.
-5. **Verify the result.** Require one list per analysis.
-   Compare bytes with `tbl_size` on a stable snapshot.
-   Cover empty, fully deleted and annexed groups. Repeat
-   the existing concurrent seal case.
+Median of seven runs of `EXPLAIN`, and the time in sm of one
+`ANALYZE` in ms. A trial kept up to 300 delta rows. The last way
+also added each delta value to the sketch (HyperLogLog, HLL):
 
-Do not pass an earlier list into the sampler. A seal between
-that list and the delta scan can make rows disappear from
-the sample. Keep `at_one_snapshot` around both reads.
+| Table and filter | Today | Sample | Sample and HLL | True |
+| --- | --: | --: | --: | --: |
+| delta only, 90% of one value | 40 | 7,093 | 7,093 | 7,200 |
+| delta only, 1,000 values | 40 | 9 | 8 | 8 |
+| mixed, a value only in the delta | 1 | 9,000 | 9,000 | 9,000 |
+| mixed, 1,000 values | 10 | 13 | 18 | 19 |
+| time, delta only, 90% of one value | 1.09 | 1.15 | 1.63 | |
+| time, mixed, 1,000 values | 1.16 | 1.28 | 1.80 | |
 
-## Phase B. Sample tables with only delta rows
+In the last mixed case, the sample alone gave 1 to 25 rows, and
+the sketch gave 18 each time. On 2027-01-02 the column "Today"
+was measured again, and is the same.
 
-1. **Keep a small reservoir.** When no sealed rows live,
-   draw up to 300 visible tuples during the existing delta
-   scan. Use the sampler's random generator. Keep counting
-   rows and bytes as today.
-2. **Decode only the retained tuples.** Copy each selected
-   tuple before the cursor advances. Sort the sample by
-   `_id`. Use the row store decoder and scalar estimator
-   with the full live population. Skip dropped columns.
-3. **Bound memory.** Measure peak bytes on wide tuples.
-   Divide a fixed byte budget by the largest tuple size
-   seen so far, including slot overhead. Cap the result
-   at 300. When the cap falls, discard random slots
-   uniformly before offering the new tuple. A zero cap
-   leaves the count alone. Do not skip only wide rows.
-4. **Check planner estimates.** At 8,000 rows with a 90%
-   common value, require an estimate within 10% of 7,200
-   across a fixed set of seeds. Confirm that the sample
-   uses one scan and no extra point reads.
+## Part 1. Sample a table that has only delta rows
 
-Handle an empty table as today. A table with live sealed
-rows and no surviving stored sample needs separate care.
-Do not describe the delta alone as representative of it.
+1. **Keep a small reservoir.** If no sealed row is live, draw up
+   to 300 visible tuples in the scan of the delta store that
+   `ANALYZE` already makes. Count rows and bytes as today.
+2. **Decode only the tuples kept.** Copy a chosen tuple before
+   the cursor moves on. Sort the sample by `_id`. Use the row
+   store's decoder and the scalar estimator, with the count of
+   all live rows. Skip dropped columns.
+3. **Bound the memory.** Divide a fixed budget of bytes by the
+   largest tuple so far, and keep at most 300. If the limit
+   falls, drop random tuples before the new one is offered. Do
+   not skip only the wide rows: that biases the sample.
+4. **Check.** With 8,000 rows and 90% of one value, each of a
+   fixed set of seeds must estimate within 10% of 7,200. The
+   sample must use one scan and no other reads.
 
-## Phase C. Include a representative share of delta rows
+An empty table stays as today.
 
-Do this separately from the delta-only change. A full
-group of 10,000 rows supplies just 30 sample rows. Adding
-300 from a tail of 9,000 would give the tail 91% of the
-sample for 47% of the table.
+## Part 2. Add a fair share of delta rows to a mixed table
 
-1. **Keep two reservoirs.** Use the current sealed sample
-   and a separate 300-row delta reservoir. Count the live
-   rows in each source. Preserve their source and order.
-2. **Choose the combined size.** Let `R` and `D` be the
-   live counts. Let `r` and `d` be the reservoir sizes.
-   For two nonempty samples, start with the largest size
-   that both can supply in proportion.
+A full row group of 10,000 rows gives 30 rows to the sample. With
+300 rows from a delta store of 9,000, the delta would be 91% of
+the sample and 47% of the table. So draw in proportion:
+
+1. **Keep two reservoirs**: today's of the sealed rows, and one
+   of 300 delta rows. Count the live rows of each, `R` and `D`.
+   Let `r` and `d` be the sizes of the reservoirs.
+2. **Choose the size** of the sample, `n`, as the largest that
+   both can supply in proportion:
 
    ```text
    n = floor(min(300 * target, r * (R + D) / R,
@@ -94,133 +90,123 @@ sample for 47% of the table.
    delta_share = n * D / (R + D)
    ```
 
-3. **Draw the shares.** Round the delta share randomly
-   according to its fractional part. Draw that many delta
-   rows and the balance from the sealed sample uniformly
-   without replacement. Restore order within each source.
-   For a negligible tail, allow a draw of zero.
-4. **Decode the two formats separately.** Keep the packed
-   row cursors for sealed rows. Decode delta tuples into
-   the same per-column value and null arrays. Preserve
-   alignment, missing defaults and wide value handling.
-   Keep all backing bytes alive through estimation.
-5. **Estimate over the right population.** Use `R + D` for
-   the mixed sample. Keep `rg_rows` as the live sealed
-   count. Compute correlation in scan order. Recheck this
-   approximation for updates that move rows to the delta.
-6. **Check the extremes.** Cover a tiny tail, a large
-   backlog, a full reservoir, no surviving sealed sample
-   and groups that hit the byte limit. If either source
-   lacks a usable sample, keep the existing sealed
-   estimates where available. Measure loss of detail when
-   the delta cap reduces the combined sample.
+3. **Draw the shares** at random, without replacement. Round the
+   delta's share at random by its fraction, so that a small delta
+   store can get none. Keep the order of the rows in each source.
+   For one full row group and 9,000 delta rows, that is 30 and
+   27.
+4. **Decode each source in its own way**, into the same arrays of
+   values. Keep the bytes alive until the estimates are made.
+5. **Estimate over `R + D` rows.** Keep `rg_rows` as the count of
+   live sealed rows. Today a distinct count of the sealed rows
+   can be stored as a fraction, and the planner then applies it
+   to all rows: that is why `k = 113` gives 10 rows, and not 19.
+6. **Cover the extremes**: a very small delta store, a very large
+   one, no live sealed row in the sample, and row groups closed
+   by their bytes. If one source has no usable sample, keep
+   today's estimates.
 
-For one full group and 9,000 delta rows, keep 30 and 27.
-Keep the sealed path unchanged when there is no delta.
+With no delta rows, the path of the sealed rows does not change.
 
-### Keep distinct counts useful on mixed tables
+**Distinct counts.** The sample alone is not stable enough for
+them. Test this with the mixed sample before it ships:
 
-Test this with the mixed sample before shipping it. The
-sample alone estimated 1 to 25 matches for 19 rows. A
-combined HyperLogLog (HLL) sketch estimated 18 every time.
+1. Add each delta value of a narrow column of fixed width to the
+   column's sketch, with the key and the hash of [ty][chunk].
+   Take the high 32 bits. Never add two distinct counts.
+2. Set a limit of keys for each `ANALYZE`. The trial hashed
+   18,000 values, which took about 0.4 ms. If the limit is
+   reached, drop the union: a part of it is not a count.
+3. Do the same for a collation that does not fit, or a value that
+   needs an external read.
+4. Test separate keys, all unique values, skew and updates.
+   Reject a way that makes large sealed tables less accurate.
 
-1. **Limit the trial.** Start with narrow, fixed-width
-   columns on mixed tables. Set a budget for key encodes
-   per analysis. Measure the case of 18,000 values first.
-   It covers both columns of the mixed fixture.
-2. **Extend the running sketch.** While scanning the delta,
-   add every eligible non-null value to its column's HLL.
-   Use the same canonical key and hash as [ty][chunk].
-   Take the high 32 bits. Do not add two distinct counts.
-3. **Discard partial coverage.** If the budget runs out,
-   discard the incomplete union for that column. Do the
-   same for an incompatible collation or a value that
-   would require an external read. Keep actual errors.
-4. **Compare fallbacks.** Test the sample estimator against
-   the current sealed estimate on small and large tails.
-   When no delta row was drawn, retain the sealed path
-   with its original population. Never label an incomplete
-   sketch as a union.
-5. **Decide on cost.** Require a stable estimate on the
-   mixed fixture with 1,000 keys. Also test disjoint keys,
-   all unique values, skew and updates. Reject a policy
-   that loses the existing accuracy on large sealed tables.
+A table of delta rows alone does not need the sketch.
 
-A delta-only table can start with just the sample. Hashing
-all 8,000 rows bought little on the two examples. The
-prototype's extra work scales with rows times columns.
-Do not enable it for every column by default.
+## Part 3. Sum the file sizes in the sampler's pass
 
-## Phase D. Reduce repeated work only where it matters
+`analyze_table()` lists the row groups in [`tbl_size()`][table],
+and [`sample_columnar()`][sample] lists them again.
 
-1. **Measure a large table.** Compare a warm repeat, a
-   first run after VACUUM, an append and scattered deletes.
-   Record logical bytes, block reads, peak memory and
-   time separately for sizing, sampling and estimation.
-   Include new sessions and repeated EXPLAIN in one session.
-2. **Bound metadata memory first.** If the list dominates
-   memory, use [`fileset_open` and `fileset_next`][list].
-   Carry the same reservoir, row order and sketches across
-   batches. Compare with a single list at the same seed.
-   Batching still visits every group.
-3. **Avoid unpacking unused rows.** If copying dominates,
-   validate lengths and use views into one stats value.
-   Copy a surviving row only when the reservoir takes it.
-   Keep validation of malformed records. This saves CPU
-   and allocation. It still reads the same keys.
-4. **Test reuse only if key reads dominate.** Prototype
-   a bounded cache of sealed summaries over fixed ranges
-   of group IDs. Compare with rereading every stats key.
-   Drop the prototype if it saves little on real loads.
+1. Take the delta store's part out of `tbl_size()`, and call it
+   from [`analyze_table()`][analyze]. Keep `tbl_size()` for the
+   planner and for SQL's size functions.
+2. Add up each row group's files in the sampler, before it skips
+   a group whose rows are all deleted. Share the code with
+   [`col_bytes()`][col].
+3. Compare the bytes with `tbl_size()` on a quiet table: one that
+   is empty, one all deleted, and one with an annex. Repeat the
+   test with a seal at the same time.
 
-A cached range would need the following rules.
+Do not give the sampler an earlier list (see Scope). The gain is
+small: the first list took 73 µs of 3.2 ms for 100 row groups.
 
-- Match the store, schema, collation versions and ordered
-  list of visible group IDs and versions. Exclude groups
-  with deletes from reuse at first. Still check deletes on
-  every visit. Never cache a transaction's private changes.
-- Retain mergeable HLL registers and a bounded sample with
-  the eligible count. Merge samples by the represented
-  counts. Give each retained row its original order.
-  Do not concatenate equal samples from unequal ranges.
-- Rebuild a changed range from its visible keys. A cache
-  miss, restart or eviction falls back to today's reads.
-  Charge all memory to the cache, including sample bytes.
-- Keep the delta separate. Do not write a shared summary
-  on the insert, seal, commit or abort path.
+## Part 4. Very large tables, if a measurement asks for it
 
-This cost is hard to justify for the 100 groups measured.
-Defer a persistent summary, an approximate delta count and
-any change to the planner's cache until measurements show
-a problem. The sealer's queue counts can drift. They would
-also give no sample of a new value.
+`ANALYZE` reads the statistics key of every row group. For
+100,000 row groups of four integer columns, that is about 266 MB,
+and 2.6 GB with four texts of 200 bytes. These are projections
+from 100 and 30 row groups.
 
-## Verification and rollout
+1. **Measure first** a table of many thousand row groups: the
+   bytes, the block reads, the peak memory and the time.
+2. **If the list takes the memory**, use `fileset_open()` and
+   `fileset_next()` of [sm1][list], and read it in batches.
+3. **If copying takes the time**, use views into the stored
+   value, and copy a row only when the reservoir takes it.
+4. **If reading the keys takes the time**, design a cache of
+   summaries over ranges of row groups. It must follow versions,
+   deletes, schema and collations, so it needs a plan of its own.
 
-1. **Check sm3.** Extend [the colstore tests][tests] for
-   sample weights, counts, ordering, bytes, malformed
-   values and a concurrent seal. Update assertions that
-   explicitly exclude delta values only with that feature.
-   Keep the existing snapshot and live count checks.
-2. **Check the sm API.** Extend [the relation test][rel]
-   for delta-only and mixed tables. Retain the skew case
-   that requires sketches from every group.
-3. **Check digres.** Extend [the estimate tests][drift].
-   Compare `pg_stats`, EXPLAIN and actual rows before and
-   after a seal, delete, update, rollback and ANALYZE.
-   Check cache invalidation in a second session.
-4. **Measure each change separately.** Use release builds
-   and the [study fixtures][data]. Report medians, ranges
-   and plan choices. Check wide rows and high targets.
-   Use debug builds for the sm, aa and dg suites.
-5. **Ship independently.** Land the single pass and the
-   delta-only case separately. Gate mixed sampling on the
-   distinct count comparison. Update [the design][old]
-   and [planner notes][dg] with each behavior change.
+Do not sample only some row groups: that misses values that are
+stored together. A lower target does not help either, as it reads
+the same keys.
 
-No MVCC rule changes. The existing concurrent seal test
-can express the snapshot requirement in sm3.
+## Limits that stay
 
+- **Deleted values stay in the sketch.** A sketch cannot forget a
+  value. In a table of 100,000 rows where the 10,000 rare values
+  were deleted, `k = 113` is estimated at 8 rows, and has 100.
+  The next rewrite of the row groups repairs it.
+- **Filters that depend on each other.** With `twin = k` in each
+  row, `k = 113 AND twin = 113` is estimated at 1 row, and has
+  1,000. PostgreSQL 18.6 gives 1 too. It needs statistics of two
+  columns, and support in the planner.
+
+## Validation
+
+Load each table in one statement, number the rows `i` from 1, and
+use a release build: a debug build seals a row group at 1,000
+rows. Run `ANALYZE` seven times, and take the medians.
+
+| Table | Rows | `k` | Filter |
+| --- | --: | --- | --- |
+| delta only, one common value | 8,000 | 1, but `i` in every tenth row | `k = 1` |
+| delta only | 8,000 | `i % 1000` | `k = 113` |
+| mixed, a new value | 19,000 | 1, and 2 after row 10,000 | `k = 2` |
+| mixed | 19,000 | `i % 1000` | `k = 113` |
+| skew, then delete each tenth row | 100,000 | `i % 1000`, but `i + 1000` in every tenth row | `k = 113` |
+| sealed only, with `twin = k` | 1,000,000 | `i % 1000` | `k = 113`, and with `twin = 113` |
+
+1. Extend [the tests of the column store][tests] in sm3 for the
+   weights, the counts, the order, the bytes and a seal at the
+   same time. Keep the checks of the snapshot and the live count.
+2. Extend [the rel test][rel] with a delta only and a mixed
+   table. Keep its case of skew, which needs the sketch of every
+   group.
+3. Extend [the drift test][drift]. Compare estimates and true
+   rows before and after a seal, a delete, an update and a
+   rollback.
+4. Measure wide rows and a high target too. Report the time of
+   `ANALYZE` and the chosen plans beside the errors.
+5. Ship each part on its own, and update [the design][old] and
+   [digres's notes][dg] with it.
+
+No rule of MVCC changes. The test in sm3 with a seal at the same
+time can express the need for one snapshot.
+
+[old]: sm/COLSTATS_PLAN.md
 [table]: sm/sm3/src/table/table.cc
 [analyze]: sm/sm3/src/analyze/analyze.cc
 [col]: sm/sm3/src/colstore/colstore.cc
