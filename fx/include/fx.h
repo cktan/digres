@@ -272,15 +272,16 @@ typedef struct fx_plan_t {
 } fx_plan_t;
 
 /*
- * Compile the text of a plan into out (FX_DESIGN.md section 8):
+ * Compile the text of a plan into out (FX_DESIGN.md section 7):
  *
  *   (plan [x:i32 z:f64]                   the source's columns
  *     (filter (cmp.lt.i32.vs x 20000))
  *     (agg (count) (sum x) (min z)))      or: (out z x)
  *
  * The filter is a ty expression of the columns' names; fx gives ty the
- * parameters of the columns it reads. Returns 0, or -1 with FX_ERR_INVALID
- * and "line:col: why"; out is then unchanged. A plan the text makes is the
+ * parameters of the columns it reads, and compiles it here. Returns 0, or -1
+ * with FX_ERR_INVALID and "line:col: why", a place in text, for an
+ * expression's error too; out is then unchanged. A plan the text makes is the
  * one fx_plan_t of the same fields would be.
  */
 int fx_plan_compile(const char *text, size_t len, fx_plan_t &out);

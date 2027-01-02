@@ -21,9 +21,6 @@ API changes in 7.9–7.15 and tests in 8.5–8.9.
 
 - Define one plan tree and text format for pipelines and joins.
   The current text format cannot express a join.
-- Check filters during plan compilation. Report errors at the
-  position in the caller's text. Today `fx_open()` compiles the
-  filter and reports positions in generated text.
 
 ## Missing tests
 

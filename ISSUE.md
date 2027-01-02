@@ -10831,10 +10831,23 @@ output.
 
 ### 7.11 fx reports filter errors only when the plan opens
 
-**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** `485813cb`.
 
-`fx_plan_compile()` checks the filter columns but leaves
-compilation to `fx_open()`. Error positions refer to generated
+**The fix.** `fx_plan_compile()` compiles the filter, and checks
+that it is a bool vector of the source's columns. ty finds an
+error at a place in the program that fx writes. fx notes where
+each form of that program came from, and reports the line and
+the column of the caller's text. A calc's error had two
+positions, such as `2:2: 1:30: why`, and has the one place now.
+`fx_open()` still compiles the programs, for a plan made without
+a text. The second compilation takes about 0.5 µs.
+
+**Tests.** `fx/test/test_text.cc` has ten bad expressions, and
+puts an unknown name in the place of each atom of an expression
+over three lines, in a filter and in a calc.
+
+**As filed.** `fx_plan_compile()` checks the filter columns but
+leaves compilation to `fx_open()`. Error positions refer to generated
 text.
 
 **What closes it.** Compile filters with the plan. Test that an

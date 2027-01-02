@@ -4,10 +4,11 @@
  */
 
 /*
- * fx_text.cc -- the text of a plan (FX_DESIGN.md section 8): a reader of
+ * fx_text.cc -- the text of a plan (FX_DESIGN.md section 7): a reader of
  * forms in Janet's syntax, and the compiler of one plan form into an
- * fx_plan_t. The filter's expression is not read here: its text is cut
- * out, given the parameters of the columns it reads, and left to ty.
+ * fx_plan_t. An expression, of the filter or of a calc, is ty's to read: its
+ * text is cut out, given the parameters of the columns it reads, and compiled
+ * by ty, whose error is moved to its place in the plan's text.
  */
 #include <ctype.h>
 #include <new>
@@ -126,8 +127,18 @@ struct reader_t {
   }
 };
 
-/* Write a form as text, with one blank between forms. */
-void emit(const node_t &n, std::string &out) {
+/* Where the form at a byte of a program's text was in the plan's text. */
+struct place_t {
+  size_t at;  /* the form's first byte, in the program */
+  size_t len; /* an atom's bytes, which are the same in both; 1 of a list */
+  uint32_t line, col;
+};
+
+/* Write a form as text, with one blank between forms, and note the place of
+ * each form in it. */
+void emit(const node_t &n, std::string &out, std::vector<place_t> &places) {
+  places.push_back(
+      {out.size(), node_t::ATOM == n.kind ? n.atom.size() : 1, n.line, n.col});
   if (node_t::ATOM == n.kind) {
     out += n.atom;
     return;
@@ -136,9 +147,45 @@ void emit(const node_t &n, std::string &out) {
   for (size_t i = 0; i < n.kids.size(); ++i) {
     if (i)
       out += ' ';
-    emit(n.kids[i], out);
+    emit(n.kids[i], out, places);
   }
   out += node_t::PAREN == n.kind ? ')' : ']';
+}
+
+/*
+ * Record ty's error on a program as one of the plan's text, and return -1.
+ * 1. Split ty's "line:col: why". A program is one line, so col is its byte.
+ * 2. Find the last form that starts at that byte or before it: the whole
+ *    expression, if the byte is before them all.
+ * 3. Say why at that form's place, and as far into an atom as ty said.
+ */
+int fail_in_program(const std::vector<place_t> &places) {
+  if (TY_ERR_NOMEM == ty_errnum())
+    return fx_set_error(FX_ERR_NOMEM, "out of memory");
+
+  // 1.
+  const char *why = ty_errmsg();
+  unsigned line = 1, col = 1;
+  int head = 0;
+  if (2 == sscanf(why, "%u:%u: %n", &line, &col, &head))
+    why += head;
+  const size_t byte = col > 0 ? col - 1 : 0;
+
+  // 2.
+  const place_t *at = &places[0];
+  for (const place_t &p : places) {
+    if (p.at > byte)
+      break;
+    at = &p;
+  }
+
+  // 3.
+  node_t n;
+  n.line = at->line;
+  n.col = at->col;
+  if (byte >= at->at && byte - at->at < at->len)
+    n.col += static_cast<uint32_t>(byte - at->at);
+  return fail_at(n, why);
 }
 
 /* Whether n is an atom with this text. */
@@ -256,35 +303,64 @@ void mark_used(const node_t &n, const columns_t &cols,
     mark_used(k, cols, used);
 }
 
-/* Make the filter: the program text of "(filter E)", and its columns. */
-int read_filter(const node_t &n, const columns_t &cols, fx_plan_t &plan) {
-  if (2 != n.kids.size())
-    return fail_at(n, "a filter is (filter expression)");
+/*
+ * Make the program of the expression e: its text, the columns it reads, and
+ * the type ty gives it. Returns 0, or -1 with the error at its place in the
+ * plan's text.
+ * 1. Find the columns that e names: each is a parameter, a vector.
+ * 2. Write "(fn [x:i32.v ...] e)", with the parameters in the columns' order.
+ * 3. Compile it, for its type and its errors.
+ */
+int make_program(const node_t &e, const columns_t &cols, std::string &program,
+                 std::vector<int32_t> &reads, ty_eval_slot_t &type) {
+  // 1.
   std::vector<uint8_t> used(cols.names.size(), 0);
-  mark_used(n.kids[1], cols, used);
+  mark_used(e, cols, used);
+
+  // 2.
   std::string text = "(fn [";
-  bool first = true;
   for (size_t c = 0; c < used.size(); ++c) {
     if (!used[c])
       continue;
-    if (!first)
+    if (!reads.empty())
       text += ' ';
-    first = false;
     text += cols.names[c] + ":" + type_name(cols.types[c]) + ".v";
-    plan.filter_cols.push_back(static_cast<int32_t>(c));
+    reads.push_back(static_cast<int32_t>(c));
   }
-  if (first)
-    return fail_at(n, "the filter reads no column");
   text += "] ";
-  emit(n.kids[1], text);
+  std::vector<place_t> places;
+  emit(e, text, places);
   text += ')';
-  plan.filter = std::move(text);
+
+  // 3.
+  ty_prog_t *prog = nullptr;
+  if (0 != ty_prog_compile(text.data(), text.size(), &prog))
+    return fail_in_program(places);
+  type = ty_prog_result(prog);
+  ty_prog_free(prog);
+  program = std::move(text);
+  return 0;
+}
+
+/* Make the filter of "(filter E)". cols are the source's alone: the filter
+ * runs before the calcs, so a calc's name is not one it knows. */
+int read_filter(const node_t &n, const columns_t &cols, fx_plan_t &plan) {
+  if (2 != n.kids.size())
+    return fail_at(n, "a filter is (filter expression)");
+  ty_eval_slot_t type;
+  if (0 != make_program(n.kids[1], cols, plan.filter, plan.filter_cols, type))
+    return -1;
+  if (plan.filter_cols.empty())
+    return fail_at(n, "the filter reads no column");
+  if (!type.vec || TY_EVAL_BOOL != type.type)
+    return fail_at(n.kids[1], "the filter is not a bool vector");
   return 0;
 }
 
 /* Make a calc: "(calc name expression)". Its program takes the columns the
- * expression reads, the source's and earlier calcs'. The calc is a column
- * after those, of the type its program gives. */
+ * expression reads, the source's and earlier calcs', or none: a constant, the
+ * same in each row. The calc is a column after those, of the type its program
+ * gives. */
 int read_calc(const node_t &n, columns_t &cols, fx_plan_t &plan) {
   if (3 != n.kids.size() || node_t::ATOM != n.kids[1].kind)
     return fail_at(n, "a calc is (calc name expression)");
@@ -292,35 +368,14 @@ int read_calc(const node_t &n, columns_t &cols, fx_plan_t &plan) {
     return fail_at(n.kids[1], "a calc's name is not valid");
   if (cols.find(n.kids[1].atom) >= 0)
     return fail_at(n.kids[1], "two columns have one name");
-  std::vector<uint8_t> used(cols.names.size(), 0);
-  mark_used(n.kids[2], cols, used);
   fx_calc_t calc;
-  std::string text = "(fn [";
-  bool first = true;
-  for (size_t c = 0; c < used.size(); ++c) {
-    if (!used[c])
-      continue;
-    if (!first)
-      text += ' ';
-    first = false;
-    text += cols.names[c] + ":" + type_name(cols.types[c]) + ".v";
-    calc.cols.push_back(static_cast<int32_t>(c));
-  }
-  // It may read none: a constant, the same in each row.
-  text += "] ";
-  emit(n.kids[2], text);
-  text += ')';
-  calc.program = std::move(text);
-  // The program's type is what ty says: compile it once here.
-  ty_prog_t *prog = nullptr;
-  if (0 != ty_prog_compile(calc.program.data(), calc.program.size(), &prog))
-    return fail_at(n, ty_errmsg());
-  const ty_eval_slot_t res = ty_prog_result(prog);
-  ty_prog_free(prog);
-  if (!res.vec)
-    return fail_at(n, "a calc is a vector");
+  ty_eval_slot_t type;
+  if (0 != make_program(n.kids[2], cols, calc.program, calc.cols, type))
+    return -1;
+  if (!type.vec)
+    return fail_at(n.kids[2], "a calc is a vector");
   cols.names.push_back(n.kids[1].atom);
-  cols.types.push_back(res.type);
+  cols.types.push_back(type.type);
   plan.calcs.push_back(std::move(calc));
   return 0;
 }
@@ -412,6 +467,7 @@ int build(const node_t &root, fx_plan_t &plan) {
   if (0 != read_columns(root.kids[1], cols))
     return -1;
   plan.columns = cols.types;
+  const columns_t source = cols; /* cols grows by the calcs */
   bool have_filter = false, have_end = false;
   for (size_t i = 2; i < root.kids.size(); ++i) {
     const node_t &clause = root.kids[i];
@@ -429,7 +485,7 @@ int build(const node_t &root, fx_plan_t &plan) {
       if (have_filter)
         return fail_at(clause, "a plan has one filter");
       have_filter = true;
-      if (0 != read_filter(clause, cols, plan))
+      if (0 != read_filter(clause, source, plan))
         return -1;
     } else if (is_atom(clause.kids[0], "agg")) {
       have_end = true;

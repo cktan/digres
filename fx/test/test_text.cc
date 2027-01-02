@@ -9,6 +9,9 @@
  */
 #include <string.h>
 
+#include <algorithm>
+#include <string>
+
 #include "doctest.h"
 
 #include "fx.h"
@@ -182,8 +185,8 @@ TEST_CASE("fx text: errors") {
 // is told apart from one that is malformed.
 // 1. Compile a text of 100 open brackets.
 // 2. Compile a sum of an int8, which is well formed but not supported.
-// 3. Compile a filter ty will not read, and confirm it is ty that says no
-//    when the plan is opened.
+// 3. Open a plan made without a text, whose filter ty will not read, and
+//    confirm the open refuses it and closes the source.
 TEST_CASE("fx text: limits and ty's part") {
   // 1.
   std::string deep(100, '(');
@@ -198,12 +201,110 @@ TEST_CASE("fx text: limits and ty's part") {
   CHECK(FX_ERR_UNSUPPORTED == fx_errnum());
 
   // 3.
-  plan = compile_ok("(plan [x:i32] (filter (nope x)) (agg (count)))");
+  plan = compile_ok("(plan [x:i32] (agg (count)))");
+  plan.filter = "(fn [x:i32.v] (nope x))";
+  plan.filter_cols = {0};
   mem_source_t s;
   fx_exec_t *x = nullptr;
   CHECK(-1 == fx_open(plan, mem_src(s), x));
   CHECK(FX_ERR_INVALID == fx_errnum());
   CHECK(1 == s.closed);
+}
+
+// Verify an error in the expression of a filter or a calc fails the compile,
+// at its place in the caller's text.
+// 1. Compile plans with a bad operator, name, number, or type, in a filter and
+//    in a calc, over some lines with blanks and comments.
+// 2. Confirm each fails with its line, column and why, and leaves the plan.
+TEST_CASE("fx text: an expression's error is at its place") {
+  struct bad_t {
+    const char *text;
+    const char *msg;
+  };
+  const bad_t bad[] = {
+      {"(plan [x:i32] (filter (nope x)) (out x))",
+       "1:24: nope is not an operator"},
+      {"(plan [a:i32 x:i32]\n  (filter ; the rows\n"
+       "    (cmp.lt.i32.vv   x\n       (add.i32.vv x y)))\n  (out x))",
+       "4:22: y is not a name"},
+      {"(plan [x:i32] (filter (cmp.lt.i32.vs x 2x)) (out x))",
+       "1:40: a bad number"},
+      {"(plan [x:i32]\n(filter\n(cmp.lt.i32.vs x)) (out x))",
+       "3:1: cmp.lt.i32.vs takes 2 operands"},
+      {"(plan [x:i32] (filter\n y) (out x))", "2:2: y is not a name"},
+      {"(plan [x:i32] (filter\n  x) (out x))",
+       "2:3: the filter is not a bool vector"},
+      {"(plan [x:i32] (calc c x)\n (filter (cmp.lt.i32.vs c 2)) (out x))",
+       "2:25: c is not a name"},
+      {"(plan [x:i32]\n (calc c (add.i32.vv x\n   (oops x)))\n (out c))",
+       "3:5: oops is not an operator"},
+      {"(plan [x:i32] (calc c\n 7.5) (out c))",
+       "2:2: the type of 7.5 is not known here"},
+      {"(plan [x:i32] (calc c\n (add.i32 1 2)) (out c))",
+       "2:2: a calc is a vector"},
+  };
+  // 1.
+  for (const bad_t &b : bad) {
+    fx_plan_t plan;
+    plan.filter = "kept";
+    INFO(b.text);
+
+    // 2.
+    CHECK(-1 == fx_plan_compile(b.text, strlen(b.text), plan));
+    CHECK(FX_ERR_INVALID == fx_errnum());
+    CHECK(std::string(b.msg) == fx_errmsg());
+    CHECK("kept" == plan.filter);
+  }
+}
+
+// Verify the place of an error for each atom of an expression.
+// 1. Take an expression over three lines, with a comment, and its atoms.
+// 2. Put a name that nothing has in the place of each atom in turn, in a
+//    filter and in a calc.
+// 3. Confirm the error is at that atom's line and column.
+TEST_CASE("fx text: each atom's place") {
+  // 1.
+  const std::string expr = "(and.bool.vv (cmp.ge.i32.vs  a 10) ; a's low end\n"
+                           "\t(cmp.lt.i32.vv\n"
+                           "  (add.i32.vs a 3)  (mul.i32.vv b a)))";
+  const std::string heads[] = {"(plan [a:i32 b:i32]\n (filter ",
+                               "(plan [a:i32 b:i32]\n (calc c "};
+  const std::string tail = ") (out a))";
+  for (const std::string &head : heads)
+    compile_ok((head + expr + tail).c_str());
+  auto in_atom = [](char c) { return nullptr == strchr(" \t\n();", c); };
+  int atoms = 0;
+  for (size_t i = 0; i < expr.size();) {
+    if (';' == expr[i])
+      i = expr.find('\n', i);
+    if (!in_atom(expr[i])) {
+      ++i;
+      continue;
+    }
+    size_t end = i;
+    while (in_atom(expr[end]))
+      ++end;
+    ++atoms;
+
+    // 2.
+    for (const std::string &head : heads) {
+      std::string text = head + expr.substr(0, i);
+      const size_t line = 1 + std::count(text.begin(), text.end(), '\n');
+      const size_t col = text.size() - text.rfind('\n');
+      text += "nope" + expr.substr(end) + tail;
+      INFO(text);
+      fx_plan_t plan;
+      CHECK(-1 == fx_plan_compile(text.data(), text.size(), plan));
+
+      // 3.
+      const std::string at =
+          std::to_string(line) + ":" + std::to_string(col) + ": nope is not ";
+      INFO(fx_errmsg());
+      CHECK(0 == std::string(fx_errmsg()).find(at));
+    }
+    i = end;
+  }
+  CHECK(11 == atoms);
 }
 
 // Verify a NUL byte in a plan's text is refused, and the reader does not

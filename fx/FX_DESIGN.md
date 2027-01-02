@@ -310,16 +310,21 @@ How the compiler works:
 
 1. Read the text into forms. Nesting is at most 64 deep.
 2. Read the columns, then each clause in order.
-3. For a calc, make its program as for the filter, compile it
-   once to learn its type, and add it as a column.
-4. For the filter, find each column the expression names.
-   Make `(fn [x:i32.v ...] E)` with those columns in the
-   order of the column list, and set `filter_cols`.
+3. For the expression of a filter or a calc, find each column
+   it names. Make the program `(fn [x:i32.v ...] E)` with those
+   columns in the order of the column list. ty compiles it.
+4. A calc's program gives the type of its column. A filter's
+   must be a bool vector of the source's columns.
 5. Check the plan's shape, as `fx_open()` does.
 
-An error is `FX_ERR_INVALID` with "line:col: why". The
-compiler does not read the filter's expression: ty does, at
-`fx_open()`. A name that `let` rebinds still counts as a
+An error is `FX_ERR_INVALID` with "line:col: why", a place in
+the caller's text. ty finds an expression's errors, at a place
+in the program. The compiler notes where each form of the
+program came from, and moves the error there. `fx_open()`
+compiles the programs again: a plan can also be made without a
+text. That takes about 1 µs.
+
+A name that `let` rebinds still counts as a
 column, so the program gets an extra parameter. It is harmless.
 
 ## 8. Why not DuckDB's operators
