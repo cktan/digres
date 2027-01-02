@@ -4343,7 +4343,7 @@ a commit closed. `test_cursor.rel` does so after a rollback.
 
 ### 1.134 fx: batch boundaries change whether an integer sum overflows
 
-**Open (P2).** Reproduced at `ed7130a0` with an ungrouped
+**In progress (P2).** Reproduced at `ed7130a0` with an ungrouped
 `sum` of `int4`. The same rows in the same order can give
 an error or a result.
 
@@ -6704,7 +6704,7 @@ nulls, and batches of 1 to 40 rows.
 
 ### 2.56 fx: a semi or anti join can exceed its memory limit
 
-**Open (P3).** Reproduced at `ed7130a0` after `6dcf39db`.
+**In progress (P3).** Reproduced at `ed7130a0` after `6dcf39db`.
 In [`fx_join.cc`](fx/src/fx_join.cc), `drop_repeats()` clears
 the hash table but keeps its capacity. `fits()` counts only
 the slots needed for the remaining rows.
