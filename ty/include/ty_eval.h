@@ -29,6 +29,12 @@
  *       A thread's state for running prog on batches of at most max_n
  *       rows: the stack's arrays, made once. 0, or -1 with TY_ERR_NOMEM.
  *
+ *   ty_run_size(prog, max_n)
+ *       The bytes that ty_run_new(prog, max_n, ...) asks for, for a host
+ *       that budgets memory before it makes the run. It makes nothing, and
+ *       cannot fail. It does not count what the allocator adds, nor the
+ *       lists that ty_run makes of the rows that fail.
+ *
  *   ty_run(run, n, args, &result)
  *       Run on n rows. args are the parameters, in their order: a vector's
  *       n values and n flags, or a scalar's one value and one flag; a flags
@@ -98,6 +104,7 @@ size_t ty_prog_nparams(const ty_prog_t *prog);
 ty_eval_slot_t ty_prog_param(const ty_prog_t *prog, size_t i);
 ty_eval_slot_t ty_prog_result(const ty_prog_t *prog);
 int ty_run_new(const ty_prog_t *prog, uint32_t max_n, ty_run_t **out);
+size_t ty_run_size(const ty_prog_t *prog, uint32_t max_n);
 void ty_run_free(ty_run_t *run);
 int ty_run(ty_run_t *run, uint32_t n, const ty_arg_t *args,
            ty_result_t *result);

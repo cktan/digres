@@ -6,8 +6,9 @@
 /*
  * test_eval_alloc.cc -- the evaluation engine when memory runs out: each
  * allocation of ty_prog_compile and ty_run_new fails in turn, and nothing
- * is left allocated. The test binary's operator new counts what is live,
- * and fails the allocation a test asks it to; it does nothing else.
+ * is left allocated; and ty_run_size gives the bytes of a run. The test
+ * binary's operator new counts what is live and the bytes asked for, and
+ * fails the allocation a test asks it to; it does nothing else.
  */
 #include "doctest.h"
 #include "ty_eval.h"
@@ -23,6 +24,8 @@ namespace {
 /* Allocations live, and the one to fail, counted down; -1 fails none. */
 std::atomic<long> live{0};
 std::atomic<long> fail_in{-1};
+/* The bytes asked for, of all allocations so far. */
+std::atomic<size_t> asked{0};
 
 /*
  * An allocation of n bytes, or nullptr if it is the one to fail: fail_in
@@ -35,6 +38,7 @@ void *counted_new(size_t n) {
   if (0 == left) {
     return nullptr;
   }
+  asked += n;
   void *p = malloc(n ? n : 1);
   if (nullptr != p) {
     live++;
@@ -125,4 +129,60 @@ TEST_CASE("the engine frees what it made when memory runs out") {
   ty_run_free(r);
   ty_prog_free(p);
   CHECK(live.load() < before);
+}
+
+// Verify that ty_run_size gives the bytes that ty_run_new asks for, so that a
+// host can budget a run before it is made.
+// 1. Compile programs that differ in what a run holds: a shallow stack, a
+//    deep one, locals, constants kept as vectors, and values of 16 bytes.
+// 2. For each, and for batches of 0 rows to 10,000, make a run, and compare
+//    the bytes it asked operator new for with the size given before.
+// 3. Run a batch in which no row fails: it asks for no more.
+TEST_CASE("the size of a run is known before it is made") {
+  // 1. A sum of sums that all wait on the stack: 30 deep.
+  std::string deep = "x";
+  for (int i = 0; i < 30; i++) {
+    deep = "(add.i32.vv x " + deep + ")";
+  }
+  const std::string texts[] = {
+      "(fn [x:i32.v] (add.i32.vv x x))",
+      "(fn [x:i32.v] " + deep + ")",
+      "(fn [x:i32.v] (let [y (add.i32.vv x x) z (add.i32.vv y x)]\n"
+      "  (mul.i32.vv y z)))",
+      "(fn [x:i32.v] (add.i32.vv (add.i32.vv x (splat.i32 3)) (splat.i32 4)))",
+      "(fn [x:d128.v] (add.d128.vv x x))",
+  };
+  size_t last = 0;
+  for (const std::string &text : texts) {
+    CAPTURE(text);
+    ty_prog_t *p = nullptr;
+    REQUIRE_MESSAGE(0 == ty_prog_compile(text.data(), text.size(), &p),
+                    ty_errmsg());
+    // 2.
+    for (uint32_t max_n : {0u, 1u, 100u, 2048u, 10000u}) {
+      const size_t size = ty_run_size(p, max_n);
+      ty_run_t *r = nullptr;
+      const size_t before = asked.load();
+      const int rc = ty_run_new(p, max_n, &r);
+      // Read before doctest's macros, which may allocate.
+      const size_t took = asked.load() - before;
+      CAPTURE(max_n);
+      REQUIRE(0 == rc);
+      CHECK(size == took);
+      // 3. Zeros fit every type, and no operation fails on them.
+      alignas(16) static const unsigned char zeros[10000 * 16] = {};
+      const ty_arg_t arg = {zeros, nullptr};
+      ty_result_t out;
+      const size_t made = asked.load();
+      const int ran = ty_run(r, max_n, &arg, &out);
+      const size_t more = asked.load() - made;
+      CHECK(0 == ran);
+      CHECK(0 == more);
+      ty_run_free(r);
+      last = size;
+    }
+    // A batch of 10,000 rows needs no less than one place of the stack.
+    CHECK(last > 10000 * sizeof(int32_t));
+    ty_prog_free(p);
+  }
 }

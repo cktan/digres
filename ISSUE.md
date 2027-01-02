@@ -11418,14 +11418,22 @@ callers.
 
 ### 7.20 ty cannot estimate memory before creating a run
 
-**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**Fixed 2027-01-02 (was an open proposal).**
+[TY_REPORT.md](TY_REPORT.md). `ty_run_new()` sizes the arrays of
+each slot from the batch limit, and a host could not know the
+bytes before.
 
-`ty_run_new()` sizes the arrays of each slot from the batch
-limit. A host cannot budget for the run before allocation.
+**Fix.** `ty_run_size(prog, max_n)` gives the bytes that
+`ty_run_new()` asks for. It makes nothing, and cannot fail. It
+does not count what the allocator adds, nor the lists that
+`ty_run()` makes of the rows that fail.
 
-**What closes it.** Expose a size estimate for a compiled program
-and a row limit. Compare with allocations for shallow and deep
-programs at multiple batch sizes.
+**Tests.** `test_eval_alloc.cc` counts the bytes that `operator
+new` is asked for, and they are equal to the size. It has a
+shallow program, one 30 deep, one with locals, one with constants
+kept as vectors, and one of 16-byte values, at limits of 0, 1,
+100, 2,048 and 10,000 rows. A run where no row fails asks for no
+more.
 
 ### 7.21 aa: its interface is easy to misuse
 

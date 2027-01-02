@@ -591,6 +591,11 @@ void size_slot(slot_t &s, uint32_t max_n, uint32_t words) {
   s.flags.assign(max_n ? max_n : 1, 0);
 }
 
+/* The bytes that size_slot() asks for, for the same arguments. */
+size_t slot_bytes(uint32_t max_n, uint32_t words) {
+  return size_t(max_n ? max_n : 1) * (words * sizeof(uint64_t) + 1);
+}
+
 /* s's flags, to read or to write: all 0 if s is clear, which it is not then. */
 uint8_t *flags_of(slot_t &s, uint32_t n) {
   if (s.clear) {
@@ -1157,6 +1162,16 @@ static bool has_wide(const ty_prog_t *p) {
     }
   }
   return false;
+}
+
+/* The bytes ty_run_new() asks for; see ty_eval.h. Keep the two in step:
+ * test_eval_alloc.cc compares them. */
+size_t ty_run_size(const ty_prog_t *prog, uint32_t max_n) {
+  const size_t slots =
+      size_t(prog->max_depth) + prog->locals.size() + prog->splat_consts.size();
+  // Each slot has its arrays, and the run a spare pair of the same sizes.
+  return sizeof(ty_run_t) + slots * sizeof(slot_t) +
+         (slots + 1) * slot_bytes(max_n, has_wide(prog) ? 2 : 1);
 }
 
 /* A thread's state for a program; see ty_eval.h. */

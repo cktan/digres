@@ -314,6 +314,8 @@ ty_eval_slot_t ty_prog_result(const ty_prog_t *prog);
 
 /* A thread's state for batches of at most max_n rows. */
 int  ty_run_new(const ty_prog_t *prog, uint32_t max_n, ty_run_t **out);
+/* The bytes ty_run_new asks for, to budget before it is called. */
+size_t ty_run_size(const ty_prog_t *prog, uint32_t max_n);
 void ty_run_free(ty_run_t *run);
 
 /* An input: a vector's values and flags, or a scalar's. */

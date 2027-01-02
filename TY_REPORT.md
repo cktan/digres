@@ -21,8 +21,6 @@ This list covers the review at `aa62cf48`, checked again at
 - Separate date arithmetic from text conversion in the headers.
 - Separate inline helpers from public operations. Review exports
   with no known host before removing any.
-- Let a host estimate the memory that `ty_run_new()` will need
-  for a program and a batch size.
 
 ## Missing tests
 
