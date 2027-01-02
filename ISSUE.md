@@ -4432,6 +4432,31 @@ revoke, a rename and a drop. The same loop now loses 0 of 619.
 SQL cannot reach the case of a membership: `GRANT` locks the role
 before it reads.
 
+### 1.138 fx: a `GROUP BY` that gives one expression twice ends the server
+
+**Fixed 2027-01-02 (was P1).** Found by `sqldiff.py` (issue
+8.10), and reproduced at `12980f21`. On a column store table,
+each of these stopped a debug server:
+
+```sql
+SELECT k, count(*), count(*) FROM t GROUP BY k;
+SELECT k, k, count(*) FROM t GROUP BY k;
+```
+
+fx gives each expression once, so the plan node projects its
+rows. The groups come back from a tuplestore as tuples. The
+projection was made for a virtual slot, whose values are there
+already, so it did not deform the tuple. It read values that
+nothing had set. A build without assertions reads them too, which
+can give a wrong result.
+
+`project_fx()` now deforms the row first. A query with no
+projection does no more work than before.
+
+**Tests.** `columnar_same_output.sql` gives an aggregate, a key
+and a text key twice, with and without a join. `sqldiff.py` makes
+such queries at random.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
