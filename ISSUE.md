@@ -10889,7 +10889,7 @@ taken, without the override and with it.
 
 ### dg issue 152: statistics go stale, as nothing runs `ANALYZE`
 
-**Open (P2).** Found and reproduced 2027-01-02 on `dc16bff7`.
+**In progress (P2).** Found and reproduced 2027-01-02 on `dc16bff7`.
 digres has no autovacuum, so the statistics of a table are those
 of the last `ANALYZE` that someone ran. Query results are
 correct.
@@ -10927,7 +10927,7 @@ needs the user's approval.
 
 ### dg issue 153: a row store's row estimate follows its bytes
 
-**Open (P3).** Found by the study of 2026-12-31
+**In progress (P3).** Found by the study of 2026-12-31
 (`ROWSTORE_STATS_STUDY.md`, in git at `1f22cfdd`), and
 reproduced 2027-01-02 on `dc16bff7`. The planner scales the rows
 of the last `ANALYZE` by the change of the table's bytes. An
