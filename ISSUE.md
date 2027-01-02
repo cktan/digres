@@ -11248,7 +11248,7 @@ bound that prunes a row group need not filter individual rows.
 
 ### 7.5 sm uses several row identifiers and return conventions
 
-**Open proposal.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 Callers choose between row IDs and keys. A return of 1 can mean
 end of scan, a missing row or a conflict.
