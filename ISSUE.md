@@ -11130,7 +11130,7 @@ persistent group.
 
 ### 6.10 `aa.h` omits two rules of a commit
 
-**Open (P3), found by the review of `aa/` at `aa62cf48`, by
+**In progress (P3), found by the review of `aa/` at `aa62cf48`, by
 reading.** digres follows both rules. The comments in
 [`aa.h`](aa/include/aa.h) do not state them:
 
@@ -11620,7 +11620,7 @@ more.
 
 ### 7.21 aa: its interface is easy to misuse
 
-**Open (P3), found by the review of `aa/` at `aa62cf48`, by
+**In progress (P3), found by the review of `aa/` at `aa62cf48`, by
 reading.** digres uses [`aa.h`](aa/include/aa.h) correctly today.
 Another caller, or a change, can go wrong in these places:
 
