@@ -4363,6 +4363,42 @@ overflow on the first addition.
 the running sum is close enough to either limit for a batch
 to cross it. Test both limits with both batch layouts.
 
+### 1.135 fx: named aggregates in brackets are accepted
+
+**Open (P3).** Found by code review at `474b949e` after
+`ebfae218`. In [`fx_text.cc`](fx/src/fx_text.cc),
+`read_aggs()` sets `named` when `item.kids[0]` is `as`,
+without checking `node_t::PAREN == item.kind`.
+
+As a result, `[as c (count)]` passes both
+`fx_plan_compile()` and `fx_tree_compile()`, while every
+other clause and `[count]` are refused in square brackets.
+
+**What closes it.** Check `node_t::PAREN == item.kind` in
+`read_aggs()` before accepting a named aggregate, and test
+that `[as c (count)]` fails with `FX_ERR_INVALID`.
+
+### 1.136 fx: `fx_tree_open()` checks a node's own limit and spill before `env`
+
+**Open (P3).** Found by code review at `474b949e` after
+`ebfae218`. [`fx.h`](fx/include/fx.h) states that
+`fx_tree_open()` sets `memory_limit`, `spill` and `cancel`
+on each plan and join from `env`.
+
+In [`fx_tree.cc`](fx/src/fx_tree.cc), `check_node()` calls
+`fx_result_types(t.plan, ...)` and
+`fx_join_result_types(t.join, ...)` before `set_env()`
+applies `env`. Those calls run `fx_plan_check()` and
+`check_join_plan()` on the node's own fields. A tree built
+in code with `memory_limit = 0` or stale `spill` hooks on
+a grouped plan or join node fails with `FX_ERR_INVALID`,
+even when `env` is valid.
+
+**What closes it.** Apply `env` (or check shape with a
+valid limit and empty spill) before `fx_result_types()` and
+`fx_join_result_types()` in `check_node()`, and test a
+programmatic tree with `memory_limit = 0` on its nodes.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
