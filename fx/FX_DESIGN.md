@@ -238,6 +238,19 @@ fx's hash function and the constants of its Murmur finalizer are
 DuckDB's. DuckDB is MIT licensed, and `src/fx_group.cc` carries
 its notice.
 
+### The test of random pipelines
+
+`fx/test/test_random.cc` draws rows and the text of a plan from a
+seed, and compares fx with a plain loop that calls neither fx nor
+ty.
+
+- The draws vary the types, nulls, dead rows, dictionaries, the
+  filter, calcs, keys, aggregates, batch sizes and the memory
+  limit.
+- A plan that fails must fail with the loop's error, at its row.
+- A failure prints the seed of its draw. `FX_PIPE_SEED` is the
+  seed of the first draw, and `FX_PIPE_DRAWS` their number.
+
 ## 5. What is built
 
 | Part | Today |

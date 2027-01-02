@@ -11166,15 +11166,24 @@ once the build resumes.
 
 ### 8.5 fx needs a reference test for random pipelines
 
-**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** A test only, in
+[`test_random.cc`](fx/test/test_random.cc). It found no bug.
 
-`test_join.cc` compares random joins with a loop. The pipeline
-tests do not vary all operators together.
-
-**What closes it.** Generate filters, calculations, groups and
-aggregates from a recorded seed. Compare with a loop across batch
-sizes and memory limits. Include nulls, dead rows and
-dictionaries.
+- A draw makes rows and the text of a plan from a seed: all eight
+  types, nulls, dead rows, dictionaries, a filter, calcs, keys,
+  and aggregates or columns to give. A plain loop, which calls
+  neither fx nor ty, says what the plan must give.
+- 800 draws run at three batch sizes each, at random memory
+  limits with a spill. The rows, the counts and the errors with
+  their rows are the loop's.
+- A failure prints its seed. `FX_PIPE_SEED` and `FX_PIPE_DRAWS`
+  run one draw again, or many: 12,000 more draws agreed.
+- 16 of 20 faults put into fx one at a time are found. Of the
+  others, one changes no result. Two are in the carry of a
+  `decimal128` sum and one in an address that is not aligned,
+  which `test_dec.cc` tests.
+- The draws have no infinity, and no error in a filter:
+  `test_fx.cc` tests the latter.
 
 ### 8.6 fx lacks ungrouped int8 and unused calculation cases
 
@@ -11266,9 +11275,9 @@ quotient is rounded twice).
 [`test_timezone.cc`](ty/test/test_timezone.cc). It found no bug.
 
 - Two threads find all 341 zones of `tz_known.txt`, in one order,
-  so that they ask for each new zone at about one time. They check
-  each zone against the file. A third thread checks a zone found
-  before, until the two end.
+  so that they ask for each new zone at about one time. They
+  check each zone against the file. A third thread checks a zone
+  found before, until the two end.
 - Each check is of the name, the offsets, the abbreviation, the
   local fields, and the casts of `timestamp` and `timestamptz`.
 - A zone is new once in a process, so the test runs itself in 10
@@ -11285,8 +11294,7 @@ quotient is rounded twice).
   of every code up to `TY_ERR_LAST` and its name. A new code with
   no entry does not compile. A number past the last is
   `TY_ERR_UNKNOWN`.
-- **The exact limit**, in [`test_alloc.cc`](ty/test/test_alloc.cc):
-  for `TY_VARLENA_MAX_LEN` bytes, `ty_vl_new()` calls a refusing
+- **The limit**, in [`test_alloc.cc`](ty/test/test_alloc.cc): for `TY_VARLENA_MAX_LEN` bytes, `ty_vl_new()` calls a refusing
   allocator once, for 4 bytes more, and reports `TY_ERR_NOMEM`.
   One byte more is `TY_ERR_RANGE`, with no call.
 - A wrong name, and a limit one too low, each fail a test.
