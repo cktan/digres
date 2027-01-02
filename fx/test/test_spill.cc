@@ -981,6 +981,88 @@ TEST_CASE("spill: a limit that holds no group") {
   CHECK(0 == fake.live());
 }
 
+// Verify a plan whose groups need one level of spill more than fx has fails,
+// and leaves no file (ISSUE.md 8.9). fx has ten levels: the test lets fewer
+// spill.
+// 1. Run 100,000 rows of 30,000 keys with a limit of 300 KB, and count its
+//    levels of spill: two or more.
+// 2. Let as many levels spill: the same groups.
+// 3. Let each smaller number spill, down to none: FX_ERR_LIMIT, which says
+//    why. Each file made was deleted once, none is left, and the source is
+//    closed once. With no level, no file was made.
+TEST_CASE("spill: more levels than fx has") {
+  const data_t d = make_data(100000, 30000);
+  // 1.
+  groups_t want;
+  fx_stats_t st;
+  fx_plan_t plan = group_plan();
+  plan.memory_limit = 300 * 1024;
+  {
+    fake_spill_t fake;
+    plan.spill = spill_of(fake);
+    mem_source_t s = source_of(d);
+    REQUIRE(0 == collect(plan, s, want, &st));
+    REQUIRE(st.spill_depth >= 2);
+  }
+  for (int levels = static_cast<int>(st.spill_depth); levels >= 0; --levels) {
+    INFO("levels ", levels);
+    const spill_levels_t few(levels);
+    fake_spill_t fake;
+    plan.spill = spill_of(fake);
+    mem_source_t s = source_of(d);
+    groups_t got;
+    if (levels == static_cast<int>(st.spill_depth)) {
+      // 2.
+      REQUIRE(0 == collect(plan, s, got));
+      CHECK(want == got);
+    } else {
+      // 3.
+      CHECK(-1 == collect(plan, s, got));
+      CHECK(FX_ERR_LIMIT == fx_errnum());
+      CHECK(std::string(fx_errmsg()).find("more levels") != std::string::npos);
+    }
+    CHECK((levels > 0) == !fake.gone.empty());
+    uint64_t gone_bytes = 0;
+    for (const auto &g : fake.gone)
+      gone_bytes += g.second;
+    CHECK(fake.granted == gone_bytes);
+    CHECK(0 == fake.live());
+    CHECK(1 == s.closed);
+  }
+}
+
+// Verify two aggregations on two threads spill to one directory, and do not
+// meet in its files (ISSUE.md 8.9).
+// 1. Make two sets of 50,000 rows, of 12,000 keys and of 15,000, and group
+//    each with no limit.
+// 2. Group each with a limit of 300 KB on a thread of its own, both with the
+//    files of the other in the directory (spill_side_by_side).
+// 3. Confirm each gives its own groups.
+TEST_CASE("spill: two threads in one directory") {
+  // 1.
+  const data_t d[2] = {make_data(50000, 12000), make_data(50000, 15000)};
+  groups_t want[2], got[2];
+  for (int t = 0; t < 2; ++t) {
+    mem_source_t s = source_of(d[t]);
+    REQUIRE(0 == collect(group_plan(), s, want[t]));
+  }
+  CHECK(want[0] != want[1]);
+  // 2.
+  int rc[2] = {-1, -1};
+  spill_side_by_side([&](int t, const fx_spill_t &spill) {
+    fx_plan_t plan = group_plan();
+    plan.memory_limit = 300 * 1024;
+    plan.spill = spill;
+    mem_source_t s = source_of(d[t]);
+    rc[t] = collect(plan, s, got[t]);
+  });
+  // 3.
+  for (int t = 0; t < 2; ++t) {
+    CHECK(0 == rc[t]);
+    CHECK(want[t] == got[t]);
+  }
+}
+
 // Verify a small limit holds groups and spills: a block is a sixty-fourth
 // of the limit, and the first table may be smaller than 4,096 entries.
 // 1. Run 20,000 rows of 1,000 keys with no limit.

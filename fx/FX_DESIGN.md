@@ -214,7 +214,8 @@ aggregation does (`SPILL_PLAN.md`):
    frees it.
 4. For each spill file, fx runs the same plan over the rows of
    the file, one level deeper, with a new hash seed. That level
-   can spill too, to 10 levels.
+   can spill too, to 10 levels (`fx_spill_levels`, which a test
+   lowers).
 
 A group is thus wholly in the table or wholly in one file, in
 input order: the result is the one of a pass with no limit, and

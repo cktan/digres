@@ -681,7 +681,7 @@ int accumulate_group_type(const fx_exec_t &x, size_t k, uint32_t m) {
 int spill_misses(fx_exec_t &x, uint32_t nmiss) {
   if (x.plan.spill.dir.empty())
     return fx_set_error(FX_ERR_LIMIT, "the groups outgrew the memory limit");
-  if (x.level >= FX_SPILL_MAX_LEVEL)
+  if (x.level >= fx_spill_levels)
     return fx_set_error(FX_ERR_LIMIT,
                         "the groups need more levels of spill than fx has");
   if (!x.sp_started) {

@@ -12,13 +12,19 @@
 
 #include <stdlib.h>
 
+#include <chrono>
+#include <condition_variable>
 #include <filesystem>
+#include <mutex>
+#include <set>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "doctest.h"
 #include "fx.h"
+#include "fx_spill.h"
 
 /*
  * A spill's directory, a real one, and what the host's hooks saw: the
@@ -94,5 +100,98 @@ inline fx_spill_t spill_of(fake_spill_t &f) {
 
 /* The fx_cancel_t of a fake, for a plan with a spill or with none. */
 inline fx_cancel_t cancel_of(fake_spill_t &f) { return {f_check, &f}; }
+
+/* Let n levels spill, for the life of this. */
+struct spill_levels_t {
+  explicit spill_levels_t(int n) { fx_spill_levels = n; }
+  spill_levels_t(const spill_levels_t &) = delete;
+  ~spill_levels_t() { fx_spill_levels = FX_SPILL_MAX_LEVEL; }
+};
+
+/* A point where two threads wait for each other. */
+struct meeting_t {
+  std::mutex mu;
+  std::condition_variable cv;
+  int here = 0;
+  bool met = true; /* false if one waited 30 seconds alone */
+
+  /* Wait for the other thread. */
+  void wait() {
+    std::unique_lock lock(mu);
+    ++here;
+    cv.notify_all();
+    met &= cv.wait_for(lock, std::chrono::seconds(30),
+                       [this] { return here >= 2; });
+  }
+};
+
+/* One of two threads that spill to one directory: its own counts, and the
+ * meetings of the two. */
+struct spill_party_t {
+  fake_spill_t fake;
+  meeting_t *first_write;
+  meeting_t *first_delete;
+};
+
+/* The grow of a party: its first call waits for the other's. */
+inline int party_grow(void *ctx, uint64_t bytes) {
+  auto *p = static_cast<spill_party_t *>(ctx);
+  if (0 == p->fake.grows)
+    p->first_write->wait();
+  return f_grow(&p->fake, bytes);
+}
+
+/* The gone of a party: its first call waits for the other's, so that the
+ * files of both are in the directory until then. */
+inline void party_gone(void *ctx, const char *path, uint64_t bytes) {
+  auto *p = static_cast<spill_party_t *>(ctx);
+  if (p->fake.gone.empty())
+    p->first_delete->wait();
+  f_gone(&p->fake, path, bytes);
+}
+
+/*
+ * Run work(0, spill) and work(1, spill) on two threads that spill to one
+ * directory, and check their files.
+ * 1. Start both. Each waits at its first write for the other's, and at its
+ *    first delete for the other's.
+ * 2. Join both, and check that they met.
+ * 3. Check that each made files, that no path is of both, that each file was
+ *    deleted once, with the bytes granted for it, and that none is left.
+ */
+template <class F> void spill_side_by_side(F work) {
+  fake_spill_t home;
+  meeting_t first_write, first_delete;
+  spill_party_t party[2] = {{{}, &first_write, &first_delete},
+                            {{}, &first_write, &first_delete}};
+  std::thread threads[2];
+  for (int t = 0; t < 2; ++t) {
+    fx_spill_t spill;
+    spill.dir = home.dir;
+    spill.grow = party_grow;
+    spill.gone = party_gone;
+    spill.ctx = &party[t];
+    threads[t] = std::thread([&work, t, spill] { work(t, spill); });
+  }
+  for (std::thread &t : threads)
+    t.join();
+  CHECK(first_write.met);
+  CHECK(first_delete.met);
+  std::set<std::string> paths;
+  size_t files = 0;
+  for (const spill_party_t &p : party) {
+    CHECK(!p.fake.gone.empty());
+    uint64_t bytes = 0;
+    for (const auto &g : p.fake.gone) {
+      CHECK(home.dir == std::filesystem::path(g.first).parent_path());
+      paths.insert(g.first);
+      bytes += g.second;
+    }
+    files += p.fake.gone.size();
+    CHECK(p.fake.granted == bytes);
+  }
+  CHECK(files == paths.size());
+  CHECK(0 == home.live());
+}
 
 #endif /* FX_TEST_FAKE_SPILL_H */

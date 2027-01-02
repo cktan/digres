@@ -379,7 +379,7 @@ int ensure_spill(fx_join_t &j) {
     return 0;
   if (j.plan.spill.dir.empty())
     return fx_set_error(FX_ERR_LIMIT, "the join outgrew the memory limit");
-  if (j.level >= FX_SPILL_MAX_LEVEL)
+  if (j.level >= fx_spill_levels)
     return fx_set_error(FX_ERR_LIMIT,
                         "the join's build rows do not split to fit the "
                         "memory limit");
