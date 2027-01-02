@@ -4508,10 +4508,9 @@ output. It reads with a bad key by each of the three calls. On
 the old code both cases fail.
 
 **Not tested, and not fixed.** RocksDB is not safe when an
-allocation throws inside its own read: the next read of the
-session can crash. So the test stops before RocksDB is called. A
-pin that such a read had taken is out of sm3's lists until the
-session closes.
+allocation throws inside its own read (RocksDB issue 2, §4). So
+the test stops before RocksDB is called. A pin that such a read
+had taken is out of sm3's lists until the session closes.
 
 ## 2. Costs to profile
 
@@ -11102,6 +11101,45 @@ decides.
   flag already. Carried through each RocksDB upgrade.
 - **A fix upstream**: the same deletion, offered to RocksDB.
   The suppression stays until a release has it.
+
+### RocksDB issue 2: a read that runs out of memory breaks the next one
+
+**Known limitation (P3).** Found 2027-01-02 in the work on issue
+1.140, with RocksDB 11.13.2. If an allocation fails inside a read
+of RocksDB, the thread's next read of the same store can crash. A
+crash ends every session of digres.
+
+**Seen in a test.** A test of `sm.h` made each allocation of a
+repeated `sm_tbl_read()` fail in turn. After one failed inside
+RocksDB, a later read got SIGSEGV in `DBImpl::GetImpl()`. sm
+itself reported the failed read as `SM_ERR_NOMEM`, as it must.
+
+**Cause, by reading `db/column_family.cc`.**
+
+1. A read takes the store's `SuperVersion` from a thread-local
+   slot, and leaves the mark `kSVInUse` there
+   (`GetThreadLocalSuperVersion()`).
+2. It puts the `SuperVersion` back when it ends. No destructor
+   does this, so a `std::bad_alloc` in between skips it.
+3. The next read finds the mark in the slot, and uses it as a
+   pointer. Only an `assert()` checks it, and the release build
+   has none.
+
+sm cannot repair the slot: RocksDB has no call for it. The
+chance is low, as Linux by default seldom fails an allocation:
+it stops the process instead.
+
+**What closes it**, from one of:
+
+- **A fix upstream**: put the `SuperVersion` back in a
+  destructor. Not reported yet.
+- **A stop in sm**: end the process with a clear message when an
+  exception comes out of RocksDB, as the thread cannot be used
+  again. It would end every session, as the crash does, but not
+  at a random place.
+
+`test_api.cc` in `sm/rel/test` fails only the allocations made
+before RocksDB is called, for this reason.
 
 ## 5. Review workflow
 
