@@ -11668,7 +11668,7 @@ removal.
 
 ### 8.10 ty needs repeatable SQL comparisons in the nightly run
 
-**Open.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
 
 The original review compared digres with PostgreSQL and compared
 row and column stores. The scripts are absent from `nightly.sh`.
@@ -11757,7 +11757,7 @@ bug in ty.
 
 ### 8.15 aa: few tests of writers at once, and of a failure of sm
 
-**Open (P3), found by the review of `aa/` at `aa62cf48`, and
+**In progress (P3), found by the review of `aa/` at `aa62cf48`, and
 checked with `gcov` at `0cae2f5b`.** The commit order, the epochs
 and the conflicts are the hard part of aa. Each has a test of two
 sessions by hand, and none has many that write at once. The tests
@@ -11839,7 +11839,7 @@ number of draws. The results are checked for every seed.
 
 ### 8.19 ty: two floating-point tests accept zero for a wrong result
 
-**Open (P3).** Reproduced at `ed7130a0` after `14a5b131`.
+**In progress (P3).** Reproduced at `ed7130a0` after `14a5b131`.
 Both tests in [`test_float.cc`](ty/test/test_float.cc)
 still passed with these substitutions in a test copy.
 
