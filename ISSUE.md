@@ -4482,6 +4482,25 @@ It would change the results of a data directory made before.
 **Tests.** `initdb.sh` checks the warning, and the case rules
 with and without `COLLATE "pg_c_utf8"`.
 
+### 1.140 sm: a failed batch read leaves the previous results
+
+**Open (P3).** Reproduced at `1bca960d` after `30c301a0`.
+[`sm_tbl_read_keys()`](sm/SM_API.md#sm_tbl_read_keys) promises
+to clear every result on error.
+
+1. Read one existing row with `sm_tbl_read_keys()`.
+2. Read it again with the same output arrays.
+3. Fail the fourth allocation, for the new `rc` vector in
+   [`sm.cc`](sm/src/sm.cc).
+
+The call returned -1 with `SM_ERR_NOMEM`. The allocation threw
+before the loop that sets the outputs. `found[0]` stayed true,
+the pin and tuple pointers stayed nonnull, and the length
+stayed 10. The transaction aborted.
+
+**What closes it.** Clear the results on exceptions too.
+Fail each allocation in a repeated read and check every output.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
@@ -11273,6 +11292,23 @@ persistent group.
 changes that `aa_commit()` wrote. The example in
 [`USAGE.md`](aa/USAGE.md) did not call `aa_abort()` after a
 failed commit, and now does.
+
+### 6.11 sm: the API guide still gives the old end of scan rule
+
+**Open (P3).** After `30c301a0`, the summary in
+[`SM_API.md`](sm/SM_API.md#conventions) still says that 1 means
+no row or the end of a scan. A caller that waits for 1 can
+miss the end. A scan now returns 0 with `found` false.
+
+The guide lists three calls that return positive values.
+It omits `sm_errdup()`, which returns 1 with a row key.
+Both the guide and [`sm.h`](sm/include/sm.h) also say that
+a false flag means the other outputs are unset. On conflict,
+`sm_tbl_insert_arbiter()` sets `inserted` false and gives the
+existing row's ID and, on request, its tuple.
+
+**What closes it.** Give the same return rules in the summary,
+the header and the guide. State what each flag means.
 
 ## 7. API improvements
 
