@@ -11877,18 +11877,17 @@ number of draws. The results are checked for every seed.
 
 ### 8.19 ty: two floating-point tests accept zero for a wrong result
 
-**In progress (P3).** Reproduced at `ed7130a0` after `14a5b131`.
-Both tests in [`test_float.cc`](ty/test/test_float.cc)
-still passed with these substitutions in a test copy.
+**Fixed 2027-01-02.** Reproduced at `ed7130a0` after `14a5b131`.
+Two tests of issue 8.14 in
+[`test_float.cc`](ty/test/test_float.cc) passed with a zero in
+place of the right result.
 
-- Set the cube root of `5e-324` to zero. The expected value
-  is about `1.7e-108`. The default scale of `doctest::Approx`
-  allows an absolute error of `1e-15` near zero.
-- Set `sxx`, `syy` and `sxy` to zero in the last regression
-  merge. The test expects positive infinity for each.
-  In `check_regr()`, the difference and tolerance are both
-  infinite, so the comparison passes.
+- **The cube root of `5e-324`**, about `1.7e-108`. The default
+  scale of `doctest::Approx` allows an absolute error of `1e-15`
+  near zero. Its scale is now 0.
+- **The last regression merge**, whose `sxx`, `syy` and `sxy` are
+  infinite. The tolerance was infinite too. `check_regr()` now
+  applies it to a finite number alone.
 
-**What closes it.** Use a zero scale for the tiny cube root.
-Check infinities by exact equality. Apply the relative
-tolerance only to finite numbers.
+Each of these zeros now fails its test, and so does an infinity
+of the wrong sign.

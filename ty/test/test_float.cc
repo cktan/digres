@@ -171,7 +171,8 @@ TEST_CASE("the cube root of zero, infinity, NaN and the extremes") {
 
   // 3. The least and the greatest float64 have one.
   CHECK(0 == ty_fp64_cbrt(5e-324, &r));
-  CHECK(doctest::Approx(1.7031839360032603e-108).epsilon(1e-15) == r);
+  // Approx's own scale of 1 would take 0 for so small a value.
+  CHECK(doctest::Approx(1.7031839360032603e-108).epsilon(1e-15).scale(0) == r);
   CHECK(0 == ty_fp64_cbrt(1.7976931348623157e308, &r));
   CHECK(doctest::Approx(5.643803094122362e102).epsilon(1e-15) == r);
 }
@@ -189,11 +190,12 @@ ty_float_regr_t regr_of(const std::vector<std::pair<double, double>> &pairs,
   return st;
 }
 
-/* Check each field of a against b's: NaN as NaN, a number to 1e-12. */
+/* Check each field of a against b's: NaN as NaN, an infinity as itself, and
+ * a finite number to 1e-12 of it. */
 void check_regr(const ty_float_regr_t &a, const ty_float_regr_t &b) {
   auto same = [](double x, double y) {
     return x == y || (std::isnan(x) && std::isnan(y)) ||
-           fabs(x - y) <= 1e-12 * fabs(y);
+           (std::isfinite(y) && fabs(x - y) <= 1e-12 * fabs(y));
   };
 
   CHECK(a.n == b.n);
