@@ -537,3 +537,97 @@ TEST_CASE("tree index: an entry stays, outside the transaction") {
   REQUIRE(sm1::commit(s) == 0);
   sm2::idx_close(u);
 }
+
+TEST_CASE("tree index: a dropped tree leaves the rest of its store") {
+  // Verify idx_drop_tree (ISSUE.md 8.2).
+  // 1. Commit 3,000 rows, each with an entry in three trees and in an index
+  //    of sm1's entries, all in one store. The relid of the tree to drop is
+  //    between two others.
+  // 2. Ask for its drop at a commit, as sm3 does, and abort: it stays.
+  // 3. Ask again, and commit: its pages are gone, so a scan of it finds no
+  //    root.
+  // 4. The other trees, the other index and the rows give what they gave.
+  // 5. A drop of a tree that is not there is no error.
+  // 6. A tree made under the relid is empty, and takes an entry.
+  db_t db;
+  sm1::session_t *s = db.open();
+  std::vector<sm2::key_column_t> cols = {
+      {&sm2::type_int4, -1, nullptr, false, false}};
+  std::vector<sm2::attribute_t> schema = {
+      {&sm2::type_int4, -1, false, std::nullopt}};
+  sm2::rel_t *rel = nullptr;
+  REQUIRE(sm2::rel_open(s, db.store(), 0, schema, {}, "rowno", "", rel) == 0);
+  // 1.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  sm2::index_t *low = open_kind(db, s, cols, false, 1, true);
+  sm2::index_t *gone = open_kind(db, s, cols, false, 2, true);
+  sm2::index_t *high = open_kind(db, s, cols, false, 3, true);
+  sm2::index_t *lsm = open_kind(db, s, cols, false, 4, false);
+  std::vector<uint64_t> ids;
+  bool nn[1] = {false};
+  for (int32_t v = 0; v < 3000; v++) {
+    sm2::datum_t d[1] = {sm2::datum_from_int32(v)};
+    uint64_t id;
+    REQUIRE(sm2::rel_insert(rel, d, nn, id) == 0);
+    ids.push_back(id);
+    for (sm2::index_t *ix : {low, gone, high, lsm}) {
+      REQUIRE(sm2::idx_insert(ix, d, nn, row_of(id), {}, {}) == 0);
+    }
+  }
+  REQUIRE(sm1::commit(s) == 0);
+  // 2. and 3.
+  const uint64_t store = db.store();
+  auto ask = [&] {
+    REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+    REQUIRE(sm1::on_commit(s, [s, store] {
+              CHECK(0 == sm2::idx_drop_tree(s, store, 2));
+            }) == 0);
+  };
+  ask();
+  REQUIRE(sm1::abort(s) == 0);
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  CHECK(ids == ids_of(gone, nullptr, nullptr));
+  REQUIRE(sm1::commit(s) == 0);
+  ask();
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  sm2::index_scan_t *scan = nullptr;
+  uint64_t id;
+  bool cut;
+  std::string_view value;
+  int rc = sm2::idx_scan(gone, nullptr, nullptr, scan);
+  if (0 == rc) {
+    rc = sm2::idx_scannxt(scan, id, cut, value);
+    sm2::idx_scanend(scan);
+  }
+  CHECK(-1 == rc);
+  CHECK(sm1::SM_ERR_CORRUPT == sm1::errnum());
+  // 4.
+  for (sm2::index_t *ix : {low, high, lsm}) {
+    CHECK(ids == ids_of(ix, nullptr, nullptr));
+  }
+  sm2::rel_scan_t *rows = nullptr;
+  REQUIRE(sm2::rel_scan(rel, 0, UINT64_MAX, rows) == 0);
+  std::vector<uint64_t> seen;
+  while (0 == sm2::rel_scannxt(rows, id, value)) {
+    seen.push_back(id);
+  }
+  sm2::rel_scanend(rows);
+  CHECK(ids == seen);
+  REQUIRE(sm1::commit(s) == 0);
+  // 5.
+  ask();
+  REQUIRE(sm1::commit(s) == 0);
+  // 6.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm2::idx_create(gone) == 0);
+  CHECK(ids_of(gone, nullptr, nullptr).empty());
+  sm2::datum_t d[1] = {sm2::datum_from_int32(7)};
+  REQUIRE(sm2::idx_insert(gone, d, nn, row_of(5), {}, {}) == 0);
+  CHECK(std::vector<uint64_t>{5} == ids_of(gone, nullptr, nullptr));
+  REQUIRE(sm1::commit(s) == 0);
+  for (sm2::index_t *ix : {low, gone, high, lsm}) {
+    sm2::idx_close(ix);
+  }
+  sm2::rel_close(rel);
+}

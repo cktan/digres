@@ -19,6 +19,7 @@
 
 #include <stdlib.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <optional>
 #include <random>
@@ -620,4 +621,224 @@ TEST_CASE("rel_lock locks a row without writing it") {
   REQUIRE(sm1::commit(b) == 0);
   sm2::rel_close(ra);
   sm2::rel_close(rb);
+}
+
+namespace {
+
+/* A store of db's, chained or not, made in a transaction of its own. */
+uint64_t make_store(sm1::session_t *s, bool chained) {
+  uint64_t store = 0;
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm1::mkstore(s, store, false, chained) == 0);
+  REQUIRE(sm1::commit(s) == 0);
+  return store;
+}
+
+/* A rel of one int4 column over store, under relid. */
+sm2::rel_t *open_int_rel(sm1::session_t *s, uint64_t store,
+                         uint16_t relid = 0) {
+  static const std::vector<sm2::attribute_t> schema = {
+      {&sm2::type_int4, -1, false, std::nullopt}};
+  sm2::rel_t *rel = nullptr;
+  REQUIRE(sm2::rel_open(s, store, relid, schema, {}, "rowno", "", rel) == 0);
+  return rel;
+}
+
+/* Insert a row of the value v; its rowno. */
+uint64_t insert_int(sm2::rel_t *rel, int32_t v) {
+  sm2::datum_t d[1] = {sm2::datum_from_int32(v)};
+  bool null[1] = {false};
+  uint64_t rowno = 0;
+  REQUIRE_MESSAGE(sm2::rel_insert(rel, d, null, rowno) == 0, sm1::errmsg());
+  return rowno;
+}
+
+/* The value of a tuple of such a rel. */
+int32_t int_of(std::string_view tuple) {
+  static const sm2::tup_desc_t desc(std::vector<sm2::attribute_t>{
+      {&sm2::type_int4, -1, false, std::nullopt}});
+  sm2::datum_t d;
+  bool null = true;
+  REQUIRE(sm2::tup_decode(desc, tuple, 0, d, null) == 0);
+  REQUIRE_FALSE(null);
+  return sm2::datum_to_int32(d);
+}
+
+/* The values a scan of rel gives, in order. */
+std::vector<int32_t> ints_of(sm2::rel_t *rel) {
+  sm2::rel_scan_t *scan = nullptr;
+  REQUIRE(sm2::rel_scan(rel, 0, UINT64_MAX, scan) == 0);
+  std::vector<int32_t> out;
+  uint64_t rowno;
+  std::string_view tuple;
+  int rc;
+  while ((rc = sm2::rel_scannxt(scan, rowno, tuple)) == 0) {
+    out.push_back(int_of(tuple));
+  }
+  CHECK(1 == rc);
+  sm2::rel_scanend(scan);
+  return out;
+}
+
+} // namespace
+
+TEST_CASE("rel_seal erases one row, and its writers know it was sealed") {
+  // Verify rel_seal (ISSUE.md 8.2), on a versioned and a chained store.
+  // 1. Commit rows 10, 20 and 30. Session b takes a snapshot.
+  // 2. Session a seals row 20, with its tuple pinned, and aborts: the row
+  //    is still there.
+  // 3. a seals it again, and commits. The pin still holds the tuple.
+  // 4. To a, the row is gone, and the other rows are read and scanned. An
+  //    erase of the row is SM_ERR_SEALED, and a seal of a row that never
+  //    was is SM_ERR_NOTFOUND, with no tuple.
+  // 5. b's snapshot still reads the row. Its erase is SM_ERR_SEALED too: the
+  //    seal is newer than the snapshot, and is no conflict.
+  for (bool chained : {false, true}) {
+    CAPTURE(chained);
+    db_t db;
+    sm1::session_t *a = db.open(), *b = db.open();
+    const uint64_t store = make_store(a, chained);
+    sm2::rel_t *ra = open_int_rel(a, store), *rb = open_int_rel(b, store);
+    rawpin_ptr_t pin;
+    std::string_view tuple;
+    // 1.
+    REQUIRE(sm1::begin(a, sm1::xctlevel_t::read_committed) == 0);
+    std::vector<std::string> keys;
+    for (int32_t v : {10, 20, 30}) {
+      keys.push_back(sm2::id_key(insert_int(ra, v)));
+    }
+    REQUIRE(sm1::commit(a) == 0);
+    REQUIRE(sm1::begin(b, sm1::xctlevel_t::repeatable_read) == 0);
+    CHECK(std::vector<int32_t>{10, 20, 30} == ints_of(rb));
+    // 2.
+    REQUIRE(sm1::begin(a, sm1::xctlevel_t::read_committed) == 0);
+    REQUIRE(sm2::rel_seal(ra, keys[1], pin.get(), tuple) == 0);
+    CHECK(20 == int_of(tuple));
+    CHECK(std::vector<int32_t>{10, 30} == ints_of(ra));
+    REQUIRE(sm1::abort(a) == 0);
+    REQUIRE(sm1::begin(a, sm1::xctlevel_t::read_committed) == 0);
+    CHECK(std::vector<int32_t>{10, 20, 30} == ints_of(ra));
+    // 3.
+    REQUIRE(sm2::rel_seal(ra, keys[1], pin.get(), tuple) == 0);
+    REQUIRE(sm1::commit(a) == 0);
+    CHECK(20 == int_of(tuple));
+    // 4.
+    REQUIRE(sm1::begin(a, sm1::xctlevel_t::read_committed) == 0);
+    std::string_view got;
+    CHECK(1 == sm2::rel_read(ra, keys[1], got));
+    REQUIRE(0 == sm2::rel_read(ra, keys[0], got));
+    CHECK(10 == int_of(got));
+    REQUIRE(0 == sm2::rel_read(ra, keys[2], got));
+    CHECK(30 == int_of(got));
+    CHECK(std::vector<int32_t>{10, 30} == ints_of(ra));
+    CHECK(-1 == sm2::rel_delete(ra, keys[1]));
+    CHECK(sm1::SM_ERR_SEALED == sm1::errnum());
+    rawpin_ptr_t none;
+    got = "was here";
+    CHECK(-1 == sm2::rel_seal(ra, sm2::id_key(1u << 30), none.get(), got));
+    CHECK(sm1::SM_ERR_NOTFOUND == sm1::errnum());
+    CHECK(got.empty());
+    REQUIRE(sm1::abort(a) == 0);
+    // 5.
+    REQUIRE(0 == sm2::rel_read(rb, keys[1], got));
+    CHECK(20 == int_of(got));
+    CHECK(-1 == sm2::rel_delete(rb, keys[1]));
+    CHECK(sm1::SM_ERR_SEALED == sm1::errnum());
+    REQUIRE(sm1::abort(b) == 0);
+    sm2::rel_close(ra);
+    sm2::rel_close(rb);
+  }
+}
+
+TEST_CASE("rel_read_batch reads rows by key, and says which are not there") {
+  // Verify rel_read_batch (ISSUE.md 8.2), on a versioned and a chained store.
+  // 1. Commit 40 rows, and 40 more under another relid of the store, whose
+  //    rownos fall between theirs. Delete each 7th row.
+  // 2. Read every rowno of the two in one call, in ascending order: a row of
+  //    the rel is found with its tuple, and a deleted one, one of the other
+  //    relid, and one past the last are not.
+  // 3. Do it in descending order, and in ascending order with an iterator
+  //    that a chained store keeps for a second batch.
+  // 4. The pins keep the tuples of the first call until the end.
+  // 5. A batch of no keys is no error.
+  for (bool chained : {false, true}) {
+    CAPTURE(chained);
+    db_t db;
+    sm1::session_t *s = db.open();
+    const uint64_t store = make_store(s, chained);
+    sm2::rel_t *rel = open_int_rel(s, store, 1);
+    sm2::rel_t *other = open_int_rel(s, store, 0);
+    // 1.
+    std::vector<std::string> keys;
+    std::vector<std::optional<int32_t>> want;
+    REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+    for (int32_t v = 0; v < 40; v++) {
+      keys.push_back(sm2::id_key(insert_int(rel, v)));
+      want.push_back(v);
+      keys.push_back(sm2::id_key(insert_int(other, 1000 + v)));
+      want.push_back(std::nullopt);
+    }
+    REQUIRE(sm1::commit(s) == 0);
+    keys.push_back(sm2::id_key(1u << 30));
+    want.push_back(std::nullopt);
+    REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+    for (size_t i = 0; i < 80; i += 14) {
+      REQUIRE(sm2::rel_delete(rel, keys[i]) == 0);
+      want[i] = std::nullopt;
+    }
+    REQUIRE(sm1::commit(s) == 0);
+
+    struct batch_t {
+      std::vector<rawpin_ptr_t> pins;
+      std::vector<std::string_view> tuples;
+    };
+    const size_t n = keys.size();
+    auto read = [&](bool descending, sm1::batch_iter_t *iter) {
+      batch_t b{std::vector<rawpin_ptr_t>(n),
+                std::vector<std::string_view>(n, "was here")};
+      std::vector<std::string_view> kv(keys.begin(), keys.end());
+      if (descending) {
+        std::reverse(kv.begin(), kv.end());
+      }
+      std::vector<sm1::rawpin_t *> raw;
+      for (rawpin_ptr_t &p : b.pins) {
+        raw.push_back(p.get());
+      }
+      std::vector<int> rc(n, 7);
+      REQUIRE_MESSAGE(sm2::rel_read_batch(rel, kv.data(), n, raw.data(),
+                                          b.tuples.data(), rc.data(),
+                                          iter) == 0,
+                      sm1::errmsg());
+      for (size_t i = 0; i < n; i++) {
+        CAPTURE(i);
+        const auto &w = want[descending ? n - 1 - i : i];
+        CHECK((w ? 0 : 1) == rc[i]);
+        if (w && 0 == rc[i]) {
+          CHECK(*w == int_of(b.tuples[i]));
+        }
+      }
+      return b;
+    };
+    REQUIRE(sm1::begin(s, sm1::xctlevel_t::repeatable_read) == 0);
+    // 2.
+    const batch_t first = read(false, nullptr);
+    // 3.
+    read(true, nullptr);
+    sm1::batch_iter_t *iter = sm1::batch_iter_new();
+    read(false, iter);
+    CHECK(chained == sm1::batch_iter_held(iter));
+    read(false, iter);
+    sm1::batch_iter_free(iter);
+    // 4.
+    for (size_t i = 0; i < n; i++) {
+      if (want[i]) {
+        CHECK(*want[i] == int_of(first.tuples[i]));
+      }
+    }
+    // 5.
+    CHECK(0 == sm2::rel_read_batch(rel, nullptr, 0, nullptr, nullptr, nullptr));
+    REQUIRE(sm1::commit(s) == 0);
+    sm2::rel_close(rel);
+    sm2::rel_close(other);
+  }
 }

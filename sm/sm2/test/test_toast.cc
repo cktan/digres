@@ -1055,3 +1055,50 @@ TEST_CASE("a primary key given out of line is keyed by its value") {
   sm2::rel_close(keyed);
   sm2::rel_close(rel);
 }
+
+TEST_CASE("a seal with hold erases the datum out of line at the release") {
+  // Verify what rel_seal does with a row's datum out of line (ISSUE.md 8.2).
+  // 1. Commit two rows, each with a datum in chunks.
+  // 2. Seal the first with hold: its datum is still read by the tuple
+  //    pinned. Forget it, as the seal's caller does when it gives up, and
+  //    abort: every chunk is there.
+  // 3. Seal it with hold again, release and commit: its chunks are gone, and
+  //    the other row's datum is read.
+  // 4. Seal the other with no hold: its chunks go at once.
+  db_t db;
+  sm1::session_t *s = db.open();
+  sm2::rel_t *rel = open_rel(db, s);
+  const std::string first = text_of(20000), second = text_of(20000, 'q');
+  // 1.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  const uint64_t r1 = insert(rel, {1, first, std::nullopt});
+  const size_t one = chunks(db, s);
+  const uint64_t r2 = insert(rel, {2, second, std::nullopt});
+  REQUIRE(one > 0);
+  CHECK(2 * one == chunks(db, s));
+  REQUIRE(sm1::commit(s) == 0);
+  // 2.
+  rawpin_ptr_t pin;
+  std::string_view old;
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  REQUIRE(sm2::rel_seal(rel, sm2::id_key(r1), pin.get(), old, true) == 0);
+  CHECK(first == value(rel, old, 1));
+  CHECK(2 * one == chunks(db, s));
+  sm2::rel_forget(rel);
+  REQUIRE(sm1::abort(s) == 0);
+  // 3.
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  CHECK(2 * one == chunks(db, s));
+  REQUIRE(sm2::rel_seal(rel, sm2::id_key(r1), pin.get(), old, true) == 0);
+  CHECK(2 * one == chunks(db, s));
+  REQUIRE(sm2::rel_release(rel) == 0);
+  REQUIRE(sm1::commit(s) == 0);
+  REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+  CHECK(one == chunks(db, s));
+  CHECK(second == value(rel, read(rel, r2), 1));
+  // 4.
+  REQUIRE(sm2::rel_seal(rel, sm2::id_key(r2), pin.get(), old) == 0);
+  CHECK(0 == chunks(db, s));
+  REQUIRE(sm1::commit(s) == 0);
+  sm2::rel_close(rel);
+}

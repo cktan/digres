@@ -11406,14 +11406,32 @@ fails on chained stores alone, where the bug was.
 
 ### 8.2 sm2 lacks direct tests of row and tree operations
 
-**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
-The sm2 suite has no direct calls to `rel_seal()`,
-`rel_read_batch()` or `idx_drop_tree()`.
+The sm2 suite had no direct calls to `rel_seal()`,
+`rel_read_batch()` or `idx_drop_tree()`. The new tests found no
+bug.
 
-**What closes it.** Test a sealed row, an ordered batch with
-missing keys and a dropped tree. Check that the other rows and
-indexes remain readable.
+- **A sealed row**, in [`test_rel.cc`](sm/sm2/test/test_rel.cc),
+  on a versioned and a chained store. The row is gone for a later
+  reader, and an older snapshot still reads it. A delete of it
+  fails with `SM_ERR_SEALED`. The other rows are still read.
+- **A sealed row's long value**, in
+  [`test_toast.cc`](sm/sm2/test/test_toast.cc). With `hold`, its
+  chunks go at `rel_release()`, and stay after `rel_forget()` and
+  a rollback.
+- **A batch with missing keys**, in `test_rel.cc`, on both kinds
+  of store. Deleted rows, rows of another relid and a key past
+  the last are missing. The order is ascending, descending, and
+  ascending with a kept iterator.
+- **A dropped tree**, in
+  [`test_tree_index.cc`](sm/sm2/test/test_tree_index.cc). The
+  trees on each side, an LSM index and the rows still read. An
+  aborted drop leaves the tree.
+
+Nine faults put in the three functions, one at a time, each fail
+a test. An isolation scenario cannot express these: `mvcc` drives
+sm1 alone.
 
 ### 8.3 sm lacks tests of file set and table failure paths
 
