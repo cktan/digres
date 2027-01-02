@@ -1520,12 +1520,17 @@ std::string_view idx_scan_row(const index_scan_t* scan);
 
 /*
  * Move the cursor forward to the first entry at or after lo, a
- * lower bound as idx_scan takes. Moving back fails on an LSM Index,
- * as sm1::scan_seek; a tree's cursor does not check. A lo cut to fit
- * may give entries before it, as a cut bound of idx_scan does, and
- * nothing says so: the caller rechecks what it gets.
+ * lower bound as idx_scan takes. It fails with SM_ERR_INVALID, and the
+ * cursor stays where it is, if
+ * - lo is before the cursor's start or its last seek's lo;
+ * - lo is not past the last entry idx_scannxt returned: an inclusive lo
+ *   that equals its columns is not;
+ * - idx_scannxt has returned 1, the end.
+ * A lo cut to fit gives entries before it too: widened is then set, as
+ * idx_scan's is, and the caller rechecks what it gets.
  */
-int idx_scan_seek(index_scan_t* scan, const bound_t& lo);
+int idx_scan_seek(index_scan_t* scan, const bound_t& lo,
+                  bool* widened = nullptr);
 
 /*
  * The key columns of the entry idx_scannxt last returned, one

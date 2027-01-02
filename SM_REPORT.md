@@ -11,10 +11,6 @@ in 8.1–8.4.
   An index built with the old version can still miss rows or
   accept duplicate keys. Rebuild affected indexes before use.
   digres does not yet support ICU collations.
-- **Index seeks.** A tree cursor allows a backward seek. An LSM
-  cursor rejects it. If either index shortens a lower bound,
-  callers must recheck the keys. The API does not report when
-  it shortens the bound.
 
 ## Performance and memory
 

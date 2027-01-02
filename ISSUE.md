@@ -6155,7 +6155,7 @@ spill are in `test_spill.cc`, `test_join.cc` and
 
 ### 2.44 fx spills repeated join keys twice before detecting skew
 
-**Open for profiling.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
 
 Issue 2.29 reduced memory use for semi and anti joins. Rows for a
 frequent key still go to disk twice.
@@ -6166,7 +6166,7 @@ loop for both join kinds.
 
 ### 2.45 fx rebuilds argument lists and repeats flag merges
 
-**Open for profiling.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
 
 `run_filter()` and `run_calcs()` allocate argument lists per
 batch. `aggregate_batch()` merges flags for each aggregate on the
@@ -10700,15 +10700,32 @@ the error code.
 
 ### 7.1 sm index cursors disagree on backward seeks
 
-**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
-A tree permits a backward seek and an LSM index rejects it.
-`sm_idx_scan_seek()` also gives no signal when it shortens a
-lower bound. Issue 1.93 fixed the missed batch.
+A tree permitted a backward seek and an LSM index rejected it.
+`sm_idx_scan_seek()` also gave no signal when it shortened a
+lower bound. No host calls it yet: digres aims a tree's cursor
+with `sm_row_scan_rebound()`.
 
-**What closes it.** Define one direction rule and expose when a
-caller must recheck keys. Test both index kinds with long keys
-and inclusive and exclusive bounds.
+- **One rule**: a cursor of either kind moves forward only. A
+  seek fails with `SM_ERR_INVALID` if its bound is before the
+  cursor's start or its last seek's bound, if it is not past the
+  last entry read, or if the cursor has given its end
+  ([`SM_API.md`](sm/SM_API.md#sm_idx_scan_seek)). The cursor then
+  stays where it is.
+- **SERIALIZABLE**: a tree's cursor tells SSI of its range when
+  it opens. A seek before its start read keys that SSI did not
+  know of, so a conflict could be missed. Such a seek now fails.
+- **Cut bounds**: the call has an output, `widened`, as
+  `sm_idx_scanopen()` has. If the last entry's key was cut to the
+  same bytes, the cursor stays, as the bound may be past it.
+- **Cost**: a seek compares a few keys. A step to the next entry
+  does nothing more, but at the end.
+- **Tests**: `test_tree_index.cc` runs the same seeks on an LSM
+  index and a tree, unique and not, and seeks to texts of 9,000
+  bytes. `sm/rel/test/test_cursor.rel` does so through `sm.h`, by
+  a new command, `cursor-seek`. mvcc has no index, and no SQL
+  reaches the call.
 
 ### 7.2 sm exposes test controls and unused settings to hosts
 
