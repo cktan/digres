@@ -316,6 +316,11 @@ regression files are taken out for it (`test/pgregress`,
   privileges, a function's, ALTER ROLE ... SET and ALTER
   DEFAULT PRIVILEGES fail. UTF8 only, collation C;
   `digres --init` takes no other option (step 8).
+- **Case of letters beyond ASCII** — as PostgreSQL's locale `C`:
+  `upper()`, `lower()`, `initcap()`, `ILIKE` and a regular
+  expression's classes know ASCII letters alone.
+  `digres --init --locale=C.UTF-8` is taken as `C`, with a
+  warning. `COLLATE "pg_c_utf8"` has Unicode's rules.
 - **A password in cleartext over TCP** — refused: `CREATE` or
   `ALTER ROLE ... PASSWORD` over TCP without TLS takes only a
   hashed password, a SCRAM secret as psql's `\password` sends;

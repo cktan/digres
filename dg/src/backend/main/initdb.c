@@ -101,10 +101,14 @@ static void usage(void) {
          "file\n");
   printf("  -E, --encoding=UTF8       text encoding; only UTF8 is "
          "supported\n");
-  printf("      --locale=LOCALE       C or C.UTF-8; both mean byte-order "
-         "collation\n");
-  printf("                            with Unicode case rules (the "
-         "default)\n");
+  printf("      --locale=LOCALE       C (the default) or C.UTF-8; both mean "
+         "C: text\n");
+  printf("                            sorts in byte order, and upper(), "
+         "lower() and\n");
+  printf("                            regular expressions know ASCII letters "
+         "alone;\n");
+  printf("                            COLLATE \"pg_c_utf8\" has Unicode's "
+         "rules\n");
   printf("      --no-instructions     do not print instructions for next "
          "steps\n");
   printf("  -V, --version             output version information, then "
@@ -321,6 +325,13 @@ int initdb_main(int argc, char **argv) {
         fatal("locale \"%s\" is not supported: the default collation is C; "
               "name another with COLLATE where it is wanted",
               optarg);
+      /* PostgreSQL's C.UTF-8 sorts the same, but knows Unicode's letters. */
+      if (strcmp(optarg, "C") != 0)
+        fprintf(stderr,
+                "%s --init: warning: locale \"%s\" is taken as C: upper(), "
+                "lower() and regular expressions know ASCII letters alone; "
+                "use COLLATE \"pg_c_utf8\" for Unicode's rules\n",
+                pcb->progname, optarg);
       break;
     case 3:
       instructions = false;

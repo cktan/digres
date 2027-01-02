@@ -54,9 +54,17 @@ build/digres --init "$work/empty" > "$work/empty.out" 2>&1 || fail "--init"
 #    data directory's owner, the OS user, still gets in as alice on the
 #    local socket, by peer (aa/ROLE.md section 5, "Locked out"); eve,
 #    another role, does not without its password.
+# 6. Confirm that the locale C.UTF-8 was taken as C, with a warning, and
+#    that --locale=C gives none: upper() leaves a letter that is not
+#    ASCII, and with COLLATE "pg_c_utf8" does not (../ISSUE.md, 1.139).
 echo "secret" > "$work/pw"
 $initdb -D "$work/named" -U alice --pwfile="$work/pw" -E UTF8 \
   --locale=C.UTF-8 > "$work/named.out" 2>&1 || fail "named run"
+grep -q 'warning: locale "C.UTF-8" is taken as C' "$work/named.out" ||
+  fail "no warning of C.UTF-8"
+$initdb -D "$work/locale_c" --locale=C > "$work/locale_c.out" 2>&1 ||
+  fail "--locale=C"
+grep -q warning "$work/locale_c.out" && fail "a warning of --locale=C"
 if command -v psql > /dev/null; then
   port=${DG_TEST_PORT:-$(python3 test/free_port.py)}
   build/digres -D "$work/named" -k "$PWD/$work" -p "$port" \
@@ -72,6 +80,10 @@ if command -v psql > /dev/null; then
                       rolpassword ~ 'secret'
                     from pg_authid where oid = 10" > "$work/named.authid" 2>&1
   PGPASSWORD=secret psql -X -A -t -h 127.0.0.1 -p "$port" -U alice \
+    -d postgres -c "select upper('ét'), upper('ét' collate \"pg_c_utf8\"),
+                      'é' ~ '\w', 'é' ~ '\w' collate \"pg_c_utf8\"" \
+    > "$work/named.case" 2>&1
+  PGPASSWORD=secret psql -X -A -t -h 127.0.0.1 -p "$port" -U alice \
     -d postgres -c "alter role alice nologin connection limit 0
                       valid until '2000-01-01'" -c 'create role eve login' \
     > "$work/named.alter" 2>&1
@@ -84,6 +96,8 @@ if command -v psql > /dev/null; then
   wait $server
   [ "$(cat "$work/named.authid")" = "10|alice|t|t|f" ] ||
     fail "-U and --pwfile in pg_authid"
+  [ "$(cat "$work/named.case")" = "éT|ÉT|f|t" ] ||
+    fail "the case rules of C.UTF-8"
   [ "$(cat "$work/named.owner")" = alice ] ||
     fail "the data directory's owner as the bootstrap superuser"
 fi

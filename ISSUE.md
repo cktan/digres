@@ -4456,10 +4456,10 @@ such queries at random.
 
 ### 1.139 dg: `upper()`, `lower()` and `initcap()` change ASCII letters alone
 
-**In progress (P3), found by `sqldiff.py` (issue 8.10).** `digres --init
---help` says of `--locale`: "C or C.UTF-8; both mean byte-order
-collation with Unicode case rules (the default)". The case rules
-are ASCII's:
+**Fixed 2027-01-02 (was P3).** Found by `sqldiff.py` (issue
+8.10). `digres --init --help` said that `C` and `C.UTF-8` both
+mean "byte-order collation with Unicode case rules". The case
+rules are ASCII's:
 
 | | digres | PostgreSQL 18, `C` | PostgreSQL 18, builtin `C.UTF-8` |
 | --- | --- | --- | --- |
@@ -4467,12 +4467,20 @@ are ASCII's:
 | `initcap('été')` | `éTé` | `éTé` | `Été` |
 | `'é' ~ '\w'` | false | false | true |
 
-`COLLATE "pg_c_utf8"` gives the results of the last column.
+The behavior stays, as it is that of PostgreSQL's `C`. What is
+said of it changed:
 
-**What closes it.** Decide which is right. Either the help says
-"ASCII case rules", and `C.UTF-8` is refused or warned of, or the
-default locale of a database becomes the builtin `C.UTF-8`. The
-second changes the results of a data directory made before.
+- The help says that both names mean `C`, and that
+  `COLLATE "pg_c_utf8"` has Unicode's rules.
+- `--locale=C.UTF-8` is still accepted, as scripts give it. It
+  now prints a warning that it is taken as `C`.
+- [`UNSUPPORTED.md`](dg/UNSUPPORTED.md) has the difference.
+
+The other choice was to make the builtin `C.UTF-8` the default.
+It would change the results of a data directory made before.
+
+**Tests.** `initdb.sh` checks the warning, and the case rules
+with and without `COLLATE "pg_c_utf8"`.
 
 ## 2. Costs to profile
 
