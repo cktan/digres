@@ -71,6 +71,17 @@ static inline uint32_t fx_type_width(fx_type_t type) {
   return 0;
 }
 
+/* What the execution or the join under a source keeps for it: the batch of
+ * results given last, and where its counts go as it closes, or nullptr. */
+struct fx_as_source_t {
+  fx_result_t result;
+  fx_stats_t *stats = nullptr;
+};
+
+/* Show r, one batch of results, as batch, of at most max_n rows: its columns
+ * are r's own arrays. Returns 0, or -1 with the error set. */
+int fx_batch_of_result(const fx_result_t &r, uint32_t max_n, fx_batch_t &batch);
+
 /* Check plan's shape: its columns, its aggregates and its output; not its
  * filter program. Returns 0 or -1 with fx's error set. */
 int fx_plan_check(const fx_plan_t &plan);

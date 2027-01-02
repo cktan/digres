@@ -269,8 +269,9 @@ struct fx_join_t {
   uint64_t miss_row = 0;
   uint32_t next_bucket = 0;
   fx_join_t *child = nullptr;
-  bool failed = false; /* fx_join_next failed: only fx_join_close is allowed */
-  fx_stats_t stats;    /* but for the spill's, which are in sp_reg */
+  bool failed = false;  /* fx_join_next failed: only fx_join_close is allowed */
+  fx_stats_t stats;     /* but for the spill's, which are in sp_reg */
+  fx_as_source_t given; /* of fx_join_source */
 
   /* The result being made. */
   uint32_t out_n = 0;
@@ -1111,6 +1112,27 @@ void fx_join_stats(const fx_join_t *join, fx_stats_t &out) {
     return;
   out = join->stats;
   fx_spill_stats(join->sp_reg.get(), out);
+}
+
+/* The next of the source of a join: its next batch of rows. */
+static int join_source_next(void *ctx, uint32_t max_n, fx_batch_t &batch) {
+  auto *j = static_cast<fx_join_t *>(ctx);
+  const int rc = fx_join_next(j, j->given.result);
+  return 0 != rc ? rc : fx_batch_of_result(j->given.result, max_n, batch);
+}
+
+/* The close of the source of a join: keep its counts, and close it. */
+static void join_source_close(void *ctx) {
+  auto *j = static_cast<fx_join_t *>(ctx);
+  if (nullptr != j->given.stats)
+    fx_join_stats(j, *j->given.stats);
+  fx_join_close(j);
+}
+
+/* A source of a join's rows. */
+fx_source_t fx_join_source(fx_join_t *join, fx_stats_t *stats) {
+  join->given.stats = stats;
+  return {join_source_next, join_source_close, join};
 }
 
 int fx_join_result_types(const fx_join_plan_t &plan,

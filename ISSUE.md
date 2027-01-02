@@ -10786,10 +10786,26 @@ tests cannot express it: neither has an interrupt.
 
 ### 7.9 fx needs a host adapter between operators
 
-**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**Fixed 2027-01-01.** `485813cb`.
 
-`fx_feed_next()` in digres converts each operator result into a
-source batch for the next operator.
+**The fix.** `fx_exec_source()` and `fx_join_source()` make an
+`fx_source_t` of an execution or a join, which the next one
+reads. The source owns the execution, allocates nothing and
+cannot fail. Its close writes the execution's counts where the
+host says, and closes the execution. `fx_feed_t` and its two
+functions are gone from digres.
+
+**Tests.** `fx/test/test_source.cc` runs a join of two filters
+under an aggregate, in memory and with a spill. The source
+overwrites each batch at the next call. A failed read, a failed
+filter, and a plan refused at each stage close each source once.
+`test_nomem.cc` fails each allocation of such a chain in turn.
+
+**What is left.** The plan that reads a source says its column
+types again, and fx compares only their number.
+
+**As filed.** `fx_feed_next()` in digres converts each operator
+result into a source batch for the next operator.
 
 **What closes it.** Let an operator supply a source directly.
 Verify batch lifetimes and exactly one close on success and on

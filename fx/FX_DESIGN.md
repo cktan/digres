@@ -54,11 +54,19 @@ Rules of the interface:
 - No C++ exception leaves fx.
 - A result is valid until the next call on its execution.
 - An execution belongs to one thread at a time.
+- An execution or a join can be the source of the next.
+  `fx_exec_source()` and `fx_join_source()` make the source,
+  and cannot fail. The source owns the execution: its close is
+  the execution's close. So the close of the last one closes
+  the whole chain, each once, on success and on failure. A batch
+  is the result's own arrays, and no value is copied. An error
+  goes up as it was made.
 - `fx_exec_stats()` and `fx_join_stats()` give the rows in, the
   rows the filter dropped, the rows out, and the rows, bytes and
-  levels of spill. Call them before the close. fx counts once a
-  batch. The rows that a level of spill reads again are not rows
-  in.
+  levels of spill. Call them before the close. For a source of an
+  execution, the host names a place, and the close writes the
+  counts there. fx counts once a batch. The rows that a level of
+  spill reads again are not rows in.
 - An error from ty is `FX_ERR_EVAL`. `fx_errty()` gives its
   ty code, and `fx_eval_row()` its row. dg maps the code to
   a SQLSTATE.
@@ -448,11 +456,11 @@ statement of another shape stays on PostgreSQL's executor.
 1. **Pipeline.** Each table is an sm scan. If the table has a
    qual, an fx execution of the qual is over the scan. Then
    `fx_join_open` joins the two, and an `fx_open` aggregate reads
-   the join's rows through a small feed that shows one fx result
-   as the next fx source. Closing the aggregate closes all. Both
-   plans have the check for a cancel. The aggregate calls it
-   before each batch of the feed, as one probe batch can join to
-   very many rows.
+   the join's rows. Each is the source of the next, by
+   `fx_exec_source()` and `fx_join_source()`. Closing the
+   aggregate closes all. Both plans have the check for a cancel.
+   The aggregate calls it before each batch of the join, as one
+   probe batch can join to very many rows.
 2. **Sides.** The probe side is the table that the planner
    estimates bigger, and the lower table of the `FROM` list if
    the estimates are equal. The estimate is good only after
@@ -466,8 +474,8 @@ statement of another shape stays on PostgreSQL's executor.
    `EXPLAIN ANALYZE` also shows the rows that each side gives
    the join, the rows that the filters removed and the joined
    rows. The join and the aggregate each show their own spill.
-   The join closes within the aggregate, so each feed keeps the
-   counts of its execution as it closes.
+   The join closes within the aggregate, so the scan gives each
+   source a place for the counts, which the close writes.
 5. **Plan.** The node has no one table: its `custom_relids` are
    the two tables, set by the scan itself, and `createplan.c`
    keeps them.

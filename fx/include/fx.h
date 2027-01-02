@@ -352,6 +352,24 @@ typedef struct fx_stats_t {
 /* What exec has done so far into out: nothing, for nullptr. */
 void fx_exec_stats(const fx_exec_t *exec, fx_stats_t &out);
 
+/*
+ * A source of exec's results, for a plan or a join over them: pass it to
+ * fx_open or to fx_join_open. It cannot fail.
+ *
+ * The source owns exec from this call: its close closes exec, and with it
+ * exec's own source, so a chain of them closes from the last. The caller
+ * calls neither fx_next nor fx_close on exec again. A source that fx is never
+ * given is the caller's to close.
+ *
+ * The plan that reads it has the columns of fx_result_types(), in order; fx
+ * checks their number alone. A failure of exec is a failure of the plan, with
+ * exec's error as it is.
+ *
+ * stats is nullptr, or where the close writes what exec did, as
+ * fx_exec_stats: it must stay valid until then.
+ */
+fx_source_t fx_exec_source(fx_exec_t *exec, fx_stats_t *stats);
+
 /* The type of each column a plan's execution gives, in order. */
 int fx_result_types(const fx_plan_t &plan, std::vector<fx_type_t> &out);
 
@@ -436,6 +454,10 @@ void fx_join_close(fx_join_t *join);
 
 /* What join has done so far into out: nothing, for nullptr. */
 void fx_join_stats(const fx_join_t *join, fx_stats_t &out);
+
+/* A source of join's rows, which owns join: as fx_exec_source, with the
+ * columns of fx_join_result_types(). */
+fx_source_t fx_join_source(fx_join_t *join, fx_stats_t *stats);
 
 /* The type of each column a join gives, in order. */
 int fx_join_result_types(const fx_join_plan_t &plan,

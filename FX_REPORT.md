@@ -19,8 +19,6 @@ API changes in 7.9–7.15 and tests in 8.5–8.9.
 
 ## API
 
-- Let an operator supply batches directly to the next operator.
-  Today digres uses `fx_feed_next()` to adapt each result.
 - Define one plan tree and text format for pipelines and joins.
   The current text format cannot express a join.
 - Check filters during plan compilation. Report errors at the

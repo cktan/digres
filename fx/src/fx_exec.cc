@@ -76,6 +76,7 @@ struct fx_exec_t {
   bool done = false; /* every row is in: an aggregate's row is ready */
   bool grouped = false;
   fx_stats_t stats;       /* but for the spill's, which are in sp_reg */
+  fx_as_source_t given;   /* of fx_exec_source */
   uint64_t emit_next = 0; /* the next group to give */
   fx_group_table_t groups;
   std::vector<uint32_t> sel;   /* the live rows of a batch */
@@ -1222,4 +1223,38 @@ void fx_exec_stats(const fx_exec_t *exec, fx_stats_t &out) {
     return;
   out = exec->stats;
   fx_spill_stats(exec->sp_reg.get(), out);
+}
+
+/* Show a batch of results as a batch of a source. */
+int fx_batch_of_result(const fx_result_t &r, uint32_t max_n,
+                       fx_batch_t &batch) {
+  if (r.n > max_n || r.cols.size() != batch.cols.size())
+    return fx_set_error(FX_ERR_INVALID,
+                        "a plan does not fit the results it reads");
+  batch.n = r.n;
+  for (size_t c = 0; c < r.cols.size(); ++c)
+    batch.cols[c] =
+        ty_chunk_vec_t{r.n, r.cols[c].values, nullptr, 0, r.cols[c].flags};
+  return 0;
+}
+
+/* The next of the source of an execution: its next batch of results. */
+static int exec_source_next(void *ctx, uint32_t max_n, fx_batch_t &batch) {
+  auto *x = static_cast<fx_exec_t *>(ctx);
+  const int rc = fx_next(x, x->given.result);
+  return 0 != rc ? rc : fx_batch_of_result(x->given.result, max_n, batch);
+}
+
+/* The close of the source of an execution: keep its counts, and close it. */
+static void exec_source_close(void *ctx) {
+  auto *x = static_cast<fx_exec_t *>(ctx);
+  if (nullptr != x->given.stats)
+    fx_exec_stats(x, *x->given.stats);
+  fx_close(x);
+}
+
+/* A source of an execution's results. */
+fx_source_t fx_exec_source(fx_exec_t *exec, fx_stats_t *stats) {
+  exec->given.stats = stats;
+  return {exec_source_next, exec_source_close, exec};
 }

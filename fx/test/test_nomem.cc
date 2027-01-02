@@ -147,10 +147,57 @@ outcome_t run_groups(const fx_spill_t &spill, long n) {
   return o;
 }
 
+/*
+ * Run a group by over a join of two executions, each the source of the next,
+ * with the n-th allocation of fx failing. Each stage that opened closes what
+ * is under it.
+ */
+outcome_t run_chain(const fx_spill_t &spill, long n) {
+  fx_plan_t side;
+  side.columns = {TY_EVAL_I64, TY_EVAL_I64};
+  side.out_cols = {0, 1};
+  fx_join_plan_t plan;
+  plan.probe_columns = plan.build_columns = side.columns;
+  plan.probe_keys = plan.build_keys = {0};
+  plan.memory_limit = 3000;
+  plan.spill = spill;
+  fx_plan_t agg;
+  agg.columns.assign(4, TY_EVAL_I64);
+  agg.group_cols = {0};
+  agg.aggs = {{FX_AGG_COUNT_STAR, -1}, {FX_AGG_MAX, 3}};
+  agg.memory_limit = 3000;
+  agg.spill = spill;
+  mem_source_t build = rows_of(200, 200), probe = rows_of(250, 200);
+  outcome_t o;
+  o.rows = -1;
+  fx_exec_t *b = nullptr, *p = nullptr, *x = nullptr;
+  fx_join_t *j = nullptr;
+  fail_in = n;
+  // The build side opens first: if the probe's fails, the host closes it.
+  const bool has_build = 0 == fx_open(side, mem_src(build), b);
+  const bool has_probe = has_build && 0 == fx_open(side, mem_src(probe), p);
+  if (has_probe) {
+    if (0 == fx_join_open(plan, fx_exec_source(b, nullptr),
+                          fx_exec_source(p, nullptr), j) &&
+        0 == fx_open(agg, fx_join_source(j, nullptr), x))
+      o.rows = count_rows(x, fx_next);
+    fx_close(x);
+  } else if (has_build) {
+    const fx_source_t src = fx_exec_source(b, nullptr);
+    src.close(src.ctx);
+  }
+  o.hit = fail_in < 0;
+  fail_in = -1;
+  CHECK(1 == build.closed);
+  CHECK((has_build ? 1 : 0) == probe.closed);
+  return o;
+}
+
 } // namespace
 
 // Verify a failed allocation at any point of a join or an aggregation that
-// spills is FX_ERR_NOMEM, and leaves no memory and no file (ISSUE.md 1.30).
+// spills, or of a chain of both, is FX_ERR_NOMEM, and leaves no memory and no
+// file (ISSUE.md 1.30).
 // 1. Run each once with no failure: it spills, and gives its rows.
 // 2. For n from 0, run it with its n-th allocation failing, until n is past
 //    the last.
@@ -158,7 +205,8 @@ outcome_t run_groups(const fx_spill_t &spill, long n) {
 //    every block and deleted every file, and that the last gave the rows.
 TEST_CASE("nomem: a join and an aggregation that spill") {
   const auto runs = {std::make_pair(run_join, 250L),
-                     std::make_pair(run_groups, 200L)};
+                     std::make_pair(run_groups, 200L),
+                     std::make_pair(run_chain, 200L)};
   for (const auto &[run, rows] : runs) {
     INFO("rows ", rows);
     fake_spill_t fake;

@@ -472,17 +472,6 @@ enum join_private_t {
 
 namespace {
 
-  /*
-   * A source that reads the results of another fx execution, a filter or the
-   * join, as batches. It owns that execution.
-   */
-  struct fx_feed_t {
-    fx_stats_t *stats; /* the node's: the close writes what fx did here */
-    fx_exec_t *exec = nullptr;
-    fx_join_t *join = nullptr; /* one of the two is set */
-    fx_result_t result;        /* the batch given last */
-  };
-
   /* Holds a source until fx takes it, and closes it if an error comes first. */
   struct source_guard_t {
     fx_source_t src{};
@@ -503,38 +492,6 @@ namespace {
 
 } // namespace
 
-/* The feed's next: read the next result of the execution, and show it as a
- * batch. fx has set the error if the execution failed. */
-static int fx_feed_next(void *ctx, uint32_t max_n, fx_batch_t &batch) {
-  auto *feed = static_cast<fx_feed_t *>(ctx);
-  const int rc = nullptr != feed->exec ? fx_next(feed->exec, feed->result)
-                                       : fx_join_next(feed->join, feed->result);
-  if (0 != rc)
-    return rc;
-  const fx_result_t &r = feed->result;
-  if (r.n > max_n || r.cols.size() != batch.cols.size())
-    return fx_set_error(FX_ERR_INVALID, "the join's feed does not fit");
-  batch.n = r.n;
-  for (size_t i = 0; i < r.cols.size(); ++i)
-    batch.cols[i] =
-        ty_chunk_vec_t{r.n, r.cols[i].values, nullptr, 0, r.cols[i].flags};
-  batch.dead = nullptr;
-  return 0;
-}
-
-/* The feed's close: fx calls it once. It keeps the counts of the execution
- * under it, and closes that. */
-static void fx_feed_close(void *ctx) {
-  auto *feed = static_cast<fx_feed_t *>(ctx);
-  if (nullptr != feed->exec)
-    fx_exec_stats(feed->exec, *feed->stats);
-  else
-    fx_join_stats(feed->join, *feed->stats);
-  fx_close(feed->exec);
-  fx_join_close(feed->join);
-  delete feed;
-}
-
 /*
  * The source of one table of a join: an sm scan of its columns. If the table
  * has a filter, fx runs it over the scan, and the source is that execution's
@@ -551,12 +508,11 @@ static fx_source_t open_side(fx_run_t *run, uint64 *batches, fx_stats_t *stats,
     ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
                     errmsg("fx plan: %s", fx_errmsg())));
   sm_source_t *src = open_sm_source(run, batches, rel, attnums, bounds);
-  auto feed = std::make_unique<fx_feed_t>(stats);
+  fx_exec_t *exec = nullptr;
   // fx owns the scan from this call, and closes it, on failure too.
-  if (0 !=
-      fx_open(side_plan, fx_source_t{fx_sm_next, fx_sm_close, src}, feed->exec))
+  if (0 != fx_open(side_plan, fx_source_t{fx_sm_next, fx_sm_close, src}, exec))
     raise_fx_error(run);
-  return {fx_feed_next, fx_feed_close, feed.release()};
+  return fx_exec_source(exec, stats);
 }
 
 /* The fx types in a list of the plan's private, as ints. */
@@ -614,7 +570,7 @@ static void open_join_run(CustomScanState *scan, fx_run_t *run) {
   Relation build_rel = ExecGetRangeTableRelation(estate, build_rti, false);
 
   // 2. A guard closes the first source if the second fails to open.
-  source_guard_t probe, build;
+  source_guard_t probe, build, joined;
   probe.src = open_side(run, batches, &state->probe, probe_rel,
                         list_of(JP_PROBE_ATTNUMS), list_of(JP_PROBE_BOUNDS),
                         text_of(JP_PROBE_TEXT));
@@ -632,25 +588,23 @@ static void open_join_run(CustomScanState *scan, fx_run_t *run) {
   join_plan.memory_limit = scan_memory() / 2;
   join_plan.spill = open_spill(run);
   join_plan.cancel = {fx_check_interrupts, &run->error};
-  auto feed = std::make_unique<fx_feed_t>(&state->join);
+  fx_join_t *join = nullptr;
   // fx owns both sources from this call, and closes them, on failure too.
-  if (0 !=
-      fx_join_open(join_plan, build.release(), probe.release(), feed->join))
+  if (0 != fx_join_open(join_plan, build.release(), probe.release(), join))
     raise_fx_error(run);
-  fx_source_t joined{fx_feed_next, fx_feed_close, feed.release()};
+  // The guard closes the join, and so its sources, if the next step fails.
+  joined.src = fx_join_source(join, &state->join);
 
   // 4.
   const char *text = text_of(JP_TEXT);
   fx_plan_t agg_plan;
-  if (0 != fx_plan_compile(text, strlen(text), agg_plan)) {
-    fx_feed_close(joined.ctx);
+  if (0 != fx_plan_compile(text, strlen(text), agg_plan))
     ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
                     errmsg("fx plan: %s", fx_errmsg())));
-  }
   agg_plan.memory_limit = scan_memory() / 2;
   agg_plan.spill = join_plan.spill;
   agg_plan.cancel = join_plan.cancel;
-  if (0 != fx_open(agg_plan, joined, run->exec))
+  if (0 != fx_open(agg_plan, joined.release(), run->exec))
     raise_fx_error(run);
 }
 
