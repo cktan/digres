@@ -6839,7 +6839,7 @@ inner joins alone, so dg cannot express it.
 
 ### 2.57 fx: a join's table can double with no test of the limit
 
-**Open (P3).** Found 2027-01-01 in the work on issue 2.56, in
+**In progress (P3).** Found 2027-01-01 in the work on issue 2.56, in
 code that came with the join (`d3ccac9e`). Each kind of join has
 it.
 
