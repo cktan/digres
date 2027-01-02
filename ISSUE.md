@@ -11148,7 +11148,7 @@ error.
 
 ### 7.10 fx plan text cannot express a join
 
-**Open proposal.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
 
 Pipelines and joins use separate plan types. A host cannot send a
 whole join and aggregate as plan text.
@@ -11340,7 +11340,7 @@ compiler cannot see a swap of those.
 
 ### 7.19 ty mixes public operations and implementation helpers
 
-**Open proposal.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
 
 Public headers expose slow paths and functions without known host
 callers. `ty_datetime.h` couples arithmetic to text conversion.
@@ -11352,7 +11352,7 @@ callers.
 
 ### 7.20 ty cannot estimate memory before creating a run
 
-**Open proposal.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
 
 `ty_run_new()` sizes the arrays of each slot from the batch
 limit. A host cannot budget for the run before allocation.
