@@ -30,7 +30,6 @@ bool other_options(const db_t *db, const sm1::options_t *opt) {
   std::string rocks = opt->rocksdb_options ? opt->rocksdb_options : "";
   return rocks != db->rocksdb_options ||
          opt->durability_sync != had.durability_sync ||
-         opt->group_commit_us != had.group_commit_us ||
          opt->deadlock_ms != had.deadlock_ms ||
          opt->ssi_max_entries != had.ssi_max_entries ||
          opt->ts_lease != had.ts_lease ||

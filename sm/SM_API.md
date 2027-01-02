@@ -6,8 +6,9 @@ calls it too. The declarations are in `include/sm.h` and the code
 is in `src/sm.cc`. `include/sm_error.h`, `sm_lock.h`,
 `sm_catalog.h`, `sm_options.h` and `sm_stats.h` hold its error
 codes, lock modes, kinds of columns and foreign keys, options and
-statistics. Each call converts its arguments, calls
-the sm1, sm2 or sm3 call of the same name, and converts the
+statistics. `include/sm_test.h` has the calls for tests alone,
+which a host does not include. Each call converts its arguments,
+calls the sm1, sm2 or sm3 call of the same name, and converts the
 results back. The wrapper adds no concept of its own: it keeps
 each database's sm3 catalog and each session's sm3 session.
 [`sm1/API.md`](sm1/API.md) is the contract of the level below.
@@ -25,17 +26,18 @@ The count is the number of entries.
 | [Errors](#errors) | Read, keep and set the thread's error state | 7 |
 | [The log hook](#the-log-hook) | Receive the log lines of the stack | 1 |
 | [Home directories and databases](#home-directories-and-databases) | Make, attach and detach a home; make, list, open and close a database | 11 |
-| [Transactions](#transactions) | Transactions, statements, pins, lock waits, savepoints | 22 |
+| [Transactions](#transactions) | Transactions, statements, pins, lock waits, savepoints | 24 |
 | [Two-phase commit](#two-phase-commit) | Prepare, list, commit and abort a prepared transaction | 4 |
 | [Sequences, below the catalog](#sequences-below-the-catalog) | Counters with a name and no namespace | 3 |
 | [Types and collations](#types-and-collations) | Types, collations, datums, text in and out | 12 |
-| [Cursors over rows and index entries](#cursors-over-rows-and-index-entries) | Open, read and close a cursor over a table or an index; encode a tuple | 19 |
-| [The catalog](#the-catalog) | Look up and create namespaces, relations, sequences | 22 |
+| [Cursors over rows and index entries](#cursors-over-rows-and-index-entries) | Open, read and close a cursor over a table or an index; encode a tuple | 23 |
+| [The catalog](#the-catalog) | Look up and create namespaces, relations, sequences | 23 |
 | [Views](#views) | Create, read and drop a view | 9 |
-| [Index builds, TOAST and the btree reaper](#index-builds-toast-and-the-btree-reaper) | Build an index; TOAST; clean a B-tree | 6 |
-| [Tables](#tables) | Open a table; read and write rows | 32 |
+| [Index builds and TOAST](#index-builds-and-toast) | Build an index; evaluate one; TOAST | 3 |
+| [Tables](#tables) | Open a table; read and write rows | 36 |
 | [Statistics](#statistics) | Sizes, counters and planner statistics | 9 |
 | [Table and index DDL](#table-and-index-ddl) | Create, alter and drop a table, a column, an index or a constraint | 27 |
+| [Calls for tests](#calls-for-tests) | `sm_test.h`: waits that fail, a pass of the reapers, small row groups | 5 |
 
 ## How a host uses sm.h
 
@@ -278,7 +280,7 @@ Names are NUL-terminated strings, and data is a pointer and a
 length. The stack reads both during the call and does not keep
 them. A NULL name is the empty name, which most calls refuse with
 `SM_ERR_INVALID`. The stack keeps only the `arg` of `sm_set_log`
-and the `ctx` of `sm_set_index_evaluator`.
+and the `index_eval_ctx` of `sm_attach_options_t`.
 
 A row or an index entry handed out points into engine memory. It
 has no NUL terminator, and the caller does not free it. How long
@@ -491,7 +493,7 @@ holds databases, and the root db that names them is lost).
 
 ```cpp
 int sm_attach(const char* homedir, sm_env_t** out,
-              const sm_env_options_t* opt = nullptr);
+              const sm_attach_options_t* opt = nullptr);
 ```
 
 Attaches `homedir` and hands back the environment `sm_env_t`. It
@@ -499,15 +501,23 @@ recovers every database, then closes each one again. NULL `opt`
 means the defaults. No other environment, in any process, may
 have `homedir` attached: the stack takes no lock for that.
 
-`sm_env_options_t` (`include/sm_options.h`):
+`sm_attach_options_t` holds what must be set before a database is
+opened, as opening one starts its threads, and may resume the
+build of an index. A default-constructed one holds the defaults.
+Its first two fields are those of `sm_env_options_t`
+(`include/sm_options.h`), which sm1 takes:
 
 | Field | Default | What it is |
 | --- | --- | --- |
 | `block_cache_bytes` | 128 MB | the one block cache of the environment, at least 1; a quarter goes to the buffer pool of a tree's pages ([`BUFMGR.md`](BUFMGR.md)) |
 | `max_sessions` | 0 | if above 0, the most sessions at once, so the buffer pool has frames enough for each; below 1, the pool has its floor of 64 frames |
+| `toast` | false | the host reads TOAST pointers, so a row's long values may be stored out of line ([`TOAST.md`](TOAST.md#2-design) §2); do not turn it off over tables written with it on |
+| `reaper_workers` | 4 | the threads a database gets for the btree reaper's passes ([`BTREEINDEX.md`](BTREEINDEX.md#9-reaping-vacuum-and-the-btree-reaper) §9) and the row reaper's ([`GC.md`](GC.md#135-reaping-by-the-reapers-threads) §13.5); 0 is none, for a test that runs a pass by `sm_reaper_run` |
+| `index_eval`, `index_eval_ctx` | NULL | the host's evaluator, and its `ctx` ([`sm_index_eval_fn`](#sm_index_eval_fn)) |
 
 Errors: `SM_ERR_NOTFOUND` (not a home directory),
-`SM_ERR_VERSION`, `SM_ERR_CORRUPT`, `SM_ERR_INVALID`.
+`SM_ERR_VERSION`, `SM_ERR_CORRUPT`, `SM_ERR_INVALID` (a size
+under 1, or a negative count).
 
 ### `sm_env_options_init`
 
@@ -555,7 +565,6 @@ call removes the database. The database is not opened.
 | Field | Default | What it is |
 | --- | --- | --- |
 | `durability_sync` | 1 | 0 trades a bounded window of committed transactions on power failure for throughput; the database stays crash-consistent |
-| `group_commit_us` | 200 | unused |
 | `deadlock_ms` | 50 | how long a wait lasts before a deadlock check |
 | `ssi_max_entries` | 1 << 20 | what a database keeps of the reads of SERIALIZABLE transactions, some 250 bytes each, at least 1; past it, reads are tracked as ranges, and more transactions fail with `SM_ERR_SERIALIZATION` ([`XCTMGR.md`](XCTMGR.md) §7.8) |
 | `ts_lease` | 1000000 | the size of each lease, of timestamps and of a sequence's values ([`XCTMGR.md`](XCTMGR.md)) |
@@ -898,18 +907,6 @@ transaction's writes so far, its own included, at the same
 snapshot. A table the statement made can then be written in it,
 as CREATE TABLE AS writes its new table. With no statement begun,
 the call does nothing.
-
-### `sm_set_qa_nowait`
-
-```cpp
-int sm_set_qa_nowait(sm_session_t* session, bool on);
-```
-
-For QA only: `rel`'s scripts use it. It is not how NOWAIT or SKIP
-LOCKED is asked for. With `on`, a call that would wait for
-another transaction's lock fails with `SM_ERR_BLOCKED`, and the
-transaction stays active. The caller polls by repeating the call.
-Off is the default. The setting lasts across transactions.
 
 ### `sm_session_tag`
 
@@ -2406,20 +2403,18 @@ temporary views that read it, with `other` set, which
 ([`VIEW.md`](VIEW.md#123-the-hazard-another-sessions-drop)
 §12.3). It leaves out those the transaction has dropped.
 
-## Index builds, TOAST and the btree reaper
+## Index builds and TOAST
 
-**In short.** These calls set up background work, mostly
-before the first `sm_opendb`. `sm_set_index_evaluator` tells sm
-how to compute an index expression. `sm_set_toast` says the host
-reads long values stored out of line. `sm_set_reaper_workers` and
-`sm_reaper_run` control the cleaning of B-tree indexes.
-`sm_cat_index_wait` waits for an index build to end.
+**In short.** `sm_cat_index_wait` waits for an index build to
+end. `sm_index_eval_fn` is how the host computes an index
+expression, and `sm_datum_is_toast` tells a value stored out of
+line. `sm_attach` takes the settings: the evaluator, TOAST and
+the reaper's threads.
 
 The Index Builder ([`INDEXBUILD.md`](INDEXBUILD.md)), TOAST
 ([`TOAST.md`](TOAST.md#2-design) §2) and the B-tree Index
 ([`BTREEINDEX.md`](BTREEINDEX.md#9-reaping-vacuum-and-the-btree-reaper)
-§9) hold the designs. The calls that set the environment run
-once, before the first `sm_opendb`.
+§9) hold the designs.
 
 TOAST stores a row's long values out of line. With TOAST off, the
 default, each value is in its row's tuple, and a row is at most
@@ -2460,7 +2455,7 @@ Errors:
   or the build failed with no error kept)
 - `SM_ERR_INTERRUPTED`
 
-### `sm_set_index_evaluator`
+### `sm_index_eval_fn`
 
 ```cpp
 typedef int (*sm_index_eval_fn)(void* ctx, uint64_t table, uint64_t index,
@@ -2469,8 +2464,6 @@ typedef int (*sm_index_eval_fn)(void* ctx, uint64_t table, uint64_t index,
                                 size_t n, bool* belongs,
                                 std::vector<std::string>& out,
                                 bool* out_isnull) noexcept;
-
-int sm_set_index_evaluator(sm_env_t* env, sm_index_eval_fn fn, void* ctx);
 ```
 
 `sm_index_eval_fn` is the host's evaluator of partial and
@@ -2494,53 +2487,9 @@ are, it calls this.
 - It may run on any thread, the Index Builder's workers among
   them, and must not call `sm.h` on the session that is writing.
 
-`sm_set_index_evaluator` gives `env` its evaluator, once, before
-any database is opened, as opening one may at once resume such an
-index's build. Without one, `sm_cat_create_index` refuses a
-partial or expression index, and a write to a table that has one
-fails.
-
-Errors: `SM_ERR_INVALID` (NULL `env` or `fn`, one is set already,
-or a database is open).
-
-### `sm_set_toast`
-
-```cpp
-int sm_set_toast(sm_env_t* env, int on);
-```
-
-Turns TOAST on or off for `env`, before any database is opened.
-Do not turn it off over tables written with it on.
-
-Errors: `SM_ERR_INVALID` (a database has been opened).
-
-### `sm_set_reaper_workers`
-
-```cpp
-int sm_set_reaper_workers(sm_env_t* env, int workers);
-```
-
-Sets the reaper threads a database gets, 4 by default, before any
-database is opened. They run the btree reaper's passes
-([`BTREEINDEX.md`](BTREEINDEX.md#9-reaping-vacuum-and-the-btree-reaper)
-§9) and the row reaper's
-([`GC.md`](GC.md#135-reaping-by-the-reapers-threads) §13.5). 0
-runs none, for a test that runs a pass itself with
-`sm_reaper_run`. The call does not check for a negative
-`workers`.
-
-Errors: `SM_ERR_INVALID` (a database has been opened).
-
-### `sm_reaper_run`
-
-```cpp
-int sm_reaper_run(sm_env_t* env, const char* dbname);
-```
-
-Runs one pass of `dbname`'s reapers on this thread, for tests:
-the btree reaper's pass, then the row reaper's.
-
-Errors: `SM_ERR_NOTFOUND` (no session has opened the database).
+`sm_attach` takes it, as `index_eval` of `sm_attach_options_t`.
+Without one, `sm_cat_create_index` refuses a partial or
+expression index, and a write to a table that has one fails.
 
 ### `sm_datum_is_toast`
 
@@ -2851,14 +2800,13 @@ Deletes the row with `_id` `id`, or the row `key` names. `ref`,
 
 Errors: as `sm_tbl_update`.
 
-### `sm_tbl_delete_at`, `sm_tbl_update_at`, `sm_tbl_seal`, `sm_seal_wait`
+### `sm_tbl_delete_at`, `sm_tbl_update_at`, `sm_tbl_seal`
 
 ```cpp
 int sm_tbl_delete_at(sm_tbl_t* tbl, sm_row_place_t place, uint64_t id);
 int sm_tbl_update_at(sm_tbl_t* tbl, sm_row_place_t place, uint64_t id,
                      const sm_datum_t* values, const bool* isnull, size_t n);
 int sm_tbl_seal(sm_session_t* session, uint64_t oid, bool* sealed);
-int sm_seal_wait(sm_session_t* session);
 ```
 
 A write identifies the column store row by `(place, id)`.
@@ -2878,7 +2826,6 @@ own READ COMMITTED transaction. `*sealed` reports whether
 it sealed a group. If there are too few rows, the
 transaction aborts (COLSTORE.md §10). A commit that fills a
 row group in the delta store queues the table for sealing.
-Tests can call `sm_seal_wait` until the job is idle.
 
 A column store table's row named by its `_id` alone is found too:
 `sm_tbl_read`, `sm_tbl_read_latest`, `sm_tbl_update` and
@@ -2889,46 +2836,6 @@ costs a lookup a row; a name from a scan costs none.
 The write calls return the same errors as `sm_tbl_update`. At
 READ COMMITTED, after `SM_ERR_UPDATED`, read the latest row
 by `id` alone.
-
-### `sm_tbl_row_groups`, `sm_tbl_rg_deletes`, `sm_tbl_rg_job`
-
-```cpp
-int sm_tbl_row_groups(sm_tbl_t* tbl, sm_rg_info_t* out, size_t cap,
-                      size_t* n);
-int sm_tbl_rg_deletes(sm_tbl_t* tbl, uint64_t rg_id, uint32_t ver,
-                      uint32_t* n);
-int sm_tbl_rg_job(sm_tbl_t* tbl, sm_rg_job_t job, uint64_t rg_id,
-                  uint32_t ver, bool* done);
-```
-
-These calls support column store tests.
-
-- `sm_tbl_row_groups` lists visible versions in `(rg_id, ver)`
-  order. It writes up to `cap` entries and sets `*n` to the
-  total. Each entry holds the group ID, version, row count
-  and dead row count.
-- `sm_tbl_rg_deletes` reports the count of rows deleted from the
-  requested version, including a version that is no
-  longer current.
-- `sm_tbl_rg_job` runs a sealer job in the current READ
-  COMMITTED transaction. The jobs compact or
-  eliminate a group, or clean up an old version.
-  `*done` reports whether the job ran. A lock holder, a writer
-  or the watermark can defer the job.
-
-### `sm_set_rg_rows`, `sm_set_rg_bytes`, `sm_set_rg_total_bytes`
-
-```cpp
-int sm_set_rg_rows(sm_session_t* session, uint32_t rows);
-int sm_set_rg_bytes(sm_session_t* session, uint64_t bytes);
-int sm_set_rg_total_bytes(sm_session_t* session, uint64_t bytes);
-```
-
-Set the catalog's row group limits for tests before adding
-rows. The limits cover row count, bytes in place and total
-bytes including annexed values. See
-[`BUILDING.md`](../BUILDING.md#limits-of-a-debug-build) for
-the defaults and maxima.
 
 ### `sm_tbl_read`
 
@@ -4078,3 +3985,81 @@ Renames the check constraint `check` of `table` to `name`.
 
 Errors: `SM_ERR_NOTFOUND`, `SM_ERR_DUPKEY` (another constraint of
 the table has the name), `SM_ERR_INVALID` (no name).
+
+## Calls for tests
+
+**In short.** `include/sm_test.h` declares these, and `rel`'s
+scripts call them. They run by hand what sm's own threads do,
+look at what those made, and make row groups small. A host does
+not include the header.
+
+### `sm_set_qa_nowait`
+
+```cpp
+int sm_set_qa_nowait(sm_session_t* session, bool on);
+```
+
+It is not how NOWAIT or SKIP LOCKED is asked for. With `on`, a
+call that would wait for another transaction's lock fails with
+`SM_ERR_BLOCKED`, and the transaction stays active. The caller
+polls by repeating the call. Off is the default. The setting
+lasts across transactions.
+
+### `sm_reaper_run`
+
+```cpp
+int sm_reaper_run(sm_env_t* env, const char* dbname);
+```
+
+Runs one pass of `dbname`'s reapers on this thread:
+the btree reaper's pass, then the row reaper's.
+
+Errors: `SM_ERR_NOTFOUND` (no session has opened the database).
+
+### `sm_seal_wait`
+
+```cpp
+int sm_seal_wait(sm_session_t* session);
+```
+
+Waits until the sealer's job of the session's database has
+nothing to do, so the tables that a commit queued are sealed
+([`COLSTORE.md`](COLSTORE.md) §10.4).
+
+### `sm_tbl_row_groups`, `sm_tbl_rg_deletes`, `sm_tbl_rg_job`
+
+```cpp
+int sm_tbl_row_groups(sm_tbl_t* tbl, sm_rg_info_t* out, size_t cap,
+                      size_t* n);
+int sm_tbl_rg_deletes(sm_tbl_t* tbl, uint64_t rg_id, uint32_t ver,
+                      uint32_t* n);
+int sm_tbl_rg_job(sm_tbl_t* tbl, sm_rg_job_t job, uint64_t rg_id,
+                  uint32_t ver, bool* done);
+```
+
+- `sm_tbl_row_groups` lists visible versions in `(rg_id, ver)`
+  order. It writes up to `cap` entries and sets `*n` to the
+  total. Each entry holds the group ID, version, row count
+  and dead row count.
+- `sm_tbl_rg_deletes` reports the count of rows deleted from the
+  requested version, including a version that is no
+  longer current.
+- `sm_tbl_rg_job` runs a sealer job in the current READ
+  COMMITTED transaction. The jobs compact or
+  eliminate a group, or clean up an old version.
+  `*done` reports whether the job ran. A lock holder, a writer
+  or the watermark can defer the job.
+
+### `sm_set_rg_rows`, `sm_set_rg_bytes`, `sm_set_rg_total_bytes`
+
+```cpp
+int sm_set_rg_rows(sm_session_t* session, uint32_t rows);
+int sm_set_rg_bytes(sm_session_t* session, uint64_t bytes);
+int sm_set_rg_total_bytes(sm_session_t* session, uint64_t bytes);
+```
+
+Set the catalog's row group limits for tests before adding
+rows. The limits cover row count, bytes in place and total
+bytes including annexed values. See
+[`BUILDING.md`](../BUILDING.md#limits-of-a-debug-build) for
+the defaults and maxima.

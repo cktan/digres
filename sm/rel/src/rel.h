@@ -10,6 +10,7 @@
 #define REL_H
 
 #include "sm.h"
+#include "sm_test.h"
 #include <janet.h>
 
 #include <cstdint>
@@ -142,8 +143,7 @@ public:
 
   /* Environment lifecycle. */
   int env_init(const char *path);
-  int env_attach(const char *path, bool toast = false, int reaper_workers = 0,
-                 const sm_env_options_t *opt = nullptr);
+  int env_attach(const char *path, sm_attach_options_t opt);
   int env_detach(int force);
   sm_env_t *env() const { return m_env; }
   const std::string &env_path() const { return m_env_path; }

@@ -20,12 +20,10 @@
  * database stays crash-CONSISTENT; it is no longer crash-
  * DURABLE. It does not weaken isolation.
  *
- * group_commit_us is accepted but unused: a leader does not wait
- * for followers, as the commits behind a sync make the next group
- * (../DBMGR.md §8.2). commit_cache_entries is the number of slots,
- * rounded up to even, in the in-memory cache from transaction
- * id to commit timestamp that spares readers a status-table
- * lookup; a slot is 16 bytes, and it must be at least 1.
+ * commit_cache_entries is the number of slots, rounded up to
+ * even, in the in-memory cache from transaction id to commit
+ * timestamp that spares readers a status-table lookup; a slot is
+ * 16 bytes, and it must be at least 1.
  *
  * ssi_max_entries is about how many reads, of a row or a range, a
  * database keeps of its SERIALIZABLE transactions; an entry takes some
@@ -57,7 +55,6 @@
 
 typedef struct sm_options_t {
     int         durability_sync;
-    int         group_commit_us;       /* unused */
     int         deadlock_ms;
     int         ssi_max_entries;
     long long   ts_lease;
@@ -73,7 +70,6 @@ typedef struct sm_options_t {
 /* Fill opt with the defaults. */
 static inline void sm_options_init(sm_options_t* opt) {
     opt->durability_sync      = 1;
-    opt->group_commit_us      = 200;
     opt->deadlock_ms          = 50;
     opt->ssi_max_entries      = 1 << 20;
     opt->ts_lease             = 1000000;
@@ -89,7 +85,8 @@ static inline void sm_options_init(sm_options_t* opt) {
 /*
  * Environment options, taken by attach: what every database of
  * the home directory shares. NULL means all defaults, which
- * sm_env_options_init() fills a struct with.
+ * sm_env_options_init() fills a struct with. sm.h's
+ * sm_attach_options_t adds what the levels above sm1 take.
  *
  * block_cache_bytes is the size of the one block cache every
  * RocksDB instance of the environment reads its sorted files

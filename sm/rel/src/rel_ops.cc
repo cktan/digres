@@ -164,28 +164,29 @@ static Janet cfun_env_init(int32_t argc, Janet *argv) {
 static Janet cfun_env_attach(int32_t argc, Janet *argv) {
   janet_arity(argc, 1, 7);
   const char *path = janet_getcstring(argv, 0);
-  bool toast = false;
-  int reaper_workers = 0;
   // sm's default block cache, unless :cache-bytes sizes it.
-  sm_env_options_t opt;
-  sm_env_options_init(&opt);
+  sm_attach_options_t opt;
+  // And no reaper thread, unless the script asks for some: a script counts a
+  // tree's entries, which a tick would change, so it runs a pass by
+  // (reaper-pass).
+  opt.reaper_workers = 0;
   for (int32_t i = 1; i < argc; i += 2) {
     std::string kw = identifier_of(argv[i]);
     if (kw == "toast" || kw == ":toast") {
       // :toast alone, last, means true.
-      toast = i + 1 == argc || janet_getboolean(argv, i + 1);
+      opt.toast = i + 1 == argc || janet_getboolean(argv, i + 1);
     } else if ((kw == "cache-bytes" || kw == ":cache-bytes") && i + 1 < argc) {
       opt.block_cache_bytes = janet_getinteger64(argv, i + 1);
     } else if ((kw == "reaper-workers" || kw == ":reaper-workers") &&
                i + 1 < argc) {
-      reaper_workers = janet_getinteger(argv, i + 1);
+      opt.reaper_workers = janet_getinteger(argv, i + 1);
     } else {
       janet_panic("env-attach: the options after the path are :toast, "
                   ":cache-bytes and :reaper-workers");
     }
   }
   // Attach to the sm environment.
-  if (get_catalog().env_attach(path, toast, reaper_workers, &opt) != 0) {
+  if (get_catalog().env_attach(path, opt) != 0) {
     panic_sm_error("env-attach");
   }
   return janet_wrap_nil();

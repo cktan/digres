@@ -34,8 +34,6 @@ These costs need measurement before a change to a hot path.
 
 ## API
 
-- Move test calls out of `sm.h`. Group the settings for opening
-  a database. Remove the unused `group_commit_us` option.
 - Unify row identifiers and return codes.
 - Let an index key name a collation. Expose the column in a
   `NOT NULL` error separately from the message.

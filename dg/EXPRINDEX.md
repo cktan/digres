@@ -49,7 +49,7 @@ until step 311.
   build and ANALYZE
   ([`../sm/INDEXBUILD.md`](../sm/INDEXBUILD.md#2-the-protocol)
   §2,
-  `sm_set_index_evaluator` in `../sm/include/sm.h`). `rel` has
+  `sm_attach_options_t` in `../sm/include/sm.h`). `rel` has
   an evaluator of its own and tests it
   (`../sm/rel/test/test_partial.rel`).
 - **digres's part**: register an evaluator that runs
@@ -194,9 +194,8 @@ predicate (`predicate_implied_by()`) from the relcache's
 
 ### 4.3 The evaluator
 
-Registered once, with `sm_set_index_evaluator`, where digres
-makes its sm environment, before a database opens (a restart
-may resume a build at once).
+Given once to `sm_attach()`, in `sm_attach_options_t`, as a
+restart may resume a build as soon as a database opens.
 
 On a call:
 

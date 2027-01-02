@@ -352,7 +352,6 @@ version, so the level has no meaning here.
 /* include/sm_options.h, at the root */
 typedef struct sm_options_t {
     int         durability_sync;       /* default 1 */
-    int         group_commit_us;       /* default 200; unused */
     int         deadlock_ms;           /* default 50 */
     int         ssi_max_entries;       /* default 1 << 20 */
     long long   ts_lease;              /* default 1000000 */
@@ -386,10 +385,6 @@ added later keep theirs. Passing `nullptr` wherever a
 committed-transaction loss on power failure for throughput.
 The database remains crash-*consistent*; it is no longer
 crash-*durable*. It does not weaken isolation.
-
-`group_commit_us` is accepted but currently unused: a leader
-does not wait for followers, as the commits behind a sync
-make the next group (../DBMGR.md §8.2).
 
 `ssi_max_entries` is about how many reads, of a row or a range,
 the database keeps of its SERIALIZABLE transactions. Past it,

@@ -293,7 +293,7 @@ The host evaluates a partial or an expression index, not the
 storage manager
 ([`../INDEXBUILD.md`](../INDEXBUILD.md#2-the-protocol) §2). Here,
 `rel` is the host. When a home is attached, `rel` gives the
-storage manager its evaluator with `sm_set_index_evaluator`.
+storage manager its evaluator, in `sm_attach_options_t`.
 
 The evaluator is C++, and touches nothing of Janet's. The index
 build calls it from worker threads, where the Janet interpreter

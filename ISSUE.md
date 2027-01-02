@@ -10837,15 +10837,32 @@ with `sm_row_scan_rebound()`.
 
 ### 7.2 sm exposes test controls and unused settings to hosts
 
-**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-02 (was an open proposal).**
+[SM_REPORT.md](SM_REPORT.md), `485813cb`. `sm.h` exported calls
+for tests such as `sm_set_qa_nowait()`. A host set options in
+separate calls before it opened a database, and
+`group_commit_us` had no effect.
 
-`sm.h` exports test calls such as `sm_set_qa_nowait()`. Hosts set
-options in separate calls before opening a database.
-`group_commit_us` has no effect.
+**Fix.**
 
-**What closes it.** Separate the test interface, group the
-settings for opening a database and retire the unused option.
-Check existing callers and defaults.
+- **The calls for tests are in `sm_test.h`**, which a host does
+  not include: `sm_set_qa_nowait()`, `sm_reaper_run()`,
+  `sm_seal_wait()`, `sm_tbl_row_groups()`, `sm_tbl_rg_job()`,
+  `sm_tbl_rg_deletes()` and the three `sm_set_rg_` calls. `rel`
+  includes it. digres calls none of them.
+- **`sm_attach()` takes the settings.** `sm_attach_options_t`
+  adds `toast`, `reaper_workers` and `index_eval` to sm1's
+  options. So they are in place before a database can open, and
+  `sm_set_toast()`, `sm_set_reaper_workers()` and
+  `sm_set_index_evaluator()` are gone. The defaults are the same.
+- **`group_commit_us` is gone.**
+
+`sm_set_log()` stays a call of its own: the hook is one for the
+process, and is set before `sm_attach()`, which can log.
+
+**Tests.** `sm/rel/test/test_scan_count.rel` checks that a
+negative count of reaper threads is refused. The settings have
+the tests they had.
 
 ### 7.3 sm accepts interchangeable arguments in catalog calls
 

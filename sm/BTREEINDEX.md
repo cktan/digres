@@ -1304,9 +1304,9 @@ works as the Index Builder's worker does (INDEXBUILD.md):
 btree pass only while the btree queue is full; they run no row
 pass. They are made at attach, not at an overflow, as a thread
 that cannot start at an overflow has no caller to tell.
-`sm_set_reaper_workers()` sets the count before a database is
-opened: `rel` sets 0, and runs both passes by `(reaper-pass)`,
-as its scripts count a tree's entries.
+`reaper_workers` of `sm_attach_options_t` sets the count: `rel`
+sets 0, and runs both passes by `(reaper-pass)`, as its scripts
+count a tree's entries.
 
 No worker keeps a session between passes, so the db reaper can
 still close an idle database. A catalog's detach stops the
@@ -1504,7 +1504,7 @@ and its time is not measured again.
 | sm3, `src/table/table.cc` | `still_has()`, `tree_fill()`, `tree_next()`, `unique_tree_insert()`, `tree_find()`, `judge_entry()`, `tbl_reap_leaf()`, with no open table's lock, and `tbl_compact()`, which reaps the queue's pages; `use_index()` gives each tree its `leaf_note_fn`, but for a temporary table |
 | sm3, `src/btree_reaper/` | the circular queue, the filter, the workers, `btree_reaper_budget()`, and `btree_reaper_run_once()` for tests |
 | sm3, `src/catalog/` | `sm3::begin()` counts in `begins`; the index's kind in its definition, and every index operation branching on it (LSMINDEX.md) |
-| sm, `src/sm.cc` | attaches and detaches the btree reaper beside the builder; `sm_set_reaper_workers()` and `sm_reaper_run()`, for tests |
+| sm, `src/sm.cc` | attaches and detaches the btree reaper beside the builder; `reaper_workers` of `sm_attach_options_t`, and `sm_reaper_run()`, for tests |
 | dg | the index access method's costs; `sm_row_scan_entries()` for an index-only scan. The btree reaper needs no dg code: `smstore_index_eval()` adopts any sm thread by `session_thread_adopt()` |
 
 ### 11.3 What a tree asks of sm1

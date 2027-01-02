@@ -39,7 +39,6 @@ TEST_CASE("a default options_t holds the documented defaults") {
   // 2. Check each field.
   sm1::options_t opt;
   CHECK(opt.durability_sync == 1);
-  CHECK(opt.group_commit_us == 200);
   CHECK(opt.deadlock_ms == 50);
   CHECK(opt.ssi_max_entries == (1 << 20));
   CHECK(opt.ts_lease == 1000000);

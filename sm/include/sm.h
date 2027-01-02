@@ -15,6 +15,7 @@
  * which is sm1::commit that also publishes the transaction's DDL.
  * The top level adds no notion of its own: it keeps each
  * database's sm3 catalog, and each session's sm3 session.
+ * The calls for tests alone are in sm_test.h.
  *
  * Conventions that hold throughout:
  *
@@ -99,6 +100,15 @@ typedef struct sm_env_t sm_env_t;
 typedef struct sm_session_t sm_session_t;
 
 /*
+ * A datum, as PostgreSQL's 8-byte Datum (postgres.h).
+ * For a by-value type, the value itself fits in the datum (int2,
+ * int4, int8, bool, float4, float8, date, time, timestamp,
+ * timestamptz). For a by-reference type, it is a pointer to the
+ * bytes or varlena.
+ */
+typedef uintptr_t sm_datum_t;
+
+/*
  * The compiler flags sm was built with: one string if its levels
  * and the wrapper agree, "-O3 -DNDEBUG" for digres's release
  * build, else each one's, as "sm0 -O3; ...; wrapper -O1 -g".
@@ -165,6 +175,66 @@ int sm_set_log(sm_log_fn fn, void* arg);
 /* ---- home directories and databases ---- */
 
 /*
+ * The host's evaluator of partial and expression indexes
+ * (../INDEXBUILD.md section 2). The stack evaluates nothing
+ * itself: where it must know whether a row belongs in such an
+ * index, and what its expression key columns are, it calls this.
+ *
+ * It is given the table's oid and the index's, the index's eval
+ * as it was given to sm_cat_create_index, and a row image as n
+ * values and null flags, one per column; a by-reference value
+ * points at memory good only for the call. It sets *belongs, and
+ * for each key column that is an expression, in key order, puts
+ * the value's bytes in out -- a by-value type's bytes, a
+ * fixed-width type's, or a varlena for a variable-width one -- or
+ * sets its flag in out_isnull; both come sized to the count of
+ * expression columns. It returns 0, or -1 with the error set.
+ *
+ * It is noexcept: it runs on the index build's workers and
+ * inside a write, where what it throws has nowhere to go. It
+ * fails by returning -1; an evaluator not declared noexcept is
+ * not accepted, and one that throws all the same ends the
+ * process. It must give the same answer for the same row every
+ * time. It may be called from any thread,
+ * the index build's workers among them, and must not call this
+ * API, on any session: sm holds buffers of the thread while it runs,
+ * and a call would write over them.
+ */
+typedef int (*sm_index_eval_fn)(void* ctx, uint64_t table, uint64_t index,
+                                const std::string& eval,
+                                const sm_datum_t* values, const bool* isnull,
+                                size_t n, bool* belongs,
+                                std::vector<std::string>& out,
+                                bool* out_isnull) noexcept;
+
+/*
+ * What sm_attach takes: sm1's options (sm_options.h), and what the
+ * levels above it need before a database is opened, as opening one
+ * starts its threads and may resume the build of an index at once. A
+ * default-constructed one holds the defaults.
+ *
+ * toast: the host reads TOAST pointers, so a row's long values may be
+ * stored out of line (see sm_datum_is_toast). Not to be turned off
+ * again over tables written with it on.
+ *
+ * reaper_workers: the threads a database gets that reap its B-trees and
+ * its rows (../BTREEINDEX.md §9, ../GC.md §13.5). 0 is none: for a test,
+ * which runs a pass itself (sm_reaper_run, sm_test.h). It must not be
+ * negative.
+ *
+ * index_eval, with index_eval_ctx, its ctx: the host's evaluator. With
+ * none, no partial or expression index can be created, and a write to a
+ * table that has one fails.
+ */
+typedef struct sm_attach_options_t : sm_env_options_t {
+    bool             toast = false;
+    int              reaper_workers = 4;
+    sm_index_eval_fn index_eval = nullptr;
+    void*            index_eval_ctx = nullptr;
+    sm_attach_options_t() { sm_env_options_init(this); }
+} sm_attach_options_t;
+
+/*
  * Make homedir, which must exist, an sm home directory. Fails with
  * SM_ERR_CORRUPT, and changes no database, if it holds databases and the
  * root db that names them is lost.
@@ -173,12 +243,10 @@ int sm_init(const char* homedir);
 
 /*
  * Attach the home directory homedir, recovering every database,
- * with opt's environment options (sm_options.h): the size of the
- * one block cache every database reads through, and max_sessions.
- * NULL means the defaults.
+ * with opt's options. NULL means the defaults.
  */
 int sm_attach(const char* homedir, sm_env_t** out,
-              const sm_env_options_t* opt = nullptr);
+              const sm_attach_options_t* opt = nullptr);
 
 /* Detach env; force != 0 closes its open sessions first. */
 int sm_detach(sm_env_t* env, int force);
@@ -375,16 +443,6 @@ void sm_stmt_free(sm_stmt_t* view);
 int sm_stmt_advance(sm_session_t* session);
 
 /*
- * FOR QA ONLY (rel's scripts); not how NOWAIT or SKIP LOCKED is
- * asked for, which is to be a flag on the calls that can wait.
- * Set whether the session waits for locks. On, a call that would
- * wait for another transaction's lock fails with SM_ERR_BLOCKED
- * instead, leaving the transaction active; the caller polls by
- * repeating the call. Off is the default.
- */
-int sm_set_qa_nowait(sm_session_t* session, bool on);
-
-/*
  * Give the session the host's number for it, by which
  * sm_waits_for names it: nonzero, and distinct among the host's
  * open sessions. 0, a session's number until this is called, is
@@ -548,15 +606,6 @@ void sm_collation_close(sm_collation_t* collation);
 
 /* The collation's ICU version, for the catalog; "" for byte order. */
 const char* sm_collation_version(const sm_collation_t* collation);
-
-/*
- * A datum, as PostgreSQL's 8-byte Datum (postgres.h).
- * For a by-value type, the value itself fits in the datum (int2,
- * int4, int8, bool, float4, float8, date, time, timestamp,
- * timestamptz). For a by-reference type, it is a pointer to the
- * bytes or varlena.
- */
-typedef uintptr_t sm_datum_t;
 
 /*
  * A value narrower than the datum is sign-extended, as PostgreSQL's
@@ -1525,56 +1574,17 @@ int sm_cat_view_readers(sm_session_t* session, uint64_t oid,
  */
 int sm_cat_index_wait(sm_session_t* session, uint64_t table, uint64_t index);
 
-/*
- * The host's evaluator of partial and expression indexes
- * (../INDEXBUILD.md section 2). The stack evaluates nothing
- * itself: where it must know whether a row belongs in such an
- * index, and what its expression key columns are, it calls this.
- *
- * It is given the table's oid and the index's, the index's eval
- * as it was given to sm_cat_create_index, and a row image as n
- * values and null flags, one per column; a by-reference value
- * points at memory good only for the call. It sets *belongs, and
- * for each key column that is an expression, in key order, puts
- * the value's bytes in out -- a by-value type's bytes, a
- * fixed-width type's, or a varlena for a variable-width one -- or
- * sets its flag in out_isnull; both come sized to the count of
- * expression columns. It returns 0, or -1 with the error set.
- *
- * It is noexcept: it runs on the index build's workers and
- * inside a write, where what it throws has nowhere to go. It
- * fails by returning -1; an evaluator not declared noexcept is
- * not accepted, and one that throws all the same ends the
- * process. It must give the same answer for the same row every
- * time. It may be called from any thread,
- * the index build's workers among them, and must not call this
- * API, on any session: sm holds buffers of the thread while it runs,
- * and a call would write over them.
- */
-typedef int (*sm_index_eval_fn)(void* ctx, uint64_t table, uint64_t index,
-                                const std::string& eval,
-                                const sm_datum_t* values, const bool* isnull,
-                                size_t n, bool* belongs,
-                                std::vector<std::string>& out,
-                                bool* out_isnull) noexcept;
-
-/*
- * Give env its evaluator: once, before any database is opened,
- * since opening one may at once resume the build of such an
- * index. Without one, no partial or expression index can be
- * created, and a write to a table that has one fails.
- */
-int sm_set_index_evaluator(sm_env_t* env, sm_index_eval_fn fn, void* ctx);
 
 /*
  * TOAST: a row's long values stored out of line
  * (../TOAST.md section 2).
  *
  * Off, the default, every value is in its row's tuple, and a row
- * is at most 65535 bytes. A host turns it on to say it reads TOAST
- * pointers: a tuple may then hold, where a variable-width value
- * was, a pointer to it, 22 bytes whose first is 0x01, which
- * sm_datum_is_toast tells and sm_tbl_fetch reads. sm moves a row's
+ * is at most 65535 bytes. A host turns it on, by
+ * sm_attach_options_t, to say it reads TOAST pointers: a tuple may
+ * then hold, where a variable-width value was, a pointer to it, 22
+ * bytes whose first is 0x01, which sm_datum_is_toast tells and
+ * sm_tbl_fetch reads. sm moves a row's
  * longest values out once its tuple passes 2000 bytes.
  *
  * A column store table's row group holds a value past 2,048 bytes in
@@ -1592,23 +1602,6 @@ int sm_set_index_evaluator(sm_env_t* env, sm_index_eval_fn fn, void* ctx);
  * and is held to 65535 bytes itself. sm_tbl_analyze counts a value
  * out of line as too wide to sort, and fetches none.
  */
-
-/*
- * Turn TOAST on or off for env, before any database is opened.
- * Not to be turned off again over tables written with it on.
- */
-int sm_set_toast(sm_env_t* env, int on);
-
-/*
- * The btree reaper's threads a database gets, 4 by default, set
- * before any database is opened (../BTREEINDEX.md §9). 0 runs none: for a
- * test, which runs a pass itself by sm_reaper_run. A negative
- * count is SM_ERR_INVALID.
- */
-int sm_set_reaper_workers(sm_env_t* env, int workers);
-
-/* One pass of dbname's btree reaper, on this thread: for tests. */
-int sm_reaper_run(sm_env_t* env, const char* dbname);
 
 /*
  * Whether val, a non-null variable-width value, is a TOAST pointer or
@@ -1739,7 +1732,7 @@ int sm_tbl_insert_arbiter(sm_tbl_t* tbl, const sm_datum_t* values,
  * load never waits for it, and with another transaction using the
  * table, even to read, the rows are inserted instead. A table with
  * a unique tree has its rows inserted always. The first row that
- * must be stored out of line (sm_set_toast), or is too long,
+ * must be stored out of line (sm_attach_options_t), or is too long,
  * ends the files: what was handed over goes into the table, and
  * the rest are inserted.
  *
@@ -1807,81 +1800,6 @@ int sm_tbl_update_at(sm_tbl_t* tbl, sm_row_place_t place, uint64_t id,
  * whether one was; with too few rows, the transaction aborts.
  */
 int sm_tbl_seal(sm_session_t* session, uint64_t oid, bool* sealed);
-
-/*
- * A version of a row group of a column store table, as the
- * transaction sees it (../COLSTORE.md §4.4): for tests.
- */
-typedef struct sm_rg_info_t {
-    uint64_t rg_id;
-    uint32_t ver;     /* the row group's version, 0 to 3 */
-    uint32_t rows;    /* its rows */
-    uint32_t dead;    /* its rows deleted */
-} sm_rg_info_t;
-
-/*
- * The versions of row groups of a column store table that the
- * transaction sees, in (rg_id, ver) order: the first cap into out, and the
- * count of all into *n. For tests.
- */
-int sm_tbl_row_groups(sm_tbl_t* tbl, sm_rg_info_t* out, size_t cap,
-                      size_t* n);
-
-/* The jobs of the sealer (../COLSTORE.md §11), to run by hand. */
-typedef enum sm_rg_job_t {
-    SM_RG_COMPACT,   /* the next version, or elimination at the last (§11.2) */
-    SM_RG_ELIMINATE, /* the live rows into the delta store (§11.3) */
-    SM_RG_CLEANUP    /* an old version's deletes entry (§11.4) */
-} sm_rg_job_t;
-
-/*
- * Run job on version ver of row group rg_id of a column store table,
- * in the session's transaction, at read committed: *done says whether it did, false
- * when it gave up on a writer or a lock holder, or must wait for the
- * watermark. For tests.
- */
-int sm_tbl_rg_job(sm_tbl_t* tbl, sm_rg_job_t job, uint64_t rg_id,
-                  uint32_t ver, bool* done);
-
-/*
- * The rows deleted from version ver of row group rg_id of a column
- * store table that the transaction sees, of a version gone from it too, into *n. For
- * tests.
- */
-int sm_tbl_rg_deletes(sm_tbl_t* tbl, uint64_t rg_id, uint32_t ver,
-                      uint32_t* n);
-
-/*
- * Give the column store tables of the session's catalog row groups
- * of rows rows, 1 to 10,000, or to 1,024 in a debug build
- * (../COLSTORE.md §7), before they have rows. The default is 10,000,
- * and 1,000 in a debug build
- * (../../BUILDING.md). For tests.
- */
-int sm_set_rg_rows(sm_session_t* session, uint32_t rows);
-
-/*
- * Give the column store tables of the session's catalog row groups
- * full at bytes bytes of values, 1 to 128 MB (../COLSTORE.md §7),
- * before they have rows. The default is 128 MB, and 1 MB in a debug
- * build. For tests.
- */
-int sm_set_rg_bytes(sm_session_t* session, uint64_t bytes);
-
-/*
- * Give the column store tables of the session's catalog row groups
- * full at bytes bytes in all, their annexed values' lengths included,
- * 1 to 4 GB (../COLANNEX_PLAN.md §6.1), before they have rows. The
- * default is 4 GB, and 16 MB in a debug build. For tests.
- */
-int sm_set_rg_total_bytes(sm_session_t* session, uint64_t bytes);
-
-/*
- * Wait until the seal's job of the session's database has nothing
- * to do: the tables a commit queued are sealed (../COLSTORE.md
- * §10.4). For tests.
- */
-int sm_seal_wait(sm_session_t* session);
 
 /*
  * Read the row with _id id: 0 with its tuple, 1 if none, or -1. The

@@ -31,27 +31,16 @@ int catalog_t::env_init(const char *path) {
   return sm_init(path);
 }
 
-/* Attach an existing home directory. */
-int catalog_t::env_attach(const char *path, bool toast, int reaper_workers,
-                          const sm_env_options_t *opt) {
+/* Attach an existing home directory, with opt and rel's evaluator of
+ * partial and expression indexes. */
+int catalog_t::env_attach(const char *path, sm_attach_options_t opt) {
   if (m_env != nullptr) {
     env_detach(0);
   }
   sm_env_t *env = nullptr;
+  opt.index_eval = index_eval;
   // Attach to the storage environment, its block cache as opt sizes it.
-  if (sm_attach(path, &env, opt) != 0) {
-    return -1;
-  }
-  // rel evaluates its own partial and expression indexes; the
-  // evaluator must be in place before a database is opened.
-  // And whether long values go out of line, likewise.
-  // And no btree reaper thread, unless the script asks for some: a script
-  // counts a tree's entries, which a tick would change, so it runs a pass
-  // by (reaper-pass).
-  if (sm_set_index_evaluator(env, index_eval, nullptr) != 0 ||
-      sm_set_toast(env, toast) != 0 ||
-      sm_set_reaper_workers(env, reaper_workers) != 0) {
-    sm_detach(env, 1);
+  if (sm_attach(path, &env, &opt) != 0) {
     return -1;
   }
   m_env = env;

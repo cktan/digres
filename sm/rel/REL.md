@@ -32,15 +32,15 @@ Formats a fresh sm storage home directory at `path`.
 Attaches to an existing storage home directory at `path` and
 initializes the environment handle for the process. With
 `:toast true`, a row's long values are stored out of line
-(`sm_set_toast`): a row may then be longer than 64 KB. A value
+(`sm_attach_options_t`): a row may then be longer than 64 KB. A value
 read or scanned comes back whole. The old row `update` and
 `delete` return has the keyword `:toast` where a value was out
 of line, since that write erased it. `:cache-bytes` sizes the
 one block cache every database reads through
-(`sm_env_options_t`), 128 MB if not given; a size under 1
+(`sm_attach_options_t`), 128 MB if not given; a size under 1
 fails with `ERR_INVALID`. `:reaper-workers` gives each database
-that many reaper threads (`sm_set_reaper_workers`), none if not
-given.
+that many reaper threads, none if not given; a negative count
+fails with `ERR_INVALID`.
 
 ```janet
 (env-attach "/tmp/sm_home")

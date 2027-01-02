@@ -148,28 +148,19 @@ void datadir_load(void) {
    * Once for the process: every session opens its database on it, and reads
    * through one block cache of shared_buffers.
    */
-  sm_env_options_t opt;
-  sm_env_options_init(&opt);
+  sm_attach_options_t opt;
   opt.block_cache_bytes = (long long)postmaster_tcb->NBuffers * BLCKSZ;
   opt.max_sessions = postmaster_tcb->MaxConnections;
+  /* digres reads sm's TOAST pointers (smstore_fetch_toast()), so sm may
+   * store a row's long values out of line. */
+  opt.toast = true;
+  /* digres evaluates partial and expression indexes (smstore.c). */
+  smstore_set_index_evaluator(&opt);
   rc = sm_attach(".", &dds_main().sm_env, &opt);
   if (rc != 0)
     ereport(FATAL, (errmsg("could not attach storage: %s", sm_errmsg())));
   on_proc_exit(detach_sm, 0);
-  /*
-   * Before any database is opened: digres reads sm's TOAST pointers
-   * (smstore_fetch_toast()), so sm may store a row's long values out of line.
-   */
-  if (sm_set_toast(dds().sm_env, 1) != 0)
-    ereport(FATAL, (errmsg("could not turn on TOAST: %s", sm_errmsg())));
-  /*
-   * Before any database is opened, which may resume the build of a partial
-   * or an expression index at once: digres evaluates them (smstore.c).
-   */
-  if (smstore_set_index_evaluator(dds().sm_env) != 0)
-    ereport(FATAL,
-            (errmsg("could not set the index evaluator: %s", sm_errmsg())));
-  /* Once for the process, after the two above, as it opens a database. */
+  /* Once for the process. */
   pg_global_load(dds().sm_env);
 }
 

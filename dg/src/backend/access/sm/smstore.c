@@ -8644,9 +8644,9 @@ static int smstore_index_eval(void *ctx, uint64_t table, uint64_t index,
   return rc;
 }
 
-/* Give sm digres's evaluator, before a database is opened (datadir.c). */
-int smstore_set_index_evaluator(sm_env_t *env) {
-  return sm_set_index_evaluator(env, smstore_index_eval, NULL);
+/* Put digres's evaluator in what sm_attach() takes (datadir.c). */
+void smstore_set_index_evaluator(sm_attach_options_t *opt) {
+  opt->index_eval = smstore_index_eval;
 }
 
 /*

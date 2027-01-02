@@ -8,7 +8,7 @@ tuple short, and lets a row be longer than a tuple's limit of
 `sm2/src/rel/toast.h` and the write paths of
 `sm2/src/rel/rel.cc`, with the pointer in `sm2/include/sm2.h`.
 `sm3/src/table/table.cc` fetches values for indexes. `src/sm.cc`
-gives the host `sm_set_toast`, `sm_tbl_fetch` and
+gives the host the option `toast`, `sm_tbl_fetch` and
 `sm_toast_fetch`.
 
 ## 1. A worked example
@@ -171,8 +171,8 @@ INCLUDE columns, and the columns its evaluator reads.
 
 **Decision: TOAST is off until the host says that it reads
 pointers.** A host that reads a datum straight out of a tuple is
-then given no pointer. `cat_set_toast`, or `sm_set_toast` before
-any database is opened, turns it on once. Off, a table's rel
+then given no pointer. `cat_set_toast`, or `toast` of
+`sm_attach_options_t`, turns it on once. Off, a table's rel
 opens with no sequence, sm2 moves nothing, and a row is held to
 `max_tup_len`. A host does not turn TOAST off over tables that it
 wrote with TOAST on. digres turns it on in

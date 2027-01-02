@@ -621,8 +621,8 @@ build, in a load, and in a rewrite. `ANALYZE` calls it too.
 
 ### 6.3 Registering it
 
-The host registers the evaluator once an environment, with
-`sm_set_index_evaluator`, before a database opens. Opening one
+The host gives the evaluator as it attaches the environment, as
+`index_eval` of `sm_attach_options_t`. Opening a database
 attaches it to the Index Builder, which may at once resume a
 build. In sm3 the call is `cat_set_evaluator`. With none
 registered, `create_index` refuses such an index, and a write to

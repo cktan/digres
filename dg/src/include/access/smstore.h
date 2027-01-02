@@ -258,8 +258,8 @@ extern ObjectAddress smstore_rename_column(RenameStmt *stmt);
 extern ObjectAddress smstore_create_index(Oid relid, IndexStmt *stmt);
 extern void smstore_index_eval_parts(const char *eval, List **exprs,
                                      List **pred, List **names);
-struct sm_env_t;
-extern int smstore_set_index_evaluator(struct sm_env_t *env);
+struct sm_attach_options_t;
+extern void smstore_set_index_evaluator(struct sm_attach_options_t *opt);
 extern void smstore_wait_indexes(void);
 extern bool smstore_get_fkey(Oid oid, smstore_fkey_t *out);
 extern List *smstore_referencing_tables(Oid relid);

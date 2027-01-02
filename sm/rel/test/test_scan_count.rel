@@ -1,8 +1,10 @@
 # test_scan_count.rel -- (scan-count) counts exactly the rows (scan)
 # gives over the same _ids, decoding none of them; and (env-attach
-# :cache-bytes) sizes the block cache, refusing one of 0 bytes.
+# :cache-bytes) sizes the block cache, refusing one of 0 bytes; and a
+# negative count of reaper workers is refused.
 #
-# 1. Attach with a block cache of 0 bytes: refused, ERR_INVALID.
+# 1. Attach with a block cache of 0 bytes, or with -1 reaper workers:
+#    refused, ERR_INVALID.
 #    Attach with one of 1 MB.
 # 2. Insert 50 rows, and delete every fifth: 40 are left.
 # 3. Over the whole table, a range, a range of one row, a range of
@@ -16,6 +18,7 @@
 
 # 1. A cache that holds nothing, then one of 1 MB.
 (assert-err :err-invalid (env-attach test-dir :cache-bytes 0))
+(assert-err :err-invalid (env-attach test-dir :reaper-workers -1))
 (env-attach test-dir :cache-bytes (* 1024 1024))
 (db-create "cdb")
 (db-open "cdb")

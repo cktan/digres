@@ -989,8 +989,7 @@ Rules of this design:
   batches: the one being written, and the next. Each finishes or
   aborts the process.
 - **A leader does not wait for followers.** The waiters behind a
-  sync make the next group. So `group_commit_us` is accepted and
-  unused.
+  sync make the next group.
 
 ### 8.3 A failed write is fatal
 
@@ -1307,7 +1306,6 @@ Recovery at attach uses the defaults.
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `durability_sync` | 1 | §8.1 |
-| `group_commit_us` | 200 | unused (§8.2) |
 | `deadlock_ms` | 50 | LOCKMGR.md |
 | `ssi_max_entries` | 1 << 20 | the size past which SSI tracks reads coarsely, at least 1 (XCTMGR.md §7.8) |
 | `ts_lease` | 1000000 | the size of each lease; a larger one is the first lever on the cost of a renewal (XCTMGR.md) |

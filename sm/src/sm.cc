@@ -15,6 +15,7 @@
 #include "sm.h"
 #include "sm0_defer.h"
 #include "sm0_log.h"
+#include "sm_test.h"
 
 #include "sm1.h"
 #include "sm2.h"
@@ -85,10 +86,11 @@ struct sm_env_t {
                      std::equal_to<>>
       catalogs;
   std::unordered_set<sm_session_t *> sessions;
-  sm_index_eval_fn eval = nullptr; /* the host's evaluator, set once */
+  /* From sm_attach_options_t. */
+  sm_index_eval_fn eval = nullptr; /* the host's evaluator */
   void *eval_ctx = nullptr;
-  bool toast = false;        /* the host reads TOAST pointers (sm_set_toast) */
-  size_t reaper_workers = 4; /* a catalog's (sm_set_reaper_workers) */
+  bool toast = false;        /* the host reads TOAST pointers */
+  size_t reaper_workers = 0; /* a catalog's */
 };
 
 /*
@@ -603,19 +605,27 @@ static int set_evaluator(sm_env_t *env, sm3::catalog_t *cat) {
 
 /* Attach homedir. */
 int sm_attach(const char *homedir, sm_env_t **out,
-              const sm_env_options_t *opt) {
+              const sm_attach_options_t *opt) {
   return guard(nullptr, [&] {
     sm1::env_t *env = nullptr;
-    sm1::env_options_t o;
-    if (opt != nullptr) {
-      static_cast<sm_env_options_t &>(o) = *opt;
+    const sm_attach_options_t given = opt ? *opt : sm_attach_options_t();
+    if (given.reaper_workers < 0) {
+      return sm1::seterr(sm1::SM_ERR_INVALID,
+                         "sm_attach: a negative count of reaper workers");
     }
+    sm1::env_options_t o;
+    static_cast<sm_env_options_t &>(o) = given;
     // Attach: opens the root db and starts sm1's threads.
     if (sm1::attach(name_of(homedir), env, &o) != 0) {
       return -1;
     }
-    *out = new sm_env_t;
-    (*out)->env = env;
+    sm_env_t *made = new sm_env_t;
+    made->env = env;
+    made->eval = given.index_eval;
+    made->eval_ctx = given.index_eval_ctx;
+    made->toast = given.toast;
+    made->reaper_workers = static_cast<size_t>(given.reaper_workers);
+    *out = made;
     return 0;
   });
 }
@@ -681,61 +691,7 @@ int sm_detach(sm_env_t *env, int force) {
   });
 }
 
-/* Give env its evaluator; see sm.h. */
-int sm_set_index_evaluator(sm_env_t *env, sm_index_eval_fn fn, void *ctx) {
-  return guard(nullptr, [&] {
-    if (!env || !fn) {
-      return null_arg("sm_set_index_evaluator", !env ? "env" : "fn");
-    }
-    std::lock_guard lock(env->mu);
-    if (env->eval || !env->catalogs.empty()) {
-      return sm1::seterr(sm1::SM_ERR_INVALID,
-                         "sm_set_index_evaluator: one is set already, or a "
-                         "database has been opened");
-    }
-    env->eval = fn;
-    env->eval_ctx = ctx;
-    return 0;
-  });
-}
-
-/* Turn TOAST on or off for env, before it opens a database. */
-int sm_set_toast(sm_env_t *env, int on) {
-  return guard(nullptr, [&] {
-    if (!env) {
-      return null_arg("sm_set_toast", "env");
-    }
-    std::lock_guard lock(env->mu);
-    if (!env->catalogs.empty()) {
-      return sm1::seterr(sm1::SM_ERR_INVALID,
-                         "sm_set_toast: a database has been opened");
-    }
-    env->toast = on != 0;
-    return 0;
-  });
-}
-
-/* Set a catalog's btree reaper threads, before any is opened; see sm.h. */
-int sm_set_reaper_workers(sm_env_t *env, int workers) {
-  return guard(nullptr, [&] {
-    if (!env) {
-      return null_arg("sm_set_reaper_workers", "env");
-    }
-    std::lock_guard lock(env->mu);
-    if (!env->catalogs.empty()) {
-      return sm1::seterr(sm1::SM_ERR_INVALID,
-                         "sm_set_reaper_workers: a database has been opened");
-    }
-    if (workers < 0) {
-      return sm1::seterr(sm1::SM_ERR_INVALID,
-                         "sm_set_reaper_workers: a negative count");
-    }
-    env->reaper_workers = static_cast<size_t>(workers);
-    return 0;
-  });
-}
-
-/* Run one pass of dbname's btree reaper on this thread; see sm.h. */
+/* Run one pass of dbname's btree reaper on this thread; see sm_test.h. */
 int sm_reaper_run(sm_env_t *env, const char *dbname) {
   return guard(nullptr, [&] {
     if (!env) {
