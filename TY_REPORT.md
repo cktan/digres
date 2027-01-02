@@ -32,5 +32,3 @@ This list covers the review at `aa62cf48`, checked again at
   a zone it found earlier.
 - Check every error name through `TY_ERR_LAST`. Test allocation
   failure at the exact size limit of `ty_vl_new()`.
-- Test Unicode predicates, regression state merges, cube roots
-  of special values and number formatting directly in ty.

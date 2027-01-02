@@ -5,7 +5,8 @@
 
 /*
  * Tests of Unicode's normal forms, unicode_assigned and unistr
- * (ty_unicode.h), by hand and by the vectors of test/gen_unicode.py.
+ * (ty_unicode.h), by hand and by the vectors of test/gen_unicode.py; and of
+ * the properties of a character.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -226,4 +227,84 @@ TEST_CASE("normal forms, unicode_assigned and unistr are digres's") {
   fclose(fp);
   CHECK(0 == bad);
   CHECK(n > 3500);
+}
+
+// Verify the properties that a character has, by Unicode 16.0.
+// 1. Cased: also a title case letter, a letter number, a circled letter and
+//    a mark of other lower case; not a digit, nor a letter with no case.
+// 2. Case ignorable: marks, modifiers, format characters and the
+//    punctuation inside a word; not a letter, a space or a hyphen.
+// 3. Alphanumeric: a letter, a letter number, and a digit of ASCII; a digit
+//    of another script only if not posix; never a superscript.
+// 4. Graphic: a format or a private use character too; not a space, a
+//    control, a surrogate or a code point not assigned.
+// 5. Count the characters that have each, of all the code points. The
+//    counts are those of Perl's Cased and Case_Ignorable, and of PostgreSQL
+//    18.6's alnum and graph in pg_c_utf8 and pg_unicode_fast.
+TEST_CASE("cased, case ignorable, alphanumeric and graphic characters") {
+  // 1. Cased.
+  for (uint32_t c : {0x41, 0x7a, 0xaa, 0xdf, 0x1c5, 0x345, 0x3c3, 0x2170,
+                     0x24b6, 0x10400, 0x1d7cb}) {
+    CAPTURE(c);
+    CHECK(ty_u_cased(c));
+  }
+  for (uint32_t c : {0x0, 0x31, 0x40, 0x5b, 0x7f, 0x300, 0x5d0, 0x4e2d}) {
+    CAPTURE(c);
+    CHECK_FALSE(ty_u_cased(c));
+  }
+
+  // 2. Case ignorable.
+  for (uint32_t c : {0x27, 0x2e, 0x3a, 0x5e, 0x60, 0xad, 0x2b0, 0x301, 0x345,
+                     0x200d, 0x2019, 0xe0001}) {
+    CAPTURE(c);
+    CHECK(ty_u_case_ignorable(c));
+  }
+  for (uint32_t c : {0x0, 0x20, 0x2d, 0x41, 0x5f, 0x7a, 0xe9, 0x4e2d}) {
+    CAPTURE(c);
+    CHECK_FALSE(ty_u_case_ignorable(c));
+  }
+
+  // 3. Alphanumeric.
+  for (uint32_t c : {0x30, 0x39, 0x41, 0x7a, 0xe9, 0x2167, 0x4e2d}) {
+    CAPTURE(c);
+    CHECK(ty_u_isalnum(c, true));
+    CHECK(ty_u_isalnum(c, false));
+  }
+  for (uint32_t c : {0x661, 0x966, 0xff11}) {
+    CAPTURE(c);
+    CHECK_FALSE(ty_u_isalnum(c, true));
+    CHECK(ty_u_isalnum(c, false));
+  }
+  for (uint32_t c : {0x2f, 0x3a, 0x5f, 0xb2, 0x301}) {
+    CAPTURE(c);
+    CHECK_FALSE(ty_u_isalnum(c, true));
+    CHECK_FALSE(ty_u_isalnum(c, false));
+  }
+
+  // 4. Graphic.
+  for (uint32_t c : {0x21, 0x7e, 0xad, 0x301, 0x200b, 0xe000, 0xfffd}) {
+    CAPTURE(c);
+    CHECK(ty_u_isgraph(c));
+  }
+  for (uint32_t c : {0x0, 0x9, 0x20, 0x7f, 0x85, 0xa0, 0x378, 0x2028, 0x3000,
+                     0xd800, 0x10ffff}) {
+    CAPTURE(c);
+    CHECK_FALSE(ty_u_isgraph(c));
+  }
+
+  // 5. Count them all.
+  int cased = 0, ignorable = 0, alnum = 0, alnum_posix = 0, graph = 0;
+
+  for (uint32_t c = 0; c <= 0x10ffff; c++) {
+    cased += ty_u_cased(c);
+    ignorable += ty_u_case_ignorable(c);
+    alnum += ty_u_isalnum(c, false);
+    alnum_posix += ty_u_isalnum(c, true);
+    graph += ty_u_isgraph(c);
+  }
+  CHECK(4578 == cased);
+  CHECK(2749 == ignorable);
+  CHECK(143519 == alnum);
+  CHECK(142769 == alnum_posix);
+  CHECK(292447 == graph);
 }

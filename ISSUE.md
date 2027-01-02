@@ -11591,16 +11591,26 @@ quotient is rounded twice).
 
 ### 8.14 ty lacks direct tests of several type operations
 
-**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
 
 The original coverage run missed Unicode predicates, regression
 state merges, the slow path for cube roots and number formatting.
+Four cases in `ty/test` now call them directly. They found no
+bug in ty.
 
-**What closes it.** Exercise `ty_u_cased()`,
-`ty_u_case_ignorable()`, `ty_u_isalnum()` and `ty_u_isgraph()`.
-Compare `ty_float_regr_combine()` with a single pass. Test cube
-roots of zero and infinity. Check `ty_num_describe()` and
-`ty_num_to_char_digits()` directly in ty.
+- **Unicode predicates** (`test_unicode.cc`): characters of each
+  kind, and the count of all that have each property. On
+  2027-01-02, `ty_u_cased()` and `ty_u_case_ignorable()` agreed
+  with Perl on every code point, and `ty_u_isalnum()` and
+  `ty_u_isgraph()` with PostgreSQL 18.6.
+- **`ty_float_regr_combine()`** (`test_float.cc`): 40 pairs cut
+  at each place give the state of a single pass, also with an
+  infinity or a NaN. Each sum that overflows is an error.
+- **Cube roots** (`test_float.cc`): zeros, infinities, NaN and
+  the extremes.
+- **`ty_num_describe()` and `ty_num_to_char_digits()`**
+  (`test_tochar.cc`): the texts that PostgreSQL 18.6 prints for
+  a `numeric`.
 
 ### 8.15 aa: few tests of writers at once, and of a failure of sm
 

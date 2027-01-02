@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -415,6 +416,104 @@ TEST_CASE("to_char of numbers: checks, locale and errors") {
   CHECK(num_char("f8", "nan", "999TH") == "ERR \"NaN\" is not a number");
   CHECK(num_char("i4", "5", "TH") == "ERR \".\" is not a number");
   CHECK(num_char("i4", "5", "") == "");
+}
+
+namespace {
+
+/* What ty_num_describe gives for the format: "pre post multi", then the
+ * letters V, R and E for what it has. */
+std::string describe(const std::string &fmt) {
+  ty_num_format_t *f;
+  ty_num_desc_t d;
+
+  REQUIRE(0 == ty_num_compile(fmt.data(), fmt.size(), &f));
+  ty_num_describe(f, &d);
+  ty_free(f);
+  return std::to_string(d.pre) + " " + std::to_string(d.post) + " " +
+         std::to_string(d.multi) + (d.v ? " V" : "") + (d.roman ? " R" : "") +
+         (d.eeee ? " E" : "");
+}
+
+/* to_char by digits that a host made, as digres does for a decimal: digits
+ * has the sign, and is rounded to the format, and times V's power of 10. */
+std::string digits_char(const std::string &digits, const std::string &fmt,
+                        const ty_num_locale_t *loc = nullptr) {
+  ty_num_format_t *f;
+  ty_num_desc_t d;
+
+  REQUIRE(0 == ty_num_compile(fmt.data(), fmt.size(), &f));
+  ty_num_describe(f, &d);
+  std::string s = digits;
+  int sign = 0, spaces = 0;
+
+  // A Roman numeral and EEEE have their sign, or none, in the digits.
+  if (!d.roman && !d.eeee) {
+    sign = '-' == s[0] ? '-' : '+';
+    s = '-' == s[0] ? s.substr(1) : s;
+    d.pre += d.multi;
+    const int pre = (int)std::min(s.find('.'), s.size());
+
+    if (pre < d.pre) {
+      spaces = d.pre - pre;
+    } else if (pre > d.pre) {
+      s = std::string(d.pre, '#') + "." + std::string(d.post, '#');
+    }
+  }
+  vl_out_t r;
+  const int rc =
+      ty_num_to_char_digits(f, s.c_str(), spaces, sign, d.pre, d.post, loc, &r);
+
+  ty_free(f);
+  return 0 == rc ? r.str() : "ERR " + std::string(ty_errmsg());
+}
+
+} // namespace
+
+// Verify the two calls by which a host prints a number whose digits it makes.
+// 1. ty_num_describe counts the digits before and after the point, and V's;
+//    it tells V with no 9 after it, RN and EEEE.
+// 2. ty_num_to_char_digits writes what PostgreSQL 18.6 prints for the
+//    numeric: signs, padding, zeros, a number too wide, V, RN and EEEE.
+// 3. It takes the host's symbols, and refuses TH of a text with no digit.
+TEST_CASE("a host prints a number by digits of its own") {
+  // 1. The parts of a format.
+  CHECK(describe("999.99") == "3 2 0");
+  CHECK(describe("FM0,099D0") == "4 1 0");
+  CHECK(describe("99V999") == "2 0 3 V");
+  CHECK(describe("99V") == "2 0 0 V");
+  CHECK(describe("RN") == "0 0 0 R");
+  CHECK(describe("9.99EEEE") == "1 2 0 E");
+
+  // 2. What PostgreSQL prints.
+  CHECK(digits_char("12.50", "999.99") == "  12.50");
+  CHECK(digits_char("-12.50", "999.99") == " -12.50");
+  CHECK(digits_char("1234.5", "S9,999.9") == "+1,234.5");
+  CHECK(digits_char("-1234.5", "9,999.9S") == "1,234.5-");
+  CHECK(digits_char("12345", "9999") == " ####");
+  CHECK(digits_char("12345.7", "999.9") == " ###.#");
+  CHECK(digits_char("1.25", "0009.90") == " 0001.25");
+  CHECK(digits_char("12.50", "FM999.99") == "12.5");
+  CHECK(digits_char("12.50", "FM999.00") == "12.50");
+  CHECK(digits_char("125", "99V99") == "  125");
+  CHECK(digits_char("-125", "99V99") == " -125");
+  CHECK(digits_char("-12", "9999PR") == "  <12>");
+  CHECK(digits_char("12", "9999PR") == "   12 ");
+  CHECK(digits_char("0.5", "9.9") == "  .5");
+  CHECK(digits_char("0.0", "999.9") == "    .0");
+  CHECK(digits_char("12", "MI999") == "  12");
+  CHECK(digits_char("-12", "MI999") == "- 12");
+  CHECK(digits_char("2", "9TH") == " 2ND");
+  CHECK(digits_char("7", "\"n=\"09") == "n= 07");
+  CHECK(digits_char("MCMXCIX", "RN") == "        MCMXCIX");
+  CHECK(digits_char("MCMXCIX", "FMRN") == "MCMXCIX");
+  CHECK(digits_char(" 1.23e+04", "9.99EEEE") == " 1.23e+04");
+  CHECK(digits_char("-1.23e+04", "9.99EEEE") == "-1.23e+04");
+
+  // 3. The host's symbols, and the error.
+  ty_num_locale_t de = {nullptr, german};
+
+  CHECK(digits_char("-1234.50", "FML9G999D99S", &de) == "€1.234,5-");
+  CHECK(digits_char("NaN", "999TH") == "ERR \"NaN\" is not a number");
 }
 
 namespace {

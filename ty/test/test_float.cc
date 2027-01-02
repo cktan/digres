@@ -10,6 +10,8 @@
 #include <string.h>
 
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "doctest.h"
 #include "ty_float.h"
@@ -140,6 +142,130 @@ TEST_CASE("powers and logarithms refuse what has no real value") {
   CHECK(TY_ERR_UNDERFLOW == ty_errnum());
   CHECK(0 == ty_fp64_exp(-INFINITY, &r));
   CHECK(r == 0.0);
+}
+
+// Verify the cube root, whose special values take the slow path.
+// 1. Zero keeps its sign, an infinity its own, and NaN is NaN.
+// 2. The cube root of a cube, of a negative one too.
+// 3. The least and the greatest float64 have one: no underflow, no overflow.
+TEST_CASE("the cube root of zero, infinity, NaN and the extremes") {
+  double r = 1;
+
+  // 1. Zero keeps its sign, an infinity its own, and NaN is NaN.
+  CHECK(0 == ty_fp64_cbrt(0.0, &r));
+  CHECK((0.0 == r && !std::signbit(r)));
+  CHECK(0 == ty_fp64_cbrt(-0.0, &r));
+  CHECK((0.0 == r && std::signbit(r)));
+  CHECK(0 == ty_fp64_cbrt(INFINITY, &r));
+  CHECK(INFINITY == r);
+  CHECK(0 == ty_fp64_cbrt(-INFINITY, &r));
+  CHECK(-INFINITY == r);
+  CHECK(0 == ty_fp64_cbrt(NAN, &r));
+  CHECK(std::isnan(r));
+
+  // 2. The cube root of a cube, of a negative one too.
+  CHECK(0 == ty_fp64_cbrt(27.0, &r));
+  CHECK(doctest::Approx(3.0).epsilon(1e-15) == r);
+  CHECK(0 == ty_fp64_cbrt(-27.0, &r));
+  CHECK(doctest::Approx(-3.0).epsilon(1e-15) == r);
+
+  // 3. The least and the greatest float64 have one.
+  CHECK(0 == ty_fp64_cbrt(5e-324, &r));
+  CHECK(doctest::Approx(1.7031839360032603e-108).epsilon(1e-15) == r);
+  CHECK(0 == ty_fp64_cbrt(1.7976931348623157e308, &r));
+  CHECK(doctest::Approx(5.643803094122362e102).epsilon(1e-15) == r);
+}
+
+namespace {
+
+/* The regression state of the pairs from lo to hi, added one at a time. */
+ty_float_regr_t regr_of(const std::vector<std::pair<double, double>> &pairs,
+                        size_t lo, size_t hi) {
+  ty_float_regr_t st = {0, 0, 0, 0, 0, 0};
+
+  for (size_t i = lo; i < hi; i++) {
+    REQUIRE(0 == ty_float_regr_accum(&st, pairs[i].second, pairs[i].first));
+  }
+  return st;
+}
+
+/* Check each field of a against b's: NaN as NaN, a number to 1e-12. */
+void check_regr(const ty_float_regr_t &a, const ty_float_regr_t &b) {
+  auto same = [](double x, double y) {
+    return x == y || (std::isnan(x) && std::isnan(y)) ||
+           fabs(x - y) <= 1e-12 * fabs(y);
+  };
+
+  CHECK(a.n == b.n);
+  CHECK(same(a.sx, b.sx));
+  CHECK(same(a.sxx, b.sxx));
+  CHECK(same(a.sy, b.sy));
+  CHECK(same(a.syy, b.syy));
+  CHECK(same(a.sxy, b.sxy));
+}
+
+} // namespace
+
+// Verify that two regression states combine to the state of a single pass.
+// 1. Cut 40 pairs at each place, an empty part at the ends, and combine the
+//    parts: the state of all the pairs, in either order of the parts.
+// 2. Do it again with an infinite x, and with a NaN y, among the pairs.
+// 3. Combine states whose sum of x, of y, of their squares or of the
+//    products overflows: TY_ERR_RANGE.
+// 4. Combine a state that has the infinity already: no error.
+TEST_CASE("regression states combine as a single pass") {
+  std::vector<std::pair<double, double>> pairs;
+
+  for (int i = 0; i < 40; i++) {
+    pairs.push_back({i * 1.5 - 7, (i * 37 % 41) * 0.25 + i});
+  }
+  // 1. Cut the pairs at each place. 2. Then with an infinity, and a NaN.
+  for (int kind = 0; kind < 3; kind++) {
+    std::vector<std::pair<double, double>> p = pairs;
+
+    if (1 == kind) {
+      p[13].first = INFINITY;
+    } else if (2 == kind) {
+      p[29].second = NAN;
+    }
+    const ty_float_regr_t all = regr_of(p, 0, p.size());
+
+    for (size_t cut = 0; cut <= p.size(); cut++) {
+      CAPTURE(kind);
+      CAPTURE(cut);
+      const ty_float_regr_t a = regr_of(p, 0, cut);
+      const ty_float_regr_t b = regr_of(p, cut, p.size());
+      ty_float_regr_t ab = a, ba = b;
+
+      CHECK(0 == ty_float_regr_combine(&ab, &b));
+      check_regr(ab, all);
+      CHECK(0 == ty_float_regr_combine(&ba, &a));
+      check_regr(ba, all);
+    }
+  }
+
+  // 3. Each sum that overflows. The fields are n, sx, sxx, sy, syy, sxy.
+  const double big = 1.7e308;
+  const ty_float_regr_t over[] = {{1, big, 0, 0, 0, 0},
+                                  {2, 0, big, 0, 0, 0},
+                                  {1, 0, 0, big, 0, 0},
+                                  {2, 0, 0, 0, big, 0},
+                                  {2, 0, 0, 0, 0, big}};
+
+  for (const ty_float_regr_t &o : over) {
+    ty_float_regr_t a = o;
+
+    CAPTURE(&o - over);
+    CHECK(-1 == ty_float_regr_combine(&a, &o));
+    CHECK(TY_ERR_RANGE == ty_errnum());
+  }
+
+  // 4. An infinity that a state has already is no overflow.
+  ty_float_regr_t a = {2, 0, INFINITY, 0, INFINITY, INFINITY};
+  const ty_float_regr_t b = {2, 0, 1, 0, 1, 1};
+
+  CHECK(0 == ty_float_regr_combine(&a, &b));
+  check_regr(a, {4, 0, INFINITY, 0, INFINITY, INFINITY});
 }
 
 // Verify the text of a float.
