@@ -229,7 +229,7 @@ static mem_col_t random_col(std::mt19937 &rng, fx_type_t type, uint32_t n,
 }
 
 // Verify the rows given are the rows that pass, whatever their share of a
-// batch: fx has a way of its own for none, for all, for few and for the rest.
+// batch: fx has a way of its own for none, for all and for the rest.
 // 1. For batches of several sizes, and for each of several numbers of rows
 //    that pass, put the rows that pass in random places. The others are dead
 //    or fail the filter.

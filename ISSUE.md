@@ -5626,7 +5626,8 @@ the first of these that fits:
 4. Else it copies and squeezes, as before.
 
 The squeeze looks at each block of 16 rows, so the list is used
-up to one row in 16. That limit was not measured.
+up to one row in 16. Issue 2.46 measured that limit, and
+removed it.
 
 **Measured before the fix**, 2026-12-31 at `aa62cf48`. For 50
 million rows of ten `int8` columns, a filter with all columns out
@@ -6199,14 +6200,53 @@ filter drops.
 
 ### 2.46 fx lacks measurements for batch size and row selection
 
-**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+Issue 2.28 left the limit at which `gather_rows()` lists the
+passing rows, one in 16, unmeasured.
 
-`gather_rows()` lists passing rows up to one in 16. Issue 2.28
-left the threshold unmeasured.
+**Measured** on the optimized build, Neoverse-N3, on rows in
+memory. In ns a row read, for the share of rows that passes, in
+random places. "List" and "squeeze" are the two ways before the
+fix, each used at every share:
 
-**What closes it.** Compare batches of 2,048 and 10,000 rows on
-narrow and wide inputs. Vary the share of passing rows around the
-threshold. Record throughput and peak memory.
+| Columns out | Way | 1% | 6% | 12% | 50% | 95% |
+| --- | --- | --: | --: | --: | --: | --: |
+| 1 `int2` | list | 1.6 | 2.1 | 2.7 | 6.2 | 2.4 |
+| | squeeze | 1.4 | 1.8 | 2.1 | 3.6 | 1.5 |
+| | list, no branch | 1.6 | 1.9 | 2.2 | 4.0 | 2.0 |
+| 1 `int8` | list | 1.6 | 2.2 | 2.9 | 6.3 | 2.5 |
+| | squeeze | 1.7 | 2.4 | 2.7 | 4.3 | 2.2 |
+| | list, no branch | 1.6 | 1.9 | 2.3 | 4.1 | 2.2 |
+| 10 `int8` | list | 1.7 | 3.7 | 5.9 | 10.2 | 7.9 |
+| | squeeze | 7.5 | 11.7 | 12.7 | 14.9 | 12.0 |
+| | list, no branch | 1.8 | 3.4 | 5.0 | 7.5 | 7.6 |
+
+**Fix.** `list_live()` lists the rows with no branch on a row,
+and `gather_rows()` lists them at every share. The squeeze is
+gone from fx. One `int2` column is up to 0.5 ns a row slower.
+
+In SQL, a join of 1,000,000 rows with eight sums takes 54.1 ms
+where 12% of the rows pass, and took 57.3 ms. Other queries of
+fx changed by 2% or less.
+
+**Batch size: it stays at 10,000.** In ns a row, and the memory
+of one execution with its buffers made for that batch:
+
+| Plan | 2,048 | 10,000 | KiB, 2,048 | KiB, 10,000 |
+| --- | --: | --: | --: | --: |
+| 1 column out, 50% pass | 3.9 | 4.0 | 88 | 422 |
+| 10 columns out, 50% pass | 8.2 | 7.5 | 268 | 1,301 |
+| 40 columns out, 50% pass | 22.0 | 22.3 | 878 | 4,241 |
+| Sum of 10 columns, 50% pass | 9.6 | 8.8 | 80 | 383 |
+| 100 groups, 10 sums | 21.3 | 21.6 | 768 | 2,720 |
+
+A scan of a column store gives a row group at once, which is
+10,000 rows. Smaller batches would also need the scan to cut it.
+
+**Not measured:** x86-64, and the cost of a smaller batch in the
+scan.
+
+Test: "fx: any share of the rows passes" in `test_fx.cc`.
 
 ### 2.47 ty copies exact filter keys for each lookup
 

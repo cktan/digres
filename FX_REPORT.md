@@ -13,9 +13,6 @@ API changes in 7.9–7.15 and tests in 8.5–8.9.
 - **Batch processing.** `run_filter()` and `run_calcs()` allocate
   argument lists for each batch. `aggregate_batch()` merges the
   same flags for each aggregate that reads a column.
-- **Batch size.** Compare batches of 2,048 and 10,000 rows.
-  Measure when it pays to gather only the rows that pass a
-  filter. The current threshold is one row in 16.
 
 ## API
 

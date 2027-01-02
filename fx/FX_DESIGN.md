@@ -122,14 +122,12 @@ the first of these that fits:
 1. No row is live: go to the next batch.
 2. Every row is live: give the batch's own vectors, with no copy.
    They are valid until the source's next call, as a result is.
-3. At most one row in 16 is live: list the live rows once, and
-   copy those rows of each column.
-4. Else copy each column, and `tyvec_squeeze` the dropped rows
-   out.
+3. Else list the live rows once, and copy those rows of each
+   column.
 
-The squeeze looks at each block of 16 rows, whatever it keeps.
-That is why the limit of the list is one row in 16. It was not
-measured.
+The list is made with no branch on a row. ty's `tyvec_squeeze`
+on a copy of each column was slower for two columns or more, at
+each share of live rows that was measured (ISSUE.md 2.46).
 
 ### Groups
 

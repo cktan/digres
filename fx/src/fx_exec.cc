@@ -297,30 +297,6 @@ int gather(uint32_t n, const uint16_t *codes, uint32_t dict_n, const void *dict,
   return 0;
 }
 
-/* Compact the rows of a column whose flags have no NOTVALID: those
- * that are valid move to the front. Return their number. */
-int squeeze_type(fx_type_t type, uint32_t n, uint8_t *flags, void *values) {
-  switch (type) {
-  case TY_EVAL_I16:
-    return tyvec_squeeze(n, flags, static_cast<int16_t *>(values));
-  case TY_EVAL_I32:
-    return tyvec_squeeze(n, flags, static_cast<int32_t *>(values));
-  case TY_EVAL_I64:
-    return tyvec_squeeze(n, flags, static_cast<int64_t *>(values));
-  case TY_EVAL_F32:
-    return tyvec_squeeze(n, flags, static_cast<float *>(values));
-  case TY_EVAL_F64:
-    return tyvec_squeeze(n, flags, static_cast<double *>(values));
-  case TY_EVAL_BOOL:
-    return tyvec_squeeze(n, flags, static_cast<uint8_t *>(values));
-  case TY_EVAL_D64:
-    return tyvec_squeeze(n, flags, static_cast<int64_t *>(values));
-  case TY_EVAL_D128:
-    return tyvec_squeeze(n, flags, static_cast<ty_int128_t *>(values));
-  }
-  return 0;
-}
-
 /* Add one batch's rows, where m is 0, of a column of type to an aggregate's
  * one cell. */
 int accumulate_type(agg_state_t &s, fx_type_t type, uint32_t n,
@@ -378,12 +354,16 @@ uint32_t count_live(const uint8_t *live, uint32_t n) {
 }
 
 /* List the live rows of the batch in x.sel, in their order. Return their
- * number. */
+ * number. It writes each row, and keeps it if it is live: a branch on that
+ * would be mispredicted often. */
 uint32_t list_live(fx_exec_t &x) {
+  const uint8_t *live = x.live.data();
+  uint32_t *sel = x.sel.data();
+  const uint32_t n = x.batch.n;
   uint32_t m = 0;
-  for (uint32_t r = 0; r < x.batch.n; ++r) {
-    if (0 == x.live[r])
-      x.sel[m++] = r;
+  for (uint32_t r = 0; r < n; ++r) {
+    sel[m] = r;
+    m += 0 == live[r];
   }
   return m;
 }
@@ -832,17 +812,12 @@ void pick_type(fx_type_t type, const void *values, const uint32_t *sel,
   }
 }
 
-/* The squeeze reads a batch in blocks of this many rows (tyvec_squeeze). */
-constexpr uint32_t SQUEEZE_BLOCK = 16;
-
 /* Give the rows that pass in r, one column for each of the plan's out_cols.
  * Return their number; with none, r is as it was.
  * 1. No row passes: copy nothing.
  * 2. Every row passes: give the batch's own vectors, with no copy. They live
  *    until the source's next call, as the result does.
- * 3. At most one row for each block of the squeeze passes: list those rows
- *    once, and copy them alone.
- * 4. Else copy each column, and squeeze out the rows that are dropped. */
+ * 3. Else list those rows once, and copy them alone. */
 uint32_t gather_rows(fx_exec_t &x, fx_result_t &r) {
   const uint32_t n = x.batch.n;
   const uint32_t kept = count_live(x.live.data(), n);
@@ -850,8 +825,7 @@ uint32_t gather_rows(fx_exec_t &x, fx_result_t &r) {
   if (0 == kept)
     return 0;
   const bool all = kept == n;
-  const bool few = !all && kept <= n / SQUEEZE_BLOCK;
-  if (few)
+  if (!all)
     list_live(x);
   r.n = kept;
   r.cols.clear();
@@ -867,19 +841,12 @@ uint32_t gather_rows(fx_exec_t &x, fx_result_t &r) {
           {type, col.values, col.flags ? col.flags : x.live.data()});
       continue;
     }
-    if (few) {
-      // 3.
-      pick_type(type, col.values, x.sel.data(), kept, values);
-      if (col.flags)
-        pick<1>(col.flags, x.sel.data(), kept, flags);
-      else
-        memset(flags, 0, kept);
-    } else {
-      // 4.
-      memcpy(values, col.values, static_cast<size_t>(fx_type_width(type)) * n);
-      memcpy(flags, merge_flags(x, c), n);
-      squeeze_type(type, n, flags, values);
-    }
+    // 3.
+    pick_type(type, col.values, x.sel.data(), kept, values);
+    if (col.flags)
+      pick<1>(col.flags, x.sel.data(), kept, flags);
+    else
+      memset(flags, 0, kept);
     r.cols.push_back({type, values, flags});
   }
   return kept;
