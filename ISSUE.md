@@ -6426,12 +6426,12 @@ pattern, where the table is made once.
 
 ### 2.53 sm1 keeps empty range tables after commit
 
-**In progress (P3).** Reproduced at `fed43497` after
-`93824770`.
-In [`db.h`](sm/sm1/src/db.h), `ssi_starts_t::clear()` assigns
-`{}` to a vector. With libstdc++, this keeps its capacity.
-[`ssi_precommit()`](sm/sm1/src/ssi.cc) clears the table, but
-an older snapshot can keep the node and its allocation alive.
+**Fixed 2027-01-02 (was P3).** Reproduced at `fed43497` after
+`93824770`. A SERIALIZABLE transaction finds the ranges it read
+before by a hash table, which is of no use once it commits.
+[`ssi_precommit()`](sm/sm1/src/ssi.cc) emptied the table, but the
+table kept its memory. An older snapshot keeps the committed
+transaction's node, and so kept that memory too.
 
 1. Keep a SERIALIZABLE writer open.
 2. Commit another writer on a different key.
@@ -6443,9 +6443,18 @@ Each reader kept 384 KiB, or 7.5 MiB in all. The same space
 stayed allocated with `ssi_max_entries` set to 12,000.
 Cleanup freed it after the first writer committed.
 
-**What closes it.** Release the slot storage at commit.
-Check that the ranges still detect conflicts while the older
-transaction remains open.
+**Cause.** `ssi_starts_t::clear()` in [`db.h`](sm/sm1/src/db.h)
+assigned `{}` to a vector. That assigns an empty list, and keeps
+the capacity.
+
+**Fix.** `clear()` swaps the vector with an empty one, which
+frees the slots.
+
+**Test.** `sm/sm1/test/test_ssi.cc`, "a commit frees the table of
+a transaction's ranges". The committed reader holds no slot, and
+held 2,048 before the fix. Its ranges still fail the older
+transaction, which writes in one of them. rel and dg have no new
+test: SQL cannot show this memory.
 
 ## 3. digres: known issues
 

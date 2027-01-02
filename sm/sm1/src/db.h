@@ -175,9 +175,12 @@ public:
   void add(uint64_t storeid, ssi_range_t *r);
   /* Take out all, and free the memory. */
   void clear() {
-    m_slots = {};
+    // Not "= {}", which assigns an empty list and keeps the capacity.
+    std::vector<slot_t>().swap(m_slots);
     m_used = 0;
   }
+  /* The slots it has memory for; for tests. */
+  size_t slots() const { return m_slots.capacity(); }
 
 private:
   struct slot_t {
