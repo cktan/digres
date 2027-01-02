@@ -6701,8 +6701,8 @@ ARM, the best of 5 runs:
 
 **What stays.** With groups, a loop for each kind gained nothing
 that we could measure: the time is in the lookup of the group. So
-`accumulate_rows()` is as it was. With a filter, most of the time
-left is in the loop of `run_filter()`.
+`accumulate_rows()` is as it was. Issue 2.55 has the loop of the
+filter.
 
 **Tests.** `test_fx.cc` compares `count`, `min`, `max` and `sum`
 of int2, int4 and int8 with a loop, in batches of 1 to 40 rows.
@@ -6712,31 +6712,33 @@ such plans from SQL. sm and mvcc have no part in it.
 
 ### 2.55 fx's filter tests each row with a branch
 
-**In progress (P3).** Found 2027-01-01 in the work on issue 2.54,
-measured with a program on an optimized build, ARM.
+**Fixed 2027-01-01.** Found in the work on issue 2.54, measured
+with a program. After ty has run a filter, a loop in
+`run_filter()` of [`fx_exec.cc`](fx/src/fx_exec.cc) marked the
+rows that do not pass. It branched on each row, so the compiler
+used no vector instructions.
 
-After ty has run a filter, a loop in `run_filter()` of
-[`fx_exec.cc`](fx/src/fx_exec.cc) marks the rows that do not pass.
-It branches on each row, so the compiler uses no vector
-instructions. Once issue 2.54 is fixed, that loop takes most of
-the time of a plan with a filter and no groups.
+**Fix.** `drop_rows()` marks the rows with no branch. It has one
+loop for a filter whose result has flags, and one for a result
+with none.
 
-In a trial, the loop wrote each row's mark with bit operations,
-and had no branch. 100 million rows in batches of 2,048, no null,
-with the fix of issue 2.54 in both, the best of 5 runs. The
-results were the same:
+100 million rows in batches of 2,048, no null, optimized build,
+ARM, the best of 5 runs, with the fix of issue 2.54 in both:
 
-| Plan | Now, ns a row | Trial | Gain |
+| Plan | Before, ns a row | After | Gain |
 |---|--:|--:|--:|
-| half kept, `count(*)` | 1.24 | 0.23 | 5.5 times |
-| half kept, `min` of int4 | 1.39 | 0.40 | 3.5 times |
-| half kept, `sum` of int4 | 1.59 | 0.56 | 2.8 times |
-| 1 in 50 kept, `sum` of int4 | 1.17 | 0.54 | 2.2 times |
-| all kept, `sum` of int4 | 1.12 | 0.53 | 2.1 times |
+| half kept, `count(*)` | 1.18 | 0.21 | 5.5 times |
+| half kept, `min` of int4 | 1.50 | 0.41 | 3.6 times |
+| half kept, `sum` of int4 | 1.54 | 0.55 | 2.8 times |
+| 1 in 50 kept, `sum` of int4 | 1.14 | 0.53 | 2.1 times |
+| all kept, `sum` of int4 | 1.15 | 0.54 | 2.1 times |
 
-**What closes it.** A loop with no branch, one for a filter whose
-result has nulls and one for a result with none. Test dead rows,
-nulls, and batches of 1 to 40 rows.
+**Tests.** `test_fx.cc` compares the rows that pass with a loop,
+in batches of 1 to 40 rows with dead rows and nulls. It has a
+filter that can be null, one that cannot, and a constant, whose
+result has no mark of a dead row. `test_random.cc` compares
+random plans. dg's `fx_scan.sh` runs filters from SQL. sm and
+mvcc have no part in it.
 
 ### 2.56 fx: a semi or anti join can exceed its memory limit
 

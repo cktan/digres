@@ -281,6 +281,74 @@ TEST_CASE("fx: integer aggregates and the ends of the type") {
   check_int_aggs<int64_t>(TY_EVAL_I64);
 }
 
+// Verify a filter drops the rows that are false, null or dead, and no other,
+// in a batch of any size: its loop runs on vector instructions (ISSUE.md
+// 2.55).
+// 1. Make batches of 1 to 40 rows, so that each size of a vector's rest is
+//    there, with a number of its own for each row. By its size, a batch has
+//    dead rows and nulls, nulls alone, or neither.
+// 2. Run a filter that can be null, one that cannot, and a constant, whose
+//    result has no mark of a dead row. Give the rows that pass.
+// 3. Confirm the rows are those of a loop, and so is the count of the rows
+//    removed.
+TEST_CASE("fx: a filter on batches of each size") {
+  enum filter_t { GE_20, IS_NULL, ALL };
+  const auto cases = {std::make_pair("(cmp.ge.i32.vs x 20)", GE_20),
+                      std::make_pair("(isnull.i32.v x)", IS_NULL),
+                      std::make_pair("(let [x (splat.bool true)] x)", ALL)};
+  for (const auto &[filter, kind] : cases) {
+    INFO("filter ", filter);
+    const std::string text =
+        std::string("(plan [x:i32 id:i32] (filter ") + filter + ") (out id))";
+    fx_plan_t plan;
+    REQUIRE(0 == fx_plan_compile(text.data(), text.size(), plan));
+    // 1.
+    mem_source_t src;
+    std::vector<int32_t> want, got;
+    uint64_t live = 0;
+    int32_t id = 0;
+    for (uint32_t n = 1; n <= 40; ++n) {
+      std::vector<int32_t> x, ids;
+      std::vector<uint32_t> nulls;
+      std::vector<uint8_t> dead;
+      for (uint32_t r = 0; r < n; ++r, ++id) {
+        x.push_back(id * 7 % 40);
+        ids.push_back(id);
+        const bool is_dead = 1 == n % 3 && 0 == id % 5;
+        const bool null = 0 != n % 3 && 0 == id % 7;
+        dead.push_back(is_dead ? TY_VEC_NOTVALID : 0);
+        if (null)
+          nulls.push_back(r);
+        live += !is_dead;
+        const bool pass = GE_20 == kind     ? !null && x.back() >= 20
+                          : IS_NULL == kind ? null
+                                            : true;
+        if (!is_dead && pass)
+          want.push_back(id);
+      }
+      src.batches.push_back(batch_of({col_of(x, nulls), col_of(ids)}, dead));
+      if (1 != n % 3)
+        src.batches.back().dead.clear();
+    }
+    // 2.
+    fx_exec_t *x;
+    fx_result_t r;
+    REQUIRE(0 == fx_open(plan, mem_src(src), x));
+    int rc;
+    while (0 == (rc = fx_next(x, r))) {
+      for (uint32_t i = 0; i < r.n; ++i)
+        got.push_back(result_at<int32_t>(r.cols[0], i));
+    }
+    // 3.
+    CHECK(1 == rc);
+    CHECK(want == got);
+    fx_stats_t st;
+    fx_exec_stats(x, st);
+    CHECK(live - want.size() == st.rows_removed);
+    fx_close(x);
+  }
+}
+
 // Verify min and max of floats put NaN above every number.
 // 1. Aggregate a double column with a NaN in it.
 // 2. Confirm min is the least number and max is NaN.

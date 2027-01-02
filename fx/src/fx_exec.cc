@@ -489,6 +489,23 @@ const uint8_t *merge_flags(fx_exec_t &x, int32_t c) {
   return col.merged.data();
 }
 
+/* Mark each row NOTVALID in live that a filter does not pass: pass has its
+ * results, and flags their nulls, or is nullptr. Only true passes: false and
+ * null are dropped. A row out of the pipeline stays out. No row has a branch,
+ * so that the loops run on vector instructions. */
+void drop_rows(uint32_t n, const uint8_t *pass, const uint8_t *flags,
+               uint8_t *live) {
+  if (nullptr == flags) {
+    for (uint32_t r = 0; r < n; ++r)
+      live[r] |= 0 == pass[r] ? TY_VEC_NOTVALID : 0;
+    return;
+  }
+  for (uint32_t r = 0; r < n; ++r) {
+    const bool is_null = 0 != (flags[r] & TY_VEC_SKIP);
+    live[r] |= (0 == pass[r]) | is_null ? TY_VEC_NOTVALID : 0;
+  }
+}
+
 /* Run the filter on the batch, of which nlive rows are live, and drop the
  * rows it does not pass. */
 int run_filter(fx_exec_t &x, uint32_t nlive) {
@@ -508,15 +525,8 @@ int run_filter(fx_exec_t &x, uint32_t nlive) {
   // error is not raised.
   if (0 != ty_run(x.run, x.batch.n, x.args.data(), &res))
     return fx_error_from_ty();
-  const uint8_t *rv = static_cast<const uint8_t *>(res.values);
-  const uint8_t *rf = res.flags;
-  for (uint32_t r = 0; r < x.batch.n; ++r) {
-    if (x.live[r])
-      continue;
-    // Pass only a row that is true: false and null are dropped.
-    if ((rf && (rf[r] & TY_VEC_SKIP)) || 0 == rv[r])
-      x.live[r] = TY_VEC_NOTVALID;
-  }
+  drop_rows(x.batch.n, static_cast<const uint8_t *>(res.values), res.flags,
+            x.live.data());
   ++x.live_gen;
   x.stats.rows_removed += nlive - count_live(x.live.data(), x.batch.n);
   return 0;
