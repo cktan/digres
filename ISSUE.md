@@ -6426,7 +6426,8 @@ pattern, where the table is made once.
 
 ### 2.53 sm1 keeps empty range tables after commit
 
-**Open (P3).** Reproduced at `fed43497` after `93824770`.
+**In progress (P3).** Reproduced at `fed43497` after
+`93824770`.
 In [`db.h`](sm/sm1/src/db.h), `ssi_starts_t::clear()` assigns
 `{}` to a vector. With libstdc++, this keeps its capacity.
 [`ssi_precommit()`](sm/sm1/src/ssi.cc) clears the table, but
@@ -10419,7 +10420,8 @@ tests that use the two functions run them.
 
 ### dg issue 150: the port override cannot start all test stages
 
-**Open (P3).** Reproduced at `fed43497` after `619b1fba`.
+**In progress (P3).** Reproduced at `fed43497` after
+`619b1fba`.
 When the kernel assigns ports starting at 20000 or below,
 [`free_port.py`](dg/test/free_port.py) exits and tells the
 user to set `DG_TEST_PORT`. Two stages still call it with
