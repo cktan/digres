@@ -6529,6 +6529,25 @@ held 2,048 before the fix. Its ranges still fail the older
 transaction, which writes in one of them. rel and dg have no new
 test: SQL cannot show this memory.
 
+### 2.54 fx's `sum`, `min` and `max` test their kind for each row
+
+**In progress (P3).** Found 2027-01-01 in the work on issue 2.45,
+measured with a program on an optimized build.
+
+[`accumulate()`](fx/src/fx_exec.cc) calls `add_value()` for each
+row. That function looks at the kind of the aggregate, and writes
+the cell in memory, each time. The compiler does not move the
+test out of the loop. `count`, `sum`, `min` and `max` of an int4
+with no filter take 6.5 ns a row, and the flags of the rows take
+0.04 ns of them.
+
+In a trial, a loop for each kind with the cell in a local variable
+took 1.8 ns a row, with the same results. `accumulate_rows()`,
+the loop of a plan with groups, has the same test.
+
+**What closes it.** A loop for each kind. Measure each type, with
+a filter and with groups.
+
 ## 3. digres: known issues
 
 Moved here from `dg/ISSUE.md`. The numbers are digres's own, and
