@@ -4399,6 +4399,84 @@ valid limit and empty spill) before `fx_result_types()` and
 `fx_join_result_types()` in `check_node()`, and test a
 programmatic tree with `memory_limit = 0` on its nodes.
 
+### 1.137 aa: an `ALTER ROLE` undoes another session's change of the role
+
+**Fixed 2027-01-02 (was P1).** Found while writing the tests of
+issue 8.15, and reproduced at `a42fa1f9` with two sessions:
+
+1. A session runs `ALTER ROLE r PASSWORD 'x'` on a superuser. It
+   reads the role's row, and then hashes the password.
+2. Another session commits `ALTER ROLE r NOSUPERUSER`.
+3. The first session puts its changed row, and commits.
+
+Both succeeded, and `r` was a superuser again. In a loop, 265 of
+607 revokes came back. A `DROP ROLE` in step 2 also came back.
+
+aa took the row to compare with at the change, not at the
+caller's read. So it compared the other session's commit with
+itself, and found no conflict.
+
+- `aa_replace_role()` and `aa_replace_member()` take the row that
+  the caller read. They fail with `AA_ERR_CONFLICT` if the
+  session no longer sees that row.
+- digres gives them the syscache's tuple. The statement fails
+  with "could not serialize access due to concurrent update".
+  PostgreSQL fails it with "tuple concurrently updated".
+- The cost is one comparison of rows for each `ALTER ROLE` or
+  `GRANT` of a role.
+
+**Tests.** `test_roles.cc` changes and drops a role and a
+membership after another session's read. `test_concurrent.cc`
+does so at random. `role_change_race.sh` does it in SQL for a
+revoke, a rename and a drop. The same loop now loses 0 of 619.
+SQL cannot reach the case of a membership: `GRANT` locks the role
+before it reads.
+
+### 1.138 fx: a `GROUP BY` that gives one expression twice ends the server
+
+**Fixed 2027-01-02 (was P1).** Found by `sqldiff.py` (issue
+8.10), and reproduced at `12980f21`. On a column store table,
+each of these stopped a debug server:
+
+```sql
+SELECT k, count(*), count(*) FROM t GROUP BY k;
+SELECT k, k, count(*) FROM t GROUP BY k;
+```
+
+fx gives each expression once, so the plan node projects its
+rows. The groups come back from a tuplestore as tuples. The
+projection was made for a virtual slot, whose values are there
+already, so it did not deform the tuple. It read values that
+nothing had set. A build without assertions reads them too, which
+can give a wrong result.
+
+`project_fx()` now deforms the row first. A query with no
+projection does no more work than before.
+
+**Tests.** `columnar_same_output.sql` gives an aggregate, a key
+and a text key twice, with and without a join. `sqldiff.py` makes
+such queries at random.
+
+### 1.139 dg: `upper()`, `lower()` and `initcap()` change ASCII letters alone
+
+**Open (P3), found by `sqldiff.py` (issue 8.10).** `digres --init
+--help` says of `--locale`: "C or C.UTF-8; both mean byte-order
+collation with Unicode case rules (the default)". The case rules
+are ASCII's:
+
+| | digres | PostgreSQL 18, `C` | PostgreSQL 18, builtin `C.UTF-8` |
+| --- | --- | --- | --- |
+| `upper('été')` | `éTé` | `éTé` | `ÉTÉ` |
+| `initcap('été')` | `éTé` | `éTé` | `Été` |
+| `'é' ~ '\w'` | false | false | true |
+
+`COLLATE "pg_c_utf8"` gives the results of the last column.
+
+**What closes it.** Decide which is right. Either the help says
+"ASCII case rules", and `C.UTF-8` is refused or warned of, or the
+default locale of a database becomes the builtin `C.UTF-8`. The
+second changes the results of a data directory made before.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
@@ -11722,14 +11800,41 @@ too many or too few, or two executions with one file name.
 
 ### 8.10 ty needs repeatable SQL comparisons in the nightly run
 
-**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** The review of ty compared digres with
+PostgreSQL, and its row store with its column store, by scripts
+that were not kept.
 
-The original review compared digres with PostgreSQL and compared
-row and column stores. The scripts are absent from `nightly.sh`.
+[`sqldiff.py`](dg/test/sqldiff.py) makes both comparisons, and is
+the job `sqldiff` of `nightly.sh`. It runs random queries on
+PostgreSQL 18, on a row store table and on a column store table,
+all with the same rows.
 
-**What closes it.** Keep both comparisons in the repository. Vary
-the seed nightly. Include constants, `CASE`, nulls and errors.
-Record the seed, SQL and expected differences for replay.
+- **The queries** have an expression for each type that digres
+  stores: operators, functions, casts, constants, `CASE`, nulls
+  and aggregates. About a third of them can fail. One that fails
+  is run again for a few rows, one at a time, and its SQLSTATE
+  is compared.
+- **The seed** is the date, so each night has another. Query `K`
+  depends on the seed and `K` alone. `sqldiff.py --seed S --only
+  K` makes it again.
+- **The record**: the log has the seed and each difference. The
+  work directory has the SQL of the tables and of the queries,
+  the differences, and those that are expected, each with its
+  reason.
+- **What is expected** is in two functions of the script: the
+  digits of a quotient or of a deviation, no NaN and no infinity
+  in `numeric`, the rounding of a sum of floats, and which of
+  some equal values is given.
+
+It found issues 1.138 and 1.139. Each of six faults put in digres
+on purpose was found in a run of 1,500 or 4,000 queries: two in
+the zone map, one in `interval * f`, one in `left()`, one in
+`count(x)`, and issue 1.138. The nightly job runs 20,000.
+
+**Not covered**: joins, subqueries and window functions. Random
+factors of an interval are left out. On ARM, GCC fuses the
+multiply and the add of PostgreSQL's `interval_mul()`. This moves
+some results by a microsecond.
 
 ### 8.11 ty needs independent checks of decimal results
 
@@ -11811,35 +11916,36 @@ bug in ty.
 
 ### 8.15 aa: few tests of writers at once, and of a failure of sm
 
-**In progress (P3), found by the review of `aa/` at `aa62cf48`, and
-checked with `gcov` at `0cae2f5b`.** The commit order, the epochs
-and the conflicts are the hard part of aa. Each has a test of two
-sessions by hand, and none has many that write at once. The tests
-can make one `sm_begin()` fail, and no other call of sm. What
-`aa_store.cc` does after a failure decides what is granted.
+**Fixed 2027-01-02 (was P3).** aa had no test of several threads
+that write, and only `sm_begin()` could be made to fail.
 
-**What closes it.** Add these tests, the most useful first:
+- **Many writers**: `test_concurrent.cc` runs 5,000 transactions
+  in 4 threads. They change roles, memberships, owners and ACLs
+  at random, and some abort. Each commit's changes go to a model
+  in the order of the commits. The state in memory, `pg_global`
+  read anew, and the state after a restart are the model's. This
+  test reaches issue 1.137.
+- **Each call of sm fails in turn**: `test_faults.cc` wraps 16
+  functions of sm (`sm_wrap.cc`). It fails each call of a commit,
+  an abort, a load and a draw of an oid. Nobody then has a
+  privilege that they did not have both before and after, and
+  `pg_global` is as the state in memory.
+- **`sm_commit()` fails** with a role and an entry both changed:
+  neither changes.
+- **Two sessions make one row**: a membership, or a role of one
+  name. The second fails with `AA_ERR_CONFLICT`.
+- **`aa_objects_stale()`**: before and after another session's
+  change, a revoke before the database's commit, and an abort.
+- **The cases that no test reached**: the last oid, a `pg_global`
+  that lacks a table, more than 4,096 masks of both kinds,
+  `aa_can_set_role()` for the role itself and for a superuser, a
+  temporary object's ACL, and a role reached in two ways.
 
-1. Many threads change grants, owners, roles and memberships at
-   random. The result is that of the same commits in their order,
-   in memory and after a restart.
-2. Each call of sm fails in turn: a write, a commit, a read back.
-   A restart then grants no more than before.
-3. `sm_commit()` fails in `aa_commit()`, with both a role and an
-   entry changed.
-4. Two sessions make one membership, or two roles of one name.
-   The second fails with `AA_ERR_CONFLICT`.
-5. `aa_objects_stale()`, before and after another session's
-   change. digres calls it at every lock.
-6. The cases that no test reaches:
-   - `aa_new_oid()` at the last oid;
-   - a `pg_global` that lacks a table;
-   - more than 4,096 masks in a session, aa's and the host's;
-   - `aa_can_set_role()` for the role itself, and for a
-     superuser;
-   - a temporary object's ACL in `aa_object_mask()`;
-   - a role reached in two ways, one with INHERIT and one
-     without.
+The tests find 28 of 29 mutations of aa. The last changes nothing
+that a caller can see: it keeps the commit order after a failed
+`aa_commit()`, and the `aa_abort()` that must follow releases it.
+The thread, address and undefined-behavior sanitizers find
+nothing.
 
 ### 8.16 ty: two decimal overflow tests use invalid operands
 
@@ -11893,18 +11999,17 @@ number of draws. The results are checked for every seed.
 
 ### 8.19 ty: two floating-point tests accept zero for a wrong result
 
-**In progress (P3).** Reproduced at `ed7130a0` after `14a5b131`.
-Both tests in [`test_float.cc`](ty/test/test_float.cc)
-still passed with these substitutions in a test copy.
+**Fixed 2027-01-02.** Reproduced at `ed7130a0` after `14a5b131`.
+Two tests of issue 8.14 in
+[`test_float.cc`](ty/test/test_float.cc) passed with a zero in
+place of the right result.
 
-- Set the cube root of `5e-324` to zero. The expected value
-  is about `1.7e-108`. The default scale of `doctest::Approx`
-  allows an absolute error of `1e-15` near zero.
-- Set `sxx`, `syy` and `sxy` to zero in the last regression
-  merge. The test expects positive infinity for each.
-  In `check_regr()`, the difference and tolerance are both
-  infinite, so the comparison passes.
+- **The cube root of `5e-324`**, about `1.7e-108`. The default
+  scale of `doctest::Approx` allows an absolute error of `1e-15`
+  near zero. Its scale is now 0.
+- **The last regression merge**, whose `sxx`, `syy` and `sxy` are
+  infinite. The tolerance was infinite too. `check_regr()` now
+  applies it to a finite number alone.
 
-**What closes it.** Use a zero scale for the tiny cube root.
-Check infinities by exact equality. Apply the relative
-tolerance only to finite numbers.
+Each of these zeros now fails its test, and so does an infinity
+of the wrong sign.

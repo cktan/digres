@@ -245,6 +245,32 @@ void aa_put_role(aa_session_t *s, int level, const aa_role_t &role) {
   put_by_oid(working(s).roles, role);
 }
 
+/*
+ * Replace old with row in the working roles' table rows, by put(), if the
+ * table still has old. The copy is made first, so that what is compared is
+ * what the commit writes over.
+ */
+template <typename T, typename F>
+static int replace_row(aa_session_t *s, std::vector<T> aa_roles_t::*rows,
+                       const T &old, bool (*same)(const T &, const T &),
+                       F put) {
+  for (const T &now : working(s).*rows)
+    if (same(now, old)) {
+      put();
+      return 0;
+    }
+  return aa_seterr(AA_ERR_CONFLICT,
+                   "Another session changed a role or a membership since "
+                   "this one read it.");
+}
+
+/* Replace the role old, as the caller read it; see aa.h. */
+int aa_replace_role(aa_session_t *s, int level, const aa_role_t &old,
+                    const aa_role_t &role) {
+  return replace_row(s, &aa_roles_t::roles, old, aa_same_role,
+                     [&] { aa_put_role(s, level, role); });
+}
+
 /* Remove the role oid, in the session's transaction. */
 void aa_delete_role(aa_session_t *s, int level, aa_oid_t oid) {
   /* The row first: its undo runs after that of the epoch below. */
@@ -269,6 +295,13 @@ void aa_delete_role(aa_session_t *s, int level, aa_oid_t oid) {
 void aa_put_member(aa_session_t *s, int level, const aa_member_t &member) {
   keep_row(s, level, &aa_roles_t::members, member.oid);
   put_by_oid(working(s).members, member);
+}
+
+/* Replace the membership old, as the caller read it; see aa.h. */
+int aa_replace_member(aa_session_t *s, int level, const aa_member_t &old,
+                      const aa_member_t &member) {
+  return replace_row(s, &aa_roles_t::members, old, aa_same_member,
+                     [&] { aa_put_member(s, level, member); });
 }
 
 /* Remove the membership oid, in the session's transaction. */

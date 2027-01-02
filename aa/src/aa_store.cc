@@ -72,7 +72,7 @@ struct row_t {
 };
 
 /* Whether two roles are the same in every column. */
-static bool same_role(const aa_role_t &a, const aa_role_t &b) {
+bool aa_same_role(const aa_role_t &a, const aa_role_t &b) {
   return a.oid == b.oid && a.rolname == b.rolname && a.rolsuper == b.rolsuper &&
          a.rolinherit == b.rolinherit && a.rolcreaterole == b.rolcreaterole &&
          a.rolcreatedb == b.rolcreatedb && a.rolcanlogin == b.rolcanlogin &&
@@ -85,7 +85,7 @@ static bool same_role(const aa_role_t &a, const aa_role_t &b) {
 }
 
 /* Whether two memberships are the same in every column. */
-static bool same_member(const aa_member_t &a, const aa_member_t &b) {
+bool aa_same_member(const aa_member_t &a, const aa_member_t &b) {
   return a.oid == b.oid && a.roleid == b.roleid && a.member == b.member &&
          a.grantor == b.grantor && a.admin_option == b.admin_option &&
          a.inherit_option == b.inherit_option && a.set_option == b.set_option;
@@ -669,10 +669,11 @@ static int write_changes(sm_session_t *session, const char *name, size_t natts,
 int aa_store_write_roles(sm_session_t *session, const aa_roles_t &base,
                          const aa_roles_t &working) {
   if (0 != write_changes(session, AUTHID_TABLE, A_NATTS, base.roles,
-                         working.roles, role_row, role_of_row, same_role))
+                         working.roles, role_row, role_of_row, aa_same_role))
     return -1;
   return write_changes(session, MEMBERS_TABLE, M_NATTS, base.members,
-                       working.members, member_row, member_of_row, same_member);
+                       working.members, member_row, member_of_row,
+                       aa_same_member);
 }
 
 /* pg_object, open to write in session's transaction. */

@@ -171,6 +171,7 @@ Run on their own, outside `make test`:
 | --- | --- |
 | `make -C dg -j4 slt` | every sqllogictest file, `select5.test` too |
 | `make -C dg -j4 slt-corpus` | the extended SQLite sqllogictest corpus |
+| `dg/test/sqldiff.py` | random queries on PostgreSQL 18, a row store table and a column store table, which must agree; `--seed S --only K` runs query `K` of a seed again |
 | `dg/test/slt.sh FILE...` | some of them; `--pg18` runs them on PostgreSQL 18 instead |
 | `make -C dg -j4 pgregress` | the ported regression files alone |
 | `make -C dg -j4 isolation` | PostgreSQL 18's isolation specs, against `dg/test/isolation_specs.txt`; for any change to locks or waits; ten minutes |
@@ -211,6 +212,8 @@ build, and the long scripts of the table above:
   beside its log. A run is deleted after 7 days.
 - `SKIPPED` counts as a failure: a tool that the job needs is not
   installed.
+- The job `sqldiff` has the date as its seed, which the summary
+  shows. Set `SQLDIFF_SEED` to run it with another.
 - The exit status is 0 if every job passed, 1 if one did not, and
   2 if the run could not start or was stopped.
 - `NIGHTLY_DIR` names another place than `bench/build/nightly`.

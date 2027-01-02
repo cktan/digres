@@ -7238,6 +7238,8 @@ source test/drop_race.sh
 source test/drop_savepoint.sh
 # A DROP ROLE and a name of the role do not both commit.
 source test/drop_role_race.sh
+# An ALTER ROLE does not undo another session's change of the role.
+source test/role_change_race.sh
 # GRANT ... ON ALL TABLES IN SCHEMA reaches each of them.
 source test/grant_all.sh
 # A sequence dropped with its table leaves no entry in pg_global.

@@ -15468,3 +15468,13 @@ measures of the moves into ty, steps 458 to 464.
 - **Changed**: with no `GROUP BY` the join has all of fx's memory
   limit, not half. The cost says the same.
 - **Test**: none new; `test/fx_scan.sh` has the joins.
+
+## 581. A change of a role names the row it was made from
+
+- **Was**: `pg_global_put_role()` and `pg_global_put_member()`
+  took the new tuple alone. An `ALTER ROLE` undid what another
+  session committed since it read the role (ISSUE.md 1.137).
+- **Now**: both also take the tuple that the caller read, NULL
+  for a new row. They fail with "could not serialize access due
+  to concurrent update" if the row is no longer that.
+- **Test**: `test/role_change_race.sh`.

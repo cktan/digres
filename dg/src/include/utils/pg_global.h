@@ -48,9 +48,10 @@ extern bool pg_global_role_by_name(const char *name, pg_global_role_t *out);
 
 /* Role DDL: changes the session's transaction makes, written at commit. */
 extern Oid pg_global_new_oid(void);
-extern void pg_global_put_role(HeapTuple tuple, TupleDesc desc);
+extern void pg_global_put_role(HeapTuple old, HeapTuple tuple,
+                               TupleDesc desc);
 extern void pg_global_delete_role(Oid oid);
-extern void pg_global_put_member(HeapTuple tuple);
+extern void pg_global_put_member(HeapTuple old, HeapTuple tuple);
 extern void pg_global_delete_member(Oid oid);
 extern char *pg_global_role_dependents(Oid roleid);
 extern void pg_global_commit(void);

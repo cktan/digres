@@ -424,9 +424,11 @@ after the commit.
 // Roles and memberships.
 aa_oid_t oid;
 aa_new_oid(s, &oid);           // a new oid for a role or membership
-aa_put_role(s, level, role);          // create or update a role
+aa_put_role(s, level, role);          // create a role
+aa_replace_role(s, level, old, role); // change it; old as you read it
 aa_delete_role(s, level, oid);
-aa_put_member(s, level, membership);  // create or update a membership
+aa_put_member(s, level, membership);  // create a membership
+aa_replace_member(s, level, old, membership);
 aa_delete_member(s, level, oid);
 
 // Owners and ACLs. `level` is the subtransaction nesting level,

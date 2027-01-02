@@ -216,12 +216,8 @@ Oid pg_global_new_oid(void) {
   return oid;
 }
 
-/*
- * Add or replace a role, pg_authid's tuple of desc, in the session's
- * transaction: the session sees it at its next command, every other at
- * the commit.
- */
-void pg_global_put_role(HeapTuple tuple, TupleDesc desc) {
+/* pg_authid's tuple of desc as a role. */
+static pg_global_role_t role_of_tuple(HeapTuple tuple, TupleDesc desc) {
   Datum values[Natts_pg_authid];
   bool isnull[Natts_pg_authid];
   pg_global_role_t role;
@@ -245,7 +241,24 @@ void pg_global_put_role(HeapTuple tuple, TupleDesc desc) {
   if (role.has_validuntil)
     role.rolvaliduntil =
         DatumGetTimestampTz(values[Anum_pg_authid_rolvaliduntil - 1]);
-  aa_put_role(session_state(), GetCurrentTransactionNestLevel(), role);
+  return role;
+}
+
+/*
+ * Add a role, or replace it, pg_authid's tuple of desc, in the session's
+ * transaction: the session sees it at its next command, every other at
+ * the commit. old is the role's tuple that tuple was made from, NULL for a
+ * new role: an error if another session changed the role since.
+ */
+void pg_global_put_role(HeapTuple old, HeapTuple tuple, TupleDesc desc) {
+  aa_session_t *s = session_state();
+  int level = GetCurrentTransactionNestLevel();
+
+  if (NULL == old)
+    aa_put_role(s, level, role_of_tuple(tuple, desc));
+  else if (0 != aa_replace_role(s, level, role_of_tuple(old, desc),
+                                role_of_tuple(tuple, desc)))
+    aa_failed(ERROR);
   /* The session's caches of pg_authid go at its next command. */
   CacheInvalidateCatalog(AuthIdRelationId);
 }
@@ -256,8 +269,8 @@ void pg_global_delete_role(Oid oid) {
   CacheInvalidateCatalog(AuthIdRelationId);
 }
 
-/* Add or replace a membership, pg_auth_members's tuple, likewise. */
-void pg_global_put_member(HeapTuple tuple) {
+/* pg_auth_members's tuple as a membership. */
+static pg_global_member_t member_of_tuple(HeapTuple tuple) {
   Form_pg_auth_members form = (Form_pg_auth_members)GETSTRUCT(tuple);
   pg_global_member_t member;
 
@@ -268,7 +281,19 @@ void pg_global_put_member(HeapTuple tuple) {
   member.admin_option = form->admin_option;
   member.inherit_option = form->inherit_option;
   member.set_option = form->set_option;
-  aa_put_member(session_state(), GetCurrentTransactionNestLevel(), member);
+  return member;
+}
+
+/* Add or replace a membership, pg_auth_members's tuple, likewise. */
+void pg_global_put_member(HeapTuple old, HeapTuple tuple) {
+  aa_session_t *s = session_state();
+  int level = GetCurrentTransactionNestLevel();
+
+  if (NULL == old)
+    aa_put_member(s, level, member_of_tuple(tuple));
+  else if (0 != aa_replace_member(s, level, member_of_tuple(old),
+                                  member_of_tuple(tuple)))
+    aa_failed(ERROR);
   /* The session's caches of pg_auth_members go at its next command. */
   CacheInvalidateCatalog(AuthMemRelationId);
 }

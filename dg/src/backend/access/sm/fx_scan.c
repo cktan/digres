@@ -687,6 +687,9 @@ static void fill_slot(TupleTableSlot *slot, const fx_result_t &result,
 /* Project the scan's tuple if the node has a projection. */
 static TupleTableSlot *project_fx(CustomScanState *scan, TupleTableSlot *slot) {
   if (scan->ss.ps.ps_ProjInfo) {
+    /* The projection was made for the scan's own slot, which is virtual: it
+     * does not deform a group's row, which is a tuple of the tuplestore. */
+    slot_getallattrs(slot);
     scan->ss.ps.ps_ExprContext->ecxt_scantuple = slot;
     return ExecProject(scan->ss.ps.ps_ProjInfo);
   }

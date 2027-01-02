@@ -185,7 +185,11 @@ leave **fewer** privileges granted, never more:
    - writes the role and membership changes. If a row is no
      longer what the session read, another session changed it in
      the meantime. Then the commit fails with `AA_ERR_CONFLICT`,
-     and does not overwrite that change.
+     and does not overwrite that change. The session's copy of
+     the roles can be newer than the row that its caller read.
+     So a caller gives the row it read to `aa_replace_role()` or
+     `aa_replace_member()`. They fail in the same way if the copy
+     no longer has it.
    - writes a temporary *intermediate* version of each object
      whose owner or ACL changes. The intermediate version grants
      only what both the old and the new version grant. If the
@@ -459,12 +463,21 @@ data directory (`test/home.h`). They cover:
 
 - the roles `digres --init` creates, and a data directory without
   `pg_global`;
-- role changes: commit, restart, conflicting sessions, deletes;
+- role changes: commit, restart, conflicting sessions, deletes, a
+  change of a row that another session changed since its read,
+  the last oid, and a `pg_global` that lacks a table;
 - owners and ACLs: commit, savepoints, a crash between the two
   commits, an abort putting old versions back, dropped objects
   and databases, temporary objects;
 - the pages of the objects' snapshot: against a plain map, what a
   commit shares, and readers while pages are replaced;
+- many threads that write at once (`test_concurrent.cc`): the
+  state is that of a model, which gets each commit's changes in
+  the order of the commits;
+- a failure of each call of sm in turn (`test_faults.cc`), in a
+  commit, an abort and a load: no more is granted, and memory and
+  `pg_global` agree. The linker sends aa's calls of sm through
+  `sm_wrap.cc`, which makes one fail;
 - ACL text, default ACLs, and intersection;
 - each authentication decision;
 - membership lists, ACL privileges, grantor selection, CONNECT,
