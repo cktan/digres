@@ -171,7 +171,7 @@ Run on their own, outside `make test`:
 | --- | --- |
 | `make -C dg -j4 slt` | every sqllogictest file, `select5.test` too |
 | `make -C dg -j4 slt-corpus` | the extended SQLite sqllogictest corpus |
-| `dg/test/sqldiff.py` | random queries on PostgreSQL 18, a row store table and a column store table, which must agree; `--seed S --only K` runs query `K` of a seed again |
+| `dg/test/sqldiff.py` | random queries on PostgreSQL 18, a row store table and a column store table, which must agree; `--seed S --only K` runs query `K` of a seed again. `dg/test/sqldiff_test.py` checks the script itself, with no server, in `make test` |
 | `dg/test/slt.sh FILE...` | some of them; `--pg18` runs them on PostgreSQL 18 instead |
 | `make -C dg -j4 pgregress` | the ported regression files alone |
 | `make -C dg -j4 isolation` | PostgreSQL 18's isolation specs, against `dg/test/isolation_specs.txt`; for any change to locks or waits; ten minutes |

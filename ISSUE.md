@@ -12054,55 +12054,68 @@ of the wrong sign.
 
 ### 8.20 dg: sqldiff accepts a wrong sign in an exact aggregate
 
-**In progress (P3).** Reproduced at `a5dd1b67`. With seed `20270102`,
-query 9949 selects `max(n)` and `stddev(n)` together. In a
-test of [`sqldiff.py`](dg/test/sqldiff.py), changing only the
-first maximum from `9946.640` to `-9946.640` passed.
+**Fixed 2027-01-02 (was P3).** With seed `20270102`, query 9949
+selects `max(n)` and `stddev(n)`. A maximum of `-9946.640` in
+place of `9946.640` passed: the tolerance for the deviation was
+given to each numeric column of the query, and opposite values
+have equal squares.
 
-`expected_cell()` applies the tolerance for a deviation to
-every numeric column in the query. Opposite values have equal
-squares, so the check accepts either sign.
+**Fix.** [`sqldiff.py`](dg/test/sqldiff.py) knows the expression
+of each column, and gives a tolerance only to the column that
+needs it. A filter's text gives none.
 
-In query 9879, the tolerance for `sum(f)` also hid a change
-of `5e-8` in `max(f)`.
+- The squares are compared for `stddev` alone, not for a
+  variance.
+- A negative deviation or variance is always a difference.
 
-**What closes it.** Apply each tolerance only to the expression
-that needs it. Reject a negative deviation. Test both a wrong
-maximum and a wrong sign on the deviation.
+**Tests.** [`sqldiff_test.py`](dg/test/sqldiff_test.py), a stage
+of dg's `make test`, needs no server: it gives the answers of the
+three tables. A wrong sign or digit of the maximum, and a wrong
+sign of the deviation, are each found.
 
 ### 8.21 dg: sqldiff misses SQLSTATE differences in aggregates and DISTINCT
 
-**In progress (P3).** Reproduced at `a5dd1b67`. Query 9267 of seed
-`20270102` selects `distinct split_part(ct, 'a', 0)::float4`.
-All three runs report `22023` for the zero field position.
-Changing only the column store's SQLSTATE to `22012` in a
-test double left the count of differences at zero.
+**Fixed 2027-01-02 (was P3).** With seed `20270102`, query 9267
+selects `distinct split_part(ct, 'a', 0)::float4`, which fails on
+all three tables. Another SQLSTATE on the column store alone was
+not found. When all three fail on many rows, the codes can differ
+by design, as each store can meet another row first. Only queries
+of plain rows were run again for single rows.
 
-When all three runs fail on a table, `Run.check()` ignores
-different errors because the stores may read rows in a
-different order. [`Run.all()`](dg/test/sqldiff.py) retries
-only queries with `{one}`. Aggregates and `DISTINCT` queries
-have no such marker, so no check remains.
+**Fix.** Each query of a table, of any shape, has a place for the
+condition that names a row. If it fails on all three, it is run
+again for the same four rows on each, and the SQLSTATE is
+compared.
 
-**What closes it.** Retry those queries on the same single
-rows in each store. Test that a wrong SQLSTATE fails the run.
+**Tests.** `sqldiff_test.py` makes 3,000 queries. For each that
+reads a table, it lets the column store alone give another
+SQLSTATE, and the run finds it.
+
+**Not covered**: an SQLSTATE that only some rows give, if none of
+the four has it. Of 20,000 queries from seed `821`, 1,355 failed
+on all three tables, and for 461 of them none of the four rows
+failed. An overflow of a sum over many rows is one such case.
 
 ### 8.22 dg: sqldiff generates invalid pattern expressions
 
-**In progress (P3).** Reproduced at `a5dd1b67`. Of 20,000 queries from
-seed `20270102`, 142 had invalid patterns from
-[`sqldiff.py`](dg/test/sqldiff.py). PostgreSQL 18 rejected all
-142 with syntax error `42601`.
+**Fixed 2027-01-02 (was P3).** Of 20,000 queries from seed
+`20270102`, 142 had a pattern that is no SQL, and PostgreSQL 18
+refused them with `42601`. digres did too, so the comparison
+passed and tested nothing.
 
-- All 82 queries with `regexp_replace` kept the literal choice
-  `['[a-c]+'|'^.']`. In query 57, as in the rest, `fill()`
-  misses the choice because brackets precede the first bar.
-- In 60 queries, the first pattern choice gave no operand.
-  Query 365 contains `('c0'::text ilike )`.
+- In 82, `regexp_replace` kept the choice `['[a-c]+'|'^.']`, as
+  the bracket in the first pattern hid it.
+- In 60, the first choice of a pattern for `LIKE` was no text at
+  all. It is now the empty pattern, `''`.
 
-Both stores also reject queries 57 and 365. The comparison
-passes without testing either expression.
+**Fix.** Both choices are made. A query that PostgreSQL refuses
+with a code of class 42 (a syntax error, or no such column,
+operator or type) is now a difference, so an invalid form fails
+the run. None of the 20,000 queries is invalid now.
 
-**What closes it.** Expand choices with brackets in the first
-pattern. Quote the empty pattern. Check that the generated
-expressions parse and run.
+**Tests.** `sqldiff_test.py` looks for a choice that is left, for
+a `LIKE` with no pattern, and for each pattern. It also gives the
+run an invalid query, which fails it.
+
+A seed's queries are not those of before: query `K` of an older
+seed needs the older script.

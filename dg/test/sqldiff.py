@@ -17,7 +17,9 @@ CASE, nulls, filters, aggregates and errors. Two comparisons are made:
 2. Make query K from the seed and K alone, so that --only K makes it again.
 3. Run it on all three, and compare the types, the rows and the SQLSTATE.
 4. If it is an error on all three, run it for a few rows, one at a time: on
-   many rows, which row is met first is not the same in each store.
+   many rows, which row is met first is not the same in each store. If
+   PostgreSQL says that it is no valid query, that is a fault of this script,
+   and is reported as a difference.
 5. Look a difference up in those that are by design (expected_cell() and
    expected_error()).
 6. Fail if one is not.
@@ -337,7 +339,7 @@ OPERATORS = {
         ({int4} in ({int4:c}, null)) ({text} in ({text:c}, {text:c}))
         ({float8} between {float8:c} and {float8:c})
         ({date} [|not ]between {date:c} and {date:c})
-        ({text} [like|not like|ilike] [|'a%'|'%b%'|'_'|'%_c'|'x\\%%'])
+        ({text} [like|not like|ilike] [''|'a%'|'%b%'|'_'|'%_c'|'x\\%%'])
         ({text} [~|!~|~*] ['^a'|'[0-9]+'|'b$'|'^.?$'])
         starts_with({text}, ['a'|'12'|''])
         ({date} [<|>] {timestamp})
@@ -466,6 +468,24 @@ def parse_operators():
     return out
 
 
+# A choice [a|b]. A bracket of SQL's own, as array[...] and '[0-9]', has no bar
+# in it, and can be within an alternative.
+CHOICE = re.compile(r'\[((?:[^][|]|\[[^][]*\])*\|(?:[^][]|\[[^][]*\])*)\]')
+
+# A column of a query: its SQL, and what it is, for expected_cell(): 'quotient'
+# if it is a numericq, 'key' if DISTINCT or GROUP BY made one of some rows, or
+# None.
+Item = collections.namedtuple('Item', 'sql role')
+# A query: its SQL, with {t} in place of the table and, if it has one, {one}
+# where a condition that names a row can be; and the Item of each column.
+Query = collections.namedtuple('Query', 'sql items')
+
+
+def select(items, rest, distinct=''):
+    """The query of items, whose SQL after the select list is rest."""
+    return Query(f'select {distinct}{", ".join(i.sql for i in items)}{rest}', items)
+
+
 class Queries:
     """The queries of a seed."""
 
@@ -510,9 +530,14 @@ class Queries:
             kind, _, constant = match[1].partition(':')
             return self.constant(kind) if constant else self.expression(kind, depth)
 
-        # A bracket of SQL's own, as array[...] and '[0-9]', has no bar in it.
-        form = re.sub(r'\[([^][]*\|[^][]*(?:\[[^][]*\][^][]*)*)\]', choose, form)
+        form = CHOICE.sub(choose, form)
         return re.sub(r'\{([^}]*)\}', operand, form)
+
+    def item(self, kinds, depth):
+        """An expression of one of the types kinds as a column of a query."""
+        kind = self.rng.choice(kinds)
+        return Item(self.expression(kind, depth),
+                    'quotient' if kind == 'numericq' else None)
 
     def guarded(self):
         """A CASE whose condition keeps its division from failing."""
@@ -580,16 +605,16 @@ class Queries:
         aggregates = ['count(*)'] + [
             f'{rng.choice(["sum", "min", "max", "avg", "count"])}({rng.choice(columns)})'
             for _ in range(2)]
-        chosen = [rng.choice(aggregates) for _ in range(rng.randint(1, 4))]
+        chosen = [Item(rng.choice(aggregates), None) for _ in range(rng.randint(1, 4))]
         if rng.random() < 0.4:
-            return f'select {", ".join(chosen)} from {{t}}{where}'
+            return select(chosen, f' from {{t}}{where}{{one}}')
         keys = rng.choice([['k'], ['g'], ['ci'], ['cd'], ['ct'], ['k', 'g'], ['k', 'k']])
-        return (f'select {", ".join(keys + chosen)} from {{t}}{where} '
-                f'group by {", ".join(sorted(set(keys)))} order by {", ".join(keys)}')
+        return select([Item(key, 'key') for key in keys] + chosen,
+                      f' from {{t}}{where}{{one}} group by {", ".join(sorted(set(keys)))} '
+                      f'order by {", ".join(keys)}')
 
     def query(self, number):
-        """Query number, of {t} in place of the table, and whether {one} in it
-        can name a row."""
+        """Query number, as a Query."""
         rng = self.rng = random.Random(f'{self.seed}:{number}')
         self.failing = rng.random() < 0.35
         self.constants = False
@@ -597,50 +622,53 @@ class Queries:
         where = ''
         if rng.random() < 0.5:
             where = f' where {self.expression("bool", rng.choice([1, 1, 2]))}'
+        table = f' from {{t}}{where}{{one}}'
         shape = rng.randrange(26)
         if shape > 22:
-            return self.plain(), False
+            return self.plain()
         if shape > 19:
-            return f'select id, ci, cf from {{t}} where {self.filter()} order by id', False
+            return select([Item(name, None) for name in ('id', 'ci', 'cf')],
+                          f' from {{t}} where {self.filter()}{{one}} order by id')
         if shape == 0:
             self.constants = True
-            return f'select {self.expression(rng.choice(kinds), 2)}', False
+            return select([self.item(kinds, 2)], '')
         if shape < 11:
-            items = [self.guarded() if rng.random() < 0.08 else
-                     self.expression(rng.choice(kinds), rng.choice([1, 2, 2, 3]))
+            items = [Item(self.guarded(), None) if rng.random() < 0.08 else
+                     self.item(kinds, rng.choice([1, 2, 2, 3]))
                      for _ in range(rng.choice([1, 1, 2]))]
-            return (f'select id, {", ".join(items)} from {{t}}{where}{{one}} order by id',
-                    True)
+            return select([Item('id', None)] + items, f'{table} order by id')
         if shape < 13:
             kind = rng.choice([k for k in kinds if k not in ('numericq', 'interval')])
-            return (f'select distinct {self.expression(kind, 2)} from {{t}}{where} '
-                    'order by 1', False)
-        aggregates = ', '.join(self.aggregate() for _ in range(rng.choice([1, 2])))
+            return select([Item(self.expression(kind, 2), 'key')], f'{table} order by 1',
+                          'distinct ')
+        aggregates = [Item(self.aggregate(), None) for _ in range(rng.choice([1, 2]))]
         if shape < 16:
-            return f'select {aggregates} from {{t}}{where}', False
+            return select(aggregates, table)
         key = rng.choice(['k', 'g', 'o', 'k % 3', 'lower(g)', 'date_trunc(\'year\', p)',
                           'a / 20', self.expression(rng.choice(['bool', 'int2']), 1)])
-        return (f'select {key}, {aggregates} from {{t}}{where} group by 1 order by 1',
-                False)
+        return select([Item(key, 'key')] + aggregates, f'{table} group by 1 order by 1')
 
 
 # ---- the comparison ----
 
 NUMERIC, FLOAT4, FLOAT8 = 1700, 700, 701
 
-# Where a query has a number that digres computes with other digits.
-QUOTIENT = re.compile(r'::numeric / |extract\(|/ [37]\)|/ -0\.9\)|\bavg\(| / ')
-DEVIATION = re.compile(r'\b(stddev|variance|var_pop)\(')
-FLOAT_SUM = re.compile(r'\b(sum|avg|stddev|var_pop)\([fr]\)')
-# Where it has one of some values that are equal, and may not be alike: 0 and
-# -0, or 1.5 and 1.50.
-ONE_OF_EQUAL = re.compile(r'\b(distinct|min|max|group by)\b')
+# The aggregates of which digres computes other digits. An aggregate is the
+# whole of its column, so each of these is matched at the column's start.
+DEVIATION = re.compile(r'(stddev|variance|var_pop)\(')
+FLOAT_SUM = re.compile(r'(sum|avg|stddev|var_pop)\([fr]\)')
 
 
-def expected_cell(name, kind, sql, want, got):
-    """Why the values want and got, of the type whose oid is kind, may differ
-    in the comparison name, or None."""
+def expected_cell(name, kind, item, want, got):
+    """Why the values want and got of the column item, of the type whose oid is
+    kind, may differ in the comparison name, or None."""
     if want is None or got is None:
+        return None
+    # One of some values that are equal, and may not be alike: 0 and -0, or 1.5
+    # and 1.50.
+    one_of_equal = item.role == 'key' or item.sql.startswith(('min(', 'max('))
+    deviation = DEVIATION.match(item.sql)
+    if deviation and (want[0] == '-' or got[0] == '-'):
         return None
     if kind == NUMERIC:
         try:
@@ -649,24 +677,26 @@ def expected_cell(name, kind, sql, want, got):
             return None
         if not (w.is_finite() and g.is_finite()):
             return None
-        if w == g and ONE_OF_EQUAL.search(sql):
+        if w == g and one_of_equal:
             return 'one of some equal values'
         # The square of a value of the column n is at most 1e8, of whose sum a
-        # double loses some 1e-8.
-        if DEVIATION.search(sql) and (
-                abs(w - g) <= abs(w) * decimal.Decimal('1e-9')
-                or min(abs(w - g), abs(w * w - g * g)) <= decimal.Decimal('1e-6')):
+        # double loses some 1e-8: of a variance, or of the square of a stddev.
+        if deviation and (
+                abs(w - g) <= max(abs(w) * decimal.Decimal('1e-9'), decimal.Decimal('1e-6'))
+                or deviation[1] == 'stddev'
+                and abs(w * w - g * g) <= decimal.Decimal('1e-6')):
             return 'a deviation of numerics is computed in double (DECIMAL.md section 2.6)'
         # At most 17 digits, and 17 places.
-        if name == 'pg' and QUOTIENT.search(sql) and abs(w - g) <= max(
+        quotient = item.role == 'quotient' or item.sql.startswith('avg(')
+        if name == 'pg' and quotient and abs(w - g) <= max(
                 abs(w) * decimal.Decimal('1e-15'), decimal.Decimal('1e-17')):
             return 'a quotient of numerics has other digits (DECIMAL.md section 2.5)'
     if kind in (FLOAT4, FLOAT8):
-        if float(want) == float(got) and ONE_OF_EQUAL.search(sql):
+        if float(want) == float(got) and one_of_equal:
             return 'one of some equal values'
         # Of at most ROWS values of less than 1,000, which can cancel out.
         relative, absolute = (1e-5, 0.1) if kind == FLOAT4 else (1e-11, 1e-7)
-        if FLOAT_SUM.search(sql) and math.isclose(
+        if FLOAT_SUM.match(item.sql) and math.isclose(
                 float(want), float(got), rel_tol=relative, abs_tol=absolute):
             return 'a sum of floats is rounded at other places'
     return None
@@ -686,10 +716,10 @@ def expected_error(want, got):
     return None
 
 
-def compare(name, sql, want, got):
-    """How the answers want and got of sql differ: None if they do not, else
-    (what, the reason if it is by design, or None). name is pg or store: of two
-    stores no error is expected to differ."""
+def compare(name, items, want, got):
+    """How the answers want and got of a query of items differ: None if they do
+    not, else (what, the reason if it is by design, or None). name is pg or
+    store: of two stores no error is expected to differ."""
     if want[0] != got[0] or want[0] == 'error':
         if want[:2] == got[:2]:
             return None
@@ -702,10 +732,10 @@ def compare(name, sql, want, got):
         return f'{len(want[2])} rows against {len(got[2])}', None
     found = None
     for w_row, g_row in zip(want[2], got[2]):
-        for kind, w, g in zip(want[1], w_row, g_row):
+        for item, kind, w, g in zip(items, want[1], w_row, g_row):
             if w == g:
                 continue
-            reason = expected_cell(name, kind, sql, w, g)
+            reason = expected_cell(name, kind, item, w, g)
             if reason is None:
                 return f'{w!r} against {g!r}, in the row of {w_row[0]}', None
             found = f'{w!r} against {g!r}', reason
@@ -732,9 +762,10 @@ class Run:
         self.files = {name: open(f'{work}/{name}', 'w')
                       for name in ('queries.sql', 'differences', 'expected')}
 
-    def check(self, number, sql, one=''):
-        """Compare the answers of sql for the rows that one names; return
+    def check(self, number, query, one=''):
+        """Compare the answers of query for the rows that one names; return
         whether it is an error on each."""
+        sql = query.sql
         row_sql = sql.replace('{t}', 't_row').replace('{one}', one)
         col_sql = sql.replace('{t}', 't_col').replace('{one}', one)
         try:
@@ -749,9 +780,13 @@ class Run:
         self.nonempty += pg[0] == 'rows' and len(pg[2]) > 0 and not one
         self.errors += errors == 3 and not one
         for name, want, got in (('pg', pg, row), ('store', row, col)):
-            found = compare(name, sql, want, got)
+            found = compare(name, query.items, want, got)
+            # Class 42: a syntax error, or no such column, operator or type.
+            # digres says the same, and the query would test nothing.
+            if name == 'pg' and pg[0] == 'error' and pg[1].startswith('42'):
+                found = 'not a valid query', None
             # Which of two errors a query of many rows meets first is not set.
-            if found is None or (errors == 3 and '{t}' in sql and not one):
+            elif found is None or (errors == 3 and '{t}' in sql and not one):
                 continue
             what, reason = found
             text = (f'-- {number} {name}: {what}\n{row_sql};\n-- PostgreSQL: {brief(pg)}\n'
@@ -769,15 +804,16 @@ class Run:
         """Run the queries."""
         numbers = [self.args.only] if self.args.only is not None else range(self.args.count)
         for number in numbers:
-            sql, by_row = self.queries.query(number)
+            query = self.queries.query(number)
+            sql = query.sql
             self.files['queries.sql'].write(
                 f'-- {number}\n{sql.replace("{t}", "t_row").replace("{one}", "")};\n')
             self.files['queries.sql'].flush()
-            if self.check(number, sql) and by_row:
+            if self.check(number, query) and '{one}' in sql:
                 rng = random.Random(f'{self.args.seed}:{number}:rows')
                 for _ in range(SINGLE_ROWS):
                     word = ' and' if ' where ' in sql.split('{t}')[1] else ' where'
-                    self.check(number, sql, f'{word} id = {rng.randrange(ROWS)}')
+                    self.check(number, query, f'{word} id = {rng.randrange(ROWS)}')
         for f in self.files.values():
             f.close()
 
