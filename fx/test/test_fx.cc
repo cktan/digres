@@ -10,6 +10,7 @@
 #include <math.h>
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <optional>
@@ -210,6 +211,74 @@ TEST_CASE("fx: a column that is read many times") {
     CHECK(sum + count == result_at<int64_t>(r.cols[6], 0));
     fx_close(x);
   }
+}
+
+/* Aggregate batches of 1 to 40 rows of T, and compare with a loop: one row in
+ * three is live and not null, and the others hold the lowest or the highest
+ * value of T. */
+template <class T> static void check_int_aggs(fx_type_t type) {
+  const T low = std::numeric_limits<T>::min();
+  const T high = std::numeric_limits<T>::max();
+  const bool has_sum = sizeof(T) < 8; /* fx has no sum of an int8 */
+  fx_plan_t plan =
+      agg_plan({type}, {{FX_AGG_COUNT, 0}, {FX_AGG_MIN, 0}, {FX_AGG_MAX, 0}});
+  if (has_sum)
+    plan.aggs.push_back({FX_AGG_SUM, 0});
+  // The values of the rows that count are about each of these.
+  for (const T about : {T(0), T(low + 20), T(high - 20), low, high}) {
+    INFO("type ", type, ", about ", static_cast<int64_t>(about));
+    mem_source_t src;
+    int64_t count = 0, sum = 0;
+    T lo = high, hi = low;
+    for (uint32_t n = 1; n <= 40; ++n) {
+      std::vector<T> v;
+      std::vector<uint32_t> nulls;
+      std::vector<uint8_t> dead;
+      for (uint32_t r = 0; r < n; ++r) {
+        const uint32_t kind = (r + n) % 3;
+        dead.push_back(1 == kind);
+        if (2 == kind)
+          nulls.push_back(r);
+        if (0 != kind) {
+          v.push_back(0 == r % 2 ? low : high);
+          continue;
+        }
+        const bool edge = low == about || high == about;
+        v.push_back(edge ? about : static_cast<T>(about + r % 11 - 5));
+        ++count;
+        if (has_sum)
+          sum += v.back();
+        lo = std::min(lo, v.back());
+        hi = std::max(hi, v.back());
+      }
+      src.batches.push_back(batch_of({col_of(v, nulls)}, dead));
+    }
+    fx_exec_t *x;
+    fx_result_t r;
+    REQUIRE(0 == fx_open(plan, mem_src(src), x));
+    REQUIRE(0 == fx_next(x, r));
+    CHECK(count == result_at<int64_t>(r.cols[0], 0));
+    CHECK(lo == result_at<T>(r.cols[1], 0));
+    CHECK(hi == result_at<T>(r.cols[2], 0));
+    CHECK(0 == r.cols[1].flags[0]);
+    if (has_sum)
+      CHECK(sum == result_at<int64_t>(r.cols[3], 0));
+    fx_close(x);
+  }
+}
+
+// Verify the aggregates of integers, which run on vector instructions, skip
+// a row that does not count, whatever its value (ISSUE.md 2.54).
+// 1. Make batches of 1 to 40 rows, so that each size of a vector's rest is
+//    there. Two rows in three are dead or null, and hold the lowest or the
+//    highest value of the type.
+// 2. Give the rows that count values about 0 and about each end of the type,
+//    and the lowest or the highest value alone.
+// 3. Confirm count, min, max and sum are those of a loop.
+TEST_CASE("fx: integer aggregates and the ends of the type") {
+  check_int_aggs<int16_t>(TY_EVAL_I16);
+  check_int_aggs<int32_t>(TY_EVAL_I32);
+  check_int_aggs<int64_t>(TY_EVAL_I64);
 }
 
 // Verify min and max of floats put NaN above every number.

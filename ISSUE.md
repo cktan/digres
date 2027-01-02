@@ -6612,22 +6612,45 @@ test: SQL cannot show this memory.
 
 ### 2.54 fx's `sum`, `min` and `max` test their kind for each row
 
-**In progress (P3).** Found 2027-01-01 in the work on issue 2.45,
-measured with a program on an optimized build.
+**Fixed 2027-01-01.** Found in the work on issue 2.45, measured
+with a program. `accumulate()` in
+[`fx_exec.cc`](fx/src/fx_exec.cc) called `add_value()` for each
+row. That function looked at the kind of the aggregate, and wrote
+the cell in memory, each time.
 
-[`accumulate()`](fx/src/fx_exec.cc) calls `add_value()` for each
-row. That function looks at the kind of the aggregate, and writes
-the cell in memory, each time. The compiler does not move the
-test out of the loop. `count`, `sum`, `min` and `max` of an int4
-with no filter take 6.5 ns a row, and the flags of the rows take
-0.04 ns of them.
+**Fix.** Two loops, for a plan with no groups:
 
-In a trial, a loop for each kind with the cell in a local variable
-took 1.8 ns a row, with the same results. `accumulate_rows()`,
-the loop of a plan with groups, has the same test.
+- Integers: `accumulate_ints()` has no branch for a row, so the
+  compiler uses vector instructions. A row that is not counted
+  gives a value that changes nothing.
+- `min` and `max` of floats and decimals: `add_rows()` is
+  compiled for each kind, with the cell in a local variable.
 
-**What closes it.** A loop for each kind. Measure each type, with
-a filter and with groups.
+100 million rows in batches of 2,048, no null, optimized build,
+ARM, the best of 5 runs:
+
+| Aggregate | Before, ns a row | After | Gain |
+|---|--:|--:|--:|
+| `sum` of int2 | 2.23 | 0.37 | 6.0 times |
+| `sum` of int4 | 2.20 | 0.38 | 5.7 times |
+| `min` of int2 | 2.27 | 0.16 | 14 times |
+| `min` of int4 | 2.28 | 0.25 | 9.1 times |
+| `min` of int8 | 2.19 | 0.48 | 4.6 times |
+| `min` of float4 | 2.31 | 1.92 | 1.2 times |
+| `min` of float8 | 2.48 | 1.25 | 2.0 times |
+| `min` of decimal64 | 2.16 | 1.24 | 1.7 times |
+| `sum` of int4, a filter keeps half | 2.48 | 1.54 | 1.6 times |
+
+**What stays.** With groups, a loop for each kind gained nothing
+that we could measure: the time is in the lookup of the group. So
+`accumulate_rows()` is as it was. With a filter, most of the time
+left is in the loop of `run_filter()`.
+
+**Tests.** `test_fx.cc` compares `count`, `min`, `max` and `sum`
+of int2, int4 and int8 with a loop, in batches of 1 to 40 rows.
+The rows that do not count hold the ends of the type.
+`test_random.cc` compares random plans. dg's `fx_scan.sh` runs
+such plans from SQL. sm and mvcc have no part in it.
 
 ### 2.55 fx's filter tests each row with a branch
 
