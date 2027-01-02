@@ -10824,7 +10824,7 @@ output.
 
 ### 7.11 fx reports filter errors only when the plan opens
 
-**Open proposal.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
 
 `fx_plan_compile()` checks the filter columns but leaves
 compilation to `fx_open()`. Error positions refer to generated
