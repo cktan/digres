@@ -4311,6 +4311,27 @@ Two cases in [`test_lock.cc`](sm/sm1/test/test_lock.cc) roll back
 as the wait begins: in each of the six calls, and in a
 transaction that the writer does not wait for.
 
+### 1.133 sm2: a seek can succeed on a closed LSM cursor
+
+**Open (P3).** Reproduced at `eadf76c6` in sm2 and rel after
+`ac840a59`. A rollback closes an LSM cursor opened after the
+savepoint. A seek should then fail with `SM_ERR_SCANCLOSED`.
+
+1. Insert 8,999 copies of `b` followed by `1` into a text
+   column with a nonunique LSM index.
+2. Set a savepoint.
+3. Open an index cursor and read the entry.
+4. Roll back to the savepoint.
+5. Seek to the same text with a final `2` in place of `1`.
+
+The seek succeeds with `widened` set. A seek to `c` and the
+next read both report `SM_ERR_SCANCLOSED`.
+
+[`idx_scan_seek()`](sm/sm2/src/rel/index.cc) returns early
+when the shortened bound matches the start of the last key.
+Check the cursor state before this return. Keep the cursor
+in place when it is still open.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
@@ -10454,6 +10475,25 @@ its own. It also checks a range with no port, with and without
 `DG_TEST_PORT`, and the port of a `pgregress` server.
 dg's whole suite passed with `DG_TEST_PORT=15432` and a stub that
 shows a kernel range from 20000.
+
+### dg issue 151: the port test fails when all candidates are busy
+
+**Open (P3).** Reproduced at `eadf76c6` with a simulated
+kernel range and a busy port. Only the test fails.
+
+1. Set `DG_TEST_PORT=15432`.
+2. Simulate a kernel range starting at 20001.
+3. Make port 20000, the only candidate, report address in use.
+4. Run `dg/test/free_port.sh`. It fails with
+   `no port, and no advice`.
+
+[The test](dg/test/free_port.sh) unsets the override to check
+the host range. It expects advice to set `DG_TEST_PORT`.
+[`free_port.py`](dg/test/free_port.py) gives that advice for
+an empty range. For a full range it says `no port is free`.
+
+**What closes it.** Give the same advice for both cases.
+Test a range with one busy port and the override set.
 
 ## 4. RocksDB: known issues
 
