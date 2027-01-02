@@ -36,6 +36,14 @@ static inline void set_cell_wide(cell_t &c, ty_int128_t v) {
   memcpy(reinterpret_cast<uint8_t *>(&c) + offsetof(cell_t, i), &v, 16);
 }
 
+/*
+ * Add the rows of one batch, where m[i] is 0, to the cell c of a sum of T, an
+ * int16_t or an int32_t. The sum is an error if it passes an int8 after any
+ * row, as in PostgreSQL. Returns 0, or -1 with the error set.
+ */
+template <class T>
+int fx_sum_ints(cell_t &c, uint32_t n, const T *v, const uint8_t *m);
+
 /* The types of every column of a plan: the source's, then the calcs'. Returns
  * 0, or -1 with the error set for a calc that does not compile or does not
  * fit its columns. */

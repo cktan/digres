@@ -281,6 +281,79 @@ TEST_CASE("fx: integer aggregates and the ends of the type") {
   check_int_aggs<int64_t>(TY_EVAL_I64);
 }
 
+/* Add the rows v, each a batch of its own or all in one, to a sum that starts
+ * at from, and compare with a loop that tests each row. Return whether the sum
+ * was an error. */
+template <class T>
+static bool check_sum_from(int64_t from, const std::vector<T> &v,
+                           const std::vector<uint8_t> &m, bool one_batch) {
+  const uint32_t n = static_cast<uint32_t>(v.size());
+  int64_t want = from, count = 1;
+  bool past = false;
+  for (uint32_t r = 0; r < n && !past; ++r) {
+    if (0 != m[r])
+      continue;
+    past = __builtin_add_overflow(want, static_cast<int64_t>(v[r]), &want);
+    ++count;
+  }
+  cell_t c = {1, from, 0};
+  int rc = 0;
+  const uint32_t step = one_batch ? n : 1;
+  for (uint32_t r = 0; r < n && 0 == rc; r += step)
+    rc = fx_sum_ints(c, step, &v[r], &m[r]);
+  CHECK(past == (0 != rc));
+  if (0 != rc) {
+    CHECK(FX_ERR_EVAL == fx_errnum());
+    CHECK(TY_ERR_RANGE == fx_errty());
+  } else {
+    CHECK(want == c.i);
+    CHECK(count == c.count);
+  }
+  return past;
+}
+
+/* Check the sums of T that start near each end of an int8. */
+template <class T> static void check_sum_ends() {
+  const T lo = std::numeric_limits<T>::min();
+  const T hi = std::numeric_limits<T>::max();
+  const int64_t low = std::numeric_limits<int64_t>::min();
+  const int64_t high = std::numeric_limits<int64_t>::max();
+  const std::vector<std::vector<T>> rows = {
+      {-1, 1}, {1, -1}, {lo, hi, 1}, {hi, lo, 1}, {lo, lo, lo}, {hi, hi, hi}};
+  int past = 0, fit = 0;
+  for (const std::vector<T> &v : rows) {
+    for (size_t skip = 0; skip <= v.size(); ++skip) {
+      std::vector<uint8_t> m(v.size(), 0);
+      if (skip < v.size())
+        m[skip] = TY_VEC_NULL;
+      for (const int64_t by :
+           {int64_t(0), int64_t(1), int64_t(hi), -int64_t(lo), -3 * int64_t(lo),
+            -3 * int64_t(lo) + 1}) {
+        for (const int64_t from : {low + by, high - by}) {
+          INFO("from ", from, ", skip ", skip, ", first ", int64_t(v[0]));
+          const bool a = check_sum_from(from, v, m, true);
+          CHECK(a == check_sum_from(from, v, m, false));
+          ++(a ? past : fit);
+        }
+      }
+    }
+  }
+  CHECK(past > 20);
+  CHECK(fit > 20);
+}
+
+// Verify a sum of integers that passes an int8 is an error at the same row,
+// however the rows are cut into batches (ISSUE.md 1.134).
+// 1. Start a sum at, and near, each end of an int8: 2^32 rows would take it
+//    there.
+// 2. Add a few rows that pass the end and come back, or that do not pass it,
+//    in one batch and in a batch for each row. One of them may be null.
+// 3. Confirm the error, or the sum and the count, are those of a loop.
+TEST_CASE("fx: an integer sum at the ends of an int8") {
+  check_sum_ends<int16_t>();
+  check_sum_ends<int32_t>();
+}
+
 // Verify a filter drops the rows that are false, null or dead, and no other,
 // in a batch of any size: its loop runs on vector instructions (ISSUE.md
 // 2.55).

@@ -128,6 +128,11 @@ row, so that it runs on vector instructions. With no keys, `sum`,
 `min` and `max` of integers have none either: a row that is not
 counted gives a value that changes nothing.
 
+A sum of integers is an error if it passes an int8 after any row.
+The rows of one batch can pass an end only if the sum is near it
+before the batch. Such a batch is added row by row, with a test
+for each. So the cut of the rows into batches changes nothing.
+
 An error in step 4 or 6 ends the execution with ty's error of the
 lowest failing row, as PostgreSQL raises the first.
 

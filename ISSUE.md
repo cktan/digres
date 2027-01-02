@@ -4343,25 +4343,29 @@ a commit closed. `test_cursor.rel` does so after a rollback.
 
 ### 1.134 fx: batch boundaries change whether an integer sum overflows
 
-**In progress (P2).** Reproduced at `ed7130a0` with an ungrouped
-`sum` of `int4`. The same rows in the same order can give
-an error or a result.
+**Fixed 2027-01-01.** The fix of issue 2.54 made this bug. It
+added a batch's own total to the running sum, and tested that
+addition alone. Rows that passed an int8 and came back within a
+batch gave no error:
 
 1. Stream 4,294,967,296 copies of `INT32_MIN` to reach
-   `INT64_MIN`. Reuse one buffer for the batches.
+   `INT64_MIN`.
 2. Send `-1` and `1` together in the last batch. The sum
-   returns `INT64_MIN`.
-3. Repeat with those two rows in separate batches. The
-   first of them raises `TY_ERR_RANGE`.
+   returned `INT64_MIN`.
+3. Send those two rows in separate batches. The first of them
+   raised `TY_ERR_RANGE`.
 
-The previous executor raised the error in both runs.
-[`accumulate_ints()`](fx/src/fx_exec.cc) now adds the batch
-total to the running sum. A batch total of zero hides the
-overflow on the first addition.
+**Fix.** `fx_sum_ints()` of [`fx_exec.cc`](fx/src/fx_exec.cc)
+tests each row when the running sum is so near an end of an int8
+that the rows of one batch can pass it. Any other batch is added
+on vector instructions, with no test, as it cannot pass an end.
+The time of a row did not change.
 
-**What closes it.** Check each addition in row order when
-the running sum is close enough to either limit for a batch
-to cross it. Test both limits with both batch layouts.
+**Tests.** `test_fx.cc` starts a sum at and near both ends, and
+adds rows in one batch and in a batch for each row. It calls
+`fx_sum_ints()`, as 2^32 rows of int4 are too many for a test. The
+three steps above were run by hand: both layouts raise the error.
+dg, sm and mvcc have no test of it, for the same reason.
 
 ### 1.135 fx: named aggregates in brackets are accepted
 

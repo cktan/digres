@@ -247,28 +247,26 @@ uint32_t count_live(const uint8_t *live, uint32_t n) {
 }
 
 /* Add the rows of one batch, where m[i] is 0, to the one cell c of an
- * aggregate of KIND, a min or a max, which cannot fail. The kind is a constant
- * and the cell a local, so a row has no test of the one and no store to the
- * other. */
+ * aggregate of KIND. The kind is a constant and the cell a local, so a row has
+ * no test of the one and no store to the other. Returns 0, or -1 with the
+ * error set, for a sum past an int8. */
 template <fx_agg_kind_t KIND, class T>
-void add_rows(cell_t &c, uint32_t n, const T *v, const uint8_t *m) {
+int add_rows(cell_t &c, uint32_t n, const T *v, const uint8_t *m) {
   cell_t local = c;
   for (uint32_t r = 0; r < n; ++r) {
-    if (0 == m[r])
-      add_value(KIND, local, v[r]);
+    if (0 == m[r] && 0 != add_value(KIND, local, v[r]))
+      return -1;
   }
   c = local;
+  return 0;
 }
 
 /* Add the rows of one batch, where m[i] is 0, to the one cell of a min or a
  * max of floats or decimals. */
 template <class T>
 int accumulate(agg_state_t &s, uint32_t n, const T *v, const uint8_t *m) {
-  if (FX_AGG_MIN == s.agg.kind)
-    add_rows<FX_AGG_MIN>(s.cell, n, v, m);
-  else
-    add_rows<FX_AGG_MAX>(s.cell, n, v, m);
-  return 0;
+  return FX_AGG_MIN == s.agg.kind ? add_rows<FX_AGG_MIN>(s.cell, n, v, m)
+                                  : add_rows<FX_AGG_MAX>(s.cell, n, v, m);
 }
 
 /* x if m, a row's flags, is 0, and else none. It is bit operations, as gcc
@@ -278,38 +276,65 @@ template <class T> inline T value_or(T x, uint8_t m, T none) {
   return static_cast<T>((x & ~skip) | (none & skip));
 }
 
-/* Add the rows of one batch, where m[i] is 0, to the one cell of a sum, a min
- * or a max of integers, on vector instructions: a row that is not counted
- * gives a value that changes nothing, and the cell takes the result of the
- * batch at the end. Returns 0, or -1 with the error set. */
+} // namespace
+
+/* Add one batch to a sum of integers, on vector instructions: a row that is
+ * not counted adds 0. */
 template <class T>
-int accumulate_ints(agg_state_t &s, uint32_t n, const T *v, const uint8_t *m) {
+int fx_sum_ints(cell_t &c, uint32_t n, const T *v, const uint8_t *m) {
+  // The batch's own sum is at most far from 0: under 2^63, as n is under 2^32.
+  // With the cell this near to an end of an int8, the sum may pass the end and
+  // come back within the batch: test each row.
+  constexpr int64_t low = std::numeric_limits<int64_t>::min();
+  constexpr int64_t high = std::numeric_limits<int64_t>::max();
+  const int64_t far = -int64_t(std::numeric_limits<T>::min()) * n;
+  if (c.i < low + far || c.i > high - far)
+    return add_rows<FX_AGG_SUM>(c, n, v, m);
+  int64_t sum = 0;
+  for (uint32_t r = 0; r < n; ++r)
+    sum += value_or<T>(v[r], m[r], 0);
+  c.i += sum;
+  c.count += count_live(m, n);
+  return 0;
+}
+template int fx_sum_ints(cell_t &, uint32_t, const int16_t *, const uint8_t *);
+template int fx_sum_ints(cell_t &, uint32_t, const int32_t *, const uint8_t *);
+
+namespace {
+
+/* Add the rows of one batch, where m[i] is 0, to the one cell of a min or a
+ * max of integers, on vector instructions: a row that is not counted gives a
+ * value that changes nothing, and the cell takes the result of the batch at
+ * the end. */
+template <class T>
+void least_or_most(agg_state_t &s, uint32_t n, const T *v, const uint8_t *m) {
   const uint32_t rows = count_live(m, n);
   if (0 == rows)
-    return 0;
-  if (FX_AGG_SUM == s.agg.kind) {
-    // A batch of int2 or int4 values cannot pass an int8, so the cell's check
-    // is enough. A plan has no sum of an int8.
-    int64_t sum = 0;
+    return;
+  const bool is_min = FX_AGG_MIN == s.agg.kind;
+  T best =
+      is_min ? std::numeric_limits<T>::max() : std::numeric_limits<T>::min();
+  const T none = best;
+  if (is_min) {
     for (uint32_t r = 0; r < n; ++r)
-      sum += value_or<T>(v[r], m[r], 0);
-    if (0 != add_value(FX_AGG_SUM, s.cell, sum))
-      return -1;
+      best = std::min(best, value_or(v[r], m[r], none));
   } else {
-    const bool is_min = FX_AGG_MIN == s.agg.kind;
-    T best =
-        is_min ? std::numeric_limits<T>::max() : std::numeric_limits<T>::min();
-    const T none = best;
-    if (is_min) {
-      for (uint32_t r = 0; r < n; ++r)
-        best = std::min(best, value_or(v[r], m[r], none));
-    } else {
-      for (uint32_t r = 0; r < n; ++r)
-        best = std::max(best, value_or(v[r], m[r], none));
-    }
-    add_value(s.agg.kind, s.cell, best);
+    for (uint32_t r = 0; r < n; ++r)
+      best = std::max(best, value_or(v[r], m[r], none));
   }
+  add_value(s.agg.kind, s.cell, best);
   s.cell.count += rows - 1; /* add_value() counted one */
+}
+
+/* Add the rows of one batch, where m[i] is 0, to the one cell of a sum, a min
+ * or a max of integers. Returns 0, or -1 with the error set. */
+template <class T>
+int accumulate_ints(agg_state_t &s, uint32_t n, const T *v, const uint8_t *m) {
+  if constexpr (sizeof(T) < sizeof(int64_t)) { /* no plan sums an int8 */
+    if (FX_AGG_SUM == s.agg.kind)
+      return fx_sum_ints(s.cell, n, v, m);
+  }
+  least_or_most(s, n, v, m);
   return 0;
 }
 
