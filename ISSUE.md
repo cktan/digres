@@ -6178,7 +6178,7 @@ filter drops.
 
 ### 2.46 fx lacks measurements for batch size and row selection
 
-**Open for profiling.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
 
 `gather_rows()` lists passing rows up to one in 16. Issue 2.28
 left the threshold unmeasured.
@@ -6397,7 +6397,7 @@ was measured.
 
 ### 2.52 ty's text search is slow on a repeated pattern
 
-**Open (P3), found 2027-01-01 in the work on issue 2.48. Measured
+**In progress (P3), found 2027-01-01 in the work on issue 2.48. Measured
 on a copy of the algorithm, not on SQL.** PostgreSQL's search has
 the same worst case.
 
@@ -10745,7 +10745,7 @@ with `sm_row_scan_rebound()`.
 
 ### 7.2 sm exposes test controls and unused settings to hosts
 
-**Open proposal.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 `sm.h` exports test calls such as `sm_set_qa_nowait()`. Hosts set
 options in separate calls before opening a database.
