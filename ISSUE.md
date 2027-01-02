@@ -11406,7 +11406,7 @@ fails on chained stores alone, where the bug was.
 
 ### 8.2 sm2 lacks direct tests of row and tree operations
 
-**Open.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 The sm2 suite has no direct calls to `rel_seal()`,
 `rel_read_batch()` or `idx_drop_tree()`.
@@ -11441,7 +11441,7 @@ SQL and the `.rel` tests cannot cause these failures.
 
 ### 8.4 sm lacks a test for a refused database drop during an index build
 
-**Open.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 `sm_rmdb()` checks for open sessions before stopping workers. The
 test must cover a session already waiting for a build.
