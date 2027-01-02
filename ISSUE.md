@@ -11828,35 +11828,36 @@ bug in ty.
 
 ### 8.15 aa: few tests of writers at once, and of a failure of sm
 
-**In progress (P3), found by the review of `aa/` at `aa62cf48`, and
-checked with `gcov` at `0cae2f5b`.** The commit order, the epochs
-and the conflicts are the hard part of aa. Each has a test of two
-sessions by hand, and none has many that write at once. The tests
-can make one `sm_begin()` fail, and no other call of sm. What
-`aa_store.cc` does after a failure decides what is granted.
+**Fixed 2027-01-02 (was P3).** aa had no test of several threads
+that write, and only `sm_begin()` could be made to fail.
 
-**What closes it.** Add these tests, the most useful first:
+- **Many writers**: `test_concurrent.cc` runs 5,000 transactions
+  in 4 threads. They change roles, memberships, owners and ACLs
+  at random, and some abort. Each commit's changes go to a model
+  in the order of the commits. The state in memory, `pg_global`
+  read anew, and the state after a restart are the model's. This
+  test reaches issue 1.137.
+- **Each call of sm fails in turn**: `test_faults.cc` wraps 16
+  functions of sm (`sm_wrap.cc`). It fails each call of a commit,
+  an abort, a load and a draw of an oid. Nobody then has a
+  privilege that they did not have both before and after, and
+  `pg_global` is as the state in memory.
+- **`sm_commit()` fails** with a role and an entry both changed:
+  neither changes.
+- **Two sessions make one row**: a membership, or a role of one
+  name. The second fails with `AA_ERR_CONFLICT`.
+- **`aa_objects_stale()`**: before and after another session's
+  change, a revoke before the database's commit, and an abort.
+- **The cases that no test reached**: the last oid, a `pg_global`
+  that lacks a table, more than 4,096 masks of both kinds,
+  `aa_can_set_role()` for the role itself and for a superuser, a
+  temporary object's ACL, and a role reached in two ways.
 
-1. Many threads change grants, owners, roles and memberships at
-   random. The result is that of the same commits in their order,
-   in memory and after a restart.
-2. Each call of sm fails in turn: a write, a commit, a read back.
-   A restart then grants no more than before.
-3. `sm_commit()` fails in `aa_commit()`, with both a role and an
-   entry changed.
-4. Two sessions make one membership, or two roles of one name.
-   The second fails with `AA_ERR_CONFLICT`.
-5. `aa_objects_stale()`, before and after another session's
-   change. digres calls it at every lock.
-6. The cases that no test reaches:
-   - `aa_new_oid()` at the last oid;
-   - a `pg_global` that lacks a table;
-   - more than 4,096 masks in a session, aa's and the host's;
-   - `aa_can_set_role()` for the role itself, and for a
-     superuser;
-   - a temporary object's ACL in `aa_object_mask()`;
-   - a role reached in two ways, one with INHERIT and one
-     without.
+The tests find 28 of 29 mutations of aa. The last changes nothing
+that a caller can see: it keeps the commit order after a failed
+`aa_commit()`, and the `aa_abort()` that must follow releases it.
+The thread, address and undefined-behavior sanitizers find
+nothing.
 
 ### 8.16 ty: two decimal overflow tests use invalid operands
 

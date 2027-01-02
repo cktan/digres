@@ -12,6 +12,7 @@
 
 #include "home.h"
 #include "sm_sys.h"
+#include "sm_wrap.h"
 
 #include <atomic>
 #include <chrono>
@@ -20,29 +21,6 @@
 #include <map>
 #include <random>
 #include <thread>
-
-/*
- * sm_begin() as the tests link it: the Makefile wraps its C++ symbol
- * (WRAP_SM_BEGIN), so that it fails once, if a test sets fail_next_begin,
- * to fail a write.
- */
-static bool fail_next_begin = false;
-
-int real_sm_begin(
-    sm_session_t *session, sm_xctlevel_t level,
-    int read_only) __asm__("__real__Z8sm_beginP12sm_session_t13sm_xctlevel_ti");
-
-/* Begin as sm does, but once fail_next_begin is set, fail that call. */
-int wrap_sm_begin(
-    sm_session_t *session, sm_xctlevel_t level,
-    int read_only) __asm__("__wrap__Z8sm_beginP12sm_session_t13sm_xctlevel_ti");
-int wrap_sm_begin(sm_session_t *session, sm_xctlevel_t level, int read_only) {
-  if (fail_next_begin) {
-    fail_next_begin = false;
-    return -1;
-  }
-  return real_sm_begin(session, level, read_only);
-}
 
 /* A table's entry: of the database 1, its oid objid, owned by owner. */
 static aa_object_t table(aa_oid_t objid, aa_oid_t owner) {
@@ -101,6 +79,71 @@ TEST_CASE("objects: set, commit, restart") {
   REQUIRE(aa_find_object(h.aa(), NULL, aa_key_t(1, 20000), &o));
   CHECK(16500 == o.owner);
   CHECK(AA_CLASS_RELATION == o.classid);
+}
+
+// Verify that aa_objects_stale(), which digres asks at every lock, says
+// when aa_objects_moved() has something to say, and only then.
+// 1. Confirm that no session is stale before a commit, nor after another
+//    session's change that is not committed.
+// 2. Commit it: every session is stale, the other's too, until it asks
+//    aa_objects_moved(); asking aa_objects_stale() again changes nothing.
+// 3. Commit a revoke: the other is stale at aa_commit() already, before the
+//    database's commit, and again after aa_post_commit().
+// 4. Confirm that a role's commit, and an abort of a change that was not
+//    written, make no session stale; that an abort that puts back an entry
+//    does.
+TEST_CASE("objects: a session is stale until it asks what moved") {
+  home_t h;
+  aa_session_t *s = aa_session_new(h.aa());
+  aa_session_t *other = aa_session_new(h.aa());
+  aa_object_t granted = table(20000, 16500), revoked = granted;
+  aa_moved_t moved;
+  aa_role_t r;
+
+  granted.has_acl = revoked.has_acl = true;
+  granted.acl = aa_acl_text({{16501, 16500, AA_SELECT}});
+
+  // 1.
+  CHECK(!aa_objects_stale(other));
+  aa_set_object(s, 1, granted);
+  CHECK(!aa_objects_stale(other));
+  CHECK(!aa_objects_moved(other, 1, &moved));
+
+  // 2.
+  commit(s);
+  for (aa_session_t *each : {s, other}) {
+    CHECK(aa_objects_stale(each));
+    CHECK(aa_objects_stale(each));
+    CHECK(aa_objects_moved(each, 1, &moved));
+    CHECK(!aa_objects_stale(each));
+  }
+
+  // 3.
+  aa_set_object(s, 1, revoked);
+  REQUIRE(0 == aa_commit(s));
+  CHECK(aa_objects_stale(other));
+  CHECK(aa_objects_moved(other, 1, &moved));
+  CHECK(!aa_objects_stale(other));
+  REQUIRE(0 == aa_post_commit(s));
+  CHECK(aa_objects_stale(other));
+  CHECK(aa_objects_moved(other, 1, &moved));
+
+  // 4.
+  r.oid = 16500;
+  r.rolname = "r";
+  aa_put_role(s, 1, r);
+  commit(s);
+  CHECK(!aa_objects_stale(other));
+  aa_set_object(s, 1, granted);
+  REQUIRE(0 == aa_abort(s));
+  CHECK(!aa_objects_stale(other));
+  aa_set_object(s, 1, table(20000, 16501));
+  REQUIRE(0 == aa_commit(s));
+  CHECK(aa_objects_moved(other, 1, &moved));
+  REQUIRE(0 == aa_abort(s));
+  CHECK(aa_objects_stale(other));
+  aa_session_free(s);
+  aa_session_free(other);
 }
 
 // Verify that a session told which objects moved is never told too few:
@@ -942,9 +985,9 @@ TEST_CASE("objects: a failed final write publishes what the disk has") {
   REQUIRE(0 == aa_commit(w));
 
   // 3.
-  fail_next_begin = true;
+  sm_wrap.fail_name = "sm_begin";
   CHECK(-1 == aa_post_commit(w));
-  CHECK(!fail_next_begin);
+  CHECK(sm_wrap.fail_name.empty());
 
   // 4.
   CHECK(AA_SELECT ==
@@ -989,7 +1032,7 @@ TEST_CASE("objects: a failed final write keeps a revoked connect") {
   REQUIRE(0 == aa_commit(s));
 
   // 2.
-  fail_next_begin = true;
+  sm_wrap.fail_name = "sm_begin";
   CHECK(-1 == aa_post_commit(s));
 
   // 3.

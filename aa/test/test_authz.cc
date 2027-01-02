@@ -10,7 +10,10 @@
  */
 #include "doctest.h"
 
+#include "aa_internal.h"
 #include "home.h"
+
+#include <algorithm>
 
 /* Roles made for these tests: A in B, B in C, E in A. */
 #define A 16400
@@ -540,4 +543,206 @@ TEST_CASE("authz: a host's object's mask, kept") {
   CHECK(!aa_kept_mask(s, proc, 1000, A, &all));
   aa_session_free(s);
   aa_session_free(s2);
+}
+
+// Verify that a role may SET ROLE to itself with no grant, and a superuser
+// to any role, and that no other may.
+// 1. Confirm each role may SET ROLE to itself: E, which is granted no SET,
+//    and a role that is in no membership.
+// 2. Confirm that S, a superuser that is a member of nothing, and the
+//    bootstrap superuser, may SET ROLE to each role; no role to S.
+// 3. Take SUPERUSER from S in the session: confirm that it may no more.
+TEST_CASE("authz: set role to itself, and as a superuser") {
+  home_t h;
+  make_roles(h);
+  aa_session_t *s = aa_session_new(h.aa());
+
+  for (aa_session_t *each : {s, (aa_session_t *)NULL}) {
+    // 1.
+    for (aa_oid_t oid : {A, B, C, E, S, 3373})
+      CHECK(aa_can_set_role(h.aa(), each, DB, oid, oid));
+
+    // 2.
+    for (aa_oid_t oid : {A, B, C, E, 3373}) {
+      CHECK(aa_can_set_role(h.aa(), each, DB, S, oid));
+      CHECK(aa_can_set_role(h.aa(), each, DB, AA_BOOTSTRAP_SUPERUSER, oid));
+      CHECK(!aa_can_set_role(h.aa(), each, DB, oid, S));
+    }
+  }
+
+  // 3.
+  aa_role_t less = *find_role(*aa_roles(h.aa()), "s");
+  less.rolsuper = false;
+  aa_put_role(s, 1, less);
+  CHECK(!aa_can_set_role(h.aa(), s, DB, S, A));
+  CHECK(aa_can_set_role(h.aa(), s, DB, S, S));
+  aa_session_free(s);
+}
+
+// Verify that a temporary object's ACL decides who holds what on it, for
+// its session alone, and not an entry of the same oid.
+// 1. Commit an entry of table 30000, whose ACL grants A UPDATE.
+// 2. In a session, make 30000 a temporary table of C's with an ACL that
+//    grants B SELECT: confirm that A, in B, holds SELECT and not UPDATE, E,
+//    in A, SELECT, and C, whose ACL names it not, nothing.
+// 3. Confirm that another session still sees the entry.
+// 4. Change the ACL: confirm that A's cached SELECT goes. Forget the
+//    object: confirm that the entry is seen again.
+TEST_CASE("authz: a temporary object's acl") {
+  home_t h;
+  make_roles(h);
+  aa_session_t *s = aa_session_new(h.aa());
+  aa_session_t *s2 = aa_session_new(h.aa());
+  const uint64_t both = AA_SELECT | AA_UPDATE;
+  aa_object_t t;
+  auto mask = [&](aa_session_t *of, aa_oid_t roleid) {
+    return aa_object_mask(h.aa(), of, DB, 30000, AA_CLASS_RELATION, roleid,
+                          both);
+  };
+
+  // 1.
+  t.dbid = DB;
+  t.objid = 30000;
+  t.classid = AA_CLASS_RELATION;
+  t.owner = C;
+  t.has_acl = true;
+  t.acl = aa_acl_text({{A, C, AA_UPDATE}});
+  aa_set_object(s2, 1, t);
+  REQUIRE(0 == aa_commit(s2));
+  REQUIRE(0 == aa_post_commit(s2));
+  CHECK(AA_UPDATE == mask(s, A));
+
+  // 2.
+  aa_set_temp_owner(s, 1, 30000, C);
+  aa_set_temp_acl(s, 1, 30000, aa_acl_text({{B, C, AA_SELECT}}));
+  CHECK(AA_SELECT == mask(s, A));
+  CHECK(AA_SELECT == mask(s, E));
+  CHECK(0 == mask(s, C));
+
+  // 3.
+  CHECK(AA_UPDATE == mask(s2, A));
+  CHECK(AA_UPDATE == mask(NULL, A));
+
+  // 4.
+  aa_set_temp_acl(s, 1, 30000, aa_acl_text({}));
+  CHECK(0 == mask(s, A));
+  aa_forget_temp(s, 1, 30000);
+  CHECK(AA_UPDATE == mask(s, A));
+  aa_session_free(s);
+  aa_session_free(s2);
+}
+
+// Verify that a role reached in two ways, one with INHERIT and one without,
+// gives its privileges, whichever is found first; and that SET and ADMIN
+// follow their own way.
+// 1. Make A a member of B by two grantors, INHERIT in one and SET and ADMIN
+//    in the other; in each order of the two.
+// 2. Confirm that A has B's privileges, may SET ROLE to B, and administers
+//    it; and that B is in each list once.
+// 3. Make E a member of C directly, without INHERIT, and through A and B
+//    with it. Confirm that E has C's privileges.
+// 4. Take the INHERIT grant of A in B: confirm that A and E lose them.
+TEST_CASE("authz: a role reached in two ways") {
+  for (bool inherit_first : {true, false}) {
+    CAPTURE(inherit_first);
+    home_t h;
+    aa_session_t *s = aa_session_new(h.aa());
+    aa_member_t one =
+        grant(16510, B, A, inherit_first, !inherit_first, !inherit_first);
+    aa_member_t two =
+        grant(16511, B, A, !inherit_first, inherit_first, inherit_first);
+    const aa_oid_t items[] = {A, B, C, E};
+
+    // 1.
+    for (aa_oid_t oid : items) {
+      aa_role_t r;
+      r.oid = oid;
+      r.rolname = "r" + std::to_string(oid);
+      aa_put_role(s, 1, r);
+    }
+    two.grantor = C;
+    aa_put_member(s, 1, one);
+    aa_put_member(s, 1, two);
+    aa_put_member(s, 1, grant(16509, C, E, false, true, false));
+    aa_put_member(s, 1, grant(16512, A, E, true, false, false));
+    aa_put_member(s, 1, grant(16513, C, B, true, false, false));
+    REQUIRE(0 == aa_commit(s));
+
+    // 2.
+    CHECK(aa_has_privs_of_role(h.aa(), s, DB, A, B));
+    CHECK(aa_can_set_role(h.aa(), s, DB, A, B));
+    CHECK(aa_is_admin_of_role(h.aa(), s, DB, A, B));
+    CHECK(A == aa_select_best_admin(h.aa(), s, DB, A, B));
+    CHECK(aa_is_member_of_role(h.aa(), s, DB, A, B, false));
+    for (const aa_member_cache_t &c : s->member_cache)
+      CHECK(1 == std::count(c.roles.begin(), c.roles.end(), B));
+
+    // 3.
+    CHECK(aa_has_privs_of_role(h.aa(), s, DB, E, C));
+
+    // 4.
+    aa_delete_member(s, 1, inherit_first ? 16510 : 16511);
+    CHECK(!aa_has_privs_of_role(h.aa(), s, DB, A, B));
+    CHECK(aa_can_set_role(h.aa(), s, DB, A, B));
+    CHECK(!aa_has_privs_of_role(h.aa(), s, DB, E, C));
+    aa_session_free(s);
+  }
+}
+
+// Verify that a session keeps at most 4,096 masks of each kind, aa's own and
+// the host's, and answers right past them.
+// 1. Commit 4,100 tables, every third of which grants A SELECT.
+// 2. Ask A's mask of each, twice: each answer is right, and no more than
+//    4,096 are kept.
+// 3. Keep 4,100 masks of the host's: no more than 4,096 are kept, the last
+//    is found, and one found has its own value.
+TEST_CASE("authz: more masks than a session keeps") {
+  home_t h;
+  make_roles(h);
+  aa_session_t *s = aa_session_new(h.aa());
+  const aa_oid_t n = 4100;
+  const aa_oid_t proc = 1255;
+  int wrong = 0;
+  size_t most = 0;
+  uint64_t all = 0;
+
+  // 1.
+  for (aa_oid_t i = 0; i < n; i++) {
+    aa_object_t t;
+    t.dbid = DB;
+    t.objid = 20000 + i;
+    t.classid = AA_CLASS_RELATION;
+    t.owner = C;
+    t.has_acl = true;
+    t.acl = aa_acl_text({{0 == i % 3 ? A : E, C, AA_SELECT}});
+    aa_set_object(s, 1, t);
+  }
+  REQUIRE(0 == aa_commit(s));
+  REQUIRE(0 == aa_post_commit(s));
+
+  // 2.
+  for (int pass = 0; pass < 2; pass++)
+    for (aa_oid_t i = 0; i < n; i++) {
+      const uint64_t want = 0 == i % 3 ? AA_SELECT : 0;
+      wrong += want != aa_object_mask(h.aa(), s, DB, 20000 + i,
+                                      AA_CLASS_RELATION, A, AA_SELECT);
+      most = std::max(most, s->masks.size());
+    }
+  CHECK(0 == wrong);
+  CHECK(4096 == most);
+
+  // 3.
+  most = 0;
+  for (aa_oid_t i = 0; i < n; i++) {
+    CHECK(!aa_kept_mask(s, proc, i, A, &all));
+    aa_keep_mask(s, proc, i, A, i + 1);
+    most = std::max(most, s->kept.size());
+  }
+  CHECK(4096 == most);
+  CHECK(aa_kept_mask(s, proc, n - 1, A, &all));
+  for (aa_oid_t i = 0; i < n; i++)
+    if (aa_kept_mask(s, proc, i, A, &all))
+      wrong += i + 1 != all;
+  CHECK(0 == wrong);
+  aa_session_free(s);
 }

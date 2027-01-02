@@ -60,9 +60,25 @@ LIB_OBJS  := $(LIB_SRCS:src/%.cc=$(BUILD)/src/%.o)
 TEST_SRCS := $(wildcard test/*.cc)
 TEST_OBJS := $(TEST_SRCS:test/%.cc=$(BUILD)/test/%.o)
 
-# sm_begin() by its C++ symbol, which the tests wrap to fail a write
-# (test_objects.cc).
-WRAP_SM_BEGIN := _Z8sm_beginP12sm_session_t13sm_xctlevel_ti
+# The calls of sm that aa makes, by their C++ symbols, which the tests wrap
+# to make one fail (test/sm_wrap.cc).
+WRAP_SM := \
+    _Z8sm_beginP12sm_session_t13sm_xctlevel_ti \
+    _Z7sm_dbidP8sm_env_tPKcPm \
+    _Z9sm_opendbP8sm_env_tPKcPK12sm_options_tPP12sm_session_t \
+    _Z10sm_nextseqP12sm_session_tPKcPm \
+    _Z16sm_cat_table_oidP12sm_session_tmPKcPm \
+    _Z11sm_tbl_openP12sm_session_tm13sm_lockmode_tPP8sm_tbl_t \
+    _Z11sm_tbl_readP8sm_tbl_tRK12sm_row_key_tPPKvPm \
+    _Z13sm_tbl_deformP8sm_tbl_tPKvmPmPbm \
+    _Z13sm_tbl_insertP8sm_tbl_tPKmPKbmPm \
+    _Z13sm_tbl_updateP8sm_tbl_tRK12sm_row_key_tPKmPKbmP12sm_pin_ref_tPPKvPm \
+    _Z13sm_tbl_deleteP8sm_tbl_tRK12sm_row_key_tP12sm_pin_ref_tPPKvPm \
+    _Z15sm_row_scanopenP8sm_tbl_tPP13sm_row_scan_t \
+    _Z14sm_row_scannxtP13sm_row_scan_tPmPPKvS1_ \
+    _Z10sm_type_inPK9sm_type_tiPKcmPmRNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE \
+    _Z11sm_type_outPK9sm_type_timRNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE \
+    _Z9sm_commitP12sm_session_t
 
 LIB      := $(BUILD)/libaa.a
 TEST_BIN := $(BUILD)/test_aa
@@ -82,7 +98,7 @@ $(LIB): $(LIB_OBJS)
 	$(AR) rcs $@ $^
 
 $(TEST_BIN): $(TEST_OBJS) $(LIB) $(SM_LIB) $(ROCKSDB_LIB) $(TY_LIB)
-	$(CXX) $(CXXFLAGS) -Wl,--wrap=$(WRAP_SM_BEGIN) -o $@ $(TEST_OBJS) $(LIB) $(SM_LIB) $(LDLIBS)
+	$(CXX) $(CXXFLAGS) $(WRAP_SM:%=-Wl,--wrap=%) -o $@ $(TEST_OBJS) $(LIB) $(SM_LIB) $(LDLIBS)
 
 # sm builds its own library; whether it is up to date is sm's to say.
 # Its make runs every time (FORCE); make reads the library's time again
