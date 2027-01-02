@@ -12040,3 +12040,58 @@ place of the right result.
 
 Each of these zeros now fails its test, and so does an infinity
 of the wrong sign.
+
+### 8.20 dg: sqldiff accepts a wrong sign in an exact aggregate
+
+**Open (P3).** Reproduced at `a5dd1b67`. With seed `20270102`,
+query 9949 selects `max(n)` and `stddev(n)` together. In a
+test of [`sqldiff.py`](dg/test/sqldiff.py), changing only the
+first maximum from `9946.640` to `-9946.640` passed.
+
+`expected_cell()` applies the tolerance for a deviation to
+every numeric column in the query. Opposite values have equal
+squares, so the check accepts either sign.
+
+In query 9879, the tolerance for `sum(f)` also hid a change
+of `5e-8` in `max(f)`.
+
+**What closes it.** Apply each tolerance only to the expression
+that needs it. Reject a negative deviation. Test both a wrong
+maximum and a wrong sign on the deviation.
+
+### 8.21 dg: sqldiff misses SQLSTATE differences in aggregates and DISTINCT
+
+**Open (P3).** Reproduced at `a5dd1b67`. Query 9267 of seed
+`20270102` selects `distinct split_part(ct, 'a', 0)::float4`.
+All three runs report `22023` for the zero field position.
+Changing only the column store's SQLSTATE to `22012` in a
+test double left the count of differences at zero.
+
+When all three runs fail on a table, `Run.check()` ignores
+different errors because the stores may read rows in a
+different order. [`Run.all()`](dg/test/sqldiff.py) retries
+only queries with `{one}`. Aggregates and `DISTINCT` queries
+have no such marker, so no check remains.
+
+**What closes it.** Retry those queries on the same single
+rows in each store. Test that a wrong SQLSTATE fails the run.
+
+### 8.22 dg: sqldiff generates invalid pattern expressions
+
+**Open (P3).** Reproduced at `a5dd1b67`. Of 20,000 queries from
+seed `20270102`, 142 had invalid patterns from
+[`sqldiff.py`](dg/test/sqldiff.py). PostgreSQL 18 rejected all
+142 with syntax error `42601`.
+
+- All 82 queries with `regexp_replace` kept the literal choice
+  `['[a-c]+'|'^.']`. In query 57, as in the rest, `fill()`
+  misses the choice because brackets precede the first bar.
+- In 60 queries, the first pattern choice gave no operand.
+  Query 365 contains `('c0'::text ilike )`.
+
+Both stores also reject queries 57 and 365. The comparison
+passes without testing either expression.
+
+**What closes it.** Expand choices with brackets in the first
+pattern. Quote the empty pattern. Check that the generated
+expressions parse and run.
