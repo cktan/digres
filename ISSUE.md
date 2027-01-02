@@ -4365,7 +4365,7 @@ to cross it. Test both limits with both batch layouts.
 
 ### 1.135 fx: named aggregates in brackets are accepted
 
-**Open (P3).** Found by code review at `474b949e` after
+**In progress (P3).** Found by code review at `474b949e` after
 `ebfae218`. In [`fx_text.cc`](fx/src/fx_text.cc),
 `read_aggs()` sets `named` when `item.kids[0]` is `as`,
 without checking `node_t::PAREN == item.kind`.
@@ -4380,7 +4380,7 @@ that `[as c (count)]` fails with `FX_ERR_INVALID`.
 
 ### 1.136 fx: `fx_tree_open()` checks a node's own limit and spill before `env`
 
-**Open (P3).** Found by code review at `474b949e` after
+**In progress (P3).** Found by code review at `474b949e` after
 `ebfae218`. [`fx.h`](fx/include/fx.h) states that
 `fx_tree_open()` sets `memory_limit`, `spill` and `cancel`
 on each plan and join from `env`.
@@ -4459,7 +4459,7 @@ such queries at random.
 
 ### 1.139 dg: `upper()`, `lower()` and `initcap()` change ASCII letters alone
 
-**Open (P3), found by `sqldiff.py` (issue 8.10).** `digres --init
+**In progress (P3), found by `sqldiff.py` (issue 8.10).** `digres --init
 --help` says of `--locale`: "C or C.UTF-8; both mean byte-order
 collation with Unicode case rules (the default)". The case rules
 are ASCII's:
