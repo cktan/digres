@@ -6424,6 +6424,28 @@ pattern such as `b` and 1,000 `a`. Compare `memmem()`, which
 copies, so also measure `replace` with many copies of a short
 pattern, where the table is made once.
 
+### 2.53 sm1 keeps empty range tables after commit
+
+**Open (P3).** Reproduced at `fed43497` after `93824770`.
+In [`db.h`](sm/sm1/src/db.h), `ssi_starts_t::clear()` assigns
+`{}` to a vector. With libstdc++, this keeps its capacity.
+[`ssi_precommit()`](sm/sm1/src/ssi.cc) clears the table, but
+an older snapshot can keep the node and its allocation alive.
+
+1. Keep a SERIALIZABLE writer open.
+2. Commit another writer on a different key.
+3. Run 20 SERIALIZABLE transactions in turn. In each, read
+   10,000 distinct ranges of one store and commit.
+4. Check the empty tables on the committed nodes.
+
+Each reader kept 384 KiB, or 7.5 MiB in all. The same space
+stayed allocated with `ssi_max_entries` set to 12,000.
+Cleanup freed it after the first writer committed.
+
+**What closes it.** Release the slot storage at commit.
+Check that the ranges still detect conflicts while the older
+transaction remains open.
+
 ## 3. digres: known issues
 
 Moved here from `dg/ISSUE.md`. The numbers are digres's own, and
@@ -10394,6 +10416,26 @@ line of an earlier session is there to find.
 
 **Test.** None of its own: the race needs a slow disk, and the
 tests that use the two functions run them.
+
+### dg issue 150: the port override cannot start all test stages
+
+**Open (P3).** Reproduced at `fed43497` after `619b1fba`.
+When the kernel assigns ports starting at 20000 or below,
+[`free_port.py`](dg/test/free_port.py) exits and tells the
+user to set `DG_TEST_PORT`. Two stages still call it with
+the override set.
+
+1. Set `DG_TEST_PORT=15432`.
+2. Stub `kernel_first()` to return 20000.
+3. Construct a [`pgregress`](dg/test/pgregress/pgregress.py)
+   server. It exits with the same advice before startup.
+
+The [port test](dg/test/free_port.sh) also asks for 200
+distinct ports even when the range has fewer than 200.
+
+**What closes it.** Use the stage's assigned ports for
+parallel regression servers. Test the allocator with a
+controlled range when the host has too few ports.
 
 ## 4. RocksDB: known issues
 
