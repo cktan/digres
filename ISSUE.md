@@ -11262,13 +11262,20 @@ quotient is rounded twice).
 
 ### 8.12 ty lacks concurrent tests of time zone lookups
 
-**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** A test only, in
+[`test_timezone.cc`](ty/test/test_timezone.cc). It found no bug.
 
-The time zone tests check individual lookups and conversions.
-
-**What closes it.** Have two threads look up new zones while
-another uses an earlier result. Verify the zone name, offsets and
-conversions throughout.
+- Two threads find all 341 zones of `tz_known.txt`, in one order,
+  so that they ask for each new zone at about one time. They check
+  each zone against the file. A third thread checks a zone found
+  before, until the two end.
+- Each check is of the name, the offsets, the abbreviation, the
+  local fields, and the casts of `timestamp` and `timestamptz`.
+- A zone is new once in a process, so the test runs itself in 10
+  processes. They take 0.3 s in all.
+- It passes under the thread sanitizer. It fails if the lookup
+  takes no lock, and if `pg_localtime()` has one result for all
+  threads.
 
 ### 8.13 ty lacks checks of every error name and the exact allocation limit
 
