@@ -41,6 +41,17 @@ void counting_free(void *ptr) {
 /* An alloc that cannot allocate. */
 void *failing_alloc(size_t) { return nullptr; }
 
+/* What refusing_alloc was asked for: the calls, and the last size. */
+thread_local int t_refused = 0;
+thread_local size_t t_refused_size = 0;
+
+/* An alloc that notes the size, and cannot allocate. */
+void *refusing_alloc(size_t size) {
+  t_refused++;
+  t_refused_size = size;
+  return nullptr;
+}
+
 /* A free that gives memory back to free. */
 void plain_free(void *ptr) { free(ptr); }
 
@@ -194,4 +205,31 @@ TEST_CASE("ty_text_concat uses the thread's alloc") {
   CHECK(-1 == ty_vl_new(TY_VARLENA_MAX_LEN + 1, &out, &data));
   CHECK(TY_ERR_RANGE == ty_errnum());
   CHECK(0 == t_count.allocs);
+}
+
+// Verify that a value of exactly the most bytes is asked of the alloc
+// function, and that one more byte is not.
+// 1. Set an alloc that refuses, so that the test takes no gigabyte.
+// 2. Ask for TY_VARLENA_MAX_LEN bytes: one call, for the value and its
+//    header, and TY_ERR_NOMEM. The outputs are as they were.
+// 3. Ask for one byte more: no call, and TY_ERR_RANGE.
+TEST_CASE("ty_vl_new asks for a value of the most bytes") {
+  reset_t reset;
+  ty_varlena_t *out = nullptr;
+  char *data = nullptr;
+
+  // 1. Set an alloc that refuses.
+  REQUIRE(0 == ty_set_alloc(refusing_alloc, plain_free));
+  t_refused = 0;
+  // 2. Ask for TY_VARLENA_MAX_LEN bytes.
+  CHECK(-1 == ty_vl_new(TY_VARLENA_MAX_LEN, &out, &data));
+  CHECK(TY_ERR_NOMEM == ty_errnum());
+  CHECK(1 == t_refused);
+  CHECK(TY_VARLENA_MAX_LEN + 4 == t_refused_size);
+  CHECK(nullptr == out);
+  CHECK(nullptr == data);
+  // 3. Ask for one byte more.
+  CHECK(-1 == ty_vl_new(TY_VARLENA_MAX_LEN + 1, &out, &data));
+  CHECK(TY_ERR_RANGE == ty_errnum());
+  CHECK(1 == t_refused);
 }

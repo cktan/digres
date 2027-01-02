@@ -70,6 +70,40 @@ TEST_CASE("a long message is cut, and codes have names") {
   CHECK(0 == strcmp("TY_ERR_NOMEM", ty_errname(TY_ERR_NOMEM)));
 }
 
+// Verify that every code up to TY_ERR_LAST has its own name, which is the
+// enumerator's.
+// 1. Check the table below has an entry for each code, in order.
+// 2. Check each code's name.
+// 3. A number past the last code is "TY_ERR_UNKNOWN".
+TEST_CASE("every error code has its name") {
+#define TY_CODE(code) {code, #code}
+  static const struct {
+    ty_errnum_t code;
+    const char *name;
+  } codes[] = {
+      TY_CODE(TY_OK),
+      TY_CODE(TY_ERR_INVALID),
+      TY_CODE(TY_ERR_NOMEM),
+      TY_CODE(TY_ERR_EXCEPTION),
+      TY_CODE(TY_ERR_RANGE),
+      TY_CODE(TY_ERR_DIVZERO),
+      TY_CODE(TY_ERR_UNDERFLOW),
+      TY_CODE(TY_ERR_CORRUPT),
+      TY_CODE(TY_ERR_LIMIT),
+  };
+#undef TY_CODE
+  // 1. A new code must have an entry here.
+  static_assert(sizeof(codes) / sizeof(codes[0]) == TY_ERR_LAST + 1);
+  for (int i = 0; i <= TY_ERR_LAST; i++) {
+    CHECK(i == codes[i].code);
+    // 2. Check each code's name.
+    CHECK(std::string(codes[i].name) == ty_errname(codes[i].code));
+  }
+  // 3. A number past the last code.
+  CHECK(std::string("TY_ERR_UNKNOWN") ==
+        ty_errname(static_cast<ty_errnum_t>(TY_ERR_LAST + 1)));
+}
+
 // Verify that an error's hint is kept, and a later error has none of it.
 // 1. Set an error with a hint, and read it here, and on a second thread
 //    read none.

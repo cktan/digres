@@ -11272,14 +11272,17 @@ conversions throughout.
 
 ### 8.13 ty lacks checks of every error name and the exact allocation limit
 
-**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** Tests only. They found no bug.
 
-`test_error.cc` checks selected names. `test_alloc.cc` already
-rejects lengths above `TY_VARLENA_MAX_LEN` before allocation.
-
-**What closes it.** Check all names through `TY_ERR_LAST`. At the
-exact limit, use a refusing allocator. Verify `ty_vl_new()` calls
-it once and reports `TY_ERR_NOMEM`.
+- **Names**, in [`test_error.cc`](ty/test/test_error.cc): a table
+  of every code up to `TY_ERR_LAST` and its name. A new code with
+  no entry does not compile. A number past the last is
+  `TY_ERR_UNKNOWN`.
+- **The exact limit**, in [`test_alloc.cc`](ty/test/test_alloc.cc):
+  for `TY_VARLENA_MAX_LEN` bytes, `ty_vl_new()` calls a refusing
+  allocator once, for 4 bytes more, and reports `TY_ERR_NOMEM`.
+  One byte more is `TY_ERR_RANGE`, with no call.
+- A wrong name, and a limit one too low, each fail a test.
 
 ### 8.14 ty lacks direct tests of several type operations
 
