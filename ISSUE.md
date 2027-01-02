@@ -4341,6 +4341,28 @@ A tree's cursor is not closed by a rollback: it holds no view.
 **Tests.** `test_tree_index.cc` seeks cursors that a rollback and
 a commit closed. `test_cursor.rel` does so after a rollback.
 
+### 1.134 fx: batch boundaries change whether an integer sum overflows
+
+**Open (P2).** Reproduced at `ed7130a0` with an ungrouped
+`sum` of `int4`. The same rows in the same order can give
+an error or a result.
+
+1. Stream 4,294,967,296 copies of `INT32_MIN` to reach
+   `INT64_MIN`. Reuse one buffer for the batches.
+2. Send `-1` and `1` together in the last batch. The sum
+   returns `INT64_MIN`.
+3. Repeat with those two rows in separate batches. The
+   first of them raises `TY_ERR_RANGE`.
+
+The previous executor raised the error in both runs.
+[`accumulate_ints()`](fx/src/fx_exec.cc) now adds the batch
+total to the running sum. A batch total of zero hides the
+overflow on the first addition.
+
+**What closes it.** Check each addition in row order when
+the running sum is close enough to either limit for a batch
+to cross it. Test both limits with both batch layouts.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
@@ -6679,6 +6701,27 @@ results were the same:
 **What closes it.** A loop with no branch, one for a filter whose
 result has nulls and one for a result with none. Test dead rows,
 nulls, and batches of 1 to 40 rows.
+
+### 2.56 fx: a semi or anti join can exceed its memory limit
+
+**Open (P3).** Reproduced at `ed7130a0` after `6dcf39db`.
+In [`fx_join.cc`](fx/src/fx_join.cc), `drop_repeats()` clears
+the hash table but keeps its capacity. `fits()` counts only
+the slots needed for the remaining rows.
+
+1. Use one `i32` key, a 1,280 KiB limit and no spill.
+2. Give the build side 45,439 zeros, then one key for each
+   of the other 15 partitions.
+3. At the first probe, count the row blocks and the slots
+   the table still owns.
+
+Both joins used 960 KiB of blocks and 512 KiB of slots.
+The table needed 32,768 slots but retained 65,536. The
+total was 1,472 KiB, 192 KiB over the limit.
+
+**What closes it.** Count the retained capacity against the
+limit or release the excess storage. Test both joins with
+partly filled blocks after removing repeated keys.
 
 ## 3. digres: known issues
 
@@ -11716,3 +11759,21 @@ six for any 800 draws.
 
 **Fix.** The coverage checks run only with the default seed and
 number of draws. The results are checked for every seed.
+
+### 8.19 ty: two floating-point tests accept zero for a wrong result
+
+**Open (P3).** Reproduced at `ed7130a0` after `14a5b131`.
+Both tests in [`test_float.cc`](ty/test/test_float.cc)
+still passed with these substitutions in a test copy.
+
+- Set the cube root of `5e-324` to zero. The expected value
+  is about `1.7e-108`. The default scale of `doctest::Approx`
+  allows an absolute error of `1e-15` near zero.
+- Set `sxx`, `syy` and `sxy` to zero in the last regression
+  merge. The test expects positive infinity for each.
+  In `check_regr()`, the difference and tolerance are both
+  infinite, so the comparison passes.
+
+**What closes it.** Use a zero scale for the tiny cube root.
+Check infinities by exact equality. Apply the relative
+tolerance only to finite numbers.
