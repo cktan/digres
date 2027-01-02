@@ -11291,7 +11291,7 @@ decide to leave it. None is worth a change of its own.
 
 ### 8.1 sm lacks a permanent DELETE variant of the write skew test
 
-**Open.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 The regression for issue 1.88 uses an update. A temporary DELETE
 variant passed on chained and versioned stores.
@@ -11488,7 +11488,7 @@ quotient is rounded twice).
 
 ### 8.14 ty lacks direct tests of several type operations
 
-**Open.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
 
 The original coverage run missed Unicode predicates, regression
 state merges, the slow path for cube roots and number formatting.
