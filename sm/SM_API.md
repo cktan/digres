@@ -1797,17 +1797,26 @@ tree through `sm_row_scanopen_with_index`.
 ### `sm_idx_scan_seek`
 
 ```cpp
-int sm_idx_scan_seek(sm_idx_scan_t* scan, const sm_bound_t* lo);
+int sm_idx_scan_seek(sm_idx_scan_t* scan, const sm_bound_t* lo,
+                     bool* widened);
 ```
 
 Moves the cursor forward to the first entry at or after `lo`,
-which must not be NULL. On an LSM index a backward move fails
-with `SM_ERR_INVALID`. A tree's cursor does not check, and goes
-to `lo`.
+which must not be NULL. A cursor of either kind of index moves
+forward only.
 
-A `lo` too long to encode can give entries before it. The call
-does not say so, as `*widened` does for the cursor's own bounds.
-Recheck each entry against `lo`.
+A `lo` too long to encode gives entries before it too, and
+`*widened`, if `widened` is not NULL, says so. Recheck each entry
+against `lo`.
+
+Errors: `SM_ERR_INVALID`, which leaves the cursor where it is:
+
+- `lo` is before the cursor's start, or before the `lo` of its
+  last seek.
+- `lo` is not past the last entry `sm_idx_scannxt` returned. An
+  inclusive `lo` that equals the entry's columns is not past it;
+  an exclusive one is.
+- `sm_idx_scannxt` has returned 1, the end.
 
 ### `sm_idx_scan_key`
 

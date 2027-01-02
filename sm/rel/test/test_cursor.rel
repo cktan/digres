@@ -1,7 +1,8 @@
 # test_cursor.rel -- an index cursor kept open across calls: it reads
 # an entry at a time, a rollback to a savepoint set before it opened
 # closes it with ERR_SCANCLOSED, one opened before the savepoint goes
-# on, and the transaction's end ends what is still open.
+# on, and the transaction's end ends what is still open. A seek moves a
+# cursor forward only.
 
 (def test-dir (string (or (os/getenv "REL_TMP") "/tmp") "/sm_rel_test_cursor"))
 (rm-rf test-dir)
@@ -20,6 +21,8 @@
         (id :int4 :not-null)
         (v :int4)))
     (index-create t_id (table t) (key (id :asc)) :unique true :include (v))
+    (index-create t_lsm (table t) (key (id :asc)))
+    (index-create t_tree (table t) (key (id :asc)) :tree true)
     (insert t [1 10])
     (insert t [2 20])
     (insert t [3 30])
@@ -69,6 +72,25 @@
 (assert-eq (refused (fn [] (cursor-next d))) "cursor-next: no open cursor 4")
 (begin :rc)
     (assert-count 4 (idx-scan t_id))
+(commit)
+
+# 6. A seek moves a cursor of an LSM index and of a tree alike: back is
+#    refused, before its start or to the entry it gave last, and the
+#    cursor goes on from where it was. At its end, every seek is refused.
+(begin :rc)
+    (each ix ['t_id 't_lsm 't_tree]
+      (def c (_idx-open ix :ge [2]))
+      (assert-err :err-invalid (cursor-seek c :ge [1]))
+      (assert-eq (first (cursor-next c)) 2)
+      (assert-err :err-invalid (cursor-seek c :ge [1]))
+      (assert-err :err-invalid (cursor-seek c :ge [2]))
+      (assert-eq (first (cursor-next c)) 3)
+      (assert-eq (cursor-seek c :gt [3]) false)
+      (assert-eq (first (cursor-next c)) 4)
+      (assert-nil (cursor-next c))
+      (assert-err :err-invalid (cursor-seek c :ge [2]))
+      (assert-err :err-invalid (cursor-seek c :ge [5]))
+      (cursor-close c))
 (commit)
 
 (db-close)

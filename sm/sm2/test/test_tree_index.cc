@@ -235,6 +235,172 @@ TEST_CASE("tree index: scans give what sm1's entries give") {
   sm2::idx_close(b);
 }
 
+TEST_CASE("an index cursor seeks forward only, whatever the index's kind") {
+  // Verify both kinds of index refuse the same seeks, and that a refused
+  // one leaves the cursor where it is (../../../ISSUE.md, 7.1).
+  // 1. Insert 10 to 90 into an index, and open a cursor from 20 up.
+  // 2. A seek to 10, before the cursor's start, fails. It reads 20.
+  // 3. A seek to 10 or to 20, not past the last entry, fails; one past
+  //    20 gives 30.
+  // 4. A seek to 60, and then one to 50, before the last seek, fails. A
+  //    second seek to 60 is none back. It reads 60, and then 70.
+  // 5. A seek past the last entry gives the end. Then any seek fails.
+  // 6. A tree's cursor aimed at a new range starts anew: a seek in it
+  //    works, though it is before the last entry of the old one.
+  db_t db;
+  sm1::session_t *s = db.open();
+  const std::vector<sm2::key_column_t> cols = {
+      {&sm2::type_int4, -1, nullptr, false, false}};
+  uint16_t relid = 1;
+  for (bool tree : {false, true}) {
+    for (bool unique : {false, true}) {
+      CAPTURE(tree);
+      CAPTURE(unique);
+      REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+      sm2::index_t *ix = open_kind(db, s, cols, unique, relid++, tree);
+      bool nn[1] = {false};
+      for (int32_t v = 10; v <= 90; v += 10) {
+        sm2::datum_t d[1] = {sm2::datum_from_int32(v)};
+        const std::string row = sm2::id_key(static_cast<uint64_t>(v));
+        // A unique tree's insert alone has a check: no key is twice here.
+        REQUIRE((tree && unique
+                     ? sm2::idx_insert_unique(
+                           ix, d, nn, row, {}, {},
+                           [](std::string_view, std::string_view) { return 1; })
+                     : sm2::idx_insert(ix, d, nn, row, {}, {})) == 0);
+      }
+      sm2::datum_t at[1];
+      auto bound = [&](int32_t v, bool inclusive) {
+        at[0] = sm2::datum_from_int32(v);
+        return sm2::bound_t{at, nn, inclusive};
+      };
+      sm2::index_scan_t *scan = nullptr;
+      sm2::bound_t lo = bound(20, true);
+      REQUIRE(sm2::idx_scan(ix, &lo, nullptr, scan) == 0);
+      auto seek = [&](int32_t v, bool inclusive = true) {
+        bool widened = true;
+        int rc = sm2::idx_scan_seek(scan, bound(v, inclusive), &widened);
+        if (rc != 0) {
+          CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+          return false;
+        }
+        CHECK(!widened);
+        return true;
+      };
+      // The next entry's _id, or 0 at the end.
+      auto next = [&]() -> uint64_t {
+        uint64_t id = 0;
+        bool cut;
+        std::string_view value;
+        int rc = sm2::idx_scannxt(scan, id, cut, value);
+        REQUIRE(rc >= 0);
+        return rc == 0 ? id : 0;
+      };
+      CHECK(!seek(10));
+      CHECK(next() == 20);
+      CHECK(!seek(10));
+      CHECK(!seek(20));
+      CHECK(seek(20, false));
+      CHECK(next() == 30);
+      CHECK(seek(60));
+      CHECK(!seek(50));
+      CHECK(seek(60));
+      CHECK(next() == 60);
+      CHECK(!seek(50));
+      CHECK(next() == 70);
+      CHECK(seek(95));
+      CHECK(next() == 0);
+      CHECK(!seek(20));
+      CHECK(!seek(99));
+      CHECK(next() == 0);
+      if (tree) {
+        sm2::bound_t again = bound(20, true);
+        REQUIRE(sm2::idx_scan_rebound(scan, &again, nullptr) == 0);
+        CHECK(seek(30));
+        CHECK(next() == 30);
+      }
+      sm2::idx_scanend(scan);
+      REQUIRE(sm1::commit(s) == 0);
+      sm2::idx_close(ix);
+    }
+  }
+}
+
+TEST_CASE("an index cursor's seek says when its bound was cut") {
+  // Verify a seek to a text too long for a key sets widened, and skips
+  // no entry at or after it, in both kinds of index.
+  // 1. Insert "a", and three texts of 9,000 bytes that differ in the last,
+  //    so that their keys are cut to the same bytes.
+  // 2. Read "a". A seek to the second long text sets widened, and gives
+  //    the first too, as the cut bound is before all three.
+  // 3. With the first read, a seek to the third sets widened and leaves
+  //    the cursor where it is: the second and the third come.
+  // 4. With a cursor that has read the first and sought "c", a seek to the
+  //    third is a move back, and fails. It reads "c".
+  db_t db;
+  sm1::session_t *s = db.open();
+  const std::vector<sm2::key_column_t> cols = {
+      {&sm2::type_text, -1, nullptr, false, false}};
+  uint16_t relid = 1;
+  for (bool tree : {false, true}) {
+    CAPTURE(tree);
+    REQUIRE(sm1::begin(s, sm1::xctlevel_t::read_committed) == 0);
+    sm2::index_t *ix = open_kind(db, s, cols, false, relid++, tree);
+    bool nn[1] = {false};
+    std::vector<std::string> texts = {sm2::make_varlena("a")};
+    for (char c : {'1', '2', '3'}) {
+      texts.push_back(sm2::make_varlena(std::string(8999, 'b') + c));
+    }
+    texts.push_back(sm2::make_varlena("c"));
+    for (size_t i = 0; i < texts.size(); i++) {
+      sm2::datum_t d[1] = {sm2::datum_from_ptr(texts[i].data())};
+      REQUIRE(sm2::idx_insert(ix, d, nn, sm2::id_key(i + 1), {}, {}) == 0);
+    }
+    sm2::index_scan_t *scan = nullptr;
+    REQUIRE(sm2::idx_scan(ix, nullptr, nullptr, scan) == 0);
+    uint64_t id;
+    bool cut;
+    std::string_view value;
+    REQUIRE(sm2::idx_scannxt(scan, id, cut, value) == 0);
+    CHECK(id == 1);
+    bool widened = false;
+    sm2::datum_t at[1] = {sm2::datum_from_ptr(texts[2].data())};
+    REQUIRE(sm2::idx_scan_seek(scan, sm2::bound_t{at, nn, true}, &widened) ==
+            0);
+    CHECK(widened);
+    REQUIRE(sm2::idx_scannxt(scan, id, cut, value) == 0);
+    CHECK(id == 2);
+    CHECK(cut);
+    widened = false;
+    at[0] = sm2::datum_from_ptr(texts[3].data());
+    REQUIRE_MESSAGE(
+        sm2::idx_scan_seek(scan, sm2::bound_t{at, nn, true}, &widened) == 0,
+        sm1::errmsg());
+    CHECK(widened);
+    REQUIRE(sm2::idx_scannxt(scan, id, cut, value) == 0);
+    CHECK(id == 3);
+    REQUIRE(sm2::idx_scannxt(scan, id, cut, value) == 0);
+    CHECK(id == 4);
+    sm2::idx_scanend(scan);
+    REQUIRE(sm2::idx_scan(ix, nullptr, nullptr, scan) == 0);
+    REQUIRE(sm2::idx_scannxt(scan, id, cut, value) == 0);
+    REQUIRE(sm2::idx_scannxt(scan, id, cut, value) == 0);
+    CHECK(id == 2);
+    at[0] = sm2::datum_from_ptr(texts[4].data());
+    REQUIRE(sm2::idx_scan_seek(scan, sm2::bound_t{at, nn, true}, &widened) ==
+            0);
+    CHECK(!widened);
+    at[0] = sm2::datum_from_ptr(texts[3].data());
+    CHECK(sm2::idx_scan_seek(scan, sm2::bound_t{at, nn, true}) == -1);
+    CHECK(sm1::errnum() == sm1::SM_ERR_INVALID);
+    REQUIRE(sm2::idx_scannxt(scan, id, cut, value) == 0);
+    CHECK(id == 5);
+    sm2::idx_scanend(scan);
+    REQUIRE(sm1::commit(s) == 0);
+    sm2::idx_close(ix);
+  }
+}
+
 TEST_CASE("tree index: an entry stays, outside the transaction") {
   // Verify what a tree does apart from sm1's entries.
   // 1. Insert an entry in a transaction and abort it: the entry is

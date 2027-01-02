@@ -3974,6 +3974,26 @@ static Janet cfun_cursor_next(int32_t argc, Janet *argv) {
                             val_len, entry, "cursor-next");
 }
 
+/* (cursor-seek c :ge lo) or (cursor-seek c :gt lo) */
+static Janet cfun_cursor_seek(int32_t argc, Janet *argv) {
+  janet_fixarity(argc, 3);
+  session_ctx_t *s = require_session();
+  cursor_t *c = need_cursor(s, argv, 0, "cursor-seek");
+  std::string kw = identifier_of(argv[1]);
+  if (kw != "ge" && kw != "gt") {
+    janet_panicf("cursor-seek: :ge or :gt, not %v", argv[1]);
+  }
+  row_values_t vals(0);
+  key_values_of(c->table.get(), c->idef, argv[2], vals, "cursor-seek");
+  const sm_bound_t lo = {vals.values.data(), vals.isnull.get(),
+                         vals.values.size(), kw == "ge"};
+  bool widened = false;
+  if (sm_idx_scan_seek(c->scan, &lo, &widened) != 0) {
+    panic_sm_error("cursor-seek sm_idx_scan_seek");
+  }
+  return janet_wrap_boolean(widened);
+}
+
 /* (cursor-close c) */
 static Janet cfun_cursor_close(int32_t argc, Janet *argv) {
   janet_fixarity(argc, 1);
@@ -4246,6 +4266,9 @@ static const JanetReg s_rel_cfuns[] = {
     {"_idx-open", cfun_idx_open, "internal"},
     {"cursor-next", cfun_cursor_next,
      "(cursor-next c) -- the cursor's next index entry, or nil at its end"},
+    {"cursor-seek", cfun_cursor_seek,
+     "(cursor-seek c :ge|:gt lo) -- move the cursor forward; true if lo was "
+     "cut"},
     {"cursor-close", cfun_cursor_close, "(cursor-close c) -- close the cursor"},
 
     {"sm:errnum", cfun_sm_errnum, "(sm:errnum) -- last error code"},

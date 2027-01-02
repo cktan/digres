@@ -1554,12 +1554,14 @@ int sm_idx_scannxt(sm_idx_scan_t *scan, uint64_t *id, bool *cut,
 }
 
 /* Move an index cursor forward to lo. */
-int sm_idx_scan_seek(sm_idx_scan_t *scan, const sm_bound_t *lo) {
+int sm_idx_scan_seek(sm_idx_scan_t *scan, const sm_bound_t *lo, bool *widened) {
   return guard(nullptr, [&] {
-    if (!lo || bad_bound(lo)) {
-      return null_arg("sm_idx_scan_seek", !lo ? "lo" : "lo's prefix or isnull");
+    if (!scan || !lo || bad_bound(lo)) {
+      return null_arg("sm_idx_scan_seek", !scan ? "scan"
+                                          : !lo ? "lo"
+                                                : "lo's prefix or isnull");
     }
-    return sm2::idx_scan_seek(idx_scan_of(scan), bound_of(*lo));
+    return sm2::idx_scan_seek(idx_scan_of(scan), bound_of(*lo), widened);
   });
 }
 

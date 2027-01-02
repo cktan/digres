@@ -65,6 +65,8 @@ struct sm2::index_scan_t {
   const index_t *index = nullptr;
   std::string_view key; /* the last entry's sm1 key, sm1's to keep */
   bool cut = false;     /* the last entry's cut flag */
+  bool ended = false;   /* it has given the end: no seek moves it */
+  std::string sought;   /* the last seek's bound, empty before one */
   uint64_t id = 0;      /* the last entry's row's _id, 0 if keyed */
   /*
    * An LSM Index's: the last entry's value, sm1's to keep, and its
@@ -1099,6 +1101,8 @@ int idx_scannxt(index_scan_t *scan, uint64_t &id, bool &cut,
   std::string_view key;
   int rc = sm1::scannxt(scan->scan, key, value);
   if (rc != 0) {
+    scan->key = {};
+    scan->ended = 1 == rc;
     return rc;
   }
   scan->key = key;
@@ -1160,6 +1164,10 @@ int idx_scan_rebound(index_scan_t *scan, const bound_t *lo, const bound_t *hi,
   }
   tree::cursor_rebound(*scan->cursor, &start, true, end ? &*end : nullptr,
                        false);
+  // No entry of the old range holds a seek of the new one back.
+  scan->key = {};
+  scan->ended = false;
+  scan->sought.clear();
   if (widened) {
     *widened = wide;
   }
@@ -1175,6 +1183,8 @@ int idx_scan_entry(index_scan_t *scan, uint64_t &id, bool &cut,
   std::string_view key, value;
   int rc = tree::cursor_next(*scan->cursor, key, value);
   if (rc != 0) {
+    scan->key = {};
+    scan->ended = 1 == rc;
     return rc;
   }
   if (3 != value.size()) {
@@ -1338,18 +1348,58 @@ int idx_entry_cols(const index_t *ix, std::string_view key, bool cut,
   return 0;
 }
 
-/* Move a cursor forward to lower bound lo. */
-int idx_scan_seek(index_scan_t *scan, const bound_t &lo) {
+/*
+ * Move a cursor forward to lower bound lo; see sm2.h.
+ * 1. Refuse a cursor that has given its end. An LSM Index's may have
+ *    passed entries it does not see there, so it cannot tell a move back.
+ * 2. Encode lo.
+ * 3. Refuse a lo before the last seek's.
+ * 4. A lo cut to what the last entry's key begins with may be past that
+ *    entry: the cursor stays, as its next entry is the first that may be
+ *    at or after lo.
+ * 5. Refuse a lo not past the last entry, or before the cursor's start.
+ *    sm1 checks an LSM Index's start. A tree's `from` is never before its
+ *    start, where the range it told SSI of begins.
+ * 6. Move.
+ */
+int idx_scan_seek(index_scan_t *scan, const bound_t &lo, bool *widened) {
+  // 1.
+  if (scan->ended) {
+    return sm1::seterr(sm1::SM_ERR_INVALID,
+                       "index: a seek of a cursor at its end");
+  }
+  // 2.
   std::string start;
   bool wide = false;
   if (lower_key(scan->index, lo, start, wide) != 0) {
     return -1;
   }
-  if (scan->cursor) {
-    tree::cursor_seek(*scan->cursor, start, true);
+  // 3. and 4.
+  bool back = start < scan->sought;
+  if (!back && wide && scan->key.starts_with(start)) {
+    if (widened) {
+      *widened = true;
+    }
     return 0;
   }
-  return sm1::scan_seek(scan->scan, start, 1);
+  // 5.
+  back |= !scan->key.empty() && start <= scan->key;
+  back |= scan->cursor && start < scan->cursor->from;
+  if (back) {
+    return sm1::seterr(sm1::SM_ERR_INVALID,
+                       "index: a seek moves a cursor forward only");
+  }
+  // 6.
+  if (scan->cursor) {
+    tree::cursor_seek(*scan->cursor, start, true);
+  } else if (sm1::scan_seek(scan->scan, start, 1) != 0) {
+    return -1;
+  }
+  scan->sought = std::move(start);
+  if (widened) {
+    *widened = wide;
+  }
+  return 0;
 }
 
 /* Close a cursor; nullptr is a no-op. */

@@ -985,11 +985,15 @@ int sm_idx_scannxt(sm_idx_scan_t* scan, uint64_t* id, bool* cut,
                    const void** value, size_t* len);
 
 /*
- * Move the cursor forward to the first entry at or after lo. Moving
- * back fails on an LSM index; a tree's cursor does not check. A lo
- * cut to fit may give entries before it: recheck what it gives.
+ * Move the cursor forward to the first entry at or after lo.
+ * SM_ERR_INVALID, with the cursor left where it is, for a lo before
+ * the cursor's start or its last seek's lo, for one that is not past
+ * the last entry sm_idx_scannxt returned, and once that has returned
+ * 1. A lo too long to encode gives entries before it too, and
+ * *widened, if widened is not NULL, says so: recheck what it gives.
  */
-int sm_idx_scan_seek(sm_idx_scan_t* scan, const sm_bound_t* lo);
+int sm_idx_scan_seek(sm_idx_scan_t* scan, const sm_bound_t* lo,
+                     bool* widened);
 
 /*
  * The key columns of the entry sm_idx_scannxt last returned, into
