@@ -71,6 +71,25 @@ TEST_CASE("a duplicate key's record lasts until the next error") {
   CHECK(sm0::errdup().row.empty());
 }
 
+TEST_CASE("the column of a refused NULL lasts until the next error") {
+  // Verify setattnum() annotates the error just set, and only it.
+  // 1. Set a NOT NULL error: it knows no column. Record one, and read it.
+  // 2. Set another error, by each setter, or clear the state: it is gone.
+  sm0::seterr(sm0::SM_ERR_NOTNULL, "a null");
+  CHECK(sm0::errattnum() == -1);
+  sm0::setattnum(0);
+  CHECK(sm0::errattnum() == 0);
+
+  sm0::seterr(sm0::SM_ERR_IO, "disk");
+  CHECK(sm0::errattnum() == -1);
+  sm0::setattnum(3);
+  sm0::set_error(sm0::SM_ERR_IO, "{}", "disk");
+  CHECK(sm0::errattnum() == -1);
+  sm0::setattnum(3);
+  sm0::reseterr();
+  CHECK(sm0::errattnum() == -1);
+}
+
 TEST_CASE("a message too long for the buffer is cut short") {
   // Verify both setters truncate rather than overrun.
   // 1. Set a message far longer than the buffer with seterr.

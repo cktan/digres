@@ -35,8 +35,7 @@ These costs need measurement before a change to a hot path.
 ## API
 
 - Unify row identifiers and return codes.
-- Let an index key name a collation. Expose the column in a
-  `NOT NULL` error separately from the message.
+- Let an index key name a collation.
 
 ## Missing tests
 

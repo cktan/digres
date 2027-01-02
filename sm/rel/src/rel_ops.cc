@@ -4026,6 +4026,13 @@ static Janet cfun_sm_errmsg(int32_t argc, Janet *argv) {
   return janet_cstringv(sm_errmsg());
 }
 
+/* (sm:errattnum) */
+static Janet cfun_sm_errattnum(int32_t argc, Janet *argv) {
+  janet_fixarity(argc, 0);
+  (void)argv;
+  return janet_wrap_integer(sm_errattnum());
+}
+
 /* (sm:retryable) */
 static Janet cfun_sm_retryable(int32_t argc, Janet *argv) {
   (void)argc;
@@ -4273,6 +4280,8 @@ static const JanetReg s_rel_cfuns[] = {
     {"cursor-close", cfun_cursor_close, "(cursor-close c) -- close the cursor"},
 
     {"sm:errnum", cfun_sm_errnum, "(sm:errnum) -- last error code"},
+    {"sm:errattnum", cfun_sm_errattnum,
+     "(sm:errattnum) -- the column the last error refused a null in, or -1"},
     {"sm:errname", cfun_sm_errname, "(sm:errname) -- last error name"},
     {"sm:errmsg", cfun_sm_errmsg, "(sm:errmsg) -- last error message"},
     {"sm:retryable", cfun_sm_retryable,

@@ -1,0 +1,88 @@
+# test_null_column.rel -- a write that puts a null in a NOT NULL column says
+# which column, apart from the message, whatever the table's storage
+# (ISSUE.md 7.7).
+#
+# 1. Make a row store table and a column store table of four columns,
+#    the second and the fourth NOT NULL, with 20 rows each. Seal the
+#    first 10 rows of the column store table into a row group.
+# 2. Insert, load and update, by _id, a row with a null in the second,
+#    in the fourth, and in both: ERR_NOTNULL, and the column is 1, 3
+#    and 1. One with a null in the third is written.
+# 3. The same of an update of a sealed row by its place.
+# 4. Another error, and a reset, leave no column: -1. So does
+#    set-not-null on a column that holds a null, as it names the column.
+
+(def test-dir (string (or (os/getenv "REL_TMP") "/tmp")
+                      "/sm_rel_test_null_column"))
+(rm-rf test-dir)
+(env-init test-dir)
+(env-attach test-dir)
+(db-create "nndb")
+(db-open "nndb")
+(set-rg-rows 10)
+
+# 1. Two tables.
+(begin :rc)
+    (table-create r
+      (columns (a :int4) (b :int4 :not-null) (c :text) (d :text :not-null)))
+    (table-create cs
+      (columns (a :int4) (b :int4 :not-null) (c :text) (d :text :not-null))
+      :column-store)
+(commit)
+(def ids @{})
+(begin :rc)
+    (each t ['r 'cs]
+      (put ids t (map (fn [i] (_insert t [i i "c" "d"])) (range 20))))
+(commit)
+(seal-wait)
+(begin :rc)
+    (def place (place-of cs (first (ids 'cs))))
+(abort)
+(assert-eq (< 0 (first place)) true)
+
+# Each row refused, with the column it is refused for.
+(def bad [[[1 nil "x" "y"] 1] [[1 2 "x" nil] 3] [[nil nil nil nil] 1]])
+
+# Run write on each bad row, in a transaction of its own.
+(defn refuses [write]
+  (each [row column] bad
+    (begin :rc)
+    (sm:reseterr)
+    (assert-err :err-notnull (write row))
+    (assert-eq (sm:errattnum) column)
+    (abort)))
+
+# 2. Each write, by _id.
+(each t ['r 'cs]
+  (refuses (fn [row] (_insert t row)))
+  (refuses (fn [row] (_load t [row])))
+  (refuses (fn [row] (_update t (last (ids t)) row)))
+  (begin :rc)
+  (_insert t [1 2 nil "y"])
+  (commit))
+
+# 3. A sealed row, by its place.
+(refuses (fn [row] (_update-at 'cs place (first (ids 'cs)) row)))
+
+# 4. No column.
+(begin :rc)
+    (assert-err :err-notnull (insert r [1 nil "x" "y"]))
+    (assert-eq (sm:errattnum) 1)
+    (sm:reseterr)
+    (assert-eq (sm:errattnum) -1)
+(abort)
+(begin :rc)
+    (assert-err :err-notnull (insert r [1 nil "x" "y"]))
+    # The refused insert aborted the transaction.
+    (assert-err :err-notrans (insert r [1 2 "x" "y"]))
+    (assert-eq (sm:errattnum) -1)
+(abort)
+(begin :rc)
+    (assert-err :err-notnull (set-not-null r c))
+    (assert-eq (sm:errattnum) -1)
+(abort)
+
+(db-close)
+(env-detach :force true)
+(rm-rf test-dir)
+(print "test_null_column.rel: PASSED")

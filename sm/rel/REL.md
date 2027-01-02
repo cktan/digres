@@ -1213,6 +1213,16 @@ Returns the descriptive error message string.
 (def msg (sm:errmsg))
 ```
 
+### `(sm:errattnum)`
+Returns the 0-based place of the column that the last error,
+`ERR_NOTNULL` of a write, found a null in, dropped columns
+counted. It is -1 after any other error.
+
+```janet
+(assert-err :err-notnull (insert users [nil "x"]))
+(assert-eq (sm:errattnum) 0)
+```
+
 ### `(sm:retryable)`
 Returns `true` if the last error is retryable under transaction
 conflict rules (such as `SM_ERR_UPDATED` or `SM_ERR_CONFLICT`).

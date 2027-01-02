@@ -494,6 +494,9 @@ int sm_errdup(uint64_t *index, std::string *row) {
   return d.row.empty() ? 0 : 1;
 }
 
+/* The column the thread's last error, a NULL refused, names. */
+int32_t sm_errattnum(void) { return sm1::errattnum(); }
+
 /*
  * Install fn as the log hook, through log_trampoline. Each hook
  * installed is kept for the life of the process, since a thread

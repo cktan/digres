@@ -111,6 +111,20 @@ const dupkey_t &errdup();
 void setdup(const dupkey_t &d);
 
 /*
+ * The column of its table that the calling thread's last error, an
+ * SM_ERR_NOTNULL, found a NULL in, from 0: -1 unless setattnum() was
+ * called after the error was set. Valid until the thread's next error.
+ */
+int32_t errattnum();
+
+/*
+ * Record the column attnum with the calling thread's error, the
+ * SM_ERR_NOTNULL just set. Setting the next error, or reseterr(),
+ * clears it.
+ */
+void setattnum(int32_t attnum);
+
+/*
  * The name of the current error code, without its SM_ prefix:
  * "ERR_UPDATED" for SM_ERR_UPDATED, "OK" for SM_OK. Static and
  * never NULL.

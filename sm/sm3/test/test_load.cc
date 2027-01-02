@@ -277,7 +277,7 @@ TEST_CASE("a load checks each row as an insert does, and unique keys at its "
           "close") {
   // Verify what a load refuses, and when.
   // 1. A row with NULL in a NOT NULL column fails its add with
-  //    SM_ERR_NOTNULL.
+  //    SM_ERR_NOTNULL, and the column in errattnum().
   // 2. Two rows with one id are both taken, and the close fails
   //    with SM_ERR_DUPKEY, as a batch and as files.
   // 3. After the abort the table is empty, and loads again.
@@ -291,6 +291,7 @@ TEST_CASE("a load checks each row as an insert does, and unique keys at its "
     uint64_t rowno = 0;
     CHECK(sm3::tbl_load_add(l, bad.d(), bad.null(), rowno) == -1);
     CHECK(sm1::errnum() == sm1::SM_ERR_NOTNULL);
+    CHECK(sm1::errattnum() == 1);
     add_rows(l, 1, 20);
     add_rows(l, 7, 7);
     CHECK(sm3::tbl_load_close(l) == -1);

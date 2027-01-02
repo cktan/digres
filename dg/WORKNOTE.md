@@ -15438,3 +15438,13 @@ measures of the moves into ty, steps 458 to 464.
   is set. `pgregress` counts its servers from 0, and the TLS
   server is at 5.
 - **Test**: `test/free_port.sh`, now on a range of its own.
+
+## 578. sm's settings go to `sm_attach()`
+
+- **Was**: `datadir_load()` attached the storage, and then set
+  TOAST and the evaluator of index expressions by calls of their
+  own (ISSUE.md 7.2).
+- **Now**: both are in the `sm_attach_options_t` that it gives
+  `sm_attach()`. `smstore_set_index_evaluator()` fills in the
+  evaluator.
+- **Test**: none new; every server of the tests starts so.

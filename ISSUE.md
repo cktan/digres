@@ -11056,14 +11056,25 @@ order and uniqueness before and after reopening the catalog.
 
 ### 7.7 sm gives the NOT NULL column only in the error text
 
-**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-02 (was an open proposal).**
+[SM_REPORT.md](SM_REPORT.md), `485813cb`. `need_not_null()` named
+the column in the message alone, so a host had to parse it.
 
-`need_not_null()` names the column in the message. A host must
-parse that text to identify the column. For duplicate keys,
-`sm_errdup()` already gives the host structured data.
+**Fix.** `sm_errattnum()` gives the column's 0-based place, as
+`sm_errdup()` gives a duplicate key's index. It is set on an
+insert, an update and a bulk load. Of several such nulls in a
+row, it is the first. After any other error it is -1.
 
-**What closes it.** Expose the column separately on insert and
-update. Test a table with several required columns.
+A call that changes a column, as `sm_cat_set_not_null()`, leaves
+it at -1: the caller named the column.
+
+digres does not call it: its executor refuses the null before sm
+sees the row, with PostgreSQL's message.
+
+**Tests.** `test_null_column.rel` writes to a row store and a
+column store table with two required columns. `test_ddl.cc` drops
+a column before the one refused, and `test_load.cc` and
+`test_error.cc` check the value too.
 
 ### 7.8 sm cannot interrupt a long checkpoint or compaction
 

@@ -149,6 +149,15 @@ int sm_seterr(sm_errnum_t code, const char* msg);
  */
 int sm_errdup(uint64_t* index, std::string* row = nullptr);
 
+/*
+ * The NOT NULL column that the calling thread's last error,
+ * SM_ERR_NOTNULL of a write of a row, found a NULL in: its 0-based
+ * place, dropped columns counted, the first if the row has several.
+ * -1 after any other error, and after one of a call that names the
+ * column itself, as sm_cat_set_not_null().
+ */
+int32_t sm_errattnum(void);
+
 /* ---- the log hook ---- */
 
 enum sm_loglevel_t {

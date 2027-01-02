@@ -155,6 +155,8 @@ int         seterr(errnum_t code, std::string_view msg);
 void        reseterr();
 const dupkey_t& errdup();
 void        setdup(const dupkey_t& d);
+int32_t     errattnum();
+void        setattnum(int32_t attnum);
 ```
 
 `sm1::errnum()` and `sm1::errmsg()` report the last error
@@ -193,6 +195,11 @@ row by it to say the key. `sm1::setdup(d)` records it
 with the error just set, and a level above may call it again
 to add what it knows; setting the next error, or
 `reseterr()`, clears it. In C it is `sm_errdup()`.
+
+`sm1::errattnum()` is the column, from 0, that an
+`SM_ERR_NOTNULL` found a NULL in, or -1 if the level that raised
+it did not say. That level records it with `sm1::setattnum()`,
+and it is cleared as `errdup()` is. In C it is `sm_errattnum()`.
 
 #### Retryable errors
 

@@ -189,6 +189,7 @@
 (begin :rc)
     (assert-err :err-notnull (insert strict [nil "x"]))
     (assert-eq (sm:retryable) false)
+    (assert-eq (sm:errattnum) 0)
 (abort)
 (begin :rc)
     (assert-err :err-notnull (update strict rs [nil "x"]))

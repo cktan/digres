@@ -169,15 +169,18 @@ int need_writable(const sm3::table_t *t) {
 /*
  * Fail with SM_ERR_NOTNULL if the row of t has a NULL in a column
  * declared NOT NULL: the one constraint sm3 enforces, before the
- * row is written, so nothing is half done (../INDEXBUILD.md §2).
+ * row is written, so nothing is half done (../INDEXBUILD.md §2). The
+ * first such column is in sm1::errattnum().
  */
 int need_not_null(const sm3::table_t *t, std::span<const bool> isnull) {
   const std::vector<sm3::column_def_t> &cols = t->def->columns;
   for (size_t i = 0; i < cols.size() && i < isnull.size(); i++) {
     if (cols[i].not_null && isnull[i]) {
-      return sm1::seterr(sm1::SM_ERR_NOTNULL,
-                         "null value in column " + cols[i].name + " of " +
-                             t->def->name + ", which is NOT NULL");
+      sm1::seterr(sm1::SM_ERR_NOTNULL, "null value in column " + cols[i].name +
+                                           " of " + t->def->name +
+                                           ", which is NOT NULL");
+      sm1::setattnum(static_cast<int32_t>(i));
+      return -1;
     }
   }
   return 0;

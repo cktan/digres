@@ -817,6 +817,34 @@ TEST_CASE("a dropped index comes back whole from a rollback of any size") {
   sm3::cat_close(cat);
 }
 
+TEST_CASE("a refused null's column counts the columns dropped before it") {
+  // Verify errattnum() is a column's place in the table's definition, by
+  // which a host finds it, after a column before it is dropped.
+  // 1. Make t (a NOT NULL, b), add c NOT NULL, and drop a.
+  // 2. Insert a row with a null in c: the column is 2, not 1.
+  cat_db_t db;
+  db.begin();
+  uint64_t t = make_t(db);
+  REQUIRE_MESSAGE(sm3::add_column(db.ss, t,
+                                  {"c", sm2::type_int4.code, -1, true},
+                                  std::nullopt) == 0,
+                  sm1::errmsg());
+  REQUIRE_MESSAGE(sm3::drop_column(db.ss, t, "a") == 0, sm1::errmsg());
+  db.commit();
+
+  db.begin();
+  sm3::table_t *x = nullptr;
+  REQUIRE(sm3::tbl_open(db.ss, t, sm1::SM_LOCKMODE_IX, x) == 0);
+  sm2::datum_t d[3] = {0, 0, 0};
+  bool n[3] = {true, true, true};
+  uint64_t id = 0;
+  CHECK(sm3::tbl_insert(x, d, n, id) == -1);
+  CHECK(sm1::errnum() == sm1::SM_ERR_NOTNULL);
+  CHECK(sm1::errattnum() == 2);
+  sm3::tbl_close(x);
+  REQUIRE(sm3::abort(db.ss) == 0);
+}
+
 TEST_CASE("a NOT NULL column is added to a table whose rows are deleted") {
   // Verify add_column of a NOT NULL column with no missing value counts
   // live rows as of now, not the versions a deleted row leaves

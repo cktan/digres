@@ -23,7 +23,7 @@ The count is the number of entries.
 | [How a host uses sm.h](#how-a-host-uses-smh) | The order of calls, and a first program | 0 |
 | [Conventions](#conventions) | Rules for every entry: return values, error state, handles, memory, threads | 0 |
 | [Build](#build) | The flags the library was built with | 1 |
-| [Errors](#errors) | Read, keep and set the thread's error state | 7 |
+| [Errors](#errors) | Read, keep and set the thread's error state | 8 |
 | [The log hook](#the-log-hook) | Receive the log lines of the stack | 1 |
 | [Home directories and databases](#home-directories-and-databases) | Make, attach and detach a home; make, list, open and close a database | 11 |
 | [Transactions](#transactions) | Transactions, statements, pins, lock waits, savepoints | 24 |
@@ -346,8 +346,8 @@ string if sm0, sm1, sm2, sm3 and the wrapper agree, such as `-O3
 and whether the work can be tried again. `sm_errnum` gives the
 code, `sm_errmsg` the text, and `sm_retryable` says if a new
 transaction may succeed. `sm_errdup` says which index a
-`SM_ERR_DUPKEY` met. `sm_seterr` lets the host record an error of
-its own.
+`SM_ERR_DUPKEY` met, and `sm_errattnum` which column a NULL was
+refused in. `sm_seterr` lets the host record an error of its own.
 
 The error state is level 0's, thread-local
 ([`sm0/README.md`](sm0/README.md),
@@ -396,7 +396,7 @@ void sm_reseterr(void);
 ```
 
 Clears the thread's error to `SM_OK` and "no error", and clears
-what `sm_errdup` reports.
+what `sm_errdup` and `sm_errattnum` report.
 
 ### `sm_seterr`
 
@@ -426,6 +426,22 @@ Says where the thread's last error, `SM_ERR_DUPKEY`, met its key
 
 Returns 1 with a row key, else 0. After any other error, `*index`
 is 0 and the row key is empty.
+
+### `sm_errattnum`
+
+```cpp
+int32_t sm_errattnum(void);
+```
+
+Returns the 0-based place, among the table's columns, of the NOT
+NULL column that the thread's last error, `SM_ERR_NOTNULL`, found
+a NULL in. Dropped columns count, as in `sm_table_def_t`. If the
+row has more than one such NULL, it is the first column's.
+
+Each write of a row gives it: an insert, an update, and a row
+handed to a bulk load. After any other error it is -1, and so
+after the `SM_ERR_NOTNULL` of a call that changes a column, such
+as `sm_cat_set_not_null`: the caller named that column.
 
 ## The log hook
 
@@ -2532,8 +2548,8 @@ for each write:
 - `n` must be the table's column count, dropped columns included,
   or the call fails with `SM_ERR_INVALID`.
 - A table not opened to write fails with `SM_ERR_INVALID`, and a
-  NULL in a NOT NULL column with `SM_ERR_NOTNULL`. Both come
-  before anything is written.
+  NULL in a NOT NULL column with `SM_ERR_NOTNULL`, with the
+  column in `sm_errattnum`. Both come before anything is written.
 - `SM_ERR_UPDATED` comes from the heap write, the first step, and
   needs no rollback.
 - A key a unique index holds already is `SM_ERR_DUPKEY`, with the

@@ -118,6 +118,8 @@ using sm0::reseterr;
 using sm0::dupkey_t;
 using sm0::errdup;
 using sm0::setdup;
+using sm0::errattnum;
+using sm0::setattnum;
 using sm0::errname;
 using sm0::loglevel_t;
 using sm0::log_fn;
