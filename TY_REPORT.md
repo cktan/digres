@@ -22,8 +22,6 @@ Nothing is left: the last were issues 7.19 and 7.20.
 
 ## Missing tests
 
-- Keep the SQL comparisons with PostgreSQL and between the row
-  and column stores. Run them nightly and record the seed.
 - Test concurrent time zone lookups while another thread uses
   a zone it found earlier.
 - Check every error name through `TY_ERR_LAST`. Test allocation

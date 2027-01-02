@@ -4457,6 +4457,26 @@ projection does no more work than before.
 and a text key twice, with and without a join. `sqldiff.py` makes
 such queries at random.
 
+### 1.139 dg: `upper()`, `lower()` and `initcap()` change ASCII letters alone
+
+**Open (P3), found by `sqldiff.py` (issue 8.10).** `digres --init
+--help` says of `--locale`: "C or C.UTF-8; both mean byte-order
+collation with Unicode case rules (the default)". The case rules
+are ASCII's:
+
+| | digres | PostgreSQL 18, `C` | PostgreSQL 18, builtin `C.UTF-8` |
+| --- | --- | --- | --- |
+| `upper('été')` | `éTé` | `éTé` | `ÉTÉ` |
+| `initcap('été')` | `éTé` | `éTé` | `Été` |
+| `'é' ~ '\w'` | false | false | true |
+
+`COLLATE "pg_c_utf8"` gives the results of the last column.
+
+**What closes it.** Decide which is right. Either the help says
+"ASCII case rules", and `C.UTF-8` is refused or warned of, or the
+default locale of a database becomes the builtin `C.UTF-8`. The
+second changes the results of a data directory made before.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.
@@ -11764,14 +11784,41 @@ removal.
 
 ### 8.10 ty needs repeatable SQL comparisons in the nightly run
 
-**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** The review of ty compared digres with
+PostgreSQL, and its row store with its column store, by scripts
+that were not kept.
 
-The original review compared digres with PostgreSQL and compared
-row and column stores. The scripts are absent from `nightly.sh`.
+[`sqldiff.py`](dg/test/sqldiff.py) makes both comparisons, and is
+the job `sqldiff` of `nightly.sh`. It runs random queries on
+PostgreSQL 18, on a row store table and on a column store table,
+all with the same rows.
 
-**What closes it.** Keep both comparisons in the repository. Vary
-the seed nightly. Include constants, `CASE`, nulls and errors.
-Record the seed, SQL and expected differences for replay.
+- **The queries** have an expression for each type that digres
+  stores: operators, functions, casts, constants, `CASE`, nulls
+  and aggregates. About a third of them can fail. One that fails
+  is run again for a few rows, one at a time, and its SQLSTATE
+  is compared.
+- **The seed** is the date, so each night has another. Query `K`
+  depends on the seed and `K` alone. `sqldiff.py --seed S --only
+  K` makes it again.
+- **The record**: the log has the seed and each difference. The
+  work directory has the SQL of the tables and of the queries,
+  the differences, and those that are expected, each with its
+  reason.
+- **What is expected** is in two functions of the script: the
+  digits of a quotient or of a deviation, no NaN and no infinity
+  in `numeric`, the rounding of a sum of floats, and which of
+  some equal values is given.
+
+It found issues 1.138 and 1.139. Each of six faults put in digres
+on purpose was found in a run of 1,500 or 4,000 queries: two in
+the zone map, one in `interval * f`, one in `left()`, one in
+`count(x)`, and issue 1.138. The nightly job runs 20,000.
+
+**Not covered**: joins, subqueries and window functions. Random
+factors of an interval are left out. On ARM, GCC fuses the
+multiply and the add of PostgreSQL's `interval_mul()`. This moves
+some results by a microsecond.
 
 ### 8.11 ty needs independent checks of decimal results
 

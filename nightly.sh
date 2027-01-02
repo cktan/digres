@@ -85,6 +85,10 @@ job slt 30 'make -C dg -j4 slt'
 job slt-corpus 60 'make -C dg -j4 slt-corpus'
 job sq-corpus 20 'make -C sq -j4 corpus-test'
 job leaks 30 'make -C dg -j4 leaks'
+# Random queries, each night from another seed: on PostgreSQL 18, and on a
+# row store and a column store table of digres.
+job sqldiff 30 'make -C dg -j4 all
+  dg/test/sqldiff.py --count 20000'
 
 cd "$(dirname "$0")" || exit 2
 ref=
@@ -165,7 +169,7 @@ say "$(date '+%F %T'), $(uname -nm), $(nproc) cores; logs in $run"
 # Run the job in a process group of its own, which timeout stops whole.
 # What it leaves is moved into the run's directory if it fails.
 run_job() {
-  local name=$1 log=$run/$1.log start=$SECONDS status result d
+  local name=$1 log=$run/$1.log start=$SECONDS status result d seed
   export TMPDIR=$run/$name.data/tmp
   mkdir -p "$TMPDIR"
   # What the job before left, so that a failure keeps its own data alone.
@@ -186,6 +190,8 @@ run_job() {
     result=PASSED
   fi
   say "$(printf '%-14s %-9s %5d s' "$name" "$result" $((SECONDS - start)))"
+  # The seed of a job that has one, without which a failure is not repeated.
+  seed=$(grep -m 1 -oE '^[a-z_]+: seed [^ ,]+' "$log") && say "  $seed"
   if [ "$result" = PASSED ]; then
     rm -rf "$run/$name.data"
     return 0
