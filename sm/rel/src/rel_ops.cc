@@ -684,23 +684,29 @@ static Janet cfun_abort_prepared(int32_t argc, Janet *argv) {
 
 /*
  * The table name's oid, as a search path of the session's temporary
- * tables and then public finds it: 0, 1 if there is none, or -1.
+ * tables and then public finds it: 0, with found, or -1.
  */
-int rel_table_oid(session_ctx_t *s, const std::string &name, uint64_t *oid) {
-  int rc = sm_cat_table_oid(s->session, SM_NSP_TEMP, name.c_str(), oid);
-  return rc == 1
-             ? sm_cat_table_oid(s->session, SM_NSP_PUBLIC, name.c_str(), oid)
-             : rc;
+int rel_table_oid(session_ctx_t *s, const std::string &name, uint64_t *oid,
+                  bool &found) {
+  if (sm_cat_table_oid(s->session, SM_NSP_TEMP, name.c_str(), oid, found) !=
+      0) {
+    return -1;
+  }
+  return found ? 0
+               : sm_cat_table_oid(s->session, SM_NSP_PUBLIC, name.c_str(), oid,
+                                  found);
 }
 
 /* The index name and its table, found as rel_table_oid finds a table. */
 int rel_index_oid(session_ctx_t *s, const std::string &name, uint64_t *table,
-                  uint64_t *index) {
-  int rc =
-      sm_cat_index_oid(s->session, SM_NSP_TEMP, name.c_str(), table, index);
-  return rc == 1 ? sm_cat_index_oid(s->session, SM_NSP_PUBLIC, name.c_str(),
-                                    table, index)
-                 : rc;
+                  uint64_t *index, bool &found) {
+  if (sm_cat_index_oid(s->session, SM_NSP_TEMP, name.c_str(), table, index,
+                       found) != 0) {
+    return -1;
+  }
+  return found ? 0
+               : sm_cat_index_oid(s->session, SM_NSP_PUBLIC, name.c_str(),
+                                  table, index, found);
 }
 
 /*
@@ -816,7 +822,11 @@ static Janet table_create(int32_t argc, Janet *argv, bool temp) {
       janet_panicf("%s: :namespace takes a name", op);
     }
     std::string nsp = identifier_of(clauses[i + 1]);
-    if (sm_cat_namespace_oid(s->session, nsp.c_str(), &nspoid) != 0) {
+    bool found = false;
+    if (sm_cat_namespace_oid(s->session, nsp.c_str(), &nspoid, found) != 0) {
+      panic_sm_error(op);
+    }
+    if (!found) {
       janet_panicf("%s: namespace '%s' does not exist", op, nsp.c_str());
     }
   }
@@ -1168,8 +1178,9 @@ static Janet cfun_table_drop(int32_t argc, Janet *argv) {
   std::string tbl_name = identifier_of(argv[0]);
 
   uint64_t oid = 0;
-  int rc = rel_table_oid(s, tbl_name, &oid);
-  if (rc == 1) {
+  bool found = false;
+  int rc = rel_table_oid(s, tbl_name, &oid, found);
+  if (rc == 0 && !found) {
     janet_panicf("table-drop: table '%s' does not exist", tbl_name.c_str());
   }
   // Its store, rows, indexes and _id sequence go with it.
@@ -1520,8 +1531,9 @@ static Janet cfun_namespace_drop(int32_t argc, Janet *argv) {
   session_ctx_t *s = require_session();
   std::string name = identifier_of(argv[0]);
   uint64_t oid = 0;
-  int rc = sm_cat_namespace_oid(s->session, name.c_str(), &oid);
-  if (rc == 1) {
+  bool found = false;
+  int rc = sm_cat_namespace_oid(s->session, name.c_str(), &oid, found);
+  if (rc == 0 && !found) {
     janet_panicf("namespace-drop: namespace '%s' does not exist", name.c_str());
   }
   // It must be empty, and not one of the two built in.
@@ -1689,8 +1701,9 @@ static Janet cfun_index_drop(int32_t argc, Janet *argv) {
   std::string idx_name = identifier_of(argv[0]);
 
   uint64_t table = 0, index = 0;
-  int rc = rel_index_oid(s, idx_name, &table, &index);
-  if (rc == 1) {
+  bool found = false;
+  int rc = rel_index_oid(s, idx_name, &table, &index, found);
+  if (rc == 0 && !found) {
     janet_panicf("index-drop: index '%s' not found", idx_name.c_str());
   }
   if (rc != 0 || sm_cat_drop_index(s->session, table, index) != 0) {
@@ -1924,7 +1937,10 @@ static Janet cfun_fkey_rename(int32_t argc, Janet *argv) {
 /* The name of the table oid, as the session sees it; "?" if none. */
 static std::string table_name_of(session_ctx_t *s, uint64_t oid) {
   sm_table_def_t def;
-  return sm_cat_table_def_oid(s->session, oid, def) == 0 ? def.name : "?";
+  bool found = false;
+  return sm_cat_table_def_oid(s->session, oid, def, found) == 0 && found
+             ? def.name
+             : "?";
 }
 
 /*
@@ -1940,7 +1956,9 @@ static Janet cfun_fkeys(int32_t argc, Janet *argv) {
   std::vector<Janet> out;
   for (const sm_fkey_def_t &f : def.fkeys) {
     sm_table_def_t pdef;
-    if (sm_cat_table_def_oid(s->session, f.ref_table, pdef) != 0) {
+    bool found = false;
+    if (sm_cat_table_def_oid(s->session, f.ref_table, pdef, found) != 0 ||
+        !found) {
       panic_sm_error("fkeys");
     }
     std::vector<Janet> cols, refs;
@@ -2100,7 +2118,8 @@ static Janet cfun_referenced_by(int32_t argc, Janet *argv) {
   for (const sm_fkey_ref_t &r : def.referenced_by) {
     uint64_t table = 0;
     sm_fkey_def_t f;
-    if (sm_cat_fkey(s->session, r.fkey, &table, &f) != 0) {
+    bool found = false;
+    if (sm_cat_fkey(s->session, r.fkey, &table, &f, found) != 0 || !found) {
       panic_sm_error("referenced-by");
     }
     refs.push_back({table_name_of(s, table), f.name});
@@ -2121,8 +2140,9 @@ static Janet cfun_index_wait(int32_t argc, Janet *argv) {
   std::string idx_name = identifier_of(argv[0]);
 
   uint64_t table = 0, index = 0;
-  int rc = rel_index_oid(s, idx_name, &table, &index);
-  if (rc == 1) {
+  bool found = false;
+  int rc = rel_index_oid(s, idx_name, &table, &index, found);
+  if (rc == 0 && !found) {
     janet_panicf("index-wait: index '%s' not found", idx_name.c_str());
   }
   // Blocks until the background build of the index has ended.
@@ -2149,8 +2169,9 @@ static Janet cfun_index_wait_start(int32_t argc, Janet *argv) {
     janet_panic("index-wait-start: a wait is running");
   }
   uint64_t table = 0, index = 0;
-  int rc = rel_index_oid(s, idx_name, &table, &index);
-  if (rc == 1) {
+  bool found = false;
+  int rc = rel_index_oid(s, idx_name, &table, &index, found);
+  if (rc == 0 && !found) {
     janet_panicf("index-wait-start: index '%s' not found", idx_name.c_str());
   }
   if (rc != 0) {
@@ -2288,8 +2309,6 @@ static void key_values_of(const table_def_t *p_tdef, const index_def_t *p_idef,
  * points at (../ROWSTORE.md section 2.1).
  */
 struct row_name_t {
-  const index_def_t *pk = nullptr;
-  uint64_t id = 0;
   row_values_t vals{0};
   sm_row_key_t key = {nullptr, nullptr, 0};
 };
@@ -2297,16 +2316,18 @@ struct row_name_t {
 /* The row argv[n] names in the table, into name; op names the command. */
 static void row_name_of(const table_def_t *p_tdef, Janet *argv, int32_t n,
                         row_name_t &name, const char *op) {
-  name.pk = primary_of(p_tdef);
-  if (name.pk == nullptr) {
-    name.id = static_cast<uint64_t>(janet_getinteger64(argv, n));
-    return;
-  }
-  key_values_of(p_tdef, name.pk, argv[n], name.vals, op);
-  if (name.vals.values.size() != name.pk->keys.size()) {
-    janet_panicf("%s: a key of %d values on a primary key of %d columns", op,
-                 static_cast<int>(name.vals.values.size()),
-                 static_cast<int>(name.pk->keys.size()));
+  const index_def_t *pk = primary_of(p_tdef);
+  if (pk == nullptr) {
+    name.vals = row_values_t(1);
+    name.vals.values[0] = static_cast<sm_datum_t>(janet_getinteger64(argv, n));
+    name.vals.isnull[0] = false;
+  } else {
+    key_values_of(p_tdef, pk, argv[n], name.vals, op);
+    if (name.vals.values.size() != pk->keys.size()) {
+      janet_panicf("%s: a key of %d values on a primary key of %d columns", op,
+                   static_cast<int>(name.vals.values.size()),
+                   static_cast<int>(pk->keys.size()));
+    }
   }
   name.key = {name.vals.values.data(), name.vals.isnull.get(),
               name.vals.values.size()};
@@ -2384,18 +2405,19 @@ static Janet insert_values(int32_t argc, Janet *argv, bool arbiter) {
 
   // The heap row and its entry in every index, in one call.
   uint64_t rowno = 0;
-  int rc = arbiter
-               ? sm_tbl_insert_arbiter(tbl, row.values.data(), row.isnull.get(),
-                                       row.values.size(), nullptr, 0, &rowno)
-               : sm_tbl_insert(tbl, row.values.data(), row.isnull.get(),
-                               row.values.size(), &rowno);
-  if (rc < 0) {
+  bool inserted = true;
+  int rc = arbiter ? sm_tbl_insert_arbiter(tbl, row.values.data(),
+                                           row.isnull.get(), row.values.size(),
+                                           nullptr, 0, &rowno, inserted)
+                   : sm_tbl_insert(tbl, row.values.data(), row.isnull.get(),
+                                   row.values.size(), &rowno);
+  if (rc != 0) {
     abort_failed_write(s);
     panic_sm_error(arbiter ? "insert sm_tbl_insert_arbiter"
                            : "insert sm_tbl_insert");
   }
 
-  return rc == 1 ? janet_wrap_nil() : inserted_form(p_tdef, row, rowno);
+  return inserted ? inserted_form(p_tdef, row, rowno) : janet_wrap_nil();
 }
 
 /* (insert table [val1 val2 ...]) */
@@ -2421,13 +2443,12 @@ static Janet cfun_read(int32_t argc, Janet *argv) {
 
   // By ref: a row group's row may be longer than a tuple.
   sm_pin_ref_t ref = {};
-  int rc = name.pk ? sm_tbl_read(tbl, name.key, &ref, nullptr, nullptr)
-                   : sm_tbl_read(tbl, name.id, &ref, nullptr, nullptr);
-  if (rc == 1) {
-    return janet_wrap_nil();
-  }
-  if (rc != 0) {
+  bool found = false;
+  if (sm_tbl_read(tbl, name.key, &ref, nullptr, nullptr, found) != 0) {
     panic_sm_error("read sm_tbl_read");
+  }
+  if (!found) {
+    return janet_wrap_nil();
   }
 
   size_t ncols = p_tdef->columns.size();
@@ -2482,16 +2503,16 @@ static Janet cfun_read_keys(int32_t argc, Janet *argv) {
   std::vector<sm_pin_ref_t> refs(n, sm_pin_ref_t{});
   std::vector<const void *> tuples(n);
   std::vector<size_t> lens(n);
-  std::vector<int> rc(n);
+  auto found = std::make_unique<bool[]>(n);
   if (sm_tbl_read_keys(tbl, kp.data(), kl.data(), n, refs.data(), tuples.data(),
-                       lens.data(), rc.data()) != 0) {
+                       lens.data(), found.get()) != 0) {
     panic_sm_error("read-keys sm_tbl_read_keys");
   }
 
   size_t ncols = p_tdef->columns.size();
   JanetArray *out = janet_array(static_cast<int32_t>(n));
   for (size_t i = 0; i < n; i++) {
-    if (rc[i] == 1) {
+    if (!found[i]) {
       janet_array_push(out, janet_wrap_nil());
       continue;
     }
@@ -2526,13 +2547,12 @@ static Janet cfun_read_latest(int32_t argc, Janet *argv) {
 
   // By ref: a row group's row may be longer than a tuple.
   sm_pin_ref_t ref = {};
-  int rc = name.pk ? sm_tbl_read_latest(tbl, name.key, &ref, nullptr, nullptr)
-                   : sm_tbl_read_latest(tbl, name.id, &ref, nullptr, nullptr);
-  if (rc == 1) {
-    return janet_wrap_nil();
-  }
-  if (rc != 0) {
+  bool found = false;
+  if (sm_tbl_read_latest(tbl, name.key, &ref, nullptr, nullptr, found) != 0) {
     panic_sm_error("read-latest sm_tbl_read_latest");
+  }
+  if (!found) {
+    return janet_wrap_nil();
   }
 
   size_t ncols = p_tdef->columns.size();
@@ -2568,8 +2588,7 @@ static Janet cfun_lock_row(int32_t argc, Janet *argv) {
   row_name_t name;
   row_name_of(p_tdef, argv, 1, name, "lock-row");
   sm_lockmode_t mode = exclusive ? SM_LOCKMODE_EX : SM_LOCKMODE_SH;
-  if ((name.pk ? sm_tbl_lock(p_tdef->tbl, name.key, mode)
-               : sm_tbl_lock(p_tdef->tbl, name.id, mode)) != 0) {
+  if (sm_tbl_lock(p_tdef->tbl, name.key, mode) != 0) {
     panic_sm_error("lock-row sm_tbl_lock");
   }
   return janet_wrap_nil();
@@ -2768,12 +2787,12 @@ static Janet cfun_stats(int32_t argc, Janet *argv) {
   table_def_t *p_tdef = need_table(s, tbl_name, SM_LOCKMODE_IS, "stats");
   const sm_table_def_t &def = *p_tdef->def;
   std::shared_ptr<const sm_stats_t> held;
-  int rc = sm_tbl_stats(s->session, def.oid, held);
-  if (rc == 1) {
-    return janet_wrap_nil();
-  }
-  if (rc != 0) {
+  bool found = false;
+  if (sm_tbl_stats(s->session, def.oid, held, found) != 0) {
     panic_sm_error("stats sm_tbl_stats");
+  }
+  if (!found) {
+    return janet_wrap_nil();
   }
   const sm_stats_t &st = *held;
   JanetTable *columns = janet_table(0);
@@ -2881,11 +2900,8 @@ static Janet cfun_update(int32_t argc, Janet *argv) {
   // The heap write and every index it changes, in one call; the
   // row replaced pinned until its values are Janet's.
   sm_pin_ref_t ref = {};
-  if (0 != (name.pk
-                ? sm_tbl_update(tbl, name.key, row.values.data(),
-                                row.isnull.get(), row.values.size(), &ref)
-                : sm_tbl_update(tbl, name.id, row.values.data(),
-                                row.isnull.get(), row.values.size(), &ref))) {
+  if (0 != sm_tbl_update(tbl, name.key, row.values.data(), row.isnull.get(),
+                         row.values.size(), &ref)) {
     abort_failed_write(s);
     panic_sm_error("update sm_tbl_update");
   }
@@ -3032,11 +3048,11 @@ static Janet cfun_seal(int32_t argc, Janet *argv) {
   session_ctx_t *s = require_session();
   std::string name = identifier_of(argv[0]);
   uint64_t oid = 0;
-  sm_reseterr();
-  if (rel_table_oid(s, name, &oid) != 0) {
-    if (sm_errnum() != SM_OK) {
-      panic_sm_error("seal");
-    }
+  bool found = false;
+  if (rel_table_oid(s, name, &oid, found) != 0) {
+    panic_sm_error("seal");
+  }
+  if (!found) {
     janet_panicf("seal: table '%s' not found", name.c_str());
   }
   bool sealed = false;
@@ -3062,8 +3078,9 @@ static bool place_of(int32_t argc, Janet *argv, const char *who,
   uint64_t rowno = 0;
   sm_pin_ref_t ref;
   int rc;
+  bool more = false;
   bool found = false;
-  while ((rc = sm_row_scannxt(rscan, &rowno, &ref)) == 0) {
+  while ((rc = sm_row_scannxt(rscan, &rowno, &ref, more)) == 0 && more) {
     if (rowno == want) {
       place = sm_row_scan_place(rscan);
       found = true;
@@ -3140,7 +3157,8 @@ static Janet cfun_places(int32_t argc, Janet *argv) {
   uint64_t rowno = 0;
   sm_pin_ref_t ref;
   int rc;
-  while ((rc = sm_row_scannxt(rscan, &rowno, &ref)) == 0) {
+  bool more = false;
+  while ((rc = sm_row_scannxt(rscan, &rowno, &ref, more)) == 0 && more) {
     sm_row_place_t p = sm_row_scan_place(rscan);
     janet_table_put(out, janet_wrap_number(static_cast<double>(rowno)),
                     place_tuple(p));
@@ -3220,8 +3238,7 @@ static Janet cfun_delete(int32_t argc, Janet *argv) {
 
   // The row deleted, pinned until its values are Janet's.
   sm_pin_ref_t ref = {};
-  if (0 != (name.pk ? sm_tbl_delete(tbl, name.key, &ref)
-                    : sm_tbl_delete(tbl, name.id, &ref))) {
+  if (0 != sm_tbl_delete(tbl, name.key, &ref)) {
     abort_failed_write(s);
     panic_sm_error("delete sm_tbl_delete");
   }
@@ -3320,7 +3337,8 @@ static Janet cfun_scan(int32_t argc, Janet *argv) {
   size_t ncols = p_tdef->columns.size();
 
   int rc;
-  while ((rc = sm_row_scannxt(rscan, &rowno, &ref)) == 0) {
+  bool more = false;
+  while ((rc = sm_row_scannxt(rscan, &rowno, &ref, more)) == 0 && more) {
     Janet *vals = janet_tuple_begin(ncols);
     for (size_t i = 0; i < ncols; i++) {
       sm_datum_t val = 0;
@@ -3497,7 +3515,9 @@ static Janet cfun_scan_columns(int32_t argc, Janet *argv) {
   const void *tuple = nullptr;
   size_t len = 0;
   int rc;
-  while ((rc = sm_row_scannxt(rscan, &rowno, &tuple, &len)) == 0) {
+  bool more = false;
+  while ((rc = sm_row_scannxt(rscan, &rowno, &tuple, &len, more)) == 0 &&
+         more) {
     Janet *vals = janet_tuple_begin(ncols);
     for (size_t i = 0; i < ncols; i++) {
       sm_datum_t val = 0;
@@ -3573,8 +3593,10 @@ static Janet cfun_scan_vec(int32_t argc, Janet *argv) {
   std::vector<std::shared_ptr<const void>> owners(cols.size());
   std::vector<uint8_t> deleted;
   int rc;
-  while ((rc = sm_vec_scannxt(scan, 100, vecs.data(), owners.data(),
-                              deleted)) == 0) {
+  bool more = false;
+  while ((rc = sm_vec_scannxt(scan, 100, vecs.data(), owners.data(), deleted,
+                              more)) == 0 &&
+         more) {
     JanetArray *rows = janet_array(16);
     for (uint32_t i = 0; i < vecs[0].n; i++) {
       if (!deleted.empty() && 0 != deleted[i]) {
@@ -3632,7 +3654,8 @@ static Janet cfun_scan_filter(int32_t argc, Janet *argv) {
   JanetArray *out = janet_array(4);
   sm_batch_t b;
   int rc;
-  while ((rc = sm_filter_next(f, &b)) == 0) {
+  bool more = false;
+  while ((rc = sm_filter_next(f, &b, more)) == 0 && more) {
     JanetArray *ids = janet_array(16);
     for (uint32_t i = 0; i < b.n; i++) {
       if (b.match[i]) {
@@ -3671,7 +3694,8 @@ static Janet cfun_scan_count(int32_t argc, Janet *argv) {
   sm_pin_ref_t ref;
   int64_t n = 0;
   int rc;
-  while ((rc = sm_row_scannxt(rscan, &rowno, &ref)) == 0) {
+  bool more = false;
+  while ((rc = sm_row_scannxt(rscan, &rowno, &ref, more)) == 0 && more) {
     n++;
   }
   // As (scan): a failed cursor's count is not the scan's.
@@ -3765,9 +3789,11 @@ static Janet entry_key(table_def_t *p_tdef, const index_def_t *pk,
   sm_pin_ref_t ref = {};
   const void *tuple = nullptr;
   size_t tlen = 0;
+  bool found = false;
   // The entry is one the transaction sees, and so is its row.
   if (sm_idx_scan_row(iscan, &key, &len) != 0 ||
-      sm_tbl_read_key(tbl, key, len, &ref, &tuple, &tlen) != 0) {
+      sm_tbl_read_key(tbl, key, len, &ref, &tuple, &tlen, found) != 0 ||
+      !found) {
     panic_sm_error(op);
   }
   std::vector<Janet> vals(p_tdef->columns.size(), janet_wrap_nil());
@@ -3839,7 +3865,10 @@ static Janet cfun_idx_scan(int32_t argc, Janet *argv) {
   row_values_t entry(sm_tbl_idx_ncols(p_tdef->tbl, p_idef->def->oid));
 
   int rc;
-  while ((rc = sm_idx_scannxt(iscan, &rowno, &cut, &val, &val_len)) == 0) {
+  bool more = false;
+  while ((rc = sm_idx_scannxt(iscan, &rowno, &cut, &val, &val_len, more)) ==
+             0 &&
+         more) {
     janet_array_push(res, idx_entry_to_janet(p_tdef, p_idef, iscan, rowno, cut,
                                              val, val_len, entry, "idx-scan"));
   }
@@ -3875,7 +3904,9 @@ static Janet cfun_idx_rows(int32_t argc, Janet *argv) {
   size_t len = 0;
   size_t ncols = p_tdef->columns.size();
   int rc;
-  while ((rc = sm_row_scannxt(rscan, &rowno, &tuple, &len)) == 0) {
+  bool more = false;
+  while ((rc = sm_row_scannxt(rscan, &rowno, &tuple, &len, more)) == 0 &&
+         more) {
     Janet *vals = janet_tuple_begin(ncols);
     for (size_t i = 0; i < ncols; i++) {
       sm_datum_t val = 0;
@@ -3929,8 +3960,11 @@ static Janet cfun_idx_only(int32_t argc, Janet *argv) {
   uint64_t rowno = 0;
   sm_pin_ref_t ref;
   int rc;
-  while ((rc = sm_row_scannxt(rscan, &rowno, &ref)) == 0) {
-    if (0 != sm_row_scan_cols(rscan, vals.data(), nulls.get(), nkeys)) {
+  bool more = false;
+  while ((rc = sm_row_scannxt(rscan, &rowno, &ref, more)) == 0 && more) {
+    bool whole = false;
+    if (0 != sm_row_scan_cols(rscan, vals.data(), nulls.get(), nkeys, whole) ||
+        !whole) {
       sm_row_scanclose(rscan);
       panic_sm_error("idx-only sm_row_scan_cols");
     }
@@ -3975,7 +4009,10 @@ static Janet cfun_idx_entries(int32_t argc, Janet *argv) {
   size_t val_len = 0;
   int64_t n = 0;
   int rc;
-  while ((rc = sm_idx_scannxt(iscan, &rowno, &cut, &val, &val_len)) == 0) {
+  bool more = false;
+  while ((rc = sm_idx_scannxt(iscan, &rowno, &cut, &val, &val_len, more)) ==
+             0 &&
+         more) {
     n++;
   }
   if (rc < 0) {
@@ -4034,13 +4071,12 @@ static Janet cfun_cursor_next(int32_t argc, Janet *argv) {
   bool cut = false;
   const void *val = nullptr;
   size_t val_len = 0;
-  switch (sm_idx_scannxt(c->scan, &rowno, &cut, &val, &val_len)) {
-  case 0:
-    break;
-  case 1:
-    return janet_wrap_nil();
-  default:
+  bool found = false;
+  if (sm_idx_scannxt(c->scan, &rowno, &cut, &val, &val_len, found) != 0) {
     panic_sm_error("cursor-next sm_idx_scannxt");
+  }
+  if (!found) {
+    return janet_wrap_nil();
   }
   row_values_t entry(sm_tbl_idx_ncols(c->table->tbl, c->idef->def->oid));
   return idx_entry_to_janet(c->table.get(), c->idef, c->scan, rowno, cut, val,

@@ -114,7 +114,8 @@ sm_row_scan_t* scan;
 sm_row_scanopen_idrange(tbl, 0, UINT64_MAX, &scan); // every _id
 const void* tuple;
 size_t len;
-while (sm_row_scannxt(scan, &id, &tuple, &len) == 0) {
+bool found;                                    // false past the last row
+while (sm_row_scannxt(scan, &id, &tuple, &len, found) == 0 && found) {
     sm_datum_t d;
     bool isnull;
     sm_tbl_deform(tbl, tuple, len, &d, &isnull, 1);
@@ -175,11 +176,20 @@ differs.
 - A call that returns `int` returns 0 on success and -1 on error.
   An entry that says nothing about its return value returns
   these.
-- A positive return is not an error. It is 1, and the entry says
-  what 1 means: no such row or object, the end of a cursor, a try
-  call that would have waited, or a key that does not give its
-  columns back.
-- `sm_savepoint` returns a depth, 1 or more, on success.
+- A call that can succeed and have nothing to give says so in a
+  `bool&`. It is the last parameter but for those with a
+  default. It is true if the other outputs are set. It is false
+  if they are not, which is no error, and it is false on an
+  error. So look at the return first, and then at the bool.
+  Its name says what it tells:
+	- `found`: there is such a row or object, or the cursor has
+	  a next one.
+	- `locked`: the lock was free, in a call that does not wait.
+	- `inserted`: the row was inserted, as no row had its key.
+	- `whole`: the index entry gives its key columns back.
+- Three calls return a positive number. `sm_savepoint` returns a
+  depth, 1 or more, on success. `sm_retryable` and
+  `sm_row_scan_plain`, which are tests, return 1 for yes.
 - A call that yields a handle hands it back through an
   out-parameter, set only on success. It is the last parameter of
   every such call but `sm_attach`.
@@ -1346,8 +1356,8 @@ canonical text into `text`, as the type's typoutput does.
 
 **In short.** To read many rows, open a cursor on an open table
 with `sm_row_scanopen*` (rows) or `sm_idx_scanopen` (index
-entries). Then call `sm_row_scannxt` or `sm_idx_scannxt` until it
-returns 1. Seek to move the cursor, and close it with
+entries). Then call `sm_row_scannxt` or `sm_idx_scannxt` until
+`found` is false. Seek to move the cursor, and close it with
 `sm_row_scanclose` or `sm_idx_scanclose` before the next
 `sm_begin`. `sm_tup_encode` builds a tuple.
 
@@ -1461,7 +1471,7 @@ int sm_vec_scanopen(sm_tbl_t* tbl, const int32_t* attnums, size_t nattnums,
                     sm_vec_scan_t** out);
 int sm_vec_scannxt(sm_vec_scan_t* scan, uint32_t max_delta,
                    ty_chunk_vec_t* vecs, std::shared_ptr<const void>* owners,
-                   std::vector<uint8_t>& deleted);
+                   std::vector<uint8_t>& deleted, bool& found);
 void sm_vec_scanclose(sm_vec_scan_t* scan);
 ```
 
@@ -1516,7 +1526,7 @@ struct sm_batch_t {
 
 int  sm_filter_open(sm_tbl_t* tbl, const sm_pred_t* preds, size_t npreds,
                     uint64_t first, uint64_t last, sm_filter_t** out);
-int  sm_filter_next(sm_filter_t* filter, sm_batch_t* batch);
+int  sm_filter_next(sm_filter_t* filter, sm_batch_t* batch, bool& found);
 void sm_filter_close(sm_filter_t* filter);
 ```
 
@@ -1548,8 +1558,8 @@ count(*) FROM t WHERE x = 10`, it gives one predicate,
   which is fast. With no dictionary, or keys of another version
   of the collation's order, and in the delta store, the filter
   makes the key of each row's value, which costs more.
-- **`sm_filter_next` returns 0 with a batch, 1 past the last, or
-  -1.** The arrays stay valid until the next call. A row that
+- **`found` of `sm_filter_next` is false past the last batch.**
+  The arrays stay valid until the next call. A row that
   fails the test where it is valid and not deleted, as a division
   by zero would, fails the call.
 
@@ -1595,25 +1605,28 @@ Errors: `SM_ERR_NOTFOUND` (no such index), `SM_ERR_INVALID`
 
 ```cpp
 int sm_row_scannxt(sm_row_scan_t* scan, uint64_t* id, const void** tuple,
-                   size_t* len);
-int sm_row_scannxt(sm_row_scan_t* scan, uint64_t* id, sm_pin_ref_t* ref);
+                   size_t* len, bool& found);
+int sm_row_scannxt(sm_row_scan_t* scan, uint64_t* id, sm_pin_ref_t* ref,
+                   bool& found);
 ```
 
-Moves to the next row. Returns 0 with it, 1 at the end, or -1.
-`*id` is the row's `_id`.
+Moves to the next row. `found` is false at the end. `*id` is the
+row's `_id`.
 
-- The first form sets `*tuple` and `*len`, only on 0.
+- The first form sets `*tuple` and `*len`, only with `found`
+  true.
 - The second form keeps the row in the cursor's pin, and `*ref`
-  names it, for `sm_pin_deform`. `*ref` is zero on 1 or -1. The
-  cursor's next call, its close, `sm_release_all_pins` and the
-  end of its transaction make the ref stale.
+  names it, for `sm_pin_deform`. `*ref` is zero with `found`
+  false. The cursor's next call, its close,
+  `sm_release_all_pins` and the end of its transaction make the
+  ref stale.
 - In the second form, the pin of a row of a column store table's
   row group holds the row's datums, not its bytes
   ([`COLSTORE.md`](COLSTORE.md#123-a-row-of-an-rg-as-datums)
   §12.3). `sm_pin_deform` copies them, and `sm_pin_tuple` makes
   the bytes at its first call.
 - On a cursor set by `sm_row_scan_entries`, an entry with its row
-  unread leaves `*ref` zero on 0.
+  unread leaves `*ref` zero with `found` true.
 
 Errors: `SM_ERR_SCANCLOSED`.
 
@@ -1663,12 +1676,12 @@ Errors: `SM_ERR_INVALID` (any other cursor).
 
 ```cpp
 int sm_row_scan_cols(sm_row_scan_t* scan, sm_datum_t* values, bool* isnull,
-                     size_t n);
+                     size_t n, bool& whole);
 ```
 
 Gives the key columns of the entry of a tree's rows that
 `sm_row_scannxt` last gave, as `sm_idx_scan_key` does. `n` is the
-index's key column count. Returns 0, or 1 if the key does not
+index's key column count. `whole` is false if the key does not
 give them back and the row, which the cursor read, has them.
 
 Errors: `SM_ERR_INVALID` (not a tree's cursor, no entry yet, or
@@ -1682,8 +1695,9 @@ int sm_row_scan_plain(const sm_row_scan_t* scan);
 
 Tells whether the entry of a tree's rows that `sm_row_scannxt`
 last gave is whole. Returns 1 if its key is not cut and gives its
-columns back, so that `sm_row_scan_cols` would return 0. Returns
-0 otherwise, and if the cursor has no entry. It decodes nothing.
+columns back, so that `sm_row_scan_cols` would give `whole` true.
+Returns 0 otherwise, and if the cursor has no entry. It decodes
+nothing.
 
 A host whose scan bounds already hold a key of every whole entry,
 and whose plan reads no column, calls this in place of
@@ -1792,14 +1806,15 @@ Errors: `SM_ERR_NOTFOUND` (the table has no such index),
 
 ```cpp
 int sm_idx_scannxt(sm_idx_scan_t* scan, uint64_t* id, bool* cut,
-                   const void** value, size_t* len);
+                   const void** value, size_t* len, bool& found);
 ```
 
-Moves to the next entry. Returns 0 with it, 1 at the end, or -1.
+Moves to the next entry. `found` is false at the end.
 `*id` is its row's `_id`. `*cut` is true if the key was cut to
 fit ([`LSMINDEX.md`](LSMINDEX.md#24-cut-keys) §2.4), so that only
-the row holds the whole value. `*value` and `*len`, set only on
-0, are the entry's value, for `sm_tbl_idx_deform`.
+the row holds the whole value. `*value` and `*len`, set only
+with `found` true, are the entry's value, for
+`sm_tbl_idx_deform`.
 
 An LSM index's cursor returns entries the transaction sees. A
 tree's entries carry no version, so its cursor returns each entry
@@ -1829,7 +1844,7 @@ Errors: `SM_ERR_INVALID`, which leaves the cursor where it is:
 - `lo` is not past the last entry `sm_idx_scannxt` returned. An
   inclusive `lo` that equals the entry's columns is not past it;
   an exclusive one is.
-- `sm_idx_scannxt` has returned 1, the end.
+- `sm_idx_scannxt` has found no more entries.
 
 `SM_ERR_SCANCLOSED`: a rollback or the transaction's end closed
 an LSM index's cursor. Every seek on it fails so.
@@ -1838,12 +1853,12 @@ an LSM index's cursor. Every seek on it fails so.
 
 ```cpp
 int sm_idx_scan_key(sm_idx_scan_t* scan, sm_datum_t* values, bool* isnull,
-                    size_t n);
+                    size_t n, bool& whole);
 ```
 
 Gives the key columns of the entry `sm_idx_scannxt` last
 returned, into `values` and `isnull`, one per key column, as a
-bound gives them. Returns 0, or 1 if the key does not give them
+bound gives them. `whole` is false if the key does not give them
 back, so the row must. That is so if the key was cut, or a text
 column is under a non-deterministic collation.
 
@@ -1964,21 +1979,21 @@ or a view), `SM_ERR_INVALID` (`SM_NSP_PG_CATALOG` or
 
 ```cpp
 int sm_cat_namespace_oid(sm_session_t* session, const char* name,
-                         uint64_t* oid);
+                         uint64_t* oid, bool& found);
 ```
 
 Sets `*oid` to the oid of the namespace `name`, as the session's
-transaction sees it. Returns 0, or 1 if there is none.
+transaction sees it. `found` is false if there is none.
 
 ### `sm_cat_namespace_name`
 
 ```cpp
 int sm_cat_namespace_name(sm_session_t* session, uint64_t oid,
-                          std::string& name);
+                          std::string& name, bool& found);
 ```
 
 Sets `name` to the name of the namespace `oid`, as the session's
-transaction sees it. Returns 0, or 1 if there is none.
+transaction sees it. `found` is false if there is none.
 
 ### `sm_cat_list_namespaces`
 
@@ -1994,11 +2009,11 @@ sees them.
 
 ```cpp
 int sm_cat_table_oid(sm_session_t* session, uint64_t nspoid,
-                     const char* name, uint64_t* oid);
+                     const char* name, uint64_t* oid, bool& found);
 ```
 
 Sets `*oid` to the oid of the table `name` in `nspoid`, as the
-session's transaction sees it. Returns 0, or 1 if there is none.
+session's transaction sees it. `found` is false if there is none.
 `sm_tbl_open` then finds a table dropped since.
 
 ### `sm_cat_list_tables`
@@ -2015,12 +2030,12 @@ session's transaction sees them.
 
 ```cpp
 int sm_cat_table_def(sm_session_t* session, uint64_t nspoid,
-                     const char* name, sm_table_def_t& out);
+                     const char* name, sm_table_def_t& out, bool& found);
 ```
 
 Copies the definition of the table `name` in `nspoid` into `out`,
-as the session's transaction sees it. Returns 0, or 1 if there is
-none. It does not wait for a DDL that commits meanwhile. It is
+as the session's transaction sees it. `found` is false if there
+is none. It does not wait for a DDL that commits meanwhile. It is
 for listing tables, as a catalog query does. `sm_tbl_open` is for
 using one.
 
@@ -2115,21 +2130,21 @@ no DDL's X keeps out.
 
 ```cpp
 int sm_cat_table_def_oid(sm_session_t* session, uint64_t oid,
-                         sm_table_def_t& out);
+                         sm_table_def_t& out, bool& found);
 ```
 
-As `sm_cat_table_def`, of the table `oid`. Returns 0, or 1 if
+As `sm_cat_table_def`, of the table `oid`. `found` is false if
 there is none.
 
 ### `sm_cat_table_version_oid`
 
 ```cpp
 int sm_cat_table_version_oid(sm_session_t* session, uint64_t oid,
-                             uint64_t* version);
+                             uint64_t* version, bool& found);
 ```
 
 Sets `*version` to the version of the table `oid`, as the
-session's transaction sees it. Returns 0, or 1 if there is none.
+session's transaction sees it. `found` is false if there is none.
 It copies no definition: a host that caches the table asks this
 whether its copy is current.
 
@@ -2137,20 +2152,22 @@ whether its copy is current.
 
 ```cpp
 int sm_cat_index_oid(sm_session_t* session, uint64_t nspoid,
-                     const char* name, uint64_t* table, uint64_t* index);
+                     const char* name, uint64_t* table, uint64_t* index,
+                     bool& found);
 ```
 
 Sets `*table` and `*index` to the oids of the index `name` in
-`nspoid` and its table. Returns 0, or 1 if there is none.
+`nspoid` and its table. `found` is false if there is none.
 
 ### `sm_cat_index_table`
 
 ```cpp
-int sm_cat_index_table(sm_session_t* session, uint64_t index, uint64_t* table);
+int sm_cat_index_table(sm_session_t* session, uint64_t index, uint64_t* table,
+                       bool& found);
 ```
 
 Sets `*table` to the oid of the table of the index `index`.
-Returns 0, or 1 if no table has the index. It takes no lock.
+`found` is false if no table has the index. It takes no lock.
 
 ### `sm_cat_create_sequence`
 
@@ -2198,24 +2215,24 @@ sequence, which is its for good).
 
 ```cpp
 int sm_cat_sequence_oid(sm_session_t* session, uint64_t nspoid,
-                        const char* name, uint64_t* oid);
+                        const char* name, uint64_t* oid, bool& found);
 ```
 
 Sets `*oid` to the oid of the sequence `name` in `nspoid`, as a
 table's oid is found. The call looks at the transaction's own
 creates and drops, then at every committed sequence, not as of
-the transaction's snapshot. Returns 0, or 1 if there is none. It
+the transaction's snapshot. `found` is false if there is none. It
 reads no store.
 
 ### `sm_cat_sequence_name`
 
 ```cpp
 int sm_cat_sequence_name(sm_session_t* session, uint64_t oid,
-                         uint64_t* nspoid, std::string& name);
+                         uint64_t* nspoid, std::string& name, bool& found);
 ```
 
 Gives the namespace and the name of the sequence `oid`, found as
-`sm_cat_sequence_oid` finds one. Returns 0, or 1 if there is no
+`sm_cat_sequence_oid` finds one. `found` is false if there is no
 such sequence, as for a table's or an index's oid. It reads no
 store.
 
@@ -2232,11 +2249,11 @@ struct sm_sequence_def_t {
 };
 
 int sm_cat_sequence_def(sm_session_t* session, uint64_t oid,
-                        sm_sequence_def_t* out);
+                        sm_sequence_def_t* out, bool& found);
 ```
 
 Copies the sequence `oid` into `*out`, as the session's
-transaction sees it. Returns 0, or 1 if there is no such
+transaction sees it. `found` is false if there is no such
 sequence. The transaction must be open.
 
 ### `sm_cat_list_sequences`
@@ -2363,32 +2380,33 @@ Errors: `SM_ERR_INUSE` (another view reads it).
 
 ```cpp
 int sm_cat_lock_view(sm_session_t* session, uint64_t oid, sm_lockmode_t mode,
-                     uint64_t* version);
+                     uint64_t* version, bool& found);
 ```
 
 Takes the view `oid`'s lock in `mode`, held to the end of the
 transaction, and sets `*version` to its version under the lock,
-as a table's in `sm_table_def_t`. Returns 0, or 1 if there is no
+as a table's in `sm_table_def_t`. `found` is false if there is no
 such view, as for one dropped while the caller waited.
 
 ### `sm_cat_view_oid`
 
 ```cpp
 int sm_cat_view_oid(sm_session_t* session, uint64_t nspoid, const char* name,
-                    uint64_t* oid);
+                    uint64_t* oid, bool& found);
 ```
 
 Sets `*oid` to the oid of the view `name` in `nspoid`, as the
-session's transaction sees it. Returns 0, or 1 if there is none.
+session's transaction sees it. `found` is false if there is none.
 
 ### `sm_cat_view_def`
 
 ```cpp
-int sm_cat_view_def(sm_session_t* session, uint64_t oid, sm_view_def_t& out);
+int sm_cat_view_def(sm_session_t* session, uint64_t oid, sm_view_def_t& out,
+                    bool& found);
 ```
 
 Copies the view `oid` into `out`, as the session's transaction
-sees it. Returns 0, or 1 if there is none.
+sees it. `found` is false if there is none.
 
 ### `sm_cat_list_views`
 
@@ -2557,10 +2575,11 @@ for each write:
 - A row or a key too long is `SM_ERR_ROWTOOLONG` or
   `SM_ERR_KEYTOOLONG`.
 
-**Calls by `_id` and by key.** A call that takes an `_id` works
-on a keyless table. On a table with a primary key it fails with
-`SM_ERR_INVALID`. The overload that takes an `sm_row_key_t` works
-on either kind of table.
+**A row's name.** The calls name a row by its key, an
+`sm_row_key_t`, in every kind of table. In a keyless table the
+key is the row's `_id`. Four calls name it otherwise:
+`sm_tbl_update_at` and `sm_tbl_delete_at` by its place, and
+`sm_tbl_read_key` and `sm_tbl_read_keys` by its key's bytes.
 
 ### `sm_tbl_open`
 
@@ -2582,13 +2601,13 @@ the caller waited).
 
 ```cpp
 int sm_tbl_tryopen(sm_session_t* session, uint64_t oid, sm_lockmode_t mode,
-                   sm_tbl_t** out);
+                   sm_tbl_t** out, bool& locked);
 ```
 
-As `sm_tbl_open`, but never waits for the table-oid lock. Returns
-0 with the table open, or 1, with nothing taken and `*out`
-untouched, if another transaction holds the lock in a mode that
-conflicts. SQL's LOCK TABLE ... NOWAIT fails on 1.
+As `sm_tbl_open`, but never waits for the table-oid lock.
+`locked` is false, with nothing taken and `*out` untouched, if
+another transaction holds the lock in a mode that conflicts.
+SQL's LOCK TABLE ... NOWAIT then fails.
 
 ### `sm_tbl_close`
 
@@ -2661,7 +2680,8 @@ Inserts a row of `n` values and null flags. `*id` gets its `_id`.
 int sm_tbl_insert_arbiter(sm_tbl_t* tbl, const sm_datum_t* values,
                           const bool* isnull, size_t n,
                           const uint64_t* arbiters, size_t narbiters,
-                          uint64_t* id, std::string* row = nullptr);
+                          uint64_t* id, bool& inserted,
+                          std::string* row = nullptr);
 ```
 
 Inserts a row, unless a row has its key in an arbiter. `arbiters`
@@ -2669,10 +2689,10 @@ names `narbiters` unique indexes by oid. With `narbiters` 0, each
 unique index of the table is an arbiter. It is INSERT ... ON
 CONFLICT.
 
-Returns 0 with the new row's `_id` in `*id`. Returns 1, with
-nothing written, if a row has the key. `*id` then gets that row's
-`_id`, and `*row`, if `row` is not NULL, gets its tuple. The
-caller takes that row's key from its tuple.
+`inserted` is true with the new row's `_id` in `*id`. It is
+false, with nothing written, if a row has the key. `*id` then
+gets that row's `_id`, and `*row`, if `row` is not NULL, gets its
+tuple. The caller takes that row's key from its tuple.
 
 The call finds a conflict before the row is written, and leaves
 nothing locked by it. It waits for a transaction that has
@@ -2767,9 +2787,6 @@ typedef struct sm_row_key_t {
     size_t            n;
 } sm_row_key_t;
 
-int sm_tbl_update(sm_tbl_t* tbl, uint64_t id, const sm_datum_t* values,
-                  const bool* isnull, size_t n, sm_pin_ref_t* ref = nullptr,
-                  const void** old = nullptr, size_t* len = nullptr);
 int sm_tbl_update(sm_tbl_t* tbl, const sm_row_key_t& key,
                   const sm_datum_t* values, const bool* isnull, size_t n,
                   sm_pin_ref_t* ref = nullptr, const void** old = nullptr,
@@ -2784,8 +2801,7 @@ null, or an `n` that is not the key's, fails with
 `SM_ERR_INVALID`. A write does not follow a row that moved: it
 fails with `SM_ERR_MOVED`.
 
-`sm_tbl_update` replaces the row with `_id` `id`, or the row
-`key` names.
+`sm_tbl_update` replaces the row `key` names.
 
 With `ref`, the call pins the row it replaced into `*ref`. At
 READ COMMITTED that row is the newest, not the one the caller
@@ -2807,15 +2823,13 @@ Errors: `SM_ERR_UPDATED`, `SM_ERR_SELFMODIFIED`, `SM_ERR_MOVED`,
 ### `sm_tbl_delete`
 
 ```cpp
-int sm_tbl_delete(sm_tbl_t* tbl, uint64_t id, sm_pin_ref_t* ref = nullptr,
-                  const void** old = nullptr, size_t* len = nullptr);
 int sm_tbl_delete(sm_tbl_t* tbl, const sm_row_key_t& key,
                   sm_pin_ref_t* ref = nullptr, const void** old = nullptr,
                   size_t* len = nullptr);
 ```
 
-Deletes the row with `_id` `id`, or the row `key` names. `ref`,
-`old` and `len` are as `sm_tbl_update`'s.
+Deletes the row `key` names. `ref`, `old` and `len` are as
+`sm_tbl_update`'s.
 
 Errors: as `sm_tbl_update`.
 
@@ -2854,31 +2868,27 @@ costs a lookup a row; a name from a scan costs none.
 
 The write calls return the same errors as `sm_tbl_update`. At
 READ COMMITTED, after `SM_ERR_UPDATED`, read the latest row
-by `id` alone.
+by its `_id` alone, its key.
 
 ### `sm_tbl_read`
 
 ```cpp
-int sm_tbl_read(sm_tbl_t* tbl, uint64_t id, const void** tuple,
-                size_t* len);
-int sm_tbl_read(sm_tbl_t* tbl, uint64_t id, sm_pin_ref_t* ref,
-                const void** tuple, size_t* len);
 int sm_tbl_read(sm_tbl_t* tbl, const sm_row_key_t& key, const void** tuple,
-                size_t* len);
+                size_t* len, bool& found);
 int sm_tbl_read(sm_tbl_t* tbl, const sm_row_key_t& key, sm_pin_ref_t* ref,
-                const void** tuple, size_t* len);
+                const void** tuple, size_t* len, bool& found);
 ```
 
-Reads the row with `_id` `id`, or the row `key` names, at the
-transaction's view. Returns 0 with its tuple, or 1 if there is
-none. `*tuple` and `*len` are set only on 0.
+Reads the row `key` names, at the transaction's view. `found` is
+false if there is none. `*tuple` and `*len` are set only with
+`found` true.
 
 - Without a ref, the tuple is valid until the next call on this
   session.
 - With a ref, the call reads into a pin with no copy, and the
   tuple is valid until the pin's release. It releases a pin
-  `*ref` names first, and `*ref` is zero on 1 or -1. `ref` must
-  not be NULL by `_id`. By key, NULL means no pin.
+  `*ref` names first, and `*ref` is zero with `found` false. A
+  NULL `ref` means no pin.
 - With a ref, `tuple` and `len` may both be NULL, for a caller
   that reads the row by `sm_pin_deform`. Only so is a row of a
   column store table read that is longer than a tuple holds,
@@ -2887,14 +2897,11 @@ none. `*tuple` and `*len` are set only on 0.
 ### `sm_tbl_read_latest`
 
 ```cpp
-int sm_tbl_read_latest(sm_tbl_t* tbl, uint64_t id, const void** tuple,
-                       size_t* len);
-int sm_tbl_read_latest(sm_tbl_t* tbl, uint64_t id, sm_pin_ref_t* ref,
-                       const void** tuple, size_t* len);
 int sm_tbl_read_latest(sm_tbl_t* tbl, const sm_row_key_t& key,
-                       const void** tuple, size_t* len);
+                       const void** tuple, size_t* len, bool& found);
 int sm_tbl_read_latest(sm_tbl_t* tbl, const sm_row_key_t& key,
-                       sm_pin_ref_t* ref, const void** tuple, size_t* len);
+                       sm_pin_ref_t* ref, const void** tuple, size_t* len,
+                       bool& found);
 ```
 
 Reads the newest committed version of the row, as `sm_tbl_read`
@@ -2908,7 +2915,7 @@ Errors: `SM_ERR_MOVED`.
 ```cpp
 int sm_tbl_read_keys(sm_tbl_t* tbl, const void* const* keys,
                      const size_t* lens, size_t n, sm_pin_ref_t* refs,
-                     const void** tuples, size_t* tuple_lens, int* rc,
+                     const void** tuples, size_t* tuple_lens, bool* found,
                      sm_read_batch_t* batch = nullptr);
 ```
 
@@ -2916,9 +2923,9 @@ Reads the rows at `n` row keys in one call, each into a pin as
 `sm_tbl_read_key` does
 ([`ROWSTORE.md`](ROWSTORE.md#26-reading-many-rows) §2.6). For key
 `i`, the row is in `refs[i]`, `tuples[i]` and `tuple_lens[i]`
-with `rc[i]` 0. If there is none, `rc[i]` is 1, `refs[i]` is zero
-and `tuples[i]` is NULL. On -1, each ref is zero and each tuple
-NULL.
+with `found[i]` true. If there is none, `found[i]` is false,
+`refs[i]` is zero and `tuples[i]` is NULL. An error leaves every
+key so.
 
 `batch`, if given, is what the call keeps for the next call of
 the same scan: a RocksDB iterator, for rows close in the store
@@ -2943,23 +2950,23 @@ holds no RocksDB files.
 
 ```cpp
 int sm_tbl_read_key(sm_tbl_t* tbl, const void* key, size_t len,
-                    sm_pin_ref_t* ref, const void** tuple, size_t* tlen);
+                    sm_pin_ref_t* ref, const void** tuple, size_t* tlen,
+                    bool& found);
 ```
 
 Reads the row at `key`, a row key as an index entry names it
 (`sm_idx_scan_row`), into a pin as `sm_tbl_read` does. `ref` must
-not be NULL. Returns 0, or 1 if there is none.
+not be NULL. `found` is false if there is none.
 
 ### `sm_tbl_lock`
 
 ```cpp
-int sm_tbl_lock(sm_tbl_t* tbl, uint64_t id, sm_lockmode_t mode);
 int sm_tbl_lock(sm_tbl_t* tbl, const sm_row_key_t& key, sm_lockmode_t mode);
 ```
 
-Locks the row with `_id` `id`, or the row `key` names, in `mode`,
-without writing it, to the end of the transaction. The row need
-not exist. The call waits as a write does.
+Locks the row `key` names in `mode`, without writing it, to the
+end of the transaction. The row need not exist. The call waits as
+a write does.
 
 - `SM_LOCKMODE_SH`: as a foreign key check locks the parent row,
   and SELECT ... FOR SHARE a row it read. Other readers of the
@@ -2974,16 +2981,14 @@ over it), `SM_ERR_INVALID`.
 ### `sm_tbl_trylock`
 
 ```cpp
-int sm_tbl_trylock(sm_tbl_t* tbl, uint64_t id, sm_lockmode_t mode);
 int sm_tbl_trylock(sm_tbl_t* tbl, const sm_row_key_t& key,
-                   sm_lockmode_t mode);
+                   sm_lockmode_t mode, bool& locked);
 ```
 
-As `sm_tbl_lock`, but never waits. Returns 0 with the row locked,
-or 1, with nothing taken, if another transaction holds the row in
-a mode that conflicts, or has written it and not ended. SELECT
-... FOR UPDATE NOWAIT fails on 1, and SKIP LOCKED passes over the
-row.
+As `sm_tbl_lock`, but never waits. `locked` is false, with
+nothing taken, if another transaction holds the row in a mode
+that conflicts, or has written it and not ended. SELECT ... FOR
+UPDATE NOWAIT then fails, and SKIP LOCKED passes over the row.
 
 ### `sm_tbl_row_key`
 
@@ -3320,24 +3325,24 @@ and the caller may call again).
 ### `sm_tbl_tryanalyze`
 
 ```cpp
-int sm_tbl_tryanalyze(sm_tbl_t* tbl, int32_t target);
+int sm_tbl_tryanalyze(sm_tbl_t* tbl, int32_t target, bool& locked);
 ```
 
 As `sm_tbl_analyze`, but never waits for another analyze of the
-table. Returns 0 analyzed, or 1, having recorded nothing, if
-another transaction's analyze of it has not ended. SQL's ANALYZE
-(SKIP_LOCKED) passes over the table on 1.
+table. `locked` is false, and nothing is recorded, if another
+transaction's analyze of it has not ended. SQL's ANALYZE
+(SKIP_LOCKED) then passes over the table.
 
 ### `sm_tbl_stats`
 
 ```cpp
 int sm_tbl_stats(sm_session_t* session, uint64_t oid,
-                 std::shared_ptr<const sm_stats_t>& out);
+                 std::shared_ptr<const sm_stats_t>& out, bool& found);
 ```
 
 Gives the statistics of the table `oid`, as the session sees
-them. Returns 0 with them in `out`, or 1 with `out` empty if it
-was never analyzed, is temporary, or is not there.
+them. `found` is false, and `out` empty, if it was never
+analyzed, is temporary, or is not there.
 
 The statistics are sm3's, shared and read-only among all callers
 in the process. sm3 holds them in memory and loads them once on
@@ -3935,12 +3940,12 @@ name).
 
 ```cpp
 int sm_cat_fkey(sm_session_t* session, uint64_t fkey, uint64_t* table,
-                sm_fkey_def_t* out);
+                sm_fkey_def_t* out, bool& found);
 ```
 
 Gives the foreign key with the oid `fkey` and its table, the
-child, as the session's transaction sees them. Returns 0, or 1 if
-there is none. It takes no lock: the host holds the child's.
+child, as the session's transaction sees them. `found` is false
+if there is none. It takes no lock: the host holds the child's.
 
 ### `sm_cat_create_check`
 

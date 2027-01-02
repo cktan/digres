@@ -199,6 +199,18 @@ template <class F> int guard(sm_session_t *session, F &&fn) noexcept {
   return rc;
 }
 
+/*
+ * As guard(), for a call that tells its caller yes or no in yes: fn returns 0
+ * for yes and 1 for no, as the levels below do, and the call 0 for both. yes
+ * is false on an error.
+ */
+template <class F>
+int guard_out(sm_session_t *session, bool &yes, F &&fn) noexcept {
+  const int rc = guard(session, fn);
+  yes = 0 == rc;
+  return rc > 0 ? 0 : rc;
+}
+
 /* The C log hook and its arg, as sm_set_log() installed them. */
 struct log_hook_t {
   sm_log_fn fn;
@@ -291,7 +303,7 @@ int tuple_out(const char *fn, sm3::pin_ref_t &ref, const void **data,
 }
 
 /*
- * A write by write, of a row named by its key or its _id: without ref it is
+ * A write by write, of a row named by its key: without ref it is
  * given no pin; with ref, the row it replaces is pinned there, and its
  * tuple is *old and *len, if they are given.
  */
@@ -320,7 +332,7 @@ int write_by_ref(const char *fn, sm_pin_ref_t *ref, const void **old,
 }
 
 /*
- * A read by read, of a row named by its key or its _id: with ref, into the
+ * A read by read, of a row named by its key: with ref, into the
  * pin it then names, which is set either way, and its tuple into *tuple and
  * *len, if they are given.
  */
@@ -1367,8 +1379,8 @@ const char *sm_collation_version(const sm_collation_t *collation) {
  * session: there is no half-done change for an abort to undo.
  */
 int sm_row_scannxt(sm_row_scan_t *scan, uint64_t *id, const void **tuple,
-                   size_t *len) {
-  return guard(nullptr, [&] {
+                   size_t *len, bool &found) {
+  return guard_out(nullptr, found, [&] {
     std::string_view v;
     int rc = sm3::tbl_scannxt(rel_scan_of(scan), *id, v);
     if (rc == 0) {
@@ -1388,8 +1400,9 @@ sm_row_place_t sm_row_scan_place(const sm_row_scan_t *scan) {
   return {p.rg_id, p.ver, p.rno};
 }
 
-int sm_row_scannxt(sm_row_scan_t *scan, uint64_t *id, sm_pin_ref_t *ref) {
-  return guard(nullptr, [&] {
+int sm_row_scannxt(sm_row_scan_t *scan, uint64_t *id, sm_pin_ref_t *ref,
+                   bool &found) {
+  return guard_out(nullptr, found, [&] {
     sm3::pin_ref_t r;
     // By ref alone: a row group's row stays datums (../COLSTORE.md §12.3).
     int rc = sm3::tbl_scannxt(rel_scan_of(scan), *id, r);
@@ -1416,8 +1429,8 @@ int sm_row_scan_entries(sm_row_scan_t *scan) {
 
 /* The key columns of a tree's cursor's last entry. */
 int sm_row_scan_cols(sm_row_scan_t *scan, sm_datum_t *values, bool *isnull,
-                     size_t n) {
-  return guard(nullptr, [&] {
+                     size_t n, bool &whole) {
+  return guard_out(nullptr, whole, [&] {
     if (!scan || (n && (!values || !isnull))) {
       return null_arg("sm_row_scan_cols", !scan     ? "scan"
                                           : !values ? "values"
@@ -1501,8 +1514,8 @@ int sm_tup_encode(const std::vector<sm_attribute_t> &schema,
 
 /* The next entry; no session, as sm_row_scannxt. */
 int sm_idx_scannxt(sm_idx_scan_t *scan, uint64_t *id, bool *cut,
-                   const void **value, size_t *len) {
-  return guard(nullptr, [&] {
+                   const void **value, size_t *len, bool &found) {
+  return guard_out(nullptr, found, [&] {
     std::string_view v;
     int rc = sm2::idx_scannxt(idx_scan_of(scan), *id, *cut, v);
     if (rc == 0) {
@@ -1526,8 +1539,8 @@ int sm_idx_scan_seek(sm_idx_scan_t *scan, const sm_bound_t *lo, bool *widened) {
 
 /* The key columns of an index cursor's last entry; no session. */
 int sm_idx_scan_key(sm_idx_scan_t *scan, sm_datum_t *values, bool *isnull,
-                    size_t n) {
-  return guard(nullptr, [&] {
+                    size_t n, bool &whole) {
+  return guard_out(nullptr, whole, [&] {
     if (!scan || (n && (!values || !isnull))) {
       return null_arg("sm_idx_scan_key", !scan     ? "scan"
                                          : !values ? "values"
@@ -1591,10 +1604,10 @@ int sm_cat_drop_namespace(sm_session_t *session, uint64_t oid) {
   return guard(session, [&] { return sm3::drop_namespace(session->sm3, oid); });
 }
 
-/* A namespace's oid by its name: 0, or 1 if there is none. */
-int sm_cat_namespace_oid(sm_session_t *session, const char *name,
-                         uint64_t *oid) {
-  return guard(session, [&] {
+/* A namespace's oid by its name if there is one. */
+int sm_cat_namespace_oid(sm_session_t *session, const char *name, uint64_t *oid,
+                         bool &found) {
+  return guard_out(session, found, [&] {
     if (!oid) {
       return null_arg("sm_cat_namespace_oid", "oid");
     }
@@ -1602,10 +1615,10 @@ int sm_cat_namespace_oid(sm_session_t *session, const char *name,
   });
 }
 
-/* The name of the namespace oid: 0, or 1 if there is none. */
+/* The name of the namespace oid if there is one. */
 int sm_cat_namespace_name(sm_session_t *session, uint64_t oid,
-                          std::string &name) {
-  return guard(session, [&] {
+                          std::string &name, bool &found) {
+  return guard_out(session, found, [&] {
     return sm3::cat_get_namespace_name(session->sm3, oid, name) ? 0 : 1;
   });
 }
@@ -1619,10 +1632,10 @@ int sm_cat_list_namespaces(sm_session_t *session,
   });
 }
 
-/* A table's oid by name, as the session sees it; 1 if none. */
+/* A table's oid by name, as the session sees it, if there is one. */
 int sm_cat_table_oid(sm_session_t *session, uint64_t nspoid, const char *name,
-                     uint64_t *oid) {
-  return guard(session, [&] {
+                     uint64_t *oid, bool &found) {
+  return guard_out(session, found, [&] {
     if (!oid) {
       return null_arg("sm_cat_table_oid", "oid");
     }
@@ -1644,10 +1657,10 @@ int sm_cat_list_tables(sm_session_t *session, uint64_t nspoid,
   });
 }
 
-/* A table's definition by name, with no lock; 1 if none. */
+/* A table's definition by name, with no lock, if there is one. */
 int sm_cat_table_def(sm_session_t *session, uint64_t nspoid, const char *name,
-                     sm_table_def_t &out) {
-  return guard(session, [&] {
+                     sm_table_def_t &out, bool &found) {
+  return guard_out(session, found, [&] {
     std::shared_ptr<const sm3::table_def_t> d =
         sm3::cat_get_table(session->sm3, nspoid, name_of(name));
     if (!d) {
@@ -1658,10 +1671,10 @@ int sm_cat_table_def(sm_session_t *session, uint64_t nspoid, const char *name,
   });
 }
 
-/* A table's definition by oid, with no lock; 1 if none. */
+/* A table's definition by oid, with no lock, if there is one. */
 int sm_cat_table_def_oid(sm_session_t *session, uint64_t oid,
-                         sm_table_def_t &out) {
-  return guard(session, [&] {
+                         sm_table_def_t &out, bool &found) {
+  return guard_out(session, found, [&] {
     std::shared_ptr<const sm3::table_def_t> d =
         sm3::cat_get_table(session->sm3, oid);
     if (!d) {
@@ -1672,10 +1685,10 @@ int sm_cat_table_def_oid(sm_session_t *session, uint64_t oid,
   });
 }
 
-/* A table's version by oid, with no lock; 1 if none. */
+/* A table's version by oid, with no lock, if there is one. */
 int sm_cat_table_version_oid(sm_session_t *session, uint64_t oid,
-                             uint64_t *version) {
-  return guard(session, [&] {
+                             uint64_t *version, bool &found) {
+  return guard_out(session, found, [&] {
     if (!version) {
       return null_arg("sm_cat_table_version_oid", "version");
     }
@@ -1687,10 +1700,10 @@ int sm_cat_table_version_oid(sm_session_t *session, uint64_t oid,
   });
 }
 
-/* An index's oid and its table's by name; 1 if none. */
+/* An index's oid and its table's by name, if there is one. */
 int sm_cat_index_oid(sm_session_t *session, uint64_t nspoid, const char *name,
-                     uint64_t *table, uint64_t *index) {
-  return guard(session, [&] {
+                     uint64_t *table, uint64_t *index, bool &found) {
+  return guard_out(session, found, [&] {
     if (!table || !index) {
       return null_arg("sm_cat_index_oid", !table ? "table" : "index");
     }
@@ -1701,9 +1714,10 @@ int sm_cat_index_oid(sm_session_t *session, uint64_t nspoid, const char *name,
   });
 }
 
-/* An index's table by the index's oid; 1 if none. */
-int sm_cat_index_table(sm_session_t *session, uint64_t index, uint64_t *table) {
-  return guard(session, [&] {
+/* An index's table by the index's oid, if there is one. */
+int sm_cat_index_table(sm_session_t *session, uint64_t index, uint64_t *table,
+                       bool &found) {
+  return guard_out(session, found, [&] {
     if (!table) {
       return null_arg("sm_cat_index_table", "table");
     }
@@ -1737,10 +1751,10 @@ int sm_cat_own_sequence(sm_session_t *session, uint64_t oid, uint64_t table,
   });
 }
 
-/* A sequence's oid by name: 0, or 1 if there is none. */
+/* A sequence's oid by name if there is one. */
 int sm_cat_sequence_oid(sm_session_t *session, uint64_t nspoid,
-                        const char *name, uint64_t *oid) {
-  return guard(session, [&] {
+                        const char *name, uint64_t *oid, bool &found) {
+  return guard_out(session, found, [&] {
     if (!oid) {
       return null_arg("sm_cat_sequence_oid", "oid");
     }
@@ -1748,10 +1762,10 @@ int sm_cat_sequence_oid(sm_session_t *session, uint64_t nspoid,
   });
 }
 
-/* A sequence's namespace and name by its oid: 0, or 1 if none. */
+/* A sequence's namespace and name by its oid, if there is one. */
 int sm_cat_sequence_name(sm_session_t *session, uint64_t oid, uint64_t *nspoid,
-                         std::string &name) {
-  return guard(session, [&] {
+                         std::string &name, bool &found) {
+  return guard_out(session, found, [&] {
     if (!nspoid) {
       return null_arg("sm_cat_sequence_name", "nspoid");
     }
@@ -1761,8 +1775,8 @@ int sm_cat_sequence_name(sm_session_t *session, uint64_t oid, uint64_t *nspoid,
 
 /* A sequence's definition. */
 int sm_cat_sequence_def(sm_session_t *session, uint64_t oid,
-                        sm_sequence_def_t *out) {
-  return guard(session, [&] {
+                        sm_sequence_def_t *out, bool &found) {
+  return guard_out(session, found, [&] {
     if (!out) {
       return null_arg("sm_cat_sequence_def", "out");
     }
@@ -1836,10 +1850,10 @@ int sm_cat_drop_view(sm_session_t *session, uint64_t oid) {
   return guard(session, [&] { return sm3::drop_view(session->sm3, oid); });
 }
 
-/* Lock a view and give its version: 0, or 1 if there is none. */
+/* Lock a view and give its version if there is one. */
 int sm_cat_lock_view(sm_session_t *session, uint64_t oid, sm_lockmode_t mode,
-                     uint64_t *version) {
-  return guard(session, [&] {
+                     uint64_t *version, bool &found) {
+  return guard_out(session, found, [&] {
     if (!version) {
       return null_arg("sm_cat_lock_view", "version");
     }
@@ -1853,10 +1867,10 @@ int sm_cat_lock_view(sm_session_t *session, uint64_t oid, sm_lockmode_t mode,
   });
 }
 
-/* A view's oid by name: 0, or 1 if there is none. */
+/* A view's oid by name if there is one. */
 int sm_cat_view_oid(sm_session_t *session, uint64_t nspoid, const char *name,
-                    uint64_t *oid) {
-  return guard(session, [&] {
+                    uint64_t *oid, bool &found) {
+  return guard_out(session, found, [&] {
     if (!oid) {
       return null_arg("sm_cat_view_oid", "oid");
     }
@@ -1864,9 +1878,10 @@ int sm_cat_view_oid(sm_session_t *session, uint64_t nspoid, const char *name,
   });
 }
 
-/* A view's definition, with no lock: 0, or 1 if there is none. */
-int sm_cat_view_def(sm_session_t *session, uint64_t oid, sm_view_def_t &out) {
-  return guard(session, [&] {
+/* A view's definition, with no lock if there is one. */
+int sm_cat_view_def(sm_session_t *session, uint64_t oid, sm_view_def_t &out,
+                    bool &found) {
+  return guard_out(session, found, [&] {
     std::shared_ptr<const sm3::view_def_t> d =
         sm3::cat_get_view(session->sm3, oid);
     if (!d) {
@@ -2119,10 +2134,10 @@ int sm_tbl_open(sm_session_t *session, uint64_t oid, sm_lockmode_t mode,
   });
 }
 
-/* Open a table if its table-oid lock is free now: 0, 1, or -1. */
+/* Open a table if its table-oid lock is free now. */
 int sm_tbl_tryopen(sm_session_t *session, uint64_t oid, sm_lockmode_t mode,
-                   sm_tbl_t **out) {
-  return guard(session, [&] {
+                   sm_tbl_t **out, bool &locked) {
+  return guard_out(session, locked, [&] {
     if (!session || !out) {
       return null_arg("sm_tbl_tryopen", !session ? "session" : "out");
     }
@@ -2188,8 +2203,8 @@ int sm_tbl_insert(sm_tbl_t *tbl, const sm_datum_t *values, const bool *isnull,
 int sm_tbl_insert_arbiter(sm_tbl_t *tbl, const sm_datum_t *values,
                           const bool *isnull, size_t n,
                           const uint64_t *arbiters, size_t narbiters,
-                          uint64_t *id, std::string *row) {
-  return guard(tbl ? tbl->session : nullptr, [&] {
+                          uint64_t *id, bool &inserted, std::string *row) {
+  return guard_out(tbl ? tbl->session : nullptr, inserted, [&] {
     if (check_row("sm_tbl_insert_arbiter", tbl, values, isnull, n) != 0) {
       return -1;
     }
@@ -2242,25 +2257,6 @@ int sm_tbl_load_end(sm_tbl_t *tbl) {
     sm3::loader_t *loader = tbl->loader;
     tbl->loader = nullptr;
     return sm3::tbl_load_close(loader);
-  });
-}
-
-/* Replace a row and fix its index entries. */
-int sm_tbl_update(sm_tbl_t *tbl, uint64_t id, const sm_datum_t *values,
-                  const bool *isnull, size_t n, sm_pin_ref_t *ref,
-                  const void **old, size_t *len) {
-  return guard(tbl ? tbl->session : nullptr, [&] {
-    if (check_row("sm_tbl_update", tbl, values, isnull, n) != 0) {
-      return -1;
-    }
-    if (!ref) {
-      return sm3::tbl_update(tbl->table, id, {values, n}, {isnull, n});
-    }
-    return write_by_ref("sm_tbl_update", ref, old, len,
-                        [&](sm3::pin_ref_t *r, std::string_view *v) {
-                          return sm3::tbl_update(tbl->table, id, {values, n},
-                                                 {isnull, n}, *r, *v);
-                        });
   });
 }
 
@@ -2387,52 +2383,11 @@ int sm_tbl_seal(sm_session_t *session, uint64_t oid, bool *sealed) {
   });
 }
 
-int sm_tbl_delete(sm_tbl_t *tbl, uint64_t id, sm_pin_ref_t *ref,
-                  const void **old, size_t *len) {
-  return guard(tbl ? tbl->session : nullptr, [&] {
-    if (!tbl) {
-      return null_arg("sm_tbl_delete", "tbl");
-    }
-    if (!ref) {
-      return sm3::tbl_delete(tbl->table, id);
-    }
-    return write_by_ref("sm_tbl_delete", ref, old, len,
-                        [&](sm3::pin_ref_t *r, std::string_view *v) {
-                          return sm3::tbl_delete(tbl->table, id, *r, *v);
-                        });
-  });
-}
-
-/* Read a row. */
-int sm_tbl_read(sm_tbl_t *tbl, uint64_t id, const void **tuple, size_t *len) {
-  return guard(tbl->session, [&] {
-    std::string_view v;
-    int rc = sm3::tbl_read(tbl->table, id, v);
-    if (rc == 0) {
-      view_out(v, tuple, len);
-    }
-    return rc;
-  });
-}
-
-/* Read a row into the pin *ref then names. */
-int sm_tbl_read(sm_tbl_t *tbl, uint64_t id, sm_pin_ref_t *ref,
-                const void **tuple, size_t *len) {
-  return guard(tbl->session, [&] {
-    if (!ref) {
-      return null_arg("sm_tbl_read", "ref");
-    }
-    return read_by_ref("sm_tbl_read", ref, tuple, len,
-                       [&](sm3::pin_ref_t *r, std::string_view &v) {
-                         return sm3::tbl_read(tbl->table, id, *r, v);
-                       });
-  });
-}
-
 /* Read the row at a key into the pin *ref then names. */
 int sm_tbl_read_key(sm_tbl_t *tbl, const void *key, size_t len,
-                    sm_pin_ref_t *ref, const void **tuple, size_t *tlen) {
-  return guard(tbl->session, [&] {
+                    sm_pin_ref_t *ref, const void **tuple, size_t *tlen,
+                    bool &found) {
+  return guard_out(tbl->session, found, [&] {
     if (!ref || (len && !key)) {
       return null_arg("sm_tbl_read_key", !ref ? "ref" : "key");
     }
@@ -2453,25 +2408,28 @@ int sm_tbl_read_key(sm_tbl_t *tbl, const void *key, size_t len,
 /* Read the rows at keys into pins in one call; see sm.h. */
 int sm_tbl_read_keys(sm_tbl_t *tbl, const void *const *keys, const size_t *lens,
                      size_t n, sm_pin_ref_t *refs, const void **tuples,
-                     size_t *tuple_lens, int *rc, sm_read_batch_t *batch) {
+                     size_t *tuple_lens, bool *found, sm_read_batch_t *batch) {
   return guard(tbl->session, [&] {
-    if (n > 0 && (!keys || !lens || !refs || !tuples || !tuple_lens || !rc)) {
+    if (n > 0 &&
+        (!keys || !lens || !refs || !tuples || !tuple_lens || !found)) {
       return null_arg("sm_tbl_read_keys", "an array");
     }
     std::vector<std::string_view> kv(n);
     std::vector<sm3::pin_ref_t> r(n);
     std::vector<std::string_view> v(n);
+    std::vector<int> rc(n);
     for (size_t i = 0; i < n; i++) {
       kv[i] = std::string_view(static_cast<const char *>(keys[i]), lens[i]);
       r[i] = pin_ref_of(refs[i]);
     }
-    int ret =
-        sm3::tbl_read_keys(tbl->table, kv.data(), n, r.data(), v.data(), rc,
-                           reinterpret_cast<sm1::batch_iter_t *>(batch));
+    int ret = sm3::tbl_read_keys(tbl->table, kv.data(), n, r.data(), v.data(),
+                                 rc.data(),
+                                 reinterpret_cast<sm1::batch_iter_t *>(batch));
     // Each ref is set either way: a pin, or none.
     for (size_t i = 0; i < n; i++) {
       refs[i] = sm_pin_ref_t{r[i].pin, r[i].gen};
-      if (ret == 0 && rc[i] == 0) {
+      found[i] = ret == 0 && rc[i] == 0;
+      if (found[i]) {
         view_out(v[i], &tuples[i], &tuple_lens[i]);
       } else {
         tuples[i] = nullptr;
@@ -2499,53 +2457,6 @@ int sm_tbl_read_batch_new(sm_tbl_t *tbl, uint64_t index,
 /* Free a read batch. */
 void sm_read_batch_free(sm_read_batch_t *batch) {
   sm1::batch_iter_free(reinterpret_cast<sm1::batch_iter_t *>(batch));
-}
-
-/* Read the newest committed version of a row into a pin. */
-int sm_tbl_read_latest(sm_tbl_t *tbl, uint64_t id, sm_pin_ref_t *ref,
-                       const void **tuple, size_t *len) {
-  return guard(tbl->session, [&] {
-    if (!ref) {
-      return null_arg("sm_tbl_read_latest", "ref");
-    }
-    return read_by_ref("sm_tbl_read_latest", ref, tuple, len,
-                       [&](sm3::pin_ref_t *r, std::string_view &v) {
-                         return sm3::tbl_read_latest(tbl->table, id, *r, v);
-                       });
-  });
-}
-
-/* Read the newest committed version of a row. */
-int sm_tbl_read_latest(sm_tbl_t *tbl, uint64_t id, const void **tuple,
-                       size_t *len) {
-  return guard(tbl->session, [&] {
-    std::string_view v;
-    int rc = sm3::tbl_read_latest(tbl->table, id, v);
-    if (rc == 0) {
-      view_out(v, tuple, len);
-    }
-    return rc;
-  });
-}
-
-/* Lock a row without writing it. */
-int sm_tbl_lock(sm_tbl_t *tbl, uint64_t id, sm_lockmode_t mode) {
-  return guard(tbl ? tbl->session : nullptr, [&] {
-    if (!tbl) {
-      return null_arg("sm_tbl_lock", "tbl");
-    }
-    return sm3::tbl_lock(tbl->table, id, mode);
-  });
-}
-
-/* Lock a row if it is free now. */
-int sm_tbl_trylock(sm_tbl_t *tbl, uint64_t id, sm_lockmode_t mode) {
-  return guard(tbl ? tbl->session : nullptr, [&] {
-    if (!tbl) {
-      return null_arg("sm_tbl_trylock", "tbl");
-    }
-    return sm3::tbl_trylock(tbl->table, id, mode);
-  });
 }
 
 namespace {
@@ -2600,14 +2511,14 @@ int sm_tbl_delete(sm_tbl_t *tbl, const sm_row_key_t &key, sm_pin_ref_t *ref,
 
 /* Read the row a key names. */
 int sm_tbl_read(sm_tbl_t *tbl, const sm_row_key_t &key, const void **tuple,
-                size_t *len) {
-  return sm_tbl_read(tbl, key, nullptr, tuple, len);
+                size_t *len, bool &found) {
+  return sm_tbl_read(tbl, key, nullptr, tuple, len, found);
 }
 
 /* Read the row a key names, into the pin *ref then names if given. */
 int sm_tbl_read(sm_tbl_t *tbl, const sm_row_key_t &key, sm_pin_ref_t *ref,
-                const void **tuple, size_t *len) {
-  return guard(tbl ? tbl->session : nullptr, [&] {
+                const void **tuple, size_t *len, bool &found) {
+  return guard_out(tbl ? tbl->session : nullptr, found, [&] {
     sm3::row_key_t k;
     if (0 != row_key_in("sm_tbl_read", tbl, key, k)) {
       return -1;
@@ -2622,14 +2533,15 @@ int sm_tbl_read(sm_tbl_t *tbl, const sm_row_key_t &key, sm_pin_ref_t *ref,
 
 /* Read the newest committed version of the row a key names. */
 int sm_tbl_read_latest(sm_tbl_t *tbl, const sm_row_key_t &key,
-                       const void **tuple, size_t *len) {
-  return sm_tbl_read_latest(tbl, key, nullptr, tuple, len);
+                       const void **tuple, size_t *len, bool &found) {
+  return sm_tbl_read_latest(tbl, key, nullptr, tuple, len, found);
 }
 
 /* As above, into the pin *ref then names if given. */
 int sm_tbl_read_latest(sm_tbl_t *tbl, const sm_row_key_t &key,
-                       sm_pin_ref_t *ref, const void **tuple, size_t *len) {
-  return guard(tbl ? tbl->session : nullptr, [&] {
+                       sm_pin_ref_t *ref, const void **tuple, size_t *len,
+                       bool &found) {
+  return guard_out(tbl ? tbl->session : nullptr, found, [&] {
     sm3::row_key_t k;
     if (0 != row_key_in("sm_tbl_read_latest", tbl, key, k)) {
       return -1;
@@ -2663,8 +2575,9 @@ int sm_tbl_row_key(sm_tbl_t *tbl, const sm_row_key_t &key, std::string &out) {
 }
 
 /* Lock the row a key names if it is free now. */
-int sm_tbl_trylock(sm_tbl_t *tbl, const sm_row_key_t &key, sm_lockmode_t mode) {
-  return guard(tbl ? tbl->session : nullptr, [&] {
+int sm_tbl_trylock(sm_tbl_t *tbl, const sm_row_key_t &key, sm_lockmode_t mode,
+                   bool &locked) {
+  return guard_out(tbl ? tbl->session : nullptr, locked, [&] {
     sm3::row_key_t k;
     return 0 != row_key_in("sm_tbl_trylock", tbl, key, k)
                ? -1
@@ -2911,8 +2824,8 @@ int sm_vec_scanopen(sm_tbl_t *tbl, const int32_t *attnums, size_t nattnums,
 /* Read a batch and transfer its buffer owners; see sm.h. */
 int sm_vec_scannxt(sm_vec_scan_t *scan, uint32_t max_delta,
                    ty_chunk_vec_t *vecs, std::shared_ptr<const void> *owners,
-                   std::vector<uint8_t> &deleted) {
-  return guard(nullptr, [&] {
+                   std::vector<uint8_t> &deleted, bool &found) {
+  return guard_out(nullptr, found, [&] {
     if (!scan || !vecs || !owners || max_delta == 0 ||
         max_delta > TY_CHUNK_ITEM_MAX)
       return sm1::seterr(SM_ERR_INVALID, "invalid batch scan or size");
@@ -2993,9 +2906,9 @@ int sm_filter_open(sm_tbl_t *tbl, const sm_pred_t *preds, size_t npreds,
 }
 
 /* The next batch of a filter; see sm.h. */
-int sm_filter_next(sm_filter_t *filter, sm_batch_t *batch) {
+int sm_filter_next(sm_filter_t *filter, sm_batch_t *batch, bool &found) {
   // Like a cursor's: a read writes nothing, so no session.
-  return guard(nullptr, [&] {
+  return guard_out(nullptr, found, [&] {
     if (!filter || !batch) {
       return null_arg("sm_filter_next", !filter ? "filter" : "batch");
     }
@@ -3154,9 +3067,9 @@ int sm_tbl_analyze(sm_tbl_t *tbl, int32_t target) {
   });
 }
 
-/* Analyze a table if no other analyze of it holds it: 0, 1, or -1. */
-int sm_tbl_tryanalyze(sm_tbl_t *tbl, int32_t target) {
-  return guard(tbl ? tbl->session : nullptr, [&] {
+/* Analyze a table if no other analyze of it holds it. */
+int sm_tbl_tryanalyze(sm_tbl_t *tbl, int32_t target, bool &locked) {
+  return guard_out(tbl ? tbl->session : nullptr, locked, [&] {
     if (!tbl) {
       return null_arg("sm_tbl_tryanalyze", "tbl");
     }
@@ -3164,10 +3077,10 @@ int sm_tbl_tryanalyze(sm_tbl_t *tbl, int32_t target) {
   });
 }
 
-/* A table's statistics: 0, or 1 if never analyzed. */
+/* A table's statistics, if it was ever analyzed. */
 int sm_tbl_stats(sm_session_t *session, uint64_t oid,
-                 std::shared_ptr<const sm_stats_t> &out) {
-  return guard(session, [&] {
+                 std::shared_ptr<const sm_stats_t> &out, bool &found) {
+  return guard_out(session, found, [&] {
     std::shared_ptr<const sm3::stats_t> st;
     if (sm3::cat_get_stats(session->sm3, oid, st) != 0) {
       return -1;
@@ -3560,8 +3473,8 @@ int sm_cat_rename_check(sm_session_t *session, uint64_t table, uint64_t check,
 
 /* A foreign key by its oid, as the session's transaction sees it. */
 int sm_cat_fkey(sm_session_t *session, uint64_t fkey, uint64_t *table,
-                sm_fkey_def_t *out) {
-  return guard(session, [&] {
+                sm_fkey_def_t *out, bool &found) {
+  return guard_out(session, found, [&] {
     if (!table || !out) {
       return null_arg("sm_cat_fkey", !table ? "table" : "out");
     }

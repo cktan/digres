@@ -15489,3 +15489,18 @@ measures of the moves into ty, steps 458 to 464.
   and its database. `class_of()` turns a catalog's oid into aa's
   class, and refuses one that `pg_global` does not keep.
 - **Test**: `test/server.sh`, "temporary grant".
+
+## 583. sm says "none" in a `bool&`, and an error is never "none"
+
+- **Was**: a call of `sm.h` returned 0, 1 or -1, and
+  `smstore.c` had a `switch` on the three at each call. Seven
+  lookups tested for 0 alone, and so took an error as "there is
+  none" (ISSUE.md 7.5).
+- **Now**: a call returns 0 or -1, and its `bool&` says whether
+  there is a row, an object or a lock. `smstore.c` tests the
+  return first, raises `sm_error()` on -1, and then tests the
+  `bool`. The seven lookups do so too.
+- A row is named to sm by its key alone. In a table with no
+  primary key that is its `_id` (`key_to_sm()`), as before.
+- **Test**: the suite. The seven lookups fail only when memory
+  runs out, so no test covers their errors.

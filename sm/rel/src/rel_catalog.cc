@@ -256,7 +256,8 @@ static table_def_t *lock_into(session_ctx_t *s, const std::string &name,
 table_def_t *catalog_t::open_table(session_ctx_t *s, const std::string &name,
                                    sm_lockmode_t mode) {
   uint64_t oid = 0;
-  if (rel_table_oid(s, name, &oid) != 0) {
+  bool found = false;
+  if (rel_table_oid(s, name, &oid, found) != 0 || !found) {
     return nullptr;
   }
   return lock_into(s, name, oid, mode);
@@ -267,7 +268,8 @@ std::pair<table_def_t *, index_def_t *>
 catalog_t::open_index(session_ctx_t *s, const std::string &name,
                       sm_lockmode_t mode) {
   uint64_t table = 0, index = 0;
-  if (rel_index_oid(s, name, &table, &index) != 0) {
+  bool found = false;
+  if (rel_index_oid(s, name, &table, &index, found) != 0 || !found) {
     return {nullptr, nullptr};
   }
   table_def_t *t = lock_into(s, "", table, mode);

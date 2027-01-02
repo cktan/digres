@@ -11382,14 +11382,39 @@ bound that prunes a row group need not filter individual rows.
 
 ### 7.5 sm uses several row identifiers and return conventions
 
-**In progress.** SM_REPORT.md, `485813cb`.
+**Fixed 2027-01-02 (was an open proposal).**
+SM_REPORT.md, `485813cb`. Six calls of `sm.h`
+took a row by its `_id` or by its key. A return of 1 had five
+meanings: no row or object, the end of a cursor, a lock not free,
+a key already there, and a key that does not give its columns
+back.
 
-Callers choose between row IDs and keys. A return of 1 can mean
-end of scan, a missing row or a conflict.
+**Fix.** Two changes of `sm.h`:
 
-**What closes it.** Define a common way to identify a row and
-named outcomes for each call. Check the host mappings for each
-outcome.
+- **One name for a row.** The forms by `_id` are gone. An
+  `sm_row_key_t` names a row in every table. In a table with no
+  primary key it is the `_id`. `sm_tbl_update_at` and
+  `sm_tbl_delete_at` still name a row by its place.
+- **A `bool&` for the outcome.** 29 calls now return only 0 or
+  -1. Their `bool&` is `found`, `locked`, `inserted` or `whole`.
+  It is false on an error too. `sm_tbl_read_keys` fills an array
+  of `found`.
+
+`sm_retryable` and `sm_row_scan_plain` are tests, and still
+return 1 for yes. The levels below `sm.h` keep their 1.
+
+**The host mappings.** Seven lookups of digres took an error of
+sm as "there is none". Six of them then gave a wrong answer with
+no message, as a listing without one of its views. One raised
+another message. They now raise sm's error.
+
+**Cost.** A scan stores one more byte for each row, and the host
+reads it. Not measured.
+
+**Tests.** The suites of sm, aa and dg cover each outcome. aa's
+tests make its calls of sm fail. No test covers the seven lookups
+of digres. They read the catalog in memory, and fail only when
+memory runs out, which dg has no way to inject.
 
 ### 7.6 sm index keys cannot specify a collation
 

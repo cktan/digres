@@ -189,16 +189,18 @@ struct sm_view_def_t {
   **`sm_cat_rename_view(session, oid, name)`**,
   **`sm_cat_drop_view(session, oid)`**: §5. `def`'s name,
   namespace and version are ignored.
-- **`sm_cat_lock_view(session, oid, mode, &version)`**: the
+- **`sm_cat_lock_view(session, oid, mode, &version,
+  found)`**: the
   view's oid lock in `mode`, held until the transaction ends,
-  and its version under the lock; 1 if there is no such view.
+  and its version under the lock, if there is such a view.
   This is a query's lock on a view, as `sm_tbl_open` is on a
   table.
-- **`sm_cat_view_oid(session, nspoid, name, &oid)`**,
-  **`sm_cat_view_def(session, oid, def)`**,
+- **`sm_cat_view_oid(session, nspoid, name, &oid, found)`**,
+  **`sm_cat_view_def(session, oid, def, found)`**,
   **`sm_cat_list_views(session, nspoid, names)`**: as the
   session's transaction sees them, with no lock, as
-  `sm_cat_table_def_oid` reads; 1 if there is none.
+  `sm_cat_table_def_oid` reads; `found` is false if there is
+  none.
 - **`sm_cat_view_readers(session, oid, views)`**: the views
   that read the relation `oid`, a table or a view, directly,
   sorted; for `CASCADE`, and for the message that names them.

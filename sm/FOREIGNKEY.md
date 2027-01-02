@@ -211,10 +211,11 @@ struct sm_fkey_ref_t {
   **`sm_cat_drop_fkey(session, table, oid)`**,
   **`sm_cat_validate_fkey(session, table, oid)`**,
   **`sm_cat_rename_fkey(session, table, oid, name)`**: §5.
-- **`sm_cat_fkey(session, oid, &table, &def)`**: the constraint
+- **`sm_cat_fkey(session, oid, &table, &def, found)`**: the
+  constraint
   with this oid and its child table, as the session's
-  transaction sees them, under the child's lock IS; 1 if there
-  is none.
+  transaction sees them, under the child's lock IS; `found` is
+  false if there is none.
 - Errors as the rest of `sm_cat_*`: `SM_ERR_INVALID`,
   `SM_ERR_NOTFOUND`, `SM_ERR_DUPKEY`, `SM_ERR_INUSE`.
 

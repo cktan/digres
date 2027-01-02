@@ -147,7 +147,8 @@ A script works on rows directly, as tuples, with no SQL
 on its table:
 
 - In a table without a primary key, a row is named by its `_id`,
-  as in the examples below.
+  as in the examples below. `rel` gives it to `sm.h` as the
+  row's key, an `sm_row_key_t` of one int8.
 - In a table with a primary key, a row is named by its key's
   values, as a tuple. A table gets a primary key from
   `table-create`'s `(primary-key ...)`, or from
@@ -406,8 +407,7 @@ one must abort.
 `_id`. In a table with a primary key:
 
 - `read`, `read-latest`, `lock-row`, `update` and `delete` take
-  the key's values, and call the `sm_row_key_t` overload of the
-  same function;
+  the key's values, which are the row's `sm_row_key_t`;
 - `scan`'s bounds are key values. It calls
   `sm_row_scanopen_with_index` on the primary key, and gives
   `[key row]` pairs;
@@ -433,8 +433,8 @@ one must abort.
 5. Returns the new row's `_id`.
 
 #### `(read <table> <id>)`
-1. Calls `sm_tbl_read(tbl, id, &tuple, &len)`.
-2. If return is 1, returns `nil` ("no row").
+1. Calls `sm_tbl_read(tbl, key, &tuple, &len, found)`.
+2. If `found` is false, returns `nil` ("no row").
 3. Calls `sm_tbl_deform(tbl, tuple, len, values, isnull,
    ncols)`.
 4. Decodes each value into a Janet value:
@@ -446,19 +446,19 @@ one must abort.
 5. Returns tuple vector `[v0 v1 ... vn]`.
 
 #### `(read-latest <table> <id>)`
-1. Calls `sm_tbl_read_latest(tbl, id, &tuple, &len)`.
+1. Calls `sm_tbl_read_latest(tbl, key, &tuple, &len, found)`.
 2. Deforms and decodes tuple identically to `read`.
 3. Returns newest committed tuple vector.
 
 #### `(lock-row <table> <id> <mode>)`
 1. Opens the table under `SM_LOCKMODE_IS` for
    `:shared`, `SM_LOCKMODE_IX` for `:exclusive`.
-2. Calls `sm_tbl_lock(tbl, id, mode)`, which holds the row
+2. Calls `sm_tbl_lock(tbl, key, mode)`, which holds the row
    to the end of the transaction and writes nothing.
 
 #### `(update <table> <id> <new-row-tuple>)`
 1. Converts `<new-row-tuple>` into `values[]` and `isnull[]`.
-2. Calls `sm_tbl_update(tbl, id, values, isnull, n, &ref,
+2. Calls `sm_tbl_update(tbl, key, values, isnull, n, &ref,
    &old_tuple, &old_len)`.
 3. If it fails, aborts the transaction. There are two
    exceptions:
@@ -470,7 +470,8 @@ one must abort.
 5. Returns decoded old tuple vector.
 
 #### `(delete <table> <id>)`
-1. Calls `sm_tbl_delete(tbl, id, &ref, &old_tuple, &old_len)`.
+1. Calls `sm_tbl_delete(tbl, key, &ref, &old_tuple,
+   &old_len)`.
    On failure, it does as `update` does.
 2. Calls `sm_tbl_deform` on `old_tuple`.
 3. Returns decoded deleted tuple vector.
@@ -479,7 +480,8 @@ one must abort.
 1. Defaults: `first = 1`, `last = UINT64_MAX`.
 2. Calls `sm_row_scanopen_idrange(tbl, first, last, &rscan)`, the
    scan of a keyless table by `_id`.
-3. Loops `sm_row_scannxt(rscan, &id, &tuple, &len)` until 1.
+3. Loops `sm_row_scannxt(rscan, &id, &tuple, &len, found)`
+   until `found` is false.
 4. Decodes each column of a tuple via `sm_tbl_decode`.
 5. Calls `sm_row_scanclose(rscan)`.
 6. Returns list of pairs:
@@ -494,8 +496,8 @@ one must abort.
      `:lt` (exclusive).
 3. Calls `sm_idx_scanopen(tbl, index, &lo_b, &hi_b,
    &widened, &iscan)`, the index named by its oid.
-4. Loops `sm_idx_scannxt(iscan, &id, &cut, &val, &len)`
-   until 1.
+4. Loops `sm_idx_scannxt(iscan, &id, &cut, &val, &len,
+   found)` until `found` is false.
 5. If INCLUDE columns exist, decodes value via
    `sm_tbl_idx_deform`.
 6. Calls `sm_idx_scanclose(iscan)`.

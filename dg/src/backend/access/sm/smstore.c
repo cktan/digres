@@ -497,7 +497,6 @@ template <class F> static int waiting(F f) {
   CHECK_FOR_INTERRUPTS();
   int rc = f();
 
-  /* Only -1 is an error: 1, a lock not had at once, is an answer. */
   if (-1 == rc && SM_ERR_INTERRUPTED == sm_errnum())
     CHECK_FOR_INTERRUPTS();
   return rc;
@@ -1216,15 +1215,13 @@ static uint8_t type_code(Oid typid) {
 Oid smstore_namespace_oid(const char *name) {
   uint64_t oid;
 
-  switch (sm_cat_namespace_oid(session(), name, &oid)) {
-  case 0:
-    return (Oid)oid;
-  case 1:
-    return InvalidOid;
-  default:
+  bool found;
+
+  if (sm_cat_namespace_oid(session(), name, &oid, found) != 0)
     sm_error("look up a schema");
-  }
-  return InvalidOid; /* not reached */
+  if (!found)
+    return InvalidOid;
+  return (Oid)oid;
 }
 
 /*
@@ -1232,16 +1229,13 @@ Oid smstore_namespace_oid(const char *name) {
  */
 char *smstore_namespace_name(Oid nspoid) {
   std::string name;
+  bool found;
 
-  switch (sm_cat_namespace_name(session(), nspoid, name)) {
-  case 0:
-    return pstrdup(name.c_str());
-  case 1:
-    return NULL;
-  default:
+  if (sm_cat_namespace_name(session(), nspoid, name, found) != 0)
     sm_error("look up a schema");
-  }
-  return NULL; /* not reached */
+  if (!found)
+    return NULL;
+  return pstrdup(name.c_str());
 }
 
 /*
@@ -1374,15 +1368,11 @@ static void add_index(List **out, const sm_table_def_t &def,
  */
 static bool read_sequence_def(sm_session_t *s, uint64_t oid,
                               sm_sequence_def_t *seq) {
-  switch (sm_cat_sequence_def(s, oid, seq)) {
-  case 0:
-    return true;
-  case 1:
-    return false;
-  default:
+  bool found;
+
+  if (sm_cat_sequence_def(s, oid, seq, found) != 0)
     sm_error("read a sequence");
-  }
-  return false; /* not reached */
+  return found;
 }
 
 /*
@@ -1394,6 +1384,7 @@ static void add_sequence(sm_session_t *s, uint64_t oid, const char *name,
   smstore_relation_t *r;
   sm_sequence_def_t seq;
   sm_table_def_t owner;
+  bool found;
 
   if (!read_sequence_def(s, oid, &seq))
     return;
@@ -1405,8 +1396,9 @@ static void add_sequence(sm_session_t *s, uint64_t oid, const char *name,
   r->owner = (Oid)seq.owner;
   r->owner_attnum = (int16)(seq.owner_attnum + 1);
   /* An identity column's sequence, or a serial's: as pg_depend tells. */
-  if (sm_cat_table_def_oid(s, seq.owner, owner) == 0 &&
-      (size_t)seq.owner_attnum < owner.columns.size())
+  if (sm_cat_table_def_oid(s, seq.owner, owner, found) != 0)
+    sm_error("read a table's definition");
+  if (found && (size_t)seq.owner_attnum < owner.columns.size())
     r->owner_identity = owner.columns[seq.owner_attnum].identity != 0;
 }
 
@@ -1423,8 +1415,11 @@ static void add_view(sm_session_t *s, uint64_t oid, List **out) {
   int natts = 0, i = 0;
 
   bool temp;
+  bool found;
 
-  if (sm_cat_view_def(s, oid, def) != 0)
+  if (sm_cat_view_def(s, oid, def, found) != 0)
+    sm_error("read a view's definition");
+  if (!found)
     return;
   query = linitial_node(Query, (List *)stringToNode(def.query.c_str()));
   foreach_node(TargetEntry, tle, query->targetList) {
@@ -1455,8 +1450,11 @@ static void add_views(sm_session_t *s, uint64_t nspoid, List **out) {
     sm_error("list a schema's views");
   for (const std::string &name : names) {
     uint64_t oid;
+    bool found;
 
-    if (sm_cat_view_oid(s, nspoid, name.c_str(), &oid) == 0)
+    if (sm_cat_view_oid(s, nspoid, name.c_str(), &oid, found) != 0)
+      sm_error("look up a view");
+    if (found)
       add_view(s, oid, out);
   }
 }
@@ -1492,17 +1490,13 @@ static void add_tables(sm_session_t *s, uint64_t nspoid, List **out) {
     sm_error("list a schema's tables");
   for (const std::string &name : names) {
     sm_table_def_t def;
+    bool found;
 
     /* Not locked: a listing does not wait for a table's DDL. */
-    switch (sm_cat_table_def(s, nspoid, name.c_str(), def)) {
-    case 0:
-      add_table(def, out);
-      break;
-    case 1:
-      break;
-    default:
+    if (sm_cat_table_def(s, nspoid, name.c_str(), def, found) != 0)
       sm_error("read a table's definition");
-    }
+    if (found)
+      add_table(def, out);
   }
 }
 
@@ -1523,15 +1517,14 @@ List *smstore_relations_of(Oid oid) {
   /* sm has no relation below the first oid a user's object takes. */
   if (oid < FirstNormalObjectId)
     return NIL;
+  bool found;
+
   /* Not locked, as smstore_relations() is not. */
-  switch (sm_cat_table_def_oid(s, OidIsValid(table) ? table : oid, def)) {
-  case 0:
+  if (sm_cat_table_def_oid(s, OidIsValid(table) ? table : oid, def, found) != 0)
+    sm_error("read a table's definition");
+  if (found) {
     add_table(def, &out);
     return out;
-  case 1:
-    break;
-  default:
-    sm_error("read a table's definition");
   }
   if ((seq = smstore_sequence_lookup(oid, &nspoid)) != NULL) {
     add_sequence(s, oid, seq, nspoid, &out);
@@ -1557,16 +1550,22 @@ List *smstore_relations(void) {
   for (const std::string &nsp : nsps) {
     std::vector<std::string> seqs;
     uint64_t nspoid, oid;
+    bool found;
 
-    if (sm_cat_namespace_oid(s, nsp.c_str(), &nspoid) != 0)
+    if (sm_cat_namespace_oid(s, nsp.c_str(), &nspoid, found) != 0)
+      sm_error("look up a schema");
+    if (!found)
       continue;
     add_tables(s, nspoid, &out);
     add_views(s, nspoid, &out);
     if (sm_cat_list_sequences(s, nspoid, seqs) != 0)
       sm_error("list a schema's sequences");
-    for (const std::string &seq : seqs)
-      if (sm_cat_sequence_oid(s, nspoid, seq.c_str(), &oid) == 0)
+    for (const std::string &seq : seqs) {
+      if (sm_cat_sequence_oid(s, nspoid, seq.c_str(), &oid, found) != 0)
+        sm_error("look up a sequence");
+      if (found)
         add_sequence(s, oid, seq.c_str(), (Oid)nspoid, &out);
+    }
   }
   add_tables(s, SM_NSP_TEMP, &out);
   add_views(s, SM_NSP_TEMP, &out);
@@ -1580,15 +1579,13 @@ List *smstore_relations(void) {
 static Oid sequence_oid(const char *name, Oid nspoid) {
   uint64_t oid;
 
-  switch (sm_cat_sequence_oid(xact_session(), nspoid, name, &oid)) {
-  case 0:
-    return (Oid)oid;
-  case 1:
-    return InvalidOid;
-  default:
+  bool found;
+
+  if (sm_cat_sequence_oid(xact_session(), nspoid, name, &oid, found) != 0)
     sm_error("look up a sequence");
-  }
-  return InvalidOid; /* not reached */
+  if (!found)
+    return InvalidOid;
+  return (Oid)oid;
 }
 
 /*
@@ -1606,36 +1603,26 @@ static uint64_t sm_nspoid(Oid nspoid) {
  */
 static Oid lookup_relation_oid(const char *name, Oid nspoid, Oid *table) {
   uint64_t oid, idx_table;
+  bool found;
 
   *table = InvalidOid;
-  switch (sm_cat_table_oid(session(), sm_nspoid(nspoid), name, &oid)) {
-  case 0:
-    return (Oid)oid;
-  case 1:
-    break;
-  default:
+  if (sm_cat_table_oid(session(), sm_nspoid(nspoid), name, &oid, found) != 0)
     sm_error("look up a table");
-  }
-  switch (sm_cat_index_oid(session(), sm_nspoid(nspoid), name, &idx_table,
-                           &oid)) {
-  case 0:
+  if (found)
+    return (Oid)oid;
+  if (sm_cat_index_oid(session(), sm_nspoid(nspoid), name, &idx_table, &oid,
+                       found) != 0)
+    sm_error("look up an index");
+  if (found) {
     /* So the index can be opened by its oid alone (RelationBuildDesc()). */
     remember_index((Oid)oid, (Oid)idx_table);
     *table = (Oid)idx_table;
     return (Oid)oid;
-  case 1:
-    break;
-  default:
-    sm_error("look up an index");
   }
-  switch (sm_cat_view_oid(session(), sm_nspoid(nspoid), name, &oid)) {
-  case 0:
-    return (Oid)oid;
-  case 1:
-    break;
-  default:
+  if (sm_cat_view_oid(session(), sm_nspoid(nspoid), name, &oid, found) != 0)
     sm_error("look up a view");
-  }
+  if (found)
+    return (Oid)oid;
   /* A sequence is never temporary yet. */
   return nspoid == PG_TEMP_NAMESPACE ? InvalidOid : sequence_oid(name, nspoid);
 }
@@ -2747,17 +2734,14 @@ static char *sequence_name(Oid oid) {
 char *smstore_sequence_lookup(Oid oid, Oid *nspoid) {
   uint64_t nsp;
   std::string name;
+  bool found;
 
-  switch (sm_cat_sequence_name(xact_session(), oid, &nsp, name)) {
-  case 0:
-    *nspoid = (Oid)nsp;
-    return pstrdup(name.c_str());
-  case 1:
-    return NULL;
-  default:
+  if (sm_cat_sequence_name(xact_session(), oid, &nsp, name, found) != 0)
     sm_error("look up a sequence");
-  }
-  return NULL; /* not reached */
+  if (!found)
+    return NULL;
+  *nspoid = (Oid)nsp;
+  return pstrdup(name.c_str());
 }
 
 /* Whether there is a sequence oid, as this transaction sees it. */
@@ -2942,21 +2926,22 @@ static bool is_column_store(Oid relid) {
 static sm_tbl_t *try_open_table(Oid oid, sm_lockmode_t mode, bool *blocked) {
   sm_session_t *s = xact_session();
   sm_tbl_t *tbl = held_table(oid, mode);
+  bool locked;
   int rc;
 
   *blocked = false;
   if (tbl != NULL)
     return tbl;
   /* Not through waiting(): this call never waits, so is never cut short. */
-  rc = sm_tbl_tryopen(s, oid, mode, &tbl);
-  if (rc == 1) {
-    *blocked = true;
-    return NULL;
-  }
+  rc = sm_tbl_tryopen(s, oid, mode, &tbl, locked);
   if (rc != 0) {
     if (sm_errnum() == SM_ERR_NOTFOUND)
       return NULL;
     sm_error("open a table");
+  }
+  if (!locked) {
+    *blocked = true;
+    return NULL;
   }
   /* Kept until the transaction ends, which closes it. */
   open_tables()[oid].push_back({mode, tbl, GetCurrentTransactionNestLevel()});
@@ -3230,16 +3215,14 @@ Oid smstore_find_index_table(Oid indexoid) {
 
   if (OidIsValid(table) || indexoid < FirstNormalObjectId)
     return table;
-  switch (sm_cat_index_table(xact_session(), indexoid, &found)) {
-  case 0:
-    remember_index(indexoid, (Oid)found);
-    return (Oid)found;
-  case 1:
-    return InvalidOid;
-  default:
+  bool exists;
+
+  if (sm_cat_index_table(xact_session(), indexoid, &found, exists) != 0)
     sm_error("look up an index");
-  }
-  return InvalidOid; /* not reached */
+  if (!exists)
+    return InvalidOid;
+  remember_index(indexoid, (Oid)found);
+  return (Oid)found;
 }
 
 /*
@@ -3262,15 +3245,12 @@ const char *smstore_index_am(Oid table, Oid indexoid) {
 static bool view_name(sm_session_t *s, Oid relid, uint64 version, char **name,
                       Oid *nspoid) {
   sm_view_def_t def;
+  bool found;
 
-  switch (sm_cat_view_def(s, relid, def)) {
-  case 0:
-    break;
-  case 1:
-    return false;
-  default:
+  if (sm_cat_view_def(s, relid, def, found) != 0)
     sm_error("read a view's definition");
-  }
+  if (!found)
+    return false;
   if (def.version == version && def.version != SM_VERSION_OWN)
     return true;
   *name = pstrdup(def.name.c_str());
@@ -3286,27 +3266,20 @@ static bool table_name(sm_session_t *s, Oid relid, Oid table, uint64 version,
                        char **name, Oid *nspoid) {
   uint64_t now;
   sm_table_def_t def;
+  bool found;
 
   /* The version alone, which copies nothing, decides the common case. */
-  switch (sm_cat_table_version_oid(s, table, &now)) {
-  case 0:
-    break;
-  case 1:
-    return false;
-  default:
+  if (sm_cat_table_version_oid(s, table, &now, found) != 0)
     sm_error("read a table's version");
-  }
+  if (!found)
+    return false;
   /* One the transaction has changed may have changed again since. */
   if (now == version && now != SM_VERSION_OWN)
     return true;
-  switch (sm_cat_table_def_oid(s, table, def)) {
-  case 0:
-    break;
-  case 1:
-    return false;
-  default:
+  if (sm_cat_table_def_oid(s, table, def, found) != 0)
     sm_error("read a table's definition");
-  }
+  if (!found)
+    return false;
   *nspoid = def.nspoid == SM_NSP_TEMP ? PG_TEMP_NAMESPACE : (Oid)def.nspoid;
   if (table == relid) {
     *name = pstrdup(def.name.c_str());
@@ -3459,16 +3432,18 @@ bool smstore_insert_arbiter(Relation rel, TupleTableSlot *slot, List *arbiters,
       row_to_sm(tbl, slot->tts_tupleDescriptor, slot->tts_values,
                 slot->tts_isnull, slot->tts_nvalid, NULL);
   std::string found;
+  bool inserted;
   rc = waiting([&] {
     return sm_tbl_insert_arbiter(tbl, row, slot->tts_isnull, slot->tts_nvalid,
-                                 oids.data(), oids.size(), &rowno, &found);
+                                 oids.data(), oids.size(), &rowno, inserted,
+                                 &found);
   });
-  if (rc < 0) {
+  if (rc != 0) {
     if (sm_errnum() == SM_ERR_DUPKEY)
       duplicate_write(rel, slot);
     sm_error("insert a row");
   }
-  if (rc == 1) {
+  if (!inserted) {
     /* Its key, from the row found, copied: the row goes with found. */
     TupleTableSlot *other =
         MakeSingleTupleTableSlot(RelationGetDescr(rel), &TTSOpsVirtual);
@@ -3757,7 +3732,7 @@ struct smstore_scan_t {
    * first batch of two or more (../sm/ROWSTORE.md section 7.3).
    */
   sm_read_batch_t *ra_iter;
-  int ra_rc[read_batch_max];
+  bool ra_found[read_batch_max];
   const char *cur_key;
   size_t cur_klen;
   /*
@@ -4523,17 +4498,11 @@ bool smstore_getnext(smstore_scan_t *scan, TupleTableSlot *slot) {
 
   ExecClearTuple(slot);
   slot->tts_tableOid = scan->relid;
-  scan->cur = false;
   /* Into the cursor's pin, which its next row makes stale. */
-  switch (sm_row_scannxt(scan->cursor, &rowno, &scan->row_ref)) {
-  case 0:
-    break;
-  case 1:
-    return false;
-  default:
+  if (sm_row_scannxt(scan->cursor, &rowno, &scan->row_ref, scan->cur) != 0)
     sm_error("scan a table");
-  }
-  scan->cur = true;
+  if (!scan->cur)
+    return false;
   scan->cur_pinned = true;
   scan->cur_rowno = rowno;
   ref_into_slot(scan->row_ref, rowno, slot);
@@ -4566,17 +4535,10 @@ bool smstore_scan_row(smstore_scan_t *scan, uint64 rowno,
   /* Its cursor reads ahead, so is on no row it handed out. */
   scan->cur = false;
   while (!scan->at_end && (!scan->ahead || scan->ahead_rowno < rowno)) {
-    switch (sm_row_scannxt(scan->cursor, &scan->ahead_rowno, &scan->ahead_ref)) {
-    case 0:
-      scan->ahead = true;
-      break;
-    case 1:
-      scan->ahead = false;
-      scan->at_end = true;
-      break;
-    default:
+    if (sm_row_scannxt(scan->cursor, &scan->ahead_rowno, &scan->ahead_ref,
+                       scan->ahead) != 0)
       sm_error("scan a table");
-    }
+    scan->at_end = !scan->ahead;
   }
   if (!scan->ahead || scan->ahead_rowno != rowno)
     return false;
@@ -4685,17 +4647,10 @@ bool smstore_sample_row(smstore_scan_t *scan, TupleTableSlot *slot) {
   /* Its cursor reads ahead, so is on no row it handed out. */
   scan->cur = false;
   if (!scan->ahead && !scan->at_end) {
-    switch (
-        sm_row_scannxt(scan->cursor, &scan->ahead_rowno, &scan->ahead_ref)) {
-    case 0:
-      scan->ahead = true;
-      break;
-    case 1:
-      scan->at_end = true;
-      break;
-    default:
+    if (sm_row_scannxt(scan->cursor, &scan->ahead_rowno, &scan->ahead_ref,
+                       scan->ahead) != 0)
       sm_error("scan a table");
-    }
+    scan->at_end = !scan->ahead;
   }
   if (!scan->ahead)
     return false;
@@ -4726,19 +4681,13 @@ bool smstore_scan_nth(smstore_scan_t *scan, uint64 n, TupleTableSlot *slot) {
   /* Its cursor reads ahead, so is on no row it handed out. */
   scan->cur = false;
   while (!scan->at_end && (!scan->ahead || scan->ahead_nth < n)) {
-    switch (
-        sm_row_scannxt(scan->cursor, &scan->ahead_rowno, &scan->ahead_ref)) {
-    case 0:
-      scan->ahead = true;
-      scan->ahead_nth = ++scan->nread;
-      break;
-    case 1:
-      scan->ahead = false;
-      scan->at_end = true;
-      break;
-    default:
+    if (sm_row_scannxt(scan->cursor, &scan->ahead_rowno, &scan->ahead_ref,
+                       scan->ahead) != 0)
       sm_error("scan a table");
-    }
+    if (scan->ahead)
+      scan->ahead_nth = ++scan->nread;
+    else
+      scan->at_end = true;
   }
   if (!scan->ahead || scan->ahead_nth != n)
     return false;
@@ -4840,11 +4789,12 @@ bool smstore_next_vec_batch(sm_vec_scan_t *scan, uint32 max_delta,
                             ty_chunk_vec_t *vecs,
                             std::shared_ptr<const void> *owners,
                             std::vector<uint8_t> &deleted) {
-  const int rc = sm_vec_scannxt(scan, std::min(max_delta, TY_CHUNK_ITEM_MAX),
-                                vecs, owners, deleted);
-  if (rc < 0)
+  bool found;
+
+  if (0 != sm_vec_scannxt(scan, std::min(max_delta, TY_CHUNK_ITEM_MAX), vecs,
+                          owners, deleted, found))
     sm_error("read a batch");
-  return 0 == rc;
+  return found;
 }
 
 /* Close the batch cursor. */
@@ -4867,11 +4817,11 @@ int64 smstore_count_int4_lt(Relation rel, AttrNumber attnum, int32 bound) {
   sm_batch_t batch;
   for (;;) {
     CHECK_FOR_INTERRUPTS();
-    const int rc = sm_filter_next(filter, &batch);
-    if (1 == rc)
-      return count;
-    if (0 != rc)
+    bool found;
+    if (0 != sm_filter_next(filter, &batch, found))
       sm_error("filter a table");
+    if (!found)
+      return count;
     if (!batch.exact)
       elog(ERROR, "integer filter returned an inexact batch");
     count += std::count(batch.match, batch.match + batch.n, uint8_t{1});
@@ -5098,14 +5048,12 @@ smstore_view_t *smstore_view_desc(Oid oid) {
   if (!view_held(oid, SM_LOCKMODE_IS) &&
       !lock_view(oid, SM_LOCKMODE_IS, &version))
     return NULL;
-  switch (sm_cat_view_def(xact_session(), oid, def)) {
-  case 0:
-    break;
-  case 1:
-    return NULL;
-  default:
+  bool found;
+
+  if (sm_cat_view_def(xact_session(), oid, def, found) != 0)
     sm_error("read a view's definition");
-  }
+  if (!found)
+    return NULL;
   desc = (smstore_view_t *)palloc(sizeof(smstore_view_t));
   desc->oid = oid;
   desc->nspoid =
@@ -5136,8 +5084,14 @@ static std::vector<sm_view_read_t> view_reads(sm_session_t *s, Query *query) {
     /* A compiled-in catalog is no relation of sm's, and is never dropped. */
     if (ref.classId != RelationRelationId || ref.objectId < FirstNormalObjectId)
       continue;
-    if (attnum >= 0 && sm_cat_view_def(s, ref.objectId, def) == 0)
-      attnum = -1;
+    if (attnum >= 0) {
+      bool found;
+
+      if (sm_cat_view_def(s, ref.objectId, def, found) != 0)
+        sm_error("read a view's definition");
+      if (found)
+        attnum = -1;
+    }
     sm_view_read_t r = {ref.objectId, attnum};
 
     if (std::none_of(out.begin(), out.end(), [&](const sm_view_read_t &o) {
@@ -6479,9 +6433,11 @@ ObjectAddress smstore_rename_column(RenameStmt *stmt) {
 static sm_view_def_t view_def_locked(Oid relid) {
   sm_view_def_t def;
   uint64_t version;
+  bool found = lock_view(relid, SM_LOCKMODE_EX, &version);
 
-  if (!lock_view(relid, SM_LOCKMODE_EX, &version) ||
-      sm_cat_view_def(xact_session(), relid, def) != 0)
+  if (found && sm_cat_view_def(xact_session(), relid, def, found) != 0)
+    sm_error("read a view's definition");
+  if (!found)
     elog(ERROR, "could not open view with OID %u", relid);
   return def;
 }
@@ -6648,16 +6604,14 @@ bool smstore_get_fkey(Oid oid, smstore_fkey_t *out) {
   sm_fkey_def_t def;
   uint64_t table = 0;
 
-  switch (sm_cat_fkey(xact_session(), oid, &table, &def)) {
-  case 0:
-    fkey_from_sm(def, table, out);
-    return true;
-  case 1:
-    return false;
-  default:
+  bool found;
+
+  if (sm_cat_fkey(xact_session(), oid, &table, &def, found) != 0)
     sm_error("look up a foreign key");
-  }
-  return false; /* not reached */
+  if (!found)
+    return false;
+  fkey_from_sm(def, table, out);
+  return true;
 }
 
 /*
@@ -6670,11 +6624,11 @@ bool smstore_get_fkey(Oid oid, smstore_fkey_t *out) {
 static bool table_def_now(Oid oid, sm_table_def_t &out) {
   if (open_table(oid, SM_LOCKMODE_IS) == NULL)
     return false;
-  int rc = sm_cat_table_def_oid(xact_session(), oid, out);
+  bool found;
 
-  if (rc < 0)
+  if (sm_cat_table_def_oid(xact_session(), oid, out, found) != 0)
     sm_error("read a table's definition");
-  return rc == 0;
+  return found;
 }
 
 /*
@@ -7347,7 +7301,9 @@ ObjectAddress smstore_rename_constraint(RenameStmt *stmt) {
 static std::shared_ptr<const sm_stats_t> table_stats(Oid oid) {
   std::shared_ptr<const sm_stats_t> st;
 
-  if (sm_tbl_stats(xact_session(), oid, st) < 0)
+  bool found;
+
+  if (sm_tbl_stats(xact_session(), oid, st, found) != 0)
     sm_error("read a table's statistics");
   return st;
 }
@@ -7961,18 +7917,20 @@ static void analyze_table(Oid oid, const char *name, bool verbose,
     return;
   }
   /* An analyze in sm samples, and may be interrupted: so through waiting(). */
+  bool locked = true;
   rc = waiting([&] {
     return skip_locked
-               ? sm_tbl_tryanalyze(tbl, tcb->guc.default_statistics_target)
+               ? sm_tbl_tryanalyze(tbl, tcb->guc.default_statistics_target,
+                                   locked)
                : sm_tbl_analyze(tbl, tcb->guc.default_statistics_target);
   });
-  if (rc == 1) {
+  if (rc != 0)
+    sm_error("analyze a table");
+  if (!locked) {
     relation_close(rel, NoLock);
     skip_locked_table(name, named);
     return;
   }
-  if (rc != 0)
-    sm_error("analyze a table");
   /* Plans of the table are made again, with its new statistics. */
   CacheInvalidateRelcache(rel);
   relation_close(rel, NoLock);
@@ -8279,12 +8237,13 @@ static bool view_held(Oid oid, sm_lockmode_t mode) {
  */
 static bool lock_view(Oid oid, sm_lockmode_t mode, uint64_t *version) {
   sm_session_t *s = xact_session();
+  bool found;
   int rc;
 
-  rc = waiting([&] { return sm_cat_lock_view(s, oid, mode, version); });
-  if (rc < 0)
+  rc = waiting([&] { return sm_cat_lock_view(s, oid, mode, version, found); });
+  if (rc != 0)
     sm_error("lock a view");
-  if (rc == 1)
+  if (!found)
     return false;
   /* Remembered until the transaction ends, which releases it. */
   if (!view_held(oid, mode))
@@ -8799,17 +8758,14 @@ ObjectAddress smstore_own_sequence(AlterSeqStmt *stmt, List *owned_by) {
     return InvalidObjectAddress;
   }
   sm_session_t *s = xact_session();
+  bool found;
 
-  switch (sm_cat_sequence_name(s, oid, &seq_nspoid, seq_name)) {
-  case 0:
-    break;
-  case 1:
+  if (sm_cat_sequence_name(s, oid, &seq_nspoid, seq_name, found) != 0)
+    sm_error("look up a sequence");
+  if (!found) {
     ereport(ERROR, (errcode(ERRCODE_WRONG_OBJECT_TYPE),
                     errmsg("\"%s\" is not a sequence",
                            stmt->sequence->relname)));
-    break;
-  default:
-    sm_error("look up a sequence");
   }
   if (nnames == 1) {
     if (strcmp(strVal(linitial(owned_by)), "none") != 0)
@@ -9630,15 +9586,13 @@ static bool find_index(const RangeVar *rv, uint64_t *table, uint64_t *index) {
   else
     path = fetch_search_path(true);
   foreach (l, path) {
-    switch (sm_cat_index_oid(session(), sm_nspoid(lfirst_oid(l)), rv->relname,
-                             table, index)) {
-    case 0:
-      return true;
-    case 1:
-      break;
-    default:
+    bool found;
+
+    if (sm_cat_index_oid(session(), sm_nspoid(lfirst_oid(l)), rv->relname,
+                         table, index, found) != 0)
       sm_error("look up an index");
-    }
+    if (found)
+      return true;
   }
   return false;
 }
@@ -9960,16 +9914,13 @@ static void open_probe(smstore_scan_t *scan) {
     scan->point_key = (char *)palloc(Max(bytes.size(), 1));
     memcpy(scan->point_key, bytes.data(), bytes.size());
     scan->point_len = bytes.size();
-    switch (sm_tbl_read_key(scan->tbl, bytes.data(), bytes.size(), &scan->ref,
-                            &tuple, &len)) {
-    case 0:
-      scan->point_row = true;
-      break;
-    case 1:
-      break;
-    default:
+    bool found;
+
+    if (sm_tbl_read_key(scan->tbl, bytes.data(), bytes.size(), &scan->ref,
+                        &tuple, &len, found) != 0)
       sm_error("read a row");
-    }
+    if (found)
+      scan->point_row = true;
     return;
   }
   /*
@@ -10361,7 +10312,7 @@ static void ra_read(smstore_scan_t *scan, int n) {
     held.push_back({scan->ra_iter, scan_level()});
   }
   if (sm_tbl_read_keys(scan->tbl, keys, scan->ra_klen, (size_t)n, scan->ra_ref,
-                       tuples, tuple_lens, scan->ra_rc, scan->ra_iter) != 0)
+                       tuples, tuple_lens, scan->ra_found, scan->ra_iter) != 0)
     sm_error("read rows");
   scan->ra_n = n;
   scan->ra_at = 0;
@@ -10377,7 +10328,7 @@ static bool ra_next(smstore_scan_t *scan) {
   while (scan->ra_at < scan->ra_n) {
     int i = scan->ra_at++;
 
-    if (scan->ra_rc[i] != 0)
+    if (!scan->ra_found[i])
       continue;
     /* The row handed out before is no one's now. */
     sm_unpin(&scan->ref);
@@ -10484,14 +10435,13 @@ static bool read_row_at(sm_tbl_t *tbl, const std::string &key, int natts,
   size_t len;
 
   ExecClearTuple(slot);
-  switch (sm_tbl_read_key(tbl, key.data(), key.size(), &ref, &tuple, &len)) {
-  case 0:
-    break;
-  case 1:
-    return false;
-  default:
+  bool found;
+
+  if (sm_tbl_read_key(tbl, key.data(), key.size(), &ref, &tuple, &len, found) !=
+      0)
     sm_error("read a row");
-  }
+  if (!found)
+    return false;
   tuple_into_slot(tbl, 0, tuple, len, natts, slot);
   ExecMaterializeSlot(slot);
   /* The slot has its copy: the row's pin is no one's now. */
@@ -10534,20 +10484,15 @@ bool smstore_index_getnext(smstore_scan_t *scan, TupleTableSlot *slot) {
 static pg_noinline bool next_entry(smstore_scan_t *scan) {
   bool cut;
 
-  switch (sm_idx_scannxt(scan->icursor, &scan->cur_rowno, &cut, &scan->value,
-                         &scan->len)) {
-  case 0:
-    /* Its row is pinned once read (next_read_row(), entry_from_row()). */
-    scan->cur = true;
-    scan->cur_pinned = false;
-    scan->cur_cut = cut;
-    return true;
-  case 1:
-    return false;
-  default:
+  if (sm_idx_scannxt(scan->icursor, &scan->cur_rowno, &cut, &scan->value,
+                     &scan->len, scan->cur) != 0)
     sm_error("scan an index");
-  }
-  return false; /* not reached */
+  if (!scan->cur)
+    return false;
+  /* Its row is pinned once read (next_read_row(), entry_from_row()). */
+  scan->cur_pinned = false;
+  scan->cur_cut = cut;
+  return true;
 }
 
 /*
@@ -10567,16 +10512,13 @@ static inline bool probe_row(smstore_scan_t *scan) {
   }
   /* A primary key's: its next row, into the cursor's pin. */
   if (scan->cursor != NULL) {
-    switch (sm_row_scannxt(scan->cursor, &scan->cur_rowno, &scan->row_ref)) {
-    case 0:
-      scan->cur = true;
-      scan->cur_pinned = true;
-      return true;
-    case 1:
-      return false;
-    default:
+    if (sm_row_scannxt(scan->cursor, &scan->cur_rowno, &scan->row_ref,
+                       scan->cur) != 0)
       sm_error("scan an index");
-    }
+    if (!scan->cur)
+      return false;
+    scan->cur_pinned = true;
+    return true;
   }
   return next_entry(scan);
 }
@@ -10676,14 +10618,13 @@ static bool entry_from_row(smstore_scan_t *scan, TupleTableSlot *slot) {
     /* Into the scan's pin, which the slot's values then point into. */
     if (sm_idx_scan_row(scan->icursor, &key, &klen) != 0)
       sm_error("read an index entry");
-    switch (sm_tbl_read_key(scan->tbl, key, klen, &scan->ref, &tuple, &len)) {
-    case 0:
-      break;
-    case 1:
-      return false;
-    default:
+    bool found;
+
+    if (sm_tbl_read_key(scan->tbl, key, klen, &scan->ref, &tuple, &len,
+                        found) != 0)
       sm_error("read a row");
-    }
+    if (!found)
+      return false;
     scan->cur_pinned = true;
   }
   /* An expression's column has no table column: attnum 0. */
@@ -10742,27 +10683,23 @@ bool smstore_index_getentry(smstore_scan_t *scan, TupleTableSlot *slot) {
       slot->tts_rowno = rowno;
       return true;
     }
-    switch (scan->point ? 1
-            : scan->cursor != NULL
-                ? (scan->entries_only
-                       ? sm_row_scan_cols(scan->cursor,
-                                          (sm_datum_t *)slot->tts_values,
-                                          slot->tts_isnull,
-                                          scan->form->indnkeyatts)
-                       : 1)
-                : sm_idx_scan_key(scan->icursor, (sm_datum_t *)slot->tts_values,
-                                  slot->tts_isnull, scan->form->indnkeyatts)) {
-    case 0:
-      entry_includes(scan, slot);
-      break;
-    case 1:
-      /* Its row, pinned until the scan reads the next. */
-      if (!entry_from_row(scan, slot))
-        continue;
-      break;
-    default:
+    bool whole = false;
+
+    if (!scan->point &&
+        (scan->cursor != NULL
+             ? scan->entries_only &&
+                   sm_row_scan_cols(
+                       scan->cursor, (sm_datum_t *)slot->tts_values,
+                       slot->tts_isnull, scan->form->indnkeyatts, whole) != 0
+             : sm_idx_scan_key(scan->icursor, (sm_datum_t *)slot->tts_values,
+                               slot->tts_isnull, scan->form->indnkeyatts,
+                               whole) != 0))
       sm_error("read an index entry");
-    }
+    if (whole)
+      entry_includes(scan, slot);
+    /* Its row, pinned until the scan reads the next. */
+    else if (!entry_from_row(scan, slot))
+      continue;
     ExecStoreVirtualTuple(slot);
     slot->tts_rowno = rowno;
     if (keys_met(scan, slot, true))
@@ -11000,12 +10937,13 @@ static bool scan_row(smstore_scan_t *scan, sm_pin_ref_t *ref) {
 /*
  * The row of tbl at key into slot, cleared, its first natts columns: as the
  * statement sees it, or its newest version if latest.  The slot owns what it
- * holds.  0, 1 if there is none, or -1.  A column store table's row is read
- * by a pin, as it may be longer than a tuple of sm's
+ * holds.  0, with found false if there is none, or -1.  A column store
+ * table's row is read by a pin, as it may be longer than a tuple of sm's
  * (../../../../../sm/COLSTORE.md section 12.3).
  */
 static int read_into_slot(sm_tbl_t *tbl, const sm_row_key_t &key, bool latest,
-                          uint64_t rowno, int natts, TupleTableSlot *slot) {
+                          uint64_t rowno, int natts, TupleTableSlot *slot,
+                          bool &found) {
   const void *tuple;
   size_t len;
   int rc;
@@ -11013,18 +10951,18 @@ static int read_into_slot(sm_tbl_t *tbl, const sm_row_key_t &key, bool latest,
   if (sm_tbl_def(tbl)->column_store) {
     sm_pin_ref_t ref = {};
 
-    rc = latest ? sm_tbl_read_latest(tbl, key, &ref, NULL, NULL)
-                : sm_tbl_read(tbl, key, &ref, NULL, NULL);
-    if (rc != 0)
+    rc = latest ? sm_tbl_read_latest(tbl, key, &ref, NULL, NULL, found)
+                : sm_tbl_read(tbl, key, &ref, NULL, NULL, found);
+    if (rc != 0 || !found)
       return rc;
     pin_into_slot(ref, rowno, natts, slot);
     ExecMaterializeSlot(slot);
     sm_unpin(&ref);
     return 0;
   }
-  rc = latest ? sm_tbl_read_latest(tbl, key, &tuple, &len)
-              : sm_tbl_read(tbl, key, &tuple, &len);
-  if (rc != 0)
+  rc = latest ? sm_tbl_read_latest(tbl, key, &tuple, &len, found)
+              : sm_tbl_read(tbl, key, &tuple, &len, found);
+  if (rc != 0 || !found)
     return rc;
   tuple_into_slot(tbl, rowno, tuple, len, natts, slot);
   /* sm lends the row only until its next call. */
@@ -11070,11 +11008,11 @@ bool smstore_fetch_row(Relation rel, const RowKey *key, int natts,
     return true;
   }
   ExecClearTuple(slot);
-  int rc = read_into_slot(tbl, sk, false, rowno, natts, slot);
+  bool found;
 
-  if (rc < 0)
+  if (read_into_slot(tbl, sk, false, rowno, natts, slot, found) != 0)
     sm_error("read a row");
-  return rc == 0;
+  return found;
 }
 
 /*
@@ -11161,16 +11099,14 @@ TM_Result smstore_update(Relation rel, const RowKey *key, TupleTableSlot *slot,
     } else if (scan_row(scan_at(RelationGetRelid(rel), bytes), &old)) {
       have_old = true;
     } else {
-      switch (sm_tbl_read(tbl, sk, &ref, NULL, NULL)) {
-      case 0:
+      bool found;
+
+      if (sm_tbl_read(tbl, sk, &ref, NULL, NULL, found) != 0)
+        sm_error("read a row");
+      if (found) {
         /* Pinned, as the fetches of the values out of line are calls. */
         old = ref;
         have_old = true;
-        break;
-      case 1:
-        break;
-      default:
-        sm_error("read a row");
       }
     }
   }
@@ -11280,6 +11216,7 @@ TM_Result smstore_lock_row(Relation rel, const RowKey *key,
       share ? open_table(oid, SM_LOCKMODE_IS) : table_to_write(rel);
   const void *tuple;
   size_t len;
+  bool found;
 
   if (tbl == NULL)
     ereport(ERROR, (errcode(ERRCODE_UNDEFINED_TABLE),
@@ -11300,6 +11237,7 @@ TM_Result smstore_lock_row(Relation rel, const RowKey *key,
                            : mode == LockTupleShare          ? SM_LOCKMODE_SH
                            : mode == LockTupleNoKeyExclusive ? SM_LOCKMODE_NKU
                                                              : SM_LOCKMODE_EX;
+    bool locked = true;
     int rc;
 
     /*
@@ -11309,7 +11247,7 @@ TM_Result smstore_lock_row(Relation rel, const RowKey *key,
     if (wait_policy == LockWaitBlock)
       rc = waiting([&] { return sm_tbl_lock(tbl, sk, smmode); });
     else
-      rc = sm_tbl_trylock(tbl, sk, smmode);
+      rc = sm_tbl_trylock(tbl, sk, smmode, locked);
     /* Changed by a later command of this transaction: passed over. */
     if (rc < 0 && sm_errnum() == SM_ERR_SELFMODIFIED) {
       tmfd->xmax = InvalidTransactionId;
@@ -11317,7 +11255,7 @@ TM_Result smstore_lock_row(Relation rel, const RowKey *key,
     }
     if (rc < 0)
       sm_error("lock a row");
-    if (rc == 1) {
+    if (!locked) {
       if (wait_policy == LockWaitSkip)
         return TM_WouldBlock;
       ereport(ERROR,
@@ -11333,14 +11271,10 @@ TM_Result smstore_lock_row(Relation rel, const RowKey *key,
    * version, as such, only at READ COMMITTED.
    */
   if (IsolationUsesXactSnapshot()) {
-    switch (read_into_slot(tbl, sk, false, rowno, natts, slot)) {
-    case 0:
-      break;
-    case 1:
-      return TM_Deleted;
-    default:
+    if (read_into_slot(tbl, sk, false, rowno, natts, slot, found) != 0)
       sm_error("read a row");
-    }
+    if (!found)
+      return TM_Deleted;
     tmfd->traversed = false;
     return TM_Ok;
   }
@@ -11348,14 +11282,11 @@ TM_Result smstore_lock_row(Relation rel, const RowKey *key,
   if (after_write) {
     sm_pin_ref_t ref = {};
 
-    switch (sm_tbl_read_latest(tbl, sk, &ref, NULL, NULL)) {
-    case 0:
-      break;
-    case 1:
+    if (sm_tbl_read_latest(tbl, sk, &ref, NULL, NULL, found) != 0)
+      sm_error("read a row's newest version");
+    if (!found) {
       kept_oid = InvalidOid;
       return TM_Deleted;
-    default:
-      sm_error("read a row's newest version");
     }
     keep_row(oid, bytes, ref);
     pin_into_slot(ref, rowno, natts, slot);
@@ -11366,48 +11297,34 @@ TM_Result smstore_lock_row(Relation rel, const RowKey *key,
   if (sm_tbl_def(tbl)->column_store) {
     sm_pin_ref_t seen = {};
 
-    switch (read_into_slot(tbl, sk, true, rowno, natts, slot)) {
-    case 0:
-      break;
-    case 1:
-      return TM_Deleted;
-    default:
+    if (read_into_slot(tbl, sk, true, rowno, natts, slot, found) != 0)
       sm_error("read a row's newest version");
-    }
-    switch (sm_tbl_read(tbl, sk, &seen, NULL, NULL)) {
-    case 0:
+    if (!found)
+      return TM_Deleted;
+    if (sm_tbl_read(tbl, sk, &seen, NULL, NULL, found) != 0)
+      sm_error("read a row");
+    if (found) {
       tmfd->traversed = !slot_is_row(slot, seen);
       sm_unpin(&seen);
-      break;
-    case 1:
+    } else {
       tmfd->traversed = true;
-      break;
-    default:
-      sm_error("read a row");
     }
     return TM_Ok;
   }
-  switch (sm_tbl_read_latest(tbl, sk, &tuple, &len)) {
-  case 0:
-    break;
-  case 1:
-    return TM_Deleted;
-  default:
+  if (sm_tbl_read_latest(tbl, sk, &tuple, &len, found) != 0)
     sm_error("read a row's newest version");
-  }
+  if (!found)
+    return TM_Deleted;
   /* sm's bytes last until its next call: the read below is one. */
   std::string latest((const char *)tuple, len);
 
-  switch (sm_tbl_read(tbl, sk, &tuple, &len)) {
-  case 0:
+  if (sm_tbl_read(tbl, sk, &tuple, &len, found) != 0)
+    sm_error("read a row");
+  if (found) {
     tmfd->traversed = len != latest.size() ||
                       memcmp(tuple, latest.data(), len) != 0;
-    break;
-  case 1:
+  } else {
     tmfd->traversed = true;
-    break;
-  default:
-    sm_error("read a row");
   }
   tuple_into_slot(tbl, rowno, latest.data(), latest.size(),
                   slot->tts_tupleDescriptor->natts, slot);

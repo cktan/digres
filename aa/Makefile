@@ -67,15 +67,15 @@ WRAP_SM := \
     _Z7sm_dbidP8sm_env_tPKcPm \
     _Z9sm_opendbP8sm_env_tPKcPK12sm_options_tPP12sm_session_t \
     _Z10sm_nextseqP12sm_session_tPKcPm \
-    _Z16sm_cat_table_oidP12sm_session_tmPKcPm \
+    _Z16sm_cat_table_oidP12sm_session_tmPKcPmRb \
     _Z11sm_tbl_openP12sm_session_tm13sm_lockmode_tPP8sm_tbl_t \
-    _Z11sm_tbl_readP8sm_tbl_tRK12sm_row_key_tPPKvPm \
+    _Z11sm_tbl_readP8sm_tbl_tRK12sm_row_key_tPPKvPmRb \
     _Z13sm_tbl_deformP8sm_tbl_tPKvmPmPbm \
     _Z13sm_tbl_insertP8sm_tbl_tPKmPKbmPm \
     _Z13sm_tbl_updateP8sm_tbl_tRK12sm_row_key_tPKmPKbmP12sm_pin_ref_tPPKvPm \
     _Z13sm_tbl_deleteP8sm_tbl_tRK12sm_row_key_tP12sm_pin_ref_tPPKvPm \
     _Z15sm_row_scanopenP8sm_tbl_tPP13sm_row_scan_t \
-    _Z14sm_row_scannxtP13sm_row_scan_tPmPPKvS1_ \
+    _Z14sm_row_scannxtP13sm_row_scan_tPmPPKvS1_Rb \
     _Z10sm_type_inPK9sm_type_tiPKcmPmRNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE \
     _Z11sm_type_outPK9sm_type_timRNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE \
     _Z9sm_commitP12sm_session_t

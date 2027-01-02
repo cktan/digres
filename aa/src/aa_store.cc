@@ -461,13 +461,13 @@ int aa_create(sm_env_t *env, const char *superuser, const char *secret) {
  * initdb made.
  */
 static int table_oid(sm_session_t *session, const char *name, uint64_t *out) {
-  int rc = sm_cat_table_oid(session, SM_NSP_PUBLIC, name, out);
+  bool found;
 
-  if (1 == rc)
+  if (0 != sm_cat_table_oid(session, SM_NSP_PUBLIC, name, out, found))
+    return aa_sm_failed("look up a table");
+  if (!found)
     return aa_seterr(AA_ERR_NOTABLE, "database \"%s\" has no table \"%s\"",
                      AA_DBNAME, name);
-  if (0 != rc)
-    return aa_sm_failed("look up a table");
   return 0;
 }
 
@@ -484,6 +484,7 @@ static int read_rows(sm_session_t *session, const char *name, size_t natts,
   const void *tuple;
   size_t len;
   uint64_t table, id;
+  bool found;
   int rc;
 
   if (0 != table_oid(session, name, &table))
@@ -495,22 +496,23 @@ static int read_rows(sm_session_t *session, const char *name, size_t natts,
     sm_tbl_close(tbl);
     return aa_sm_failed("read a table");
   }
-  /* 1 at the end of the rows, -1 on an error. */
-  while (0 == (rc = sm_row_scannxt(scan, &id, &tuple, &len))) {
+  for (;;) {
     row_t r(natts);
 
-    if (0 != sm_tbl_deform(tbl, tuple, len, r.v.data(), r.isnull.get(), natts))
-      break;
-    if (0 != row(r)) {
-      rc = 2; /* row()'s error, already set */
+    rc = sm_row_scannxt(scan, &id, &tuple, &len, found);
+    if (0 == rc && found)
+      rc = sm_tbl_deform(tbl, tuple, len, r.v.data(), r.isnull.get(), natts);
+    if (0 != rc) {
+      rc = aa_sm_failed("read a table");
       break;
     }
+    /* No more rows, or row()'s error, already set. */
+    if (!found || 0 != (rc = row(r)))
+      break;
   }
   sm_row_scanclose(scan);
   sm_tbl_close(tbl);
-  if (1 == rc)
-    return 0;
-  return 2 == rc ? -1 : aa_sm_failed("read a table");
+  return rc;
 }
 
 /* Run read() in a read-only transaction of session's own. */
@@ -615,21 +617,21 @@ static int write_changes(sm_session_t *session, const char *name, size_t natts,
     const void *tuple;
     size_t len;
     uint64_t id;
+    bool found;
     T now;
 
     if (NULL != before && NULL != after && same(*before, *after))
       continue;
     /* The row as pg_global has it now: as this session read it, or not. */
-    rc = sm_tbl_read(tbl, rowkey, &tuple, &len);
-    if (0 > rc) {
+    if (0 != sm_tbl_read(tbl, rowkey, &tuple, &len, found)) {
       rc = aa_sm_failed("read a row");
       break;
     }
-    if ((1 == rc) != (NULL == before)) {
+    if (found != (NULL != before)) {
       rc = concurrent_change(name);
       break;
     }
-    if (0 == rc) {
+    if (found) {
       if (0 !=
           sm_tbl_deform(tbl, tuple, len, r.v.data(), r.isnull.get(), natts)) {
         rc = aa_sm_failed("read a row");
@@ -699,18 +701,19 @@ int aa_store_write_object(sm_tbl_t *tbl, const aa_key_t &key,
   const void *tuple;
   size_t len;
   uint64_t id;
-  int rc = sm_tbl_read(tbl, rowkey, &tuple, &len);
+  bool found;
+  int rc;
 
-  if (0 > rc)
+  if (0 != sm_tbl_read(tbl, rowkey, &tuple, &len, found))
     return aa_sm_failed("read a row");
   if (NULL == object) {
-    if (0 == rc && 0 != sm_tbl_delete(tbl, rowkey))
+    if (found && 0 != sm_tbl_delete(tbl, rowkey))
       return aa_sm_failed("delete a row");
     return 0;
   }
   if (0 != object_row(*object, row))
     return -1;
-  rc = 0 == rc
+  rc = found
            ? sm_tbl_update(tbl, rowkey, row.v.data(), row.isnull.get(), O_NATTS)
            : sm_tbl_insert(tbl, row.v.data(), row.isnull.get(), O_NATTS, &id);
   if (0 != rc)

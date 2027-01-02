@@ -275,13 +275,14 @@ void varlena_payload(const void *p, const char **out_data, size_t *out_len);
 
 /*
  * The table name's oid, as a search path of the session's temporary
- * tables and then public finds it: 0, 1 if there is none, or -1.
+ * tables and then public finds it: 0, found false if there is none, or -1.
  */
-int rel_table_oid(session_ctx_t *s, const std::string &name, uint64_t *oid);
+int rel_table_oid(session_ctx_t *s, const std::string &name, uint64_t *oid,
+                  bool &found);
 
 /* The index name and its table, found as rel_table_oid finds a table. */
 int rel_index_oid(session_ctx_t *s, const std::string &name, uint64_t *table,
-                  uint64_t *index);
+                  uint64_t *index, bool &found);
 
 /* Register all rel native functions and macros into env. */
 void register_rel_cfuns(JanetTable *env);

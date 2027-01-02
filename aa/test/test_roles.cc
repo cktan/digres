@@ -369,7 +369,9 @@ TEST_CASE("roles: a pg_global that lacks a table") {
     // 1.
     REQUIRE(0 == sm_opendb(h.sm(), AA_DBNAME, NULL, &sm));
     REQUIRE(0 == sm_begin(sm, SM_XCT_READ_COMMITTED, 0));
-    REQUIRE(0 == sm_cat_table_oid(sm, SM_NSP_PUBLIC, name, &table));
+    bool found;
+    REQUIRE(0 == sm_cat_table_oid(sm, SM_NSP_PUBLIC, name, &table, found));
+    REQUIRE(found);
     REQUIRE(0 == sm_cat_drop_table(sm, table));
     REQUIRE(0 == sm_commit(sm));
     REQUIRE(0 == sm_closedb(sm));

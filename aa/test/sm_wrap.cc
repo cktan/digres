@@ -45,15 +45,17 @@ WRAP(sm_opendb, "_Z9sm_opendbP8sm_env_tPKcPK12sm_options_tPP12sm_session_t",
      (env, name, opt, out))
 WRAP(sm_nextseq, "_Z10sm_nextseqP12sm_session_tPKcPm",
      (sm_session_t * s, const char *name, uint64_t *out), (s, name, out))
-WRAP(sm_cat_table_oid, "_Z16sm_cat_table_oidP12sm_session_tmPKcPm",
-     (sm_session_t * s, uint64_t nsp, const char *name, uint64_t *oid),
-     (s, nsp, name, oid))
+WRAP(sm_cat_table_oid, "_Z16sm_cat_table_oidP12sm_session_tmPKcPmRb",
+     (sm_session_t * s, uint64_t nsp, const char *name, uint64_t *oid,
+      bool &found),
+     (s, nsp, name, oid, found))
 WRAP(sm_tbl_open, "_Z11sm_tbl_openP12sm_session_tm13sm_lockmode_tPP8sm_tbl_t",
      (sm_session_t * s, uint64_t oid, sm_lockmode_t mode, sm_tbl_t **out),
      (s, oid, mode, out))
-WRAP(sm_tbl_read, "_Z11sm_tbl_readP8sm_tbl_tRK12sm_row_key_tPPKvPm",
-     (sm_tbl_t * t, const sm_row_key_t &key, const void **tuple, size_t *len),
-     (t, key, tuple, len))
+WRAP(sm_tbl_read, "_Z11sm_tbl_readP8sm_tbl_tRK12sm_row_key_tPPKvPmRb",
+     (sm_tbl_t * t, const sm_row_key_t &key, const void **tuple, size_t *len,
+      bool &found),
+     (t, key, tuple, len, found))
 WRAP(sm_tbl_deform, "_Z13sm_tbl_deformP8sm_tbl_tPKvmPmPbm",
      (sm_tbl_t * t, const void *tuple, size_t len, sm_datum_t *values,
       bool *isnull, size_t n),
@@ -75,9 +77,10 @@ WRAP(sm_tbl_delete,
      (t, key, ref, old, len))
 WRAP(sm_row_scanopen, "_Z15sm_row_scanopenP8sm_tbl_tPP13sm_row_scan_t",
      (sm_tbl_t * t, sm_row_scan_t **out), (t, out))
-WRAP(sm_row_scannxt, "_Z14sm_row_scannxtP13sm_row_scan_tPmPPKvS1_",
-     (sm_row_scan_t * scan, uint64_t *id, const void **tuple, size_t *len),
-     (scan, id, tuple, len))
+WRAP(sm_row_scannxt, "_Z14sm_row_scannxtP13sm_row_scan_tPmPPKvS1_Rb",
+     (sm_row_scan_t * scan, uint64_t *id, const void **tuple, size_t *len,
+      bool &found),
+     (scan, id, tuple, len, found))
 WRAP(sm_type_in,
      "_Z10sm_type_inPK9sm_type_tiPKcmPmRNSt7__cxx1112basic_stringIcSt11char_"
      "traitsIcESaIcEEE",
