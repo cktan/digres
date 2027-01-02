@@ -6622,7 +6622,7 @@ a filter and with groups.
 
 ### 2.55 fx's filter tests each row with a branch
 
-**Open (P3).** Found 2027-01-01 in the work on issue 2.54,
+**In progress (P3).** Found 2027-01-01 in the work on issue 2.54,
 measured with a program on an optimized build, ARM.
 
 After ty has run a filter, a loop in `run_filter()` of
