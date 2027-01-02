@@ -4484,7 +4484,7 @@ with and without `COLLATE "pg_c_utf8"`.
 
 ### 1.140 sm: a failed batch read leaves the previous results
 
-**Open (P3).** Reproduced at `1bca960d` after `30c301a0`.
+**In progress (P3).** Reproduced at `1bca960d` after `30c301a0`.
 [`sm_tbl_read_keys()`](sm/SM_API.md#sm_tbl_read_keys) promises
 to clear every result on error.
 
@@ -11295,7 +11295,7 @@ failed commit, and now does.
 
 ### 6.11 sm: the API guide still gives the old end of scan rule
 
-**Open (P3).** After `30c301a0`, the summary in
+**In progress (P3).** After `30c301a0`, the summary in
 [`SM_API.md`](sm/SM_API.md#conventions) still says that 1 means
 no row or the end of a scan. A caller that waits for 1 can
 miss the end. A scan now returns 0 with `found` false.
