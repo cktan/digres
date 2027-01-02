@@ -4369,18 +4369,15 @@ dg, sm and mvcc have no test of it, for the same reason.
 
 ### 1.135 fx: named aggregates in brackets are accepted
 
-**In progress (P3).** Found by code review at `474b949e` after
-`ebfae218`. In [`fx_text.cc`](fx/src/fx_text.cc),
-`read_aggs()` sets `named` when `item.kids[0]` is `as`,
-without checking `node_t::PAREN == item.kind`.
+**Fixed 2027-01-02 (was P3).** Found by code review at
+`474b949e`. `read_aggs()` in [`fx_text.cc`](fx/src/fx_text.cc)
+read `[as c (count)]` as a named aggregate: it did not look at
+the bracket. Every other clause is refused in square brackets.
 
-As a result, `[as c (count)]` passes both
-`fx_plan_compile()` and `fx_tree_compile()`, while every
-other clause and `[count]` are refused in square brackets.
+Now only `(as c (count))` is one. Another bracket fails with
+`FX_ERR_INVALID`, at its place in the text.
 
-**What closes it.** Check `node_t::PAREN == item.kind` in
-`read_aggs()` before accepting a named aggregate, and test
-that `[as c (count)]` fails with `FX_ERR_INVALID`.
+**Tests.** `test_tree.cc`, "tree: errors of a text".
 
 ### 1.136 fx: `fx_tree_open()` checks a node's own limit and spill before `env`
 

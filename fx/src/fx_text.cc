@@ -406,7 +406,8 @@ int read_aggs(const node_t &n, size_t first, const columns_t &cols,
               fx_plan_t &plan, std::vector<std::string> &names) {
   for (size_t i = first; i < n.kids.size(); ++i) {
     const node_t &item = n.kids[i];
-    const bool named = !item.kids.empty() && is_atom(item.kids[0], "as");
+    const bool named = node_t::PAREN == item.kind && !item.kids.empty() &&
+                       is_atom(item.kids[0], "as");
     if (named && (3 != item.kids.size() || !name_ok(item.kids[1].atom)))
       return fail_at(item, "a named aggregate is (as name aggregate)");
     names.push_back(named ? item.kids[1].atom : "");

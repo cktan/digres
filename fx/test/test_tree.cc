@@ -307,6 +307,9 @@ TEST_CASE("tree: errors of a text") {
        "1:26: a named aggregate is (as name aggregate)"},
       {"(plan (plan [x:i32] (agg (as nil (count)))) (out n))",
        "1:26: a named aggregate is (as name aggregate)"},
+      {"(plan (plan [x:i32] (agg [as n (count)])) (out n))",
+       "1:26: an aggregate is (count), (count c), (sum c), (min c) or "
+       "(max c)"},
       {"(plan\n (plan [x:i64] (agg (as s (sum x)))) (out s))",
        "2:2: sum of this type is not supported", FX_ERR_UNSUPPORTED},
       {"(plan\n (plan [x:i32] (filter (nope x)) (out x)) (out x))", nullptr},
