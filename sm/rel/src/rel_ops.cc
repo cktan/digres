@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -2131,6 +2132,77 @@ static Janet cfun_index_wait(int32_t argc, Janet *argv) {
   return janet_wrap_nil();
 }
 
+/* The wait of (index-wait-start ...), on a thread of its own. */
+struct index_waiter_t {
+  std::thread thread;
+  std::string error; /* of the wait, or empty: the thread writes it */
+};
+static index_waiter_t g_waiter;
+
+/* (index-wait-start idx_name) */
+static Janet cfun_index_wait_start(int32_t argc, Janet *argv) {
+  janet_fixarity(argc, 1);
+  session_ctx_t *s = require_session();
+  std::string idx_name = identifier_of(argv[0]);
+
+  if (g_waiter.thread.joinable()) {
+    janet_panic("index-wait-start: a wait is running");
+  }
+  uint64_t table = 0, index = 0;
+  int rc = rel_index_oid(s, idx_name, &table, &index);
+  if (rc == 1) {
+    janet_panicf("index-wait-start: index '%s' not found", idx_name.c_str());
+  }
+  if (rc != 0) {
+    panic_sm_error("index-wait-start");
+  }
+  g_waiter.error.clear();
+  // The script goes on while the session waits. sm's error is the
+  // thread's own, so the thread keeps its text for the join.
+  g_waiter.thread = std::thread([session = s->session, table, index] {
+    if (sm_cat_index_wait(session, table, index) != 0) {
+      g_waiter.error = std::string("[") + sm_errname() + "] " + sm_errmsg();
+    }
+  });
+  return janet_wrap_nil();
+}
+
+/* End the wait that runs, if any; see rel.h. */
+void index_wait_end() {
+  if (g_waiter.thread.joinable()) {
+    build_hold(false);
+    g_waiter.thread.join();
+  }
+}
+
+/* (index-wait-join) */
+static Janet cfun_index_wait_join(int32_t argc, Janet *argv) {
+  (void)argv;
+  janet_fixarity(argc, 0);
+  if (!g_waiter.thread.joinable()) {
+    janet_panic("index-wait-join: no wait was started");
+  }
+  g_waiter.thread.join();
+  if (!g_waiter.error.empty()) {
+    janet_panicf("index-wait-start failed: %s", g_waiter.error.c_str());
+  }
+  return janet_wrap_nil();
+}
+
+/* (build-hold on) */
+static Janet cfun_build_hold(int32_t argc, Janet *argv) {
+  janet_fixarity(argc, 1);
+  build_hold(janet_getboolean(argv, 0) != 0);
+  return janet_wrap_nil();
+}
+
+/* (build-held) */
+static Janet cfun_build_held(int32_t argc, Janet *argv) {
+  (void)argv;
+  janet_fixarity(argc, 0);
+  return janet_wrap_boolean(build_held());
+}
+
 /* (tables-parked): the handles the session keeps for its next opens. */
 static Janet cfun_tables_parked(int32_t argc, Janet *argv) {
   (void)argv;
@@ -4210,6 +4282,13 @@ static const JanetReg s_rel_cfuns[] = {
     {"_set-default", cfun_set_default, "internal"},
     {"_index-drop", cfun_index_drop, "internal"},
     {"_index-wait", cfun_index_wait, "internal"},
+    {"_index-wait-start", cfun_index_wait_start, "internal"},
+    {"index-wait-join", cfun_index_wait_join,
+     "(index-wait-join) -- wait for the index-wait-start to end"},
+    {"build-hold", cfun_build_hold,
+     "(build-hold on) -- hold the index builds that evaluate, or let them go"},
+    {"build-held", cfun_build_held,
+     "(build-held) -- wait until a build is held; false if none is"},
     {"_index-state", cfun_index_state, "internal"},
     {"_table-version", cfun_table_version, "internal"},
     {"tables-parked", cfun_tables_parked,
@@ -4332,6 +4411,9 @@ static const char *s_prelude = R"janet(
 
 (defmacro index-wait [name]
   ~(_index-wait (string ',name)))
+
+(defmacro index-wait-start [name]
+  ~(_index-wait-start (string ',name)))
 
 (defmacro index-state [name]
   ~(_index-state (string ',name)))

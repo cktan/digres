@@ -250,6 +250,23 @@ int index_eval(void *ctx, uint64_t table, uint64_t index,
                const bool *isnull, size_t n, bool *belongs,
                std::vector<std::string> &out, bool *out_isnull) noexcept;
 
+/*
+ * Hold the builds of indexes, for a test: until the release, a build of an
+ * index with a predicate or an expression waits in rel's evaluator, at the
+ * first row it evaluates. The thread that asks is not held. A detach ends
+ * the wait, as it does any wait of a build.
+ */
+void build_hold(bool on);
+
+/*
+ * End the wait of (index-wait-start ...), if one runs: let the builds go,
+ * and join its thread. For a detach, which closes the thread's session.
+ */
+void index_wait_end();
+
+/* Wait until a build is held: true, or false if none is within 30 seconds. */
+bool build_held();
+
 /* Construct a varlena buffer from raw string bytes. */
 void make_varlena(const char *data, size_t len, std::vector<uint8_t> &out);
 

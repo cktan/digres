@@ -316,6 +316,19 @@ back.
    transaction. The call blocks until the build has ended. If
    the build failed, the call fails with the build's own error.
 
+#### `(index-wait-start <idx_name>)`, `(index-wait-join)`
+1. `index-wait-start` finds the index as `index-wait` does.
+2. It starts a thread, which calls `sm_cat_index_wait` and keeps
+   the text of its error.
+3. `index-wait-join` joins the thread, and raises that error.
+4. A detach lets the builds go and joins the thread first, since
+   it closes the thread's session.
+
+#### `(build-hold <on>)`, `(build-held)`
+`rel`'s evaluator runs on a build's worker. While the hold is on,
+it waits there, but not on the thread of the script. It waits
+with `sm_wait_work`, so a detach of the catalog ends the wait.
+
 #### `(index-state <idx_name>)`
 1. Opens the index's table under its table-oid lock IS.
 2. Returns `:pending`, `:building`, `:valid` or `:failed`

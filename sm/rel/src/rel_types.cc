@@ -9,9 +9,15 @@
 
 #include "rel.h"
 
+#include "sm_sys.h"
+
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 
 namespace rel {
 
@@ -387,11 +393,55 @@ bool parse_index_eval(const std::string &blob, index_eval_t &e) {
   return true;
 }
 
+namespace {
+
+/* The hold on the builds of indexes; see build_hold(). */
+struct hold_t {
+  std::mutex mu;
+  std::condition_variable cv; /* on or waiting changed */
+  bool on = false;
+  std::thread::id owner; /* the thread that asked, which is not held */
+  int waiting = 0;       /* the builds held now */
+};
+hold_t g_hold;
+
+/* Wait here while the builds are held, unless an interrupt, as a detach
+ * raises, stops the work. */
+void wait_if_held() {
+  std::unique_lock lock(g_hold.mu);
+  if (!g_hold.on || std::this_thread::get_id() == g_hold.owner) {
+    return;
+  }
+  g_hold.waiting++;
+  g_hold.cv.notify_all();
+  auto released = [](void *) { return !g_hold.on; };
+  sm_wait_work(&lock, &g_hold.cv, released, nullptr, SM_FOREVER);
+  g_hold.waiting--;
+}
+
+} // namespace
+
+/* Hold the builds of indexes, or let them go; see rel.h. */
+void build_hold(bool on) {
+  std::lock_guard lock(g_hold.mu);
+  g_hold.on = on;
+  g_hold.owner = std::this_thread::get_id();
+  g_hold.cv.notify_all();
+}
+
+/* Wait until a build is held; see rel.h. */
+bool build_held() {
+  std::unique_lock lock(g_hold.mu);
+  return g_hold.cv.wait_for(lock, std::chrono::seconds(30),
+                            [] { return g_hold.waiting > 0; });
+}
+
 /* rel's evaluator; see rel.h. */
 int index_eval(void *, uint64_t, uint64_t, const std::string &eval,
                const sm_datum_t *values, const bool *isnull, size_t n,
                bool *belongs, std::vector<std::string> &out,
                bool *out_isnull) noexcept {
+  wait_if_held();
   index_eval_t e;
   if (!parse_index_eval(eval, e)) {
     return sm_seterr(SM_ERR_INVALID, "rel: an index's blob is not rel's");
