@@ -17,8 +17,8 @@
 #   SERVER_SERIAL=1 test/server.sh   every check on one server, as before
 #   SERVER_GROUP=N test/server.sh    the group N alone
 # A server listens on 127.0.0.1 and on a socket in build/test/serverN, N the
-# group's number, at port DG_TEST_PORT + N, or if that is not set one
-# free_port.py gives, so runs side by side, by one user or two, do not meet.
+# group's number, at port DG_TEST_PORT + N, and the server of the TLS checks
+# at DG_TEST_PORT + 5, or if that is not set one free_port.py gives, so runs side by side, by one user or two, do not meet.
 # Its log and each check's output are left in build/test/serverN/, and the
 # group's output in build/test/serverN.log. Two runs that would share a
 # directory do not run at once: the one that starts second fails at once,

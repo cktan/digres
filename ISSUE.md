@@ -10429,24 +10429,31 @@ tests that use the two functions run them.
 
 ### dg issue 150: the port override cannot start all test stages
 
-**In progress (P3).** Reproduced at `fed43497` after
-`619b1fba`.
-When the kernel assigns ports starting at 20000 or below,
-[`free_port.py`](dg/test/free_port.py) exits and tells the
-user to set `DG_TEST_PORT`. Two stages still call it with
-the override set.
+**Fixed 2027-01-02 (was P3).** Reproduced at `fed43497` after
+`619b1fba`. When the kernel assigns ports starting at 20000 or
+below, [`free_port.py`](dg/test/free_port.py) exits and tells the
+user to set `DG_TEST_PORT`. Two stages still called it with the
+override set: `pgregress`, and the TLS checks of `server.sh`.
 
 1. Set `DG_TEST_PORT=15432`.
 2. Stub `kernel_first()` to return 20000.
 3. Construct a [`pgregress`](dg/test/pgregress/pgregress.py)
    server. It exits with the same advice before startup.
 
-The [port test](dg/test/free_port.sh) also asks for 200
-distinct ports even when the range has fewer than 200.
+The [port test](dg/test/free_port.sh) also asked for 200
+distinct ports even when the range had fewer than 200.
 
-**What closes it.** Use the stage's assigned ports for
-parallel regression servers. Test the allocator with a
-controlled range when the host has too few ports.
+**Fix.** A caller of `free_port.py` says which server of its test
+it is. With `DG_TEST_PORT` set, server N gets port
+`DG_TEST_PORT + N`. So the servers of `pgregress` take the
+stage's ports from 0 on, and the TLS server takes the one at 5,
+after those of the four groups. `duck.sh` does so too.
+
+**Test.** `dg/test/free_port.sh` sets a range of 1,000 ports of
+its own. It also checks a range with no port, with and without
+`DG_TEST_PORT`, and the port of a `pgregress` server.
+dg's whole suite passed with `DG_TEST_PORT=15432` and a stub that
+shows a kernel range from 20000.
 
 ## 4. RocksDB: known issues
 

@@ -92,8 +92,8 @@ done
 # files each writes for {TEST_DIR}.
 rm -rf "$dk"
 mkdir -p "$report" "$dk/tmp/pg" "$dk/tmp/dg"
-pg_port=$(python3 test/free_port.py)
-dg_port=$(python3 test/free_port.py)
+pg_port=$(python3 test/free_port.py 0)
+dg_port=$(python3 test/free_port.py 1)
 "$pg18/bin/initdb" -D "$dk/pg" -A trust > "$dk/pg.initdb" 2>&1 ||
   die "PostgreSQL 18's initdb; see $dk/pg.initdb"
 build/digres --init "$dk/dg" > "$dk/dg.initdb" 2>&1 ||

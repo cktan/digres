@@ -4,6 +4,12 @@
 
 """free_port.py -- print a TCP port of 127.0.0.1 for a test's server.
 
+  free_port.py [N]
+
+With DG_TEST_PORT set, it is port DG_TEST_PORT + N: the user, or stages.sh,
+gave the test a block of ports, and N, 0 if not given, is the server's place
+in it (dg issue 150). Else the test takes what follows.
+
 The server binds the port after its initdb, seconds later. So the port must
 not go to another program meanwhile (dg issue 148):
 1. It is below the range from which the kernel gives ports to a socket bound
@@ -16,6 +22,7 @@ import fcntl
 import os
 import random
 import socket
+import sys
 
 FIRST = 20000
 LAST_GIVEN = f'/tmp/digres-test-port-{os.getuid()}'
@@ -40,12 +47,16 @@ def is_free(port):
         return True
 
 
-def free_port():
-    """A port for a server.
+def free_port(n=0):
+    """A port for a server, the n-th of its test. With DG_TEST_PORT set, it is
+    that one's n-th after it. Else:
     1. Lock the file, so that calls at once take turns.
     2. Start after the port given last, or anywhere if there is none.
     3. Take the next port that is free, and write it to the file.
     """
+    base = os.environ.get('DG_TEST_PORT')
+    if base:
+        return int(base) + n
     end = kernel_first()
     if end <= FIRST:
         raise SystemExit('free_port: the kernel gives every port from '
@@ -69,4 +80,4 @@ def free_port():
 
 
 if __name__ == '__main__':
-    print(free_port())
+    print(free_port(*map(int, sys.argv[1:])))

@@ -84,12 +84,13 @@ INTRINSIC = re.compile(r'not supported|digres has no catalog tables|'
 
 class server_t:
     """A server, PostgreSQL 18's or digres's, on a data directory of its
-    own under dir, listening on a socket in a short directory."""
+    own under dir, listening on a socket in a short directory. It is the
+    n-th of the run, for its port."""
 
-    def __init__(self, kind, dir):
+    def __init__(self, kind, dir, n):
         self.kind = kind
         self.dir = dir
-        self.port = free_port()
+        self.port = free_port(n)
         # A socket path over 107 bytes cannot be bound.
         self.sock = tempfile.mkdtemp(prefix='dgp.')
         self.proc = None
@@ -515,8 +516,9 @@ class worker_t:
         dir = os.path.join(WORK, sub, 'w%d' % n)
         self.pg = self.dg = None
         try:
-            for kind in kinds:
-                s = server_t(kind, os.path.join(dir, kind))
+            for i, kind in enumerate(kinds):
+                s = server_t(kind, os.path.join(dir, kind),
+                             n * len(kinds) + i)
                 s.start_or_init()
                 setattr(self, kind, s)
         except BaseException:
