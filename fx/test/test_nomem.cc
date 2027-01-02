@@ -312,6 +312,62 @@ TEST_CASE("nomem: a semi or an anti join of a hot key keeps one row") {
   }
 }
 
+/* Join a build side of keys with a probe of two rows, one of key 0, under a
+ * limit and with no spill. Return the most memory the join had. */
+static long peak_of_join(fx_join_kind_t kind, uint64_t limit,
+                         const std::vector<int32_t> &keys) {
+  fx_join_plan_t plan;
+  plan.kind = kind;
+  plan.probe_columns = plan.build_columns = {TY_EVAL_I32};
+  plan.probe_keys = plan.build_keys = {0};
+  plan.memory_limit = limit;
+  mem_source_t build, probe;
+  for (size_t i = 0; i < keys.size(); i += 1000) {
+    const size_t end = std::min(keys.size(), i + 1000);
+    mem_batch_t b;
+    b.n = static_cast<uint32_t>(end - i);
+    b.cols = {
+        col_of(std::vector<int32_t>(keys.begin() + i, keys.begin() + end))};
+    build.batches.push_back(b);
+  }
+  mem_batch_t b;
+  b.n = 2;
+  b.cols = {col_of(std::vector<int32_t>{0, -1})};
+  probe.batches.push_back(b);
+  const long before = bytes;
+  peak = bytes;
+  fx_join_t *j = nullptr;
+  REQUIRE(0 == fx_join_open(plan, mem_src(build), mem_src(probe), j));
+  CHECK(1 == count_rows(j, fx_join_next));
+  fx_join_close(j);
+  return peak - before;
+}
+
+// Verify a semi and an anti join that drop repeated keys stay under the memory
+// limit, with the table they drop them with counted (ISSUE.md 2.56).
+// 1. Make a build side of 45,439 rows of key 0, which pass the limit once, and
+//    then a row of each of 200 keys, so that every partition has a block.
+// 2. Join with a limit of 1,280 KiB and no spill, and take the most memory the
+//    join had. Do so with a build side of one row: that is the join's other
+//    memory, and one block.
+// 3. Confirm the difference is within the limit, and is more than half of it.
+TEST_CASE("nomem: a semi or an anti join frees the table of repeated keys") {
+  // 1.
+  std::vector<int32_t> keys(45439, 0);
+  for (int32_t k = 1; k <= 200; ++k)
+    keys.push_back(k);
+  for (const fx_join_kind_t kind : {FX_JOIN_SEMI, FX_JOIN_ANTI}) {
+    // 2.
+    constexpr long LIMIT = 1280 << 10;
+    const long took =
+        peak_of_join(kind, LIMIT, keys) - peak_of_join(kind, LIMIT, {0});
+    // 3.
+    INFO("kind ", kind, ", took ", took);
+    CHECK(took <= LIMIT);
+    CHECK(took > LIMIT / 2);
+  }
+}
+
 // Verify that a batch of a filter, a calc and aggregates allocates nothing
 // once the plan runs (ISSUE.md 2.45).
 // 1. Run the plan over 10 batches of 50 rows, and over 100.

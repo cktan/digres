@@ -523,7 +523,8 @@ void drop_repeats(fx_join_t &j, uint32_t b) {
   p.blocks.resize(blocks);
   p.in_last = static_cast<uint32_t>(kept - (blocks - 1) * j.rows_per_block);
   p.count = kept;
-  j.entries.clear(); /* the rows will move, or go */
+  // The rows will move, or go. fits() does not count a table kept for them.
+  std::vector<uint8_t *>().swap(j.entries);
 }
 
 /* Make room in memory for a row of partition b: evict the largest partition,

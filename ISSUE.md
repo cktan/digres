@@ -4363,8 +4363,8 @@ The time of a row did not change.
 
 **Tests.** `test_fx.cc` starts a sum at and near both ends, and
 adds rows in one batch and in a batch for each row. It calls
-`fx_sum_ints()`, as 2^32 rows of int4 are too many for a test. The
-three steps above were run by hand: both layouts raise the error.
+`fx_sum_ints()`, as 2^32 rows of int4 are too many for a test.
+The steps above were run by hand: both layouts raise the error.
 dg, sm and mvcc have no test of it, for the same reason.
 
 ### 1.135 fx: named aggregates in brackets are accepted
@@ -6824,24 +6824,17 @@ mvcc have no part in it.
 
 ### 2.56 fx: a semi or anti join can exceed its memory limit
 
-**In progress (P3).** Reproduced at `ed7130a0` after `6dcf39db`.
-In [`fx_join.cc`](fx/src/fx_join.cc), `drop_repeats()` clears
-the hash table but keeps its capacity. `fits()` counts only
-the slots needed for the remaining rows.
+**Fixed 2027-01-01.** The fix of issue 2.44 made this bug. In
+[`fx_join.cc`](fx/src/fx_join.cc), `drop_repeats()` cleared the
+hash table but kept its memory, which `fits()` does not count.
+With a limit of 1,280 KiB, both joins used 960 KiB of blocks and
+512 KiB of slots, where the rows left needed 256 KiB.
 
-1. Use one `i32` key, a 1,280 KiB limit and no spill.
-2. Give the build side 45,439 zeros, then one key for each
-   of the other 15 partitions.
-3. At the first probe, count the row blocks and the slots
-   the table still owns.
+**Fix.** `drop_repeats()` frees the table.
 
-Both joins used 960 KiB of blocks and 512 KiB of slots.
-The table needed 32,768 slots but retained 65,536. The
-total was 1,472 KiB, 192 KiB over the limit.
-
-**What closes it.** Count the retained capacity against the
-limit or release the excess storage. Test both joins with
-partly filled blocks after removing repeated keys.
+**Tests.** `test_nomem.cc` takes the most memory that each of the
+two joins has, and compares it with the limit. digres gives fx
+inner joins alone, so dg cannot express it.
 
 ### 2.57 fx: a join's table can double with no test of the limit
 
