@@ -16,6 +16,8 @@
 #include "fx_spill.h"
 #include "sm0.h"
 
+int fx_spill_levels = FX_SPILL_MAX_LEVEL;
+
 void fx_spill_layout_t::init(const std::vector<fx_type_t> &types) {
   type = types;
   off.clear();

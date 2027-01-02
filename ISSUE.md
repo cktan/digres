@@ -11701,15 +11701,24 @@ marks its columns as read, and if no value gives no null.
 
 ### 8.9 fx lacks spill depth and concurrency tests
 
-**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+The tests found no bug.
 
-The normal limit of ten levels makes a small depth test
-impractical. Existing spill tests run on one thread.
+- **Depth**, in [`test_spill.cc`](fx/test/test_spill.cc) and
+  [`test_join.cc`](fx/test/test_join.cc). A test can now lower
+  the limit of ten levels (`fx_spill_levels`). An aggregation and
+  each kind of join run with as many levels as they need, and
+  give the same rows. With any fewer they fail with
+  `FX_ERR_LIMIT`, and no file is left.
+- **Two threads in one directory**, in the same files: two
+  aggregations, and two joins of each kind. Each thread waits for
+  the other at its first write and its first delete, so the files
+  of both are there at once. Each gives its own rows. No path is
+  of both, and no file is left. The thread sanitizer finds
+  nothing.
 
-**What closes it.** Lower the limit for a test of joins and
-aggregates. Check the error and cleanup. Run two executions in
-one directory on separate threads and verify results and file
-removal.
+Each test fails with a fault put in the code it checks: a level
+too many or too few, or two executions with one file name.
 
 ### 8.10 ty needs repeatable SQL comparisons in the nightly run
 

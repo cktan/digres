@@ -279,6 +279,91 @@ TEST_CASE("join: each kind, past the limit") {
   }
 }
 
+// Verify a join whose build rows need one level of spill more than fx has
+// fails, and leaves no file (ISSUE.md 8.9). fx has ten levels: the test lets
+// fewer spill.
+// 1. Join each kind with a limit of 9,000, and count its levels of spill: two
+//    or more.
+// 2. Let as many levels spill: the same rows.
+// 3. Let each smaller number spill, down to none: FX_ERR_LIMIT, which says
+//    why. Each file made was deleted once, none is left, and each source is
+//    closed once. With no level, no file was made.
+TEST_CASE("join: more levels than fx has") {
+  const data_t p = make_data(3000, 1500, 11), b = make_data(2000, 2000, 29);
+  for (fx_join_kind_t kind : KINDS) {
+    // 1.
+    std::vector<std::string> want;
+    fx_stats_t st;
+    fx_join_plan_t plan = plan_of(kind, 1);
+    plan.memory_limit = 9000;
+    {
+      fake_spill_t fake;
+      plan.spill = spill_of(fake);
+      mem_source_t sp = source_of(p, 700), sb = source_of(b, 311);
+      REQUIRE(0 == run(plan, sb, sp, want, nullptr, &st));
+      REQUIRE(st.spill_depth >= 2);
+    }
+    for (int levels = static_cast<int>(st.spill_depth); levels >= 0; --levels) {
+      INFO("kind ", kind, ", levels ", levels);
+      const spill_levels_t few(levels);
+      fake_spill_t fake;
+      plan.spill = spill_of(fake);
+      mem_source_t sp = source_of(p, 700), sb = source_of(b, 311);
+      std::vector<std::string> got;
+      if (levels == static_cast<int>(st.spill_depth)) {
+        // 2.
+        REQUIRE(0 == run(plan, sb, sp, got));
+        CHECK(want == got);
+      } else {
+        // 3.
+        CHECK(-1 == run(plan, sb, sp, got));
+        CHECK(FX_ERR_LIMIT == fx_errnum());
+        CHECK(std::string(fx_errmsg()).find("do not split") !=
+              std::string::npos);
+      }
+      CHECK((levels > 0) == !fake.gone.empty());
+      uint64_t gone_bytes = 0;
+      for (const auto &g : fake.gone)
+        gone_bytes += g.second;
+      CHECK(fake.granted == gone_bytes);
+      CHECK(0 == fake.live());
+      CHECK(1 == sp.closed);
+      CHECK(1 == sb.closed);
+    }
+  }
+}
+
+// Verify two joins on two threads spill to one directory, and do not meet in
+// its files (ISSUE.md 8.9).
+// 1. Make two pairs of sides, and what the loop gives for each.
+// 2. For each kind, join each pair with a limit of 9,000 on a thread of its
+//    own, both with the files of the other in the directory
+//    (spill_side_by_side).
+// 3. Confirm each gives its own rows.
+TEST_CASE("join: two threads in one directory") {
+  // 1.
+  const data_t p[2] = {make_data(3000, 1500, 11), make_data(2500, 1500, 17)};
+  const data_t b[2] = {make_data(2000, 2000, 29), make_data(2200, 1800, 31)};
+  for (fx_join_kind_t kind : KINDS) {
+    INFO("kind ", kind);
+    // 2.
+    std::vector<std::string> got[2];
+    int rc[2] = {-1, -1};
+    spill_side_by_side([&](int t, const fx_spill_t &spill) {
+      fx_join_plan_t plan = plan_of(kind, 1);
+      plan.memory_limit = 9000;
+      plan.spill = spill;
+      mem_source_t sp = source_of(p[t], 700), sb = source_of(b[t], 311);
+      rc[t] = run(plan, sb, sp, got[t]);
+    });
+    // 3.
+    for (int t = 0; t < 2; ++t) {
+      CHECK(0 == rc[t]);
+      CHECK(expect(p[t], b[t], kind, 1) == got[t]);
+    }
+  }
+}
+
 // Verify a join counts the rows of its two sides and of its result, the same
 // whether it spills or not, and what it spills.
 // 1. Run each kind with no limit, and confirm the counts, and no spill.

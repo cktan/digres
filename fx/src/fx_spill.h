@@ -36,6 +36,10 @@ constexpr uint32_t FX_SPILL_PACK = 256;
 /* The deepest level that may spill: the next would need an 11th. */
 constexpr int FX_SPILL_MAX_LEVEL = 10;
 
+/* The levels that may spill: FX_SPILL_MAX_LEVEL, but for a test, which sets
+ * fewer while no execution runs. */
+extern int fx_spill_levels;
+
 /* The file of a row: bits 32 to 35 of its hash. The table's own index is
  * the low bits, and its salt the upper 16, so these are free. */
 inline uint32_t fx_spill_bucket(uint64_t hash) {
