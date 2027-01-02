@@ -10649,7 +10649,7 @@ the error code.
 
 ### 7.1 sm index cursors disagree on backward seeks
 
-**Open proposal.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
 A tree permits a backward seek and an LSM index rejects it.
 `sm_idx_scan_seek()` also gives no signal when it shortens a
