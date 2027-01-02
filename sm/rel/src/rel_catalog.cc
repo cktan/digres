@@ -53,6 +53,8 @@ int catalog_t::env_detach(int force) {
   if (m_env == nullptr) {
     return 0;
   }
+  // A script that failed can leave a thread in a wait on its session.
+  index_wait_end();
   // Close all open tables and sessions before detaching.
   for (auto &[sname, sctx] : m_sessions) {
     close_cursors(&sctx);

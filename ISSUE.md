@@ -11472,14 +11472,32 @@ fails on chained stores alone, where the bug was.
 
 ### 8.2 sm2 lacks direct tests of row and tree operations
 
-**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
-The sm2 suite has no direct calls to `rel_seal()`,
-`rel_read_batch()` or `idx_drop_tree()`.
+The sm2 suite had no direct calls to `rel_seal()`,
+`rel_read_batch()` or `idx_drop_tree()`. The new tests found no
+bug.
 
-**What closes it.** Test a sealed row, an ordered batch with
-missing keys and a dropped tree. Check that the other rows and
-indexes remain readable.
+- **A sealed row**, in [`test_rel.cc`](sm/sm2/test/test_rel.cc),
+  on a versioned and a chained store. The row is gone for a later
+  reader, and an older snapshot still reads it. A delete of it
+  fails with `SM_ERR_SEALED`. The other rows are still read.
+- **A sealed row's long value**, in
+  [`test_toast.cc`](sm/sm2/test/test_toast.cc). With `hold`, its
+  chunks go at `rel_release()`, and stay after `rel_forget()` and
+  a rollback.
+- **A batch with missing keys**, in `test_rel.cc`, on both kinds
+  of store. Deleted rows, rows of another relid and a key past
+  the last are missing. The order is ascending, descending, and
+  ascending with a kept iterator.
+- **A dropped tree**, in
+  [`test_tree_index.cc`](sm/sm2/test/test_tree_index.cc). The
+  trees on each side, an LSM index and the rows still read. An
+  aborted drop leaves the tree.
+
+Nine faults put in the three functions, one at a time, each fail
+a test. An isolation scenario cannot express these: `mvcc` drives
+sm1 alone.
 
 ### 8.3 sm lacks tests of file set and table failure paths
 
@@ -11507,14 +11525,27 @@ SQL and the `.rel` tests cannot cause these failures.
 
 ### 8.4 sm lacks a test for a refused database drop during an index build
 
-**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
-`sm_rmdb()` checks for open sessions before stopping workers. The
-test must cover a session already waiting for a build.
+`sm_rmdb()` checks for open sessions before it stops the workers.
+No test had a session waiting for a build at that time. The code
+was right.
 
-**What closes it.** Hold a build open and start a waiter. Check
-that the drop fails and that the waiter sees the completed index
-once the build resumes.
+**Test.**
+[`test_drop_build.rel`](sm/rel/test/test_drop_build.rel) holds a
+build at its first row, and another session waits for the index.
+Two drops fail with `SM_ERR_INUSE`, and the index is still being
+built. The build then goes on. The wait ends with no error, and
+the index has every row it should. The test fails if the workers
+stop before the check, and also if they then start again.
+
+`rel` has new commands for it: `index-wait-start` and
+`index-wait-join`, `build-hold` and `build-held`.
+
+- The unit tests of sm1 to sm3 cannot express it: `sm_rmdb()` is
+  in the C wrapper above them.
+- digres cannot hold a build at a known point: it has no function
+  of a user's for an index to call.
 
 ### 8.5 fx needs a reference test for random pipelines
 

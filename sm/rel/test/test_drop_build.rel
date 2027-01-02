@@ -1,0 +1,70 @@
+# test_drop_build.rel -- a database dropped while it has open sessions is
+# refused, and the refusal does not disturb an index build, nor a session
+# that waits for it (../../../ISSUE.md, 8.4).
+#
+# 1. Commit 200 rows, and hold the builds of indexes.
+# 2. Make a partial index, whose build stops at its first row.
+# 3. Another session starts to wait for the index.
+# 4. Drop the database: refused, as it is in use. The index is still being
+#    built. So is a second drop.
+# 5. Let the build go: the wait ends with no error, and the index is valid
+#    and has each row it should.
+# 6. Close the sessions: the drop works.
+
+(def test-dir (string (or (os/getenv "REL_TMP") "/tmp")
+                      "/sm_rel_test_drop_build"))
+(rm-rf test-dir)
+(env-init test-dir)
+(env-attach test-dir)
+(db-create "d")
+(session-open main "d")
+(session-open waiter "d")
+(session-use main)
+
+# 1. 200 rows, a quarter of them free.
+(begin :rc)
+    (table-create jobs (columns (id :int4 :not-null) (state :text :not-null)))
+    (for i 0 200
+      (insert jobs [i (if (= 0 (% i 4)) "free" "taken")]))
+(commit)
+(build-hold true)
+
+# 2. The commit gives the build to a worker, which stops at the first row.
+(begin :rc)
+    (index-create jobs_free (table jobs) (key (id :asc)) :unique false
+      :where (state "free"))
+(commit)
+(assert-eq (build-held) true)
+
+# 3. The sleep lets the thread get to its wait. The test is right without
+#    it, but would then drop before the wait now and then.
+(session-use waiter)
+(index-wait-start jobs_free)
+(os/sleep 0.2)
+
+# 4. Two drops, each refused.
+(session-use main)
+(for i 0 2
+  (assert-err :err-inuse (db-drop "d"))
+  (begin :rc)
+      (assert-eq (index-state jobs_free) :building)
+      (assert-err :err-invalid (idx-scan jobs_free))
+  (abort))
+
+# 5. The build goes on.
+(build-hold false)
+(index-wait-join)
+(begin :rc)
+    (assert-eq (index-state jobs_free) :valid)
+    (assert-count 50 (idx-scan jobs_free))
+(commit)
+
+# 6. Nothing has the database open.
+(session-close waiter)
+(session-close main)
+(db-drop "d")
+(assert-eq (length (db-list)) 0)
+
+(env-detach)
+(rm-rf test-dir)
+(print "test_drop_build.rel: PASSED")

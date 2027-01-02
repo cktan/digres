@@ -659,7 +659,9 @@ Public: `builder_attach`, `builder_detach`, `builder_enqueue`,
 - **Two sessions on one thread:** a step that would wait is
   scripted with sm1's `set_qa_nowait`. What needs real threads,
   the background build, has them.
-- **rel:** `rel/test/test_build.rel`, `test_partial.rel`.
+- **rel:** `rel/test/test_build.rel`, `test_partial.rel`, and
+  `test_drop_build.rel` (a refused database drop leaves a build
+  and its waiter alone).
 - **dg:** `dg/test/server.sh` (a build a crash cut short, resumed
   on an adopted worker, and a duplicate found by a worker),
   `dg/test/slt/expr_index.test`.

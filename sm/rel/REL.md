@@ -643,6 +643,33 @@ a unique index for one, it raises the build's own error.
 (index-wait idx_users_email)
 ```
 
+### `(index-wait-start name)`, `(index-wait-join)`
+For a test that acts while a session waits. `index-wait-start`
+runs `index-wait` in the active session, on a thread of its own,
+and returns at once. `index-wait-join` waits for that thread, and
+raises the error of its wait, if any. One wait can run at a time.
+Do not use its session before the join.
+
+### `(build-hold on)`, `(build-held)`
+For a test that acts during a build. After `(build-hold true)`,
+the background build of an index with a predicate or an
+expression stops at the first row it evaluates. It goes on after
+`(build-hold false)`. Other indexes are not held: their builds do
+not call `rel`. `build-held` waits until a build is stopped, and
+returns `true`. It returns `false` if none is within 30 seconds.
+
+```janet
+(build-hold true)
+(begin :rc)
+  (index-create jobs_free (table jobs) (key (id :asc)) :unique false
+    :where (state "free"))
+(commit)
+(build-held)
+(index-wait-start jobs_free)   # in a session of its own
+(build-hold false)
+(index-wait-join)
+```
+
 ### `(index-state name)`
 Returns `:pending`, `:building`, `:valid` or `:failed` for the
 index named `name`, inside a transaction. A pending index waits
