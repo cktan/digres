@@ -11616,7 +11616,7 @@ stop before the check, and also if they then start again.
 
 ### 8.6 fx lacks ungrouped int8 and unused calculation cases
 
-**Open.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
 
 The suite covers grouped keys and calculations used by later
 expressions. Two execution paths still need direct checks.
@@ -11656,7 +11656,7 @@ if evaluated.
 
 ### 8.9 fx lacks spill depth and concurrency tests
 
-**Open.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
 
 The normal limit of ten levels makes a small depth test
 impractical. Existing spill tests run on one thread.
