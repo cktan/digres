@@ -11434,3 +11434,39 @@ magnitude for `d64` and `d128`.
 **Fix.** They are `10^16 * -10` and `10^35 * -10` now, and both
 give `TY_ERR_RANGE`. No other vector changed. No operand of a
 decimal vector is past its type's limit.
+
+### 8.17 fx: the reference loop evaluates an unused calculation
+
+**Open (P3).** Reproduced at `430f07d2` after `bbbcc1f6`.
+Run from `fx/` to reproduce.
+
+```sh
+FX_PIPE_SEED=1769213 FX_PIPE_DRAWS=1 build/test_fx -tc='random: pipelines against the loop'
+```
+
+In [`test_random.cc`](fx/test/test_random.cc), `random_calc()`
+chooses a second operand before it chooses a cast. The cast
+reads only `c0`, but `needed_calcs()` also marks `c2` as used.
+The loop adds 5 to `c0` for `c2` and expects an overflow.
+The executor skips `c2` and returns the correct result.
+
+**What closes it.** Clear the second operand for `WIDEN`.
+With that change in the loop alone, all three batch sizes
+gave the same result as the executor.
+
+### 8.18 fx: a different seed can fail the coverage check
+
+**Open (P3).** Reproduced at `430f07d2` after `bbbcc1f6`.
+Run from `fx/` to reproduce.
+
+```sh
+FX_PIPE_SEED=526 FX_PIPE_DRAWS=800 build/test_fx -tc='random: pipelines against the loop'
+```
+
+All 800 draws agree with the reference loop. Only three
+runs give a sum overflow. The check in
+[`test_random.cc`](fx/test/test_random.cc) requires at least
+six for any 800 draws.
+
+**What closes it.** Apply the coverage checks to the default
+seed and draw count. Keep the result checks for every seed.
