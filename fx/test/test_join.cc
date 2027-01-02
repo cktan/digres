@@ -670,8 +670,9 @@ TEST_CASE("join: a hot key between group_fits and fits") {
 //    table of that join grow twice, from 16 slots.
 // 2. Make a build side of 50 rows of each of the first 40 keys, in turn, and
 //    a probe side of all 60 keys, 2 rows each.
-// 3. Join each kind with a limit of 20,000: the rows are the loop's, no file
-//    is left, and it stops at the 2nd level.
+// 3. Join each kind with a limit of 1,000, which one row of each of the 40
+//    keys outgrows: the rows are the loop's, no file is left, and it stops at
+//    the 2nd level.
 TEST_CASE("join: many keys in the partition of a hot key") {
   const std::vector<fx_type_t> type = {TY_EVAL_I32};
   const uint32_t sel = 0;
@@ -702,7 +703,7 @@ TEST_CASE("join: many keys in the partition of a hot key") {
     INFO("kind ", kind);
     fake_spill_t fake;
     fx_join_plan_t plan = plan_of(kind, 1);
-    plan.memory_limit = 20000;
+    plan.memory_limit = 1000;
     plan.spill = spill_of(fake);
     mem_source_t sp = source_of(p, 30), sb = source_of(b, 500);
     std::vector<std::string> got;
@@ -710,6 +711,92 @@ TEST_CASE("join: many keys in the partition of a hot key") {
     CHECK(expect(p, b, kind, 1) == got);
     CHECK(fake.gone.size() == 4); /* a file of each side, at two levels */
     CHECK(0 == fake.live());
+  }
+}
+
+// Verify a semi and an anti join drop the rows of repeated keys before a
+// partition goes to a file (ISSUE.md 2.44).
+// 1. Make a build side of 3,000 rows of one key, and join it with a limit of
+//    20,000 and with no spill: a semi and an anti join give the rows of the
+//    loop, and an inner join, the control, fails with the limit.
+// 2. Find 1,500 keys that the first level puts in the partition of that key.
+//    Make a build side of 2 rows of the one key after each of them, with a
+//    null key now and then, and a probe side of some of them and as many
+//    keys that are not there.
+// 3. Join it with a spill: the rows are the loop's, and no file is left. The
+//    keys alone do not fit, so a semi and an anti join need two levels. The
+//    control needs more, as the one key goes down with a few others.
+TEST_CASE("join: a semi or an anti join drops repeated keys") {
+  const fx_join_kind_t kinds[] = {FX_JOIN_SEMI, FX_JOIN_ANTI, FX_JOIN_INNER};
+  auto add = [](data_t &d, int32_t k) {
+    d.k.push_back(k);
+    d.k2.push_back(0);
+    d.v.push_back(static_cast<int64_t>(d.v.size()));
+  };
+  // 1.
+  {
+    data_t b, p;
+    for (int i = 0; i < 3000; ++i)
+      add(b, 7);
+    add(p, 7);
+    add(p, 8);
+    for (fx_join_kind_t kind : kinds) {
+      INFO("kind ", kind);
+      fx_join_plan_t plan = plan_of(kind, 2);
+      plan.memory_limit = 20000;
+      mem_source_t sp = source_of(p, 10), sb = source_of(b, 500);
+      std::vector<std::string> got;
+      if (FX_JOIN_INNER == kind) {
+        CHECK(-1 == run(plan, sb, sp, got));
+        CHECK(FX_ERR_LIMIT == fx_errnum());
+        continue;
+      }
+      REQUIRE(0 == run(plan, sb, sp, got));
+      CHECK(expect(p, b, kind, 2) == got);
+    }
+  }
+  // 2.
+  const std::vector<fx_type_t> type = {TY_EVAL_I32};
+  const uint32_t sel = 0;
+  // The partition of key k at the first level.
+  auto bucket = [&](int32_t k) {
+    const fx_key_col_t col = {TY_EVAL_I32, &k, nullptr};
+    uint64_t h;
+    fx_hash_keys(type, &col, &sel, 1, fx_spill_seed(0), &h);
+    return fx_spill_bucket(h);
+  };
+  std::vector<int32_t> keys;
+  for (int32_t k = 8; keys.size() < 1500; ++k) {
+    if (bucket(k) == bucket(7))
+      keys.push_back(k);
+  }
+  data_t b, p;
+  for (size_t i = 0; i < keys.size(); ++i) {
+    add(b, keys[i]);
+    add(b, 7);
+    if (0 == i % 100)
+      b.knull.push_back(static_cast<uint32_t>(b.k.size()) - 1);
+    add(b, 7);
+    if (0 == i % 10) {
+      add(p, keys[i]);
+      add(p, -keys[i]);
+    }
+  }
+  add(p, 7);
+  for (fx_join_kind_t kind : kinds) {
+    INFO("kind ", kind);
+    fake_spill_t fake;
+    fx_join_plan_t plan = plan_of(kind, 1);
+    plan.memory_limit = 20000;
+    plan.spill = spill_of(fake);
+    mem_source_t sp = source_of(p, 30), sb = source_of(b, 500);
+    std::vector<std::string> got;
+    fx_stats_t stats;
+    // 3.
+    REQUIRE(0 == run(plan, sb, sp, got, nullptr, &stats));
+    CHECK(expect(p, b, kind, 1) == got);
+    CHECK(0 == fake.live());
+    CHECK((FX_JOIN_INNER == kind) == (stats.spill_depth > 2));
   }
 }
 

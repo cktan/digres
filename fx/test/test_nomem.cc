@@ -241,7 +241,8 @@ TEST_CASE("nomem: a join and an aggregation that spill") {
 // 1. Make a build side of 200,000 rows of one key, 9.6 MB in memory, and a
 //    probe side of 100 rows, one of them of that key.
 // 2. Join with a limit of 64 KB, and take the most memory the join had: the
-//    buffers of its files are the larger part.
+//    buffers of its files are the larger part. Join with a limit of 150 bytes
+//    too, which not one row fits, so that the rows go to the last level.
 // 3. Confirm the rows, that a semi and an anti join stay under 4 MB, and that
 //    an inner join, the control, does not.
 TEST_CASE("nomem: a semi or an anti join of a hot key keeps one row") {
@@ -249,26 +250,28 @@ TEST_CASE("nomem: a semi or an anti join of a hot key keeps one row") {
                       std::make_pair(FX_JOIN_ANTI, 99L),
                       std::make_pair(FX_JOIN_INNER, 200000L)};
   for (const auto &[kind, rows] : cases) {
-    INFO("kind ", kind);
-    fake_spill_t fake;
-    fx_join_plan_t plan;
-    plan.kind = kind;
-    plan.probe_columns = plan.build_columns = {TY_EVAL_I64, TY_EVAL_I64};
-    plan.probe_keys = plan.build_keys = {0};
-    plan.memory_limit = 64 << 10;
-    plan.spill = spill_of(fake);
-    plan.spill.gone = nullptr; /* the fake's keeps a list, which is memory */
-    mem_source_t build = rows_of(200000, 1), probe = rows_of(100, 100);
-    const long before = bytes;
-    peak = bytes;
-    fx_join_t *j = nullptr;
-    REQUIRE(0 == fx_join_open(plan, mem_src(build), mem_src(probe), j));
-    CHECK(rows == count_rows(j, fx_join_next));
-    fx_join_close(j);
-    const long took = peak - before;
-    INFO("took ", took);
-    CHECK((FX_JOIN_INNER == kind) == (took > 4L << 20));
-    CHECK(before == bytes);
-    CHECK(0 == fake.live());
+    for (const uint64_t limit : {64 << 10, 150}) {
+      INFO("kind ", kind, " limit ", limit);
+      fake_spill_t fake;
+      fx_join_plan_t plan;
+      plan.kind = kind;
+      plan.probe_columns = plan.build_columns = {TY_EVAL_I64, TY_EVAL_I64};
+      plan.probe_keys = plan.build_keys = {0};
+      plan.memory_limit = limit;
+      plan.spill = spill_of(fake);
+      plan.spill.gone = nullptr; /* the fake's keeps a list, which is memory */
+      mem_source_t build = rows_of(200000, 1), probe = rows_of(100, 100);
+      const long before = bytes;
+      peak = bytes;
+      fx_join_t *j = nullptr;
+      REQUIRE(0 == fx_join_open(plan, mem_src(build), mem_src(probe), j));
+      CHECK(rows == count_rows(j, fx_join_next));
+      fx_join_close(j);
+      const long took = peak - before;
+      INFO("took ", took);
+      CHECK((FX_JOIN_INNER == kind) == (took > 4L << 20));
+      CHECK(before == bytes);
+      CHECK(0 == fake.live());
+    }
   }
 }

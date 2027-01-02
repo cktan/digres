@@ -94,7 +94,9 @@ typedef struct fx_join_plan_t {
 2. **Evict.** While the rows and the table of their count pass
    the limit, write the largest partition to its file, free its
    blocks, and mark it spilled. With no spill the join fails with
-   `FX_ERR_LIMIT`.
+   `FX_ERR_LIMIT`. A semi or an anti join first drops the rows of
+   repeated keys in that partition. If half of its rows go, it
+   stays in memory.
 3. **Finish the build.** Count the rows in memory, make the table
    of that size, and link each row to the head of its slot.
 4. **Probe.** For each probe row, hash its keys.
@@ -160,6 +162,10 @@ the rows with no match are looked for.
   repeated keys, empty sides, and two keys.
 - The same with a limit that spills: the result of each kind is
   the same, as a set, and every file is deleted.
+- A semi and an anti join of one repeated key give their rows
+  with no spill, under a limit that fails an inner join. With
+  many other keys in the partition, they need fewer levels than
+  an inner join.
 - A partition with nothing to join deletes its files when it is
   skipped, before the join closes.
 - A hot key: one key for all the rows of the build side gives
@@ -189,6 +195,14 @@ the rows with no match are looked for.
   walks any chain, as DuckDB's probe does. It made a probe of 20
   million rows against 2 million build rows 1.9 times faster. The
   link of the table asks for a slot some rows ahead.
+- **Repeated keys.** A semi and an anti join look for one match,
+  so one row of each key is enough. `drop_repeats()` keeps the
+  first row of each key of a partition before it would go to a
+  file. A pass that halves the partition is paid for by the rows
+  that go. After any other pass the partition is evicted, and has
+  no more of them. A join that fits the limit does no such work.
+  (DuckDB does not link the repeated rows into its table, but
+  keeps and spills them.)
 - **The hot key.** A round of one partition that holds all the
   build rows of its level, one level or more down, is taken to be
   one key that no split makes smaller. Its join keeps the rows in

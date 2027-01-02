@@ -5668,9 +5668,9 @@ A join of 20 million probe rows with 2 million build rows of
 different keys takes the same time as before, in memory and with
 files.
 
-**What stays.** The rows of a hot key still go to files twice
-before the join knows that the key is hot. With no spill, the join
-fails with `FX_ERR_LIMIT`, as it did.
+**What stays.** The rows of a hot key of an inner join go to
+files twice before the join knows that the key is hot. Issue 2.44
+ended that for a semi and an anti join.
 
 **Tests.** `test_nomem.cc` in fx checks the bytes that a semi and
 an anti join take, with an inner join as the control.
@@ -6199,14 +6199,44 @@ spill are in `test_spill.cc`, `test_join.cc` and
 
 ### 2.44 fx spills repeated join keys twice before detecting skew
 
-**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**Fixed 2027-01-01 for semi and anti joins.** Found by
+[FX_REPORT.md](FX_REPORT.md) at `485813cb`, reproduced with a
+program. digres gives fx no semi join yet. Issue 2.29 reduced the
+memory of these joins. The rows of a frequent key still went to
+disk at each level, until the key was alone in its partition.
 
-Issue 2.29 reduced memory use for semi and anti joins. Rows for a
-frequent key still go to disk twice.
+**Fix.** A semi and an anti join need one row of each key. Before
+a partition goes to a file, `drop_repeats()` in
+[`fx_join.cc`](fx/src/fx_join.cc) keeps the first row of each of
+its keys. If half of the rows go, the partition stays in memory.
 
-**What closes it.** Measure spill bytes for one frequent key and
-for mixed keys in one partition. Compare results with a simple
-loop for both join kinds.
+20 million build rows of two int8, 1 million probe rows, a limit
+of 4 MB, a semi join, optimized build. An anti join gives the
+same bytes:
+
+| Build side | Spill before | Spill after | Levels | Time |
+|---|--:|--:|--:|--:|
+| one key | 649 MB | 0 | 2 to 0 | 1.98 s to 0.37 s |
+| 1,000 keys | 786 MB | 0 | 4 to 0 | 2.30 s to 0.31 s |
+| half one key, the rest 2M keys | 1,319 MB | 614 MB | 6 to 2 | 3.64 s to 1.93 s |
+| 2M keys, 10 rows each | 771 MB | 586 MB | 3 to 2 | 2.37 s to 1.76 s |
+| 10% one key, the rest distinct | 922 MB | 770 MB | 7 to 3 | 2.65 s to 2.36 s |
+| all distinct | 767 MB | 767 MB | 3 to 3 | the same |
+
+**Cost.** One pass over each partition that goes to a file. With
+all keys distinct it is 2.6% more instructions, and no time that
+we could measure. A join that fits the limit does no such work.
+
+**What stays.** An inner, a left, a right and a full join need
+every row. They still write the rows of a hot key at two levels
+or more, and then keep them in memory past the limit.
+
+**Tests.** `test_join.cc` in fx compares a semi and an anti join
+with the loop, for one key with no spill, and for one key among
+1,500 keys of its partition. An inner join is the control.
+`test_nomem.cc` checks the bytes they take, also under a limit
+that not one row fits. dg cannot test it until it gives semi
+joins to fx. sm and mvcc have no part in it.
 
 ### 2.45 fx rebuilds argument lists and repeats flag merges
 

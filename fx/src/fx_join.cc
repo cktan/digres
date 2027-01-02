@@ -428,32 +428,6 @@ int largest_resident(const fx_join_t &j) {
   return best;
 }
 
-/* The place of a new row in partition b: nullptr, with no error set, if
- * the partition is spilled by the room this takes. Returns 0, or -1. */
-int new_row(fx_join_t &j, uint32_t b, uint8_t *&row) {
-  part_t &p = j.parts[b];
-  row = nullptr;
-  if (p.blocks.empty() || p.in_last == j.rows_per_block) {
-    // A new block: make room for it, a whole partition at a time.
-    while (!p.spilled && !fits(j, j.block_bytes, j.rows_per_block)) {
-      const int v = largest_resident(j);
-      if (0 != evict(j, v < 0 ? b : static_cast<uint32_t>(v)))
-        return -1;
-    }
-    if (p.spilled)
-      return 0;
-    std::unique_ptr<uint8_t[]> block(new uint8_t[j.block_bytes]);
-    p.blocks.push_back(std::move(block));
-    p.in_last = 0;
-    j.resident_bytes += j.block_bytes;
-  }
-  row = p.blocks.back().get() + static_cast<size_t>(p.in_last) * j.brow_w;
-  ++p.in_last;
-  ++p.count;
-  ++j.resident_rows;
-  return 0;
-}
-
 /* Put the build row r of the batch, which has a null key, into the result
  * with a null for each probe column. Returns false, with nothing put, if
  * the result is full. */
@@ -496,6 +470,104 @@ inline bool keys_equal(const fx_join_t &j, const uint8_t *row, uint32_t r) {
       return false;
   }
   return true;
+}
+
+/* Whether two build rows in memory, with no null key, have the same keys. */
+inline bool same_keys(const fx_join_t &j, const uint8_t *a, const uint8_t *b) {
+  for (const fx_join_t::kinfo_t &ki : j.kinfo) {
+    if (!same_value(a + ki.boff, b + ki.boff, ki.w))
+      return false;
+  }
+  return true;
+}
+
+/*
+ * Keep the first row of each key of the resident partition b, for a semi or
+ * an anti join, which look for one match.
+ * 1. Make a table for the rows of the partition.
+ * 2. Look for the keys of each row in it. If they are not there, move the row
+ *    down to the next free place, and link it.
+ * 3. Free the blocks past the last row kept.
+ */
+void drop_repeats(fx_join_t &j, uint32_t b) {
+  part_t &p = j.parts[b];
+  // 1. fits() counts a table of all the rows in memory: this one is smaller.
+  j.entries.assign(table_entries(p.count), nullptr);
+  const uint64_t mask = j.entries.size() - 1;
+  const auto row_at = [&](uint64_t i) {
+    return p.blocks[i / j.rows_per_block].get() +
+           (i % j.rows_per_block) * j.brow_w;
+  };
+  // 2.
+  uint64_t kept = 0;
+  for (uint64_t i = 0; i < p.count; ++i) {
+    const uint8_t *row = row_at(i);
+    const uint64_t h = get_hash(row);
+    uint8_t *&head = j.entries[h & mask];
+    const uint8_t *r = head;
+    while (nullptr != r && !(get_hash(r) == h && same_keys(j, r, row)))
+      r = get_next(r);
+    if (nullptr != r)
+      continue;
+    uint8_t *to = row_at(kept++);
+    if (to != row)
+      memcpy(to, row, j.brow_w);
+    set_next(to, head);
+    head = to;
+  }
+  // 3.
+  const uint64_t blocks = (kept + j.rows_per_block - 1) / j.rows_per_block;
+  j.resident_bytes -= (p.blocks.size() - blocks) * j.block_bytes;
+  j.resident_rows -= p.count - kept;
+  j.build_rows -= p.count - kept;
+  p.blocks.resize(blocks);
+  p.in_last = static_cast<uint32_t>(kept - (blocks - 1) * j.rows_per_block);
+  p.count = kept;
+  j.entries.clear(); /* the rows will move, or go */
+}
+
+/* Make room in memory for a row of partition b: evict the largest partition,
+ * or b if none has a row. A semi or an anti join first drops the rows of
+ * repeated keys of the largest. If half of its rows go, it stays: each such
+ * pass is paid for by the rows that go. Returns 0, or -1 with the error
+ * set. */
+int make_room(fx_join_t &j, uint32_t b) {
+  const int v = largest_resident(j);
+  if (v < 0)
+    return evict(j, b);
+  if (j.probe_only) {
+    const uint64_t had = j.parts[v].count;
+    drop_repeats(j, v);
+    if (j.parts[v].count <= had / 2)
+      return fx_check_cancel(j.plan.cancel);
+  }
+  return evict(j, v);
+}
+
+/* The place of a new row in partition b: nullptr, with no error set, if
+ * the partition is spilled by the room this takes. Returns 0, or -1. */
+int new_row(fx_join_t &j, uint32_t b, uint8_t *&row) {
+  part_t &p = j.parts[b];
+  row = nullptr;
+  while (p.blocks.empty() || p.in_last == j.rows_per_block) {
+    // A new block: make room for it, a whole partition at a time.
+    if (!fits(j, j.block_bytes, j.rows_per_block)) {
+      if (0 != make_room(j, b))
+        return -1;
+      if (p.spilled)
+        return 0;
+      continue; /* the last block may have room now */
+    }
+    std::unique_ptr<uint8_t[]> block(new uint8_t[j.block_bytes]);
+    p.blocks.push_back(std::move(block));
+    p.in_last = 0;
+    j.resident_bytes += j.block_bytes;
+  }
+  row = p.blocks.back().get() + static_cast<size_t>(p.in_last) * j.brow_w;
+  ++p.in_last;
+  ++p.count;
+  ++j.resident_rows;
+  return 0;
 }
 
 /* Make the table of the rows in memory, of the size for them, and link each
