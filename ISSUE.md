@@ -6839,32 +6839,28 @@ inner joins alone, so dg cannot express it.
 
 ### 2.57 fx: a join's table can double with no test of the limit
 
-**In progress (P3).** Found 2027-01-01 in the work on issue 2.56, in
-code that came with the join (`d3ccac9e`). Each kind of join has
-it.
+**Fixed 2027-01-02 (was P3).** Found in the work on issue
+2.56, in code that came with the join (`d3ccac9e`). Each kind of
+join had it.
 
-`new_row()` of [`fx_join.cc`](fx/src/fx_join.cc) calls `fits()`
-only when a partition needs a new block. `fits()` counts a table
-for the rows in memory and one more block. But each of the 16
-partitions can have room in its last block. Rows that fill that
-room are not tested, and they can make the table double.
+`new_row()` of [`fx_join.cc`](fx/src/fx_join.cc) tested the limit
+only when a partition needed a new block. Each of the 16
+partitions can have room in its last block. Rows that filled that
+room were not tested, and they could make the hash table double.
 
-Measured with a program: one `i32` key, a limit of 1,280 KiB and
-no spill. The build side has 20,480 rows of key 0, and then one
-row of each of N other keys. The most memory of an inner join,
-less that of a join of one build row:
+With a limit of 1,280 KiB, 20,480 rows of one `i32` key and then
+1,500 other keys took 181,304 bytes more than the limit.
 
-| N | Bytes | Past the limit |
-|--:|--:|--:|
-| 1,300 | 1,229,896 | no |
-| 1,500 | 1,492,024 | 181,304 |
+**Fix.** `new_row()` also tests the limit at the row that makes
+the table double. It counts a table for the rows that are there,
+not for those that a new block could hold, so no join spills
+sooner. The cost is one compare for each build row: 4
+instructions, and no time that could be measured.
 
-A left and a full join gave the same, within 5 KB.
-
-**What closes it.** Count a table for all the rows that the
-blocks can hold, not for the rows they have. This costs speed: a
-join near its limit spills a little sooner. Measure that, and ask
-before the change. Test each kind of join.
+**Tests.** `test_nomem.cc` takes the most memory of each of the
+six kinds. `test_join.cc` tests the limit to the byte, at the row
+that doubles the table. No SQL shows the bytes of a join, so dg
+cannot express it.
 
 ## 3. digres: known issues
 

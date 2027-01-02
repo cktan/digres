@@ -53,6 +53,10 @@ inline uint64_t table_entries(uint64_t n) {
   return e;
 }
 
+/* The most rows that a table of e slots is for: one more row makes
+ * table_entries() double. */
+inline uint64_t table_rows(uint64_t e) { return (2 * e + 1) / 3; }
+
 inline uint8_t *get_next(const uint8_t *row) {
   uint8_t *p;
   memcpy(&p, row, sizeof(p));
@@ -223,7 +227,8 @@ struct fx_join_t {
 
   part_t parts[NPART];
   uint64_t resident_bytes = 0, resident_rows = 0;
-  uint64_t build_rows = 0; /* every build row kept, in memory or in a file */
+  uint64_t counted_rows = 0; /* the rows new_row() has counted a table for */
+  uint64_t build_rows = 0;   /* every build row kept, in memory or in a file */
   std::vector<uint8_t *> entries;
   uint64_t mask = 0;
 
@@ -331,13 +336,13 @@ int check_join_plan(const fx_join_plan_t &p) {
   return 0;
 }
 
-/* Whether a table of n rows in memory, and one more block, fit the limit. */
-inline bool fits(const fx_join_t &j, uint64_t extra_bytes,
-                 uint64_t extra_rows) {
+/* Whether the blocks in memory, extra_bytes more, and a table of the rows in
+ * memory and one more, fit the limit. */
+inline bool fits(const fx_join_t &j, uint64_t extra_bytes) {
   if (j.unbounded)
     return true;
   return j.resident_bytes + extra_bytes +
-             8 * table_entries(j.resident_rows + extra_rows) <=
+             8 * table_entries(j.resident_rows + 1) <=
          j.plan.memory_limit;
 }
 
@@ -545,25 +550,41 @@ int make_room(fx_join_t &j, uint32_t b) {
   return evict(j, v);
 }
 
-/* The place of a new row in partition b: nullptr, with no error set, if
- * the partition is spilled by the room this takes. Returns 0, or -1. */
+/*
+ * The place of a new row in partition b: nullptr, with no error set, if the
+ * partition is spilled by the room this takes. Returns 0, or -1.
+ * 1. If the last block has room, and the table counted is for one row more,
+ *    nothing grows: go to step 4.
+ * 2. Evict until a new block, if one is needed, and the table of one row more
+ *    fit the limit. An eviction can leave room in the last block, or spill b.
+ * 3. Note the rows that this table is for, and make the block.
+ * 4. Take the next place in the last block.
+ */
 int new_row(fx_join_t &j, uint32_t b, uint8_t *&row) {
   part_t &p = j.parts[b];
   row = nullptr;
-  while (p.blocks.empty() || p.in_last == j.rows_per_block) {
-    // A new block: make room for it, a whole partition at a time.
-    if (!fits(j, j.block_bytes, j.rows_per_block)) {
+  const auto is_full = [&] {
+    return p.blocks.empty() || p.in_last == j.rows_per_block;
+  };
+  // 1.
+  if (is_full() || j.resident_rows >= j.counted_rows) {
+    // 2.
+    while (!fits(j, is_full() ? j.block_bytes : 0)) {
       if (0 != make_room(j, b))
         return -1;
       if (p.spilled)
         return 0;
-      continue; /* the last block may have room now */
     }
-    std::unique_ptr<uint8_t[]> block(new uint8_t[j.block_bytes]);
-    p.blocks.push_back(std::move(block));
-    p.in_last = 0;
-    j.resident_bytes += j.block_bytes;
+    // 3.
+    j.counted_rows = table_rows(table_entries(j.resident_rows + 1));
+    if (is_full()) {
+      std::unique_ptr<uint8_t[]> block(new uint8_t[j.block_bytes]);
+      p.blocks.push_back(std::move(block));
+      p.in_last = 0;
+      j.resident_bytes += j.block_bytes;
+    }
   }
+  // 4.
   row = p.blocks.back().get() + static_cast<size_t>(p.in_last) * j.brow_w;
   ++p.in_last;
   ++p.count;
@@ -1034,8 +1055,8 @@ int open_next_child(fx_join_t &j) {
     // level or more down, would only meet itself again. Its join keeps the
     // rows in memory, past the limit, as PostgreSQL's hash join does.
     // A semi or an anti join keeps one row for each key (build_all()).
-    // group_fits() does not decide this: new_row() also counts one more block
-    // and its table, so rows that pass group_fits() can still be evicted.
+    // group_fits() does not decide this: new_row() counts whole blocks, so
+    // rows that pass group_fits() can still be evicted.
     const bool hot = 1 == group.size() && rows == j.build_rows && j.level >= 1;
     // Both are made before the child takes them, as the second may fail.
     auto bc = files_source(j.sp_reg, j.blay, std::move(bfiles));

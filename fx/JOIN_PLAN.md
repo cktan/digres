@@ -173,6 +173,9 @@ the rows with no match are looked for.
   `FX_ERR_LIMIT` if it has none and the rows do not fit. A semi
   and an anti join of it stay near the limit, by the bytes they
   take. Many keys in the partition of a hot key are told apart.
+- The limit to the byte, at the row that doubles the table. The
+  most memory of each kind, when the table doubles while rows
+  fill the blocks.
 - A host that refuses, and a host that stops.
 - A result of more than one batch for a repeated key.
 - Random plans: sizes, key ranges, limits, batch sizes and kinds
@@ -186,6 +189,12 @@ the rows with no match are looked for.
   partitions with a part-full block each could take more than the
   limit, and a join would split again and again for rows that
   fit.
+- **The test of the limit.** `new_row()` tests the blocks and the
+  table of the rows in memory at two times: when a partition
+  needs a new block, and at the row that makes the table double.
+  The second can come while each partition has a block with room.
+  The test counts the rows that are there, not those the blocks
+  could hold, so a join does not spill before it must.
 - **No salt.** The table is an array of pointers to the first row
   of a chain, and a row holds its hash. A probe compares the hash
   of each row in the chain, then the keys. (The group table keeps
@@ -215,10 +224,10 @@ the rows with no match are looked for.
   the rows outgrow it. The other joins of a semi or an anti join
   keep every row: a lookup for each build row would slow them.
   The size of the rows does not decide this: the
-  test for a new block also counts that block and a larger table,
-  so rows whose final table fits can still be evicted. With no
-  spill, the join fails with `FX_ERR_LIMIT` as soon as the rows
-  pass the limit.
+  limit counts whole blocks, and the last one can have room, so
+  rows that would fit with no such room can still be evicted.
+  With no spill, the join fails with `FX_ERR_LIMIT` as soon as
+  the rows pass the limit.
 - **Null keys.** A probe row with a null key is never looked up:
   it is a miss at once. A build row with a null key is given at
   once by a right or full join, as a miss, and is kept by no

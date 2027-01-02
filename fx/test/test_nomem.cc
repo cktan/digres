@@ -313,9 +313,10 @@ TEST_CASE("nomem: a semi or an anti join of a hot key keeps one row") {
 }
 
 /* Join a build side of keys with a probe of two rows, one of key 0, under a
- * limit and with no spill. Return the most memory the join had. */
+ * limit and with no spill. Give the rows of the result, or -1 if the join
+ * fails. Return the most memory the join had. */
 static long peak_of_join(fx_join_kind_t kind, uint64_t limit,
-                         const std::vector<int32_t> &keys) {
+                         const std::vector<int32_t> &keys, long &rows) {
   fx_join_plan_t plan;
   plan.kind = kind;
   plan.probe_columns = plan.build_columns = {TY_EVAL_I32};
@@ -338,7 +339,7 @@ static long peak_of_join(fx_join_kind_t kind, uint64_t limit,
   peak = bytes;
   fx_join_t *j = nullptr;
   REQUIRE(0 == fx_join_open(plan, mem_src(build), mem_src(probe), j));
-  CHECK(1 == count_rows(j, fx_join_next));
+  rows = count_rows(j, fx_join_next);
   fx_join_close(j);
   return peak - before;
 }
@@ -359,12 +360,50 @@ TEST_CASE("nomem: a semi or an anti join frees the table of repeated keys") {
   for (const fx_join_kind_t kind : {FX_JOIN_SEMI, FX_JOIN_ANTI}) {
     // 2.
     constexpr long LIMIT = 1280 << 10;
-    const long took =
-        peak_of_join(kind, LIMIT, keys) - peak_of_join(kind, LIMIT, {0});
+    long rows = 0, base_rows = 0;
+    const long took = peak_of_join(kind, LIMIT, keys, rows) -
+                      peak_of_join(kind, LIMIT, {0}, base_rows);
+    // 3.
+    INFO("kind ", kind, ", took ", took);
+    CHECK(1 == rows);
+    CHECK(1 == base_rows);
+    CHECK(took <= LIMIT);
+    CHECK(took > LIMIT / 2);
+  }
+}
+
+// Verify a join stays under the memory limit when its table doubles while rows
+// fill blocks that it has (ISSUE.md 2.57).
+// 1. Make a build side of 20,480 rows of key 0, and then a row of each of
+//    1,500 other keys. The table doubles after row 21,845, when each partition
+//    has a block with room.
+// 2. Join it with each kind, with a limit of 1,280 KiB and no spill. Take the
+//    most memory the join had, less that of a build side of one row.
+// 3. Confirm the memory is within the limit. A semi and an anti join drop
+//    the repeated keys and give their row. The others fail with FX_ERR_LIMIT.
+TEST_CASE("nomem: a join tests the limit when its table doubles") {
+  // 1.
+  std::vector<int32_t> keys(20480, 0);
+  for (int32_t k = 1; k <= 1500; ++k)
+    keys.push_back(k);
+  for (const fx_join_kind_t kind : {FX_JOIN_INNER, FX_JOIN_LEFT, FX_JOIN_RIGHT,
+                                    FX_JOIN_FULL, FX_JOIN_SEMI, FX_JOIN_ANTI}) {
+    // 2.
+    constexpr long LIMIT = 1280 << 10;
+    long rows = 0, base_rows = 0;
+    const long base = peak_of_join(kind, LIMIT, {0}, base_rows);
+    const long took = peak_of_join(kind, LIMIT, keys, rows) - base;
+    const int err = rows < 0 ? fx_errnum() : 0;
     // 3.
     INFO("kind ", kind, ", took ", took);
     CHECK(took <= LIMIT);
     CHECK(took > LIMIT / 2);
+    if (FX_JOIN_SEMI == kind || FX_JOIN_ANTI == kind) {
+      CHECK(1 == rows);
+    } else {
+      CHECK(-1 == rows);
+      CHECK(FX_ERR_LIMIT == err);
+    }
   }
 }
 

@@ -448,6 +448,53 @@ TEST_CASE("join: a dictionary code of a dead row") {
   }
 }
 
+// Verify the limit counts the table of the rows that a join has, and not of
+// the rows its last block has room for (ISSUE.md 2.57).
+// 1. Take one key and no spill, so the blocks are full but the last. A row has
+//    32 bytes, and a limit of 38,272 makes blocks of 18 rows. A table is of
+//    1,024 slots for 683 rows, and of 2,048 for 684.
+// 2. Join 684 rows, which take 38 blocks and the larger table: 21,888 and
+//    16,384 bytes, which are the limit. Confirm the join gives them all.
+// 3. Take one byte from the limit. Confirm 684 rows fail with FX_ERR_LIMIT.
+// 4. Confirm 683 rows, with room for one more in the last block, still fit.
+TEST_CASE("join: the limit at the row that doubles the table") {
+  // 1.
+  const auto join_rows = [](uint32_t n, uint64_t limit, long &rows) {
+    fx_join_plan_t plan;
+    plan.probe_columns = plan.build_columns = {TY_EVAL_I32};
+    plan.probe_keys = plan.build_keys = {0};
+    plan.memory_limit = limit;
+    mem_source_t sb, sp;
+    mem_batch_t b;
+    b.n = n;
+    b.cols = {col_of(std::vector<int32_t>(n, 7))};
+    sb.batches.push_back(std::move(b));
+    mem_batch_t pb;
+    pb.n = 1;
+    pb.cols = {col_of(std::vector<int32_t>{7})};
+    sp.batches.push_back(std::move(pb));
+    fx_join_t *j = nullptr;
+    REQUIRE(0 == fx_join_open(plan, mem_src(sb), mem_src(sp), j));
+    fx_result_t r;
+    int rc;
+    rows = 0;
+    while (0 == (rc = fx_join_next(j, r)))
+      rows += r.n;
+    fx_join_close(j);
+    return rc;
+  };
+  long rows = 0;
+  // 2.
+  CHECK(1 == join_rows(684, 38272, rows));
+  CHECK(684 == rows);
+  // 3.
+  CHECK(-1 == join_rows(684, 38271, rows));
+  CHECK(FX_ERR_LIMIT == fx_errnum());
+  // 4.
+  CHECK(1 == join_rows(683, 38271, rows));
+  CHECK(683 == rows);
+}
+
 // Verify a join on two keys, and one with a dictionary column and dead rows,
 // past the limit.
 // 1. Run a full join on two keys with a spill.
@@ -720,14 +767,14 @@ TEST_CASE("join: a hot key") {
 
 // Verify a hot key whose rows pass group_fits() but not fits() is joined,
 // and does not fail after splitting down to the last level.
-// 1. Make a build side of 340 rows of one key: with a limit of 20,000, the
-//    rows and their table fit, but not with one more block and a table of
-//    twice the size.
+// 1. Make a build side of 337 rows of one key. They and their table take
+//    17,576 bytes, and fit a limit of 17,700. Their 57 blocks of 6 rows and
+//    the table take 17,776, and do not.
 // 2. Join with a spill, and confirm all the rows come out.
-// 3. Confirm it stops at the 2nd level, and no file is left.
+// 3. Confirm it has files, stops at the 2nd level, and leaves no file.
 TEST_CASE("join: a hot key between group_fits and fits") {
   data_t b;
-  for (int i = 0; i < 340; ++i) {
+  for (int i = 0; i < 337; ++i) {
     b.k.push_back(7);
     b.k2.push_back(0);
     b.v.push_back(i);
@@ -738,12 +785,13 @@ TEST_CASE("join: a hot key between group_fits and fits") {
   p.v = {1, 2};
   fake_spill_t fake;
   fx_join_plan_t plan = plan_of(FX_JOIN_INNER, 1);
-  plan.memory_limit = 20000;
+  plan.memory_limit = 17700;
   plan.spill = spill_of(fake);
   mem_source_t sp = source_of(p, 10), sb = source_of(b, 500);
   std::vector<std::string> got;
   REQUIRE(0 == run(plan, sb, sp, got));
-  CHECK(340 == got.size());
+  CHECK(337 == got.size());
+  CHECK(!fake.gone.empty());
   CHECK(fake.gone.size() <= 8);
   CHECK(0 == fake.live());
 }
