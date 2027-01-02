@@ -32,15 +32,43 @@ in immutable files. PostgreSQL has no column store. Simple
 aggregates of a column store table run on fx, a columnar
 executor. Other queries on it run on PostgreSQL's executor.
 
-In the 2026-12-31 row store suite on 10 million rows, digres was
-ahead or even on all 21 write cases (0.99 to 3.26 times
-PostgreSQL's throughput). It was ahead on primary-key reads at 16
-and 64 clients (1.09 to 1.31 times), and behind at 1 client (0.85
-to 0.91). It was behind on range reads (0.45 to 0.66),
-secondary-index reads (0.60 to 0.91), and count-only range reads
-at 1 and 16 clients (0.71 and 0.92), but not at 64 (1.06) ([row
-store report](bench/results/20261231-rowstore.md)).
 [`sm/NEXT.md`](sm/NEXT.md) lists what comes next.
+
+## Performance: digres against PostgreSQL 18
+
+**Up to 3.2 times PostgreSQL's write throughput**, with each
+commit synced to disk on both.
+
+Transactions per second with 16 clients, on a table of 10
+million rows. The last column is the range over 1, 16 and 64
+clients.
+
+| One transaction | digres | PostgreSQL | digres is | 1 to 64 clients |
+| --- | --: | --: | --: | --: |
+| Update a row, 3 secondary indexes | 14,604 | 4,535 | **3.2x** | 1.6x to 3.2x |
+| Update an indexed column | 11,647 | 4,377 | **2.7x** | 1.7x to 2.7x |
+| Insert a row, 3 secondary indexes | 14,817 | 6,944 | **2.1x** | 1.2x to 2.1x |
+| `pgbench` simple update | 10,921 | 5,213 | **2.1x** | 1.1x to 2.3x |
+| `pgbench` TPC-B-like | 7,593 | 4,596 | **1.7x** | 1.0x to 2.2x |
+| Insert a row, primary key only | 14,361 | 8,961 | **1.6x** | 1.2x to 1.6x |
+| Read a row by primary key | 126,133 | 116,835 | **1.1x** | 0.8x to 1.3x |
+| Count 100 keys, index only | 57,864 | 61,731 | 0.9x | 0.7x to 1.0x |
+| Read a row by secondary index | 88,138 | 116,106 | 0.8x | 0.6x to 0.9x |
+| Read 100 rows by secondary index | 13,251 | 22,388 | 0.6x | 0.4x to 0.7x |
+
+- **Writes: digres is ahead or even in every case.** Latency is
+  lower too: with 3 secondary indexes and 16 clients, 99% of
+  updates take 2.1 ms or less, against 5.3 ms.
+- **Reads by primary key: digres is ahead with 16 and 64
+  clients**, and behind with one.
+- **Reads by secondary index: PostgreSQL is ahead** in most
+  cases. The largest gap is a range of 100 rows.
+
+These figures are of 2027-01-01, on a cloud VM with 4 ARM
+processors. The data fits in memory. The [full
+report](bench/results/20270101-rowstore.md) has every case, and
+the [method](bench/rowstore/README.md) has the settings of both
+servers. The column store has no comparison with PostgreSQL yet.
 
 ## What is new
 
