@@ -11128,21 +11128,21 @@ persistent group.
 
 ### 6.10 `aa.h` omits two rules of a commit
 
-**In progress (P3), found by the review of `aa/` at `aa62cf48`, by
-reading.** digres follows both rules. The comments in
-[`aa.h`](aa/include/aa.h) do not state them:
+**Fixed 2027-01-02 (was P3).** Found by the review of `aa/` at
+`aa62cf48`. digres followed both rules, but
+[`aa.h`](aa/include/aa.h) did not state them. It now does:
 
-- After `aa_commit()` returns 0, the host must call
-  `aa_post_commit()` or `aa_abort()`: the session can hold the
-  commit order until then. After a failure the host must call
-  `aa_abort()`, which drops the changes.
-- `AA_ERR_CONFLICT` has four causes: another session changed an
-  entry or a role's row, or dropped a role that the transaction
-  names, or named a role that it drops. In each, nothing was
-  written, and the host can run the transaction again.
+- At `aa_commit()`: after 0, the host must call
+  `aa_post_commit()` or `aa_abort()`, as the session can hold
+  the commit order until then. After a failure the host must
+  call `aa_abort()`, which drops the changes.
+- At the error codes: what makes an `AA_ERR_CONFLICT`. Nothing
+  was written, and the host can run the transaction again.
 
-**What closes it.** State both in `aa.h`, at `aa_commit()` and at
-the error code.
+`aa.h` also says that `aa_abort()` does not take back role
+changes that `aa_commit()` wrote. The example in
+[`USAGE.md`](aa/USAGE.md) did not call `aa_abort()` after a
+failed commit, and now does.
 
 ## 7. API improvements
 

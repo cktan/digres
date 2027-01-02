@@ -49,10 +49,21 @@ enum aa_errnum_t {
   AA_ERR_SM = 1,         /* sm failed; the message is sm's */
   AA_ERR_NODB = 2,       /* no pg_global: a data directory made before it */
   AA_ERR_NOTABLE = 3,    /* pg_global lacks a table: an older initdb made it */
-  AA_ERR_CONFLICT = 4,   /* a row another session changed meanwhile */
+  AA_ERR_CONFLICT = 4,   /* another session's commit conflicts; below */
   AA_ERR_LIMIT = 5,      /* no oid is left */
   AA_ERR_INTERRUPTED = 6 /* an interrupt of the host's ended a wait */
 };
+
+/*
+ * AA_ERR_CONFLICT: since this transaction read it, another session's commit
+ *   - changed an object's entry, a role or a membership that this one
+ *     changes, or added one with the same name or key;
+ *   - dropped a role that this one names; or
+ *   - named a role that this one drops.
+ * aa can also report it when it no longer knows which entries changed.
+ * Nothing of this transaction was written. The host can abort it, and run it
+ * again from its reads.
+ */
 
 /* The thread's last error, and its message. */
 aa_errnum_t aa_errnum(void);
@@ -354,6 +365,14 @@ void aa_subabort(aa_session_t *s, int level);
  * and each object's entry that is to grant less, as granting only what
  * it grants before and after (ROLE.md section 8, question 7).  On
  * failure nothing of it is written.
+ *
+ * The caller must always end what this call starts:
+ *   - After 0, call aa_post_commit() if the database commits, or aa_abort()
+ *     if it does not. The session can hold the objects' commit order until
+ *     then, and every other session's change of an owner or an ACL waits
+ *     for it. aa_abort() does not take back the role changes.
+ *   - After -1, call aa_abort(). Until then the session keeps the changes,
+ *     and its next aa_commit() would write them.
  */
 int aa_commit(aa_session_t *s);
 

@@ -450,11 +450,17 @@ granted, never more:
 ```cpp
 // Before the database commits.
 if (aa_commit(s) != 0) {
-  // AA_ERR_CONFLICT: another session changed the same role
-  // first. Fail the transaction; the client may retry it.
+  // Nothing was written. Always call aa_abort(): it drops the
+  // changes. After AA_ERR_CONFLICT, another session's commit
+  // came first, and the client may run the transaction again.
+  if (aa_abort(s) != 0)
+    warn("%s", aa_errmsg());
   fail_transaction();
+  return;
 }
 
+// The session can hold the commit order from here. Always call
+// aa_post_commit() or aa_abort(), or other sessions wait.
 if (database_committed) {
   // After the database commits.
   if (aa_post_commit(s) != 0)
