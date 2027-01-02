@@ -10887,6 +10887,106 @@ it tried.
 **Test.** `free_port.sh` also runs on a range whose one port is
 taken, without the override and with it.
 
+### dg issue 152: statistics go stale, as nothing runs `ANALYZE`
+
+**Open (P2).** Found and reproduced 2027-01-02 on `dc16bff7`.
+digres has no autovacuum, so the statistics of a table are those
+of the last `ANALYZE` that someone ran. Query results are
+correct.
+
+**Reproduction.** Make a table of 100,000 rows, where the primary
+key `id` and the column `d` rise by one a row. Analyze it, and
+insert 100,000 rows with higher values. PostgreSQL is 18.6 with
+autovacuum off:
+
+| Filter | True | digres | PostgreSQL |
+| --- | --: | --: | --: |
+| `id > 100000` | 100,000 | 20 | 1,978 |
+| `d > 100000`, no index | 100,000 | 20 | 20 |
+| none | 200,000 | 199,946 | 199,774 |
+
+After a new `ANALYZE`, digres estimates 100,418 for both filters.
+
+**Cause.**
+
+- A histogram keeps its old ends, and says that no row is past
+  them. The count of all rows is right, and does not help.
+- PostgreSQL reads the real ends of `id` from its index, and
+  stretches the histogram's last bucket. digres skips that for an
+  index in sm ([`STATISTICS.md`](dg/STATISTICS.md) §2.4).
+
+No query was timed, so the effect on plans is not known. A join
+of the newest rows is at risk: with an estimate of 20 rows, a
+nested loop looks cheap.
+
+**What closes it.** An `ANALYZE` that starts by itself after
+enough rows changed, and the index's ends at plan time
+([`ROWSTORE_STATS_PLAN.md`](ROWSTORE_STATS_PLAN.md), parts 1 and
+2). The count of changed rows costs work on each write, so it
+needs the user's approval.
+
+### dg issue 153: a row store's row estimate follows its bytes
+
+**Open (P3).** Found by the study of 2026-12-31
+([`ROWSTORE_STATS_STUDY.md`](ROWSTORE_STATS_STUDY.md)), and
+reproduced 2027-01-02 on `dc16bff7`. The planner scales the rows
+of the last `ANALYZE` by the change of the table's bytes. An
+update adds the bytes of an old version, and a delete adds those
+of a tombstone. `VACUUM` removes them later.
+
+**Reproduction.** A table of 100,000 rows with a primary key.
+Each step follows the one above it. PostgreSQL is 18.6 with
+autovacuum off:
+
+| Step | True | digres | PostgreSQL |
+| --- | --: | --: | --: |
+| `ANALYZE` | 100,000 | 100,000 | 100,000 |
+| update each row | 100,000 | 315,198 | 200,000 |
+| `VACUUM` | 100,000 | 99,991 | 100,000 |
+| delete half | 50,000 | 189,012 | 100,000 |
+| `ANALYZE` | 50,000 | 50,000 | 50,000 |
+| `VACUUM` | 50,000 | 13,234 | 74,961 |
+
+With no primary key, the update does not change the estimate, and
+the last step gives 13,365.
+
+The last step is the worst, as an estimate that is too low can
+make the planner pick a nested loop over a large table. No query
+was timed.
+
+**What closes it.** An estimate from the rows inserted and
+deleted since the `ANALYZE`, and until then a floor for the last
+step ([`ROWSTORE_STATS_PLAN.md`](ROWSTORE_STATS_PLAN.md), part
+3). The count costs work on each write, so it needs the user's
+approval.
+
+### dg issue 154: `ANALYZE` undercounts a clustered column's values in a row store
+
+**Open (P3).** Found in the work on dg issue 96 (a range of a
+clustered column is estimated badly), and reproduced 2027-01-02
+on `dc16bff7`. The same error in a column store was dg issue 37.
+
+**Reproduction.** Load 600,000 rows in the order of the primary
+key, with a column that has each of 6,000 values 100 times in a
+row. Analyze the table, and estimate the rows of one value. Three
+runs of `ANALYZE`:
+
+| | digres | PostgreSQL 18.6 | True |
+| --- | --: | --: | --: |
+| rows of one value | 286 to 308 | 100 | 100 |
+| distinct values | about 2,000 | 5,988 to 5,994 | 6,000 |
+
+digres's count is worked out from its estimate of the rows.
+
+**Cause.** The sample is made of slots, each of neighboring rows.
+The rows of one slot repeat the same few values. The estimator is
+PostgreSQL's, made for rows drawn one at a time. It sees each
+value many times, and takes those as all the values there are.
+
+**What closes it.** An estimator that knows which rows came from
+one slot. There is no design yet
+([`ROWSTORE_STATS_PLAN.md`](ROWSTORE_STATS_PLAN.md), part 4).
+
 ## 4. RocksDB: known issues
 
 Problems in RocksDB, which `ext/` builds

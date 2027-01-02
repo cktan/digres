@@ -1,195 +1,211 @@
 # Plan for approximate rowstore statistics
 
-**The cheaper ANALYZE is built**, and its samples are spread
-evenly over the table. What is left is the planner's row
-estimate between analyses.
+This plan keeps the planner's statistics of a row store table
+close to the truth between two runs of `ANALYZE`. Nothing in it
+is built yet. It concerns row stores only.
 
-The [study](ROWSTORE_STATS_STUDY.md) and [measurements][data]
-cover sm and digres at `8730d7ad`. This plan concerns row
-stores only. Each part can ship independently.
+| Part | What it does | Issue | Cost on writes |
+| --- | --- | --- | --- |
+| 1 | `ANALYZE` starts by itself | dg 152 | a count at each write and commit |
+| 2 | The planner reads an index's real ends | dg 152 | none |
+| 3 | The row estimate does not follow bytes | dg 153 | the count of part 1; its floor costs none |
+| 4 | A better count of a clustered column's values | dg 154 | none |
+
+The [study](ROWSTORE_STATS_STUDY.md) and its
+[measurements][data] cover sm and digres at `8730d7ad`.
+[`ISSUE.md`](ISSUE.md) has newer figures for each problem.
 
 [data]: bench/results/rowstore-stats-8730d7ad.csv
 
+**Already done:** `ANALYZE` itself is cheaper, and its samples
+are spread evenly (issues 1.110 and 1.111, and dg issue 96). With
+them, a sample drawn by the load of an empty table is not worth
+its cost, and was dropped.
+
 ## Goals and limits
 
-- Spend less time locating samples. Avoid reading rows twice
-  when the sampler already knows it will scan the table.
-- Keep a same-size update or compaction from changing the
-  estimated population by a large factor.
-- Accept errors from sampling, concurrent writes, aborts
-  and restart until a later ANALYZE corrects them.
+- Keep the estimates good enough for the planner to pick the
+  right plan. A few percent of error does not matter.
+- Prefer an estimate that is too high to one that is too low. A
+  low one makes the planner pick a nested loop over a large
+  table.
+- Accept errors from sampling, concurrent writes, aborts and a
+  restart until the next `ANALYZE`.
 - Keep statistics out of visibility, constraints and query
-  results. Preserve explicit ANALYZE and its transaction,
-  locking, cancellation and cache invalidation rules.
-- Keep the catalog format. Avoid a new log, an exact row
-  count, a shared counter update per row or a persistent
-  copy of sampled tuples.
+  results. Keep an explicit `ANALYZE` as it is.
+- Keep the catalog format. Add no log, no exact row count, and no
+  shared counter that each row updates.
 
-## Phase A. Reduce the cost of sampling: built
+## Order of work
 
-- **The search for a slot's ends stops at a block's end**
-  ([`ISSUE.md`](ISSUE.md) 1.110 and 1.111). It stops at 4 KiB,
-  or after 24 halvings in a row that leave all of 20 KiB or less
-  in one half. A flat limit of 16 KiB, as the study tried, is
-  not enough. A row of 2,030 bytes takes
-  a block past it, and then the search runs to its limit again.
-  In a table that compresses well, it also made the keys 5 times
-  less exact.
-- **The slots are spread evenly** (`ISSUE.md`, dg issue 96). One
-  is drawn from each of equal parts of the table, and the sample
-  reads five times the rows it keeps. That is better for the
-  ranges of a clustered column, and adds about 20 ms to an
-  ANALYZE of 3 million rows.
+1. Build what costs writes nothing: the index's ends (part 2),
+   and the floor (part 3).
+2. Build a prototype of the counter, which parts 1 and 3 share.
+   Measure its cost on writes.
+3. **Ask the user.** The counter adds work to each insert,
+   update, delete and commit. Go on only with approval.
+4. Build the automatic `ANALYZE` (part 1), and then the row
+   estimate (part 3).
+5. Design part 4 on its own. It depends on none of the others.
 
-**Not done: a skip of the pilot.** The plan was to read a table
-of at most 30 slots, 240 KiB, with no pilot. The pilot of such a
-table costs little. The study's table of 100,000 rows has about
-360 slots, so the skip would not reach it.
+## The counter that parts 1 and 3 share
 
-## Phase B. Estimate live rows independently of bytes
-
-The [planner](dg/src/backend/access/sm/smstore.c#L7318)
-scales analyzed rows by changes in storage bytes. An update
-can add an OLD version. Compaction can remove it later.
-Neither operation changes the number of live rows.
-
-Use the existing size estimates for page costs. For rows,
-try a signed count of logical changes since the sample.
-Use the table estimate `live_rows` from ANALYZE as the
-baseline. A reservoir of 30,000 rows can represent millions.
+Two numbers for each table, in memory:
 
 ```text
-net          = inserts - deletes
-planned_rows = max(0, live_rows + net_now - net_at_sample)
+net     = inserts - deletes
+changed = inserts + updates + deletes
 ```
 
-For example, start with an estimate of 100,000 rows. Updating
-every row leaves the estimate at 100,000. Deleting half
-reduces it to 50,000. Compaction leaves it at 50,000.
-The study saw estimates from 5,984 to 417,871 in this case.
+1. Count the logical writes that succeed in [sm3][table], in the
+   transaction's own memory. An update, also one that moves a
+   key, adds nothing to `net`. Ignore index maintenance, the
+   reaper and compaction.
+2. Add the rows of a bulk load once. If it switches to ordinary
+   inserts, count in the total only the rows that the loader
+   took.
+3. At commit, add the transaction's numbers to the table's, once
+   for each table. Drop them on abort. Use
+   [the session's handling][session] for savepoints and prepared
+   transactions where it is cheap, and accept drift where it is
+   not.
+4. Read the numbers near the start of an `ANALYZE`, and publish
+   them with its statistics as the baseline. Never set the shared
+   numbers to zero after the scan: that loses the changes made
+   during it.
+5. Keep the numbers with the identity of the table's store. Drop
+   them on a `TRUNCATE` or a rewrite.
 
-### Collect and publish the estimate
-
-1. Count successful logical writes in [sm3][table]. Keep
-   the increments local to the transaction. Extend the counts
-   that a column store table keeps (`col_counts_t`): they
-   already follow savepoints, aborts and prepared
-   transactions. Do not take their map lookup for each row, or
-   the sealer's global lock at each commit.
-2. Add one for an insert and subtract one for a delete.
-   An update, including a key move, contributes zero.
-   Ignore index maintenance, the reaper and compaction.
-3. Add a successful bulk load's row total once. If it
-   switches to ordinary inserts, count only the rows
-   accepted by the loader in the bulk total.
-4. Merge local totals once per touched table at commit.
-   Use [existing session handling][session] for rollback
-   and prepare where practical. Discard local counts on
-   abort. Accept drift where bookkeeping would be costly.
-5. Capture the counter near the start of sampling. Include
-   the caller's own changes already visible in the sample.
-   Publish this baseline with the new statistics at commit.
-   Never reset a shared counter after the scan. That loses
-   changes made while ANALYZE ran.
-6. Read the estimate on a planner size-cache miss. Keep
-   the current ten-second cache and catalog epoch checks.
-   Scale partial index entries by the table estimate as
-   today. Keep the fallback for a table without statistics.
-
-Keep the counter and baseline in memory with the table's
-store identity. Readers must see a matched sample and
-baseline. Reuse the existing statistics publication path.
-On store replacement or truncate, discard the old state.
-An explicit ANALYZE corrects drift.
-
-**On reopen, start from today's estimate by bytes**, and add the
-changes from there. Do not start from the last analyzed rows
-with no change. Nothing in digres runs ANALYZE by itself. So a
-table analyzed at 1,000 rows, and grown to 10 million, would
-count as 1,000 rows after a restart, until someone analyzes it.
-A low estimate is the dangerous one: the planner then picks a
-nested loop over a large table.
-
-Do not pay for exact ordering between the counter and
-the sample snapshot. In particular, a transaction that
-commits during sampling can cause a small error. Test a
-large concurrent load separately because its error can
-last until the next refresh.
+The counts that a column store table keeps (`col_counts_t`)
+already follow savepoints, aborts and prepared transactions.
+Extend them, but do not take their map lookup for each row, or
+the sealer's global lock at each commit.
 
 [table]: sm/sm3/src/table/table.cc
 [session]: sm/sm3/src/catalog/session.cc
 
-### Check whether the write cost is worth it
+## Part 1. `ANALYZE` starts by itself
 
-1. Compare the current estimate, a frozen estimate and
-   the proposed delta on identical data. Include growth,
-   mass deletes, updates, VACUUM and a held snapshot.
-2. Check EXPLAIN from fresh sessions and from one session
-   across cache expiry. Include ANALYZE after own writes,
-   concurrent commits, savepoints, truncate and restart.
-3. Measure ordinary insert, update and delete throughput
-   and p99 latency. Include one-row transactions, bulk
-   operations and many writers on one table.
+A histogram says nothing of rows past its ends. After 100,000
+rows with higher keys, a filter on those rows is estimated at 20.
+Only a new `ANALYZE` repairs that, and it repairs the row count
+and the distinct counts too.
 
-The count adds work to each insert, delete and commit, so it
-needs the user's approval before it is built. Keep it only if it
-prevents large estimate errors without a material cost on
-ordinary writes. A rough count does not justify a new recovery
-protocol.
+**When.** Start with PostgreSQL's rule: when `changed` since the
+last `ANALYZE` passes 50 rows and 10% of the table. A table that
+was never analyzed counts from zero rows.
 
-## Dropped: a sample drawn by an empty-table load
+**To decide before the code:**
 
-The study loaded and analyzed a table in 754 ms, and in 495 ms
-with the sample drawn by the load. Nearly all of that gain was
-the search of phase A. With the search fixed, the load and the
-ANALYZE are estimated at 480 ms, and the load needs no change.
-What the load's sample still does better is the distinct count
-of a clustered column. That needs a fix that works for every
-table, not only for a new one: see below.
+- **Who runs it.** An index on an expression needs digres's
+  functions, so a thread of sm alone may not be enough.
+- **Which locks it waits for.** It must not make a user's DDL
+  wait. PostgreSQL cancels its own job when one is waiting.
+- **How much it may use.** One table at a time is a start. An
+  `ANALYZE` of 3 million rows took 79 ms (dg issue 96).
+- **What its commit costs others.** New statistics change the
+  catalog's epoch, and each session then makes its estimates
+  again. Many small tables must not do that all the time.
+- **What happens after a restart**, which loses the numbers.
+- **How to turn it off**, for the whole server and for a table.
 
-## Later work driven by measurements
+**First step.** Log which tables would qualify, and start
+nothing. See how often that is under the benchmarks.
 
-- **Refresh.** If stale distributions hurt plans, also
-  count changed rows. An update counts once here. Use a
-  change fraction to prioritize maintenance. Net growth
-  alone misses a table whose values all changed. First
-  log which tables would qualify. Defer a new worker.
-- **Distinct values of a clustered column.** This is the largest
-  error left. A column that repeats each of 6,000 values 100
-  times in a row is recorded with about 1,200. Even slots do not
-  help, as the rows of one slot repeat the same few values.
-  Compare an estimator that counts the values a slot, and not
-  only those seen once, at equal read cost.
-- **Sketches.** Try [HyperLogLog](ty/include/ty_hll.h)
-  only for selected columns whose distinct estimates
-  remain poor. Build it on an existing complete stream.
-  A sketch of the sample misses unseen values. Deletes
-  and updates can make a merged sketch stale.
-- **Correlated predicates.** If two predicates together
-  cause bad plans, test joint frequencies from the same
-  sample. Separate distinct counts cannot capture that
-  dependency. This needs planner support.
+## Part 2. The planner reads an index's real ends
 
-## Validation for each change
+PostgreSQL reads the lowest and the highest key from an index
+when a filter falls near an end of the histogram. digres skips
+this for an index in sm ([`dg/STATISTICS.md`](dg/STATISTICS.md)
+§2.4).
 
-1. Repeat the [study workload][method] on optimized builds
-   with the same data and several seeds. Include a table
-   larger than the cache. Separate size calls, block reads
-   and device bytes.
-2. Compare estimated and actual counts for base tables,
-   equality, ranges, joins, grouping and partial indexes.
-   For positive counts, report the larger of estimate over
-   actual and actual over estimate. Report zeros separately.
-3. Record median and worst errors alongside chosen plans
-   and query times. Investigate large errors that change
-   a plan before trading away more accuracy.
-4. Extend the [sampler tests][tests], [rel tests][reltest]
-   and [planner drift tests][drift] where applicable.
-   Run the debug sm, aa and dg suites for changes to sm.
-   Preserve existing isolation scenarios.
-5. Update [sm statistics](sm/STATISTICS.md) and
-   [planner statistics](dg/STATISTICS.md) for each change
-   that ships. Record the measured cost and limitations.
+1. Read the first and the last visible key with a cursor of sm,
+   for a primary key and for an index with no predicate.
+2. Stop after a few dead entries, as PostgreSQL does, and use the
+   histogram's end then.
+
+It helps only in part: it stretches the last bucket, and does not
+know how many rows are new. In the case of dg issue 152,
+PostgreSQL estimates 1,978 rows of 100,000. It does not help a
+column with no index. Measure the time it adds to planning.
+
+## Part 3. The row estimate does not follow bytes
+
+The [planner](dg/src/backend/access/sm/smstore.c) scales the rows
+of the last `ANALYZE` by the change of the table's bytes.
+Updates, deletes and `VACUUM` change the bytes, but not the rows
+in the same way.
+
+**The floor, first.** When the bytes shrank, keep the row count
+of the last `ANALYZE`. That repairs the estimate that is too low
+after a `VACUUM`. After a large delete and a `VACUUM`, the
+estimate then stays too high until the next `ANALYZE`. This idea
+is not tested. A `TRUNCATE` must still give zero.
+
+**Then the counter:**
+
+```text
+planned_rows = max(0, live_rows + net_now - net_at_sample)
+```
+
+- `live_rows` is the estimate that `ANALYZE` records, not the
+  number of rows in its sample.
+- Keep the bytes for the cost of pages.
+- Read the counter when the session's size estimate is made
+  again. Keep the cache of ten seconds and the epoch's check.
+- Scale the entries of a partial index by the table's estimate,
+  as today.
+- **After a restart, start from the estimate by bytes**, and add
+  the changes from there. Do not start from `live_rows`: a table
+  analyzed at 1,000 rows, and grown to 10 million, would count as
+  1,000.
+- Do not order the counter and the sample exactly. A transaction
+  that commits during the scan can cause a small error.
+
+## Part 4. Distinct values of a clustered column
+
+A sample of slots sees the same few values many times in each
+slot. `ANALYZE` then records about 2,000 of 6,000 values. Slots
+that are spread evenly do not help.
+
+Compare estimators that count the values of each slot, and not
+only those seen once, at the same number of rows read. There is
+no design yet. A column store table does not have the error (dg
+issue 37).
+
+## Ideas that wait for a measurement
+
+- **Sketches.** Use [HyperLogLog](ty/include/ty_hll.h) for chosen
+  columns whose distinct count stays poor. Build it where every
+  row is read anyway. A sketch of a sample misses the values that
+  the sample does not have.
+- **Predicates that depend on each other.** If two of them
+  together cause bad plans, test joint frequencies from the same
+  sample. This needs support in the planner.
+
+## Validation
+
+1. Run the tables of dg issues 152, 153 and 154 before and after
+   each part. Add their cases to the [drift test][drift].
+2. Repeat the [study's workload][method] on an optimized build,
+   with the same data and several seeds. Include a table larger
+   than the cache.
+3. Compare estimated and true counts for whole tables, equality,
+   ranges, joins, grouping and partial indexes. Report the larger
+   of estimate over truth and truth over estimate.
+4. Record the plans and the times of queries beside the errors.
+   An error that changes no plan is not worth a cost on writes.
+5. For the counter, measure the throughput and the p99 latency of
+   inserts, updates and deletes. Include transactions of one row,
+   bulk loads, and many writers on one table.
+6. Check the estimates after a transaction's own writes,
+   concurrent commits, savepoints, a `TRUNCATE` and a restart.
+7. Extend the [sampler's tests][tests] and the [rel
+   tests][reltest] where they can express the case. Keep the
+   isolation scenarios as they are.
+8. Update [sm's](sm/STATISTICS.md) and
+   [digres's](dg/STATISTICS.md) documents with each part, with
+   its measured cost and its limits.
 
 [method]: ROWSTORE_STATS_STUDY.md#how-to-reproduce-the-study
 [tests]: sm/sm3/test/test_sample.cc
