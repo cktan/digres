@@ -11239,15 +11239,24 @@ once the build resumes.
 
 ### 8.5 fx needs a reference test for random pipelines
 
-**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** A test only, in
+[`test_random.cc`](fx/test/test_random.cc). It found no bug.
 
-`test_join.cc` compares random joins with a loop. The pipeline
-tests do not vary all operators together.
-
-**What closes it.** Generate filters, calculations, groups and
-aggregates from a recorded seed. Compare with a loop across batch
-sizes and memory limits. Include nulls, dead rows and
-dictionaries.
+- A draw makes rows and the text of a plan from a seed: all eight
+  types, nulls, dead rows, dictionaries, a filter, calcs, keys,
+  and aggregates or columns to give. A plain loop, which calls
+  neither fx nor ty, says what the plan must give.
+- 800 draws run at three batch sizes each, at random memory
+  limits with a spill. The rows, the counts and the errors with
+  their rows are the loop's.
+- A failure prints its seed. `FX_PIPE_SEED` and `FX_PIPE_DRAWS`
+  run one draw again, or many: 12,000 more draws agreed.
+- 16 of 20 faults put into fx one at a time are found. Of the
+  others, one changes no result. Two are in the carry of a
+  `decimal128` sum and one in an address that is not aligned,
+  which `test_dec.cc` tests.
+- The draws have no infinity, and no error in a filter:
+  `test_fx.cc` tests the latter.
 
 ### 8.6 fx lacks ungrouped int8 and unused calculation cases
 
@@ -11275,15 +11284,19 @@ if evaluated.
 
 ### 8.8 fx needs tests of source and plan diagnostics
 
-**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** Tests only. They found no bug.
 
-Source checks exist in both pipelines and joins. The plan parser
-has separate checks for each clause.
-
-**What closes it.** Check empty and oversized batches, unequal
-column lengths and missing dictionary codes. Test a second
-filter, an empty output list, an unknown clause and a
-two-argument aggregate. Check `fx_errname()` for every code.
+- **Batches**, in [`test_source.cc`](fx/test/test_source.cc): no
+  row, too many rows, a column too few, a column too short or too
+  long, no values, and a dictionary with no codes. A plan of
+  columns, a plan of aggregates, and each side of a join refuse
+  each with its message, and close each source once.
+- **Plans**, in [`test_text.cc`](fx/test/test_text.cc): a second
+  filter, an empty output list, an unknown clause, and an
+  aggregate of two columns or of none, each with its line and
+  column. `fx_open()` refuses a plan that gives nothing.
+- **Names**: a table of every code up to `FX_ERR_LAST` and its
+  name. A new code with no entry does not compile.
 
 ### 8.9 fx lacks spill depth and concurrency tests
 
@@ -11335,24 +11348,33 @@ quotient is rounded twice).
 
 ### 8.12 ty lacks concurrent tests of time zone lookups
 
-**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** A test only, in
+[`test_timezone.cc`](ty/test/test_timezone.cc). It found no bug.
 
-The time zone tests check individual lookups and conversions.
-
-**What closes it.** Have two threads look up new zones while
-another uses an earlier result. Verify the zone name, offsets and
-conversions throughout.
+- Two threads find all 341 zones of `tz_known.txt`, in one order,
+  so that they ask for each new zone at about one time. They
+  check each zone against the file. A third thread checks a zone
+  found before, until the two end.
+- Each check is of the name, the offsets, the abbreviation, the
+  local fields, and the casts of `timestamp` and `timestamptz`.
+- A zone is new once in a process, so the test runs itself in 10
+  processes. They take 0.3 s in all.
+- It passes under the thread sanitizer. It fails if the lookup
+  takes no lock, and if `pg_localtime()` has one result for all
+  threads.
 
 ### 8.13 ty lacks checks of every error name and the exact allocation limit
 
-**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** Tests only. They found no bug.
 
-`test_error.cc` checks selected names. `test_alloc.cc` already
-rejects lengths above `TY_VARLENA_MAX_LEN` before allocation.
-
-**What closes it.** Check all names through `TY_ERR_LAST`. At the
-exact limit, use a refusing allocator. Verify `ty_vl_new()` calls
-it once and reports `TY_ERR_NOMEM`.
+- **Names**, in [`test_error.cc`](ty/test/test_error.cc): a table
+  of every code up to `TY_ERR_LAST` and its name. A new code with
+  no entry does not compile. A number past the last is
+  `TY_ERR_UNKNOWN`.
+- **The limit**, in [`test_alloc.cc`](ty/test/test_alloc.cc): for `TY_VARLENA_MAX_LEN` bytes, `ty_vl_new()` calls a refusing
+  allocator once, for 4 bytes more, and reports `TY_ERR_NOMEM`.
+  One byte more is `TY_ERR_RANGE`, with no call.
+- A wrong name, and a limit one too low, each fail a test.
 
 ### 8.14 ty lacks direct tests of several type operations
 

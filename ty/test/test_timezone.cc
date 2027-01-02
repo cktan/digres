@@ -14,13 +14,17 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "doctest.h"
+#include "run_child.h"
 #include "tzdata.h"
 #include "ty_timezone.h"
 
@@ -615,4 +619,161 @@ TEST_CASE("age of timestamptz is the difference of the local times") {
   CHECK(ty_interval_is_noend(&z));
   CHECK(-1 ==
         ty_timestamptz_age(ny, TY_TIMESTAMP_NOEND, TY_TIMESTAMP_NOEND, &z));
+}
+
+namespace {
+
+/* What a line L or O of tz_known.txt says of a zone: the local time of an
+ * instant, or the offset of a local time. */
+struct tz_fact_t {
+  bool of_instant;
+  int64_t epoch; /* L: the instant, in seconds since 1970 */
+  ty_tm_t local; /* L: its local time; O: the local time asked */
+  int offset;    /* L: east of Greenwich; O: west */
+  int isdst;
+  std::string abbrev; /* L */
+};
+
+/* The lines L and O of tz_known.txt, by zone. */
+std::map<std::string, std::vector<tz_fact_t>> read_facts() {
+  std::map<std::string, std::vector<tz_fact_t>> out;
+  std::ifstream in("test/tz_known.txt");
+  std::string line;
+
+  while (std::getline(in, line)) {
+    const std::vector<std::string> w = split(line);
+    const auto tm_at = [&](size_t i) {
+      return ty_tm_t{std::stoi(w[i]),     std::stoi(w[i + 1]),
+                     std::stoi(w[i + 2]), std::stoi(w[i + 3]),
+                     std::stoi(w[i + 4]), std::stoi(w[i + 5])};
+    };
+
+    if (w[0] == "L") {
+      out[w[1]].push_back({true, std::stoll(w[2]), tm_at(7), std::stoi(w[4]),
+                           std::stoi(w[5]), w[6]});
+    } else if (w[0] == "O") {
+      out[w[1]].push_back(
+          {false, 0, tm_at(2), std::stoi(w[9]), std::stoi(w[10]), ""});
+    }
+  }
+  return out;
+}
+
+/* Whether two local times are the same. */
+bool same_tm(const ty_tm_t &a, const ty_tm_t &b) {
+  return a.year == b.year && a.mon == b.mon && a.mday == b.mday &&
+         a.hour == b.hour && a.min == b.min && a.sec == b.sec;
+}
+
+/* Whether the zone tz has the name, and says what the facts say: the local
+ * fields, the offsets, and the casts of timestamp and timestamptz. */
+bool zone_agrees(const ty_tz_t *tz, const std::string &name,
+                 const std::vector<tz_fact_t> &facts) {
+  if (nullptr == tz || name != ty_tz_name(tz)) {
+    return false;
+  }
+  for (const tz_fact_t &f : facts) {
+    int64_t local, out;
+
+    if (f.of_instant) {
+      const int64_t ts = (f.epoch - 946684800) * 1000000; // from 2000
+      ty_tz_local_t l;
+      ty_tm_t tm;
+      int32_t fsec;
+      int west, isdst;
+      const char *abbrev;
+
+      if (0 != ty_tz_localtime(tz, f.epoch, &l) || f.offset != l.gmtoff ||
+          f.isdst != l.isdst || f.abbrev != l.abbrev ||
+          0 != ty_timestamptz_to_local(tz, ts, &tm, &fsec, &west, &isdst,
+                                       &abbrev) ||
+          !same_tm(f.local, tm) || -f.offset != west || f.isdst != isdst ||
+          f.abbrev != abbrev ||
+          0 != ty_timestamptz_to_timestamp(tz, ts, &out) ||
+          ts + (int64_t)f.offset * 1000000 != out) {
+        return false;
+      }
+    } else {
+      int isdst = -1;
+
+      if (f.offset != ty_tz_offset_for_local(tz, &f.local, &isdst, nullptr) ||
+          f.isdst != isdst || 0 != ty_tm_to_timestamp(&f.local, 0, &local) ||
+          0 != ty_timestamp_to_timestamptz(tz, local, &out, nullptr) ||
+          local + (int64_t)f.offset * 1000000 != out) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+} // namespace
+
+// The child of the next test: threads find new zones while another uses a
+// zone found before. It is skipped unless that test runs it, in a process
+// that has found no zone.
+// 1. Find Detroit's zone.
+// 2. Start two threads that find every zone of tz_known.txt, in the same
+//    order, so that they ask for each new zone at about one time. Each checks
+//    the zone it got against the lines of the file.
+// 3. Until they end, a third thread checks Detroit's zone again and again.
+// 4. Confirm no check failed, the two threads got the same zones, and
+//    Detroit's is the one found first.
+TEST_CASE("child: threads find new zones" * doctest::skip()) {
+  const std::string old_name = "America/Detroit";
+  const auto facts = read_facts();
+  std::atomic<int> ready{0}, finding{2}, bad_new{0}, bad_old{0}, passes{0};
+  std::vector<const ty_tz_t *> found[2];
+  std::vector<std::thread> threads;
+
+  REQUIRE(facts.size() > 300);
+  // 1. Find Detroit's zone.
+  const ty_tz_t *old = ty_tz_find(old_name.c_str());
+
+  REQUIRE(nullptr != old);
+  // 2. Start the two threads that find every zone.
+  for (std::vector<const ty_tz_t *> &mine : found) {
+    threads.emplace_back([&] {
+      ready++;
+      while (ready < 3) {
+      }
+      for (const auto &[name, known] : facts) {
+        mine.push_back(ty_tz_find(name.c_str()));
+        bad_new += !zone_agrees(mine.back(), name, known);
+      }
+      finding--;
+    });
+  }
+  // 3. Until they end, check Detroit's zone.
+  threads.emplace_back([&] {
+    ready++;
+    while (ready < 3) {
+    }
+    do {
+      bad_old += !zone_agrees(old, old_name, facts.at(old_name));
+      passes++;
+    } while (finding > 0);
+  });
+  for (std::thread &t : threads) {
+    t.join();
+  }
+  MESSAGE("checks of the zone found before: ", passes.load());
+  // 4. Confirm the results.
+  CHECK(0 == bad_new);
+  CHECK(0 == bad_old);
+  CHECK(found[0] == found[1]);
+  CHECK(old == ty_tz_find("america/detroit"));
+}
+
+// Verify that threads can find new zones while another uses one found before
+// (ISSUE.md 8.12).
+// 1. Run the test above in 10 processes, as a zone is new once in a process.
+// 2. Check that each passed.
+TEST_CASE("threads find new zones while another uses one") {
+  int failed = 0;
+
+  for (int i = 0; i < 10; i++) {
+    failed += 0 != run_child("", "child: threads find new zones");
+  }
+  CHECK(0 == failed);
 }

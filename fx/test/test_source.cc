@@ -321,3 +321,169 @@ TEST_CASE("source: a chain closed early") {
   CHECK(700 == first.rows_in);
   CHECK(700 == second.rows_out);
 }
+
+namespace {
+
+/* A source of two batches of an i32 and an i16 column, three rows each: the
+ * first is good, and the second is good but for what spoil does to it. */
+struct spoiled_t {
+  void (*spoil)(fx_batch_t &) = nullptr;
+  int given = 0;
+  int closed = 0;
+};
+
+/* The dictionary, the values, the flags and the codes of the batches. */
+const int32_t SP_A[] = {1, 2, 3};
+const int16_t SP_B[] = {4, 5, 6};
+
+/* The next batch of a spoiled source. */
+int spoiled_next(void *ctx, uint32_t, fx_batch_t &b) {
+  auto *s = static_cast<spoiled_t *>(ctx);
+  if (2 == s->given)
+    return 1;
+  b.n = 3;
+  b.cols[0] = ty_chunk_vec_t{3, SP_A, nullptr, 0, nullptr};
+  b.cols[1] = ty_chunk_vec_t{3, SP_B, nullptr, 0, nullptr};
+  if (1 == s->given++ && s->spoil)
+    s->spoil(b);
+  return 0;
+}
+
+/* Count a close of a spoiled source. */
+void spoiled_close(void *ctx) { ++static_cast<spoiled_t *>(ctx)->closed; }
+
+/* The fx_source_t of a spoiled source. */
+fx_source_t spoiled_src(spoiled_t &s) {
+  return {spoiled_next, spoiled_close, &s};
+}
+
+} // namespace
+
+// Verify a batch that breaks the rules of a source fails the plan that reads
+// it, and the join that reads it on either side, with the reason (ISSUE.md
+// 8.8).
+// 1. Run each reader over two good batches: it gives rows, and then the end.
+// 2. Spoil the second batch in each way: no row, too many rows, a column too
+//    few, a column of fewer rows or more, no values, and a dictionary with no
+//    codes.
+// 3. Confirm the code and the message, that a call after it is refused, and
+//    that each source is closed once.
+TEST_CASE("source: a batch that breaks the rules") {
+  struct bad_t {
+    void (*spoil)(fx_batch_t &);
+    const char *msg;
+  };
+  const char *bad_batch = "the source gave a bad batch";
+  const char *bad_col = "a batch's column does not fit";
+  const bad_t bad[] = {
+      {nullptr, nullptr},
+      {[](fx_batch_t &b) { b.n = 0; }, bad_batch},
+      {[](fx_batch_t &b) { b.n = FX_BATCH_MAX + 1; }, bad_batch},
+      {[](fx_batch_t &b) { b.cols.pop_back(); }, bad_batch},
+      {[](fx_batch_t &b) { b.cols[1].n = 2; }, bad_col},
+      {[](fx_batch_t &b) { b.cols[1].n = 4; }, bad_col},
+      {[](fx_batch_t &b) { b.cols[1].values = nullptr; }, bad_col},
+      {[](fx_batch_t &b) { b.cols[1].dict_n = 3; },
+       "a dictionary has no codes"},
+  };
+  enum reader_t { ROWS, AGGS, BUILD, PROBE };
+  for (const bad_t &c : bad) {
+    for (reader_t reader : {ROWS, AGGS, BUILD, PROBE}) {
+      INFO("reader ", static_cast<int>(reader), ": ",
+           std::string(c.msg ? c.msg : "good"));
+      spoiled_t s, other;
+      s.spoil = c.spoil;
+      fx_exec_t *x = nullptr;
+      fx_join_t *j = nullptr;
+      if (ROWS == reader || AGGS == reader) {
+        fx_plan_t plan;
+        plan.columns = {TY_EVAL_I32, TY_EVAL_I16};
+        if (ROWS == reader)
+          plan.out_cols = {0, 1};
+        else
+          plan.aggs = {{FX_AGG_SUM, 0}, {FX_AGG_SUM, 1}};
+        REQUIRE(0 == fx_open(plan, spoiled_src(s), x));
+      } else {
+        fx_join_plan_t plan;
+        plan.probe_columns = plan.build_columns = {TY_EVAL_I32, TY_EVAL_I16};
+        plan.probe_keys = plan.build_keys = {0};
+        REQUIRE(0 == fx_join_open(plan,
+                                  spoiled_src(BUILD == reader ? s : other),
+                                  spoiled_src(BUILD == reader ? other : s), j));
+      }
+      const auto next = [&] {
+        fx_result_t r;
+        return x ? fx_next(x, r) : fx_join_next(j, r);
+      };
+      int rc, batches = 0;
+      while (0 == (rc = next()))
+        ++batches;
+      if (nullptr == c.spoil) {
+        // 1.
+        CHECK(1 == rc);
+        CHECK(batches > 0);
+      } else {
+        // 2. and 3.
+        CHECK(-1 == rc);
+        CHECK(FX_ERR_INVALID == fx_errnum());
+        CHECK(std::string(c.msg) == fx_errmsg());
+        CHECK(-1 == next());
+        CHECK(FX_ERR_INVALID == fx_errnum());
+        CHECK(std::string(c.msg) != fx_errmsg());
+      }
+      fx_close(x);
+      fx_join_close(j);
+      CHECK(1 == s.closed);
+      CHECK((x ? 0 : 1) == other.closed);
+    }
+  }
+}
+
+// Verify a column that the plan does not use may be zero in a batch.
+// 1. Spoil the second column of a batch whole, and sum the first alone.
+// 2. Confirm the sum is of both batches.
+TEST_CASE("source: a column the plan does not use") {
+  // 1.
+  spoiled_t s;
+  s.spoil = [](fx_batch_t &b) { b.cols[1] = ty_chunk_vec_t{}; };
+  fx_plan_t plan;
+  plan.columns = {TY_EVAL_I32, TY_EVAL_I16};
+  plan.aggs = {{FX_AGG_SUM, 0}};
+  fx_exec_t *x = nullptr;
+  fx_result_t r;
+  REQUIRE(0 == fx_open(plan, spoiled_src(s), x));
+  // 2.
+  REQUIRE(0 == fx_next(x, r));
+  CHECK(12 == result_at<int64_t>(r.cols[0], 0));
+  fx_close(x);
+}
+
+// Verify that every code up to FX_ERR_LAST has its own name, which is the
+// enumerator's.
+// 1. Check the table below has an entry for each code, in order.
+// 2. Check each code's name.
+// 3. A number past the last code is "FX_ERR_UNKNOWN".
+TEST_CASE("every fx error code has its name") {
+#define FX_CODE(code) {code, #code}
+  static const struct {
+    fx_errnum_t code;
+    const char *name;
+  } codes[] = {
+      FX_CODE(FX_OK),           FX_CODE(FX_ERR_INVALID),
+      FX_CODE(FX_ERR_NOMEM),    FX_CODE(FX_ERR_UNSUPPORTED),
+      FX_CODE(FX_ERR_SOURCE),   FX_CODE(FX_ERR_EVAL),
+      FX_CODE(FX_ERR_LIMIT),    FX_CODE(FX_ERR_SPILL),
+      FX_CODE(FX_ERR_INTERNAL), FX_CODE(FX_ERR_INTERRUPTED),
+  };
+#undef FX_CODE
+  // 1. A new code must have an entry here.
+  static_assert(sizeof(codes) / sizeof(codes[0]) == FX_ERR_LAST + 1);
+  for (int i = 0; i <= FX_ERR_LAST; ++i) {
+    CHECK(i == codes[i].code);
+    // 2.
+    CHECK(std::string(codes[i].name) == fx_errname(codes[i].code));
+  }
+  // 3.
+  CHECK(std::string("FX_ERR_UNKNOWN") ==
+        fx_errname(static_cast<fx_errnum_t>(FX_ERR_LAST + 1)));
+}

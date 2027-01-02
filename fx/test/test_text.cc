@@ -138,7 +138,9 @@ TEST_CASE("fx text: a group plan") {
 // Verify the compiler says where and why a text is not a plan, and leaves
 // the plan it was given alone.
 // 1. Compile texts with a missing end, a bad type, an unknown column, an
-//    unclosed bracket, mixed brackets and text after the plan.
+//    unclosed bracket, mixed brackets and text after the plan; with a second
+//    filter, an empty output list, an unknown clause, and an aggregate of two
+//    columns or none (ISSUE.md 8.8).
 // 2. Confirm each fails with FX_ERR_INVALID and its line, column and why.
 TEST_CASE("fx text: errors") {
   struct bad_t {
@@ -163,6 +165,21 @@ TEST_CASE("fx text: errors") {
        "1:15: the filter reads no column"},
       {"(plan [x:i32] (agg (avg x)))", "1:21: an aggregate is count, sum, min "
                                        "or max"},
+      {"(plan [x:i32]\n (filter (isnull.i32.v x))\n"
+       " (filter (isnull.i32.v x)) (out x))",
+       "3:2: a plan has one filter"},
+      {"(plan [x:i32] (out))", "1:15: an out has at least one column"},
+      {"(plan [x:i32] (agg))", "1:15: an agg has at least one aggregate"},
+      {"(plan [x:i32] (sort x) (out x))",
+       "1:16: a clause is calc, filter, agg, group or out"},
+      {"(plan [x:i32] x (out x))",
+       "1:15: a clause is (calc ...), (filter ...), (agg ...), (group ...) or "
+       "(out ...)"},
+      {"(plan [x:i32] (agg (count) (sum x x)))",
+       "1:28: this aggregate takes one column"},
+      {"(plan [x:i32] (group [x] (count x x)))",
+       "1:26: this aggregate takes one column"},
+      {"(plan [x:i32] (agg (min)))", "1:20: this aggregate takes one column"},
       {"", "1:1: the text ends where a form should be"},
       {")", "1:1: a closing bracket with no opening one"},
   };

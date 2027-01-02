@@ -13,7 +13,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
 
 #include <atomic>
 #include <random>
@@ -23,6 +22,7 @@
 
 #include "doctest.h"
 #include "fptext.h"
+#include "run_child.h"
 #include "ty_datetime.h"
 #include "ty_decimal.h"
 #include "ty_float.h"
@@ -358,19 +358,6 @@ struct early_read_t {
 
 /* The priority runs it before every initializer of ty, in any link order. */
 early_read_t g_early __attribute__((init_priority(101)));
-
-/* Run the skipped test case that name matches in a new process of this
-   program, with env set before it: its exit status. */
-int run_child(const std::string &env, const std::string &name) {
-  char self[4096];
-  ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
-
-  REQUIRE(0 < n);
-  self[n] = '\0';
-  return system((env + " '" + self + "' --no-skip --test-case='" + name +
-                 "' > /dev/null 2>&1")
-                    .c_str());
-}
 
 } // namespace
 
