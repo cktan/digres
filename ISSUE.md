@@ -11547,7 +11547,7 @@ decimal vector is past its type's limit.
 
 ### 8.17 fx: the reference loop evaluates an unused calculation
 
-**In progress (P3).** Reproduced at `430f07d2` after `bbbcc1f6`.
+**Fixed 2027-01-02 (was P3).** Reproduced at `430f07d2` after `bbbcc1f6`.
 Run from `fx/` to reproduce.
 
 ```sh
@@ -11560,13 +11560,13 @@ reads only `c0`, but `needed_calcs()` also marks `c2` as used.
 The loop adds 5 to `c0` for `c2` and expects an overflow.
 The executor skips `c2` and returns the correct result.
 
-**What closes it.** Clear the second operand for `WIDEN`.
-With that change in the loop alone, all three batch sizes
-gave the same result as the executor.
+**Fix.** A `WIDEN` has no second operand, in `random_calc()`.
+The other operations of one operand had none. The draw above
+passes now.
 
 ### 8.18 fx: a different seed can fail the coverage check
 
-**In progress (P3).** Reproduced at `430f07d2` after `bbbcc1f6`.
+**Fixed 2027-01-02 (was P3).** Reproduced at `430f07d2` after `bbbcc1f6`.
 Run from `fx/` to reproduce.
 
 ```sh
@@ -11578,5 +11578,5 @@ runs give a sum overflow. The check in
 [`test_random.cc`](fx/test/test_random.cc) requires at least
 six for any 800 draws.
 
-**What closes it.** Apply the coverage checks to the default
-seed and draw count. Keep the result checks for every seed.
+**Fix.** The coverage checks run only with the default seed and
+number of draws. The results are checked for every seed.

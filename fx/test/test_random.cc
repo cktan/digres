@@ -416,6 +416,7 @@ expr_t random_calc(rng_t &rng, const draw_t &d) {
   } while (isnan(e.k.d));
   if (TY_EVAL_D64 == e.type && 2 == pick) {
     e.kind = expr_t::WIDEN;
+    e.b = -1; // it reads one column: needed_calcs() takes b for a read
   } else if (3 == pick) {
     e.kind = expr_t::SPLAT;
     e.a = e.b = -1;
@@ -851,10 +852,12 @@ uint64_t env_or(const char *name, uint64_t none) {
 //    columns, and the counts are too; or that the error is the loop's: its
 //    code, its row in the batch, and the rows given before it.
 // 4. Confirm the source is closed once, and no file is left.
-// 5. Confirm the draws met each case: errors, spills, and rows.
+// 5. With the default seed and number of draws, confirm the draws met each
+//    case: errors, spills, and rows. Other draws may miss one (ISSUE.md 8.18).
 TEST_CASE("random: pipelines against the loop") {
-  const uint64_t seed = env_or("FX_PIPE_SEED", 1);
-  const uint64_t draws = env_or("FX_PIPE_DRAWS", 800);
+  const uint64_t default_seed = 1, default_draws = 800;
+  const uint64_t seed = env_or("FX_PIPE_SEED", default_seed);
+  const uint64_t draws = env_or("FX_PIPE_DRAWS", default_draws);
   int failed = 0, sums = 0, spilled = 0, columns = 0, one_row = 0, grouped = 0;
   for (uint64_t k = 0; k < draws; ++k) {
     // 1.
@@ -916,8 +919,8 @@ TEST_CASE("random: pipelines against the loop") {
   MESSAGE("runs: ", columns, " of columns, ", one_row, " of one row, ", grouped,
           " of groups, ", spilled, " spilled, ", failed, " failed in a calc, ",
           sums, " in a sum");
-  // 5. Few draws, as when one is run again, may miss a case.
-  if (draws >= 800) {
+  // 5.
+  if (default_seed == seed && default_draws == draws) {
     CHECK(columns > 50);
     CHECK(one_row > 50);
     CHECK(grouped > 100);
