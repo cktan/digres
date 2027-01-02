@@ -12043,7 +12043,7 @@ of the wrong sign.
 
 ### 8.20 dg: sqldiff accepts a wrong sign in an exact aggregate
 
-**Open (P3).** Reproduced at `a5dd1b67`. With seed `20270102`,
+**In progress (P3).** Reproduced at `a5dd1b67`. With seed `20270102`,
 query 9949 selects `max(n)` and `stddev(n)` together. In a
 test of [`sqldiff.py`](dg/test/sqldiff.py), changing only the
 first maximum from `9946.640` to `-9946.640` passed.
@@ -12061,7 +12061,7 @@ maximum and a wrong sign on the deviation.
 
 ### 8.21 dg: sqldiff misses SQLSTATE differences in aggregates and DISTINCT
 
-**Open (P3).** Reproduced at `a5dd1b67`. Query 9267 of seed
+**In progress (P3).** Reproduced at `a5dd1b67`. Query 9267 of seed
 `20270102` selects `distinct split_part(ct, 'a', 0)::float4`.
 All three runs report `22023` for the zero field position.
 Changing only the column store's SQLSTATE to `22012` in a
@@ -12078,7 +12078,7 @@ rows in each store. Test that a wrong SQLSTATE fails the run.
 
 ### 8.22 dg: sqldiff generates invalid pattern expressions
 
-**Open (P3).** Reproduced at `a5dd1b67`. Of 20,000 queries from
+**In progress (P3).** Reproduced at `a5dd1b67`. Of 20,000 queries from
 seed `20270102`, 142 had invalid patterns from
 [`sqldiff.py`](dg/test/sqldiff.py). PostgreSQL 18 rejected all
 142 with syntax error `42601`.
