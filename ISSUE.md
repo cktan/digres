@@ -3567,7 +3567,7 @@ express it: each server has one first read.
 ### 1.110 The search for a sample's slots goes on past a block's end
 
 **Fixed 2027-01-01 (P3), reproduced, found 2026-12-31 by
-[`ROWSTORE_STATS_STUDY.md`](ROWSTORE_STATS_STUDY.md).**
+`ROWSTORE_STATS_STUDY.md` (in git at `1f22cfdd`).**
 `ANALYZE` and `TABLESAMPLE SYSTEM` of a table with a primary key
 spent most of their time in `rel_keys_at()`
 ([`rel.cc`](sm/sm2/src/rel/rel.cc)), which finds the key at a
@@ -10928,7 +10928,7 @@ needs the user's approval.
 ### dg issue 153: a row store's row estimate follows its bytes
 
 **Open (P3).** Found by the study of 2026-12-31
-([`ROWSTORE_STATS_STUDY.md`](ROWSTORE_STATS_STUDY.md)), and
+(`ROWSTORE_STATS_STUDY.md`, in git at `1f22cfdd`), and
 reproduced 2027-01-02 on `dc16bff7`. The planner scales the rows
 of the last `ANALYZE` by the change of the table's bytes. An
 update adds the bytes of an old version, and a delete adds those
@@ -10983,8 +10983,11 @@ The rows of one slot repeat the same few values. The estimator is
 PostgreSQL's, made for rows drawn one at a time. It sees each
 value many times, and takes those as all the values there are.
 
-**What closes it.** An estimator that knows which rows came from
-one slot. There is no design yet
+**What closes it.** With no primary key, a sample of single rows
+in place of runs: the study of 2026-12-31 then got 6,003 values,
+and `ANALYZE` took 71 ms in place of 47 ms. With a primary key,
+an estimator that knows which rows came from one slot, which has
+no design yet
 ([`ROWSTORE_STATS_PLAN.md`](ROWSTORE_STATS_PLAN.md), part 4).
 
 ## 4. RocksDB: known issues

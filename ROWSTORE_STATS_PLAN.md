@@ -11,11 +11,10 @@ is built yet. It concerns row stores only.
 | 3 | The row estimate does not follow bytes | dg 153 | the count of part 1; its floor costs none |
 | 4 | A better count of a clustered column's values | dg 154 | none |
 
-The [study](ROWSTORE_STATS_STUDY.md) and its
-[measurements][data] cover sm and digres at `8730d7ad`.
-[`ISSUE.md`](ISSUE.md) has newer figures for each problem.
-
-[data]: bench/results/rowstore-stats-8730d7ad.csv
+[`ISSUE.md`](ISSUE.md) has the figures for each problem. The plan
+began with a study at `8730d7ad`. It is no longer in the tree:
+read it with `git show 1f22cfdd:ROWSTORE_STATS_STUDY.md`. What
+the plan still needs of it is here.
 
 **Already done:** `ANALYZE` itself is cheaper, and its samples
 are spread evenly (issues 1.110 and 1.111, and dg issue 96). With
@@ -46,7 +45,7 @@ its cost, and was dropped.
    update, delete and commit. Go on only with approval.
 4. Build the automatic `ANALYZE` (part 1), and then the row
    estimate (part 3).
-5. Design part 4 on its own. It depends on none of the others.
+5. Do part 4 on its own. It depends on none of the others.
 
 ## The counter that parts 1 and 3 share
 
@@ -168,10 +167,30 @@ A sample of slots sees the same few values many times in each
 slot. `ANALYZE` then records about 2,000 of 6,000 values. Slots
 that are spread evenly do not help.
 
-Compare estimators that count the values of each slot, and not
-only those seen once, at the same number of rows read. There is
-no design yet. A column store table does not have the error (dg
-issue 37).
+The study measured other ways to sample, on the table `t` of the
+section Validation. It has 600,000 rows, with 6,000 values in
+`clustered`. Target 100, a release build at `8730d7ad`:
+
+| Sampler | Distinct values | `ANALYZE`, ms |
+| --- | --: | --: |
+| no primary key, runs of neighbors, as today | 1,666 | 47 |
+| no primary key, single rows | 6,003 | 71 |
+| primary key, slots | 1,258 | 309 |
+| primary key, each row read | 6,005 | 120 |
+
+- **With no primary key, draw single rows.** For a trial, set
+  `run_bytes` to 1 in
+  [`sample.cc`](sm/sm3/src/analyze/sample.cc). The study read
+  2,490 blocks in place of 1,403, so a table that is not in the
+  cache pays more. Measure that first.
+- **With a primary key there is no way yet.** A slot is at least
+  a data block, so single rows cost a block each. Compare
+  estimators that count the values of each slot, and not only
+  those seen once, at the same number of rows read.
+
+The slots cost less since then (issue 1.110), and are spread
+evenly (dg issue 96), so measure both again. A column store table
+does not have the error (dg issue 37).
 
 ## Ideas that wait for a measurement
 
@@ -179,16 +198,20 @@ issue 37).
   columns whose distinct count stays poor. Build it where every
   row is read anyway. A sketch of a sample misses the values that
   the sample does not have.
-- **Predicates that depend on each other.** If two of them
-  together cause bad plans, test joint frequencies from the same
-  sample. This needs support in the planner.
+- **Predicates that depend on each other.** In the table `t`, `k`
+  and `twin` are equal in each row. The planner estimated about
+  60 rows for `k = 7 AND twin = 7`, and there are 6,000. A sample
+  of every row does not help. If this causes bad plans, test
+  joint frequencies from the same sample. This needs support in
+  the planner.
 
 ## Validation
 
 1. Run the tables of dg issues 152, 153 and 154 before and after
    each part. Add their cases to the [drift test][drift].
-2. Repeat the [study's workload][method] on an optimized build,
-   with the same data and several seeds. Include a table larger
+2. Run the queries below on an optimized build, six times for
+   each way, and take the medians. Each `ANALYZE` has a new seed.
+   Do it with the primary key and without. Include a table larger
    than the cache.
 3. Compare estimated and true counts for whole tables, equality,
    ranges, joins, grouping and partial indexes. Report the larger
@@ -207,7 +230,24 @@ issue 37).
    [digres's](dg/STATISTICS.md) documents with each part, with
    its measured cost and its limits.
 
-[method]: ROWSTORE_STATS_STUDY.md#how-to-reproduce-the-study
+```sql
+CREATE TABLE t (
+    id int PRIMARY KEY, clustered int, scattered int,
+    k int, twin int
+);
+INSERT INTO t
+SELECT i, (i-1)/100, (i-1)%6000, i%100, i%100
+FROM generate_series(1,600000) i;
+VACUUM t;
+SET default_statistics_target = 100;
+ANALYZE VERBOSE t;
+SELECT attname, n_distinct FROM pg_stats('t');
+EXPLAIN SELECT * FROM t WHERE clustered = 113;
+EXPLAIN SELECT * FROM t WHERE scattered = 113;
+EXPLAIN SELECT * FROM t WHERE clustered BETWEEN 100 AND 159;
+EXPLAIN SELECT * FROM t WHERE k = 7 AND twin = 7;
+```
+
 [tests]: sm/sm3/test/test_sample.cc
 [reltest]: sm/rel/test/test_stats.rel
 [drift]: dg/test/estimate_drift.sh
