@@ -349,6 +349,97 @@ TEST_CASE("fx: a filter on batches of each size") {
   }
 }
 
+// Verify count, min and max of an int8 with no key, where a batch, or every
+// batch, is null (ISSUE.md 8.6).
+// 1. Aggregate a batch of nulls, a batch with nulls among values past the
+//    range of an int4, and a batch of nulls: the values' results.
+// 2. Aggregate the batches of nulls alone: a count of 0, and null for the two
+//    others.
+TEST_CASE("fx: an int8 with no key, and batches of nulls") {
+  const fx_plan_t plan = agg_plan(
+      {TY_EVAL_I64}, {{FX_AGG_COUNT, 0}, {FX_AGG_MIN, 0}, {FX_AGG_MAX, 0}});
+  const int64_t big = int64_t{1} << 40;
+  const mem_batch_t nulls = batch_of({col_of<int64_t>({-9, 9}, {0, 1})});
+  for (const bool values : {true, false}) {
+    INFO("values ", values);
+    mem_source_t s;
+    s.batches.push_back(nulls);
+    if (values)
+      s.batches.push_back(batch_of({col_of<int64_t>(
+          {-4 * big, 3 * big, -2 * big, 5, 4 * big}, {0, 4})}));
+    s.batches.push_back(nulls);
+    fx_exec_t *x;
+    fx_result_t r;
+    REQUIRE(0 == fx_open(plan, mem_src(s), x));
+    REQUIRE(0 == fx_next(x, r));
+    CHECK((values ? 3 : 0) == result_at<int64_t>(r.cols[0], 0));
+    CHECK(0 == r.cols[0].flags[0]);
+    for (int k : {1, 2}) {
+      CHECK(TY_EVAL_I64 == r.cols[k].type);
+      CHECK((values ? 0 : TY_VEC_NULL) == r.cols[k].flags[0]);
+    }
+    if (values) {
+      CHECK(-2 * big == result_at<int64_t>(r.cols[1], 0));
+      CHECK(3 * big == result_at<int64_t>(r.cols[2], 0));
+    }
+    CHECK(1 == fx_next(x, r));
+    fx_close(x);
+  }
+}
+
+// Verify a calc that nothing reads is not computed, so that a row it would
+// fail on gives no error (ISSUE.md 8.6).
+// 1. Make a batch where x / y divides by zero, and plans with a calc of it, q,
+//    and a calc that reads q, w.
+// 2. Run an aggregate, groups and rows that read x alone: no error, and the
+//    values of x. Calc w does not make q needed, as nothing reads w.
+// 3. Run each with q read, and with w read: both give ty's DIVZERO.
+TEST_CASE("fx: a calc that nothing reads") {
+  struct form_t {
+    const char *head, *tail; /* of the plan, about the column it reads */
+    uint32_t rows;           /* it gives */
+  };
+  const form_t forms[] = {{"(agg (max ", "))", 1},
+                          {"(group [x] (max ", "))", 3},
+                          {"(out x ", ")", 3}};
+  for (const form_t &form : forms) {
+    for (const char *read : {"x", "q", "w"}) {
+      // 1.
+      const std::string text =
+          std::string("(plan [x:i64 y:i64] (calc q (div.i64.vv x y)) "
+                      "(calc w (add.i64.vs q 1)) ") +
+          form.head + read + form.tail + ")";
+      CAPTURE(text);
+      fx_plan_t plan;
+      REQUIRE_MESSAGE(0 == fx_plan_compile(text.data(), text.size(), plan),
+                      fx_errmsg());
+      mem_source_t s;
+      s.batches.push_back(
+          batch_of({col_of<int64_t>({4, 6, 8}), col_of<int64_t>({2, 0, 2})}));
+      fx_exec_t *x;
+      fx_result_t r;
+      REQUIRE(0 == fx_open(plan, mem_src(s), x));
+      const int rc = fx_next(x, r);
+      if ('x' == *read) {
+        // 2.
+        REQUIRE_MESSAGE(0 == rc, fx_errmsg());
+        REQUIRE(form.rows == r.n);
+        int64_t most = 0;
+        for (uint32_t i = 0; i < r.n; ++i)
+          most = std::max(most, result_at<int64_t>(r.cols.back(), i));
+        CHECK(8 == most);
+      } else {
+        // 3.
+        CHECK(-1 == rc);
+        CHECK(FX_ERR_EVAL == fx_errnum());
+        CHECK(TY_ERR_DIVZERO == fx_errty());
+      }
+      fx_close(x);
+      CHECK(1 == s.closed);
+    }
+  }
+}
+
 // Verify min and max of floats put NaN above every number.
 // 1. Aggregate a double column with a NaN in it.
 // 2. Confirm min is the least number and max is NaN.

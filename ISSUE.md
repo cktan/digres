@@ -11654,14 +11654,21 @@ stop before the check, and also if they then start again.
 
 ### 8.6 fx lacks ungrouped int8 and unused calculation cases
 
-**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+Tests only, in [`test_fx.cc`](fx/test/test_fx.cc). They found no
+bug.
 
-The suite covers grouped keys and calculations used by later
-expressions. Two execution paths still need direct checks.
+- **Ungrouped `int8`.** The test of issue 2.54 already checks
+  `count`, `min` and `max` with nulls and dead rows. The new one
+  has batches of nulls alone, before and after the values, and no
+  value at all.
+- **An unused calculation** that divides by zero gives no error,
+  in a plan of aggregates, of groups and of rows. It gives none
+  either when its only reader is itself unused. Each plan fails
+  with `TY_ERR_DIVZERO` when something reads the calculation.
 
-**What closes it.** Check ungrouped `min`, `max` and `count` on
-`int8` with nulls. Include an unused calculation that would fail
-if evaluated.
+The tests fail if fx runs every calculation, if an unused one
+marks its columns as read, and if no value gives no null.
 
 ### 8.7 fx lacks join key and unmatched row boundary cases
 
