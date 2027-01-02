@@ -6155,7 +6155,7 @@ spill are in `test_spill.cc`, `test_join.cc` and
 
 ### 2.44 fx spills repeated join keys twice before detecting skew
 
-**Open for profiling.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
 
 Issue 2.29 reduced memory use for semi and anti joins. Rows for a
 frequent key still go to disk twice.
@@ -6166,7 +6166,7 @@ loop for both join kinds.
 
 ### 2.45 fx rebuilds argument lists and repeats flag merges
 
-**Open for profiling.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
 
 `run_filter()` and `run_calcs()` allocate argument lists per
 batch. `aggregate_batch()` merges flags for each aggregate on the
