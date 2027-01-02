@@ -464,4 +464,73 @@ fx_source_t fx_join_source(fx_join_t *join, fx_stats_t *stats);
 int fx_join_result_types(const fx_join_plan_t &plan,
                          std::vector<fx_type_t> &out);
 
+/* ---- a tree of plans ---- */
+
+typedef enum fx_tree_kind_t {
+  FX_TREE_SOURCE, /* a leaf: rows that the host gives */
+  FX_TREE_PLAN,   /* a pipeline over kids[0] */
+  FX_TREE_JOIN /* a join of kids[0], the probe side, and kids[1], the build */
+} fx_tree_kind_t;
+
+/*
+ * Plans and joins that read each other, as one value: an aggregate over a
+ * join of two filtered tables is a tree of one. A host fills it in, or
+ * compiles it from a text, and fx_tree_open runs it.
+ *
+ * kind     what the node is, and so which of its fields count.
+ * columns  of a source: its columns, their types.
+ * plan, join  of a plan, and of a join. The columns they read are those the
+ *          kids give, in order. fx_tree_open sets their memory_limit, spill
+ *          and cancel, for the whole tree.
+ * kids     none for a source, one for a plan, two for a join.
+ * stats    nullptr, or where the node writes what it did as it closes, as for
+ *          fx_exec_source: it must stay valid until then. Not for a source,
+ *          nor for the root, whose counts fx_exec_stats gives.
+ */
+typedef struct fx_tree_t {
+  fx_tree_kind_t kind = FX_TREE_SOURCE;
+  std::vector<fx_type_t> columns;
+  fx_plan_t plan;
+  fx_join_plan_t join;
+  std::vector<fx_tree_t> kids;
+  fx_stats_t *stats = nullptr;
+} fx_tree_t;
+
+/*
+ * Compile the text of a tree into out (FX_DESIGN.md section 7). It is the
+ * text of a plan, where a plan or a join may stand for the columns:
+ *
+ *   (plan (join inner [[k b_k]]
+ *           (plan [k:i32 x:i32] (filter (cmp.lt.i32.vs x 9)) (out k x))
+ *           [b_k:i32 y:i32])
+ *     (group [x] (count) (sum y)))
+ *
+ * Each [name:type ...] is a source, and they are numbered in the order of
+ * the text. The errors are fx_plan_compile's, and out is then unchanged.
+ */
+int fx_tree_compile(const char *text, size_t len, fx_tree_t &out);
+
+/* What the plans and the joins of a tree share: the fields of fx_plan_t. */
+typedef struct fx_tree_env_t {
+  uint64_t memory_limit = 256ull << 20;
+  fx_spill_t spill = {};
+  fx_cancel_t cancel = {};
+} fx_tree_env_t;
+
+/*
+ * Check tree and make an execution of it over sources, one for each source of
+ * the tree, in their order. The root is a plan: run out with fx_next, and
+ * close it with fx_close, which closes the whole tree.
+ *
+ * env.memory_limit is the tree's: each join, and each plan with keys, gets an
+ * equal share of it. The others keep no rows.
+ *
+ * Whatever the outcome, every source is fx's after the call: on failure they
+ * are closed here, each once. A tree fails as its plans and joins do, and as
+ * FX_ERR_INVALID if the kids of a node, or their columns, do not fit it, or if
+ * there are more or fewer sources than the tree has.
+ */
+int fx_tree_open(const fx_tree_t &tree, const fx_tree_env_t &env,
+                 const std::vector<fx_source_t> &sources, fx_exec_t *&out);
+
 #endif /* FX_H */

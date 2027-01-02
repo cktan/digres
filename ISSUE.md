@@ -11214,14 +11214,40 @@ error.
 
 ### 7.10 fx plan text cannot express a join
 
-**In progress.** [FX_REPORT.md](FX_REPORT.md), `485813cb`.
+**Fixed 2027-01-02 (was an open proposal).**
+[FX_REPORT.md](FX_REPORT.md). Pipelines and joins had separate
+plan types, and only a pipeline had a text. digres wrote three
+texts and four lists for a join, and put them together itself.
 
-Pipelines and joins use separate plan types. A host cannot send a
-whole join and aggregate as plan text.
+**Fix.**
 
-**What closes it.** Define a common plan tree and text format.
-Round trip a filtered join under an aggregate and compare the
-output.
+- **`fx_tree_t`** is a source, a plan over one input, or a join
+  of two. `fx_tree_compile()` reads it from a text, where a plan
+  or a join may stand for the columns of a plan
+  ([FX_DESIGN.md](fx/FX_DESIGN.md#the-text-of-a-tree)).
+- **`fx_tree_open()`** runs it over one source for each leaf,
+  with one memory limit, spill and cancel for the tree. Each
+  join, and each plan with keys, gets an equal share of the
+  memory.
+- **An aggregate may have a name**, `(as name (sum x))`, for a
+  plan above it to use.
+- **digres sends one text** for a join under an aggregate.
+
+A text that was valid is still valid, and has the same errors.
+
+**Changed.** With no `GROUP BY`, a join in digres now has all of
+fx's memory limit. It had half, though the aggregate over it
+keeps one row.
+
+**Left.** No call writes a tree as text: a host writes the text.
+
+**Tests.** `test_tree.cc` runs a filtered join under an aggregate
+from one text. It compares the rows and the counts of each node
+with the same nodes put together by hand, and with a plain loop,
+in memory and with spills. It also has each kind of join, an
+inner aggregate, 19 bad texts, and 9 opens that fail and close
+each source once. `test_nomem.cc` fails each allocation of a
+compile and a run. `dg/test/fx_scan.sh` has the joins of digres.
 
 ### 7.11 fx reports filter errors only when the plan opens
 

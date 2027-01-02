@@ -11,8 +11,7 @@ API changes in 7.9–7.15 and tests in 8.5–8.9.
 
 ## API
 
-- Define one plan tree and text format for pipelines and joins.
-  The current text format cannot express a join.
+Nothing is left: the last was issue 7.10.
 
 ## Missing tests
 

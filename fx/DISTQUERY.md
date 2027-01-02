@@ -366,8 +366,10 @@ Open questions:
    receivers is 16 streams; of 100 to 100, 10,000. One
    connection for each pair of processes, with the streams
    multiplexed on it, keeps the count down.
-2. **The plan of a slice on the wire**: FX_PLAN's text language,
-   grown from expressions to whole slices.
+2. **The plan of a slice on the wire**: the text of a tree
+   ([`FX_DESIGN.md`](FX_DESIGN.md#7-the-text-of-a-plan) section
+   7) has scans, joins and aggregates. What is left is a source
+   that is an exchange, and where the results go.
 3. **Skew**: one hot key sends most rows to one worker.
 4. **How many workers a slice gets**: one a ring node for the
    scans, by placement; the join's slice could take fewer.

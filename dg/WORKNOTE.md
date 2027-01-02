@@ -15457,3 +15457,14 @@ measures of the moves into ty, steps 458 to 464.
 - **Now**: both messages say to set it.
 - **Test**: `test/free_port.sh`, on a range whose one port is
   taken.
+
+## 580. A join on fx is one plan text
+
+- **Was**: the planner wrote a text for the aggregate, one for
+  the filter of each table, and lists of types and keys. The
+  scan put them together with fx's calls (ISSUE.md 7.10).
+- **Now**: it writes one text of the whole tree, and the scan
+  opens it with `fx_tree_open()`.
+- **Changed**: with no `GROUP BY` the join has all of fx's memory
+  limit, not half. The cost says the same.
+- **Test**: none new; `test/fx_scan.sh` has the joins.

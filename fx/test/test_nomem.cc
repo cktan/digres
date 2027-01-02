@@ -10,6 +10,7 @@
  */
 #include <malloc.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <algorithm>
 #include <new>
@@ -197,20 +198,51 @@ outcome_t run_chain(const fx_spill_t &spill, long n) {
   return o;
 }
 
+/* Compile and run the same group by over a join as one tree, with the n-th
+ * allocation of fx failing. */
+outcome_t run_tree(const fx_spill_t &spill, long n) {
+  const char *text = "(plan (join inner [[k l]]\n"
+                     "        (plan [k:i64 x:i64] (out k x))\n"
+                     "        (plan [l:i64 y:i64] (out l y)))\n"
+                     "  (group [k] (count) (max y)))";
+  mem_source_t build = rows_of(200, 200), probe = rows_of(250, 200);
+  const std::vector<fx_source_t> sources = {mem_src(probe), mem_src(build)};
+  fx_tree_env_t env;
+  env.memory_limit = 6000;
+  env.spill = spill;
+  outcome_t o;
+  o.rows = -1;
+  fx_exec_t *x = nullptr;
+  bool opens = false;
+  {
+    fx_tree_t tree;
+    fail_in = n;
+    opens = 0 == fx_tree_compile(text, strlen(text), tree);
+    if (opens && 0 == fx_tree_open(tree, env, sources, x))
+      o.rows = count_rows(x, fx_next);
+    fx_close(x);
+    o.hit = fail_in < 0;
+    fail_in = -1;
+  }
+  CHECK((opens ? 1 : 0) == build.closed);
+  CHECK((opens ? 1 : 0) == probe.closed);
+  return o;
+}
+
 } // namespace
 
 // Verify a failed allocation at any point of a join or an aggregation that
-// spills, or of a chain of both, is FX_ERR_NOMEM, and leaves no memory and no
-// file (ISSUE.md 1.30).
+// spills, or of a chain or a tree of both, is FX_ERR_NOMEM, and leaves no
+// memory and no file (ISSUE.md 1.30).
 // 1. Run each once with no failure: it spills, and gives its rows.
 // 2. For n from 0, run it with its n-th allocation failing, until n is past
 //    the last.
 // 3. Confirm each run failed with FX_ERR_NOMEM, closed its sources, freed
 //    every block and deleted every file, and that the last gave the rows.
 TEST_CASE("nomem: a join and an aggregation that spill") {
-  const auto runs = {std::make_pair(run_join, 250L),
-                     std::make_pair(run_groups, 200L),
-                     std::make_pair(run_chain, 200L)};
+  const auto runs = {
+      std::make_pair(run_join, 250L), std::make_pair(run_groups, 200L),
+      std::make_pair(run_chain, 200L), std::make_pair(run_tree, 200L)};
   for (const auto &[run, rows] : runs) {
     INFO("rows ", rows);
     fake_spill_t fake;

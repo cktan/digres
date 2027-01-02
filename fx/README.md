@@ -24,6 +24,7 @@ make format      clang-format include/, src/ and test/
 | --- | --- |
 | `include/fx.h` | the interface: plan, source, execution, result |
 | `src/fx_text.cc` | the text of a plan: its reader and its compiler |
+| `src/fx_tree.cc` | a tree of plans and joins: its check and its open |
 | `src/fx_plan.cc` | the check of a plan's shape, and its result types |
 | `src/fx_exec.cc` | the pipeline: scan, filter, aggregate, output |
 | `src/fx_group.cc` | the hash table of groups (DuckDB's design) |

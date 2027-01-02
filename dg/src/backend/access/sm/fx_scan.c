@@ -395,8 +395,8 @@ static sm_source_t *open_sm_source(fx_run_t *run, uint64 *batches, Relation rel,
 
 /*
  * The bytes fx may take for a scan: work_mem times hash_mem_multiplier, the
- * budget of PostgreSQL's hash aggregate. A join aggregate has one budget for
- * the join and the aggregate over it, and so gives each half.
+ * budget of PostgreSQL's hash aggregate. A join aggregate has one budget, which
+ * fx divides between the join and the aggregate over it, if it has a key.
  */
 static uint64_t scan_memory() {
   const double bytes =
@@ -446,24 +446,18 @@ static void open_run(CustomScanState *scan, fx_run_t *run) {
 /*
  * Where each part is in the custom_private of a scan of a join (the scan of
  * one table has its own list: text, columns, relid, map, keyed, bounds).
- * The join is two sm scans, each with the filter of its table as an fx
- * execution if the table has a filter, then fx's join of the two, then
- * fx's aggregate of the join's rows. The probe side is the bigger table.
+ * The text has the whole of it but the two sm scans: the filter of each
+ * table, if it has one, fx's join of the two, and the aggregate of the join's
+ * rows. The probe side is the bigger table.
  */
 enum join_private_t {
-  JP_TEXT,          /* String: the aggregate's plan, over the join's columns */
+  JP_TEXT,          /* String: fx's tree of plans: see add_join_path() */
   JP_PROBE_ATTNUMS, /* int list: the attributes the probe table's scan reads */
   JP_BUILD_ATTNUMS, /* the same, of the build table */
   JP_MAP,           /* int list: the scan's column k is fx's column map[k] */
   JP_KEYED,         /* Integer: the aggregate has a key */
   JP_PROBE_BOUNDS,  /* the bounds of the probe table's quals, or NIL */
   JP_BUILD_BOUNDS,  /* the same, of the build table */
-  JP_PROBE_TEXT,    /* String: the filter's plan of the probe table, or "" */
-  JP_BUILD_TEXT,    /* the same, of the build table */
-  JP_PROBE_TYPES,   /* int list: the type of each column the probe gives */
-  JP_BUILD_TYPES,   /* the same, of the build table */
-  JP_PROBE_KEYS,    /* int list: the join keys, as columns the probe gives */
-  JP_BUILD_KEYS,    /* the same, of the build table */
   JP_PROBE_FIRST, /* Integer: the probe table is the lower in the range table */
   JP_LOWER_RELID, /* Integer: the lower table's index in the range table */
   JP_UPPER_RELID, /* the same, of the upper table */
@@ -492,43 +486,6 @@ namespace {
 
 } // namespace
 
-/*
- * The source of one table of a join: an sm scan of its columns. If the table
- * has a filter, fx runs it over the scan, and the source is that execution's
- * rows, whose counts go to *stats.
- */
-static fx_source_t open_side(fx_run_t *run, uint64 *batches, fx_stats_t *stats,
-                             Relation rel, const List *attnums,
-                             const List *bounds, const char *text) {
-  if ('\0' == *text)
-    return {fx_sm_next, fx_sm_close,
-            open_sm_source(run, batches, rel, attnums, bounds)};
-  fx_plan_t side_plan;
-  if (0 != fx_plan_compile(text, strlen(text), side_plan))
-    ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-                    errmsg("fx plan: %s", fx_errmsg())));
-  sm_source_t *src = open_sm_source(run, batches, rel, attnums, bounds);
-  fx_exec_t *exec = nullptr;
-  // fx owns the scan from this call, and closes it, on failure too.
-  if (0 != fx_open(side_plan, fx_source_t{fx_sm_next, fx_sm_close, src}, exec))
-    raise_fx_error(run);
-  return fx_exec_source(exec, stats);
-}
-
-/* The fx types in a list of the plan's private, as ints. */
-static std::vector<fx_type_t> types_of(const List *l) {
-  std::vector<fx_type_t> v;
-  foreach_int(t, l) v.push_back(static_cast<fx_type_t>(t));
-  return v;
-}
-
-/* The integers of a list of the plan's private. */
-static std::vector<int32_t> ints_of(const List *l) {
-  std::vector<int32_t> v;
-  foreach_int(i, l) v.push_back(i);
-  return v;
-}
-
 /* The places in the range table of the join's probe table and build table:
  * custom_relids lists the two tables in order, and the plan says which is the
  * probe. */
@@ -545,66 +502,59 @@ static void join_tables_of(const CustomScan *plan, Index &probe, Index &build) {
  * Open fx over a join of two column store tables, for this statement's
  * snapshot.
  *
- * 1. Find the two tables in the range table: custom_relids lists them in
+ * 1. Compile the text, and say where the counts of each node go: the filter of
+ *    a table is a plan under the join, and a table with none is a source.
+ * 2. Find the two tables in the range table: custom_relids lists them in
  *    order.
- * 2. Open the source of each: an sm scan, and the table's filter if it has
- *    one.
- * 3. Open fx's join of the two sources, as the plan says.
- * 4. Open fx's aggregate over the join's rows.
+ * 3. Open the sm scan of each, in the order of the text.
+ * 4. Open fx's tree over the two.
  */
 static void open_join_run(CustomScanState *scan, fx_run_t *run) {
   auto *plan = castNode(CustomScan, scan->ss.ps.plan);
   const List *priv = plan->custom_private;
   auto *state = reinterpret_cast<fx_state_t *>(scan);
-  uint64 *batches = &state->batches;
-  auto text_of = [priv](int at) { return strVal(list_nth(priv, at)); };
   auto list_of = [priv](int at) {
     return static_cast<const List *>(list_nth(priv, at));
   };
 
   // 1.
+  const char *text = strVal(list_nth(priv, JP_TEXT));
+  fx_tree_t tree;
+  if (0 != fx_tree_compile(text, strlen(text), tree))
+    ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
+                    errmsg("fx plan: %s", fx_errmsg())));
+  fx_tree_t &join = tree.kids[0];
+  join.stats = &state->join;
+  join.kids[0].stats = &state->probe;
+  join.kids[1].stats = &state->build;
+
+  // 2.
   Index probe_rti, build_rti;
   join_tables_of(plan, probe_rti, build_rti);
   EState *estate = scan->ss.ps.state;
   Relation probe_rel = ExecGetRangeTableRelation(estate, probe_rti, false);
   Relation build_rel = ExecGetRangeTableRelation(estate, build_rti, false);
 
-  // 2. A guard closes the first source if the second fails to open.
-  source_guard_t probe, build, joined;
-  probe.src = open_side(run, batches, &state->probe, probe_rel,
-                        list_of(JP_PROBE_ATTNUMS), list_of(JP_PROBE_BOUNDS),
-                        text_of(JP_PROBE_TEXT));
-  build.src = open_side(run, batches, &state->build, build_rel,
-                        list_of(JP_BUILD_ATTNUMS), list_of(JP_BUILD_BOUNDS),
-                        text_of(JP_BUILD_TEXT));
+  // 3. A guard closes a scan if an error comes before fx has both.
+  fx_tree_env_t env;
+  env.memory_limit = scan_memory();
+  env.spill = open_spill(run);
+  env.cancel = {fx_check_interrupts, &run->error};
+  source_guard_t probe, build;
+  probe.src = {fx_sm_next, fx_sm_close,
+               open_sm_source(run, &state->batches, probe_rel,
+                              list_of(JP_PROBE_ATTNUMS),
+                              list_of(JP_PROBE_BOUNDS))};
+  build.src = {fx_sm_next, fx_sm_close,
+               open_sm_source(run, &state->batches, build_rel,
+                              list_of(JP_BUILD_ATTNUMS),
+                              list_of(JP_BUILD_BOUNDS))};
+  const std::vector<fx_source_t> sources = {probe.src, build.src};
 
-  // 3. Inner joins only, for now.
-  fx_join_plan_t join_plan;
-  join_plan.kind = FX_JOIN_INNER;
-  join_plan.probe_columns = types_of(list_of(JP_PROBE_TYPES));
-  join_plan.build_columns = types_of(list_of(JP_BUILD_TYPES));
-  join_plan.probe_keys = ints_of(list_of(JP_PROBE_KEYS));
-  join_plan.build_keys = ints_of(list_of(JP_BUILD_KEYS));
-  join_plan.memory_limit = scan_memory() / 2;
-  join_plan.spill = open_spill(run);
-  join_plan.cancel = {fx_check_interrupts, &run->error};
-  fx_join_t *join = nullptr;
-  // fx owns both sources from this call, and closes them, on failure too.
-  if (0 != fx_join_open(join_plan, build.release(), probe.release(), join))
-    raise_fx_error(run);
-  // The guard closes the join, and so its sources, if the next step fails.
-  joined.src = fx_join_source(join, &state->join);
-
-  // 4.
-  const char *text = text_of(JP_TEXT);
-  fx_plan_t agg_plan;
-  if (0 != fx_plan_compile(text, strlen(text), agg_plan))
-    ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
-                    errmsg("fx plan: %s", fx_errmsg())));
-  agg_plan.memory_limit = scan_memory() / 2;
-  agg_plan.spill = join_plan.spill;
-  agg_plan.cancel = join_plan.cancel;
-  if (0 != fx_open(agg_plan, joined.release(), run->exec))
+  // 4. fx owns both scans from this call, and closes them, on failure too.
+  probe.release();
+  build.release();
+  if (0 != fx_tree_open(tree, env, sources, run->exec))
     raise_fx_error(run);
 }
 
@@ -985,6 +935,11 @@ struct plan_text_t {
   List *bounds = NIL;           /* see add_bound() */
   /* The calcs: the program text of each, whose name is "e" and its place. */
   std::vector<std::string> calcs;
+  /* What the plan's name for a column starts with: its place follows. */
+  const char *prefix = "c";
+
+  /* The plan's name of the column at place i of cols. */
+  std::string name(size_t i) const { return prefix + std::to_string(i); }
 
   /* The name of a calc of this program text, as a new one if it is new. */
   std::string use_calc(const std::string &program) {
@@ -1012,7 +967,7 @@ struct plan_text_t {
 
   /* The plan's name for column attnum: it is added to the plan if new. */
   std::string use(AttrNumber attnum, fx_type_t type, bool text = false) {
-    return "c" + std::to_string(use_index(attnum, type, true, text));
+    return name(use_index(attnum, type, true, text));
   }
 };
 
@@ -1175,8 +1130,7 @@ static bool int_qual(OpExpr *op, Index relid, plan_text_t &p,
       !int_constant(lsecond_node(Const, op->args), type, v) ||
       NULL == (name = compare_name(op->opno, strategy)))
     return false;
-  const std::string col =
-      "c" + std::to_string(p.use_index(attnum, type, false));
+  const std::string col = p.name(p.use_index(attnum, type, false));
   clause = "(cmp." + std::string(name) + "." + type_name(type) + ".vs " + col +
            " " + std::to_string(v) + ")";
   add_bound(p, attnum, strategy, int8_const(v));
@@ -1892,37 +1846,22 @@ struct join_side_t {
   plan_text_t p;
   std::string filter;       /* the filter's clause of the plan's text, or "" */
   std::vector<size_t> keys; /* the join keys, as places in p.cols */
-
-  /* The place of the columns the plan's rows have, among those the scan reads:
-   * -1 for a column that only the filter reads. */
-  std::vector<int> out_places() const {
-    std::vector<int> places(p.cols.size(), -1);
-    int n = 0;
-    for (size_t i = 0; i < p.cols.size(); ++i) {
-      if (p.cols[i].out)
-        places[i] = n++;
-    }
-    return places;
-  }
 };
 
-/* The name of a column of a join's plan: the table's, p or b, and the place of
- * the column among the table's columns. */
-static std::string join_column(int side, size_t i) {
-  return (0 == side ? "p" : "b") + std::to_string(i);
-}
-
-/* The text of the fx plan that gives the rows of a table that has a filter:
- * the scan's columns, the filter, and the columns the join reads. */
+/* The text of a table of a join: the columns its scan reads, if it has no
+ * filter, else the fx plan that gives the columns the join reads. */
 static std::string side_text(const join_side_t &side) {
   std::string decl, out;
   for (size_t i = 0; i < side.p.cols.size(); ++i) {
-    const std::string name = "c" + std::to_string(i);
+    const std::string name = side.p.name(i);
     decl += (0 == i ? "" : " ") + name + ":" + type_name(side.p.cols[i].type);
     if (side.p.cols[i].out)
       out += " " + name;
   }
-  return "(plan [" + decl + "]" + side.filter + " (out" + out + "))";
+  decl = "[" + decl + "]";
+  return side.filter.empty()
+             ? decl
+             : "(plan " + decl + side.filter + " (out" + out + "))";
 }
 
 /* The attributes a table's scan reads, as the executor's list. */
@@ -1931,16 +1870,6 @@ static List *attnums_of(const join_side_t &side) {
   for (const scan_col_t &c : side.p.cols)
     attnums = lappend_int(attnums, c.attnum);
   return attnums;
-}
-
-/* The types of the columns a table's plan gives, as the executor's list. */
-static List *out_types_of(const join_side_t &side) {
-  List *types = NIL;
-  for (const scan_col_t &c : side.p.cols) {
-    if (c.out)
-      types = lappend_int(types, c.type);
-  }
-  return types;
 }
 
 /*
@@ -1985,6 +1914,8 @@ static void add_join_path(PlannerInfo *root, RelOptInfo *input,
                            {static_cast<Index>(probe_first ? lower : upper)}},
                           {probe_first ? upper_rel : lower_rel,
                            {static_cast<Index>(probe_first ? upper : lower)}}};
+  sides[0].p.prefix = "p";
+  sides[1].p.prefix = "b";
 
   // 2.
   List *conjuncts = NIL;
@@ -2052,7 +1983,7 @@ static void add_join_path(PlannerInfo *root, RelOptInfo *input,
     scale = -1;
     for (int s = 0; s < 2; ++s) {
       if (column_of(e, sides[s].p.relid, attnum, type)) {
-        name = join_column(s, sides[s].p.use_index(attnum, type));
+        name = sides[s].p.use(attnum, type);
         return true;
       }
     }
@@ -2089,19 +2020,14 @@ static void add_join_path(PlannerInfo *root, RelOptInfo *input,
     map = lappend_int(map, (keyed ? 1 : 0) + aggs++);
   }
 
-  // The aggregate's plan reads the join's columns: the probe's, the build's.
-  std::string text = "(plan [";
-  bool first = true;
-  for (int s = 0; s < 2; ++s) {
-    for (size_t i = 0; i < sides[s].p.cols.size(); ++i) {
-      if (!sides[s].p.cols[i].out)
-        continue;
-      text += (first ? "" : " ") + join_column(s, i) + ":" +
-              type_name(sides[s].p.cols[i].type);
-      first = false;
-    }
-  }
-  text += "]" + clauses + "))";
+  // One text has the filters, the join and the aggregate. The join's columns
+  // are the probe table's, then the build table's.
+  std::string text = "(plan (join inner [";
+  for (size_t i = 0; i < keys.size(); ++i)
+    text += "[" + sides[0].p.name(sides[0].keys[i]) + " " +
+            sides[1].p.name(sides[1].keys[i]) + "]";
+  text += "] " + side_text(sides[0]) + " " + side_text(sides[1]) + ")" +
+          clauses + "))";
 
   List *priv = NIL;
   priv = lappend(priv, makeString(pstrdup(text.c_str()))); /* JP_TEXT */
@@ -2111,19 +2037,6 @@ static void add_join_path(PlannerInfo *root, RelOptInfo *input,
   priv = lappend(priv, makeInteger(keyed));   /* JP_KEYED */
   priv = lappend(priv, sides[0].p.bounds);    /* JP_PROBE_BOUNDS */
   priv = lappend(priv, sides[1].p.bounds);    /* JP_BUILD_BOUNDS */
-  for (const join_side_t &side : sides)       /* JP_*_TEXT */
-    priv =
-        lappend(priv, makeString(pstrdup(
-                          side.filter.empty() ? "" : side_text(side).c_str())));
-  priv = lappend(priv, out_types_of(sides[0])); /* JP_PROBE_TYPES */
-  priv = lappend(priv, out_types_of(sides[1])); /* JP_BUILD_TYPES */
-  for (const join_side_t &side : sides) {       /* JP_*_KEYS */
-    List *places = NIL;
-    const std::vector<int> out = side.out_places();
-    for (size_t k : side.keys)
-      places = lappend_int(places, out[k]);
-    priv = lappend(priv, places);
-  }
   priv = lappend(priv, makeInteger(probe_first)); /* JP_PROBE_FIRST */
   priv = lappend(priv, makeInteger(lower));       /* JP_LOWER_RELID */
   priv = lappend(priv, makeInteger(upper));       /* JP_UPPER_RELID */
@@ -2132,7 +2045,8 @@ static void add_join_path(PlannerInfo *root, RelOptInfo *input,
   const double probe_rows = sides[0].rel->rows, build_rows = sides[1].rel->rows;
   const double probe_width = row_width(root, sides[0].p, true);
   const double build_width = row_width(root, sides[1].p, true);
-  const double memory = scan_memory() / 2;
+  // The join and an aggregate with a key divide fx's memory.
+  const double memory = static_cast<double>(scan_memory()) / (keyed ? 2 : 1);
   const double build_bytes = build_rows * (build_width + HASH_ROW_OVERHEAD);
   Cost cost = scan_cost(root, sides[0].rel, sides[0].p) +
               scan_cost(root, sides[1].rel, sides[1].p);

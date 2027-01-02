@@ -37,6 +37,7 @@ The caller gives two things and takes results.
 | `fx_source_t` | three fields: `next`, `close`, `ctx`; hands out `fx_batch_t` |
 | `fx_exec_t` | a running plan: `fx_open`, `fx_next`, `fx_close` |
 | `fx_result_t` | one batch of results: ty vectors and flags |
+| `fx_tree_t` | plans and joins that read each other, as one value: `fx_tree_compile`, `fx_tree_open` |
 | `fx_stats_t` | what an execution did: `fx_exec_stats`, `fx_join_stats` |
 
 1. The caller fills an `fx_plan_t`.
@@ -61,6 +62,12 @@ Rules of the interface:
   the whole chain, each once, on success and on failure. A batch
   is the result's own arrays, and no value is copied. An error
   goes up as it was made.
+- `fx_tree_open()` makes such a chain from a tree and one source
+  for each of its leaves. It gives an `fx_exec_t`, so a host runs
+  and closes a tree as it does one plan. The host gives one
+  memory limit, one spill and one cancel for the tree. Each node
+  that keeps rows, a join or a plan with keys, gets an equal
+  share of the memory. A plan with no keys keeps none.
 - `fx_exec_stats()` and `fx_join_stats()` give the rows in, the
   rows the filter dropped, the rows out, and the rows, bytes and
   levels of spill. Call them before the close. For a source of an
@@ -347,6 +354,49 @@ text. That takes about 1 µs.
 A name that `let` rebinds still counts as a
 column, so the program gets an extra parameter. It is harmless.
 
+### The text of a tree
+
+A plan may read another plan, or a join, in place of a source.
+So one text has a whole join and the aggregate over it:
+
+```janet
+(plan (join inner [[k b_k]]
+        (plan [k:i32 x:i32]
+          (filter (cmp.lt.i32.vs x 9))
+          (out k))
+        [b_k:i32 y:i32])
+  (group [k] (count) (sum y)))
+```
+
+`fx_tree_compile()` reads it into an `fx_tree_t`, and
+`fx_tree_open()` runs it. The text of a plan is also that of a
+tree. `fx_plan_compile()` reads the text of one plan alone.
+
+- An input is `[name:type ...]`, `(plan ...)` or `(join ...)`.
+- Each `[name:type ...]` is a source, and the host gives one for
+  each, in the order of the text. So the text names no table.
+- `(join KIND [[p b] ...] PROBE BUILD)`: `KIND` is `inner`,
+  `left`, `right`, `full`, `semi` or `anti`. `PROBE` and `BUILD`
+  are inputs. Each pair of keys is a column of the probe side,
+  then one of the build side.
+- A join gives the probe side's columns, then the build side's. A
+  semi or an anti join gives the probe side's alone. No two of
+  them may have one name.
+- An inner plan gives its `out` columns, or its keys and then its
+  aggregates. An aggregate has a name for the plan above to use,
+  as `(as total (sum x))`. The outer plan's need none.
+- A join has no filter of its own. Put the filter of one side in
+  a plan under the join, and one of both sides in the plan over
+  it.
+
+The text has no memory limit, no spill and no cancel: they are of
+the host that runs it, in `fx_tree_env_t`.
+
+`test/test_tree.cc` runs a filtered join under an aggregate from
+one text. It compares the rows and the counts of each node with
+the same plans and join put together by hand, and with a plain
+loop, in memory and with spills.
+
 ## 8. Why not DuckDB's operators
 
 digres does not link DuckDB, and does not copy its operators. The
@@ -478,12 +528,11 @@ Aggregates exclude `decimal64` and `avg`. The columns of the
 aggregates and of the key may come from either table. A
 statement of another shape stays on PostgreSQL's executor.
 
-1. **Pipeline.** Each table is an sm scan. If the table has a
-   qual, an fx execution of the qual is over the scan. Then
-   `fx_join_open` joins the two, and an `fx_open` aggregate reads
-   the join's rows. Each is the source of the next, by
-   `fx_exec_source()` and `fx_join_source()`. Closing the
-   aggregate closes all. Both plans have the check for a cancel.
+1. **Pipeline.** Each table is an sm scan. The planner writes one
+   text of the rest (section 7): a plan for the qual of a table
+   that has one, the join, and the aggregate. `fx_tree_open()`
+   opens it over the two scans. Closing the aggregate closes
+   all. Each node has the check for a cancel.
    The aggregate calls it before each batch of the join, as one
    probe batch can join to very many rows.
 2. **Sides.** The probe side is the table that the planner
@@ -491,9 +540,10 @@ statement of another shape stays on PostgreSQL's executor.
    the estimates are equal. The estimate is good only after
    `ANALYZE`. A wrong choice costs speed, as the build side may
    spill, and never the answer.
-3. **Memory.** The join and the aggregate each take half of
-   fx's memory limit (`scan_memory() / 2`), and share the spill
-   hooks of the aggregate.
+3. **Memory.** The join and an aggregate with a key each take
+   half of fx's memory limit (`scan_memory()`). With no key the
+   aggregate keeps one row, and the join takes the whole. They
+   share the spill hooks.
 4. **EXPLAIN.** The node is `Custom Scan (FX colstore join
    aggregate)`. It shows `FX probe table` and `FX build table`.
    `EXPLAIN ANALYZE` also shows the rows that each side gives
