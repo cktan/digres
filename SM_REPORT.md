@@ -39,8 +39,6 @@ These costs need measurement before a change to a hot path.
 
 ## Missing tests
 
-- Add a DELETE case to the SERIALIZABLE write skew test.
-  A temporary test passed on chained and versioned stores.
 - Add direct sm2 tests for row and tree operations, including
   `rel_seal()`, `rel_read_batch()` and `idx_drop_tree()`.
 - Test a disk error during a file set scan, a failed update

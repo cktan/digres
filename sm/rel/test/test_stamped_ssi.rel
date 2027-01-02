@@ -1,12 +1,14 @@
 # Verify that SERIALIZABLE finds a write skew after a third write moved the
-# version the reader passes (ISSUE 1.88). The mvcc scenario c38 is the same
-# schedule in sm1.
+# version the reader passes (ISSUE 1.88), by an update or by a delete (ISSUE
+# 8.1). The mvcc scenarios c38 and c41 are the same schedules in sm1.
 # 1. Make two tables, x and y, with a row of 0 in each, and an empty z.
 # 2. Session t1 begins and reads z, which takes its snapshot.
 # 3. Session t2 reads y, sets x to 10, and commits.
 # 4. Session t3 sets x to 11, and commits.
 # 5. Session t1 reads x, which is old, and sets y.
 # 6. Require t1's commit to fail serialization.
+# 7. Set x and y back to 0, and do steps 2 to 6 again, with t3 deleting the
+#    row of x.
 (def test-dir (string (os/getenv "REL_TMP") "/stamped_ssi"))
 (env-init test-dir)
 (env-attach test-dir)
@@ -27,22 +29,32 @@
     (insert y [1 0])
 (commit)
 
-(session-use "t1")
-(begin :ser)
-(assert-count 0 (scan z))
-(session-use "t2")
-(begin :ser)
-(assert-count 1 (scan y))
-(update x 1 [1 10])
-(commit)
-(session-use "t3")
-(begin :ser)
-(update x 1 [1 11])
-(commit)
-(session-use "t1")
-(assert-count 1 (scan x))
-(update y 1 [1 100])
-(assert-err :err-serialization (commit))
+# Run the schedule, with (third) as t3's write of the row x.
+(defn check-skew [third]
+  (session-use "default")
+  (begin :rc)
+  (update x 1 [1 0])
+  (update y 1 [1 0])
+  (commit)
+  (session-use "t1")
+  (begin :ser)
+  (assert-count 0 (scan z))
+  (session-use "t2")
+  (begin :ser)
+  (assert-count 1 (scan y))
+  (update x 1 [1 10])
+  (commit)
+  (session-use "t3")
+  (begin :ser)
+  (third)
+  (commit)
+  (session-use "t1")
+  (assert-eq (scan x) @[[[1] [1 0]]])
+  (update y 1 [1 100])
+  (assert-err :err-serialization (commit)))
+
+(check-skew (fn [] (update x 1 [1 11])))
+(check-skew (fn [] (delete x 1)))
 
 (session-close "t1")
 (session-close "t2")

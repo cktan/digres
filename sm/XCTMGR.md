@@ -848,7 +848,7 @@ T_reader reads k   ->  if it steps past a version of a concurrent
 - A stamped version carries no xid. The reader finds its writer
   by `commit_ts`, in `ssi_by_commit_ts`. A write stamps each
   committed version that it moves or restores, so such a version
-  can be newer than the reader's snapshot (`c38`, `c39`).
+  can be newer than the reader's snapshot (`c38`, `c39`, `c41`).
 - `ssi_on_write` runs after the put. A reader that arrives later
   steps past the version instead.
 - A reader is concurrent if it is still running, or ended after

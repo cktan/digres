@@ -11392,15 +11392,17 @@ decide to leave it. None is worth a change of its own.
 
 ### 8.1 sm lacks a permanent DELETE variant of the write skew test
 
-**In progress.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
+**Fixed 2027-01-02.** [SM_REPORT.md](SM_REPORT.md), `485813cb`.
 
-The regression for issue 1.88 uses an update. A temporary DELETE
-variant passed on chained and versioned stores.
+The regression for issue 1.88 used an update as the third write.
+Now each layer runs the schedule with a delete too:
 
-**What closes it.** Add a scenario alongside `c38` where the
-third writer deletes the row after the second commits. Check that
-both conflicting transactions cannot commit at SERIALIZABLE.
-Cover rel and SQL too.
+- the mvcc scenario `c41`, on versioned and chained stores;
+- [`test_stamped_ssi.rel`](sm/rel/test/test_stamped_ssi.rel);
+- [`stamped_ssi.sh`](dg/test/stamped_ssi.sh), in SQL.
+
+With the fix of issue 1.88 undone, all three fail. `c41` then
+fails on chained stores alone, where the bug was.
 
 ### 8.2 sm2 lacks direct tests of row and tree operations
 

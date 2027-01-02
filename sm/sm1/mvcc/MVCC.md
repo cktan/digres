@@ -394,6 +394,7 @@ that costs.
 | c38 | `T1: begin` ‖ `T2: r(R2) w(R1) c` ‖ `T3: w(R1) c` ‖ `T1: r(R1) w(R2)`, T1's read past T2's stamped version | all commit | all commit | T1 and T2 not both | `in/c38_write_skew_past_a_stamped_version.t` |
 | c39 | c38 with T3 rolled back, so the stamped version returns to the row's place | all commit | all commit | T1 and T2 not both | `in/c39_write_skew_past_a_restored_version.t` |
 | c40 | c24 with T1 scanning three times from one key, for one row, two and one; T2 writes the second row | all commit | all commit | at most one commits | `in/c40_write_inside_repeated_scan.t` |
+| c41 | c38 with T3 deleting the row | all commit | all commit | T1 and T2 not both | `in/c41_write_skew_past_a_deleted_version.t` |
 
 Half of this family — c01, c08 through c12, c14, c15, c19,
 c20, c25, c33 — exists to bound the other half. A level that failed
