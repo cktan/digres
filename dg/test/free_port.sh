@@ -12,9 +12,11 @@
 # 3. Listen on the port after the last one given: the next call passes over
 #    it.
 # 4. Take one from the machine's own range: it is below the kernel's. If that
-#    begins too low, the call fails, and says to set DG_TEST_PORT.
-# 5. With DG_TEST_PORT set, and no port in the range, take the port at place
-#    0 and at place 3: they are that one and the third after it.
+#    begins too low, or has no port free, the call fails, and says to set
+#    DG_TEST_PORT. It says so of a range of no port, and of one whose only
+#    port is taken (dg issue 151).
+# 5. With DG_TEST_PORT set, and either of those two ranges, take the port at
+#    place 0 and at place 3: they are that one and the third after it.
 # 6. A server of pgregress takes its port so too.
 cd "$(dirname "$0")" || exit 1
 base=$DG_TEST_PORT
@@ -27,14 +29,22 @@ fail() {
 work=$PWD/../build/test/free_port
 rm -rf "$work"
 mkdir -p "$work"
-# free_port.py, with the range from $FIRST to before $END.
+# free_port.py, with the range from $FIRST to before $END; with FIRST=busy,
+# the range is one port, which the kernel gave and this program holds.
 cat > "$work/ranged.py" << 'EOF'
 import os
+import socket
 import sys
 sys.path.insert(0, os.getcwd())
 import free_port as f
-f.FIRST = int(os.environ['FIRST'])
-f.kernel_first = lambda: int(os.environ['END'])
+if os.environ['FIRST'] == 'busy':
+    held = socket.socket()
+    held.bind(('127.0.0.1', 0))
+    f.FIRST = held.getsockname()[1]
+    f.kernel_first = lambda: f.FIRST + 1
+else:
+    f.FIRST = int(os.environ['FIRST'])
+    f.kernel_first = lambda: int(os.environ['END'])
 f.LAST_GIVEN = os.path.join(os.path.dirname(__file__), 'last')
 EOF
 ranged() {
@@ -72,12 +82,18 @@ if port=$(python3 free_port.py 2> "$work/err"); then
 else
   grep -q 'set DG_TEST_PORT' "$work/err" || fail "no port, and no advice"
 fi
-ranged 20000 20000 "f.free_port()" 2> "$work/err" && fail "a port of no range"
-grep -q 'set DG_TEST_PORT' "$work/err" || fail "no advice for no range"
+for range in "20000 20000" "busy busy"; do
+  # Two arguments of the one string.
+  ranged $range "f.free_port()" 2> "$work/err" && fail "a port of $range"
+  grep -q 'set DG_TEST_PORT' "$work/err" || fail "no advice for $range"
+done
 # 5. DG_TEST_PORT.
 export DG_TEST_PORT=${base:-15432}
-[ "$(ranged 20000 20000 "print(f.free_port(), f.free_port(3))")" = \
-  "$DG_TEST_PORT $((DG_TEST_PORT + 3))" ] || fail "DG_TEST_PORT not used"
+for range in "20000 20000" "busy busy"; do
+  [ "$(ranged $range "print(f.free_port(), f.free_port(3))")" = \
+    "$DG_TEST_PORT $((DG_TEST_PORT + 3))" ] ||
+    fail "DG_TEST_PORT not used with $range"
+done
 [ "$(python3 free_port.py 3)" = $((DG_TEST_PORT + 3)) ] ||
   fail "DG_TEST_PORT not used by the command"
 # 6. A server of pgregress.

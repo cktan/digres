@@ -10658,22 +10658,25 @@ shows a kernel range from 20000.
 
 ### dg issue 151: the port test fails when all candidates are busy
 
-**In progress (P3).** Reproduced at `eadf76c6` with a simulated
-kernel range and a busy port. Only the test fails.
+**Fixed 2027-01-02 (was P3).** Reproduced at `eadf76c6` with a
+simulated kernel range and a busy port. Only the test failed.
 
 1. Set `DG_TEST_PORT=15432`.
 2. Simulate a kernel range starting at 20001.
 3. Make port 20000, the only candidate, report address in use.
-4. Run `dg/test/free_port.sh`. It fails with
+4. Run `dg/test/free_port.sh`. It failed with
    `no port, and no advice`.
 
 [The test](dg/test/free_port.sh) unsets the override to check
 the host range. It expects advice to set `DG_TEST_PORT`.
-[`free_port.py`](dg/test/free_port.py) gives that advice for
-an empty range. For a full range it says `no port is free`.
+[`free_port.py`](dg/test/free_port.py) gave that advice for
+an empty range. For a full range it said `no port is free`.
 
-**What closes it.** Give the same advice for both cases.
-Test a range with one busy port and the override set.
+**Fix.** It gives the same advice for both, and names the range
+it tried.
+
+**Test.** `free_port.sh` also runs on a range whose one port is
+taken, without the override and with it.
 
 ## 4. RocksDB: known issues
 

@@ -15448,3 +15448,12 @@ measures of the moves into ty, steps 458 to 464.
   `sm_attach()`. `smstore_set_index_evaluator()` fills in the
   evaluator.
 - **Test**: none new; every server of the tests starts so.
+
+## 579. `free_port.py` names `DG_TEST_PORT` when no port is free
+
+- **Was**: it did so for an empty range alone. Where programs had
+  every port of the range, `test/free_port.sh` failed (ISSUE.md,
+  dg issue 151).
+- **Now**: both messages say to set it.
+- **Test**: `test/free_port.sh`, on a range whose one port is
+  taken.

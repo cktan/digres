@@ -76,7 +76,8 @@ def free_port(n=0):
                 f.truncate()
                 f.write(f'{port}\n')
                 return port
-    raise SystemExit('free_port: no port is free')
+    raise SystemExit(f'free_port: no port from {FIRST} to {end - 1} is free; '
+                     'set DG_TEST_PORT')
 
 
 if __name__ == '__main__':
