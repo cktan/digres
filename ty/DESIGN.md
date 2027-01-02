@@ -650,13 +650,14 @@ string.
 
 The functions are `cmp`, `eq`, `starts_with` and the hash;
 `length`; `substr`, `left`, `right`, `reverse` and `overlay`;
-`position`, `replace` and `split_part`, which use the search of
-PostgreSQL (a skip table of a size that fits the length of the
-text); `repeat`, `lpad`, `rpad`, the trims and `translate`; and
-`ascii` and `chr`. `replace` counts the copies first, so that the
-result is made in one allocation. The limits are PostgreSQL's: a
-result may not pass `MaxAllocSize`, and `lpad` and `rpad` apply
-the limit to four bytes a character, as PostgreSQL does.
+`position`, `replace` and `split_part`; `repeat`, `lpad`, `rpad`,
+the trims and `translate`; and `ascii` and `chr`. The search is
+glibc's `memmem()`. PostgreSQL's, a skip table, is slow on a
+pattern that repeats a byte, such as `b` and 1,000 `a`. `replace`
+counts the copies first, so that the result is made in one
+allocation. The limits are PostgreSQL's: a result may not pass
+`MaxAllocSize`, and `lpad` and `rpad` apply the limit to four
+bytes a character, as PostgreSQL does.
 
 `character(n)`, `character varying(n)` and `name` use the same
 functions: `ty_bpchar_fit` cuts to n characters or pads to n with

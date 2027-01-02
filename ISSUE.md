@@ -6418,32 +6418,44 @@ was measured.
 
 ### 2.52 ty's text search is slow on a repeated pattern
 
-**In progress (P3), found 2027-01-01 in the work on issue 2.48. Measured
-on a copy of the algorithm, not on SQL.** PostgreSQL's search has
-the same worst case.
+**Fixed 2027-01-02 (was P3), found 2027-01-01 in the work on
+issue 2.48.** PostgreSQL's search has the same worst case.
 
-`tyr_text_find_next()` in [`text.cc`](ty/src/text.cc) compares a
-pattern from its last byte back, and then skips by a table. If
-the pattern's end repeats one byte, and the text does too, each
-place costs the length of the pattern, and the skip is 1. SQL's
+`tyr_text_find_next()` in [`text.cc`](ty/src/text.cc) compared a
+pattern from its last byte back, and then skipped by a table. If
+the pattern's end repeated one byte, and the text did too, each
+place cost the length of the pattern, and the skip was 1. SQL's
 `position`, `replace` and `split_part` use it.
 
-A search of 100 kB of zero bytes, in µs:
+**Fix.** It calls glibc's `memmem()`, as `tyr_bytea_position()`
+does. There is no skip table.
 
-| Pattern | Skip table | `memmem()` |
-| --- | ---: | ---: |
-| a 1, then 1,000 zeros | 33,633 | 39 |
-| 1,000 zeros, a 1, 1,000 zeros | 31,060 | 97 |
-| 31 zeros, then a 1 | 325 | 416 |
+**Measured** in SQL on the release build, in ms. The pattern of
+the first three is `b` and 1,000 `a`, in a text of 100,000 `a`:
 
-A text cannot hold a zero byte: a repeated letter is the same
-case.
+| Statement | Before | After |
+| --- | --: | --: |
+| `position` | 33.9 | 0.1 |
+| `replace` | 34.0 | 0.1 |
+| `split_part` | 34.0 | 0.1 |
+| `replace` of `, ` in a list of 8,000 fields, 20 times | 7.1 | 3.2 |
+| `split_part`, the last of 8,000 fields, 20 times | 3.5 | 1.4 |
+| `position` in 200,000 short rows | 45.6 | 39.1 to 41.4 |
+| `replace` in 200,000 short rows | 57.9 | 53.9 to 57.2 |
+| `replace` of `ab` in 50,000 `ab`, 20 times | 8.4 | 11.2 |
 
-**What closes it.** Measure the three functions on texts, with a
-pattern such as `b` and 1,000 `a`. Compare `memmem()`, which
-`tyr_bytea_position()` calls. It has no state to keep between
-copies, so also measure `replace` with many copies of a short
-pattern, where the table is made once.
+**Cost.** The last line: where copies of a short pattern follow
+each other with no other text, the search starts again at each
+copy, and is a third slower. A search that starts with the table
+and changes to `memmem()` keeps that case. It gives up the gain
+on all ordinary texts, so it was not taken.
+
+A nondeterministic collation still uses PostgreSQL's code.
+
+**Tests.** `ty/test/test_text.cc` compares 3,000 random searches
+with `std::string::find()`. `dg/test/select_text_ops.sql` runs
+the three functions on repeated patterns, with PostgreSQL 18's
+results.
 
 ### 2.53 sm1 keeps empty range tables after commit
 

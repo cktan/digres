@@ -5,6 +5,8 @@
 -- 3. position, replace, split_part, starts_with.
 -- 4. repeat, lpad, rpad, btrim, ltrim, rtrim, translate.
 -- 5. ascii and chr.
+-- 6. position, replace and split_part with a long pattern that repeats a
+--    letter, in a long text that does (ISSUE.md 2.52).
 -- (Errors are server.sh's: a run stops at its first.)
 SELECT s, length(s) AS len, octet_length(s) AS octets, s < 'b' AS lt, s = 'abc' AS eq, s || 'x' AS cat FROM (VALUES (''), ('abc'), ('héllo'), ('日本語'), ('a😀b'), ('€uro'), ('Zz')) v(s);
 SELECT s FROM (VALUES ('b'), ('a'), ('é'), ('z'), ('日'), (''), ('ab'), ('a😀'), ('€'), ('B')) v(s) ORDER BY s;
@@ -20,3 +22,4 @@ SELECT translate('12345', '143', 'ax') AS a, translate('héllo', 'é', 'e') AS b
 SELECT ascii('') AS a, ascii('A') AS b, ascii('é') AS c, ascii('日') AS d, ascii('😀') AS e, ascii('abc') AS f, chr(65) AS g, chr(233) AS h, chr(26085) AS i, chr(128512) AS j, chr(127) AS k, chr(128) AS l, chr(2047) AS m, chr(2048) AS n, chr(65535) AS o, chr(65536) AS p, chr(1114111) AS q;
 SELECT s, hashtext(s) AS h, hashtextextended(s, 1) AS h1 FROM (VALUES (''), ('abc'), ('héllo'), ('日本語')) v(s);
 SELECT count(*), count(DISTINCT s) FROM (SELECT substr(repeat('日本語a', 3), (i % 10) + 1, 4) s FROM generate_series(1, 1000) i) x;
+SELECT n, position(p IN t) AS pos, length(replace(t, p, '-')) AS repl, length(split_part(t, p, 1)) AS p1, length(split_part(t, p, 2)) AS p2, length(split_part(t, p, -1)) AS m1 FROM (VALUES (1, 'b' || repeat('a', 1000), repeat('a', 100000)), (2, 'b' || repeat('a', 1000), repeat('a', 50000) || 'b' || repeat('a', 50000)), (3, repeat('a', 1000) || 'b', repeat('a', 50000) || 'b' || repeat('a', 50000)), (4, repeat('a', 1000), repeat('a', 100000)), (5, 'b' || repeat('a', 30), repeat('b' || repeat('a', 40), 1000))) v(n, p, t) ORDER BY n;

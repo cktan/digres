@@ -160,12 +160,7 @@ int tyr_text_overlay(const char *s, size_t len, const char *r, size_t rlen,
   return 0;
 }
 
-/*
- * Set up a search. For a needle of 2 bytes or more, in a string at least as
- * long, make a skip table of a size that fits the length of the search
- * (Boyer-Moore-Horspool, as PostgreSQL does): a larger table skips more but
- * costs more to make.
- */
+/* Set up a search from the start of s. */
 void tyr_text_find_init(tyr_text_find_t *f, const char *s, size_t len,
                         const char *needle, size_t nlen) {
   f->s = s;
@@ -173,63 +168,26 @@ void tyr_text_find_init(tyr_text_find_t *f, const char *s, size_t len,
   f->needle = needle;
   f->nlen = nlen;
   f->pos = 0;
-  f->skipmask = 0;
-  if (len >= nlen && nlen > 1) {
-    size_t searchlength = len - nlen;
-    int mask = searchlength < 16     ? 3
-               : searchlength < 64   ? 7
-               : searchlength < 128  ? 15
-               : searchlength < 512  ? 31
-               : searchlength < 2048 ? 63
-               : searchlength < 4096 ? 127
-                                     : 255;
-    int last = (int)nlen - 1;
-
-    f->skipmask = mask;
-    for (int i = 0; i <= mask; i++) {
-      f->skip[i] = (int)(nlen > 0x7fffffff ? 0x7fffffff : nlen);
-    }
-    for (int i = 0; i < last; i++) {
-      f->skip[(unsigned char)needle[i] & mask] = last - i;
-    }
-  }
 }
 
-/* The next copy at or after pos; set pos after it. */
+/*
+ * The next copy at or after pos; set pos after it. memmem() has no table to
+ * make for a short text, and its time stays linear if the needle repeats a
+ * byte, where the skip table of PostgreSQL's search does not.
+ */
 int64_t tyr_text_find_next(tyr_text_find_t *f) {
-  const char *hay = f->s, *needle = f->needle;
-  const char *end = hay + f->len;
-  const char *hptr = hay + f->pos;
-
-  if (f->nlen == 0 || f->len < f->nlen || f->pos > f->len - f->nlen) {
+  if (f->nlen == 0) {
     return -1;
   }
-  if (f->nlen == 1) {
-    const void *m =
-        memchr(hptr, (unsigned char)needle[0], (size_t)(end - hptr));
+  const void *m = memmem(f->s + f->pos, f->len - f->pos, f->needle, f->nlen);
 
-    if (m == nullptr) {
-      return -1;
-    }
-    f->pos = (size_t)((const char *)m - hay) + 1;
-    return (int64_t)((const char *)m - hay);
+  if (m == nullptr) {
+    return -1;
   }
-  const char *needle_last = needle + f->nlen - 1;
+  const size_t at = (size_t)((const char *)m - f->s);
 
-  hptr += f->nlen - 1;
-  while (hptr < end) {
-    const char *nptr = needle_last, *p = hptr;
-
-    while (*nptr == *p) {
-      if (nptr == needle) {
-        f->pos = (size_t)(p - hay) + f->nlen;
-        return (int64_t)(p - hay);
-      }
-      nptr--, p--;
-    }
-    hptr += f->skip[(unsigned char)*hptr & f->skipmask];
-  }
-  return -1;
+  f->pos = at + f->nlen;
+  return (int64_t)at;
 }
 
 /* Find needle in s; the place is in characters. */

@@ -8,6 +8,7 @@
  */
 #include <string.h>
 
+#include <random>
 #include <string>
 
 #include "doctest.h"
@@ -90,7 +91,10 @@ TEST_CASE("text errors") {
 
 // Verify that a search finds copies that do not overlap.
 // 1. "aaaa" has two copies of "aa", at 0 and at 2.
-// 2. A long needle in a long text is found by the skip table.
+// 2. A needle far into a long text is found.
+// 3. Random texts of the letters a and b, with needles of 1 to 600 bytes that
+//    are mostly a: each copy is where std::string::find has it. A needle
+//    over 256 bytes takes another path in memmem().
 TEST_CASE("text search finds copies that do not overlap") {
   // 1. "aaaa" has two copies of "aa", at 0 and at 2.
   tyr_text_find_t f;
@@ -100,13 +104,46 @@ TEST_CASE("text search finds copies that do not overlap") {
   CHECK(2 == tyr_text_find_next(&f));
   CHECK(-1 == tyr_text_find_next(&f));
 
-  // 2. A long needle in a long text is found by the skip table.
+  // 2. A needle far into a long text is found.
   std::string hay(5000, 'x'), needle = "needle";
   hay += needle;
   hay += std::string(100, 'y');
   tyr_text_find_init(&f, hay.data(), hay.size(), needle.data(), needle.size());
   CHECK(5000 == tyr_text_find_next(&f));
   CHECK(-1 == tyr_text_find_next(&f));
+
+  // 3. Against std::string::find.
+  std::mt19937 rng(252);
+  size_t found = 0;
+  for (int round = 0; round < 3000; round++) {
+    const unsigned sparse = 1 + rng() % 200; /* one b in so many */
+    const size_t nlen = 1 + rng() % (round % 3 == 0 ? 600 : 20);
+    const auto letters = [&](size_t n) {
+      std::string s(n, 'a');
+      for (char &c : s) {
+        if (rng() % sparse == 0) {
+          c = 'b';
+        }
+      }
+      return s;
+    };
+    needle = letters(nlen);
+    hay = letters(rng() % 1500);
+    // Some copies for certain, next to each other or not.
+    for (unsigned i = rng() % 4; i > 0; i--) {
+      hay += needle + letters(rng() % 3 * 40);
+    }
+    tyr_text_find_init(&f, hay.data(), hay.size(), needle.data(), nlen);
+    size_t want = hay.find(needle);
+    int64_t got;
+    while ((got = tyr_text_find_next(&f)) >= 0) {
+      REQUIRE(want == (size_t)got);
+      want = hay.find(needle, want + nlen);
+      found++;
+    }
+    REQUIRE(want == std::string::npos);
+  }
+  CHECK(found > 3000);
 }
 
 // Verify character(n), character varying(n) and name.

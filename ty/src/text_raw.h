@@ -122,9 +122,7 @@ typedef struct tyr_text_find_t {
   size_t len;
   const char *needle;
   size_t nlen;
-  size_t pos;
-  int skipmask;
-  int skip[256];
+  size_t pos; /* where the search goes on */
 } tyr_text_find_t;
 
 void tyr_text_find_init(tyr_text_find_t *f, const char *s, size_t len,
