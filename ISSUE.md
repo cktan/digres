@@ -10977,7 +10977,7 @@ approval.
 
 ### dg issue 154: `ANALYZE` undercounts a clustered column's values in a row store
 
-**Open (P3).** Found in the work on dg issue 96 (a range of a
+**In progress (P3).** Found in the work on dg issue 96 (a range of a
 clustered column is estimated badly), and reproduced 2027-01-02
 on `dc16bff7`. The same error in a column store was dg issue 37.
 
