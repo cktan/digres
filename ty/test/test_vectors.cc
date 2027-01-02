@@ -23,6 +23,7 @@
 #include "ty_float.h"
 #include "ty_hash.h"
 #include "ty_datetime.h"
+#include "ty_datetime_text.h"
 #include "ty_timezone.h"
 #include "ty_interval.h"
 #include "text_raw.h"

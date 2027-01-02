@@ -28,15 +28,8 @@
 #include <string.h>
 
 #include "ty.h"
+#include "ty_cold.h"
 #include "ty_varlena.h"
-
-/*
- * Record the error of a negative SUBSTRING length (TY_ERR_INVALID), or of an
- * index outside the bytes (TY_ERR_RANGE, with PostgreSQL's message), and
- * return -1. They are cold, out of line, for the in-line functions below.
- */
-int ty_bytea_err_substr_length(void);
-int ty_bytea_err_index(long long index, long long limit);
 
 /* ---- text ---- */
 

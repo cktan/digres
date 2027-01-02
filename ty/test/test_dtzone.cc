@@ -11,6 +11,7 @@
 #include <string>
 
 #include "doctest.h"
+#include "ty_datetime_text.h"
 #include "ty_timezone.h"
 
 namespace {

@@ -65,6 +65,23 @@ The interface is C in style and compiled as C++, as `sm.h` is.
   has run out. `ty_erridx()` is the row an operation on vectors
   failed on (§21), and 0 for any other error.
 - No exception crosses the interface, in either direction.
+- **What is not an operation is in `ty_cold.h`.** An in-line
+  function needs its rare case and its error compiled out of
+  line. Those `_slow`, `_scaled`, `_full` and `_error` functions
+  are declared there. The headers include it, and a host calls
+  the operation instead. `ty_dec64_cmp_scaled` and
+  `ty_dec128_cmp_scaled` stay in `ty_decimal.h`: digres calls
+  them. So do the calls of `ty.h` that record an error.
+- **Some operations have no caller yet** in sm, digres, aa or fx.
+  They complete the set of their type, and stay for a later
+  caller:
+	- `ty_bool_cmp`, `ty_int16_gcd`, `ty_int16_lcm`;
+	- `ty_int64_to_fp32`, `ty_int64_to_fp64`, `ty_fp32_to_int64`;
+	- `ty_text_starts_with`, `ty_bpchar_eq`, `ty_bpchar_truelen`:
+	  digres has PostgreSQL's own, under the collation rules;
+	- `ty_timestamptz_sub_interval`, `ty_tz_localtime`: digres
+	  adds the negated interval, and calls `ty_tz_localtime_pg`;
+	- `ty_tz_data_version`, `ty_tz_file`.
 
 ## 3. Memory
 
@@ -798,16 +815,18 @@ microseconds, and back; `timestamp + interval` and `- interval`
 then the days, then the microseconds); and `timestamp -
 timestamp`, which justifies the hours into days.
 
-The text out of date, time, timestamp, timestamptz and interval
-is here too (`ty_date_format`, `ty_time_format`,
-`ty_timestamp_format` and `ty_interval_format`), by the settings
-the host passes in: the date style, the date order and the
-interval style, with PostgreSQL's values. For a timestamptz the
-host finds the broken-down time in its zone and the name of the
-zone, and passes them. The special values, infinity, are written
-by the host. The text in of timestamptz and timetz, `AT TIME
-ZONE` and the casts that need a zone are ty's too, given the zone
-(section 20); digres keeps the lookup of a zone by its name.
+The text of these types is in `ty_datetime_text.h`, so a host
+that only computes does not see it. The text out of date, time,
+timestamp, timestamptz and interval is there (`ty_date_format`,
+`ty_time_format`, `ty_timestamp_format` and
+`ty_interval_format`), by the settings the host passes in: the
+date style, the date order and the interval style, with
+PostgreSQL's values. For a timestamptz the host finds the
+broken-down time in its zone and the name of the zone, and passes
+them. The special values, infinity, are written by the host. The
+text in of timestamptz and timetz, `AT TIME ZONE` and the casts
+that need a zone are ty's too, given the zone (section 20);
+digres keeps the lookup of a zone by its name.
 
 `ty_date_cmp`, `ty_time_cmp` and `ty_timestamp_cmp` order two
 values as their integers, in line: the infinities of a date and a

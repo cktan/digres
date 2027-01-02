@@ -35,6 +35,7 @@
 #include "utils/builtins.h"
 #include "utils/date.h"
 #include "ty_datetime.h"
+#include "ty_datetime_text.h"
 #include "ty_timezone.h"
 #include "utils/datetime.h"
 #include "utils/float.h"

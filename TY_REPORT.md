@@ -18,9 +18,7 @@ This list covers the review at `aa62cf48`, checked again at
 
 ## API
 
-- Separate date arithmetic from text conversion in the headers.
-- Separate inline helpers from public operations. Review exports
-  with no known host before removing any.
+Nothing is left: the last were issues 7.19 and 7.20.
 
 ## Missing tests
 

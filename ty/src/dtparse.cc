@@ -17,7 +17,8 @@
  */
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 
-#include "ty_datetime.h"
+#include "dtparse.h"
+#include "ty_datetime_text.h"
 #include "ty_timezone.h"
 
 #include <ctype.h>

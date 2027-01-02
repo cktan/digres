@@ -29,6 +29,7 @@
 #include <string.h>
 
 #include "ty.h"
+#include "ty_cold.h"
 
 /* A varlena: only its address is used. */
 typedef struct ty_varlena_t ty_varlena_t;
@@ -66,12 +67,6 @@ static inline size_t ty_vl_len(const ty_varlena_t *v) {
   memcpy(&h, p, 4);
   return TY_VL_LONG_SIZE(h) - 4;
 }
-
-/*
- * The error of ty_vl_new: TY_ERR_RANGE ("requested length too large") if the
- * value may not be so long, TY_ERR_NOMEM ("out of memory") otherwise.
- */
-int ty_vl_new_error(size_t len);
 
 /*
  * A new value of len bytes, with a long header, in *out; *data is the place

@@ -7,7 +7,7 @@
  * datetime_text.cc -- the text of date, time, timestamp and interval, by the
  * settings the host passes in. The cases follow PostgreSQL's datetime.c.
  */
-#include "ty_datetime.h"
+#include "ty_datetime_text.h"
 
 #include <stdlib.h>
 #include <string.h>

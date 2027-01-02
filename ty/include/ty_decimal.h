@@ -21,6 +21,7 @@
 #include <stdint.h>
 
 #include "ty.h"
+#include "ty_cold.h"
 
 /* A signed 128-bit integer, GCC's extension. */
 __extension__ typedef __int128 ty_int128_t;
@@ -86,10 +87,6 @@ static inline int ty_dec64_cmp(ty_dec64_t a, ty_dec64_t b) {
  * caller who wants more casts an operand to a wider type. *result is then
  * not set. The scales of both operands are at most 36.
  */
-int ty_dec128_add_scaled(const ty_dec128_t *a, const ty_dec128_t *b,
-                         ty_dec128_t *result);
-int ty_dec128_sub_scaled(const ty_dec128_t *a, const ty_dec128_t *b,
-                         ty_dec128_t *result);
 
 /*
  * The three are in line, as a host's wrapper then costs no call: two values
@@ -362,9 +359,6 @@ uint64_t ty_dec64_hash(const ty_dec64_t *a, uint64_t seed);
  * not set. To add without that limit, the caller makes one operand a
  * decimal128 and adds a decimal128 to a decimal64.
  */
-int ty_dec64_add_scaled(const ty_dec64_t *a, const ty_dec64_t *b,
-                        ty_dec64_t *result);
-
 static inline int ty_dec64_add(const ty_dec64_t *a, const ty_dec64_t *b,
                                ty_dec64_t *result) {
   int64_t r;
@@ -382,9 +376,6 @@ static inline int ty_dec64_add(const ty_dec64_t *a, const ty_dec64_t *b,
 }
 
 /* *result = a - b, as ty_dec64_add() adds. */
-int ty_dec64_sub_scaled(const ty_dec64_t *a, const ty_dec64_t *b,
-                        ty_dec64_t *result);
-
 static inline int ty_dec64_sub(const ty_dec64_t *a, const ty_dec64_t *b,
                                ty_dec64_t *result) {
   int64_t r;

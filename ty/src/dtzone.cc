@@ -8,6 +8,7 @@
  * and no abbreviations of its own: see ty_timezone.h.
  */
 
+#include "ty_datetime_text.h"
 #include "ty_timezone.h"
 
 #include <string.h>

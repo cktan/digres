@@ -32,6 +32,7 @@
 #include "utils/date.h"
 #include "utils/datetime.h"
 #include "ty_datetime.h"
+#include "ty_datetime_text.h"
 #include "utils/guc.h"
 #include "utils/tzparser.h"
 #include "utils/control_block.h"

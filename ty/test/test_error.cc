@@ -17,6 +17,7 @@
 #include "ty.h"
 #include "ty_bytea.h"
 #include "ty_datetime.h"
+#include "ty_datetime_text.h"
 #include "ty_text.h"
 #include "ty_tochar.h"
 #include "ty_unicode.h"

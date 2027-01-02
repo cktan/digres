@@ -44,6 +44,7 @@
 #include "utils/sortsupport.h"
 #include "ty_interval.h"
 #include "ty_datetime.h"
+#include "ty_datetime_text.h"
 #include "ty_timezone.h"
 
 /*

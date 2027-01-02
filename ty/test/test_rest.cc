@@ -17,6 +17,7 @@
 
 #include "doctest.h"
 #include "ty_datetime.h"
+#include "ty_datetime_text.h"
 #include "ty_decimal.h"
 #include "ty_float.h"
 #include "ty_text.h"

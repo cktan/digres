@@ -14,7 +14,9 @@
 #include <type_traits>
 
 #include "doctest.h"
+#include "dtparse.h"
 #include "ty_datetime.h"
+#include "ty_datetime_text.h"
 #include "ty_timezone.h"
 
 TEST_CASE("the types of a style, an order, a unit and a flag are distinct") {

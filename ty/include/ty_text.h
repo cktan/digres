@@ -33,6 +33,7 @@
 #include <string.h>
 
 #include "ty.h"
+#include "ty_cold.h"
 #include "ty_hash.h"
 #include "ty_varlena.h"
 
@@ -356,10 +357,8 @@ int ty_format_next(ty_format_t *f, ty_format_spec_t *spec);
  * (1073741823 bytes)"), with f->had and f->need set; one past
  * TY_VARLENA_MAX_LEN is TY_ERR_RANGE ("requested length too large").
  * The case of no width and room for the text is in line; ty_format_put_full
- * is the whole of it.
+ * (ty_cold.h) is the whole of it.
  */
-int ty_format_put_full(ty_format_t *f, const char *s, size_t len, bool minus,
-                       int32_t width);
 static inline int ty_format_put(ty_format_t *f, const char *s, size_t len,
                                 bool minus, int32_t width) {
   if (0 == width && f->buf != NULL && f->cap - f->len >= len) {
@@ -401,10 +400,9 @@ typedef struct ty_string_agg_t {
 
 /*
  * Add the delimiter d and the value v. The case of a state that has begun and
- * has room is in line; ty_string_agg_add_full is the whole of it.
+ * has room is in line; ty_string_agg_add_full (ty_cold.h) is the whole
+ * of it.
  */
-int ty_string_agg_add_full(ty_string_agg_t *st, const char *d, size_t dlen,
-                           const char *v, size_t vlen);
 static inline int ty_string_agg_add(ty_string_agg_t *st, const char *d,
                                     size_t dlen, const char *v, size_t vlen) {
   if (st->started && st->cap - st->len >= dlen + vlen) {

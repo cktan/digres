@@ -14,8 +14,8 @@
  * a date and of a timestamp are minus and plus infinity.
  *
  * A year in a ty_tm_t is PostgreSQL's: 1 is 1 AD, 0 is 1 BC, -1 is 2 BC.
- * The text of these types depends on DateStyle and the time zone, and is the
- * host's.
+ * The text of these types is in ty_datetime_text.h, and the time zones are in
+ * ty_timezone.h.
  *
  * A call that can fail returns 0, or -1 with the thread's error set, whose
  * message is PostgreSQL's: TY_ERR_RANGE for a value out of range, and
@@ -28,6 +28,7 @@
 #include <stdint.h>
 
 #include "ty.h"
+#include "ty_cold.h"
 #include "ty_interval.h"
 
 #define TY_POSTGRES_EPOCH_JDATE 2451545 /* the Julian day of 2000-01-01 */
@@ -97,11 +98,8 @@ int ty_timestamp_make(int32_t year, int32_t mon, int32_t mday, int32_t hour,
 /*
  * date + days and date - days; infinity stays. TY_ERR_RANGE ("date out of
  * range") otherwise. In line, as a date is used in hot loops; the errors are
- * recorded out of line.
+ * recorded out of line (ty_cold.h).
  */
-int ty_date_range_error(void);
-int ty_date_infinite_error(void);
-
 static inline int ty_date_add_days(int32_t d, int32_t days, int32_t *out) {
   int32_t r;
 
@@ -146,9 +144,6 @@ static inline int ty_date_diff(int32_t a, int32_t b, int32_t *out) {
  */
 int ty_time_make(int32_t hour, int32_t min, double sec, int64_t *out);
 int ty_time_overflows(int hour, int min, int sec, int32_t fsec);
-
-/* The error of time + or - an infinite interval: cold, out of line. */
-int ty_time_interval_error(bool sub);
 
 /* t reduced to within a day, as PostgreSQL does it. */
 static inline int64_t ty_time_wrap_day(int64_t t) {
@@ -268,7 +263,6 @@ int ty_timetz_in_range(const ty_timetz_t *val, const ty_timetz_t *base,
  * TY_ERR_RANGE ("date out of range for timestamp").
  */
 #define TY_TIMESTAMP_END_JULIAN 109203528 /* date2j(294277, 1, 1) */
-int ty_date_to_ts_error(void);
 static inline int ty_date_to_timestamp(int32_t d, int64_t *out, int *overflow) {
   if (overflow) {
     *overflow = 0;
@@ -332,7 +326,6 @@ int ty_datetime_to_timestamp(int32_t date, int64_t time, int64_t *out);
  * An interval to a time of day: the part of the days, 0 to a day; the months
  * and days are dropped. An infinite interval is TY_ERR_RANGE.
  */
-int ty_interval_to_time_error(void);
 static inline int ty_interval_to_time(const ty_interval_t *iv, int64_t *out) {
   int64_t r;
 
@@ -416,6 +409,15 @@ int ty_tm_trunc(ty_unit_t code, ty_tm_t *tm, int32_t *fsec);
 int ty_interval_trunc(ty_unit_t code, const ty_interval_t *iv,
                       ty_interval_t *out);
 
+/* An interval in parts, as PostgreSQL's pg_itm. */
+typedef struct ty_itm_t {
+  int64_t hour;
+  int32_t mday, mon, year, min, sec, usec;
+} ty_itm_t;
+
+/* The parts of a finite interval. */
+void ty_interval_to_itm(const ty_interval_t *span, ty_itm_t *itm);
+
 /*
  * The SQL OVERLAPS operator on two periods. A null end is a null pointer.
  * The answer is 1 (true), 0 (false) or 2 (null: it cannot be told), by the
@@ -433,8 +435,6 @@ int ty_overlaps_timetz(const ty_timetz_t *ts1, const ty_timetz_t *te1,
  * months, TY_ERR_INVALID ("timestamps cannot be binned into intervals
  * containing months or years").
  */
-int ty_timestamp_bin_error(const ty_interval_t *stride, int64_t ts,
-                           int64_t origin); /* cold: says which error */
 static inline int ty_timestamp_bin(const ty_interval_t *stride, int64_t ts,
                                    int64_t origin, int64_t *out) {
   int64_t stride_usecs, tm_diff, tm_modulo, result;
@@ -471,7 +471,6 @@ static inline int ty_timestamp_bin(const ty_interval_t *stride, int64_t ts,
  * to a microsecond; an infinity is that of timestamptz. TY_ERR_INVALID if
  * seconds is not a number, TY_ERR_RANGE if it is out of range.
  */
-int ty_timestamptz_from_epoch_error(double seconds); /* cold: which error */
 static inline int ty_timestamptz_from_epoch(double seconds, int64_t *out) {
   const double day = 86400.0;
   const int unix_epoch_jdate = 2440588; /* the Julian day of 1970-01-01 */
@@ -520,9 +519,6 @@ int ty_age_of_fields(const ty_tm_t *tm1, int32_t fsec1, const ty_tm_t *tm2,
  */
 int ty_datetime_part_unit(const char *lowtoken, bool epoch_only,
                           ty_unit_t *code);
-/* The same, from the tables of words only (the tests compare the two). */
-int ty_datetime_part_unit_slow(const char *lowtoken, bool epoch_only,
-                               ty_unit_t *code);
 
 /*
  * The result of a part, as the exact value and as a float8. The value is by
@@ -570,7 +566,6 @@ int ty_interval_part(bool reserved, ty_unit_t code, const ty_interval_t *iv,
  * 6 is TY_ERR_INVALID ("timestamp(%d) precision must be between 0 and 6").
  * An infinite timestamp is not changed.
  */
-int ty_timestamp_typmod_error(int32_t typmod); /* cold */
 static inline int ty_timestamp_adjust_typmod(int64_t *ts, int32_t typmod) {
   static const int64_t scales[7] = {1000000, 100000, 10000, 1000, 100, 10, 1};
   static const int64_t offsets[7] = {500000, 50000, 5000, 500, 50, 5, 0};
@@ -602,172 +597,5 @@ static inline void ty_time_adjust_typmod(int64_t *t, int32_t typmod) {
     }
   }
 }
-
-/*
- * The text of date, time, timestamp and interval, written by the settings
- * the host passes in: a date style, a date order and an interval style
- * (ty_intstyle_t, in ty_interval.h), whose
- * values are PostgreSQL's. The result is written to out, which must have
- * TY_DATETIME_TEXT_MAX bytes, with a NUL; the length is returned. (The
- * special values, infinity, are the host's.) The text read is still in the
- * host.
- */
-#define TY_DATETIME_TEXT_MAX 128
-
-typedef enum ty_datestyle_t : int {
-  TY_DATES_POSTGRES,
-  TY_DATES_ISO,
-  TY_DATES_SQL,
-  TY_DATES_GERMAN,
-  TY_DATES_XSD
-} ty_datestyle_t;
-typedef enum ty_dateorder_t : int {
-  TY_DATEORDER_YMD,
-  TY_DATEORDER_DMY,
-  TY_DATEORDER_MDY
-} ty_dateorder_t;
-
-/* An interval in parts, as PostgreSQL's pg_itm. */
-typedef struct ty_itm_t {
-  int64_t hour;
-  int32_t mday, mon, year, min, sec, usec;
-} ty_itm_t;
-
-/* The parts of a finite interval. */
-void ty_interval_to_itm(const ty_interval_t *span, ty_itm_t *itm);
-
-/* A date: "2000-01-31" in ISO, and the other styles. */
-size_t ty_date_format(const ty_tm_t *tm, ty_datestyle_t style,
-                      ty_dateorder_t order, char *out);
-
-/*
- * A time of day, and a timestamp. print_tz writes the zone: tzn is its name
- * (or NULL), tz the offset in seconds west of Greenwich (the sign PostgreSQL
- * uses); isdst below 0 means the zone is not known, and nothing is written.
- */
-size_t ty_time_format(const ty_tm_t *tm, int32_t fsec, bool print_tz, int tz,
-                      ty_datestyle_t style, char *out);
-size_t ty_timestamp_format(const ty_tm_t *tm, int32_t fsec, bool print_tz,
-                           int tz, const char *tzn, int isdst,
-                           ty_datestyle_t style, ty_dateorder_t order,
-                           char *out);
-
-/* An interval, in an interval style. */
-size_t ty_interval_format(const ty_itm_t *itm, ty_intstyle_t style, char *out);
-
-/*
- * The text in of date, time and timestamp, as date_in, time_in and
- * timestamp_in read it, up to the typmod (ty_time_adjust_typmod and
- * ty_timestamp_adjust_typmod do that). dateorder is the session's
- * (TY_DATEORDER_*). The words of time zones are the host's: zone gives its
- * hooks, and may be NULL, for a host that has none. Then no abbreviation and
- * no zone name is known. ty_dtzone_default (ty_timezone.h) has ty's zones. The
- * clock is not the host's hook: "now", "today", "tomorrow" and "yesterday" read
- * the thread's transaction time in its session zone (ty_xact_now), and are bad
- * if the thread has none.
- *
- * On an error the result is -1. If the text is bad, the error is
- * TY_ERR_INVALID, and *dterr is PostgreSQL's code for it (TY_DTERR_*), with
- * the zone's name in *extra for a code that has one. If the value is out of
- * range ("date out of range", "timestamp out of range"), the error is
- * TY_ERR_RANGE, and *dterr is 0. The host words both.
- */
-#define TY_DTERR_BAD_FORMAT (-1)
-#define TY_DTERR_FIELD_OVERFLOW (-2)
-#define TY_DTERR_MD_FIELD_OVERFLOW (-3) /* a hint about DateStyle */
-#define TY_DTERR_INTERVAL_OVERFLOW (-4)
-#define TY_DTERR_TZDISP_OVERFLOW (-5)
-#define TY_DTERR_BAD_TIMEZONE (-6)
-#define TY_DTERR_BAD_ZONE_ABBREV (-7)
-
-/*
- * A zone written as a number, with its sign: +hh, +hhmm, +hh:mm or
- * +hh:mm:ss, in *tz as the seconds west of UTC. Returns 0, or a TY_DTERR_*
- * code: BAD_FORMAT for a text that is not one, TZDISP_OVERFLOW for a number
- * that is too large.
- */
-int ty_zone_offset_parse(const char *str, int *tz);
-
-/*
- * What the zone hook says a word is. The values are PostgreSQL's, so that
- * a host whose lookup gives them need not translate each word.
- */
-enum {
-  TY_ABBREV_TZ = 5,    /* a fixed offset, standard time */
-  TY_ABBREV_DTZ = 6,   /* a fixed offset, daylight time */
-  TY_ABBREV_DYNTZ = 7, /* a zone's own: its offset depends on the date */
-  TY_ABBREV_NONE = 31  /* not an abbreviation */
-};
-
-/*
- * What a code for an error needs for its message. The two strings come
- * first, as in PostgreSQL's DateTimeErrorExtra, so that a host may pass this
- * to its own lookup. timezone is the name of the zone that failed
- * (TY_DTERR_BAD_TIMEZONE and _BAD_ZONE_ABBREV), abbrev the abbreviation that
- * names it (the second). A string is the host's, or in buf.
- */
-typedef struct ty_dtin_extra_t {
-  const char *timezone;
-  const char *abbrev;
-  char buf[136];
-} ty_dtin_extra_t;
-
-/*
- * The hooks of the host. A member that is NULL means the host has none, as
- * above. ctx is passed back to each.
- *
- * abbrev: Is the lower-case word a time zone abbreviation? Set *type
- *   (TY_ABBREV_*), and *offset and *tz on every return; for TZ and DTZ,
- *   *offset in seconds east of Greenwich, as PostgreSQL's table of
- *   abbreviations has it (PST is -28800); for DYNTZ, *tz to the zone, an
- *   opaque pointer. field is the index of the word in the text, for a cache.
- *   Return 0, or a TY_DTERR_* code, with *extra filled.
- * zone: Is the word the name of a zone ("America/New_York")? The zone, an
- *   opaque pointer, or NULL.
- * zone_fixed: Does the zone have one offset at all times? If so, set
- *   *gmtoff to it in seconds east of Greenwich, and return 1.
- * offset: The offset in seconds west of Greenwich of a zone at a local time
- *   (what PostgreSQL's DetermineTimeZoneOffset gives); tz is the zone from
- *   the hook zone, or NULL for the session's zone. A time of day with no
- *   date has mday 0: the date is then today's, in the session's zone. NULL for
- * a text of a type with no zone (date, time, timestamp), which reads no offset:
- * then none is asked for. abbrev_offset: The same for a dynamic abbreviation
- * (DetermineTimeZoneAbbrev Offset): abbrev is the lower-case word, tz the zone
- * the hook abbrev gave; mday is 0 for no date, as above.
- */
-typedef struct ty_dtzone_t {
-  void *ctx;
-  int (*abbrev)(void *ctx, int field, const char *lowtoken, int *type,
-                int *offset, const void **tz, ty_dtin_extra_t *extra);
-  const void *(*zone)(void *ctx, const char *name);
-  int (*zone_fixed)(void *ctx, const void *tz, long *gmtoff);
-  int (*offset)(void *ctx, const ty_tm_t *tm, const void *tz);
-  int (*abbrev_offset)(void *ctx, const ty_tm_t *tm, const char *abbrev,
-                       const void *tz);
-} ty_dtzone_t;
-
-int ty_date_parse(const char *str, ty_dateorder_t dateorder,
-                  const ty_dtzone_t *zone, int32_t *out, int *dterr,
-                  ty_dtin_extra_t *extra);
-int ty_time_parse(const char *str, ty_dateorder_t dateorder,
-                  const ty_dtzone_t *zone, int64_t *out, int *dterr,
-                  ty_dtin_extra_t *extra);
-int ty_timestamp_parse(const char *str, ty_dateorder_t dateorder,
-                       const ty_dtzone_t *zone, int64_t *out, int *dterr,
-                       ty_dtin_extra_t *extra);
-
-/*
- * The text in of timestamptz and timetz (timestamptz_in and timetz_in), up to
- * the typmod. They read the zone of the text, or else the session's, with
- * the hooks offset and abbrev_offset, so those must be there. A timestamptz
- * is the instant, in UTC. A timetz is the time as written, with its zone in
- * seconds west of Greenwich.
- */
-int ty_timestamptz_parse(const char *str, ty_dateorder_t dateorder,
-                         const ty_dtzone_t *zone, int64_t *out, int *dterr,
-                         ty_dtin_extra_t *extra);
-int ty_timetz_parse(const char *str, ty_dateorder_t dateorder,
-                    const ty_dtzone_t *zone, ty_timetz_t *out, int *dterr,
-                    ty_dtin_extra_t *extra);
 
 #endif

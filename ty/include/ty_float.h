@@ -44,6 +44,7 @@
 #include <stdint.h>
 
 #include "ty.h"
+#include "ty_cold.h"
 #include "ty_int.h"
 
 #define TY_FLOAT_OPS(N, T, ZERO)                                              \
@@ -202,17 +203,12 @@ static inline double ty_fp64_sign(double a) {
  *
  * The message of an INVALID is PostgreSQL's text.
  */
-int ty_fp64_sqrt_slow(double a, double *r);
-int ty_fp64_cbrt_slow(double a, double *r);
-int ty_fp64_exp_slow(double a, double *r);
-int ty_fp64_ln_slow(double a, double *r);
-int ty_fp64_log10_slow(double a, double *r);
-int ty_fp64_pow_slow(double a, double b, double *r);
 
 /*
  * The common case of each is in line, so that a host's wrapper costs no call:
  * a finite argument inside the domain whose result is finite and not zero.
- * Anything else goes to the out-of-line _slow function, which decides it.
+ * Anything else goes to the out-of-line _slow function of ty_cold.h, which
+ * decides it.
  */
 static inline int ty_fp64_sqrt(double a, double *r) {
   double v = sqrt(a);
@@ -339,10 +335,6 @@ int ty_fp64_parse(const char *s, double *r, const char **end, size_t *len);
 
 #define TY_FLOAT_UNARY(NAME) int ty_fp64_##NAME(double a, double* r)
 TY_FLOAT_UNARY(cot);
-int ty_fp64_acos_slow(double a, double *r);
-int ty_fp64_asin_slow(double a, double *r);
-int ty_fp64_atan_slow(double a, double *r);
-int ty_fp64_sincos_slow(int which, double a, double *r);
 TY_FLOAT_UNARY(acosd);
 TY_FLOAT_UNARY(asind);
 TY_FLOAT_UNARY(atand);

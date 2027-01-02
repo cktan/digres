@@ -58,6 +58,7 @@ A thread that calls `ty_set_alloc` for nothing gets `malloc` and
 | `include/ty_regex.h` | regular expressions, through the host's engine |
 | `include/ty_interval.h` | the arithmetic of interval |
 | `include/ty_datetime.h` | the calendar, date, time and timestamp arithmetic |
+| `include/ty_datetime_text.h` | the text of date, time, timestamp and interval, in and out |
 | `include/ty_timezone.h` | time zones: the rules of the IANA database, and its data ([`TZDATA.md`](TZDATA.md)) |
 | `include/ty_tochar.h` | `to_char`, `to_timestamp`, `to_date` and `to_number` |
 | `include/ty_abbrev.h` | the abbreviated keys of a sort |
@@ -66,6 +67,7 @@ A thread that calls `ty_set_alloc` for nothing gets `malloc` and
 | `include/ty_eval.h` | the evaluation engine: a program of an expression, compiled into bytecode ([`EVAL_PLAN.md`](EVAL_PLAN.md)) |
 | `include/ty_print.h` | a value's text, for a test to compare; `tyvec_print` writes a vector by it |
 | `include/ty_error.h` | the error codes |
+| `include/ty_cold.h` | the out-of-line halves of the in-line operations: the other headers include it, and a host does not |
 | `src/` | the library; `text_raw.h` and `bytea_raw.h` are the operations on a pointer and a length that `text.cc` and `bytea.cc` call |
 | `test/` | the unit tests, in doctest, and the vectors |
 | `test/gen_vectors.py` | a reference of plain Python integers that writes `test/vectors.txt` |

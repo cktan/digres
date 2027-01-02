@@ -18,6 +18,7 @@
 
 #include "utils/timestamp.h"
 #include "ty_datetime.h"
+#include "ty_datetime_text.h"
 
 /* this struct is declared in utils/tzparser.h: */
 struct tzEntry;

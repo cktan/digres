@@ -11406,15 +11406,27 @@ compiler cannot see a swap of those.
 
 ### 7.19 ty mixes public operations and implementation helpers
 
-**In progress.** [TY_REPORT.md](TY_REPORT.md), `485813cb`.
+**Fixed 2027-01-02 (was an open proposal).**
+[TY_REPORT.md](TY_REPORT.md). Public headers listed slow paths
+and error helpers with the operations, and `ty_datetime.h` had
+text conversion with arithmetic.
 
-Public headers expose slow paths and functions without known host
-callers. `ty_datetime.h` couples arithmetic to text conversion.
+**Fix.** Declarations moved; no function's code changed.
 
-**What closes it.** Separate the headers by purpose. Check host
-use before retiring exports such as `ty_int16_gcd()` or
-`ty_text_starts_with()`. Document any reserved for planned
-callers.
+- **`ty_datetime_text.h`** has the text of date, time, timestamp
+  and interval, in and out, and the zone hooks that it needs.
+  `ty_datetime.h` has the calendar and the arithmetic.
+- **`ty_cold.h`** has the 27 out-of-line halves of in-line
+  operations. The headers include it, as the in-line bodies need
+  them, and no host does.
+- **`ty_datetime_part_unit_slow()`** is in `src/dtparse.h`: only
+  a test calls it.
+- **No export is gone.** Thirteen have no caller in sm, digres,
+  aa or fx. [DESIGN.md](ty/DESIGN.md#2-the-call) lists them as
+  reserved.
+
+**Tests.** None new: the change is of declarations. Every part
+builds, and the suites pass.
 
 ### 7.20 ty cannot estimate memory before creating a run
 
