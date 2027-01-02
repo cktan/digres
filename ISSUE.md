@@ -4399,6 +4399,39 @@ valid limit and empty spill) before `fx_result_types()` and
 `fx_join_result_types()` in `check_node()`, and test a
 programmatic tree with `memory_limit = 0` on its nodes.
 
+### 1.137 aa: an `ALTER ROLE` undoes another session's change of the role
+
+**Fixed 2027-01-02 (was P1).** Found while writing the tests of
+issue 8.15, and reproduced at `a42fa1f9` with two sessions:
+
+1. A session runs `ALTER ROLE r PASSWORD 'x'` on a superuser. It
+   reads the role's row, and then hashes the password.
+2. Another session commits `ALTER ROLE r NOSUPERUSER`.
+3. The first session puts its changed row, and commits.
+
+Both succeeded, and `r` was a superuser again. In a loop, 265 of
+607 revokes came back. A `DROP ROLE` in step 2 also came back.
+
+aa took the row to compare with at the change, not at the
+caller's read. So it compared the other session's commit with
+itself, and found no conflict.
+
+- `aa_replace_role()` and `aa_replace_member()` take the row that
+  the caller read. They fail with `AA_ERR_CONFLICT` if the
+  session no longer sees that row.
+- digres gives them the syscache's tuple. The statement fails
+  with "could not serialize access due to concurrent update".
+  PostgreSQL fails it with "tuple concurrently updated".
+- The cost is one comparison of rows for each `ALTER ROLE` or
+  `GRANT` of a role.
+
+**Tests.** `test_roles.cc` changes and drops a role and a
+membership after another session's read. `test_concurrent.cc`
+does so at random. `role_change_race.sh` does it in SQL for a
+revoke, a rename and a drop. The same loop now loses 0 of 619.
+SQL cannot reach the case of a membership: `GRANT` locks the role
+before it reads.
+
 ## 2. Costs to profile
 
 Found 2026-11-06 by `bench/leak/privcheck.sh`, not by a review.

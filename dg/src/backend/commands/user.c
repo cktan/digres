@@ -465,7 +465,7 @@ Oid CreateRole(ParseState *pstate, CreateRoleStmt *stmt) {
   /*
    * Insert new record in the pg_authid table: pg_global's, at commit.
    */
-  pg_global_put_role(tuple, pg_authid_dsc);
+  pg_global_put_role(NULL, tuple, pg_authid_dsc);
 
   /*
    * Advance command counter so we can see new record; else tests in
@@ -874,7 +874,7 @@ Oid AlterRole(ParseState *pstate, AlterRoleStmt *stmt) {
 
   new_tuple = heap_modify_tuple(tuple, pg_authid_dsc, new_record,
                                 new_record_nulls, new_record_repl);
-  pg_global_put_role(new_tuple, pg_authid_dsc);
+  pg_global_put_role(tuple, new_tuple, pg_authid_dsc);
 
   InvokeObjectPostAlterHook(AuthIdRelationId, roleid, 0);
 
@@ -1317,7 +1317,7 @@ ObjectAddress RenameRole(const char *oldname, const char *newname) {
   repl_null[Anum_pg_authid_rolname - 1] = false;
 
   newtuple = heap_modify_tuple(oldtuple, dsc, repl_val, repl_null, repl_repl);
-  pg_global_put_role(newtuple, dsc);
+  pg_global_put_role(oldtuple, newtuple, dsc);
 
   InvokeObjectPostAlterHook(AuthIdRelationId, roleid, 0);
 
@@ -1864,7 +1864,7 @@ static void AddRoleMems(Oid currentUserId, const char *rolename, Oid roleid,
 
       tuple = heap_modify_tuple(authmem_tuple, pg_authmem_dsc, new_record,
                                 new_record_nulls, new_record_repl);
-      pg_global_put_member(tuple);
+      pg_global_put_member(authmem_tuple, tuple);
 
       ReleaseSysCache(authmem_tuple);
     } else {
@@ -1906,7 +1906,7 @@ static void AddRoleMems(Oid currentUserId, const char *rolename, Oid roleid,
       objectId = pg_global_new_oid();
       new_record[Anum_pg_auth_members_oid - 1] = objectId;
       tuple = heap_form_tuple(pg_authmem_dsc, new_record, new_record_nulls);
-      pg_global_put_member(tuple);
+      pg_global_put_member(NULL, tuple);
     }
 
     /* CCI after each change, in case there are duplicates in list */
@@ -2020,7 +2020,7 @@ static void DelRoleMems(Oid currentUserId, const char *rolename, Oid roleid,
 
       tuple = heap_modify_tuple(authmem_tuple, pg_authmem_dsc, new_record,
                                 new_record_nulls, new_record_repl);
-      pg_global_put_member(tuple);
+      pg_global_put_member(authmem_tuple, tuple);
     }
   }
 

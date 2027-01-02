@@ -236,6 +236,10 @@ struct aa_session_t {
 
 /* ---- pg_global's tables (aa_store.cc) ---- */
 
+/* Whether two roles, or two memberships, are the same in every column. */
+bool aa_same_role(const aa_role_t &a, const aa_role_t &b);
+bool aa_same_member(const aa_member_t &a, const aa_member_t &b);
+
 /* Every role and membership, in a transaction of session's own. */
 int aa_store_read_roles(sm_session_t *session, aa_roles_t *out);
 
