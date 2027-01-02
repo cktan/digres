@@ -141,8 +141,9 @@ differs.
 
 **In short:**
 
-- A call returns 0 on success and -1 on error. 1 is not an
-  error: it means "none" or "the end".
+- A call returns 0 on success and -1 on error. "None", or the
+  end of a scan, is a success: the call returns 0 and sets its
+  `bool&`, such as `found`, to false.
 - The error state is per thread. Read it with `sm_errnum` and
   `sm_errmsg` right after a call that returned -1.
 - Some errors abort the transaction, and some leave it active.
@@ -178,18 +179,23 @@ differs.
   these.
 - A call that can succeed and have nothing to give says so in a
   `bool&`. It is the last parameter but for those with a
-  default. It is true if the other outputs are set. It is false
-  if they are not, which is no error, and it is false on an
-  error. So look at the return first, and then at the bool.
-  Its name says what it tells:
-	- `found`: there is such a row or object, or the cursor has
-	  a next one.
-	- `locked`: the lock was free, in a call that does not wait.
-	- `inserted`: the row was inserted, as no row had its key.
-	- `whole`: the index entry gives its key columns back.
-- Three calls return a positive number. `sm_savepoint` returns a
-  depth, 1 or more, on success. `sm_retryable` and
-  `sm_row_scan_plain`, which are tests, return 1 for yes.
+  default. If it is true, the other outputs are set. It is false
+  on an error too. So look at the return first, and then at the
+  bool. With 0 returned, false is no error, and its name says
+  what it means:
+
+  | Name | True | False |
+  | --- | --- | --- |
+  | `found` | there is such a row or object, or the cursor has a next one; the outputs give it | there is none, or the cursor is at its end; the outputs hold nothing to use |
+  | `locked` | the call has the lock, and did its work | another transaction holds it; nothing is taken or done |
+  | `inserted` | the row is inserted, and `*id` is its `_id` | a row has its key, and nothing is written; `*id` and `*row` give that row |
+  | `whole` | the index entry gives its key columns back | it does not, and the row must; the outputs hold nothing to use |
+
+- Four calls return a positive number:
+	- `sm_savepoint` returns a depth, 1 or more, on success.
+	- `sm_errdup` returns 1 if it gives a row key, else 0.
+	- `sm_retryable` and `sm_row_scan_plain` are tests, and return
+	  1 for yes.
 - A call that yields a handle hands it back through an
   out-parameter, set only on success. It is the last parameter of
   every such call but `sm_attach`.
@@ -2925,7 +2931,7 @@ Reads the rows at `n` row keys in one call, each into a pin as
 `i`, the row is in `refs[i]`, `tuples[i]` and `tuple_lens[i]`
 with `found[i]` true. If there is none, `found[i]` is false,
 `refs[i]` is zero and `tuples[i]` is NULL. An error leaves every
-key so.
+key so, whatever the arrays held before the call.
 
 `batch`, if given, is what the call keeps for the next call of
 the same scan: a RocksDB iterator, for rows close in the store

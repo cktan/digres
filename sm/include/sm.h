@@ -24,10 +24,15 @@
  *     then read with sm_errnum() and sm_errmsg().
  *   - A call that can succeed and have nothing to give says so in
  *     a bool&, its last parameter but for those with a default:
- *     found, locked, inserted or whole. It is true if the other
- *     outputs are set, and false if they are not, which is no
- *     error, and on an error. So look at the return first, and then
- *     at the bool: a scan at its end returns 0 with found false.
+ *     found, locked, inserted or whole. True, the other outputs
+ *     are set. False with 0 returned is no error, and they hold
+ *     nothing to use, but for what sm_tbl_insert_arbiter gives of
+ *     the row that has the key. It is false on an error too. So
+ *     look at the return first, and then at the bool: a scan at its
+ *     end returns 0 with found false.
+ *   - Four calls return more than 0. sm_savepoint returns a depth,
+ *     and sm_errdup 1 if it gives a row's key. sm_retryable and
+ *     sm_row_scan_plain are tests, 1 for yes.
  *   - A row is named by its key, sm_row_key_t, in every kind of
  *     table: in one with no primary key that is its _id. Only
  *     sm_tbl_update_at and sm_tbl_delete_at name one by its place,
@@ -1878,7 +1883,8 @@ typedef struct sm_read_batch_t sm_read_batch_t;
  * i's row in refs[i], tuples[i] and tuple_lens[i], and found[i] false
  * with refs[i] zero if there is none. batch, if given, is the
  * scan's, kept from one call to the next. Returns 0, or -1 on an
- * error, every ref then zero.
+ * error, every key then as one with no row: whatever the arrays
+ * held before the call is gone.
  */
 int sm_tbl_read_keys(sm_tbl_t* tbl, const void* const* keys,
                      const size_t* lens, size_t n, sm_pin_ref_t* refs,

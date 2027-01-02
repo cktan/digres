@@ -18,7 +18,7 @@ CXXFLAGS += $(ARCH_FLAGS) -std=c++20 -fno-rtti -Wall -Wextra -I../include -I../s
 include ../../ext/ext.mk
 # ty, which sm1's threads call; this level's tests link it.
 include ../../ty/ty.mk
-CXXFLAGS += -I$(TY_INC)
+CXXFLAGS += -I$(TY_INC) -I$(DOCTEST_INC)
 LDLIBS   += -L/usr/local/lib -ljanet $(ROCKSDB_REL) $(ROCKSDB_DEPS) -licui18n -licuuc -licudata $(TY_LIB) -lpthread -ldl -lm
 
 BUILD    ?= ../build
@@ -26,11 +26,14 @@ OBJDIR   := $(BUILD)/rel_obj
 BIN      := $(BUILD)/rel
 SRCS     := src/main.cc src/rel_catalog.cc src/rel_types.cc src/rel_ops.cc
 OBJS     := $(SRCS:src/%.cc=$(OBJDIR)/%.o)
-DEPS     := $(OBJS:.o=.d)
+# The tests of sm.h in C++: what a script cannot express.
+API_TEST := $(BUILD)/rel_test_api
+API_OBJ  := $(OBJDIR)/test/test_api.o
+DEPS     := $(OBJS:.o=.d) $(API_OBJ:.o=.d)
 
 .PHONY: all clean test format
 
-all: $(BIN)
+all: $(BIN) $(API_TEST)
 
 # The compiler and flags, recorded as the levels record theirs, so a
 # change of DEBUG rebuilds the driver.
@@ -41,6 +44,10 @@ $(shell mkdir -p $(OBJDIR); \
         echo '$(FLAGS)' > $(FLAGS_FILE))
 
 $(OBJDIR)/%.o: src/%.cc $(FLAGS_FILE)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -c -o $@ $<
+
+$(API_OBJ): test/test_api.cc $(FLAGS_FILE)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
@@ -61,6 +68,9 @@ endif
 $(BIN): $(OBJS) $(BUILD)/libsm.a $(ROCKSDB_REL) $(TY_LIB)
 	@mkdir -p $(dir $@)
 	$(CXX) -o $@ $(OBJS) $(BUILD)/libsm.a $(LDLIBS)
+
+$(API_TEST): $(API_OBJ) $(BUILD)/libsm.a $(ROCKSDB_REL) $(TY_LIB)
+	$(CXX) -o $@ $(API_OBJ) $(BUILD)/libsm.a $(LDLIBS)
 
 # The tests that count on a debug build's smaller Column Store limits
 # (../../BUILDING.md): a release build skips them.
@@ -86,8 +96,9 @@ endif
 # not mix. The directories are removed after a run that passes, kept after
 # one that fails, for a look.
 REL_JOBS ?= 4
-test: $(BIN)
+test: $(BIN) $(API_TEST)
 	@mkdir -p test
+	@[ "$(STORE)" = col ] || $(API_TEST)
 	@REL_BASE=$$(mktemp -d "$${TMPDIR:-/tmp}/sm_rel_test.XXXXXX") && \
 	export REL_BASE && \
 	printf '%s\n' $(TESTS) | xargs -P $(REL_JOBS) -I{} sh -c ' \
@@ -104,9 +115,9 @@ test: $(BIN)
 	@echo "All rel tests passed."
 
 format:
-	clang-format -i src/*.cc src/*.h
+	clang-format -i src/*.cc src/*.h test/*.cc
 
 clean:
-	rm -rf $(OBJDIR) $(BIN)
+	rm -rf $(OBJDIR) $(BIN) $(API_TEST)
 
 -include $(DEPS)

@@ -4484,22 +4484,34 @@ with and without `COLLATE "pg_c_utf8"`.
 
 ### 1.140 sm: a failed batch read leaves the previous results
 
-**In progress (P3).** Reproduced at `1bca960d` after `30c301a0`.
+**Fixed 2027-01-02.** Reproduced at `1bca960d` after `30c301a0`.
 [`sm_tbl_read_keys()`](sm/SM_API.md#sm_tbl_read_keys) promises
-to clear every result on error.
+to clear every result on error. Its `rc` vector is allocated
+before the loop that sets the outputs. When that failed, the call
+returned -1, and `found` stayed true from an earlier call, with
+its pins, tuples and lengths.
 
-1. Read one existing row with `sm_tbl_read_keys()`.
-2. Read it again with the same output arrays.
-3. Fail the fourth allocation, for the new `rc` vector in
-   [`sm.cc`](sm/src/sm.cc).
+Three calls that read one row into a ref had the same fault with
+no lack of memory. `sm_tbl_read()`, `sm_tbl_read_latest()` and
+`sm_tbl_read_key()` failed on a bad key and left the ref set,
+where sm.h says it is zero. digres was not exposed: it raises the
+error before it looks at an output.
 
-The call returned -1 with `SM_ERR_NOMEM`. The allocation threw
-before the loop that sets the outputs. `found[0]` stayed true,
-the pin and tuple pointers stayed nonnull, and the length
-stayed 10. The transaction aborted.
+**Fix.** `sm_tbl_read_keys()` clears each array after any error.
+`guard_ref()` in [`sm.cc`](sm/src/sm.cc) does it for a read into
+a ref, `sm_row_scannxt()` too.
 
-**What closes it.** Clear the results on exceptions too.
-Fail each allocation in a repeated read and check every output.
+**Tests.** `sm/rel/test/test_api.cc` is new, as a script of rel
+cannot fail an allocation or give a bad key. It fails each of the
+first six allocations of a repeated batch read, and checks every
+output. It reads with a bad key by each of the three calls. On
+the old code both cases fail.
+
+**Not tested, and not fixed.** RocksDB is not safe when an
+allocation throws inside its own read: the next read of the
+session can crash. So the test stops before RocksDB is called. A
+pin that such a read had taken is out of sm3's lists until the
+session closes.
 
 ## 2. Costs to profile
 
@@ -11295,20 +11307,23 @@ failed commit, and now does.
 
 ### 6.11 sm: the API guide still gives the old end of scan rule
 
-**In progress (P3).** After `30c301a0`, the summary in
-[`SM_API.md`](sm/SM_API.md#conventions) still says that 1 means
-no row or the end of a scan. A caller that waits for 1 can
-miss the end. A scan now returns 0 with `found` false.
+**Fixed 2027-01-02.** After `30c301a0`, the summary in
+[`SM_API.md`](sm/SM_API.md#conventions) still said that 1 means
+no row or the end of a scan. A caller that waited for 1 could
+miss the end.
 
-The guide lists three calls that return positive values.
-It omits `sm_errdup()`, which returns 1 with a row key.
-Both the guide and [`sm.h`](sm/include/sm.h) also say that
-a false flag means the other outputs are unset. On conflict,
-`sm_tbl_insert_arbiter()` sets `inserted` false and gives the
-existing row's ID and, on request, its tuple.
+**Fix.** The summary, the rules in the guide and
+[`sm.h`](sm/include/sm.h) now say the same:
 
-**What closes it.** Give the same return rules in the summary,
-the header and the guide. State what each flag means.
+- No row, or the end of a scan, is a return of 0 with the `bool&`
+  false.
+- A table in the guide says what true and false mean for `found`,
+  `locked`, `inserted` and `whole`. With `inserted` false,
+  `sm_tbl_insert_arbiter()` gives the row that has the key.
+- Four calls return more than 0. `sm_errdup()` was missing.
+
+No test: documents only. The list of four is from a search of
+each comment in `sm.h` and `sm_error.h`.
 
 ## 7. API improvements
 

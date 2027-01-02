@@ -141,7 +141,8 @@ What each is:
   isolation scenarios of sm1's concurrency control
   (`sm/sm1/mvcc`, its specification: change one only with
   the maintainer's approval), and `rel` (`sm/rel/test`), which
-  drives `sm.h` from scripts.
+  drives `sm.h` from scripts. `test_api.cc` there tests in C++
+  what a script cannot express.
 - **sq**: the parser's tests, unit tests and the SQL files of
   `sq/test`; `make -C sq corpus-test` checks it over
   PostgreSQL's regression SQL.

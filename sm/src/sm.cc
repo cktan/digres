@@ -211,6 +211,20 @@ int guard_out(sm_session_t *session, bool &yes, F &&fn) noexcept {
   return rc > 0 ? 0 : rc;
 }
 
+/*
+ * As guard_out(), for a read into *ref: with no row, *ref is zero, also when
+ * fn threw before it set *ref. ref may be null.
+ */
+template <class F>
+int guard_ref(sm_session_t *session, sm_pin_ref_t *ref, bool &found,
+              F &&fn) noexcept {
+  const int rc = guard_out(session, found, fn);
+  if (!found) {
+    sm_unpin(ref);
+  }
+  return rc;
+}
+
 /* The C log hook and its arg, as sm_set_log() installed them. */
 struct log_hook_t {
   sm_log_fn fn;
@@ -1402,7 +1416,7 @@ sm_row_place_t sm_row_scan_place(const sm_row_scan_t *scan) {
 
 int sm_row_scannxt(sm_row_scan_t *scan, uint64_t *id, sm_pin_ref_t *ref,
                    bool &found) {
-  return guard_out(nullptr, found, [&] {
+  return guard_ref(nullptr, ref, found, [&] {
     sm3::pin_ref_t r;
     // By ref alone: a row group's row stays datums (../COLSTORE.md §12.3).
     int rc = sm3::tbl_scannxt(rel_scan_of(scan), *id, r);
@@ -2387,7 +2401,7 @@ int sm_tbl_seal(sm_session_t *session, uint64_t oid, bool *sealed) {
 int sm_tbl_read_key(sm_tbl_t *tbl, const void *key, size_t len,
                     sm_pin_ref_t *ref, const void **tuple, size_t *tlen,
                     bool &found) {
-  return guard_out(tbl->session, found, [&] {
+  return guard_ref(tbl->session, ref, found, [&] {
     if (!ref || (len && !key)) {
       return null_arg("sm_tbl_read_key", !ref ? "ref" : "key");
     }
@@ -2409,7 +2423,7 @@ int sm_tbl_read_key(sm_tbl_t *tbl, const void *key, size_t len,
 int sm_tbl_read_keys(sm_tbl_t *tbl, const void *const *keys, const size_t *lens,
                      size_t n, sm_pin_ref_t *refs, const void **tuples,
                      size_t *tuple_lens, bool *found, sm_read_batch_t *batch) {
-  return guard(tbl->session, [&] {
+  const int ret = guard(tbl->session, [&] {
     if (n > 0 &&
         (!keys || !lens || !refs || !tuples || !tuple_lens || !found)) {
       return null_arg("sm_tbl_read_keys", "an array");
@@ -2422,13 +2436,15 @@ int sm_tbl_read_keys(sm_tbl_t *tbl, const void *const *keys, const size_t *lens,
       kv[i] = std::string_view(static_cast<const char *>(keys[i]), lens[i]);
       r[i] = pin_ref_of(refs[i]);
     }
-    int ret = sm3::tbl_read_keys(tbl->table, kv.data(), n, r.data(), v.data(),
-                                 rc.data(),
-                                 reinterpret_cast<sm1::batch_iter_t *>(batch));
+    if (sm3::tbl_read_keys(tbl->table, kv.data(), n, r.data(), v.data(),
+                           rc.data(),
+                           reinterpret_cast<sm1::batch_iter_t *>(batch)) != 0) {
+      return -1;
+    }
     // Each ref is set either way: a pin, or none.
     for (size_t i = 0; i < n; i++) {
       refs[i] = sm_pin_ref_t{r[i].pin, r[i].gen};
-      found[i] = ret == 0 && rc[i] == 0;
+      found[i] = rc[i] == 0;
       if (found[i]) {
         view_out(v[i], &tuples[i], &tuple_lens[i]);
       } else {
@@ -2436,8 +2452,25 @@ int sm_tbl_read_keys(sm_tbl_t *tbl, const void *const *keys, const size_t *lens,
         tuple_lens[i] = 0;
       }
     }
-    return ret;
+    return 0;
   });
+  // No key has a row after an error, also one thrown before the outputs were
+  // set: what an earlier call left there is not this one's.
+  for (size_t i = 0; 0 != ret && i < n; i++) {
+    if (refs) {
+      sm_unpin(&refs[i]);
+    }
+    if (tuples) {
+      tuples[i] = nullptr;
+    }
+    if (tuple_lens) {
+      tuple_lens[i] = 0;
+    }
+    if (found) {
+      found[i] = false;
+    }
+  }
+  return ret;
 }
 
 /* A read batch for sm_tbl_read_keys of index's rows; see sm.h. */
@@ -2518,7 +2551,7 @@ int sm_tbl_read(sm_tbl_t *tbl, const sm_row_key_t &key, const void **tuple,
 /* Read the row a key names, into the pin *ref then names if given. */
 int sm_tbl_read(sm_tbl_t *tbl, const sm_row_key_t &key, sm_pin_ref_t *ref,
                 const void **tuple, size_t *len, bool &found) {
-  return guard_out(tbl ? tbl->session : nullptr, found, [&] {
+  return guard_ref(tbl ? tbl->session : nullptr, ref, found, [&] {
     sm3::row_key_t k;
     if (0 != row_key_in("sm_tbl_read", tbl, key, k)) {
       return -1;
@@ -2541,7 +2574,7 @@ int sm_tbl_read_latest(sm_tbl_t *tbl, const sm_row_key_t &key,
 int sm_tbl_read_latest(sm_tbl_t *tbl, const sm_row_key_t &key,
                        sm_pin_ref_t *ref, const void **tuple, size_t *len,
                        bool &found) {
-  return guard_out(tbl ? tbl->session : nullptr, found, [&] {
+  return guard_ref(tbl ? tbl->session : nullptr, ref, found, [&] {
     sm3::row_key_t k;
     if (0 != row_key_in("sm_tbl_read_latest", tbl, key, k)) {
       return -1;
