@@ -11437,7 +11437,7 @@ decimal vector is past its type's limit.
 
 ### 8.17 fx: the reference loop evaluates an unused calculation
 
-**Open (P3).** Reproduced at `430f07d2` after `bbbcc1f6`.
+**In progress (P3).** Reproduced at `430f07d2` after `bbbcc1f6`.
 Run from `fx/` to reproduce.
 
 ```sh
@@ -11456,7 +11456,7 @@ gave the same result as the executor.
 
 ### 8.18 fx: a different seed can fail the coverage check
 
-**Open (P3).** Reproduced at `430f07d2` after `bbbcc1f6`.
+**In progress (P3).** Reproduced at `430f07d2` after `bbbcc1f6`.
 Run from `fx/` to reproduce.
 
 ```sh
