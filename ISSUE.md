@@ -4381,24 +4381,20 @@ Now only `(as c (count))` is one. Another bracket fails with
 
 ### 1.136 fx: `fx_tree_open()` checks a node's own limit and spill before `env`
 
-**In progress (P3).** Found by code review at `474b949e` after
-`ebfae218`. [`fx.h`](fx/include/fx.h) states that
-`fx_tree_open()` sets `memory_limit`, `spill` and `cancel`
-on each plan and join from `env`.
+**Fixed 2027-01-02 (was P3).** Found by code review at
+`474b949e`. `fx_tree_open()` checked each node with the node's
+own `memory_limit` and `spill`, and only then gave it those of
+`env`. So a tree that a host built with `memory_limit = 0` in a
+node failed, with a good `env`.
 
-In [`fx_tree.cc`](fx/src/fx_tree.cc), `check_node()` calls
-`fx_result_types(t.plan, ...)` and
-`fx_join_result_types(t.join, ...)` before `set_env()`
-applies `env`. Those calls run `fx_plan_check()` and
-`check_join_plan()` on the node's own fields. A tree built
-in code with `memory_limit = 0` or stale `spill` hooks on
-a grouped plan or join node fails with `FX_ERR_INVALID`,
-even when `env` is valid.
+`check_node()` now checks a copy of the node that has `env`'s
+fields, as [`fx.h`](fx/include/fx.h) says. A bad `env` still
+fails before a source is taken. The cost is one more copy of each
+plan of a tree at its open.
 
-**What closes it.** Apply `env` (or check shape with a
-valid limit and empty spill) before `fx_result_types()` and
-`fx_join_result_types()` in `check_node()`, and test a
-programmatic tree with `memory_limit = 0` on its nodes.
+**Tests.** `test_tree.cc`, "tree: the host's limit and spill
+replace those of a node". digres gives each node the defaults, so
+no SQL reaches the fault.
 
 ### 1.137 aa: an `ALTER ROLE` undoes another session's change of the role
 

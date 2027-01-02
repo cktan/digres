@@ -329,6 +329,64 @@ TEST_CASE("tree: errors of a text") {
   }
 }
 
+// Verify the limit and the spill of a tree are the host's, whatever its nodes
+// hold: a host that builds a tree need not set them (ISSUE.md 1.136).
+// 1. Make a tree of a plan with keys over a join over a plan with keys, and
+//    put in each node no memory, and a spill that lacks a directory.
+// 2. Open it with a good limit and no spill, and confirm its groups.
+// 3. Open it with no memory, and then with that spill, and confirm it fails,
+//    and that each source was closed once.
+TEST_CASE("tree: the host's limit and spill replace those of a node") {
+  // 1.
+  fx_tree_t t = tree_ok("(plan (join inner [[k l]]\n"
+                        "        (plan [k:i32 x:i32] (group [k] (as n (count))"
+                        " (as s (sum x))))\n"
+                        "        [l:i32 y:i32])\n"
+                        "  (group [k] (count) (sum y)))");
+  fx_spill_t bad;
+  bad.prefix = "stale";
+  fx_tree_t &join = t.kids[0];
+  t.plan.memory_limit = join.join.memory_limit = 0;
+  join.kids[0].plan.memory_limit = 0;
+  t.plan.spill = join.join.spill = join.kids[0].plan.spill = bad;
+
+  for (int way = 0; way < 3; ++way) {
+    INFO("way ", way);
+    fx_tree_env_t env;
+    if (1 == way)
+      env.memory_limit = 0;
+    if (2 == way)
+      env.spill = bad;
+    mem_source_t p = rows_of(300, 7), b = rows_of(300, 7);
+    fx_exec_t *x = nullptr;
+    const int rc = fx_tree_open(t, env, {mem_src(p), mem_src(b)}, x);
+    if (0 == way) {
+      // 2. A group's count is that of its rows of the build side.
+      REQUIRE_MESSAGE(0 == rc, fx_errmsg());
+      std::vector<group_t> expected;
+      for (int64_t k = 0; k < 7; ++k) {
+        group_t g{k, 0, 0};
+        for (int i = 0; i < 300; ++i) {
+          if (0 != i % 13 && k == i % 7) {
+            ++g[1];
+            g[2] += i % 10;
+          }
+        }
+        expected.push_back(g);
+      }
+      fx_stats_t stats;
+      CHECK(expected == groups_of(x, stats));
+    } else {
+      // 3.
+      CHECK(-1 == rc);
+      CHECK(FX_ERR_INVALID == fx_errnum());
+      CHECK(nullptr == x);
+    }
+    CHECK(1 == p.closed);
+    CHECK(1 == b.closed);
+  }
+}
+
 // Verify an open that fails closes each source once, whatever node failed.
 // 1. Make a join of two inner plans under an aggregate.
 // 2. Break it in one way at a time: too few sources and too many, a root that

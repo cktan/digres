@@ -56,8 +56,18 @@ struct needs_t {
   uint64_t keepers = 0; /* the nodes that keep rows: joins, and plans by key */
 };
 
-/* Check the node t and those under it, and give the types of its columns. */
-int check_node(const fx_tree_t &t, needs_t &needs,
+/* Give p, a plan or a join, what the host set for the tree, and limit bytes of
+ * memory. */
+template <class P>
+void set_env(P &p, const fx_tree_env_t &env, uint64_t limit) {
+  p.memory_limit = limit;
+  p.spill = env.spill;
+  p.cancel = env.cancel;
+}
+
+/* Check the node t and those under it, as they are to run: with env, and not
+ * what t holds of it. Give the types of its columns. */
+int check_node(const fx_tree_t &t, const fx_tree_env_t &env, needs_t &needs,
                std::vector<fx_type_t> &types) {
   const size_t kids = FX_TREE_SOURCE == t.kind ? 0
                       : FX_TREE_PLAN == t.kind ? 1
@@ -70,7 +80,7 @@ int check_node(const fx_tree_t &t, needs_t &needs,
                         "a source has no kid, a plan one, and a join two");
   std::vector<fx_type_t> in[2];
   for (size_t i = 0; i < kids; ++i) {
-    if (0 != check_node(t.kids[i], needs, in[i]))
+    if (0 != check_node(t.kids[i], env, needs, in[i]))
       return -1;
   }
   switch (t.kind) {
@@ -78,27 +88,26 @@ int check_node(const fx_tree_t &t, needs_t &needs,
     ++needs.sources;
     types = t.columns;
     return 0;
-  case FX_TREE_PLAN:
+  case FX_TREE_PLAN: {
     if (in[0] != t.plan.columns)
       return fx_set_error(FX_ERR_INVALID,
                           "a plan's columns are not those its input gives");
     needs.keepers += !t.plan.group_cols.empty();
-    return fx_result_types(t.plan, types);
-  case FX_TREE_JOIN:
+    fx_plan_t plan = t.plan;
+    set_env(plan, env, env.memory_limit);
+    return fx_result_types(plan, types);
+  }
+  case FX_TREE_JOIN: {
     if (in[0] != t.join.probe_columns || in[1] != t.join.build_columns)
       return fx_set_error(FX_ERR_INVALID,
                           "a join's columns are not those its sides give");
     ++needs.keepers;
-    return fx_join_result_types(t.join, types);
+    fx_join_plan_t plan = t.join;
+    set_env(plan, env, env.memory_limit);
+    return fx_join_result_types(plan, types);
+  }
   }
   return -1;
-}
-
-/* Give p, a plan or a join, its part of what the tree has. */
-template <class P> void set_env(P &p, const opener_t &o) {
-  p.memory_limit = o.share;
-  p.spill = o.env.spill;
-  p.cancel = o.env.cancel;
 }
 
 int open_node(const fx_tree_t &t, opener_t &o, fx_source_t &out);
@@ -106,7 +115,7 @@ int open_node(const fx_tree_t &t, opener_t &o, fx_source_t &out);
 /* Open the plan t over its kid. */
 int open_plan(const fx_tree_t &t, opener_t &o, fx_exec_t *&out) {
   fx_plan_t plan = t.plan;
-  set_env(plan, o);
+  set_env(plan, o.env, o.share);
   held_source_t in;
   if (0 != open_node(t.kids[0], o, in.src))
     return -1;
@@ -127,7 +136,7 @@ int open_node(const fx_tree_t &t, opener_t &o, fx_source_t &out) {
     return 0;
   }
   fx_join_plan_t plan = t.join;
-  set_env(plan, o);
+  set_env(plan, o.env, o.share);
   held_source_t probe, build;
   if (0 != open_node(t.kids[0], o, probe.src) ||
       0 != open_node(t.kids[1], o, build.src))
@@ -155,7 +164,7 @@ int fx_tree_open(const fx_tree_t &tree, const fx_tree_env_t &env,
     // 1.
     needs_t needs;
     std::vector<fx_type_t> ignored;
-    if (0 != check_node(tree, needs, ignored))
+    if (0 != check_node(tree, env, needs, ignored))
       return -1;
     if (FX_TREE_PLAN != tree.kind)
       return fx_set_error(FX_ERR_INVALID, "the root of a tree is a plan");
