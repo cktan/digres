@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <new>
 #include <type_traits>
@@ -237,16 +238,78 @@ template <class T> inline int add_value(fx_agg_kind_t kind, cell_t &c, T v) {
   return 0;
 }
 
-/* Add the rows of one batch, where m[i] is 0, to the one cell of an
- * aggregate. */
+/* The number of rows of a batch whose state byte is 0. */
+uint32_t count_live(const uint8_t *live, uint32_t n) {
+  uint32_t k = 0;
+  for (uint32_t r = 0; r < n; ++r)
+    k += 0 == live[r];
+  return k;
+}
+
+/* Add the rows of one batch, where m[i] is 0, to the one cell c of an
+ * aggregate of KIND, a min or a max, which cannot fail. The kind is a constant
+ * and the cell a local, so a row has no test of the one and no store to the
+ * other. */
+template <fx_agg_kind_t KIND, class T>
+void add_rows(cell_t &c, uint32_t n, const T *v, const uint8_t *m) {
+  cell_t local = c;
+  for (uint32_t r = 0; r < n; ++r) {
+    if (0 == m[r])
+      add_value(KIND, local, v[r]);
+  }
+  c = local;
+}
+
+/* Add the rows of one batch, where m[i] is 0, to the one cell of a min or a
+ * max of floats or decimals. */
 template <class T>
 int accumulate(agg_state_t &s, uint32_t n, const T *v, const uint8_t *m) {
-  for (uint32_t r = 0; r < n; ++r) {
-    if (m[r])
-      continue;
-    if (0 != add_value(s.agg.kind, s.cell, v[r]))
+  if (FX_AGG_MIN == s.agg.kind)
+    add_rows<FX_AGG_MIN>(s.cell, n, v, m);
+  else
+    add_rows<FX_AGG_MAX>(s.cell, n, v, m);
+  return 0;
+}
+
+/* x if m, a row's flags, is 0, and else none. It is bit operations, as gcc
+ * makes a branch of a condition here, and then no vector instructions. */
+template <class T> inline T value_or(T x, uint8_t m, T none) {
+  const T skip = static_cast<T>(-static_cast<T>(0 != m));
+  return static_cast<T>((x & ~skip) | (none & skip));
+}
+
+/* Add the rows of one batch, where m[i] is 0, to the one cell of a sum, a min
+ * or a max of integers, on vector instructions: a row that is not counted
+ * gives a value that changes nothing, and the cell takes the result of the
+ * batch at the end. Returns 0, or -1 with the error set. */
+template <class T>
+int accumulate_ints(agg_state_t &s, uint32_t n, const T *v, const uint8_t *m) {
+  const uint32_t rows = count_live(m, n);
+  if (0 == rows)
+    return 0;
+  if (FX_AGG_SUM == s.agg.kind) {
+    // A batch of int2 or int4 values cannot pass an int8, so the cell's check
+    // is enough. A plan has no sum of an int8.
+    int64_t sum = 0;
+    for (uint32_t r = 0; r < n; ++r)
+      sum += value_or<T>(v[r], m[r], 0);
+    if (0 != add_value(FX_AGG_SUM, s.cell, sum))
       return -1;
+  } else {
+    const bool is_min = FX_AGG_MIN == s.agg.kind;
+    T best =
+        is_min ? std::numeric_limits<T>::max() : std::numeric_limits<T>::min();
+    const T none = best;
+    if (is_min) {
+      for (uint32_t r = 0; r < n; ++r)
+        best = std::min(best, value_or(v[r], m[r], none));
+    } else {
+      for (uint32_t r = 0; r < n; ++r)
+        best = std::max(best, value_or(v[r], m[r], none));
+    }
+    add_value(s.agg.kind, s.cell, best);
   }
+  s.cell.count += rows - 1; /* add_value() counted one */
   return 0;
 }
 
@@ -306,11 +369,11 @@ int accumulate_type(agg_state_t &s, fx_type_t type, uint32_t n,
                     const void *values, const uint8_t *m) {
   switch (type) {
   case TY_EVAL_I16:
-    return accumulate(s, n, static_cast<const int16_t *>(values), m);
+    return accumulate_ints(s, n, static_cast<const int16_t *>(values), m);
   case TY_EVAL_I32:
-    return accumulate(s, n, static_cast<const int32_t *>(values), m);
+    return accumulate_ints(s, n, static_cast<const int32_t *>(values), m);
   case TY_EVAL_I64:
-    return accumulate(s, n, static_cast<const int64_t *>(values), m);
+    return accumulate_ints(s, n, static_cast<const int64_t *>(values), m);
   case TY_EVAL_F32:
     return accumulate(s, n, static_cast<const float *>(values), m);
   case TY_EVAL_F64:
@@ -346,14 +409,6 @@ int accumulate_type(agg_state_t &s, fx_type_t type, uint32_t n,
     break;
   }
   return fx_set_error(FX_ERR_UNSUPPORTED, "an aggregate of a bool");
-}
-
-/* The number of rows of a batch whose state byte is 0. */
-uint32_t count_live(const uint8_t *live, uint32_t n) {
-  uint32_t k = 0;
-  for (uint32_t r = 0; r < n; ++r)
-    k += 0 == live[r];
-  return k;
 }
 
 /* List the live rows of the batch in x.sel, in their order. Return their

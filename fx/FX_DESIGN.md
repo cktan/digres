@@ -116,6 +116,10 @@ the filter, and once after it. The filter, the calcs and the
 aggregates that read the column share them. A batch of these
 allocates no memory.
 
+With no keys, `sum`, `min` and `max` of integers have no branch
+for a row, so that they run on vector instructions. A row that is
+not counted gives a value that changes nothing.
+
 An error in step 4 or 6 ends the execution with ty's error of the
 lowest failing row, as PostgreSQL raises the first.
 
